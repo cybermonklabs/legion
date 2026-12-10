@@ -5,6 +5,7 @@ go_library(
     srcs = ["testtypes.go"],
     importpath = "github.com/sjawhar/legion/daemon/internal/testtypes",
     visibility = ["//packages/daemon:__subpackages__"],
+    deps = ["//packages/envoy/testcheckout"],
 )
 
 go_test(

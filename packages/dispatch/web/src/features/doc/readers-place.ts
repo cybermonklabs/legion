@@ -5,9 +5,9 @@
  * reading, which is the Inbox's reading column where a column carries the document and the page
  * itself where nothing else does (`whatScrolls`, `whereTheReaderIs`, `scrollportTop`,
  * `scrollportHeight`). It is also the one place the page's own scrolls go through
- * (`moveTheScroll`, `moveTheBox`, `putTheBoxAt`, `putThePageAtItsStart`, `placeInView`), each of
- * which records where it left the box (`thePageLeftItThere`), so a watch over the reader can tell
- * the page's own move from the reader's.
+ * (`moveTheScroll`, `moveTheBox`, `putTheBoxAt`, `placeInView`), each of which records where it
+ * left the box (`thePageLeftItThere`), so a watch over the reader can tell the page's own move
+ * from the reader's.
  *
  * What the page draws after the reader is in place still grows above them: a panel whose height
  * is whatever its read answers, a decision card drawn into its block's shell, a Mermaid diagram
@@ -20,6 +20,8 @@
  * A body whose Markdown formats after the commit that drew it is kept by that keeper
  * (`features/refs/useRenderedMarkdown.tsx`): it is one keeper and one name.
  */
+
+import { foldAnchor, OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 
 import {
   knowThePagesOwnScroll,
@@ -71,14 +73,17 @@ function firstBlockOnScreen(drawn: HTMLElement, edge: number): number | undefine
   let found: number | undefined;
   while (low <= high) {
     const middle = (low + high) >> 1;
-    if (blocks[middle].getBoundingClientRect().bottom > edge) {
+    if (foldAnchor(blocks[middle]).getBoundingClientRect().bottom > edge) {
       found = middle;
       high = middle - 1;
     } else {
       low = middle + 1;
     }
   }
-  return found;
+  // A block folded since the last reading cannot be the reader's new place. Its anchor can
+  // be measured above, but nothing inside it can, and the next visible block now holds them.
+  while (found !== undefined && blocks[found]?.closest(`[${OUTLINE_HIDDEN_ATTR}]`)) found++;
+  return found !== undefined && found < blocks.length ? found : undefined;
 }
 
 function readersBlock(drawn: HTMLElement | null): ReadersBlock | undefined {
@@ -124,7 +129,7 @@ export function whereTheReaderIs(scroller: HTMLElement | null): number {
 
 /** How far down whatever carries `within` the reader is. */
 function scrollOffset(within: HTMLElement): number {
-  return whereTheReaderIs(whatScrolls(within));
+  return whereTheReaderIs(whatScrolls(foldAnchor(within) as HTMLElement));
 }
 
 /** Where the page's own place-keeping last left each box it scrolled, and where it last left
@@ -166,20 +171,16 @@ knowThePagesOwnScroll((scroll) =>
 );
 
 /** Records that the page's own place-keeping has just left `scroller` - the page itself where
- *  null - standing where it stands now, or at `at` where the caller knows that without a
- *  reading: the page's start, which nothing clamps (`putThePageAtItsStart`). The one place
- *  either record is written: every call below writes its scroll and then says so here, after
- *  the write, so what a box clamped the write to is what is recorded; and so does the landing
- *  correction, after the editor's own focus scroll has moved the box (`refocusWhenSettled`). */
-export function thePageLeftIt(
-  scroller: HTMLElement | null,
-  at: number = whereTheReaderIs(scroller)
-): void {
+ *  null - standing where it stands now. The one place either record is written: every call
+ *  below writes its scroll and then says so here, after the write, so what a box clamped the
+ *  write to is what is recorded; and so does the landing correction, after the editor's own
+ *  focus scroll has moved the box (`refocusWhenSettled`). */
+export function thePageLeftIt(scroller: HTMLElement | null): void {
   if (scroller === null) {
-    thePageLeftTheWindowAt = at;
+    thePageLeftTheWindowAt = whereTheReaderIs(null);
     return;
   }
-  thePageLeftBoxesAt.set(scroller, at);
+  thePageLeftBoxesAt.set(scroller, whereTheReaderIs(scroller));
 }
 
 /** Scrolls `scroller` itself - the page where null - by `moved` pixels, recording where that
@@ -234,23 +235,6 @@ export function putTheBoxAt(scroller: HTMLElement | null, top: number): void {
     scroller.scrollTo({ top });
   }
   thePageLeftIt(scroller);
-}
-
-/** Puts the page itself at its start, where a load opens it - 0 px down and 0 px across -
- *  recorded as the page's own doing (above), and reads no place to do so, before or after. It is
- *  `putTheBoxAt(null, 0)` for a caller that puts the page there in the commit that draws
- *  something new at its top - a view of the new issue page turned on (`slots/stage.tsx`'s
- *  `useOpensAtTop`) - where `putTheBoxAt`'s reading of `window.scrollY` lays out, in Blink, the
- *  render that commit has just drawn (`LocalDOMWindow::scrollY`). A scroll to (0, 0) needs no
- *  layout, since nothing can clamp it: Blink and Gecko lay nothing out for it, and WebKit
- *  nothing where the page already stands there (`LocalDOMWindow::scrollTo`,
- *  `nsGlobalWindowInner::ScrollTo`). Blink does lay the page out for a scroll that names `top`
- *  alone, so the write names `left` as well, which puts a page scrolled sideways back at its left
- *  edge too, as a load does. A page already at its start does not move. Either way it stands at
- *  0 after the write, which is what is recorded. */
-export function putThePageAtItsStart(): void {
-  window.scrollTo({ left: 0, top: 0 });
-  thePageLeftIt(null, 0);
 }
 
 /** The band of the page's own coordinates `scroller` - the page where null - places an element
@@ -458,6 +442,7 @@ function contentUnder(element: HTMLElement, foot: number): Element | null {
     node = node.parentElement
   ) {
     for (let next = node.nextElementSibling; next !== null; next = next.nextElementSibling) {
+      if (next.closest(`[${OUTLINE_HIDDEN_ATTR}]`)) continue;
       const { position } = getComputedStyle(next);
       if (position === "absolute" || position === "fixed" || position === "sticky") continue;
       const box = next.getBoundingClientRect();
@@ -487,7 +472,7 @@ function contentUnder(element: HTMLElement, foot: number): Element | null {
  * page by the whole document's height.
  */
 function theirPlace(drawn: HTMLElement): TheirPlace | undefined {
-  if (drawn.getClientRects().length === 0) {
+  if (drawn.closest(`[${OUTLINE_HIDDEN_ATTR}]`) || drawn.getClientRects().length === 0) {
     return undefined;
   }
   const where = readersBlock(drawn);
@@ -572,6 +557,9 @@ export function keepTheReadersPlace(drawn: HTMLElement): () => void {
     if (
       kept === undefined ||
       !drawn.contains(kept.block) ||
+      drawn.closest(`[${OUTLINE_HIDDEN_ATTR}]`) !== null ||
+      kept.block.closest(`[${OUTLINE_HIDDEN_ATTR}]`) !== null ||
+      (kept.under !== null && kept.under.closest(`[${OUTLINE_HIDDEN_ATTR}]`) !== null) ||
       (kept.under !== null && !kept.under.isConnected) ||
       offset !== left ||
       kept.block.getClientRects().length === 0
@@ -598,7 +586,13 @@ export function keepTheReadersPlace(drawn: HTMLElement): () => void {
   // answered by doing nothing: that is how the page kept a panel's 64 px for 844 ms.
   const scrolled = () => {
     const kept = place;
-    if (kept === undefined || !drawn.contains(kept.block) || kept.edge === "bottom") {
+    if (
+      kept === undefined ||
+      !drawn.contains(kept.block) ||
+      drawn.closest(`[${OUTLINE_HIDDEN_ATTR}]`) !== null ||
+      kept.block.closest(`[${OUTLINE_HIDDEN_ATTR}]`) !== null ||
+      kept.edge === "bottom"
+    ) {
       // A run held by its own bottom edge is held because the reader is past it, and a scroll
       // may have taken them off it or onto it: where they are now is taken afresh.
       take();
@@ -641,7 +635,7 @@ export function keepTheReadersPlace(drawn: HTMLElement): () => void {
   const sizes = new ResizeObserver(check);
   sizes.observe(drawn);
   sizes.observe(document.body);
-  const scroller = whatScrolls(drawn);
+  const scroller = whatScrolls(foldAnchor(drawn) as HTMLElement);
   if (scroller !== null) {
     sizes.observe(scroller);
   }

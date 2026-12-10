@@ -14,7 +14,7 @@ import { MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
-import { installResizeObserver } from "../../__tests__/scroll-box";
+import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { api } from "../../api/client";
 import type {
   Actor,
@@ -24,7 +24,7 @@ import type {
   IssueChild,
   ReferenceTarget,
 } from "../../api/types";
-import { pageControlHitArea, pageKindBullet, pageKindTag } from "../../theme/classes";
+import { pageKindBullet, pageKindTag } from "../../theme/classes";
 import type { ReplyTarget } from "../conversation/composer-model";
 import { heldSends } from "../conversation/held-sends";
 import type { SentRequest } from "../conversation/send-request";
@@ -41,6 +41,7 @@ import {
   ReferenceNamesProvider,
   usePublishReferenceNames,
 } from "../refs/reference-names";
+import { measureNearWords } from "./clamp-fixtures";
 import {
   AGENT,
   artifact,
@@ -50,7 +51,6 @@ import {
   shaped,
 } from "./decisions-filter/decisions-fixtures";
 import { FIRST_LINE_LIMIT } from "./first-line";
-import { FOOT_HEIGHT_PROPERTY } from "./identity-block";
 import {
   buildIssueTree,
   type IssueTreeReads,
@@ -61,7 +61,6 @@ import {
 import { NodeGlyph } from "./NodeGlyph";
 import { KeepOpen, NodeOptions, NodeRow, useRowOnScreen } from "./NodeRow";
 import { NoTooltips } from "./NoTooltips";
-import { EDITOR_BOX_ATTRIBUTE } from "./node-caret";
 import * as nodeRowChip from "./node-row-chip";
 import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
@@ -71,21 +70,18 @@ import {
   BLOCK_TYPE_NAMES,
   CONTROL_LABELS,
   DECLARED_WORDS,
-  GAP_WORDS,
   type GapKind,
   GLYPH_NAMES,
   GLYPH_TOKENS,
   isReader,
   NODE_TYPE_NAMES,
   type NodeType,
-  PLAN_WORDS,
   PRESET_NAMES,
   wordsIn,
 } from "./page-words";
 import { publishedChips, publishedNames } from "./projection-fixture";
 import { RowText } from "./RowText";
 import { ProvidersSlot } from "./slots/providers";
-import { stubReads } from "./slots/stage-fixtures";
 import { blockNodeId } from "./statement-rules";
 import { targetNaming, treeContext } from "./target-naming";
 import { nodesInOrder } from "./tree-keys";
@@ -98,8 +94,9 @@ import { overflowing, wordsScrollSheet } from "./words-scroll-fixtures";
  *
  * The row is rendered on its own rather than through `IssueTree`, because what these rows are
  * about is the words and the shapes one node draws: the tree's fold, its keys and its placements
- * are read in `IssueTree.test.tsx` and `issue-tree.test.ts`. A row of the outline draws its words
- * whole.
+ * are read in `IssueTree.test.tsx` and `issue-tree.test.ts`. Where a row is cut is read from the
+ * browser's own layout, which no DOM of a unit test lays out, so the cut is read by the browser
+ * suite's c-row.
  */
 
 function node(partial: Partial<TreeNode> & { id: string; type: NodeType }): TreeNode {
@@ -173,7 +170,8 @@ function Named({
  *  `focused` whether it holds the tree's focus. It is drawn inside `NoTooltips`, as the page's
  *  slots draw every row, so an author is named as the page names one, and under the names
  *  store, with `published` published to it where it is given, as the page publishes its batched
- *  read. `publish` publishes another value, as a later answer of the batched read does. */
+ *  read. `redraw` draws the same row of another node, as a later read of the tree does;
+ *  `publish` publishes another value, as a later answer of the batched read does. */
 function renderRow(
   drawn: TreeNode,
   {
@@ -186,8 +184,6 @@ function renderRow(
     folded,
     parties,
     published,
-    statementNumbers,
-    trailUnderWords,
   }: {
     answerer?: string;
     author?: Author;
@@ -198,8 +194,6 @@ function renderRow(
     folded?: number;
     parties?: Parties;
     published?: PublishedReferences;
-    statementNumbers?: ReadonlyMap<string, number>;
-    trailUnderWords?: boolean;
   } = {}
 ) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -228,9 +222,7 @@ function renderRow(
                 ownAnswer={false}
                 pinned={false}
                 rowKey="row"
-                {...(statementNumbers === undefined ? {} : { statementNumbers })}
                 tabStop={false}
-                {...(trailUnderWords === undefined ? {} : { trailUnderWords })}
               />
             </NoTooltips>
           </Named>
@@ -238,10 +230,19 @@ function renderRow(
       </MemoryRouter>
     </QueryClientProvider>
   );
+  let shown = drawn;
+  let publishedNow = published;
   const view = render(row(drawn, published));
   return Object.assign(view, {
-    publish: (next: PublishedReferences) => view.rerender(row(drawn, next)),
+    publish: (next: PublishedReferences) => {
+      publishedNow = next;
+      view.rerender(row(shown, publishedNow));
+    },
     queryClient,
+    redraw: (next: TreeNode) => {
+      shown = next;
+      view.rerender(row(shown, publishedNow));
+    },
   });
 }
 
@@ -1680,67 +1681,6 @@ test("a plan task nobody asked for says so, in words", () => {
   });
 });
 
-// Plan's Steps (dispatch://INFRA-6968's design part 5.5): a step's row draws its trail as one
-// line of its own under its words - its size, which the model holds none of, the statement it
-// serves, and its gaps - rather than at the end of its words with its statement on a line apart.
-// A row the tree draws without it keeps its trail at the end of its words.
-test("a row that draws its trail under its words opens that line with a step's size and holds its statement", () => {
-  const step = node({
-    gaps: ["nobody_asked"],
-    id: "plan-md#b-t9",
-    parentLine: { id: "spec#b-r1", text: "The page draws the plan.", type: "requirement" },
-    text: "Draw the chart.",
-    type: "plan_task",
-  });
-  const under = renderRow(step, { body: false, trailUnderWords: true });
-  try {
-    const words = under.container.querySelector("[data-node-words]");
-    const line = under.container.querySelector("[data-node-trail-line]");
-    expect(words?.querySelector("[data-node-trail]")).toBeNull();
-    expect(line).not.toBeNull();
-    expect(
-      words !== null &&
-        line !== null &&
-        (words.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
-    ).toBe(true);
-    expect([...(line?.children ?? [])].map((part) => part.textContent)).toEqual([
-      PLAN_WORDS.no_estimate,
-      expect.stringContaining(NODE_TYPE_NAMES.requirement),
-      GAP_WORDS.nobody_asked,
-    ]);
-    expect(line?.querySelector("[data-node-parent-line]")?.getAttribute("data-parent-id")).toBe(
-      "spec#b-r1"
-    );
-    expect(under.container.querySelectorAll("[data-node-parent-line]")).toHaveLength(1);
-  } finally {
-    under.unmount();
-  }
-  // A node that is no plan task names no size on its line.
-  const check = renderRow(
-    node({ gaps: ["serves_not_requirement"], id: "verification-md#b-c1", type: "check" }),
-    { body: false, trailUnderWords: true }
-  );
-  try {
-    expect(
-      [...(check.container.querySelector("[data-node-trail-line]")?.children ?? [])].map(
-        (part) => part.textContent
-      )
-    ).toEqual([GAP_WORDS.serves_not_requirement]);
-  } finally {
-    check.unmount();
-  }
-  const inWords = renderRow(step, { body: false });
-  try {
-    expect(inWords.container.querySelector("[data-node-trail-line]")).toBeNull();
-    expect(
-      inWords.container.querySelector("[data-node-words] > [data-node-trail]")?.textContent
-    ).toBe(GAP_WORDS.nobody_asked);
-    expect(inWords.container.textContent).not.toContain(PLAN_WORDS.no_estimate);
-  } finally {
-    inWords.unmount();
-  }
-});
-
 /** One row the way the tree draws it: unfocused until a focus lands inside it, and then the
  *  focused row, so a test reads what that focus does to the page. */
 function FocusableRow({ drawn }: { drawn: TreeNode }): ReactNode {
@@ -2124,67 +2064,6 @@ test("a chip names its target by its first words and never by an address", async
   }
 });
 
-// Design part 4's last row and part 5.1: a row's other parents stand as one line of links that
-// wraps, each a link that stands on its own. A parent that has a number is named by the number
-// alone, its first words in the link's accessible name, and one that has none by its chip name.
-// By touch each link is at least 44 px wide, with the hit area of any control (`pageControlHitArea`)
-// round it, so its 44 px square is its box, which the line sets 8 px from the next (`gap-x-2`) and
-// 44 px under the line above (a 24 px line and `gap-y-5`), so no two squares overlap. happy-dom
-// lays nothing out and reads no media query, so the case reads the classes that give each.
-test("a row's other parents are links that stand on their own: a number alone with its first words in its name, a chip name where it has no number, and by touch a 44 px target set 8 px from the next", async () => {
-  const statement = (block: string, words: string): NodeChip => ({
-    answered: true,
-    gone: false,
-    reading: { words },
-    ref: `dispatch://CORE-1/spec#b-${block}`,
-  });
-  const chips: NodeChip[] = [
-    statement("r2", "The page draws the plan."),
-    statement("r13", "Each row has one line."),
-    {
-      answered: true,
-      gone: false,
-      reading: { words: "Add the routes." },
-      ref: "dispatch://CORE-1/artifact/plan-md#b-t4",
-    },
-  ];
-  const numbers = new Map([
-    ["dispatch://CORE-1/spec#b-r2", 2],
-    ["dispatch://CORE-1/spec#b-r13", 13],
-  ]);
-  const view = renderRow(
-    node({ alsoUnder: chips, id: "plan-md#b-t9", text: "Draw the chart.", type: "plan_task" }),
-    { body: false, published: publishedChips(chips), statementNumbers: numbers }
-  );
-  try {
-    const line = view.container.querySelector<HTMLElement>("[data-other-parents]");
-    await waitFor(() => expect(line?.querySelectorAll("a")).toHaveLength(3));
-    const links = [...(line?.querySelectorAll<HTMLElement>("a") ?? [])];
-    expect(links.map((link) => link.textContent)).toEqual(["2", "13", "Add the routes."]);
-    expect(
-      links.map((link) => link.getAttribute("aria-label")),
-      "a statement's number carries its first words in the link's name, a chip name none"
-    ).toEqual(["2 The page draws the plan.", "13 Each row has one line.", null]);
-    for (const link of links) {
-      for (const token of pageControlHitArea.split(" ")) {
-        expect(link.classList.contains(token), `"${link.textContent}" lacks ${token}`).toBe(true);
-      }
-      expect(
-        link.classList.contains("any-pointer-coarse:min-w-11"),
-        `"${link.textContent}" is not at least 44 px wide by touch`
-      ).toBe(true);
-    }
-    // The line: 8 px between two links by touch, and 44 px from one wrapped line to the next.
-    for (const token of ["any-pointer-coarse:gap-x-2", "any-pointer-coarse:gap-y-5"]) {
-      expect(line?.classList.contains(token), `the line of other parents lacks ${token}`).toBe(
-        true
-      );
-    }
-  } finally {
-    view.unmount();
-  }
-});
-
 // Decisions 62 and 89: a short reference that two or more targets answer to names no one target,
 // and the read answers it gone and ambiguous. Its chip draws the reference as its author wrote
 // it, as words with no link, and never as a target deleted.
@@ -2499,9 +2378,6 @@ test("a chip in a node's words draws its target's plain words, a numbered step's
   ]) {
     queryClient.setQueryData(key, []);
   }
-  // The rest of the tree's reads, which the page's providers make (`ProvidersSlot`) though the
-  // case draws one row.
-  const reads = stubReads();
   const view = render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
@@ -2522,7 +2398,6 @@ test("a chip in a node's words draws its target's plain words, a numbered step's
     });
   } finally {
     view.unmount();
-    for (const read of reads) read.mockRestore();
   }
 });
 
@@ -2564,6 +2439,7 @@ test("the read's names are named as chips once per answer, not once per row", as
         <ReferenceNamesProvider>
           <Named published={published}>
             {Array.from({ length: 20 }, (_unused, at) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: twenty rows of one text.
               <RowText key={at} markdown={text} tree={readingOf(text)} />
             ))}
           </Named>
@@ -2849,31 +2725,262 @@ test("a role in words whose read sent no reading reads as its token and links to
   }
 });
 
-// R11: a row of the outline draws its node's words whole, with no limit of lines: an agent's
-// message and statement as much as a person's words, its body open or not, and no row draws
-// "more · N words".
-test("a row draws its words whole, an agent's as much as a person's, and never more", async () => {
+/** Lays every element out `height` px tall for the rows drawn until the answer is called: no
+ *  DOM of a unit test lays anything out, and the cut reads the words' own boxes
+ *  (`clamp-measurer.ts`'s `measureClamp`). An element's words run `height` px, or what `words`
+ *  gives for it. */
+function layOut(
+  height: number,
+  words: (element: HTMLElement) => number = () => height
+): () => void {
+  const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
+  Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return words(this);
+    },
+  });
+  // On Element, which owns the method, for the reason the press case above gives.
+  const box = spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 600, height)
+  );
+  return () => {
+    if (own === undefined) Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
+    else Object.defineProperty(HTMLElement.prototype, "scrollHeight", own);
+    box.mockRestore();
+  };
+}
+
+// Ruling 1, and the reviewer's reading of it: "more · N words" opens the rest of a cut text, so
+// it is drawn only while the words are cut. A row whose body is open draws its words whole, and
+// no control that would open what is already open. The count is written with its thousands
+// separator. The page measures only the words of rows near the viewport, so each
+// row's words are brought near and measured before the row is read.
+test("more is drawn on a cut row and never beside words a body draws whole", async () => {
   const text = Array.from({ length: 3000 }, (_unused, at) => `word${at + 1}`).join(" ");
+  const long = node({ id: "message-1", text, type: "message" });
   const planner: Author = { kind: "agent", name: "Planner", reader: false };
-  const person: Author = { kind: "person", name: "bob", reader: false };
-  for (const [drawn, author] of [
-    [node({ id: "message-1", text, type: "message" }), planner],
-    [node({ id: "spec#b-r1", text, type: "requirement" }), planner],
-    [node({ id: "comment-1", text, type: "comment" }), person],
-  ] as const) {
-    for (const body of [false, true]) {
-      const view = renderRow(drawn, { author, body });
-      try {
-        const words = await waitFor(() => {
-          const found = view.container.querySelector<HTMLElement>("[data-node-words]");
-          expect(found?.textContent?.endsWith("word3000"), drawn.id).toBe(true);
-          return found;
-        });
-        expect(words?.style.maxHeight, drawn.id).toBe("");
-      } finally {
-        view.unmount();
-      }
+  // 3,000 words over 400 lines of 24 px: six lines are drawn and 394 of 400 parts are held back.
+  const restore = layOut(9600);
+  const near = installIntersectionObserver();
+  try {
+    const cut = renderRow(long, { author: planner, body: false });
+    try {
+      await measureNearWords(near);
+      expect(cut.container.querySelector("[data-node-more]")?.textContent).toBe(
+        `${CONTROL_LABELS.read_more} · 2,955 ${CONTROL_LABELS.read_more_words}`
+      );
+      expect(cut.container.querySelector<HTMLElement>("[data-node-words]")?.style.maxHeight).toBe(
+        "144px"
+      );
+    } finally {
+      cut.unmount();
     }
+    const open = renderRow(long, { author: planner, body: true });
+    try {
+      await measureNearWords(near);
+      expect(
+        open.container.querySelector("[data-node-more]"),
+        "a row whose body is open still draws more"
+      ).toBeNull();
+      expect(open.container.querySelector<HTMLElement>("[data-node-words]")?.style.maxHeight).toBe(
+        ""
+      );
+    } finally {
+      open.unmount();
+    }
+    // Ruling 6: a statement is an agent's words as much as its comment is, and is cut the same;
+    // a person's words never are.
+    const statement = renderRow(node({ id: "spec#b-r1", text, type: "requirement" }), {
+      body: false,
+    });
+    try {
+      await measureNearWords(near);
+      expect(statement.container.querySelector("[data-node-more]")).not.toBeNull();
+    } finally {
+      statement.unmount();
+    }
+    const person = renderRow(node({ id: "comment-1", text, type: "comment" }), {
+      author: { kind: "person", name: "bob", reader: false },
+      body: false,
+    });
+    try {
+      await measureNearWords(near);
+      expect(person.container.querySelector("[data-node-more]")).toBeNull();
+    } finally {
+      person.unmount();
+    }
+  } finally {
+    near.restore();
+    restore();
+  }
+});
+
+/** 3,000 words, which run 400 lines of 24 px where they are drawn whole. */
+const LONG_WORDS = Array.from({ length: 3000 }, (_unused, at) => `word${at + 1}`).join(" ");
+
+/**
+ * What a row in view draws in the commit that draws it from `next`, before the page is painted:
+ * the row is drawn from `first` and measured as its coming near measures it, then, if `relaidOut`
+ * is given, laid out again by it and measured again as it stands in view, and then drawn from
+ * `next` with every animation frame held, so none runs. `words` is how tall the browser lays a
+ * row's words out (`layOut`). `cutBefore` is whether the row was cut before `next` was drawn.
+ */
+async function redrawnInView({
+  first,
+  next,
+  relaidOut,
+  words,
+}: {
+  readonly first: TreeNode;
+  readonly next: TreeNode;
+  readonly relaidOut?: () => void;
+  readonly words: (element: HTMLElement) => number;
+}): Promise<{ cutBefore: boolean; maxHeight: string | undefined; more: string | undefined }> {
+  const restore = layOut(9600, words);
+  const near = installIntersectionObserver();
+  try {
+    const row = renderRow(first, { body: false });
+    try {
+      await measureNearWords(near);
+      if (relaidOut !== undefined) {
+        relaidOut();
+        await measureNearWords(near);
+      }
+      const cutBefore = row.container.querySelector("[data-node-more]") !== null;
+      const frames: FrameRequestCallback[] = [];
+      const frame = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+        frames.push(callback);
+        return frames.length;
+      });
+      try {
+        await act(async () => {
+          row.redraw(next);
+        });
+        return {
+          cutBefore,
+          maxHeight: row.container.querySelector<HTMLElement>("[data-node-words]")?.style.maxHeight,
+          more: row.container.querySelector("[data-node-more]")?.textContent ?? undefined,
+        };
+      } finally {
+        frame.mockRestore();
+      }
+    } finally {
+      row.unmount();
+    }
+  } finally {
+    near.restore();
+    restore();
+  }
+}
+
+// Decision 263: a row in view is cut before the page paints it, also where its words arrive
+// after the row. A statement is drawn from its document's blocks before the coverage read
+// brings its words, so its row mounts in view with none: the mount measures it whole, and the
+// batch its coming near starts holds it in view at that length. The commit that brings its words
+// measures it again as one that mounts, and it is drawn cut with no animation frame run. CI run
+// 44547033390 caught it otherwise at 390 px: the words were drawn whole, 472 px tall, and stayed
+// whole for the 59 frames recorded after.
+test("a row in view whose words arrive after it is drawn cut before the page is painted", async () => {
+  const statement = { id: "spec#b-r1", type: "requirement" } as const;
+  const drawn = await redrawnInView({
+    first: node({ ...statement, text: "" }),
+    next: node({ ...statement, text: LONG_WORDS, tree: displayTree(LONG_WORDS) }),
+    // Words not drawn yet run no height; drawn, they run 400 lines of 24 px.
+    words: (element) => ((element.textContent ?? "").trim() === "" ? 0 : 9600),
+  });
+  expect(drawn.cutBefore, "a row with no words was cut").toBe(false);
+  expect(drawn.more, "the words that arrived were drawn whole in view").toBe(
+    `${CONTROL_LABELS.read_more} · 2,955 ${CONTROL_LABELS.read_more_words}`
+  );
+  expect(drawn.maxHeight).toBe("144px");
+});
+
+// Decision 261: a row in view keeps its length unless it draws other words. A new comment on the
+// issue adds an address to the names read, which then reads under a key of its own, so every
+// block row drawn from that read takes a new reading of the same words (`tree-drafts.ts`'s
+// `treeOf`). A row measured whole, whose words then run past the cut, as a narrower width runs
+// them, is held whole in view by the batch that measures it again; a new reading of the same
+// words draws nothing new, so the row stays whole, with no animation frame run.
+test("a row held whole in view stays whole when a later read draws the same words anew", async () => {
+  const statement = { id: "spec#b-r1", text: LONG_WORDS, type: "requirement" } as const;
+  // The server reads one text into one tree (`pmdoc.DisplayJSON`), where the page's own parse
+  // gives each block a new id, so the later read's answer is a copy of the first.
+  const reading = displayTree(LONG_WORDS);
+  // Five lines of 24 px where the row is first measured, which six lines hold whole.
+  let run = 120;
+  const drawn = await redrawnInView({
+    first: node({ ...statement, tree: reading }),
+    next: node({ ...statement, tree: structuredClone(reading) }),
+    // The words now run 400 lines, and the batch holds the row in view at its length.
+    relaidOut: () => {
+      run = 9600;
+    },
+    words: () => run,
+  });
+  expect(drawn.cutBefore, "the batch cut a row in view").toBe(false);
+  expect(drawn.more, "a new reading of the same words cut the row held whole in view").toBe(
+    undefined
+  );
+  expect(drawn.maxHeight).toBe("");
+});
+
+// issue page decision 350 and G's clamp: a reference in a row's words takes its name after the
+// row was first drawn and measured - the page's batched read answers last - and its name can run
+// the words longer or shorter than the words its author wrote. The row measures its cut again,
+// as it does for words of another value (`useClamp`), in the commit the name lands in, before the
+// page is painted: a row measured whole in view whose words the name runs past six lines is drawn
+// cut with "more" under it, rather than run past its room under the length measured for the
+// words written. With no animation frame run, only that commit's own measure can cut it.
+test("a row whose reference takes its name after it is measured is measured again", async () => {
+  const address = "dispatch://CORE-1/spec#b-r1";
+  const text = `${LONG_WORDS} Read ${address} first.`;
+  const said = node({ id: "message-1", text, tree: readingOf(text), type: "message" });
+  const planner: Author = { kind: "agent", name: "Planner", reader: false };
+  // The words with the address as written lay out five lines of 24 px, which six lines hold
+  // whole; with its name in its place they lay out 400.
+  const restore = layOut(9600, (element) =>
+    (element.textContent ?? "").includes("Draw the rows") ? 9600 : 120
+  );
+  const near = installIntersectionObserver();
+  try {
+    const row = renderRow(said, {
+      author: planner,
+      body: false,
+      published: publishedNames(new Map(), { asked: [address] }),
+    });
+    try {
+      await measureNearWords(near);
+      const words = () => row.container.querySelector<HTMLElement>("[data-node-words]");
+      expect(words()?.textContent, "the address was not drawn as written").toContain(address);
+      expect(
+        row.container.querySelector("[data-node-more]"),
+        "the words written were cut"
+      ).toBeNull();
+      const frames: FrameRequestCallback[] = [];
+      const frame = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+        frames.push(callback);
+        return frames.length;
+      });
+      try {
+        await act(async () => {
+          row.publish(publishedNames(new Map([[address, "Draw the rows"]])));
+        });
+        expect(words()?.textContent).toContain("Read Draw the rows first.");
+        expect(
+          row.container.querySelector("[data-node-more]")?.textContent,
+          "the row was not measured again when the name ran its words past six lines"
+        ).toContain(CONTROL_LABELS.read_more);
+        expect(words()?.style.maxHeight).toBe("144px");
+      } finally {
+        frame.mockRestore();
+      }
+    } finally {
+      row.unmount();
+    }
+  } finally {
+    near.restore();
+    restore();
   }
 });
 
@@ -3456,192 +3563,6 @@ test("a focused row under the view row that stays is placed the step it is given
   } finally {
     scrollBy.mockRestore();
     document.documentElement.style.removeProperty("scroll-padding-top");
-  }
-});
-
-/** A focused row at `top`, placed by the page's rule and then by `step`, the placing step of a
- *  view of its own. */
-function FocusedRowPlacedBy({
-  step,
-  top,
-}: {
-  step: (element: HTMLElement) => void;
-  top: number;
-}): ReactNode {
-  const row = useRef<HTMLDivElement | null>(null);
-  useRowOnScreen(row, true, undefined, true, step);
-  return (
-    <div
-      data-placed=""
-      ref={(element) => {
-        row.current = element;
-        if (element !== null) element.getBoundingClientRect = () => new DOMRect(0, top, 320, 24);
-      }}
-    />
-  );
-}
-
-// Decision 373: a view whose own sticky heads stand under the band places its focused rows below
-// them by a step of its own, which the page's one rule runs on the row after it has placed it, as
-// the row takes the focus and again each time it grows: no second observer of the row's size
-// and no second tracking of its presses (the Spec view's `useOnScreenUnderHeads`).
-test("a row under its heads is placed on screen by the shared placing step", () => {
-  document.documentElement.style.setProperty("scroll-padding-top", "44px");
-  const sizes = installResizeObserver();
-  const placed: string[] = [];
-  const scrollBy = spyOn(window, "scrollBy").mockImplementation(() => {
-    placed.push("below what stays");
-  });
-  try {
-    const view = render(
-      <FocusedRowPlacedBy
-        step={(element) => placed.push(`step on ${element.hasAttribute("data-placed")}`)}
-        top={10}
-      />
-    );
-    expect(placed, "as the row took the focus").toEqual(["below what stays", "step on true"]);
-    expect(sizes.live(), "the observers of the row's size").toBe(1);
-    placed.length = 0;
-    sizes.resize();
-    expect(placed, "as the row grew").toEqual(["below what stays", "step on true"]);
-    view.unmount();
-  } finally {
-    scrollBy.mockRestore();
-    sizes.restore();
-    document.documentElement.style.removeProperty("scroll-padding-top");
-  }
-});
-
-/** Where the browser lays one part of `TallFocusedRow` out: its top and its height, in px. */
-type Laid = readonly [top: number, height: number];
-
-/** A focused row taller than the room, placed by the hook every row of the outline places itself
- *  with, and what such a row draws: a link in its words, a control in its editor's box, its line
- *  of acts with a control of the line's own, and under the line a link, as a phone draws the
- *  line of the tag, the author and the time there. Each is laid out where `laid` says, and the
- *  control in the editor's box where the link in the words is. */
-function TallFocusedRow({
-  laid,
-}: {
-  laid: Readonly<Record<"acts" | "row" | "under" | "words", Laid>>;
-}): ReactNode {
-  const row = useRef<HTMLDivElement | null>(null);
-  const press = useRowOnScreen(row, true);
-  const at =
-    ([top, height]: Laid) =>
-    (element: HTMLElement | null) => {
-      if (element !== null) element.getBoundingClientRect = () => new DOMRect(0, top, 320, height);
-    };
-  return (
-    <div
-      data-part="row"
-      onPointerDown={press}
-      ref={(element) => {
-        row.current = element;
-        at(laid.row)(element);
-      }}
-      role="treeitem"
-      tabIndex={-1}
-    >
-      <a data-part="words" href="https://example.com/notes" ref={at(laid.words)}>
-        the notes
-      </a>
-      <div {...{ [EDITOR_BOX_ATTRIBUTE]: "" }}>
-        <button data-part="editor" ref={at(laid.words)} type="button">
-          Bold
-        </button>
-      </div>
-      <p data-row-acts="" ref={at(laid.acts)}>
-        <button data-part="acts" ref={at(laid.acts)} type="button">
-          {CONTROL_LABELS.copy_reference}
-        </button>
-      </p>
-      <a data-part="under" href="https://example.com/child" ref={at(laid.under)}>
-        CORE-2
-      </a>
-    </div>
-  );
-}
-
-// R25, WCAG 2.2's 2.4.11: a focused row taller than the room stands with its start at the band
-// and its end under the box at the foot, and holds its line of acts above the box, over its own
-// words. The browser scrolls a focused control only into the window, where the line or the box
-// still covers it. So a control of the row that takes the keyboard focus is scrolled until it
-// ends 8 px above the held line, or above the box alone where the row draws it after the line,
-// and never further than leaves its start below what stays at the top of the screen. happy-dom
-// lays nothing out, so each part stands where the case says: a band of 51 px, a box at the foot
-// of 56 px, and a line of acts of 36 px held at the box's top.
-test("a control that takes the keyboard focus under the held line of acts or the box at the foot is scrolled clear of them", async () => {
-  const user = userEvent.setup();
-  const root = document.documentElement;
-  root.style.setProperty("scroll-padding-top", "51px");
-  root.style.setProperty(FOOT_HEIGHT_PROPERTY, "56px");
-  const sizes = installResizeObserver();
-  const scrollBy = spyOn(window, "scrollBy").mockImplementation(() => {});
-  const floor = window.innerHeight - 56;
-  const draw = (words: Laid) =>
-    render(
-      <TallFocusedRow
-        laid={{
-          acts: [floor - 36, 36],
-          row: [59, floor + 120 - 59],
-          under: [floor + 40, 16],
-          words,
-        }}
-      />
-    );
-  /** What the page was scrolled by as `part` of `view` took the focus. Each move goes through
-   *  readers-place.ts's moveTheBox, which scrolls the page by (0, dy). */
-  const scrolledFor = (view: RenderResult, part: string): unknown[][] => {
-    scrollBy.mockClear();
-    act(() => view.container.querySelector<HTMLElement>(`[data-part="${part}"]`)?.focus());
-    return scrollBy.mock.calls;
-  };
-  try {
-    // The link's last 30 px stand under the held line, which starts 36 px above the box.
-    const covered = draw([floor - 30, 24]);
-    expect(scrolledFor(covered, "words"), "a link under the held line").toEqual([[0, 30 + 8]]);
-    expect(scrolledFor(covered, "acts"), "a control of the held line itself").toEqual([]);
-    expect(scrolledFor(covered, "under"), "a link after the line, under the box").toEqual([
-      [0, 56 + 8],
-    ]);
-    expect(scrolledFor(covered, "editor"), "a control in the row's editor box").toEqual([]);
-    expect(scrolledFor(covered, "row"), "the row itself").toEqual([]);
-
-    // The row is placed again as it grows, with its start back at the band's 51 px plus 8: the
-    // link that holds the focus is brought clear of the line once more.
-    act(() => covered.container.querySelector<HTMLElement>('[data-part="words"]')?.focus());
-    scrollBy.mockClear();
-    sizes.resize();
-    const placedAgain: unknown[][] = scrollBy.mock.calls;
-    expect(placedAgain, "the row placed again as it grew").toEqual([
-      [0, 59 - 8],
-      [0, 30 + 8],
-    ]);
-
-    // A press inside the row is held: a scroll would move what the pointer went down on.
-    const row = covered.container.querySelector<HTMLElement>('[data-part="row"]');
-    if (row === null) throw new Error("the row is not drawn");
-    await user.pointer({ keys: "[MouseLeft>]", target: row });
-    expect(scrolledFor(covered, "words"), "while a press is held").toEqual([]);
-    await user.pointer({ keys: "[/MouseLeft]" });
-    covered.unmount();
-
-    // A link that ends where the held line starts is clear of it already.
-    const clear = draw([floor - 60, 24]);
-    expect(scrolledFor(clear, "words"), "a link above the held line").toEqual([]);
-    clear.unmount();
-
-    // A block that starts 9 px below the band and ends under the box is taller than the room:
-    // it is scrolled to the band and no further.
-    const tall = draw([60, floor + 100 - 60]);
-    expect(scrolledFor(tall, "words"), "a block taller than the room").toEqual([[0, 9]]);
-    tall.unmount();
-  } finally {
-    scrollBy.mockRestore();
-    sizes.restore();
-    root.style.removeProperty(FOOT_HEIGHT_PROPERTY);
-    root.style.removeProperty("scroll-padding-top");
   }
 });
 

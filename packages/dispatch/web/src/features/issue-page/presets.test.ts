@@ -8,7 +8,8 @@ import type { TreeNode } from "./issue-tree";
 import { NODE_TYPE_NAMES, type NodeType, type Preset } from "./page-words";
 import { filterSignals, isFilter, presetView } from "./presets";
 import { parentLinkWords } from "./projection-fixture";
-import { type DrawnRow, treeRows } from "./tree-fold";
+import { type DrawnRow, NOTHING_OPENED, treeRows } from "./tree-fold";
+import { everythingOpened } from "./tree-keys";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -16,7 +17,7 @@ beforeAll(async () => {
 
 /**
  * The page with no filter on and the four filters as views of the one tree: with no filter on
- * the whole tree, every level drawn; under a filter its own kinds as rows and no other, each
+ * the whole tree, folded to the frontier; under a filter its own kinds as rows and no other, each
  * other parent a line on its child's row.
  */
 
@@ -54,16 +55,18 @@ function statement(
   return node(id, "requirement", children, { statement: true, ...extra });
 }
 
-/** The ids of every row drawn, in reading order. */
+/** The ids of every row drawn, in reading order; a branch's own row reads as `more:<id>`. */
 function idsOf(rows: readonly DrawnRow[]): string[] {
-  return rows.map((row) => row.node.id);
+  return rows.map((row) => (row.kind === "deeper" ? `more:${row.of.id}` : row.node.id));
 }
 
-/** The rows the page draws for `preset` under `query`: every branch of the view open, which is
- *  the fold `IssueTree.tsx` draws, and the issue's own row dropped where the view draws none. */
+/** The rows the page draws for `preset` under `query`: a filtered view with every branch it kept
+ *  open, which is the fold `IssueTree.tsx` draws, and the issue's own row dropped where the view
+ *  draws none. Each row reads as its id and its depth. */
 function drawn(root: TreeNode, preset: Preset, query = ""): string[] {
   const view = presetView(root, preset, query);
-  const rows = treeRows(view.root);
+  const fold = view.filtering ? everythingOpened(view.root) : NOTHING_OPENED;
+  const rows = treeRows(view.root, fold);
   return idsOf(view.rootRow ? rows : rows.slice(1));
 }
 
@@ -117,9 +120,10 @@ function issue(): TreeNode {
   ]);
 }
 
-test("with no filter on the view is the whole tree, every level drawn", () => {
+test("with no filter on the view is the whole tree, folded to the frontier", () => {
   const root = issue();
   const view = presetView(root, "conversation", "");
+  expect(view.filtering).toBe(false);
   expect(view.rootRow).toBe(true);
   // Exactly the fold the page draws with nothing narrowing it.
   expect(drawn(root, "conversation")).toEqual(idsOf(treeRows(root)));
@@ -139,61 +143,10 @@ test("with no filter on the spec's memo callout is no row, unless the address na
   ]);
 });
 
-// One render of the page asks for the same view of the same tree from several of its parts, so
-// the view is made once for the arguments that make it (`presetView`): each argument that changes
-// the view still gets the view of its own, however the views were asked for before it.
-test("a view of one tree is made once for its arguments, and each argument that changes it asks another", () => {
-  const root = issue();
-  const rows = (view: { root: TreeNode }) => idsOf(treeRows(view.root));
-  const spec = presetView(root, "spec", "");
-  expect(presetView(root, "spec", "")).toBe(spec);
-  expect(presetView(root, "spec", "  ")).toBe(spec);
-  expect(presetView(root, "plan", "")).not.toBe(spec);
-
-  // The words are read as the view reads them: without case or the spaces around them.
-  const found = presetView(root, "spec", "B-R1");
-  expect(presetView(root, "spec", " b-r1 ")).toBe(found);
-  expect(rows(found)).toEqual(["CORE-1", "spec#b-r1"]);
-  expect(rows(found)).not.toEqual(rows(spec));
-
-  // Two sets of named nodes of one size are two views, and one set in two orders is one.
-  const comment = presetView(root, "spec", "", new Set(["comment-1"]));
-  const question = presetView(root, "spec", "", new Set(["ask-2"]));
-  expect(rows(comment)).toContain("comment-1");
-  expect(rows(comment)).not.toContain("ask-2");
-  expect(rows(question)).toContain("ask-2");
-  expect(rows(question)).not.toContain("comment-1");
-  const both = presetView(root, "spec", "", new Set(["comment-1", "ask-2"]));
-  expect(presetView(root, "spec", "", new Set(["ask-2", "comment-1"]))).toBe(both);
-  expect(rows(both)).toEqual(expect.arrayContaining(["comment-1", "ask-2"]));
-
-  // The memo is an argument of the view too.
-  const memo = node("spec#b-summary", "callout");
-  const withMemo = node("CORE-1", "issue", [memo, node("ask-1", "ask")]);
-  expect(rows(presetView(withMemo, "conversation", ""))).toEqual([
-    "CORE-1",
-    "spec#b-summary",
-    "ask-1",
-  ]);
-  expect(rows(presetView(withMemo, "conversation", "", new Set(), memo.id))).toEqual([
-    "CORE-1",
-    "ask-1",
-  ]);
-
-  // Another tree is another view, whatever was asked of this one.
-  const other = node("CORE-2", "issue", [statement("spec#b-r9")]);
-  expect(rows(presetView(other, "spec", ""))).toEqual(["CORE-2", "spec#b-r9"]);
-
-  // A tree kept in view of many words a reader typed draws the same after the earliest of them
-  // are no longer held.
-  for (let at = 0; at < 100; at++) presetView(root, "spec", `words ${at}`);
-  expect(presetView(root, "spec", "")).toEqual(spec);
-  expect(presetView(root, "spec", "b-r1")).toEqual(found);
-});
-
 test("a filter by words with no filter on opens the path down to what it matched", () => {
   const root = issue();
   const view = presetView(root, "conversation", "b-t2");
+  expect(view.filtering).toBe(true);
   expect([...view.context]).toEqual(["comment-1", "CORE-1"]);
   expect(drawn(root, "conversation", "b-t2")).toEqual(["CORE-1", "comment-1", "plan#b-t2"]);
 });
@@ -253,20 +206,37 @@ test("Decisions draws the asks and decisions, a decision under its ask and anoth
 test("a node the address names is drawn whatever the filter", () => {
   const root = issue();
   const view = presetView(root, "spec", "", new Set(["comment-1"]));
-  expect(idsOf(treeRows(view.root)).slice(1)).toEqual(["spec#b-r1", "spec#b-r2", "comment-1"]);
+  expect(idsOf(treeRows(view.root, everythingOpened(view.root))).slice(1)).toEqual([
+    "spec#b-r1",
+    "spec#b-r2",
+    "comment-1",
+  ]);
   // It is drawn and not counted: the count is the filter's own kind.
   expect(view.matches).toBe(2);
 });
 
-test("each filter's signal is its count and nothing more", () => {
+test("each filter's signal is its count, with what of it asks something of the reader", () => {
   expect(filterSignals(issue(), "")).toEqual({
-    decisions: { count: 4 },
+    decisions: { count: 4, flag: { count: 1, word: "to_review" } },
     plan: { count: 2, unit: "steps" },
     spec: { count: 2 },
-    verification: { count: 1 },
+    verification: { count: 1, flag: { count: 1, word: "failing" } },
   });
   // A filter by words narrows every count with it.
   expect(filterSignals(issue(), "b-t2").plan.count).toBe(1);
+});
+
+// R35: "to review" counts the review list alone. A decision that waits and is tied to no
+// statement keeps its state word and is in no count of what waits on the reader.
+test("a waiting decision outside the review list is not counted as to review", () => {
+  const root = node("CORE-1", "issue", [
+    node("decision-1", "decision", [], { state: "waiting_review", waiting: true }),
+    node("decision-2", "decision", [], { state: "waiting_review" }),
+  ]);
+  expect(filterSignals(root, "").decisions).toEqual({
+    count: 2,
+    flag: { count: 1, word: "to_review" },
+  });
 });
 
 // R2, R9: a person's decision is the answered question itself, so no decision node restates it,

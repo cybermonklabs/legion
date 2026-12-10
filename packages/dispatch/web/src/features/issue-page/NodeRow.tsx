@@ -1,27 +1,30 @@
+import { replaceEqualDeep } from "@tanstack/react-query";
 import {
   type CSSProperties,
-  Fragment,
   type ReactNode,
   type RefObject,
+  useCallback,
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
 } from "react";
+import { Link } from "react-router-dom";
 
 import type { Artifact } from "../../api/types";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
-  pageControlGap,
-  pageControlHeight,
-  pageControlHitArea,
   pageFailedText,
   pageFocusedRow,
+  pageFoldedHalo,
   pageGuideLineBg,
   pageKindBullet,
   pageKindTag,
   pageOwnWordsRule,
   pagePathRing,
+  pagePathRingFolded,
   pagePointRing,
+  pagePointRingFolded,
   pageRowAct,
   pageRowActs,
   pageRowOption,
@@ -29,7 +32,7 @@ import {
   pageWordsText,
 } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
-import { moveTheBox, moveTheScroll } from "../doc/readers-place";
+import { moveTheScroll } from "../doc/readers-place";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { EditedMark } from "../refs/PostMarks";
@@ -41,19 +44,17 @@ import { namesBlockByLine, useKnownReferences } from "../refs/reference-names";
 import { parseNodeReference, referenceHref } from "../refs/routes";
 import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
 import { agentRoleWord } from "./agent-role";
+import { type Clamp, clampRedrawn, sameClamp, watchClamp } from "./clamp-measurer";
 import type { PointMark } from "./current-point";
 import { DecisionActions } from "./DecisionActions";
 import { useDocumentStage } from "./document-stage";
 import { chipName } from "./first-line";
 import { ChildIssueFacts, ChildIssueTag } from "./IssueChildren";
-import { FoldMark } from "./IssueContents";
-import { IssueLink as Link } from "./IssueLink";
-import { bringOnScreen, CLEARANCE, FOOT_HEIGHT_PROPERTY } from "./identity-block";
+import { bringOnScreen } from "./identity-block";
 import { isStatement, type NodeAnswer, type NodeChip, type TreeNode } from "./issue-tree";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import { NodeFacts } from "./NodeFacts";
 import { NodeGlyph } from "./NodeGlyph";
-import { EDITOR_BOX_ATTRIBUTE } from "./node-caret";
 import { DeletedLine, FirstLine, NodeParentLine } from "./node-line";
 import { chipWords, documentWord } from "./node-row-chip";
 import { shortDay } from "./node-time";
@@ -72,13 +73,9 @@ import {
   NODE_TYPE_NAMES,
   type NodeType,
   nodeStateWord,
-  PLAN_WORDS,
 } from "./page-words";
 import { RowText, useOutOfTabOrder } from "./RowText";
-import { abortOnReaderAct } from "./reader-acts";
 import { titleReading } from "./statement-rules";
-import { useOpeningFocus } from "./tree-focus";
-import { indentOf } from "./tree-fold";
 
 /**
  * One row of the issue's outline, and the body it opens on focus (R1, R6, R9, R34, and the
@@ -96,16 +93,19 @@ import { indentOf } from "./tree-fold";
  * node the model holds no author for draws none on its row, and an agent is named by its role's
  * word: the body says "Author unknown", and gives an agent's whole title (rulings 5 and 6).
  *
- * A drawn row draws its node's words whole, with no limit of lines (ruling 1). A folded branch
- * is the one place a row draws a single line (R1): its first line, cut at a word by
+ * A drawn row draws its node's words whole (ruling 1). An agent's words, of every kind, and an
+ * answered question are cut at six lines where more than 20 words would be hidden, and
+ * "more · N words" opens the rest in place; a row of pictures the sixth line crosses is drawn
+ * whole, and a person's words and a question that waits on the reader are never cut. A folded
+ * branch is the one place a row draws a single line (R1): its first line, cut at a word by
  * `firstLineOf`, and how many nodes it holds; its focus draws its words whole and keeps the
  * count after them.
  *
  * The body is drawn for the focused row, for a row pinned open, and while the cycle key opens
- * every body: it adds what the row does not carry - an option's own words, who made it where the
- * row does not say, the facts, what the coverage read counts, the gaps in full, Keep and Change -
- * and the control that keeps it open (R6). The focus opens it, never the pointer, and no element
- * of the row carries a `title`.
+ * every body: it adds what the row does not carry - the rest of a cut text, an option's own
+ * words, who made it where the row does not say, the facts, what the coverage read counts, the
+ * gaps in full, Keep and Change - and the control that keeps it open (R6). The focus opens it,
+ * never the pointer, and no element of the row carries a `title`.
  *
  * The row is a `treeitem` of the tree's one tab stop: the focused row is the only row that takes
  * the focus, and nothing inside a row takes any, so Tab from outside enters the tree once and
@@ -137,17 +137,14 @@ export function NodeRow({
   onFocus,
   onPin,
   onToggle,
-  ownAbove = 0,
   ownAnswer,
   pinned,
   placesItself,
   report,
   rowKey,
-  statementNumbers,
   tabStop,
   tabStops = false,
   threadRead,
-  trailUnderWords = false,
 }: {
   /** The name of the person whose answer this ask carries (`AgentText.author`), where it
    *  carries one. */
@@ -197,11 +194,6 @@ export function NodeRow({
   onFocus: () => void;
   onPin: () => void;
   onToggle: () => void;
-  /** How many rows on the path down to this one draw the reader's own words, each on R34's
-   *  second left edge (`pageOwnWordsRule`'s 10 px): the row stands that much further right, so
-   *  its words start one indent right of its parent's words, as every child's do (dispatch://
-   *  INFRA-6968's design part 5.1). None unless the tree passes it. */
-  ownAbove?: number;
   /** Whether the answer this ask carries is the reader's own, which carries the ink rule. */
   ownAnswer: boolean;
   pinned: boolean;
@@ -218,10 +210,6 @@ export function NodeRow({
   /** What tells this row from every other, including another placement of the same node
    *  (`rowKeyOf`): the row the caret was taken from is found by it (`useNodeEditing.ts`). */
   rowKey: string;
-  /** Each statement of the issue by its address, with its number in the whole tree
-   *  (`spec-index.ts`'s `statementNumbers`): the row's line of other parents names a statement
-   *  by its number, as Spec draws it. Without it each is named as a chip. */
-  statementNumbers?: ReadonlyMap<string, number>;
   /** Whether this row is the tree's one tab stop: the focused row, or the tree's first row
    *  before the reader has touched it. */
   tabStop: boolean;
@@ -231,75 +219,80 @@ export function NodeRow({
   /** The thread whose newest write this row draws, which a dwell on the row marks read in the
    *  reader's Inbox (`outline-thread-read.tsx`). */
   threadRead?: ThreadMark;
-  /** Whether the row draws its trail as one line of its own under its words, rather than at
-   *  their end: its size, the parent the view draws as no row, its other parents, what it points
-   *  at and its gaps, one line of links that wraps, and a row of the first level stands 16 px
-   *  from the row above it with a line between them (Plan's Steps, dispatch://INFRA-6968's
-   *  design part 5.5). A plan task's size is "No estimate", since the model holds none. False
-   *  unless the tree passes it. */
-  trailUnderWords?: boolean;
 }): ReactNode {
   const row = useRef<HTMLDivElement | null>(null);
+  const words = useRef<HTMLDivElement | null>(null);
   const stage = useDocumentStage(editing);
   // Where the reader writes: a row's Reply and an open question's Answer set it (R16).
   const writer = useOutlineWriter();
   // A comment or a message its author deleted keeps its row, and draws the deleted line where
   // its words stood (INFRA-1523, R3).
   const deleted = postDeletion({ deleted_at: node.deletedAt, deleted_by: node.deletedBy });
-  const own = isOwnTurn(author.reader, node);
+  // The reader's own words: a turn a person wrote who is the reader (R34). An ask, a block or a
+  // decision is not a turn, so its words are never the reader's here, whoever asked it.
+  const own = author.reader && (node.type === "comment" || node.type === "message");
   const tone = context ? "context" : toneOf(node, author.kind);
   // A folded branch draws one line and its count (R1); its focus draws its words whole.
   const collapsed = expanded === false;
   const oneLine = collapsed && !body;
+  // The prototype's `CUT_LINES`: an agent's words and an answered question may be cut, the
+  // reader's own words and a question waiting on the reader never are (ruling 1). An agent's
+  // words are every kind's - a statement, a check, a plan task, a decision and a result, which an
+  // agent's document or run holds, as much as its comment - so a twenty-line statement opens on
+  // six lines in every view (ruling 6). A person's words, the issue's own and a child's title
+  // are drawn whole.
+  const cuttable =
+    !oneLine &&
+    editing === undefined &&
+    (node.type === "ask"
+      ? node.state === "answered" && !node.waiting
+      : author.kind !== "person" && node.type !== "issue" && node.type !== "child_issue");
+  // What `RowText` draws the words from: a later read that brings other words - a statement's,
+  // which its document's blocks draw before the coverage read brings them - draws them cut, and
+  // one that brings the same words in new objects leaves the row as it stands (`useClamp`).
+  const clamp = useClamp(words, cuttable, node.tree ?? node.text);
+  // A reference in the words takes its name after they are first drawn - the page's batched
+  // read answers last, and a party's own read after it - and its words can run longer or shorter
+  // than the words written: the row measures its cut again, as for words of another value
+  // (`useClamp`), so no word is cut short of the room or drawn past it (issue page decision 350).
+  const redrawn = useCallback(() => {
+    const element = words.current;
+    if (cuttable && element !== null) clampRedrawn(element);
+  }, [cuttable]);
+  const [opened, setOpened] = useState(false);
+  const clamped = clamp !== undefined && !opened && !body;
 
   const press = useRowOnScreen(row, focused, BELOW_WHAT_STAYS, placesItself);
 
-  const depth = indentOf(level);
-  // How many nodes a folded branch holds: a quiet button at the end of its one line, and after
-  // its words once its focus or its pin draws them whole, which opens the row (design part 5.1):
-  // "3 rows inside". It is the page's control, 28 px tall with a mouse and 36 px by touch with
-  // its 44 px hit area, and gives back above and below what it is taller than the words' 24 px
-  // line, so the line does not grow.
+  const depth = level - 1;
+  // How many nodes a folded branch holds: on its one line, and after its words once its focus
+  // or its pin draws them whole, so the reader still knows what the fold hides (R1).
   const count =
     folded === undefined ? null : (
-      <button
-        className={`-my-0.5 inline-flex items-center font-medium whitespace-nowrap underline decoration-page-hair underline-offset-[3px] any-pointer-coarse:-my-1.5 ${pageControlHeight} ${pageControlHitArea} ${pageQuietText}`}
-        data-node-count=""
-        onClick={onToggle}
-        onMouseDown={(event) => event.preventDefault()}
-        tabIndex={tabStops ? undefined : -1}
-        type="button"
-        {...pageChrome}
-      >
-        {/* One run of text: the control is a flex box, which would lay the count's own span
-            and the words after it out as two boxes side by side. */}
-        <span>
-          <span {...authorText}>{folded.toLocaleString()}</span>{" "}
-          {folded === 1 ? CONTROL_LABELS.folded_row : CONTROL_LABELS.folded_rows}
-        </span>
-      </button>
+      <span className="whitespace-nowrap" data-node-count="" {...pageChrome}>
+        <span {...authorText}>{folded.toLocaleString()}</span>{" "}
+        {folded === 1 ? CONTROL_LABELS.folded_row : CONTROL_LABELS.folded_rows}
+      </span>
     );
   const edges = node.alsoUnder.length > 0 || node.chips.length > 0 || node.gaps.length > 0;
   // The node's ties, its gap words and a focused branch's count, at the end of its words, on
   // their line, as the prototype's `.trail` stands inside its `.body` (ruling 5). Where the words
-  // are being edited, they stand under them instead, so the editor never hides one. By touch a
-  // line of them that wraps stands 20 px under the one above it, so the 36 px chips of two lines
-  // stand 8 px apart and their 44 px hit areas meet and do not overlap (design part 4).
+  // are cut, or being edited, they stand under them instead, beside the control that opens the
+  // rest, so a cut never hides one.
   const trail =
     !edges && count === null ? null : (
       <span
-        className={`${trailUnderWords ? "" : "ml-1.5 "}inline-flex max-w-full flex-wrap items-baseline gap-x-2 align-baseline text-xs leading-6 any-pointer-coarse:gap-y-5 ${pageQuietText}`}
+        className={`ml-1.5 inline-flex max-w-full flex-wrap items-baseline gap-x-2 align-baseline text-xs leading-6 ${pageQuietText}`}
         data-node-trail=""
       >
         {count}
-        {edges ? (
-          <NodeEdges node={node} statementNumbers={statementNumbers} tabStops={tabStops} />
-        ) : null}
+        {edges ? <NodeEdges node={node} tabStops={tabStops} /> : null}
       </span>
     );
-  const trailInWords = editing === undefined && !trailUnderWords;
-  // Under Plan's Steps a task's size opens its line, which the model holds none of.
-  const sized = trailUnderWords && node.type === "plan_task";
+  const trailInWords = !clamped && editing === undefined;
+  // "more · N words" opens the rest of a cut text, and closes it again; a body draws the words
+  // whole, so a row whose body is open draws no such control (ruling 1).
+  const more = clamp !== undefined && !body;
   return (
     <div
       // The conversation's current point (R12), named by the screen reader's own words for the
@@ -307,17 +300,7 @@ export function NodeRow({
       aria-current={current === "here" ? CURRENT_POINT : undefined}
       aria-expanded={expanded}
       aria-level={level}
-      // The row's indent (design part 5.1): 16 px a level in an outline column under 480 px and
-      // 24 px from 480 px (`--row-step`, read off the tree's own width, `IssueTree.tsx`'s
-      // container), six levels at most (`indentOf`), and the 10 px of R34's second left edge for
-      // each of the reader's own rows above it (`ownAbove`). Under each row 4 px with a mouse, so
-      // its last line stands 8 px above the next row's first; and by touch 8 px under its box,
-      // whose first line its card centres in 36 px (below), so two rows' 36 px fold controls
-      // stand 8 px apart and their 44 px hit areas meet and do not overlap (design part 4). A
-      // row of the first level stands 8 px further down, and under Plan's Steps 16 px from the
-      // row above with a line between, as the group the row heads does (`TreeRows.tsx`'s
-      // `GROUP_APART` and `STEP_APART`), so it takes no space above it of its own.
-      className="relative min-w-0 pb-1 pl-[calc(var(--row-depth)*var(--row-step)+var(--own-above)*10px)] outline-none [--row-step:16px] any-pointer-coarse:pb-2 @min-[480px]:[--row-step:24px]"
+      className="relative min-w-0 pl-[calc(var(--row-depth)*23px)] outline-none max-[761px]:pl-[calc(var(--row-depth)*17px)]"
       data-current-point={current}
       data-editable={editable ? "" : undefined}
       data-folded-count={folded}
@@ -332,33 +315,28 @@ export function NodeRow({
       onPointerDown={press}
       ref={row}
       role="treeitem"
-      style={{ "--own-above": ownAbove, "--row-depth": depth } as CSSProperties}
+      style={{ "--row-depth": depth } as CSSProperties}
       tabIndex={tabStop ? 0 : -1}
       // A dialog opened from one of the row's acts, which go as the row loses the focus to it,
       // gives the focus back to the row as it closes (decision 396).
       {...{ [DIALOG_RETURN_ATTRIBUTE]: "" }}
     >
-      {/* One faint guide per level above the row, each at the middle of that level's bullet,
-          one indent apart (`--row-step`), 9 px into a level of an 18 px bullet column, 8 px into
-          one of 16 px on a phone, and by touch 18 px in, the middle of the bullet's 36 px
-          column. The rows stand one under another, the space under each inside it, so a
-          level's guides join into one line down its whole branch. */}
+      {/* One faint guide per level above the row, each at the middle of that level's bullet
+          (the prototype's `.tn > .kids`, 9 px into a level 23 px wide, and 8 px into one 17 px
+          wide on a phone). The rows stand one under another, so a level's guides join into one
+          line down its whole branch. */}
       {Array.from({ length: depth }, (_unused, guide) => (
         <span
           aria-hidden="true"
-          className={`absolute inset-y-0 w-px left-[calc(var(--guide)*var(--row-step)+9px)] max-[761px]:left-[calc(var(--guide)*var(--row-step)+8px)] any-pointer-coarse:left-[calc(var(--guide)*var(--row-step)+18px)] max-[761px]:any-pointer-coarse:left-[calc(var(--guide)*var(--row-step)+18px)] ${pageGuideLineBg}`}
+          className={`absolute inset-y-0 w-px left-[calc(var(--guide)*23px+9px)] max-[761px]:left-[calc(var(--guide)*17px+8px)] ${pageGuideLineBg}`}
           // biome-ignore lint/suspicious/noArrayIndexKey: a guide is its level and nothing else.
           key={guide}
           style={{ "--guide": guide } as CSSProperties}
         />
       ))}
-      {/* By touch the card takes 6 px above and below its first line, so a row of one line is
-          36 px tall, its fold control's box (`NODE_ROW_LAYOUT.foldControl`). */}
-      <div
-        className={`${NODE_ROW_LAYOUT.box} any-pointer-coarse:py-1.5 ${focused ? pageFocusedRow : ""}`}
-        data-node-card=""
-      >
+      <div className={`${NODE_ROW_LAYOUT.box} ${focused ? pageFocusedRow : ""}`} data-node-card="">
         <Bullet
+          collapsed={collapsed}
           current={current}
           expanded={expanded}
           foldable={foldable}
@@ -390,8 +368,10 @@ export function NodeRow({
             <div
               className={`relative text-[15px] leading-6 ${
                 context ? pageQuietText : own ? pageInkText : pageWordsText
-              }`}
+              } ${clamped ? "overflow-clip" : ""}`}
               data-node-words=""
+              ref={words}
+              style={clamped ? { maxHeight: clamp.height } : undefined}
             >
               {editing !== undefined ? (
                 <div className="flex min-w-0 flex-col" ref={stage} {...authorText} />
@@ -403,6 +383,7 @@ export function NodeRow({
                 <RowText
                   focused={focused}
                   markdown={node.text}
+                  onRedrawn={redrawn}
                   source={node.source}
                   tabStops={tabStops}
                   tree={node.tree}
@@ -417,28 +398,27 @@ export function NodeRow({
                 </p>
               )}
               {trailInWords ? trail : null}
+              {clamped && !clamp.pictures ? (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-[linear-gradient(transparent,var(--color-page-paper))]"
+                />
+              ) : null}
             </div>
           )}
-          {trailUnderWords ? (
-            sized || node.parentLine !== undefined || (!oneLine && trail !== null) ? (
-              <div
-                className={`mt-1 flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs leading-6 any-pointer-coarse:gap-y-5 ${pageQuietText}`}
-                data-node-trail-line=""
-              >
-                {sized ? (
-                  <span data-node-size="" {...pageChrome}>
-                    {PLAN_WORDS.no_estimate}
-                  </span>
-                ) : null}
-                {node.parentLine === undefined ? null : (
-                  <NodeParentLine line={node.parentLine} standalone tabStops={tabStops} />
-                )}
-                {oneLine ? null : trail}
-              </div>
-            ) : null
-          ) : oneLine || trailInWords || trail === null ? null : (
-            <p className="flex min-w-0 flex-wrap items-baseline">{trail}</p>
-          )}
+          {more || (!oneLine && !trailInWords && trail !== null) ? (
+            <p className="flex min-w-0 flex-wrap items-baseline">
+              {more ? (
+                <MoreWords
+                  hidden={clamp.hidden}
+                  onToggle={() => setOpened((held) => !held)}
+                  opened={opened}
+                  tabStops={tabStops}
+                />
+              ) : null}
+              {trailInWords ? null : trail}
+            </p>
+          ) : null}
           {node.options === undefined || oneLine ? null : (
             <NodeOptions body={body} node={node} tabStops={tabStops} writer={writer} />
           )}
@@ -452,9 +432,8 @@ export function NodeRow({
             />
           )}
           {/* Under a filter, the node's parent where the filter draws it as no row: one line,
-              its kind's word and its first line (R2, R1's first-line rule), in the trail's own
-              line where the row draws one. */}
-          {node.parentLine === undefined || trailUnderWords ? null : (
+              its kind's word and its first line (R2, R1's first-line rule). */}
+          {node.parentLine === undefined ? null : (
             <NodeParentLine line={node.parentLine} tabStops={tabStops} />
           )}
           {body ? (
@@ -489,10 +468,9 @@ export function NodeRow({
   );
 }
 
-/** The bullet's box, as every row draws it, its dot centred in it, and itself centred in the
- *  bullet's column, so a box wider than the column stands over it evenly on each side. */
+/** The bullet's box, as every row draws it: 24 px tall, its dot centred in it. */
 const BULLET_BOX =
-  "col-start-1 row-start-1 flex items-center justify-center self-start justify-self-center";
+  "col-start-1 row-start-1 flex h-6 w-[18px] items-center justify-center self-start";
 
 /**
  * Where the parts of a row stand (the prototype's `.card`, `.bul`, `.nc` and `.mg`, and its
@@ -503,8 +481,7 @@ const BULLET_BOX =
  * kind's tag, the author and the time, which is as wide as that one line needs and never more
  * than two fifths of the row; a state takes a second, smaller line under it (ruling 5). At 760 px
  * and below the bullet's column is 16 px and the tag, the author, the time and the state stand on
- * one small line under the words, the tag first (ruling 4, the 390 px pictures). By touch the
- * bullet's column is 36 px at every width, the box of the fold control it holds (design part 4).
+ * one small line under the words, the tag first (ruling 4, the 390 px pictures).
  *
  * A phone class is `max-[761px]:`, not `max-[760px]:`: Tailwind writes an arbitrary `max-[N]`
  * as `(width < N)`, so only 761 draws 760 px itself as a phone, as the prototype's query and the
@@ -512,22 +489,18 @@ const BULLET_BOX =
  * follow the same rule.
  */
 export const NODE_ROW_LAYOUT = {
-  /** The bullet's column: 18 px, and 16 px on a phone, its dot at the column's middle; 24 px
-   *  tall, the height of the words' first line. */
-  bullet: `${BULLET_BOX} h-6 w-[18px] max-[761px]:w-4`,
-  /** The bullet of a node that holds others, which is its fold control (design part 4): a box
-   *  of the page's control height, 28 px square with a mouse, over its column by 5 px on each
-   *  side, which reaches no word, and 36 px square by touch, the whole column, with its 44 px
-   *  hit area, which reaches 4 px into the row's left gutter and 4 px into the gap before the
-   *  words, and none of them. Its dot stays at the column's middle, where the guide of the level
-   *  under it hangs, and its box at the middle of the words' first line: the margins it takes
-   *  above and below give back what it is taller than that line, so no row grows. */
-  foldControl: `${BULLET_BOX} ${pageControlHeight} ${pageControlHitArea} -my-0.5 w-7 cursor-pointer any-pointer-coarse:-my-1.5 any-pointer-coarse:w-9`,
+  /** The bullet's column: 18 px, and 16 px on a phone, its dot at the column's middle. */
+  bullet: `${BULLET_BOX} max-[761px]:w-4`,
+  /** The bullet of a node that holds others, which is its fold control: on a phone 24 px
+   *  square, the least target WCAG 2.5.8 allows, reaching 4 px left of the column and 4 px into
+   *  the 6 px before the words, as the prototype's does, so it covers none of them, with its dot
+   *  kept at the column's middle, where the guide of the level under it hangs. */
+  foldControl: `${BULLET_BOX} cursor-pointer max-[761px]:-ml-1 max-[761px]:w-6 max-[761px]:justify-start max-[761px]:pl-[8.5px]`,
   /** The box the row's parts stand in (the prototype's `.card`). Below 768 px the words stand
    *  6 px past the bullet's column, as the prototype's do (the architect's ruling on this part's
    *  pull request). Not named `card`: `text-on-background.test.ts` reads that name as
    *  `shell-classes.ts`'s `card` ground, which a row is not drawn on. */
-  box: "relative grid min-w-0 grid-cols-[18px_minmax(0,1fr)_fit-content(40%)] gap-x-2 rounded-md py-0.5 pr-1.5 max-[768px]:gap-x-1.5 max-[761px]:grid-cols-[16px_minmax(0,1fr)] max-[761px]:pr-1 any-pointer-coarse:grid-cols-[36px_minmax(0,1fr)_fit-content(40%)] max-[761px]:any-pointer-coarse:grid-cols-[36px_minmax(0,1fr)]",
+  box: "relative grid min-w-0 grid-cols-[18px_minmax(0,1fr)_fit-content(40%)] gap-x-2 rounded-md py-0.5 pr-1.5 max-[768px]:gap-x-1.5 max-[761px]:grid-cols-[16px_minmax(0,1fr)] max-[761px]:pr-1",
   /** The words' column, and everything the row draws under them. */
   content: "col-start-2 row-start-1 min-w-0",
   /** The column of the tag, the author, the time and the state, and on a phone their line. */
@@ -545,14 +518,9 @@ export const NODE_ROW_LAYOUT = {
  * Brings the focused row inside the viewport and clear of the sticky identity block after every
  * move, by the one rule the whole page places a target with (R9, `identity-block.ts`), then below
  * everything else that stays at the top of the screen above the rows (`belowWhatStays`); and
- * again whenever the row grows under it, until the reader's first act since it took the focus: a
- * body draws more once it is open - the editor a reader puts the caret in arrives on the row's
- * stage after the row has the focus (`document-stage.tsx`) - and the text would otherwise push
- * its foot off the screen. From the reader's first scroll, wheel, touch or key on
- * (`READER_ACTS`), the row grows where it stands: the page stays where the reader put it, and
- * does not move back to the row the page landed them on as another session's words change its
- * size (dispatch://INFRA-6968's design parts 3.3 and 5.1, survey C1). A move to another row is
- * placed again, as that row takes the focus.
+ * again whenever the row grows under it: a body draws more once it is open - the editor a
+ * reader puts the caret in arrives on the row's stage after the row has the focus
+ * (`document-stage.tsx`) - and the text would otherwise push its foot off the screen.
  *
  * Except while a press inside the row is held. A press on an unfocused row focuses it on
  * mousedown, before the press ends, and a scroll then moves what the pointer went down on: the
@@ -571,33 +539,16 @@ export const NODE_ROW_LAYOUT = {
  * focus, so a row taller than the screen would be put at its top under the band and the
  * page would open scrolled past its header. Read when the row is placed rather than as a
  * cause of placing it, so the row turning back to placing itself moves nothing at that moment.
- * Given as a function, it is called each time the row would be placed, for a reason that changes
- * with no render (`useViewRowOnScreen`'s opening focus).
- *
- * `afterPlacing` is a view's own placing step, run on the row each time the rule has placed it,
- * as it takes the focus and as it grows, and never while a press is held: a view whose own
- * sticky heads stand under the band places its rows below them by it (decision 373), with no
- * second observer or press tracking of its own.
- *
- * A control inside the row that takes the keyboard focus while the row holds it - a link or a
- * control `f` stops on, a block Tab stops on to scroll it, the field Change opens - is scrolled
- * clear of the row's held line of acts and of the box at the foot (`clearOfHeldActs`, R25), as
- * it takes the focus and again each time the row is placed, which puts the row's start back at
- * the band and the control back under the line. Never while a press is held, for the reason
- * above.
  */
 export function useRowOnScreen(
   row: RefObject<HTMLElement | null>,
   focused: boolean,
   below: number = BELOW_WHAT_STAYS,
-  placesItself: boolean | (() => boolean) = true,
-  afterPlacing?: (element: HTMLElement) => void
+  placesItself = true
 ): () => void {
   const pressed = useRef(false);
   const placing = useRef(placesItself);
   placing.current = placesItself;
-  const step = useRef(afterPlacing);
-  step.current = afterPlacing;
   const press = () => {
     pressed.current = true;
     const ended = new AbortController();
@@ -611,50 +562,19 @@ export function useRowOnScreen(
   useLayoutEffect(() => {
     const element = row.current;
     if (!focused || element === null) return;
-    const clear = () => {
-      const control = document.activeElement;
-      if (pressed.current || control === element || !(control instanceof HTMLElement)) return;
-      if (element.contains(control)) clearOfHeldActs(element, control);
-    };
     const place = () => {
-      const places = placing.current;
-      if (!(typeof places === "function" ? places() : places)) return;
+      if (!placing.current) return;
       if (pressed.current) return;
       bringOnScreen(element);
       belowWhatStays(element, below);
-      step.current?.(element);
-      clear();
     };
     place();
-    element.addEventListener("focusin", clear);
-    const grown = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(place);
-    grown?.observe(element);
-    const acted = abortOnReaderAct(() => grown?.disconnect());
-    return () => {
-      element.removeEventListener("focusin", clear);
-      grown?.disconnect();
-      acted.abort();
-    };
+    if (typeof ResizeObserver === "undefined") return;
+    const grown = new ResizeObserver(place);
+    grown.observe(element);
+    return () => grown.disconnect();
   }, [below, focused, row]);
   return press;
-}
-
-/**
- * Places a focused row of a view on screen by the page's one rule (`useRowOnScreen`): clear of
- * what stays at the top of the screen, as it takes the focus and again whenever it grows, and
- * never while a press inside it is held. Not while it holds its view's opening focus
- * (`useOpeningFocus`), so the view opens at the top of the page; a row the reader moves to later
- * is placed as before. Nor while `placesItself` is false.
- *
- * Answers the row's own `onPointerDown`, as `useRowOnScreen` does, which marks the press.
- */
-export function useViewRowOnScreen(
-  row: RefObject<HTMLElement | null>,
-  focused: boolean,
-  placesItself = true
-): () => void {
-  const opening = useOpeningFocus(row);
-  return useRowOnScreen(row, focused, undefined, () => placesItself && !opening.current);
 }
 
 /** How far below what stays a row that lay under it is placed, as `bringOnScreen` places a
@@ -681,67 +601,10 @@ function belowWhatStays(element: HTMLElement, below: number): void {
   if (top < stays) moveTheScroll(element, top - stays - below);
 }
 
-/**
- * Scrolls the page until `control`, which holds the keyboard focus inside the focused `row`,
- * stands clear of the row's line of acts while it is held above the box at the foot
- * (`STICKY_ROW_ACTS`), and of the box itself, so the focus is never hidden under either (R25,
- * WCAG 2.2's 2.4.11). A focused row taller than the room stands with its start at the band and
- * its end under the box, and the browser scrolls a focused control only until it is inside the
- * window, so it leaves one that the line or the box covers where it is.
- *
- * A control the row draws before the line must end above the place the line is held at: the
- * box's top less the line's own height. A row that fits the room draws each of them above that
- * place already, so nothing is scrolled there. A control drawn after the line - on a phone, one
- * in the line of the tag, the author and the time (`NODE_ROW_LAYOUT`) - stands under the line's
- * own place, so it must end above the box alone. A control that ends lower than its edge is
- * scrolled to `CLEARANCE` above it, as `bringOnScreen` leaves a target it scrolls, so it does
- * not sit flush against what covered it. The scroll never takes the control's start above what
- * stays at the top of the screen (the page's `scroll-padding-top`, as `belowWhatStays` reads
- * it), so a block taller than the room keeps its start in view.
- *
- * The page measures this itself and sets no `scroll-padding-bottom` for the browser's own focus
- * scroll to keep. CSS reads neither whether the line is held nor how tall it draws, which is
- * more than one line where its acts wrap. And the line's own controls and those of the box at
- * the foot stay inside such a padding, so each focus that entered one would scroll the page
- * while the control stayed where it is, as `styles.css` records of the band at the top.
- *
- * Left where they are: a control a pointer focused (`:focus-visible` is the browser's own
- * keyboard-versus-pointer verdict, as `RefPreview.tsx` reads it), since a scroll under a press
- * moves what the pointer went down on; the line's own controls, which stand in the line; a
- * control in the row's editor box, which the editor scrolls inside itself while the row holds
- * that box to the room (`node-caret.ts`'s `holdEditorAtBlock`); and a row in Details' drawer,
- * which the page's scroll does not move.
- */
-function clearOfHeldActs(row: HTMLElement, control: HTMLElement): void {
-  const acts = row.querySelector<HTMLElement>("[data-row-acts]");
-  if (acts === null || acts.contains(control) || !control.matches(":focus-visible")) return;
-  if (control.closest(`[${EDITOR_BOX_ATTRIBUTE}], aside[${DETAILS_ATTRIBUTE}]`) !== null) return;
-  const published = getComputedStyle(document.documentElement);
-  const px = (value: string) => {
-    const length = Number.parseFloat(value);
-    return Number.isFinite(length) ? length : 0;
-  };
-  const floor = window.innerHeight - px(published.getPropertyValue(FOOT_HEIGHT_PROPERTY));
-  const before = (acts.compareDocumentPosition(control) & Node.DOCUMENT_POSITION_PRECEDING) !== 0;
-  const ceiling = before ? floor - acts.getBoundingClientRect().height : floor;
-  const box = control.getBoundingClientRect();
-  if (box.bottom <= ceiling) return;
-  const top = Math.min(box.bottom - ceiling + CLEARANCE, box.top - px(published.scrollPaddingTop));
-  if (top > 0) moveTheBox(null, top);
-}
-
 /** The kinds of node the page draws no tag for: what somebody said, which is the conversation's
  *  own words rather than a kind it revealed (R34: "as one tag where the node has a typed
  *  kind"). Every other kind is a typed node, and its tag names it. */
 export const UNTYPED: Readonly<Partial<Record<NodeType, true>>> = { comment: true, message: true };
-
-/** Whether a row draws the reader's own words, on R34's second left edge with its ink rule
- *  (`pageOwnWordsRule`): a turn a person wrote who is the reader, `reader`. An ask, a block or a
- *  decision is not a turn, so its words are never the reader's here, whoever asked it. The rows
- *  under such a row stand as much further right (`NodeRow`'s `ownAbove`). */
-export function isOwnTurn(reader: boolean, node: Pick<TreeNode, "type">): boolean {
-  return reader && (node.type === "comment" || node.type === "message");
-}
 
 /** A node's colour, as `pageKindBullet` and `pageKindTag` name them, by what it is and, for a
  *  turn, by who wrote it: a person's words are the ink, an agent's the quiet grey. */
@@ -795,21 +658,21 @@ function stateTone(node: TreeNode): keyof typeof pageStateText {
 }
 
 /**
- * The bullet: a 7 px dot in the node's colour in an 18 px column (the prototype's `.bul`), and,
- * where the node holds nodes, its fold control in the bullet's box instead: a chevron in the
- * node's colour that says whether the row is open, pointing down while it is and right while it
- * is folded (dispatch://INFRA-6968's design part 5.1, survey C3), named by what pressing it
- * does. Out of the tab order, as every control inside a row is (R9), unless `tabStops` holds. A
- * press leaves the focus where it is, as 'more', an option and the acts do: focusing the row
+ * The bullet: a 7 px dot in the node's colour in an 18 px column (the prototype's `.bul`), and
+ * the node's fold control where it holds nodes, named by what pressing it does. A folded
+ * branch's dot keeps a halo, as the prototype's `.card.collapsed` does, beside the count of what
+ * it holds. Out of the tab order, as every control inside a row is (R9), unless `tabStops` holds.
+ * A press leaves the focus where it is, as 'more', an option and the acts do: focusing the row
  * would open its body, and a folded row with its body open draws its words whole, not the one
- * line the fold is for (R1). The fold control's box is the page's control height, 28 px with a
- * mouse and 36 px by touch, with its 44 px hit area by touch (`NODE_ROW_LAYOUT.foldControl`).
+ * line the fold is for (R1). On a phone the fold control's box is 24 px square, the least target
+ * WCAG 2.5.8 allows (`NODE_ROW_LAYOUT.foldControl`).
  *
- * A row that carries the conversation's current point rings its dot or its chevron (R12,
- * `pointRing`): quietly on the point's own row, lighter on each row above it on its path while
- * its own row is folded away. The ring is drawn, never a control, and moves no focus.
+ * A row that carries the conversation's current point rings the dot (R12, `pointRing`): quietly
+ * on the point's own row, lighter on each row above it on its path while its own row is folded
+ * away. The ring is drawn, never a control, and moves no focus.
  */
 function Bullet({
+  collapsed,
   current,
   expanded,
   foldable,
@@ -817,6 +680,7 @@ function Bullet({
   tabStops,
   tone,
 }: {
+  collapsed: boolean;
   current?: PointMark;
   expanded?: boolean;
   foldable: boolean;
@@ -824,14 +688,23 @@ function Bullet({
   tabStops: boolean;
   tone: Tone;
 }): ReactNode {
-  const ring = pointRing(current);
-  if (!foldable || expanded === undefined) {
+  const dot = (
+    <i
+      aria-hidden="true"
+      className={`block size-[7px] rounded-full ${pageKindBullet[tone]} ${collapsed ? pageFoldedHalo : ""} ${pointRing(current, collapsed)}`}
+    />
+  );
+  if (!foldable) {
     return (
       <span className={NODE_ROW_LAYOUT.bullet} data-node-bullet="">
-        <i
-          aria-hidden="true"
-          className={`block size-[7px] rounded-full ${pageKindBullet[tone]} ${ring}`}
-        />
+        {dot}
+      </span>
+    );
+  }
+  if (expanded === undefined) {
+    return (
+      <span className={NODE_ROW_LAYOUT.bullet} data-node-bullet="">
+        {dot}
       </span>
     );
   }
@@ -846,19 +719,17 @@ function Bullet({
       tabIndex={tabStops ? undefined : -1}
       type="button"
     >
-      <i aria-hidden="true" className={`inline-flex rounded-full ${pageKindTag[tone]} ${ring}`}>
-        <FoldMark open={expanded} />
-      </i>
+      {dot}
     </button>
   );
 }
 
-/** The ring on the bullet's dot or chevron of a row that carries the conversation's current
- *  point (R12): the quiet ring on the point's own row and the lighter one on a row above it on
- *  its path; nothing on every other row. */
-function pointRing(current: PointMark | undefined): string {
-  if (current === "here") return pagePointRing;
-  if (current === "path") return pagePathRing;
+/** The ring on the bullet's dot of a row that carries the conversation's current point (R12): the
+ *  quiet ring on the point's own row and the lighter one on a row above it on its path, each set
+ *  outside the halo on a folded branch's dot; nothing on every other row. */
+function pointRing(current: PointMark | undefined, collapsed: boolean): string {
+  if (current === "here") return collapsed ? pagePointRingFolded : pagePointRing;
+  if (current === "path") return collapsed ? pagePathRingFolded : pagePathRing;
   return "";
 }
 
@@ -968,7 +839,7 @@ export function RowMargin({
             )}
             {/* A post its author edited says so after its time, as its byline does on every
                 surface (`EditedMark`, INFRA-1523, R2): here at the right of the row, which no
-                fold of its words reaches, so a post folded to one line keeps it.
+                cut of its words reaches, so a post cut to six lines or folded to one keeps it.
                 The mark is the page's own word (`CONTROL_LABELS.post_edited`). */}
             <EditedMark
               at={node.editedAt}
@@ -1047,11 +918,7 @@ export function NodeOptions({
   const picks =
     writer?.answer !== undefined && writer.answer.nodeId === node.id ? writer.answer.selected : [];
   return (
-    <ul
-      className={`my-0.5 text-sm leading-[21px] ${answering ? `flex flex-col ${pageControlGap}` : ""}`}
-      data-node-options=""
-      ref={list}
-    >
+    <ul className="my-0.5 text-sm leading-[21px]" data-node-options="" ref={list}>
       {(node.options ?? []).map((option) => {
         const picked = chosen.has(option.label);
         const words = (
@@ -1109,14 +976,10 @@ export function NodeOptions({
               // opens its body, whose options' own words push every option below one that has
               // them down, and the press would end on another option or on none. Once the press
               // has picked, the focus goes to the row, which opens it: one press picks the option
-              // and opens the row it is drawn on (decision 120). An option is a control of the
-              // page (dispatch://INFRA-6968's design part 4): its one line of 21 px is 28 px tall
-              // with a mouse and 36 px by touch, by its padding, which `dispatch-inline-link`'s
-              // 6 px gives way to; its words may wrap, and it grows with them; and by touch its
-              // hit area is 44 px, 8 px from the next option's box (`NodeOptions`' list).
+              // and opens the row it is drawn on (decision 120).
               <button
                 aria-pressed={picks.includes(option.label)}
-                className={`dispatch-inline-link py-[3.5px]! any-pointer-coarse:py-[7.5px]! ${pageControlHitArea} ${pageRowOption} ${
+                className={`dispatch-inline-link ${pageRowOption} ${
                   node.waiting ? pageStateText.waiting : pageQuietText
                 }`}
                 data-pick-option={option.label}
@@ -1142,27 +1005,6 @@ export function NodeOptions({
     </ul>
   );
 }
-
-/**
- * What keeps the focused row's line of acts above the box at the foot while the row runs under
- * it. A focused row taller than the room between the band at the top and the box is placed with
- * its start at the band (`bringOnScreen`), so its end, where the acts are drawn, stands under the
- * box, and a tap on Reply there lands in the box's own field, which writes on the issue. The line
- * sticks at the box's top edge (`--issue-composer-height`, `FOOT_HEIGHT_PROPERTY` of
- * `identity-block.ts`) with no extra clearance - by touch the line's own 4 px under its controls
- * hold their hit areas (`RowActs`) - so it sticks only where the row's end would run
- * under the box: a row that ends at the box (`node-caret.ts`'s `holdBoxInRow`, while its editor
- * is open) keeps the line in its own place rather than pulling it up over "Keep open" or other
- * controls above it, while a taller row's start stays at the band. Under a view the box is hidden
- * and the page removes the property, so it falls back to 0 px. The line takes the focused row's
- * own background (`pageFocusedRow`) and stands over the row's words, so the words it passes over
- * do not show through it; it stays under the box (`z-[15]`, `slots/foot.tsx`) and the band
- * (`z-[19]` and `z-20`, `slots/view-row.tsx` and `IssueHeader.tsx`). What the held line covers
- * comes clear as the reader scrolls the row, and a control under it that takes the keyboard
- * focus is scrolled clear (`clearOfHeldActs`). Tailwind reads only literal class names, so the
- * class is written whole here.
- */
-const STICKY_ROW_ACTS = "sticky bottom-[var(--issue-composer-height,0px)] z-10 bg-page-pane";
 
 /**
  * What the reader can do with the focused row, on one quiet line under it (the prototype's
@@ -1221,18 +1063,10 @@ export function RowActs({
   const reference = node.reference;
   if (acts.length === 0 && reference === undefined) return null;
   return (
-    // By touch 8 px under the body's last control, Keep open, so their 44 px hit areas meet and
-    // the line, which stands over what it passes, cuts none of Keep open's (design part 4). By
-    // touch it also holds 4 px under its own controls, as far as a 36 px control's 44 px hit area
-    // reaches below it, so held at the box's top edge it keeps the whole square of each control
-    // clear of the box (design part 4, row A24).
-    <p
-      className={`${pageRowActs} ${STICKY_ROW_ACTS} any-pointer-coarse:mt-2 any-pointer-coarse:pb-1`}
-      data-row-acts=""
-    >
+    <p className={pageRowActs} data-row-acts="">
       {acts.map(({ act, label, run }) => (
         <button
-          className={ROW_ACT}
+          className={`dispatch-inline-link ${pageRowAct}`}
           data-row-act={act}
           key={act}
           onClick={run}
@@ -1246,7 +1080,7 @@ export function RowActs({
       ))}
       {reference === undefined ? null : (
         <button
-          className={ROW_ACT}
+          className={`dispatch-inline-link ${pageRowAct}`}
           data-row-copy=""
           onClick={() => copy(reference)}
           onMouseDown={(event) => event.preventDefault()}
@@ -1269,11 +1103,6 @@ export function RowActs({
     </p>
   );
 }
-
-/** A control on the focused row's line of acts (Reply, Answer, Change answer, Copy reference)
- *  and Keep open under its body: the page's control (dispatch://INFRA-6968's design part 4), 28 px
- *  tall with a mouse and 36 px by touch, with its 44 px hit area by touch. */
-const ROW_ACT = `inline-flex items-center ${pageControlHeight} ${pageControlHitArea} ${pageRowAct}`;
 
 /**
  * A person's answer to an ask, which is part of the ask and no node of its own
@@ -1380,19 +1209,14 @@ function AnswerChoices({
 }
 
 /** Every edge of the node that is not the spine, and every gap on it, at the end of its words
- *  (the prototype's `.trail`): its other parents as one line of links that wraps, "Also under"
- *  and each of them, a statement by its number (dispatch://INFRA-6968's design part 5.1, survey
- *  C6); the chips naming what it points at, each with the page's word for its tie where the
- *  model gives one; and the one word each gap is known by, which its body says in full (R4,
- *  R10, ruling 5). */
+ *  (the prototype's `.trail`): the chips naming what it also sits under and what it points at,
+ *  each with the page's word for its tie where the model gives one, and the one word each gap is
+ *  known by, which its body says in full (R4, R10, ruling 5). */
 export function NodeEdges({
   node,
-  statementNumbers,
   tabStops = false,
 }: {
   node: TreeNode;
-  /** Each statement of the issue by its address, with its number (`NodeRow`'s). */
-  statementNumbers?: ReadonlyMap<string, number>;
   /** Whether a chip's link keeps its place in the tab order (`NodeRow`'s `tabStops`). */
   tabStops?: boolean;
 }): ReactNode {
@@ -1400,31 +1224,15 @@ export function NodeEdges({
   const issue = node.source?.issue;
   return (
     <>
-      {node.alsoUnder.length === 0 ? null : (
-        // One line of links that wraps. By touch each link is a target of its own, so the line
-        // lays them out as the row's trail does (`NodeRow`'s `trail`): 8 px apart, and one line
-        // 44 px under the next, so no two of their 44 px squares overlap.
-        <span
-          className="min-w-0 any-pointer-coarse:flex any-pointer-coarse:flex-wrap any-pointer-coarse:items-baseline any-pointer-coarse:gap-x-2 any-pointer-coarse:gap-y-5"
-          data-other-parents=""
-        >
-          <span {...pageChrome}>{CONTROL_LABELS.also_under} </span>
-          {node.alsoUnder.map((chip, at) => {
-            const number = statementNumbers?.get(chip.ref);
-            return (
-              <Fragment key={chip.ref}>
-                {at === 0 ? null : <span {...pageChrome}>, </span>}
-                <NodeReference
-                  chip={chip}
-                  issue={issue}
-                  {...(number === undefined ? {} : { shortName: String(number) })}
-                  tabStops={tabStops}
-                />
-              </Fragment>
-            );
-          })}
-        </span>
-      )}
+      {node.alsoUnder.map((chip) => (
+        <NodeReference
+          chip={chip}
+          issue={issue}
+          key={`also:${chip.ref}`}
+          label={CONTROL_LABELS.also_under}
+          tabStops={tabStops}
+        />
+      ))}
       {node.chips.map((chip) => (
         <NodeReference
           chip={chip}
@@ -1485,16 +1293,11 @@ function NodeReference({
   chip,
   issue,
   label,
-  shortName,
   tabStops,
 }: {
   chip: NodeChip;
   issue: string | undefined;
   label?: string;
-  /** The page's own short name for the target, drawn in place of its name where the page has
-   *  one: a statement's number in a row's line of other parents (`NodeEdges`). The name is read
-   *  all the same, and the link's accessible name holds both. */
-  shortName?: string;
   tabStops: boolean;
 }): ReactNode {
   // A chip names a node the page may not be drawing, and the old page's decision cards reached
@@ -1553,7 +1356,7 @@ function NodeReference({
         : text !== undefined && named
           ? chipName(target, text.text)
           : "";
-  const words = shortName ?? (ambiguous ? chip.ref : (word ?? name));
+  const words = ambiguous ? chip.ref : (word ?? name);
   if (!gone && words === "") return reads;
   const href = chip.gone || target === undefined ? undefined : referenceHref(target);
   // A target's name is its author's words, but for the page's own in it: the deleted line's
@@ -1569,7 +1372,7 @@ function NodeReference({
       <EditedMark at={chip.editedAt} marks={pageChrome} />
     );
   const shown =
-    shortName !== undefined || ambiguous || word !== undefined ? (
+    ambiguous || word !== undefined ? (
       words
     ) : deletedLine !== undefined ? (
       // Each part is held whole on its own line and the space between them may break, so in a
@@ -1590,9 +1393,8 @@ function NodeReference({
         {mark}
       </>
     );
-  // The page's word for a document and its number for a statement are the page's, and a
-  // target's own words are its author's.
-  const marks = word === undefined && shortName === undefined ? authorText : pageChrome;
+  // The page's word for a document is the page's, and a target's own words are its author's.
+  const marks = word === undefined ? authorText : pageChrome;
   return (
     <span className="min-w-0 [overflow-wrap:anywhere]" data-node-chip="">
       {reads}
@@ -1609,17 +1411,9 @@ function NodeReference({
       ) : (
         // Out of the tab order, as every other control inside a row is, unless `tabStops` holds:
         // the tree is one tab stop and the row's own keys reach what it holds: `f` steps to a
-        // chip, and Enter on it follows the link (R9, WCAG 2.1.1, `useTreeKeymap.ts`). It is the
-        // page's control (dispatch://INFRA-6968's design part 4), 28 px tall with a mouse and 36
-        // px by touch with its 44 px hit area, and gives back above and below what it is taller
-        // than its 24 px line, so the line does not grow. By touch it is at least 44 px wide, so
-        // the hit area of a short link, a statement's number, is its own box, which the line sets
-        // 8 px from the next. Where the chip names a statement by its number, the link's
-        // accessible name holds the statement's first words too, which its number alone does not
-        // say.
+        // chip, and Enter on it follows the link (R9, WCAG 2.1.1, `useTreeKeymap.ts`).
         <Link
-          aria-label={shortName === undefined || name === "" ? undefined : `${shortName} ${name}`}
-          className={`-my-0.5 inline-flex items-center font-medium whitespace-nowrap underline decoration-page-bullet underline-offset-[3px] any-pointer-coarse:-my-1.5 any-pointer-coarse:min-w-11 any-pointer-coarse:justify-center ${pageControlHeight} ${pageControlHitArea} ${pageMutedText}`}
+          className={`dispatch-inline-link font-medium whitespace-nowrap underline decoration-page-bullet underline-offset-[3px] ${pageMutedText}`}
           data-chip-name=""
           tabIndex={tabStops ? undefined : -1}
           to={href}
@@ -1638,7 +1432,8 @@ function NodeReference({
  * of a check and of a result (`NodeFacts.tsx`), the gaps said in full, the two counts the
  * coverage read carries for a requirement, what a reader does with a decision
  * (`DecisionActions.tsx`), and the control that keeps the body open once the focus leaves it.
- * The node's words are the row's own, drawn whole there.
+ * The node's words are the row's own, drawn whole there with the rest of a cut text once the
+ * body is open.
  */
 function NodeBody({
   author,
@@ -1741,7 +1536,7 @@ export function KeepOpen({
   return (
     <p>
       <button
-        className={`inline-flex items-center text-xs font-medium ${pageControlHeight} ${pageControlHitArea} ${pageQuietText}`}
+        className={`dispatch-inline-link text-xs leading-6 font-medium ${pageQuietText}`}
         onClick={onPin}
         // A press leaves the focus where it is, as the row's other press controls do: "Let
         // close" on a row that does not hold the focus would take it, close the body under the
@@ -1755,4 +1550,92 @@ export function KeepOpen({
       </button>
     </p>
   );
+}
+
+/**
+ * The control under cut words (ruling 1): "more · N words", `hidden` the words the cut holds
+ * back, which draws the rest in place, and "less" once `opened` holds. A press on it leaves the
+ * focus where it is: focusing the row would draw the words whole under the pointer and move the
+ * control before the press ends, so the press would land on nothing. It is out of the tab order
+ * unless `tabStops` holds. A row of the outline and `CutWords` draw it, and so can any view that
+ * cuts a node's words; `className` adds the place it takes in its own box.
+ */
+export function MoreWords({
+  className,
+  hidden,
+  onToggle,
+  opened,
+  tabStops,
+}: {
+  className?: string;
+  hidden: number;
+  onToggle: () => void;
+  opened: boolean;
+  tabStops: boolean;
+}): ReactNode {
+  return (
+    <button
+      className={`dispatch-inline-link text-xs leading-[22px] font-medium underline decoration-page-hair underline-offset-[3px] ${pageQuietText}${className === undefined ? "" : ` ${className}`}`}
+      data-node-more=""
+      onClick={onToggle}
+      onMouseDown={(event) => event.preventDefault()}
+      tabIndex={tabStops ? undefined : -1}
+      type="button"
+      {...pageChrome}
+    >
+      {opened ? (
+        CONTROL_LABELS.read_less
+      ) : (
+        <>
+          {CONTROL_LABELS.read_more} · <span {...authorText}>{hidden.toLocaleString()}</span>{" "}
+          {CONTROL_LABELS.read_more_words}
+        </>
+      )}
+    </button>
+  );
+}
+
+/**
+ * Where a row cuts its words, read from the words as the browser laid them out, which is the
+ * prototype's own reading (`measureClamps`), by the page's one measurer (`clamp-measurer.ts`):
+ * for a row that may be cut - an agent's words and an answered question - as it mounts in view,
+ * before the page is painted, and while it stands within one screen of the viewport but wholly
+ * outside the view, and again when its width or its words change or the page's typeface
+ * arrives; never for any other row. A row in view keeps its length until a scroll leaves it
+ * wholly outside the view, save where it draws other words: `drawnFrom` is what the words are
+ * drawn from, and where a commit draws them from other words, a row measured before is measured
+ * again in that commit as one that mounts, before the page is painted (`clampRedrawn`). Other
+ * words are words of another value, as TanStack Query's `replaceEqualDeep` compares two answers of
+ * a read (`api/queries.ts`): a later read answers the same words in objects of its own - a names
+ * read under a new key, which a new comment on the issue starts, shares none with the last - and
+ * a row drawn from them draws nothing new, so it keeps its length. A caller that cannot say what
+ * its words are drawn from passes nothing. Undefined where the words are drawn whole, or not
+ * measured yet; a row the reader scrolled away from keeps the cut it last had, save one measured
+ * on the fallback face, which is measured again once the typeface arrives.
+ */
+export function useClamp(
+  words: RefObject<HTMLElement | null>,
+  cuttable: boolean,
+  drawnFrom?: unknown
+): Clamp | undefined {
+  const [clamp, setClamp] = useState<Clamp | undefined>(undefined);
+  useLayoutEffect(() => {
+    const element = words.current;
+    if (!cuttable || element === null) {
+      setClamp(undefined);
+      return;
+    }
+    return watchClamp(element, (next) => setClamp((held) => (sameClamp(held, next) ? held : next)));
+  }, [cuttable, words]);
+  // After the watch above: in a commit that watches the words anew, the measurer has not
+  // measured them yet, and leaves them to the mount's own pass.
+  const drawn = useRef(drawnFrom);
+  useLayoutEffect(() => {
+    // `replaceEqualDeep` gives back the old value where the new one holds the same values.
+    const same = replaceEqualDeep(drawn.current, drawnFrom) === drawn.current;
+    drawn.current = drawnFrom;
+    const element = words.current;
+    if (!same && cuttable && element !== null) clampRedrawn(element);
+  }, [cuttable, drawnFrom, words]);
+  return cuttable ? clamp : undefined;
 }

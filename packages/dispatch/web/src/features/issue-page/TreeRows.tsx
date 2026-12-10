@@ -1,18 +1,20 @@
 import { useQuery } from "@tanstack/react-query";
-import { memo, type ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
-import { pageLineBorder } from "../../theme/shell-classes";
+import { pageGuideLineBg } from "../../theme/classes";
+import { pageQuietText } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { EVENT_FRESH } from "../refs/reference-target";
 import type { PointMark } from "./current-point";
 import { useDocumentAdmissions } from "./document-admission";
 import { documentOfNode } from "./issue-artifacts";
 import type { TreeNode } from "./issue-tree";
-import { isOwnTurn, NodeRow } from "./NodeRow";
+import { NodeRow } from "./NodeRow";
 import type { ThreadMark } from "./outline-thread-read";
-import { type AuthorKind, authorKind, isReader } from "./page-words";
+import { authorText, pageChrome } from "./page-structure";
+import { authorKind, CONTROL_LABELS, isReader } from "./page-words";
 import type { DrawnRow } from "./tree-fold";
 import { rowKeyOf } from "./tree-keys";
 import { nodeEditable } from "./useNodeEditing";
@@ -20,11 +22,10 @@ import { nodeEditable } from "./useNodeEditing";
 /**
  * The rows of the issue's tree, drawn.
  *
- * It is the drawing alone: which rows there are is the fold's (`tree-fold.ts`), every level of
- * them at every width, which of them are drawn yet is `useRowChunks.ts`'s - `rows` is the rows
- * drawn so far, a prefix of the tree's - and what the reader folded, pinned, focused and is
- * editing in is `IssueTree.tsx`'s, which hands each row what it is. The rows of each first-level
- * row and everything under it stand in a box of their own, the group (`GROUP_BOX`).
+ * It is the drawing alone: which rows there are is the fold's (`tree-fold.ts`), and what the
+ * reader opened, pinned, focused and is editing in is `IssueTree.tsx`'s, which hands each row
+ * what it is. A row below the levels the fold drew is one line saying how many nodes it holds
+ * and opening them in place.
  */
 export function TreeRows({
   artifacts,
@@ -34,16 +35,15 @@ export function TreeRows({
   focused,
   isClosed,
   onFocus,
+  onOpenDeeper,
   onPin,
   onToggle,
   pinned,
   points,
   report,
   rows,
-  statementNumbers,
   tabStop,
   threads,
-  trailUnderWords = false,
   unplaced,
   zoomRoot,
 }: {
@@ -61,6 +61,7 @@ export function TreeRows({
   focused: string | undefined;
   isClosed: boolean;
   onFocus: (row: string, node: TreeNode) => void;
+  onOpenDeeper: (id: string) => void;
   onPin: (row: string) => void;
   onToggle: (node: TreeNode, expanded: boolean | undefined) => void;
   /** The keys of the rows whose bodies the reader pinned open. */
@@ -72,16 +73,10 @@ export function TreeRows({
    *  which draws it (`NodeRow`'s `report`). */
   report?: { readonly line: string; readonly row: string | undefined };
   rows: readonly DrawnRow[];
-  /** Each statement of the issue by its address, with its number in the whole tree, by which a
-   *  row's line of other parents names it (`NodeRow`'s `statementNumbers`). */
-  statementNumbers?: ReadonlyMap<string, number>;
   /** The key of the row that is the tree's one tab stop. */
   tabStop: string | undefined;
   /** Each thread's newest write by the node that draws it (`threadMarks`). */
   threads: ReadonlyMap<string, ThreadMark>;
-  /** Whether each row draws its trail as one line of its own under its words (`NodeRow`'s
-   *  `trailUnderWords`): Plan's Steps. */
-  trailUnderWords?: boolean;
   /** The key of the row that, focused, does not place itself on screen (`NodeRow`'s
    *  `placesItself`): the outline's first row the page opens on and the row a zoom leaves the
    *  reader on, each until the reader acts, and the row the reader is editing in, which the
@@ -101,176 +96,68 @@ export function TreeRows({
   // What each document's room last admitted the page to, read once for every row: a row of a
   // document its room admitted read-only takes no typing (`nodeEditable`).
   const admissions = useDocumentAdmissions();
-  // How many of the reader's own rows stand on the path down to the row at each level, the last
-  // row drawn at that level's own included: the rows are in reading order, so the last row drawn
-  // a level up is a row's parent (`NodeRow`'s `ownAbove`).
-  const ownThrough: number[] = [];
-  const groups: RowGroup[] = [];
-  for (const row of rows) {
-    const key = rowKeyOf(row);
-    const place = documentOfNode(row.node.id, artifacts);
-    const mark = threads.get(row.node.id);
-    const current = points.get(key);
-    const ownAbove = ownThrough[row.level - 1] ?? 0;
-    const readerWrote = isReader(row.node.author, reader);
-    ownThrough[row.level] = ownAbove + (isOwnTurn(readerWrote, row.node) ? 1 : 0);
-    // The row's own props, every one a value or an object that stays the same while the row
-    // stays as it is, so a render of the tree draws again only the rows these changed for
-    // (`TreeRow`): the rows a chunk adds, or the two a move of the focus changes.
-    const item = (
-      <TreeRow
-        {...(row.node.answer === undefined
-          ? {}
-          : { answerer: agentText.author(row.node.answer.by) })}
-        authorKind={authorKind(row.node.author)}
-        authorName={agentText.author(row.node.author)}
-        authorReader={readerWrote}
-        body={
-          focused === key || pinned.has(key) || editing?.row === key || drawsBody(cycle, row.level)
-        }
-        context={context.has(row.node.id)}
-        {...(current === undefined ? {} : { current })}
-        {...(place === undefined ? {} : { document: place.artifact })}
-        editable={nodeEditable(place, isClosed, admissions)}
-        {...(editing?.row === key ? { editing: editing.artifactId } : {})}
-        {...(row.expanded === undefined ? {} : { expanded: row.expanded })}
-        focused={focused === key}
-        foldable={!(row.level === 1 && row.node.id === zoomRoot)}
-        {...(row.folded === undefined ? {} : { folded: row.folded })}
-        isClosed={isClosed}
-        key={key}
-        level={row.level}
-        node={row.node}
-        onFocus={onFocus}
-        onPin={onPin}
-        onToggle={onToggle}
-        ownAbove={ownAbove}
-        ownAnswer={isReader(row.node.answer?.by, reader)}
-        pinned={pinned.has(key)}
-        placesItself={unplaced !== key}
-        {...(report?.row === key ? { report: report.line } : {})}
-        rowKey={key}
-        {...(statementNumbers === undefined ? {} : { statementNumbers })}
-        tabStop={tabStop === key}
-        {...(mark === undefined ? {} : { threadRead: mark })}
-        trailUnderWords={trailUnderWords}
-      />
-    );
-    // The group is the first-level node the row is, or sits under, which is the second node of
-    // its path from the issue (`trail` is seeded with the path down to a zoom, `rowKeyOf`), so a
-    // row stays in the one box through a zoom in either direction, and the element a focus is in
-    // is not drawn anew.
-    const head = row.trail[1] ?? row.node.id;
-    const group = groups.at(-1);
-    if (group === undefined || group.key !== head) {
-      groups.push({ items: [item], key: head });
-    } else {
-      group.items.push(item);
-    }
-  }
   return (
     <>
-      {groups.map((group) => (
-        <div
-          className={`${GROUP_BOX} ${trailUnderWords ? STEP_APART : GROUP_APART}`}
-          data-node-group=""
-          key={group.key}
-        >
-          {group.items}
-        </div>
-      ))}
+      {rows.map((row) => {
+        const key = rowKeyOf(row);
+        if (row.kind === "deeper") {
+          return (
+            <BranchMore
+              held={row.held}
+              key={key}
+              level={row.level}
+              onOpen={() => onOpenDeeper(row.of.id)}
+            />
+          );
+        }
+        const place = documentOfNode(row.node.id, artifacts);
+        const mark = threads.get(row.node.id);
+        const current = points.get(key);
+        return (
+          <NodeRow
+            {...(row.node.answer === undefined
+              ? {}
+              : { answerer: agentText.author(row.node.answer.by) })}
+            author={{
+              kind: authorKind(row.node.author),
+              name: agentText.author(row.node.author),
+              reader: isReader(row.node.author, reader),
+            }}
+            body={
+              focused === key ||
+              pinned.has(key) ||
+              editing?.row === key ||
+              drawsBody(cycle, row.level)
+            }
+            context={context.has(row.node.id)}
+            {...(current === undefined ? {} : { current })}
+            {...(place === undefined ? {} : { document: place.artifact })}
+            editable={nodeEditable(place, isClosed, admissions)}
+            {...(editing?.row === key ? { editing: editing.artifactId } : {})}
+            expanded={row.expanded}
+            focused={focused === key}
+            foldable={!(row.level === 1 && row.node.id === zoomRoot)}
+            folded={row.folded}
+            isClosed={isClosed}
+            key={key}
+            level={row.level}
+            node={row.node}
+            onFocus={() => onFocus(key, row.node)}
+            onPin={() => onPin(key)}
+            onToggle={() => onToggle(row.node, row.expanded)}
+            ownAnswer={isReader(row.node.answer?.by, reader)}
+            pinned={pinned.has(key)}
+            placesItself={unplaced !== key}
+            {...(report?.row === key ? { report: report.line } : {})}
+            rowKey={key}
+            tabStop={tabStop === key}
+            {...(mark === undefined ? {} : { threadRead: mark })}
+          />
+        );
+      })}
     </>
   );
 }
-
-/** One first-level node's rows, as far as they are drawn (`TreeRows`). */
-interface RowGroup {
-  readonly items: ReactNode[];
-  /** The first-level node's id, which keys the group. */
-  readonly key: string;
-}
-
-/**
- * A first-level row and every row below it are one group, in a box of their own
- * (`data-node-group`) that holds the room above the first-level row (`GROUP_APART`,
- * `STEP_APART`). The rows stay the tree's rows (`role="treeitem"`, `aria-level`) with a box that
- * has no role between them and the tree.
- */
-const GROUP_BOX = "flex min-w-0 flex-col";
-
-/** The room above a group, which a row of the first level had above it: 8 px, the tree's first
- *  none. */
-const GROUP_APART = "mt-2 first:mt-0";
-
-/** A step's group under Plan's Steps (`trailUnderWords`, dispatch://INFRA-6968's design part
- *  5.5): 16 px from the group above with a line in the middle of them, 8 px on each side. Above
- *  the line the row above gives its own space under it, 4 px with a mouse and 8 px by touch, so
- *  the group adds 4 px with a mouse and none by touch; the tree's first group draws no line. */
-const STEP_APART = `mt-1 border-t pt-2 any-pointer-coarse:mt-0 first:mt-0 first:border-t-0 first:pt-0 ${pageLineBorder}`;
-
-/** A row's props, each a value, or an object that stays the same while the row does: the row's
- *  author as its kind, its name and whether it is the reader, and the tree's own callbacks, which
- *  are the same from render to render. */
-interface RowProps {
-  readonly answerer?: string;
-  readonly authorKind: AuthorKind;
-  readonly authorName: string;
-  readonly authorReader: boolean;
-  readonly body: boolean;
-  readonly context: boolean;
-  readonly current?: PointMark;
-  readonly document?: Artifact;
-  readonly editable: boolean;
-  readonly editing?: string;
-  readonly expanded?: boolean;
-  readonly focused: boolean;
-  readonly foldable: boolean;
-  readonly folded?: number;
-  readonly isClosed: boolean;
-  readonly level: number;
-  readonly node: TreeNode;
-  readonly onFocus: (row: string, node: TreeNode) => void;
-  readonly onPin: (row: string) => void;
-  readonly onToggle: (node: TreeNode, expanded: boolean | undefined) => void;
-  readonly ownAbove: number;
-  readonly ownAnswer: boolean;
-  readonly pinned: boolean;
-  readonly placesItself: boolean;
-  readonly report?: string;
-  readonly rowKey: string;
-  readonly statementNumbers?: ReadonlyMap<string, number>;
-  readonly tabStop: boolean;
-  readonly threadRead?: ThreadMark;
-  readonly trailUnderWords: boolean;
-}
-
-/**
- * One row of the tree, drawn again only when one of its props changes. The tree draws every row
- * in each of its renders, and each render of a long outline drew every row again - 254 to 434 ms
- * for the 1,162 rows of one conversation - for the one change of the focus, the report or the
- * editing that touched two of them; and a chunk of rows drawn after the first (`useRowChunks`)
- * would have drawn every row before it again as well. The callbacks are the tree's own, kept
- * the same from render to render, and each row calls them with its own key and node.
- */
-const TreeRow = memo(function TreeRow({
-  authorKind: kind,
-  authorName,
-  authorReader,
-  onFocus,
-  onPin,
-  onToggle,
-  ...row
-}: RowProps): ReactNode {
-  return (
-    <NodeRow
-      {...row}
-      author={{ kind, name: authorName, reader: authorReader }}
-      onFocus={() => onFocus(row.rowKey, row.node)}
-      onPin={() => onPin(row.rowKey)}
-      onToggle={() => onToggle(row.node, row.expanded)}
-    />
-  );
-});
 
 /**
  * How much of the whole tree the cycle key draws, in the three states it steps through: its
@@ -291,4 +178,54 @@ const BODIES_TO_LEVEL = 2;
 /** Whether the cycle draws the body of a row at `level`, whatever the focus and the pins say. */
 function drawsBody(cycle: number, level: number): boolean {
   return cycle === EVERYTHING || (cycle === 1 && level <= BODIES_TO_LEVEL);
+}
+
+/** The one row a branch below the drawn levels folds to: how many rows it holds, in words
+ *  that agree with the count, and the control that opens them in place, at the level its nodes
+ *  would stand at and under the guides of the levels above it. */
+function BranchMore({
+  held,
+  level,
+  onOpen,
+}: {
+  held: number;
+  level: number;
+  onOpen: () => void;
+}): ReactNode {
+  const depth = level - 1;
+  return (
+    <div
+      aria-level={level}
+      className={`relative flex min-w-0 pl-[calc(var(--row-depth)*23px+26px)] text-xs leading-7 max-[761px]:pl-[calc(var(--row-depth)*17px+22px)] ${pageQuietText}`}
+      data-branch-more=""
+      role="treeitem"
+      style={{ "--row-depth": depth } as CSSProperties}
+      tabIndex={-1}
+    >
+      {Array.from({ length: depth }, (_unused, guide) => (
+        <span
+          aria-hidden="true"
+          className={`absolute inset-y-0 w-px left-[calc(var(--guide)*23px+9px)] max-[761px]:left-[calc(var(--guide)*17px+8px)] ${pageGuideLineBg}`}
+          // biome-ignore lint/suspicious/noArrayIndexKey: a guide is its level and nothing else.
+          key={guide}
+          style={{ "--guide": guide } as CSSProperties}
+        />
+      ))}
+      <button
+        className="dispatch-inline-link font-medium underline decoration-page-hair underline-offset-[3px]"
+        onClick={onOpen}
+        tabIndex={-1}
+        type="button"
+        {...pageChrome}
+      >
+        {/* One run of text: below 1280 px, where a pointer of the device is coarse, `styles.css`
+            makes the button a flex box. It lays the count's span and the following words side by
+            side and drops the space at the start of the words, yielding "21more rows below". */}
+        <span>
+          <span {...authorText}>{held}</span>{" "}
+          {held === 1 ? CONTROL_LABELS.deeper_row : CONTROL_LABELS.deeper_rows}
+        </span>
+      </button>
+    </div>
+  );
 }

@@ -7,10 +7,9 @@ import {
   useMemo,
   useRef,
 } from "react";
-import { Navigate, useLocation } from "react-router-dom";
+import { Link, Navigate, useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
-import { pageOutlineColumn } from "../../../theme/classes";
 import {
   primaryButtonBg,
   primaryButtonHoverBg,
@@ -27,10 +26,9 @@ import {
   useAddressTarget,
 } from "../address-target";
 import { useCurrentPoint } from "../current-point";
-import { IssueLink as Link } from "../IssueLink";
 import { useOutlineEditing } from "../IssuePresetPanels";
 import { IssueTree } from "../IssueTree";
-import { type IssueAddress, issueAddress, presetPath } from "../issue-address";
+import { issueAddress, presetPath } from "../issue-address";
 import { artifactsBySlug } from "../issue-artifacts";
 import { NoTooltips } from "../NoTooltips";
 import { useOutlineReads } from "../outline-reads";
@@ -38,30 +36,19 @@ import { useOutlineRequest } from "../outline-request";
 import { KEY_REPORTS } from "../page-structure";
 import { ADDRESS_FALLBACK_WORDS, EMPTY_STATE_LINES } from "../page-words";
 import { presetView } from "../presets";
-import { abortOnReaderAct, startedFor } from "../reader-acts";
-import { useStandingRow } from "../readers-row-landing";
-import {
-  type ReaderRow,
-  type RowDrawing,
-  recordedRowOf,
-  useOfferDrawings,
-} from "../readers-row-record";
+import { abortOnReaderAct } from "../reader-acts";
 import type { SlotProps } from "../slot-props";
-import { statementNumbers } from "../spec-filter/spec-index";
 import { specSummary } from "../spec-summary";
 import { focusIsLoose } from "../tree-focus";
-import { pathTo } from "../tree-fold";
-import { nodesInOrder } from "../tree-keys";
 import { FailedReadLine } from "./failed-read-line";
-import { useFirstFrame } from "./first-frame";
 import { useFollowing } from "./following";
 
 /** Filled by INFRA-1196 part G, "A node's row", then part I, "The outline". */
 export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNode {
-  // The outline: the issue's one tree as the Conversation view leaves it, every level drawn, in
-  // place of the rows drawn with every branch open before it. The spec's summary callout is no
-  // row of it: the Spec view draws it as the issue's three sentences.
-  const { hash, search, state } = useLocation();
+  // The outline: the issue's one tree as the Conversation view leaves it, folded to the
+  // frontier, in place of the rows drawn with every branch open before it. The spec's summary
+  // callout is no row of it: the Spec view draws it as the issue's three sentences.
+  const { hash, search } = useLocation();
   const following = useFollowing();
   const specSlug = primarySpec(issue)?.slug;
   const address = issueAddress(route, search, hash, specSlug);
@@ -81,19 +68,6 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   const key = issue.key;
   // The conversation's current point (R12), read from the whole tree so a filter does not move it.
   const point = useCurrentPoint(root);
-  // Each statement of the issue by its address, with its number, read from the whole tree so a
-  // filter numbers none of them again, which a row's line of other parents names it by.
-  const numbers = useMemo(() => {
-    const byId = statementNumbers(root);
-    return new Map(
-      nodesInOrder(root).flatMap((node): [string, number][] => {
-        const number = byId.get(node.id);
-        return number === undefined || node.reference === undefined
-          ? []
-          : [[node.reference, number]];
-      })
-    );
-  }, [root]);
   // The address's own node is resolved against the whole tree and then kept by the view, so an
   // address that names a node the words filter would not have matched still draws it. An item
   // the tree holds no node of falls back to the item's own page once the reads are held, unless
@@ -102,20 +76,6 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   // address's own node; and a block or the children the tree holds no node of are said to be
   // so, in the outline's place.
   const addressed = useAddressTarget(root, address);
-  // The row the reader had on this entry of their history (`readers-row-record.ts`'s
-  // `recordedRowOf`), which a press of a Contents entry recorded on it as it left it, and the node
-  // the entry the press wrote names (`slots/contents.tsx`): coming back to the entry, by Back or
-  // Forward, lands on that row before the node the address names, as each view with an index
-  // does. The entry a press wrote records its node alone, which the view keeps, where the whole
-  // tree holds it, as it keeps the address's own node. Where the entry records the place the
-  // reader left, the row is the one the view draws (`useStandingRow`, below): a row deleted, or
-  // out of the words filter, is gone from that place, and the row now standing there lands.
-  const record = recordedRowOf(state);
-  const kept = record?.readerPlace === undefined ? record?.readerRow : undefined;
-  const keptPath = useMemo(
-    () => (kept === undefined ? undefined : pathTo(root, kept)),
-    [kept, root]
-  );
   const fallback = useAddressFallback({
     address,
     issue,
@@ -131,22 +91,11 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
     () => (ancestor === undefined ? undefined : namedBy(ancestor)),
     [ancestor]
   );
-  const addressNamed = ancestorNamed ?? addressed.named;
-  const keptId = keptPath?.at(-1)?.id;
-  const named = useMemo(
-    () =>
-      keptId === undefined || addressNamed.has(keptId)
-        ? addressNamed
-        : new Set([...addressNamed, keptId]),
-    [addressNamed, keptId]
-  );
+  const named = ancestorNamed ?? addressed.named;
   const memo = useMemo(() => specSummary(root, specSlug ?? "")?.id, [root, specSlug]);
-  // The rows are drawn at the page's first frame (`useFirstFrame`), the frame the view row draws
-  // its controls in, so no view of the tree is made before it, which would be drawn by no one.
-  const firstFrame = useFirstFrame();
   const view = useMemo(
-    () => (firstFrame ? presetView(root, "conversation", address.filter, named, memo) : undefined),
-    [address.filter, firstFrame, memo, named, root]
+    () => presetView(root, "conversation", address.filter, named, memo),
+    [address.filter, memo, named, root]
   );
   const artifacts = useMemo(() => artifactsBySlug(issue), [issue]);
   const request = useOutlineRequest();
@@ -157,36 +106,6 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   // Whether the focus is on the body's box - a row of the outline, or a line drawn in its place -
   // as it stays while those swap (`useFocusHeld`).
   const { box, held } = useFocusHeld();
-  // The outline's rows in its order, whether drawn yet or not: every node of its tree but the
-  // issue's own, first, which is no row (`IssueTree`). What the record of the reader's row is read
-  // from (`useOfferDrawings`); the outline draws no row in a group.
-  const drawings = useMemo(() => {
-    if (view === undefined) return undefined;
-    const [, ...nodes] = nodesInOrder(view.root);
-    return nodes.map(({ id }): RowDrawing => ({ id }));
-  }, [view]);
-  useOfferDrawings(drawings);
-  // The row the outline lands on for the entry's record: its row where the view draws it, else
-  // the row now standing where it stood (ruling 2), with the place it records; a reader who had
-  // the page's very top there is given the top back, the focus on that row (`readerTop`).
-  const viewIds = useMemo(
-    () =>
-      record?.readerPlace === undefined || drawings === undefined
-        ? undefined
-        : new Set(drawings.map(({ id }) => id)),
-    [drawings, record]
-  );
-  const standing = useStandingRow({
-    acts,
-    draws: ({ id }) => (viewIds === undefined ? id === keptId : viewIds.has(id)),
-    record,
-    settled: readsSettled && view !== undefined,
-    tree: box,
-  });
-  const recorded = useMemo(
-    () => (standing === undefined ? undefined : pathTo(root, standing.readerRow)),
-    [root, standing]
-  );
   // Whether a line drawn in the outline's place takes the focus (`useFocusOnDraw`): always while
   // the reader has not acted since they followed the address, and after an act only where the
   // focus was on the body's box and nothing holds it as the line is drawn - it fell to the page's
@@ -205,16 +124,17 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   return (
     <NoTooltips>
       {given === undefined && <ReaderActsWatch into={own} key={following} />}
-      {/* The outline's measure (`pageOutlineColumn`): the width every view draws its content
-          at. Beside the Contents pane the column is narrower than that by the pane, and the
-          outline takes the whole of it, so its right edge stands where every view's does. On a
-          phone 4 px from the left edge and 10 px from the right, as the prototype's `#reading`
-          is there, so the bullets keep the picture's place. Its `data-issue-body` is the body's
-          own mark, which tells it from a view drawn in its place (`StageSlot`): a view draws a
-          tree named as the outline is. Its rows are drawn at the page's first frame
-          (`useFirstFrame`), the frame the view row draws its controls in. */}
-      <div className={pageOutlineColumn} data-issue-body="" ref={box}>
-        {view === undefined ? null : fallback?.kind === "landing" ? (
+      {/* The outline's measure, the prototype's `#pane`: at most 1000 px, in the middle of the
+          column. On a phone 4 px from the left edge and 10 px from the right, as the
+          prototype's `#reading` is there, so the bullets keep the picture's place. Its
+          `data-issue-body` is the body's own mark, which tells it from a view drawn in its place
+          (`StageSlot`): a view draws a tree named as the outline is. */}
+      <div
+        className="mx-auto flex w-full max-w-[1000px] min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2.5 max-[761px]:w-auto"
+        data-issue-body=""
+        ref={box}
+      >
+        {fallback?.kind === "landing" ? (
           // Keyed on the following, so a link to the same item followed again is drawn anew and
           // takes the focus again.
           <ItemFallback fallback={fallback} key={following} takesFocus={takesFocus} />
@@ -240,46 +160,27 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
                   : undefined
             }
             failedReads={failed}
+            filtering={view.filtering}
             focusReveal
             // The words filter's Escape comes before the outline is left.
             holdsEscape={address.filter !== ""}
             isClosed={isClosed}
-            {...(ancestor === undefined || recorded !== undefined
-              ? {}
-              : { landingReport: KEY_REPORTS.agents_thread })}
+            {...(ancestor === undefined ? {} : { landingReport: KEY_REPORTS.agents_thread })}
             onEditing={onEditing}
             point={point}
             published={published}
-            {...(recorded === undefined || standing === undefined ? {} : { readersRow: standing })}
             readsHeld={readsHeld}
             readsSettled={readsSettled}
             {...(request === undefined ? {} : { request })}
-            reveal={recorded ?? ancestor ?? addressed.reveal}
-            revealAtTop={recorded !== undefined && standing?.readerTop === true}
+            reveal={ancestor ?? addressed.reveal}
             root={view.root}
             rootRow={view.rootRow}
-            statementNumbers={numbers}
           />
         )}
       </div>
       {panels}
     </NoTooltips>
   );
-}
-
-/** What a view with an index reads of the address the reader is at, for `issue` and `route`: what
- *  the address opens (`issueAddress`), and the row the entry of the reader's history records they
- *  had there (`recordedRowOf`), which the view lands on, where it draws it, before what the
- *  address names: Back from a press of a line of the view's index or of a Contents entry. */
-export function useViewAddress({ issue, route }: SlotProps): {
-  readonly address: IssueAddress;
-  readonly readerRow: ReaderRow | undefined;
-} {
-  const { hash, search, state } = useLocation();
-  return {
-    address: issueAddress(route, search, hash, primarySpec(issue)?.slug),
-    readerRow: recordedRowOf(state),
-  };
 }
 
 /**
@@ -294,13 +195,11 @@ export function useViewAddress({ issue, route }: SlotProps): {
  * following itself reads the following's own controller.
  */
 export function ReaderActsWatch({ into }: { into: ReaderActs }): ReactNode {
-  const following = useFollowing();
   useLayoutEffect(() => {
     const watched = abortOnReaderAct();
-    startedFor(watched, following);
     into.current = watched;
     return () => watched.abort();
-  }, [following, into]);
+  }, [into]);
   return null;
 }
 

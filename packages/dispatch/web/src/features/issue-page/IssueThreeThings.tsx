@@ -1,11 +1,11 @@
 import { type ReactNode, useId, useMemo } from "react";
+import { useNavigate } from "react-router-dom";
 
 import type { DisplayTree } from "../../api/types";
-import { pageInkBg, pageListLine } from "../../theme/classes";
+import { pageInkBg, pageStateText } from "../../theme/classes";
 import { pageInkText, pageLineBorder, pageMutedText } from "../../theme/shell-classes";
 import { wordsOf } from "../refs/tree-fragment";
 import { drawnLine, firstLineOf, firstSentenceLength, LEADING_LABEL } from "./first-line";
-import { SectionLine, useSectionFold } from "./IssueContents";
 import { presetPath } from "./issue-address";
 import { isCheck, type TreeNode } from "./issue-tree";
 import { NodeGlyph } from "./NodeGlyph";
@@ -22,10 +22,7 @@ import {
   VERIFICATION_WORDS,
 } from "./page-words";
 import { filterSignals, type PresetSignal, presetView } from "./presets";
-import { useWriteEntry } from "./readers-row-record";
-import { leaveTheView } from "./tree-focus";
-import { queryTyped } from "./verification-filter/VerificationFilterBody";
-import { CHECK_STATES, checkTone } from "./verification-filter/verification-states";
+import { CAP, queryTyped } from "./verification-filter/VerificationFilterBody";
 
 /** Each sentence's label, in the order the summary holds them (R8). */
 const LABELS = [
@@ -33,6 +30,12 @@ const LABELS = [
   CONTROL_LABELS.in_short_why,
   CONTROL_LABELS.in_short_done,
 ] as const;
+
+// A copy of `VerificationFilterBody.tsx`'s private `CHECK_STATES`, its doc included: that file
+// may export nothing but `CAP` in this change. The copy goes once that file exports its own,
+// which this file then imports.
+/** The seven states a check can be in, in the order the page declares them. */
+const CHECK_STATES = Object.keys(NODE_STATE_WORDS.check) as CheckState[];
 
 /** What the two rows under the sentences count (`briefCounts`). */
 export interface BriefCounts {
@@ -103,13 +106,10 @@ export function briefCounts(
 /**
  * The issue's three sentences under "In short", each after its label - what it is, why it
  * matters, done when (R1) - and under them two rows, each a control that turns a filter on: "How
- * it gets done" the Plan filter, "What you will be shown" the Verification filter. Root R8 draws
- * them once: as the Contents pane's first section where the pane stands (`look="contents"`,
- * `slots/contents.tsx`), and wherever it does not - below 1024 px, where the reader hid it, where
- * it gave way to Details - above the view's first row (`look="spec"`: the Spec view's first group,
- * `spec-filter/`, and `contents-frame.tsx`'s `ThreeThingsAbove` under every other view). The
- * Outline sheet holds none. Under its heading line, a button that folds and opens them for the
- * load wherever they are drawn (`useSectionFold`, design part 3.2).
+ * it gets done" the Plan filter, "What you will be shown" the Verification filter. The two rows
+ * are drawn under the sentences in the Contents slot, which the page's frame draws at the head of
+ * the Contents pane from 1024 px up and in the Outline sheet below that (`look="contents"`,
+ * `slots/contents.tsx`), and in the Spec view's first group (`look="spec"`, `spec-filter/`).
  *
  * The sentences are the spec's summary as its author wrote them, read from the server's reading
  * of the summary node's whole text (`TreeNode.tree`, the batched reference read's `text_tree`)
@@ -150,9 +150,8 @@ export function IssueThreeThings({
   issueKey: string;
   /** What a reference the sentences cite is named by (`useIssueNames`). */
   lineNames: LineNames;
-  /** Where it is drawn: the Contents pane's first section, under a heading line that sticks
-   *  under the pane's head (`contents`), or above the view's first row - the Spec view's first
-   *  group among them - under a heading line that stands in its place (`spec`). */
+  /** Where it is drawn: the Contents slot, which the pane and the Outline sheet draw alike, or
+   *  the Spec view's first group. */
   look: "contents" | "spec";
   /** The spec's summary node, or undefined for a spec that carries none. */
   summary: TreeNode | undefined;
@@ -163,37 +162,16 @@ export function IssueThreeThings({
     [lineNames, tree]
   );
   const spec = look === "spec";
-  // Folded and opened for the load, wherever it is drawn (design parts 3.2, 3.3, 5.2).
-  const [open, toggle] = useSectionFold("in_short");
   return (
     <section
       className={`flex min-w-0 shrink-0 flex-col ${
-        spec ? "mb-4" : `border-b ${pageLineBorder} pb-2.5`
+        spec ? "mb-4" : `border-b ${pageLineBorder} px-3.5 pt-3 pb-2.5`
       }`}
       data-testid="issue-three-things"
     >
-      <SectionLine label={CONTROL_LABELS.in_short} onToggle={toggle} open={open} sticky={!spec} />
-      {open ? (
-        <InShortBody counts={counts} issueKey={issueKey} sentences={sentences} spec={spec} />
-      ) : null}
-    </section>
-  );
-}
-
-/** What In short holds under its heading line: the sentences, and the two rows under them. */
-function InShortBody({
-  counts,
-  issueKey,
-  sentences,
-  spec,
-}: {
-  counts: BriefCounts | undefined;
-  issueKey: string;
-  sentences: readonly string[];
-  spec: boolean;
-}): ReactNode {
-  return (
-    <div className={`flex min-w-0 flex-col ${spec ? "" : "px-3.5"}`}>
+      <h2 className={CAP} {...pageChrome}>
+        {CONTROL_LABELS.in_short}
+      </h2>
       {sentences.length > 0 ? (
         <ul className={`mt-1.5 mb-1 flex min-w-0 flex-col ${spec ? "gap-0.5" : ""}`}>
           {sentences.map((sentence, index) => (
@@ -222,7 +200,7 @@ function InShortBody({
           ))}
         </ul>
       ) : null}
-      <div className="mt-1.5 flex min-w-0 flex-col">
+      <div className="mt-2.5 grid gap-1.5">
         <BriefRow
           detail={counts === undefined ? undefined : <PlanCount plan={counts.plan} />}
           filter="plan"
@@ -236,23 +214,16 @@ function InShortBody({
           label={CONTROL_LABELS.in_short_shown}
         />
       </div>
-    </div>
+    </section>
   );
 }
 
 /**
- * One of the two rows (the prototype's `.brow`): its label, which is the control's name, in the
- * ink and underlined, and after it on the same line what the row counts, in the muted ink. It is
- * a button, one tab stop, that turns `filter` on as the view row's control for it does
+ * One of the two rows (the prototype's `.brow`): its label, which is the control's name, a line of
+ * its own in the ink and underlined, and under it what the row counts, in the muted ink. It is a
+ * button, one tab stop, that turns `filter` on as the view row's control for it does
  * (`presetPath`), and is named by its label alone, with the counts as its description
  * (`aria-describedby`), as that control is, so the name a voice user says is the word they read.
- *
- * It is a line of a list that is its own target (dispatch://INFRA-6968's design part 4): one
- * line, 32 px tall with a mouse and 44 px by touch, the whole line its target. Its label stands
- * whole, and its counts after it as far as the line holds them, each count whole: one the line
- * has no room for goes to a second line, which the row does not draw, so the line is cut between
- * two counts and never inside one. The press goes to the view that draws them all, and the row's
- * description holds them all, so each stays one press away (R2l).
  */
 function BriefRow({
   detail,
@@ -260,42 +231,38 @@ function BriefRow({
   issueKey,
   label,
 }: {
-  /** What stands after the label, or undefined while the counts may not be drawn. */
+  /** What stands under the label, or undefined while the counts may not be drawn. */
   detail: ReactNode | undefined;
   filter: "plan" | "verification";
   issueKey: string;
   label: string;
 }): ReactNode {
   const id = useId();
-  const navigate = useWriteEntry();
+  const navigate = useNavigate();
   return (
     <button
       aria-describedby={detail === undefined ? undefined : `${id}-counts`}
       aria-labelledby={`${id}-label`}
-      className={`group flex w-full min-w-0 items-center gap-x-2 text-left text-[13px] leading-[18px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-page-ink ${pageListLine} ${pageMutedText}`}
+      // Below 1280 px, where a pointer of the device is coarse, the unlayered 44 px floor in
+      // `styles.css` applies to the button. A row is two lines of 18 px, past the 24 px a target
+      // needs (WCAG 2.2's 2.5.8), so `min-h-0!` takes the height off. `items-start!` keeps the
+      // column's left edge, which the floor's `align-items: center` would take.
+      className={`group flex min-h-0! w-full flex-col items-start! text-left text-[13px] leading-[18px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-page-ink ${pageMutedText}`}
       data-brief-row={filter}
-      onClick={() => {
-        // The view the stage draws now goes, so the focus leaves it first, as a press of the
-        // view row's control takes it (`leaveTheView`).
-        navigate(presetPath(issueKey, filter), { before: () => leaveTheView(filter) });
-      }}
+      onClick={() => navigate(presetPath(issueKey, filter))}
       // A press leaves the focus where it is, as the view row's controls do.
       onMouseDown={(event) => event.preventDefault()}
       type="button"
     >
       <span
-        className={`shrink-0 font-semibold whitespace-nowrap underline decoration-page-hair underline-offset-[3px] group-hover:decoration-page-ink group-focus-visible:decoration-page-ink ${pageInkText}`}
+        className={`block font-semibold underline decoration-page-hair underline-offset-[3px] group-hover:decoration-page-ink group-focus-visible:decoration-page-ink ${pageInkText}`}
         id={`${id}-label`}
         {...pageChrome}
       >
         {label}
       </span>
       {detail === undefined ? null : (
-        <span
-          className="flex h-[18px] min-w-0 flex-1 flex-wrap items-center gap-x-3.5 overflow-hidden"
-          data-brief-counts=""
-          id={`${id}-counts`}
-        >
+        <span className="block min-w-0" data-brief-counts="" id={`${id}-counts`}>
           {detail}
         </span>
       )}
@@ -304,56 +271,50 @@ function BriefRow({
 }
 
 /** The Plan control's count and noun as it draws them ("13 steps"), or the page's line for a
- *  plan with no task: one count, held whole on the row's line. */
+ *  plan with no task. */
 function PlanCount({ plan }: { plan: PresetSignal | undefined }): ReactNode {
-  if (plan === undefined) {
-    return (
-      <span className="whitespace-nowrap" {...pageChrome}>
-        {EMPTY_STATE_LINES.plan}
-      </span>
-    );
-  }
+  if (plan === undefined) return <span {...pageChrome}>{EMPTY_STATE_LINES.plan}</span>;
   return (
-    <span className="whitespace-nowrap">
+    <>
       <span {...authorText}>{plan.count}</span>
       {plan.unit === undefined ? null : (
         <span {...pageChrome}> {FILTER_SIGNAL_WORDS[plan.unit]}</span>
       )}
-    </span>
+    </>
   );
 }
 
+// A copy of `VerificationFilterBody.tsx`'s private `checkTone`: that file may export nothing but
+// `CAP` in this change, and the two rows colour a state as its legend does only while the two
+// stay the same. The copy goes once that file exports its own, which this file then imports.
+/** How a check's state is coloured, as the Verification view colours it: the passed green and the
+ *  failed red, and the quiet grey for the five states that are neither. */
+function stateTone(state: CheckState): string {
+  if (state === "passed") return pageStateText.passed;
+  return state === "failed" ? pageStateText.failed : pageStateText.quiet;
+}
+
 /** The number of the issue's checks and its noun ("6 checks", "1 check"), then each state that
- *  holds a check as its shape, its count and its word, each a count held whole on the row's line
- *  (`BriefRow`), or the page's line for an issue with no check. */
+ *  holds a check as its shape, its count and its word, or the page's line for an issue with no
+ *  check. */
 function CheckCounts({ checks }: { checks: BriefCounts["checks"] }): ReactNode {
-  if (checks === undefined) {
-    return (
-      <span className="whitespace-nowrap" {...pageChrome}>
-        {EMPTY_STATE_LINES.verification}
-      </span>
-    );
-  }
+  if (checks === undefined) return <span {...pageChrome}>{EMPTY_STATE_LINES.verification}</span>;
   return (
-    <>
-      <span className="whitespace-nowrap" data-brief-total="">
+    <span className="flex flex-wrap items-center gap-x-3.5 gap-y-0.5">
+      <span data-brief-total="">
         <ChecksNumber count={checks.count} />
       </span>
       {checks.states.map(({ count, state }) => (
-        <span
-          className="inline-flex items-center gap-[5px] whitespace-nowrap"
-          data-brief-state={state}
-          key={state}
-        >
+        <span className="inline-flex items-center gap-[5px]" data-brief-state={state} key={state}>
           <NodeGlyph
-            className={`size-3 shrink-0 ${checkTone(state)}`}
+            className={`size-3 shrink-0 ${stateTone(state)}`}
             token={GLYPH_TOKENS.states.check[state]}
           />
           <span {...authorText}>{count}</span>{" "}
           <span {...pageChrome}>{NODE_STATE_WORDS.check[state]}</span>
         </span>
       ))}
-    </>
+    </span>
   );
 }
 

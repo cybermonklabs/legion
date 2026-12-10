@@ -9,52 +9,30 @@ const RFC3339 = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:
 
 interface Instant {
   /** The digits after the decimal point, as written; empty for a whole second. */
-  readonly fraction: string;
+  fraction: string;
   /** The whole second, in epoch milliseconds. */
-  readonly second: number;
+  second: number;
 }
 
-/** The most values `parsed` holds before it is emptied. One page holds a few thousand distinct
- *  timestamps, so a map this full belongs to a long-running tab whose older values are not read
- *  again; emptying it bounds the memory without an eviction order to keep. */
-const PARSED_LIMIT = 50_000;
-
-/** Every value `parseInstant` has answered, `null` for one that does not parse. A stored
- *  `Instant` is shared by every caller, so its fields are read-only. */
-const parsed = new Map<string, Instant | null>();
-
-function readInstant(value: string): Instant | null {
+function parseInstant(value: string): Instant | undefined {
   const match = RFC3339.exec(value);
-  if (match === null) return null;
+  if (match === null) return undefined;
   const second = Date.parse(`${match[1]}${match[3]}`);
-  return Number.isNaN(second) ? null : { fraction: match[2] ?? "", second };
-}
-
-/** Parsing is kept per value because `compareTimestamps` parses both arguments on every call, so
- *  a sort of n items parses about 2 n log n times: on a cold load of the issue page's Spec view
- *  (1,200 results, 600 comments, 135 asks, processor slowed four times) those parses were 420 ms
- *  of the first frame's long task, against 132 ms on `main`. */
-function parseInstant(value: string): Instant | null {
-  const kept = parsed.get(value);
-  if (kept !== undefined) return kept;
-  const read = readInstant(value);
-  if (parsed.size >= PARSED_LIMIT) parsed.clear();
-  parsed.set(value, read);
-  return read;
+  return Number.isNaN(second) ? undefined : { fraction: match[2] ?? "", second };
 }
 
 function instant(value: string): Instant {
-  const read = parseInstant(value);
-  if (read === null) {
+  const parsed = parseInstant(value);
+  if (parsed === undefined) {
     throw new Error(`not an RFC 3339 timestamp: ${JSON.stringify(value)}`);
   }
-  return read;
+  return parsed;
 }
 
 /** Whether `compareTimestamps` accepts `value`. A caller ordering times it did not write, such as
  *  the broker's `requested_at` relayed verbatim, asks first and leaves a refused value out. */
 export function isTimestamp(value: string): boolean {
-  return parseInstant(value) !== null;
+  return parseInstant(value) !== undefined;
 }
 
 /**

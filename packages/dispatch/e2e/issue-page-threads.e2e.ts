@@ -28,7 +28,6 @@ import {
   listComments,
 } from "./api";
 import { literal } from "./dashboard-support";
-import { expectTimeout } from "./expect-timeout";
 import { nextFrames } from "./frames";
 import { replyRowId } from "./inbox-threads";
 import {
@@ -119,7 +118,6 @@ import {
   threadRow,
   threadRows,
   threadsCount,
-  threadsHeader,
   threadsList,
   threadsMain,
   threadsMenuItem,
@@ -189,8 +187,7 @@ function endsWith(path: string): RegExp {
 }
 
 /** The names of the view row's controls, in the order drawn: the toggles' names from 1280 px up,
- *  and the words of the one control's menu choices below, without the count each draws after its
- *  word (`IssuePresets.tsx`'s `Signal`, `[data-preset-count]`). */
+ *  and the words of the one control's menu choices below, without the signal after them. */
 async function viewRowNames(page: Page): Promise<string[]> {
   await presetRow(page).waitFor();
   // The view row is mounted and chooses toggles or one chooser synchronously from viewport width.
@@ -204,7 +201,7 @@ async function viewRowNames(page: Page): Promise<string[]> {
     [...menu.querySelectorAll('input[type="radio"]')].map((radio) => {
       const choice = radio.closest("label")?.cloneNode(true);
       if (!(choice instanceof Element)) return "";
-      for (const count of choice.querySelectorAll("[data-preset-count]")) count.remove();
+      for (const signal of choice.querySelectorAll("[data-preset-signal]")) signal.remove();
       return (choice.textContent ?? "").trim();
     })
   );
@@ -212,50 +209,32 @@ async function viewRowNames(page: Page): Promise<string[]> {
   return names;
 }
 
-/** Fails unless the Threads control carries the rows of Waiting on me and nothing more (root R2,
- *  version 194): as its description from 1280 px up, and in its menu item's name below. The rows
- *  are read again at each try (`waiting`), with the control: Conversation marks read each thread
- *  whose newest reply stood on the screen for a second (`outline-thread-read.tsx`), so the count
- *  can fall between one width and the next, and a mark can still be on its way as the control is
- *  read (Job e2e-rows-tlh5g at `beb4d3f7`: 3 drawn at 390 px against the 5 read at the row's
- *  start). */
-async function expectThreadsCount(
-  page: Page,
-  width: number,
-  waiting: () => Promise<number>
-): Promise<void> {
+/** Fails unless the Threads control carries `count` in R1's words: as its description from
+ *  1280 px up, and in its menu item's name below. */
+async function expectThreadsCount(page: Page, width: number, count: number): Promise<void> {
   const at = `at ${width} px`;
-  let count = "";
   if (width >= TOOLBAR_FROM) {
-    await expect(async () => {
-      count = String(await waiting());
-      expect(
-        ((await threadsCount(page).textContent()) ?? "").trim(),
-        `the Threads control's count ${at} is not the rows of Waiting on me`
-      ).toBe(count);
-    }).toPass({ timeout: expectTimeout });
+    await expect(threadsCount(page), `the Threads control draws no count ${at}`).toHaveText(
+      String(count)
+    );
     await expect(
       threadsToggle(page),
-      `the Threads control's count ${at} is not its description`
-    ).toHaveAccessibleDescription(count);
+      `the Threads control's count ${at} is not the rows of Waiting on me`
+    ).toHaveAccessibleDescription(`${count} ${NEW_REPLIES}`);
     return;
   }
   await presetChooser(page).click();
-  await expect(async () => {
-    count = String(await waiting());
-    expect(
-      await threadsMenuItem(page).ariaSnapshot(),
-      `the Threads item's count ${at} is not the rows of Waiting on me`
-    ).toContain(`"${THREADS} ${count}"`);
-  }).toPass({ timeout: expectTimeout });
+  await expect(
+    threadsMenuItem(page),
+    `the Threads item's count ${at} is not the rows of Waiting on me`
+  ).toHaveAccessibleName(`${THREADS} ${count} ${NEW_REPLIES}`);
   await page.keyboard.press("Escape");
   await expect(openMenu(page)).toHaveCount(0);
 }
 
 /** Fails where Threads draws what R1 leaves out of it: the outline, the Contents pane, the
  *  children's section, the three sentences, a version control, and the foot's box and read mark
- *  (R16). The pane and its In short are read as the reader sees them: a pane that stood under the
- *  view a press of Threads left stays in the document, hidden (`contents-frame.tsx`). */
+ *  (R16). */
 async function expectOnlyThreads(page: Page, where: string): Promise<void> {
   await expect(tree(page), `${where} draws the outline`).toHaveCount(0);
   await expect(contentsPane(page), `${where} draws the Contents pane`).toHaveCount(0);
@@ -267,7 +246,7 @@ async function expectOnlyThreads(page: Page, where: string): Promise<void> {
     CONTROL_LABELS.in_short_done,
   ]) {
     await expect(
-      issuePage(page).getByText(label, { exact: true }).filter({ visible: true }),
+      issuePage(page).getByText(label, { exact: true }),
       `${where} draws the three sentences' "${label}"`
     ).toHaveCount(0);
   }
@@ -495,7 +474,8 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
   test.setTimeout(420_000);
   await phase(browser, seedThreads, async (page, seed) => {
     const key = seed.key;
-    const waitingNow = async () => (await waitingPages(key, seed.project)).rows.length;
+    const waiting = await waitingPages(key, seed.project);
+    const counted = waiting.rows.length;
     const firstRecord = (await allPages(key))[0]?.rows[0]?.id ?? "";
     for (const width of rowWidths()) {
       const at = `at ${width} px`;
@@ -514,7 +494,7 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
 
       // Its count is the rows of Waiting on me, in R1's words, and not the read's total, which
       // holds the daemon's thread.
-      await expectThreadsCount(page, width, waitingNow);
+      await expectThreadsCount(page, width, counted);
 
       // A press opens Threads at its own address, with All on, and nothing R1 leaves out.
       await pressThreads(page);
@@ -522,27 +502,6 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
         endsWith(threadsPath(key))
       );
       await expectThreadsDrawn(page, `the Threads control ${at}`);
-      // Threads' header line says the same count in words with their unit (root R37, version
-      // 194), where the control draws the number alone. The count is read again here, with
-      // Threads drawn, until the header and the read agree: Conversation before it marks read
-      // each thread whose newest reply stood on the screen for a second
-      // (`outline-thread-read.tsx`), so the count can have fallen since the row's first read,
-      // and a mark sent as Threads opened can still be on its way; Threads draws no outline that
-      // marks one more.
-      let said = { header: "", waiting: "" };
-      await expect
-        .poll(
-          async () => {
-            said = {
-              header: ((await threadsHeader(page).textContent()) ?? "").trim(),
-              waiting: `${(await waitingPages(key, seed.project)).rows.length} ${NEW_REPLIES}`,
-            };
-            return said.header === said.waiting;
-          },
-          { message: `Threads' header line ${at} is not the rows of Waiting on me in words` }
-        )
-        .toBe(true);
-      expect(said.header, `Threads' header line ${at}`).toBe(said.waiting);
       await expectActivePreset(page, THREADS);
       await expect(
         choiceButton(page, "all"),
@@ -618,13 +577,10 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
     await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
 
     // The count draws nothing at 0: each counted thread opened, its newest record first, until
-    // the read mark is written. The threads that still wait are read here, and not at the row's
-    // start: Conversation, opened at each width above, marks read each thread whose newest reply
-    // stood on the screen for a second (`outline-thread-read.tsx`), and opening a thread already
-    // read sends no mark to wait for (Job e2e-rows-cg847 at cbe49f5b: two such marks before it).
+    // the read mark is written.
     const records = await recordsById(key);
     const threads = new Map([...records.values()].map(({ thread }) => [thread.id, thread]));
-    for (const row of (await waitingPages(key, seed.project)).rows) {
+    for (const row of waiting.rows) {
       const newest = threads.get(row.thread_id)?.records[0];
       expect(newest, `${row.thread_id} of Waiting on me is in no page of All`).toBeDefined();
       const marked = answerTo(page, "PUT", `/api/v1/me/threads/${row.thread_id}/read`);
@@ -633,17 +589,10 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
     }
     await gotoIssue(page, presetPath(key, "conversation"));
     await expectIssuePageDrawn(page);
-    // The row draws its controls once the reads have answered, so the count is read from the
-    // control drawn: the Threads toggle stands first.
-    await expect(threadsToggle(page), "the view row draws no Threads control").toBeVisible();
     await expect(threadsCount(page), "the Threads control draws a count at 0").toHaveCount(0);
     await expect(presetRow(page), "the Threads control draws its words at 0").not.toContainText(
       NEW_REPLIES
     );
-    // Threads' header line draws nothing at 0, as the control draws no count.
-    await loadThreads(page, key);
-    await expectRowsDrawn(page, "Threads at 0");
-    await expect(threadsHeader(page), "Threads draws a header line at 0").toHaveCount(0);
   });
 });
 

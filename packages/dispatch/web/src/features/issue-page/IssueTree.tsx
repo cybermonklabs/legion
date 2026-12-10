@@ -2,36 +2,27 @@ import { useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefObject,
-  startTransition,
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-import { flushSync } from "react-dom";
+import { useNavigate } from "react-router-dom";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact, DisplayTree } from "../../api/types";
-import { TruncatedText } from "../../components/TruncatedText";
-import {
-  pageControlGap,
-  pageControlHeight,
-  pageControlHitArea,
-  textMutedOnCanvas,
-} from "../../theme/classes";
-import { putTheBoxAt } from "../doc/readers-place";
+import { textMutedOnCanvas } from "../../theme/classes";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { PublishedReferenceNames, type PublishedReferences } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { focusOnDocument } from "../shell/roving";
+import { useMediaQuery } from "../shell/useDialog";
 import { pointMarks } from "./current-point";
 import { ChangeDraftsProvider } from "./DecisionActions";
 import { type FocusedNode, useSetFocusedNode } from "./focused-node";
-import { conversationHeadings, useOfferHeadings } from "./heading-groups";
 import {
   bringOnScreen,
   FOOT_BOX,
@@ -42,7 +33,6 @@ import { pathToTarget } from "./issue-address";
 import type { TreeNode } from "./issue-tree";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
-import { type FailedRead, NO_FAILED_READS } from "./outline-reads";
 import { useFocusBranch, useTakeOutlineRequest } from "./outline-request";
 import { threadMarks } from "./outline-thread-read";
 import {
@@ -58,14 +48,6 @@ import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS, nodeStateWord } from "./page-words";
 import { type Press, trackPress, usePressFocus } from "./press-focus";
 import { abortOnReaderAct } from "./reader-acts";
-import { landInNextFrame, landOnReadersRow } from "./readers-row-landing";
-import {
-  currentEntryKey,
-  keepLandedRow,
-  type ReaderRow,
-  useWriteEntry,
-} from "./readers-row-record";
-import { ROWS_PENDING_ATTRIBUTE, rowsForLanding, rowsThrough } from "./row-chunks";
 import { FAILED_READ_RETRY, FailedReadLine } from "./slots/failed-read-line";
 import { useFollowing } from "./slots/following";
 import { CYCLE_STATES, EVERYTHING, TreeRows } from "./TreeRows";
@@ -78,10 +60,18 @@ import {
   nodeRowSelectorOf,
   rowSelectorOf,
 } from "./tree-focus";
-import { NOTHING_OPENED, type OpenedBranches, pathTo, treeRows, zoomBreadcrumb } from "./tree-fold";
-import { nodesInOrder, rowKeyOf } from "./tree-keys";
+import {
+  DRAWN_LEVELS,
+  NARROW_LEVELS,
+  NOTHING_OPENED,
+  type OpenedBranches,
+  pathTo,
+  treeRows,
+  zoomBreadcrumb,
+} from "./tree-fold";
+import { everythingOpened, nodesInOrder, rowKeyOf } from "./tree-keys";
+import { type FailedRead, NO_FAILED_READS } from "./tree-read-state";
 import { type OnEditing, useNodeEditing } from "./useNodeEditing";
-import { useRowChunks } from "./useRowChunks";
 import { moveToRow, useTreeKeymap } from "./useTreeKeymap";
 
 /**
@@ -121,8 +111,10 @@ import { moveToRow, useTreeKeymap } from "./useTreeKeymap";
  * line at the foot takes the reader to what they wrote once its read has drawn it, its branch
  * unfolded (`outline-writer.tsx`'s `Landing`).
  *
- * Every level of the outline is drawn, unfolded, at every width (dispatch://INFRA-6968's design
- * part 5.1, part T's R11): a row is folded only where the reader folded it, and `.` alone zooms.
+ * Below 1024 px the page with no filter on is read one node at a time: the path down to the node
+ * the reader is on is a breadcrumb, and the outline draws that node and one level below it, and
+ * every path the frontier holds open whatever its depth; a branch's fold control there zooms
+ * into it. From 1024 px up the outline draws three levels below the node it is rooted at.
  */
 export function IssueTree({
   addressActs,
@@ -131,24 +123,20 @@ export function IssueTree({
   context,
   emptyLine,
   failedReads = NO_FAILED_READS,
+  filtering,
   focusReveal,
   holdsEscape,
-  initialStop,
   isClosed,
   landingReport,
   onEditing,
   point,
   published,
-  readersRow,
   readsHeld = true,
   readsSettled = true,
   request,
   reveal,
-  revealAtTop = false,
   root,
   rootRow,
-  statementNumbers,
-  trailUnderWords = false,
 }: {
   /** The reader's acts since they followed the address (`addressKey`): a controller the page
    *  starts as each following is drawn and the reader's first act since aborts
@@ -180,14 +168,16 @@ export function IssueTree({
    *  page opens on a line's Retry: the asks' line's where it is one of them (`bringsQuestions`),
    *  else the first such line's. None unless the page gives them. */
   failedReads?: readonly FailedRead[];
+  /** Whether the preset or its query filters the tree (`presets.ts`'s `PresetView.filtering`):
+   *  while one does, every branch of the view it left is drawn open, and while nothing filters
+   *  the fold is the frontier's alone. */
+  filtering: boolean;
   /** Whether the tree puts the focus on the node the address names, which the outline always
    *  does (`slots/body.tsx`). */
   focusReveal: boolean;
   /** Whether the page takes Escape from a row before the outline is left: a filter by words to
    *  clear or a filter to turn off comes first in the key table's order (`slots/body.tsx`). */
   holdsEscape: boolean;
-  /** A containing view's opening tab stop, chosen before the stage gives its quiet focus. */
-  initialStop?: string;
   /** Whether the issue is closed, which the writes a node's body offers are refused on. */
   isClosed: boolean;
   /** What the row the address lands on says once it has the focus, as a key's report is said at
@@ -210,10 +200,6 @@ export function IssueTree({
    *  it to the names store as well, which names each target. Every caller hands it, so no tree
    *  draws a row that reads what its page asks for. */
   published: PublishedReferences;
-  /** What the reader's history entry records of the row `reveal` names, where `reveal` is that
-   *  row (`slots/body.tsx`'s `useStandingRow`): the landing gives the reader the row at the place
-   *  the record holds (`landOnReadersRow`) rather than landing as on an address's own node. */
-  readersRow?: ReaderRow;
   /** Whether each read the tree's nodes come from holds an answer, which a failed read never
    *  does: the six reads - the coverage, the decisions, the results, the asks, the comments and
    *  the messages - and each document's blocks (`outline-reads.ts`'s `readsHeld`). Until then a
@@ -234,25 +220,12 @@ export function IssueTree({
   /** The chain down to the node the address names, the issue first: the tree unfolds it and
    *  puts the focus on its last node, once per address. */
   reveal: readonly TreeNode[] | undefined;
-  /** Whether the reader had the page's very top where `reveal` was recorded, which Back to the
-   *  entry of their history gives back (`readers-row-record.ts`'s `ReaderRow`): the landing puts
-   *  the page at its top and the focus on the row, and brings the row on the screen no further. */
-  revealAtTop?: boolean;
   /** The tree as the view left it. */
   root: TreeNode;
-  /** Whether no filter is on (`presets.ts`'s `PresetView.rootRow`): the conversation, which the
-   *  page opens on what waits on the reader. */
+  /** Whether no filter is on (`presets.ts`'s `PresetView.rootRow`): the conversation, which is
+   *  read one node at a time below 1024 px and which the page opens on what waits on the
+   *  reader. A filter's rows are drawn whole at every width. */
   rootRow: boolean;
-  /** Each statement of the issue by its address, with its number in the whole tree
-   *  (`spec-index.ts`'s `statementNumbers`), read from the whole tree as `point` is, so a filter
-   *  numbers none of them again: a row's line of other parents names a statement by it
-   *  (`NodeRow`'s `statementNumbers`). Without it they are named as chips. */
-  statementNumbers?: ReadonlyMap<string, number>;
-  /** Whether each row draws its trail - its size, the parent the view draws as no row, its other
-   *  parents, what it points at, its gaps - as one line of its own under its words, set 16 px
-   *  from the row above by a line (`NodeRow`'s `trailUnderWords`): Plan's Steps
-   *  (dispatch://INFRA-6968's design part 5.5). False unless the view passes it. */
-  trailUnderWords?: boolean;
 }): ReactNode {
   const [opened, setOpened] = useState<OpenedBranches>(NOTHING_OPENED);
   // The row whose body the focus opened: the row that holds the focus, or the one a press on
@@ -293,9 +266,12 @@ export function IssueTree({
   // it, so the reader reads it where they are, and the next key, move or leaving the tree lets
   // it go. `row` is undefined where the key was pressed with no row focused.
   const [report, setReport] = useState<{ readonly line: string; readonly row?: string }>();
+  // A filter's rows are drawn whole at every width: they are its own kinds alone, a level or two
+  // deep, and the one-node-at-a-time reading is the conversation's.
+  const zoomed = useMediaQuery(ZOOMED_TREE_QUERY) && rootRow;
   const setFocusedNode = useSetFocusedNode();
   const writer = useOutlineWriter();
-  const navigate = useWriteEntry();
+  const navigate = useNavigate();
   const takeRequest = useTakeOutlineRequest();
   // The reader, whose own new words a write from the line takes them to.
   const reader = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
@@ -377,32 +353,37 @@ export function IssueTree({
   const pathHold = useRef<{ readonly ids: readonly string[]; readonly landing?: string }>({
     ids: [],
   });
+  // Where the zoomed tree is rooted. Nothing chosen opens it on the issue itself, so a reader
+  // on a phone sees the whole issue and can reach any branch of it; an address that names a
+  // node opens it on that node's parent, so the node the address named is one of the rows.
+  const on = zoom ?? (target === undefined ? root.id : (reveal?.at(-2) ?? root).id);
   // A reader who zoomed into a node reads the tree from there: the node is the tree's root,
-  // the path above it the breadcrumb, and everything below it folded as it was. Nothing chosen
-  // is the issue itself.
-  const rootedPath = (zoom === undefined || zoom === root.id ? undefined : pathTo(root, zoom)) ?? [
-    root,
-  ];
+  // the path above it the breadcrumb, and everything below it folded as it was. Below 1024 px
+  // the tree is always rooted somewhere, the issue itself until the reader zooms (`on`).
+  const rootedAt = zoomed ? on : zoom;
+  const rootedPath = (rootedAt === undefined || rootedAt === root.id
+    ? undefined
+    : pathTo(root, rootedAt)) ?? [root];
   const rooted = rootedPath.at(-1) ?? root;
   // The node the rows are drawn from where that is not the issue: the zoom's own row, which is
   // drawn open by definition. Undefined where the tree is drawn from the issue, which is no row.
   const zoomRoot = rooted.id === root.id ? undefined : rooted.id;
-  // Conversation's groups, which the heading line under the view row names (design part 5.1):
-  // the rows of the first level, the issue's own nodes, or the node a zoom is rooted at.
-  const headings = useMemo(
-    () =>
-      rootRow
-        ? conversationHeadings(zoomRoot === undefined ? rooted.children : [rooted])
-        : undefined,
-    [rootRow, rooted, zoomRoot]
-  );
-  useOfferHeadings(headings);
-  // The address's own node is unfolded to whatever the reader has folded by hand, at every
-  // depth. A branch of that path the reader folded shut is opened again, since the row the
-  // address names is drawn nowhere while anything above it is closed. The hold is there to land
-  // the reader: a branch of the path they fold after it, and every branch below it on the path,
-  // is theirs to fold for that following (`released`), since held open it recorded a fold that
-  // drew nothing and Left said nothing.
+  // What a filter opens: every branch of the view it left, since the view holds only its
+  // matches and the chain above each, so each branch is the path down to a match and the view
+  // draws what it matched rather than its context rows alone. It opens them at every depth, as
+  // the address's own path is, so a match below the drawn levels is a row of its own rather
+  // than a count (`tree-fold.ts`'s `DRAWN_LEVELS`). The reader's own hand outranks it, so a
+  // branch they folded shut stays shut.
+  const filtered: OpenedBranches = filtering
+    ? { ...everythingOpened(rooted), closed: opened.closed }
+    : opened;
+  // The address's own node is unfolded to whatever the reader has opened by hand, at every
+  // depth: a `#b-` fragment names a block of a document the page opens folded. A branch of
+  // that path the reader folded shut is opened again, since the row the address names is
+  // drawn nowhere while anything above it is closed - which is the one thing the filter's own
+  // opens do not do. The hold is there to land the reader: a branch of the path they fold
+  // after it, and every branch below it on the path, is theirs to fold for that following
+  // (`released`), since held open it recorded a fold that drew nothing and Left said nothing.
   const path = reveal ?? [];
   pathHold.current = { ids: path.map((above) => above.id), landing: landingKey };
   const releasedHere = released.landing === landingKey ? released.ids : NO_FOLDS;
@@ -416,67 +397,51 @@ export function IssueTree({
           closed,
           heldPath.map((above) => above.id)
         );
+  const shown: OpenedBranches =
+    heldPath.length === 0
+      ? filtered
+      : {
+          branches: new Set([...filtered.branches, ...heldPath.map((above) => above.id)]),
+          closed: openPath(filtered.closed),
+          deeper: new Set([...filtered.deeper, ...path.map((above) => above.id)]),
+        };
   // The fold is seeded with the path the breadcrumb holds, so a row is keyed by its path from
   // the issue whether or not the reader has zoomed: a body they pinned, the row they are
   // editing and the tree's one tab stop are held by that key, and a zoom either way leaves
   // them where they are (`rowKeyOf`).
   const rootedAbove = rootedPath.slice(0, -1).map((one) => one.id);
-  // The cycle's last state draws every branch but the folds the reader made in it, and the
-  // address's own path is opened over those, as it is over the reader's other folds.
+  // In the cycle's last state the address's own path is opened over the reader's folds there,
+  // as `shown` opens it over their other folds.
   const drawn = treeRows(
     rooted,
-    { closed: openPath(cycle === EVERYTHING ? foldedInEverything : opened.closed) },
-    rootedAbove
+    cycle === EVERYTHING
+      ? { ...everythingOpened(rooted), closed: openPath(foldedInEverything) }
+      : shown,
+    rootedAbove,
+    zoomed ? NARROW_LEVELS : DRAWN_LEVELS
   );
   // The issue is no row: the header is the issue, so the nodes under it are the tree's top
   // level, with no filter on as under one. A zoom into a node keeps that node's own row, which
   // is the node the reader reads from there.
   const head = drawn[0];
   const rows =
-    head?.node.id === root.id
+    head?.kind === "node" && head.node.id === root.id
       ? drawn.slice(1).map((row) => ({ ...row, level: row.level - 1 }))
       : drawn;
-  const breadcrumb: readonly TreeNode[] = zoom === undefined ? [] : zoomBreadcrumb(root, zoom);
+  const breadcrumb: readonly TreeNode[] =
+    rootedAt === undefined ? [] : zoomBreadcrumb(root, rootedAt);
   // Where each thread of the issue is marked read in the reader's Inbox: its newest write's row.
   const threads = useMemo(() => threadMarks(root), [root]);
   // The rows that carry the conversation's current point (R12). `rows` is a new list at every
   // render, so there is nothing to memoise this on.
   const points = pointMarks(rows, point);
-  // The rows drawn now (`useRowChunks`): at a cold open the rows that fill two screens, as the
-  // tree's own element lays them out, and every row up to the ones the page is taking the reader
-  // to of its own accord - the node an address names, the open question the page opens on where
-  // no address names one (`opening`, below), the node the Contents list asked for, the node a key
-  // is going to (`wanted`) - so the landing, the focus and the reader's place find their row in
-  // the first frame; the rest come in chunks, each in a task of its own, below those.
-  const opensOnQuestion = rootRow && target === undefined;
-  const waitingQuestion = useMemo(
-    () =>
-      opensOnQuestion && branchAtMount.current === undefined
-        ? nodesInOrder(root).find((node) => node.type === "ask" && node.waiting)?.id
-        : undefined,
-    [opensOnQuestion, root]
-  );
-  const returnAt =
-    readersRow?.readerPlace === undefined
-      ? -1
-      : rows.findIndex(({ node }) => node.id === readersRow.readerRow);
-  const chunks = useRowChunks(
-    rows.length,
-    Math.max(
-      rowsThrough(rows, [target?.id, initialStop, waitingQuestion, request?.id, wanted]),
-      returnAt === -1 ? 0 : rowsForLanding(returnAt, window.innerHeight)
-    ),
-    body
-  );
-  const drawnRows = chunks.count < rows.length ? rows.slice(0, chunks.count) : rows;
 
   // A row the page takes the reader to of its own accord - the node an address names, the open
   // question the page opens on - takes the focus while the outline's other reads are still
   // arriving, and each pushes it down the page, out of sight: the row is focused *and on
   // screen*, and held there until the reader acts or the focus leaves it (`holdOnScreen`), one
-  // row at a time. It takes the DOM focus in the frame after the commit that draws it
-  // (`landOnRow`), and until then the landing is what this holds; the tree draws the row focused
-  // in that commit (`takeFocus`, from the opening below).
+  // row at a time. It takes it in the frame after the commit that draws it (`landOnRow`), and
+  // until then the landing is what this holds.
   const onScreenHold = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => onScreenHold.current?.abort(), []);
   // The open question the page opens on where its row is not drawn yet, whose row is held once
@@ -489,33 +454,20 @@ export function IssueTree({
   // opens with the focus, and the page's one rule puts a row taller than the screen at its
   // top under the band: the page opened scrolled past its header - 89 px at 1440 by 900 and
   // 161 px at 390 by 664 on a long answered question - where it is to stay at 0 px. The
-  // opening names the row in `openingRow` while it draws it focused, in the commit that draws it
-  // (`takeFocus`), and while it gives it the DOM focus, in the frame after, which tells those
-  // from every other focus; the reader's first act, or the focus going to any other row or out of
-  // the tree, ends it. The row a zoom leaves the reader on is the other that does not place
-  // itself, until the reader's next act (`zoomTo`); `zoomLanding` tells the focus a zoom key
-  // gives a row, from the key until the zoom is placed, from every other. So is the row a
-  // landing at the page's top
-  // focuses (`revealAtTop`: Back to an entry of the reader's history where they had the page's
-  // very top), until the reader's next act (`topLandingRow`): placed as it took the focus and
-  // again as its body opened, it put the page back at 595 px at 390 by 844, 196 px at 768 and
-  // 36 px at 1024, where the reader had left it at 0.
+  // opening names the row in `openingRow` while it focuses it, which tells that focus from every
+  // other; the reader's first act, or the focus going to any other row or out of the tree, ends
+  // it. The row a zoom leaves the reader on is the other that does not place itself, until the
+  // reader's next act (`zoomTo`); `zoomLanding` tells the focus a zoom key gives a row, from the
+  // key until the zoom is placed, from every other.
   const [unplaced, setUnplaced] = useState<string | undefined>(undefined);
   const openingRow = useRef<string | undefined>(undefined);
   const zoomLanding = useRef(false);
-  const topLandingRow = useRef<string | undefined>(undefined);
-  const topLanding = useRef<AbortController | undefined>(undefined);
-  useEffect(() => () => topLanding.current?.abort(), []);
 
   const takeFocus = useCallback(
     (row: string, node: TreeNode) => {
       setFocused(row);
       setStop(row);
-      setUnplaced(
-        row === openingRow.current || row === topLandingRow.current || zoomLanding.current
-          ? row
-          : undefined
-      );
+      setUnplaced(row === openingRow.current || zoomLanding.current ? row : undefined);
       // A move to a row is the reader going on from what a key reported.
       setReport(undefined);
       setFocusedNode(focusedNodeOf(node));
@@ -546,15 +498,23 @@ export function IssueTree({
     setReport(undefined);
   }, []);
   const releaseFocus = useReleaseFocus({ editing: editing !== undefined, onLeave: leave });
-  // What the twisty, "N rows inside" and the arrow keys do to one branch: every branch is drawn
-  // open, and the reader's folds are the branches held shut (`tree-fold.ts`'s `closed`).
+  // What the twisty and the arrow keys do to one branch. Folding a branch is held as its own
+  // set and not as the absence of an opened one: the fold draws the reasoning and the path to
+  // an open question of its own accord, so a reader folding one of those shut has nothing to
+  // delete and their Fold would do nothing (`tree-fold.ts`'s `closed`).
   const unfold = useCallback(
     (id: string, open: boolean) => {
       setOpened((held) => {
+        const branches = new Set(held.branches);
         const closed = new Set(held.closed);
-        if (open) closed.delete(id);
-        else closed.add(id);
-        return { closed };
+        if (open) {
+          branches.add(id);
+          closed.delete(id);
+        } else {
+          branches.delete(id);
+          closed.add(id);
+        }
+        return { branches, closed, deeper: held.deeper };
       });
       // A fold of a branch the address's path holds open lets that branch, and the path below
       // it, go of the hold for this following, so the fold is drawn.
@@ -576,6 +536,13 @@ export function IssueTree({
     },
     [cycle]
   );
+  const openDeeper = useCallback((id: string) => {
+    setOpened((held) => ({
+      branches: held.branches,
+      closed: held.closed,
+      deeper: new Set(held.deeper).add(id),
+    }));
+  }, []);
   const pin = useCallback((row: string) => {
     setPinned((held) => {
       const next = new Set(held);
@@ -583,27 +550,17 @@ export function IssueTree({
       return next;
     });
   }, []);
-  // The tree's callbacks for its rows, the same from render to render (`TreeRows.tsx`'s
-  // `TreeRow`): a press that focuses a row, and the fold control's press, which folds and opens
-  // a branch where it is, at every width; zooming is `.`'s alone.
-  const focusRow = useCallback(
-    (row: string, node: TreeNode) => press.focus({ node, row }),
-    [press]
-  );
-  const toggle = useCallback(
-    (node: TreeNode, expanded: boolean | undefined) => unfold(node.id, expanded !== true),
-    [unfold]
-  );
-  // A zoom the reader makes - `.` and `,`, a crumb - roots the tree at a node and draws the crumb
-  // line above its rows, which is placed once they are drawn (`zoomMade`). The row it leaves the
-  // reader on - the one that keeps the focus through it, a crumb's press included, or the one the
-  // key takes the focus to (`zoomLanding`) - places nothing of its own from the render that draws
-  // the zoom until the reader's next act, so nothing of the row's undoes where the line and the
-  // row are placed. A zoom back out to the issue draws no line: the row it moves the focus to
-  // places itself as every move's does, and the row that keeps the focus through it - `,`, or a
-  // press on the issue's crumb - is `zoomKept`, which the zoom places once the whole outline is
-  // drawn (`zoomMade`), and lets go of then: held on, it kept alive a row a later read had
-  // replaced.
+  // A zoom the reader makes - `.` and `,`, the arrows where the tree is read one node at a time,
+  // a crumb - roots the tree at a node and draws the crumb line above its rows, which is placed
+  // once they are drawn (`zoomMade`). The row it leaves the reader on - the one that keeps the
+  // focus through it, a crumb's press included, or the one the key takes the focus to
+  // (`zoomLanding`) - places nothing of its own from the render that draws the zoom until the
+  // reader's next act, so nothing of the row's undoes where the line and the row are placed. A
+  // zoom back out to the issue draws no line: the row it moves the focus to places itself as
+  // every move's does, and the row that keeps the focus through it - `,` or Left on the zoom's
+  // own row, or a press on the issue's crumb - is `zoomKept`, which the zoom places once the
+  // whole outline is drawn (`zoomMade`), and lets go of then: held on, it kept alive a row a
+  // later read had replaced.
   const zoomKept = useRef<HTMLElement | null>(null);
   const rootId = root.id;
   const zoomTo = useCallback(
@@ -620,9 +577,13 @@ export function IssueTree({
   );
 
   // Unfolds a path down from the issue, `above`, zooming nowhere and moving no focus: each branch
-  // of it the reader folded is opened.
+  // of it is opened, and drawn whole past the drawn levels too (`OpenedBranches`'s `deeper`).
   const unfoldPath = useCallback((above: readonly string[]) => {
-    setOpened((held) => ({ closed: withoutIds(held.closed, above) }));
+    setOpened((held) => ({
+      branches: new Set([...held.branches, ...above]),
+      closed: withoutIds(held.closed, above),
+      deeper: new Set([...held.deeper, ...above]),
+    }));
     // The cycle's last state draws its own folds and no other, so a branch the reader folded
     // there is opened again for the path too, or a key or address that goes to a node under
     // it found no row: nothing moved and nothing was said.
@@ -647,18 +608,32 @@ export function IssueTree({
   const goToNode = useCallback(
     (id: string) => {
       const above = unfoldTo(id);
+      // Where the tree is read one node at a time, the outline draws one level below the zoomed
+      // node (`NARROW_LEVELS`), and deeper only along the frontier or a branch opened deeper
+      // (`treeRows`), so a key that takes the reader to a node zooms to that node's parent: the
+      // node itself is then one of the rows, whatever the zoom was and however deep it sits.
+      // Leaving the zoom where it stood drew the second open question nowhere, and the key
+      // reported nothing because the row it asked for was never on the page.
       // A zoom that already names the target is left alone: that is `.`, which zooms into the
-      // focused node and then takes the reader to it (`useTreeKeymap.ts`'s `tree-zoom-in`).
-      // Zooming out of a node the target sits outside of holds the issue's own id, which draws
-      // the whole issue.
+      // focused node and then takes the reader to it (`useTreeKeymap.ts`'s `tree-zoom-in`),
+      // and zooming to the parent there undid the zoom the key had just made.
+      // Zooming out of a node the target sits outside of holds the issue's own id rather than
+      // nothing chosen: nothing chosen falls back to where the tree opened (`on`, above), not
+      // to the whole issue.
       setZoom((held) =>
-        held === undefined || held === id || above.includes(held) ? held : rootId
+        zoomed
+          ? held === id
+            ? held
+            : (above.at(-1) ?? rootId)
+          : held === undefined || held === id || above.includes(held)
+            ? held
+            : rootId
       );
     },
-    [rootId, unfoldTo]
+    [rootId, unfoldTo, zoomed]
   );
   /** The row of `id` where it is drawn already, focused where it stands; else `goToNode`, which
-   *  unfolds the path to it and leaves a zoom it sits outside of. */
+   *  unfolds the path to it and, where the tree is read one node at a time, zooms to it. */
   const reach = useCallback(
     (id: string) => {
       const row = body.current?.querySelector<HTMLElement>(nodeRowSelectorOf(id));
@@ -704,9 +679,7 @@ export function IssueTree({
     }
     zoomLanding.current = false;
     zoomHold.current?.abort();
-    // A transition, as the opening's settle below: the reader's act draws every row again, which
-    // drawn at once can hold the key that began a chord past the chord's 1000 ms.
-    zoomHold.current = abortOnReaderAct(() => startTransition(() => setUnplaced(undefined)));
+    zoomHold.current = abortOnReaderAct(() => setUnplaced(undefined));
     const line = crumbLine.current;
     if (line !== null) bringOnScreen(line);
     const row = focusedRowIn(body.current);
@@ -766,9 +739,8 @@ export function IssueTree({
       ? {}
       : {
           onChildren: () => {
-            navigate(buildIssuePath({ key: root.id, kind: "children" }), {
-              before: () => reach(firstChild),
-            });
+            reach(firstChild);
+            navigate(buildIssuePath({ key: root.id, kind: "children" }));
           },
         }),
     // The folds made in the last state are the reader's own folds already (`unfold`), which the
@@ -777,15 +749,15 @@ export function IssueTree({
       setCycle((held) => (held + 1) % CYCLE_STATES);
       setFoldedInEverything(NO_FOLDS);
     },
-    // A key that moves to a row not drawn yet draws every row up to it first (`useRowChunks`).
-    onDrawThrough: chunks.drawThrough,
     onEdit: edit,
     onEditEnd: stopEditing,
     onFold: unfold,
+    onOpenDeeper: openDeeper,
     onPin: pin,
     onReport: reportHere,
     onReveal: goToNode,
     onZoom: zoomTo,
+    oneNodeAtATime: zoomed,
     readsHeld,
     rows,
     root,
@@ -794,16 +766,14 @@ export function IssueTree({
     // whole tree is drawn): a filter that leaves the zoomed node out, or a read that drops it,
     // draws from the issue while the zoom is kept for when the row comes back, and Left and `,`
     // there moved nothing and said nothing, since they read a zoom no row stood under.
-    zoom: zoomRoot,
+    zoom: zoomed ? rooted.id : zoomRoot,
   });
 
   // The tree is one tab stop, and it rests where the reader last stood: before they have
   // touched it that is its first row, so Tab reaches the tree rather than passing it by, and
   // after they have left it that is the row they left, so Shift+Tab brings them back to it.
   const keys = rows.map(rowKeyOf);
-  const first =
-    (initialStop === undefined ? undefined : rows.find(({ node }) => node.id === initialStop)) ??
-    rows[0];
+  const first = rows[0];
   const tabStop =
     stop !== undefined && keys.includes(stop)
       ? stop
@@ -855,7 +825,7 @@ export function IssueTree({
         ? tabStop === undefined
           ? undefined
           : rowSelectorOf(tabStop)
-        : rows.some((row) => row.node.id === targetId)
+        : rows.some((row) => row.kind === "node" && row.node.id === targetId)
           ? nodeRowSelectorOf(targetId)
           : undefined;
     const row = selector === undefined ? null : body.current?.querySelector<HTMLElement>(selector);
@@ -875,27 +845,13 @@ export function IssueTree({
     const asked = landingAsked.current;
     if (asked?.row === row && !asked.signal.aborted) return;
     const landed = landingReport === undefined ? undefined : () => reportHere(landingReport);
-    if (revealAtTop) {
-      topLanding.current?.abort();
-      topLandingRow.current = row.dataset.rowKey;
-      topLanding.current = abortOnReaderAct(() => {
-        topLandingRow.current = undefined;
-        startTransition(() => setUnplaced(undefined));
-      });
-    }
-    const landing =
-      readersRow !== undefined && !revealAtTop && body.current !== null
-        ? landOnReadersRow(body.current, readersRow, onScreenHold)
-        : landOnRow(row, onScreenHold, landed, revealAtTop);
-    landingAsked.current = { row, signal: landing.signal };
+    landingAsked.current = { row, signal: landOnRow(row, onScreenHold, landed).signal };
   }, [
     addressActs,
     focusReveal,
     landingKey,
     landingReport,
-    readersRow,
     reportHere,
-    revealAtTop,
     rootId,
     rows,
     tabStop,
@@ -911,29 +867,23 @@ export function IssueTree({
   // it a second later, with no act of the reader's: a second announcement to a screen reader,
   // and a key pressed in that second acted on the wrong row. So the opening waits until every
   // read the rows come from has answered (`readsSettled`), and places the focus once: on the
-  // question, or on the first row, which it never moves from after. The row is drawn focused in
-  // the commit that draws it, before the browser paints, since this effect runs in the layout
-  // phase (`takeFocus`): the first row that took the focus a frame after its first drawing opened
-  // its body then, and every row below it moved down, and the question the page opens on was
-  // placed a frame after the rows were drawn. The DOM focus waits for the frame after its row is
-  // drawn for the reason an address's node does (`landOnRow`): given in the commit that draws the
-  // row, it laid the whole new page out inside the reader's press; the tree's own state draws no
-  // second layout. A row drawn focused that its frame does not give the focus - the reader acted
-  // first, a script put the focus elsewhere, the row left the page - is let go as the focus
-  // leaving the tree lets it go (`letGoDrawn`).
+  // question, or on the first row, which it never moves from after. Each focus waits for the
+  // frame after its row is drawn for the reason an address's node does (`landOnRow`): given in
+  // the commit that draws the row, it laid the whole new page out inside the reader's press.
   // The question is where it stays until the reader acts, waiting on them or answered since, and
   // its row is held on screen while what is drawn above it settles: the page scrolls for the
   // question alone. A read that draws its row again under another key takes its old element
   // out of the page, and the browser drops the focus with it: the opening gives it back to the
   // same node's new row, the question's or the first row's (`openingMayFocus`).
-  // An answer arriving for the question moves nothing: where a read takes the question's row
-  // out of the page with the focus, the opening unfolds the path to it again where the tree
-  // stands, and zooms nowhere (`unfoldTo`). A tree drawn again zoomed to Focus branch's node
-  // (`branchAtMount`) is no page opening on what waits: it opens on the branch's first row, the
-  // node itself, where it stands, since going to a question would leave the zoom for one outside
-  // the branch, drawing every branch while the toggle read on. Where no question that waits on
-  // the reader is drawn as the reads settle and a read the rows come from stands failed, the
-  // opening lands on a failed read's Retry instead (below).
+  // An answer arriving for the question moves nothing: where it folds the branch the frontier
+  // alone opened for the question, which takes the question's row out of the page with the
+  // focus, the opening unfolds the path to it again where the tree stands, and zooms nowhere at
+  // any width (`unfoldTo`). A tree drawn again zoomed to Focus branch's node (`branchAtMount`)
+  // is no page opening on what waits: it opens on the branch's first row, the node itself,
+  // where it stands, since going to a question would leave the zoom for one outside the branch,
+  // drawing every branch while the toggle read on, and below 1024 px zoom deeper for one inside
+  // it. Where no question that waits on the reader is drawn as the reads settle and a read the
+  // rows come from stands failed, the opening lands on a failed read's Retry instead (below).
   // `row` is the row the opening last focused, or the question's row or the Retry from when it
   // lands there, whose landing (`landing`, with the focus it found) tells whose the focus is until
   // its frame comes; `next` is the row whose focus it has asked of the next frame and not given
@@ -941,11 +891,9 @@ export function IssueTree({
   // `failed` whether it goes to a failed read's Retry, as the reads settled or as the Retry it
   // went to left the page before its frame (below), and `lost` whether the render just drawn
   // ended it by drawing `placed` nowhere, which the effect that hands on a dropped row's focus
-  // reads and lets go of in the same commit (`heldRow`), and `drawn` the row it drew focused in
-  // the commit that drew it, whose frame has not come yet (`letGoDrawn`).
+  // reads and lets go of in the same commit (`heldRow`).
   const opening = useRef<{
     done: boolean;
-    drawn?: symbol;
     failed?: boolean;
     landing?: { readonly from: Element | null; readonly signal: AbortSignal };
     lost?: boolean;
@@ -954,43 +902,15 @@ export function IssueTree({
     question?: string;
     row?: HTMLElement;
   }>({ done: false });
-  // The row the opening drew focused in the commit that drew it (`opening`'s `drawn`) is drawn so
-  // only until the frame that was to give it the DOM focus has come. Where that frame leaves the
-  // focus out of the tree - the reader acted first, a script put the focus elsewhere, the row
-  // left the page - nothing would ever let the row go, since no blur comes from a focus that was
-  // never there: the tree lets go of it as the focus leaving it would (`useReleaseFocus`: at
-  // once, or once a press that took the focus away has ended, the panel's facts kept for
-  // Details). A focus in the tree - the row's own, or another row's that a key or a script gave
-  // it - is the tree's rule alone. A frame for a row the opening has since drawn focused again
-  // finds `drawn` another's and lets nothing go.
-  const letGoDrawn = useCallback(
-    (drawn: symbol) => {
-      const held = opening.current;
-      if (held.drawn !== drawn) return;
-      held.drawn = undefined;
-      const tree = body.current;
-      if (tree !== null)
-        releaseFocus({ currentTarget: tree, relatedTarget: document.activeElement });
-    },
-    [releaseFocus]
-  );
-  // In the layout phase, as the opening's effect below is, so the reader's first act is heard
-  // from the commit the opening starts in.
-  useLayoutEffect(() => {
-    // The reader's first act ends the opening. What the opening's row stops holding draws every
-    // row of the outline again, so it is drawn as a transition, which yields to the reader's
-    // next key rather than hold the act's own event on a page of hundreds of rows.
+  useEffect(() => {
     const settle = abortOnReaderAct(() => {
       opening.current.done = true;
       holdOnFocus.current = undefined;
-      startTransition(() => setUnplaced(undefined));
+      setUnplaced(undefined);
     });
     return () => settle.abort();
   }, []);
-  // The row the opening draws focused is to be drawn in the commit that draws the rows, before
-  // the browser paints, so this runs in the layout phase: the state it sets is drawn in that
-  // commit, and what it asks of the next frame is the DOM focus alone.
-  useLayoutEffect(() => {
+  useEffect(() => {
     const held = opening.current;
     if (held.done) return;
     if (!rootRow || targetId !== undefined) {
@@ -1088,8 +1008,11 @@ export function IssueTree({
           goToNode(question);
           return;
         }
-        // The question's row the opening focused has left the page: the path to it is unfolded
-        // again, once for that row, where the tree stands, zooming nowhere.
+        // The question's row the opening focused has left the page, its branch folded by an
+        // answer: the path to it is unfolded again, once for that row, where the tree stands.
+        // Gone to as a key goes to a node (`goToNode`), the tree below 1024 px zoomed to the
+        // question's parent, and on a phone the answer drew the question's thread alone under
+        // a crumb line.
         if (held.row?.isConnected !== false) return;
         held.row = undefined;
         holdOnFocus.current = question;
@@ -1100,26 +1023,17 @@ export function IssueTree({
       if (questionRow.contains(active)) return;
       if (landingWaits && questionRow === held.row) return;
       held.row = questionRow;
-      // The row is drawn focused in this commit, and its own placing on screen (`NodeRow`'s
-      // `useRowOnScreen`) runs before the browser paints; the landing gives the DOM focus in the
-      // next frame and holds the row there. The frame asked for after the landing's own lets the
-      // row go where the landing left the focus out of the tree (`letGoDrawn`).
-      const drawn = Symbol();
-      const at = rows.find((row) => rowKeyOf(row) === questionRow.dataset.rowKey);
-      if (at !== undefined) {
-        takeFocus(rowKeyOf(at), at.node);
-        held.drawn = drawn;
-      }
       held.landing = { from: active, signal: landOnRow(questionRow, onScreenHold).signal };
-      requestAnimationFrame(() => letGoDrawn(drawn));
       return;
     }
     // Once placed, the focus is the placed node's: a row drawn above it later takes none. A
     // read that draws the placed node nowhere, its parent folded over it, ends the opening, and
     // the focus it dropped goes to the row now at its place (`lost`), as the opening's own
     // placing of the page's first focus rather than a loss of the reader's place (below).
-    const first = rows.find((row) => held.placed === undefined || row.node.id === held.placed);
-    if (first === undefined) {
+    const first = rows.find(
+      (row) => row.kind === "node" && (held.placed === undefined || row.node.id === held.placed)
+    );
+    if (first?.kind !== "node") {
       if (held.placed !== undefined) {
         held.done = true;
         held.lost = true;
@@ -1135,17 +1049,7 @@ export function IssueTree({
     held.next = undefined;
     // The row the opening focused is still the first, and holds the focus.
     if (row === held.row) return;
-    // The first row is drawn focused in this commit, as the frame draws it where it focuses it
-    // (`openingRow` tells the opening's focus: the row does not place itself, and the page stays
-    // at its top), so its body and its line of acts are in the rows' first drawing. The DOM focus
-    // comes in the frame after, and a frame that leaves the focus out of the tree lets the row go
-    // (`letGoDrawn`).
-    openingRow.current = key;
-    takeFocus(key, first.node);
-    openingRow.current = undefined;
-    const drawn = Symbol();
-    held.drawn = drawn;
-    const giveFocus = () => {
+    const frame = requestAnimationFrame(() => {
       held.next = undefined;
       if (held.done || !row.isConnected) return;
       // A focus something else took before the frame - a script's, which redraws no tree -
@@ -1159,24 +1063,9 @@ export function IssueTree({
       openingRow.current = key;
       row.focus({ preventScroll: true });
       openingRow.current = undefined;
-    };
-    const frame = requestAnimationFrame(() => {
-      giveFocus();
-      letGoDrawn(drawn);
     });
     held.next = { frame, row };
-  }, [
-    goToNode,
-    letGoDrawn,
-    readsSettled,
-    retryLine,
-    root,
-    rootRow,
-    rows,
-    takeFocus,
-    targetId,
-    unfoldTo,
-  ]);
+  }, [goToNode, readsSettled, retryLine, root, rootRow, rows, targetId, unfoldTo]);
 
   // A read can answer without the node whose row holds the focus - a comment deleted - and the
   // row then leaves the tree with the focus, which the browser drops to the page's body. Whether
@@ -1195,7 +1084,8 @@ export function IssueTree({
   // touch that scrolls - leaves a read after it another session's. A read's loss is the reader's
   // too where it drops the row of the node they last acted on themselves (`ownAct`). Two acts are
   // noted, each with the node it acts on and the tree drawn as it is noted. Keep notes its
-  // decision's node as its write lands, before its answer is drawn (`own-act.ts`). The row's
+  // decision's node as its write lands, before its answer is drawn (`own-act.ts`): Keep on a
+  // decision only the frontier unfolded folds its branch shut once that answer is drawn. The row's
   // editor notes the edited row's node at each edit of the reader's that changes the document, a
   // heading's as a paragraph's (`useNodeEditing.ts`'s `onOwnEdit`), with the words the edit left
   // in the row's block (`editWords`): the edit comes back as the document's blocks read again,
@@ -1257,13 +1147,14 @@ export function IssueTree({
   const editingRow = editing?.row;
   useEffect(() => {
     const tree = body.current;
+    const order = rows.flatMap((row) => (row.kind === "node" ? [rowKeyOf(row)] : []));
     const held = heldRow.current;
     const openingLost = opening.current.lost === true;
     opening.current.lost = false;
-    if (editingRow !== undefined && !keys.includes(editingRow)) stopEditing();
+    if (editingRow !== undefined && !order.includes(editingRow)) stopEditing();
     if (
       held !== undefined &&
-      !keys.includes(held.key) &&
+      !order.includes(held.key) &&
       focusIsLoose(tree) &&
       opening.current.done &&
       landingAsked.current?.signal.aborted !== false
@@ -1279,7 +1170,7 @@ export function IssueTree({
         (landed !== undefined && landed.node === held.node && landed.presses === presses.current);
       if (caused || openingLost) {
         // The nearest row is the one now at the dropped row's place, or the last where none is.
-        const nearest = nearestRowIn(tree, keys, held.index);
+        const nearest = nearestRowIn(tree, order, held.index);
         if (nearest !== null) moveToRow(nearest);
       } else {
         leave();
@@ -1289,19 +1180,9 @@ export function IssueTree({
     // The drop check above has read the note: the tree drawn now decides whether it lasts
     // (`noteAfterDraw`).
     ownAct.current = noteAfterDraw(ownAct.current, root, editingRow);
-    const focused = focusedRowNote(tree, keys);
+    const focused = focusedRowNote(tree, order);
     heldRow.current = focused === undefined ? undefined : { ...focused, following, root };
-  }, [editingRow, following, keys, leave, root, setFocusedNode, stopEditing]);
-
-  // Notes the row the focus is in as it comes to the tree, as the render drawn now stands. The
-  // opening's row is drawn focused in the commit before it holds the DOM focus (`opening`'s
-  // `drawn`), so the focus coming to it draws nothing new, and the note the effect above takes at
-  // each render would stay what it was before the focus: no row, where a read that drops the row
-  // then found nothing to hand the focus on from.
-  const noteFocusedRow = () => {
-    const focused = focusedRowNote(body.current, keys);
-    heldRow.current = focused === undefined ? undefined : { ...focused, following, root };
-  };
+  }, [editingRow, following, leave, root, rows, setFocusedNode, stopEditing]);
 
   // A write from the line at the foot takes the reader to what they wrote: their newest
   // node under what the write answered - the reply, the comment, the question - its branch
@@ -1409,28 +1290,55 @@ export function IssueTree({
       )}
       {breadcrumb.length === 0 ? null : (
         <p
-          className={`flex min-w-0 flex-wrap items-center ${pageControlGap} text-xs ${textMutedOnCanvas}`}
+          className={`flex min-w-0 flex-wrap items-baseline gap-1 text-xs ${textMutedOnCanvas}`}
           ref={crumbLine}
         >
           {breadcrumb.map((above) => (
             <button
-              // A crumb is a control of the page (dispatch://INFRA-6968's design part 4): 28 px
-              // tall with a mouse and 36 px by touch, with its 44 px hit area by touch, and out of
-              // the 44 px floor below 1280 px (`pageControlHeight`). It draws one line for a
-              // node, as every place that names a node by one does (`CrumbName`), on one line of
-              // its own, which the crumb's box ends with an ellipsis where the line is narrower
-              // than it (`TruncatedText`); the button's name keeps the whole line. The issue is
-              // named by its key, since the header above draws its title, and a node with no
-              // words by its kind's word, never its id, which is no name a reader reads.
-              className={`inline-flex max-w-full items-center text-left underline ${pageControlHeight} ${pageControlHitArea}`}
+              // A crumb is a word in a line of text, not a control box. Below 1280 px, where a
+              // pointer of the device is coarse, the button takes the 44 px floor of
+              // `styles.css`. That unlayered rule exempts a button in the view row, the header
+              // or a row (`[data-filter-row]`, `[data-issue-header]`, `[data-node-row]`), none
+              // of which holds the crumb line:
+              // `min-h-0!` and `min-w-0!` take the floor off, since a layered utility wins over
+              // an unlayered rule only with `!`. A 44 px crumb was a third of the head the first
+              // open question needs on a phone. Its box is 28 px tall instead below 1280 px, its
+              // 16 px line and the 6 px of padding above and below that `dispatch-inline-link`
+              // gives it there, and 24 px from 1280 px up, where that class gives none and `py-1`
+              // gives 4 px: WCAG 2.2's 24 px (2.5.8) at every width. `py-1` is a layered utility,
+              // so below 1280 px the unlayered 6 px still wins. A crumb is pressed to zoom out, so
+              // it is a target whatever its tab index, and axe's `target-size` rule leaves a
+              // target outside the tab order for review rather than failing it: with no padding
+              // of its own, at 1440 by 900 px each crumb was its 16 px line alone, 34 by 16 and
+              // 125 by 16 px on a zoom two levels deep, which axe left for review with a safe
+              // space 16 px across. Measured in Chromium on that zoom with `py-1`: 34 by 24 and
+              // 125 by 24 px at 1440 by 900 px, and 34 by 28 and 125 by 28 px at 390 by 664 px,
+              // axe passing every crumb at both. Measured at 390 by 664 and 1024 by 768 px, on
+              // crumbs of one line of words each: each crumb 28 px tall (a five-character key's
+              // 34 px wide) and the line 28 px, one crumb tall, where the floor made each crumb
+              // at least 44 by 44 px and the line 44 px; on a copy of a long real issue at 390 by
+              // 664 px, the line one zoom draws is 28 px where it was 44, and the one a second
+              // zoom draws 96 px where it was 112. Its display is left to the floor's
+              // `inline-flex`: the line is a flex box, which makes each crumb a block box
+              // whatever its display, and `inline-block`, `inline` and `block` drew the same box.
+              // It draws one line for a node, as every place that names a node by one does
+              // (`CrumbName`), and it wraps rather than being cut again mid-word by its box; the
+              // issue is named by its key, since the header above draws its title, and a node
+              // with no words by its kind's word, never its id, which is no name a reader reads.
+              className="dispatch-inline-link min-h-0! min-w-0! max-w-full py-1 text-left underline [overflow-wrap:anywhere]"
               data-crumb={above.id}
               key={above.id}
               // Before it zooms out, the press unfolds the path down to the row the reader is on,
               // by that row's own path, since a node drawn under two parents has a row under
-              // each. Without it the zoom out drew that row nowhere where the reader had folded a
-              // branch above it: the node the zoom was rooted at is drawn open as the zoom's own
-              // row, and the zoom out draws it, and each node between it and the crumb's, folded
-              // where the reader folded it. Where no row holds the focus, the press only zooms.
+              // each. Without it the zoom out drew that row nowhere where a branch above it was
+              // folded: the node the zoom was rooted at is drawn open as the zoom's own row, and
+              // the zoom out draws it, and each node between it and the crumb's, folded unless
+              // the reader, the frontier, an address or a filter opened it. A comment `.` zoomed
+              // into, the focus then moved to its reply, was folded under the issue's crumb, and
+              // the focus went to the row drawn at the reply's place (`heldRow`). Each branch of
+              // the path is drawn whole past the drawn levels too, so the row is drawn at every
+              // width, where the tree is read one node at a time as well. Where no row holds the
+              // focus, the press only zooms.
               onClick={() => {
                 const key = focusedRowIn(body.current)?.dataset.rowKey;
                 const trail = rows.find((row) => rowKeyOf(row) === key)?.trail;
@@ -1448,9 +1356,7 @@ export function IssueTree({
               type="button"
               {...authorText}
             >
-              <TruncatedText>
-                {above.id === root.id ? above.id : <CrumbName node={above} />}
-              </TruncatedText>
+              {above.id === root.id ? above.id : <CrumbName node={above} />}
             </button>
           ))}
           <span {...pageChrome}>/</span>
@@ -1458,16 +1364,10 @@ export function IssueTree({
       )}
       <div
         aria-label={CONTROL_LABELS.tree}
-        // The outline's column is a container, whose width sets a row's indent (`NodeRow`'s
-        // `--row-step`, design part 5.1).
-        className="@container flex min-w-0 flex-col"
+        className="flex min-w-0 flex-col"
         onBlur={releaseFocus}
-        onFocus={noteFocusedRow}
         // A press in the tree, whose focus the row takes once the press is over (`press`).
         onMouseDown={press.onMouseDown}
-        // Marks the outline while chunks of rows are still to come (`useRowChunks`), which a
-        // browser row that reads the rows waits out (`row-chunks.ts`'s `ROWS_PENDING`).
-        {...(chunks.pending ? { [ROWS_PENDING_ATTRIBUTE]: "" } : {})}
         ref={body}
         role="tree"
       >
@@ -1482,19 +1382,21 @@ export function IssueTree({
             editing={editing}
             focused={focused}
             isClosed={isClosed}
-            onFocus={focusRow}
+            onFocus={(row, node) => press.focus({ node, row })}
+            onOpenDeeper={openDeeper}
             onPin={pin}
-            onToggle={toggle}
+            // A branch opens where it is at every width: below 1024 px the outline draws
+            // one level under the node it is read from, so an opened branch deeper than that is
+            // one counted line, which opens its nodes in place too. Zooming is `.`'s alone.
+            onToggle={(node, expanded) => unfold(node.id, expanded !== true)}
             pinned={pinned}
             points={points}
             {...(report === undefined
               ? {}
               : { report: { line: report.line, row: report.row ?? tabStop } })}
-            rows={drawnRows}
-            {...(statementNumbers === undefined ? {} : { statementNumbers })}
+            rows={rows}
             tabStop={tabStop}
             threads={threads}
-            trailUnderWords={trailUnderWords}
             // The row the reader is editing in places nothing of its own: the editor keeps its
             // caret on screen as they write, and grows the row, and the row put back at its top
             // at each change of its size took the caret off the screen - a new line written deep
@@ -1600,39 +1502,33 @@ export function holdOnScreen(row: HTMLElement): AbortController {
  * focus is then where they put it. Answers the landing, which the frame ends as it comes.
  * `landed` is called once the row holds the focus the frame gave it, and only then.
  *
- * `atTop` is a reader whose place was the page's very top, and not the row (Back to an entry of
- * their history that recorded the row they had, `slots/body.tsx`): the frame puts the page at its
- * top with the focus on the row, and neither brings the row on the screen nor holds it there,
- * since the top is where they were (check `c-contents-back`: Back returns to the address and the
- * place the reader had).
- *
  * It is exported for the Plan view's chart, which is to land on the row an address names as the
  * outline does, and for the Spec view's tree, which does the same.
  */
 export function landOnRow(
   row: HTMLElement,
   held: RefObject<AbortController | undefined>,
-  landed?: () => void,
-  atTop = false
+  landed?: () => void
 ): AbortController {
-  const key = currentEntryKey();
-  return landInNextFrame(held, (from) => {
+  held.current?.abort();
+  const landing = abortOnReaderAct();
+  held.current = landing;
+  // The focus as the landing finds it. Moved before the frame to a control that does not hold
+  // the row - a script's focus, which is no act of the reader's - it stays there, as it would
+  // have had it moved just after the landing.
+  const from = document.activeElement;
+  const frame = requestAnimationFrame(() => {
+    landing.abort();
     if (!row.isConnected) return;
     const now = document.activeElement;
     if (now !== from && !focusOnDocument() && now?.contains(row) !== true) return;
-    flushSync(() => {
-      row.focus({ preventScroll: true });
-      if (row.contains(document.activeElement)) landed?.();
-    });
-    if (atTop) {
-      putTheBoxAt(null, 0);
-      keepLandedRow(row, key);
-      return;
-    }
+    row.focus({ preventScroll: true });
+    if (row.contains(document.activeElement)) landed?.();
     bringOnScreen(row);
     holdInPlaceOf(row, held);
-    keepLandedRow(row, key);
   });
+  landing.signal.addEventListener("abort", () => cancelAnimationFrame(frame));
+  return landing;
 }
 
 /** Holds `row` on screen (`holdOnScreen`) and ends the hold of the row `held` held before, so
@@ -1837,6 +1733,13 @@ export function useReleaseFocus({
     [editing, letGo]
   );
 }
+
+/** The widths the tree is read one node at a time at, one level below the node it is on: below
+ *  1024 px, where three levels of indent and a row's own words do not fit together. It is
+ *  the exact negation of the width the Contents pane is drawn from (`contents-frame.tsx`'s
+ *  `CONTENTS_PANE_QUERY`), so no width - a zoomed browser, a fractional device-pixel ratio -
+ *  draws the pane beside a tree read one node at a time, or neither. */
+export const ZOOMED_TREE_QUERY = "not all and (min-width: 64rem)";
 
 /** One ask the Contents list makes of the outline (`outline-request.tsx`): the node to go to,
  *  where there is one, and whether Focus branch is on as it asks. `seq` is one past the last

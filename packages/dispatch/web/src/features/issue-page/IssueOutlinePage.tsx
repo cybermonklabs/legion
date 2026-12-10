@@ -1,12 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { useLocation } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 
 import { ApiError } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
 import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
-import { pageColumn, textMutedOnCanvas } from "../../theme/classes";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   linkHoverText,
   linkText,
@@ -18,7 +18,6 @@ import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { IssueContentsPane, PAGE_INSET } from "./contents-frame";
 import { useDrawerPage } from "./drawer-page";
-import { IssueLink as Link } from "./IssueLink";
 import type { SlotProps } from "./slot-props";
 import { DetailsSlot } from "./slots/details";
 import { FootSlot } from "./slots/foot";
@@ -98,17 +97,13 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
     return <p className={`pt-2 ${PAGE_INSET} ${textMutedOnCanvas}`}>Loading issue…</p>;
   }
 
-  // The slots, each given the same props: the header and the view row across the page; then a
-  // frame that takes the page's inset, 28 px each side (14 px below 768 px), around the box every
-  // view draws its content in, the whole width inside that inset at every window width
-  // (`pageColumn`, R24). The box holds the Contents pane at its left edge beside Conversation and
-  // each view from 1024 px (`contents-frame.tsx`), 28 px from the one column that holds the stage
-  // and the foot, and that column ends at the box's right edge, so the outline ends where every
-  // view's content ends. The column stands 10 px under the row, at least the screen's height so
-  // the foot stands at the screen's foot however short the stage is; then Details' slot, whose
-  // fill the shell draws in its drawer (R14). At 1440 px, beside the rail of 56 px, the page is
-  // 1384 px wide and the box 1328 px: beside the pane's 360 px, 25 % of the window, and its
-  // 28 px of room the stage has 940 px, and all of the box where no pane stands.
+  // The slots, each given the same props: the header and the view row across the page; then the
+  // Contents pane against the rail with no view on (`contents-frame.tsx`), beside the one column
+  // that holds the stage and the foot, 10 px under the row and inset 28 px each side (14 px
+  // below 768 px), at least the screen's height so the foot stands at the screen's foot however
+  // short the stage is; then Details' slot, whose fill the shell draws in its drawer
+  // (R14). At 1440 px, beside the rail of 56 px, the page is 1384 px wide:
+  // under a view the stage has 1328 px inside its insets, and beside the 260 px pane 1068 px.
   // The column carries `data-document-scroll`, so the foot's end room for the floats goes here
   // (`FOOT_LAYERS` in `hooks/useFootInset.ts` says why).
   const props: SlotProps = { issue: issue.data, route };
@@ -116,17 +111,15 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
     <ProvidersSlot {...props}>
       <HeaderSlot {...props} />
       <ViewRowSlot {...props} />
-      <div className={PAGE_INSET}>
-        <div className={`flex min-w-0 items-start ${pageColumn}`}>
-          <IssueContentsPane {...props} />
-          <div
-            className="flex min-h-dvh min-w-0 flex-1 flex-col pt-2.5"
-            data-testid="issue-column"
-            {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}
-          >
-            <StageSlot {...props} />
-            <FootSlot {...props} />
-          </div>
+      <div className="flex min-w-0 items-start">
+        <IssueContentsPane {...props} />
+        <div
+          className={`flex min-h-dvh min-w-0 flex-1 flex-col pt-2.5 ${PAGE_INSET}`}
+          data-testid="issue-column"
+          {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}
+        >
+          <StageSlot {...props} />
+          <FootSlot {...props} />
         </div>
       </div>
       <DetailsSlot {...props} />

@@ -1,5 +1,6 @@
 import { type MutationKey, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 
 import { whoAmIQuery } from "../../../api/queries";
 import type { CommentWithTrees, IssueDetails, MessageWithTrees } from "../../../api/types";
@@ -17,7 +18,6 @@ import { EVENT_FRESH } from "../../refs/reference-target";
 import { takesText } from "../../shell/keymap";
 import { quoteInto, useQuoteTargetRef } from "../../threads/quote-reply";
 import { useMarkThreadRead } from "../../threads/useMarkThreadRead";
-import { IssueLink as Link } from "../IssueLink";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { ROW_LINK } from "../row-references";
@@ -95,11 +95,11 @@ type OpenBox = { readonly kind: "reply" | "edit"; readonly id: string };
  * where a view draws that node (R8, `nodeLink`), then each entry whole in R9's order
  * (`placedEntries`), siblings at their depths, then the box at its foot.
  *
- * An ask is drawn by the ask body (`DashboardAskBody`, `rowText` as its renderer and its writes
- * from `ask-body/ask-writes.ts`) in the new page's palette (`palette="page"`), as Dashboard on the
- * new page draws one (`dashboard/WaitingList.tsx`), then its replies from its thread in the
- * `asks?thread=1` page. While the ask is open the ask body's answer box is the record's one box at
- * rest, and no box stands at its foot or under the ask itself.
+ * An ask is drawn by the ask body (`DashboardAskBody`, `rowText` as its renderer and its thread
+ * read from `ask-body/ask-writes.ts`) in the new page's palette (`palette="page"`), as Dashboard
+ * on the new page draws one (`dashboard/WaitingList.tsx`), then its replies from its thread in
+ * the `asks?thread=1` page. While the ask is open the ask body's answer box is the record's one
+ * box at rest, and no box stands at its foot or under the ask itself.
  *
  * The box at the foot writes a reply to the record's root. A reply control opens a box under its
  * entry, which writes a reply to that entry and goes when it sends or the reader leaves it, and

@@ -30,12 +30,10 @@ const SHOW: DisplayMenuSection = {
 };
 
 function Host({
-  detailAtEnd,
   optionClassName,
   sections,
   triggerClassName,
 }: {
-  detailAtEnd?: boolean;
   optionClassName?: string;
   sections: readonly DisplayMenuSection[];
   triggerClassName?: string;
@@ -43,7 +41,6 @@ function Host({
   const [open, setOpen] = useState(false);
   return (
     <DisplayMenu
-      detailAtEnd={detailAtEnd}
       label="View"
       onOpenChange={setOpen}
       open={open}
@@ -507,47 +504,5 @@ test("a choice's detail is drawn after its words, and its radio is named by both
     expect(screen.getByRole("radio", { name: "Plan" })).toBeChecked();
   } finally {
     view.unmount();
-  }
-});
-
-// A menu whose details stand in one column at the rows' end (`detailAtEnd`, the new issue page's
-// Filter menu with its counts) draws each choice's detail last in its row, in a box pushed to the
-// row's end, and still reads it after the words as the radio's name; without it the detail
-// follows the words in the row itself, and a choice with no detail draws no box either way.
-test("detailAtEnd draws each choice's detail at its row's end, read after its words as before", async () => {
-  const user = userEvent.setup();
-  const STATES: DisplayMenuSection = {
-    id: "states",
-    label: "States",
-    onChange: () => undefined,
-    options: [
-      { detail: <span data-testid="count">12</span>, label: "Failed", value: "failed" },
-      { label: "Passed", value: "passed" },
-    ],
-    value: "passed",
-  };
-  for (const atEnd of [false, true]) {
-    const view = render(<Host detailAtEnd={atEnd} sections={[STATES]} />);
-    try {
-      await user.click(screen.getByRole("button", { name: "View" }));
-      const row = screen.getByRole("radio", { name: "Failed 12" }).closest("label");
-      expect(row?.textContent, `the row's words (detailAtEnd ${atEnd})`).toBe("Failed 12");
-      const box = screen.getByTestId("count").parentElement;
-      if (atEnd) {
-        expect(box?.parentElement, "the count's box stands in the row").toBe(row);
-        expect(row?.lastElementChild, "the count's box is the row's last").toBe(box);
-        expect(box?.className.split(/\s+/)).toEqual(
-          expect.arrayContaining(["ml-auto", "flex", "shrink-0"])
-        );
-      } else {
-        expect(box, "the count stands in the row itself, after the words").toBe(row);
-      }
-      expect(
-        screen.getByRole("radio", { name: "Passed" }).closest("label")?.querySelector("span"),
-        "a choice with no detail draws a box"
-      ).toBeNull();
-    } finally {
-      view.unmount();
-    }
   }
 });

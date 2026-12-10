@@ -6,12 +6,7 @@ import { refocusWhenSettled } from "../doc/refocus-when-settled";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import { canHoldFocus } from "./focus-keeper";
-import {
-  bringOnScreen,
-  FOOT_HEIGHT_PROPERTY,
-  IDENTITY_HEIGHT_PROPERTY,
-  publishedHeights,
-} from "./identity-block";
+import { bringOnScreen, FOOT_HEIGHT_PROPERTY, IDENTITY_HEIGHT_PROPERTY } from "./identity-block";
 
 /**
  * Putting the caret in a node's own text, where that text lives, and holding the editor that
@@ -544,7 +539,11 @@ const NORMAL_LINE_HEIGHT = 1.2;
  * under them (`NodeRow.tsx`'s `NODE_ROW_LAYOUT`).
  */
 function holdBoxInRow(row: HTMLElement, box: HTMLElement, least: number): void {
-  const height = publishedHeights();
+  const published = getComputedStyle(document.documentElement);
+  const height = (property: string) => {
+    const value = Number.parseFloat(published.getPropertyValue(property));
+    return Number.isFinite(value) ? value : 0;
+  };
   const floor = window.innerHeight - height(FOOT_HEIGHT_PROPERTY);
   const room = floor - height(IDENTITY_HEIGHT_PROPERTY);
   const rowRect = row.getBoundingClientRect();

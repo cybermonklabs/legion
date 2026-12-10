@@ -7,11 +7,12 @@ import type {
 } from "../../../api/types";
 import { compareTimestamps, isTimestamp } from "../../../lib/timestamps";
 import { isDecisionEntry, personDecisionAsk } from "../../issue/decision-entries";
+import { blockFragment } from "../../refs/block-reference";
 import { buildIssuePath } from "../../refs/page-routes";
 import { parseNodeReference } from "../../refs/routes";
 import type { TextSource } from "../../refs/text-references";
 import { type ChangeComment, inReviewList } from "../decision-review";
-import { blockPath } from "../issue-address";
+import { presetPath } from "../issue-address";
 import { type ParentLine, parentLineOf, type TreeAsk, type TreeNode } from "../issue-tree";
 import { type DecisionState, isReader } from "../page-words";
 import { deciderOf } from "../tree-drafts";
@@ -82,6 +83,19 @@ import { deciderOf } from "../tree-drafts";
  *   the read's entries too; the tree draws them on the decision's node, and this model reads of
  *   an entry only its ties, its time and how it stands, as the tree reads them.
  */
+
+/** The parts, in the order the filter draws them (R2). */
+export const DECISIONS_PART_ORDER = [
+  "named",
+  "open_questions",
+  "review",
+  "yours",
+  "others",
+  "agents",
+] as const;
+
+/** One part of the filter, by its own token, which is its `data-decisions-part`. */
+export type DecisionsPart = (typeof DECISIONS_PART_ORDER)[number];
 
 /** One statement a decision's `shaped` tie names, as the decision's row draws it. */
 export interface ShapedStatement {
@@ -192,7 +206,7 @@ export type DecisionsAsk = Pick<TreeAsk, "id" | "resolution">;
 
 /**
  * The address of `node` in the conversation: an ask's own, and for a block of a document
- * Conversation's own address (`blockPath`, `/conversation`) with the block as its fragment,
+ * Conversation's own address (`presetPath`, `/conversation`) with the block as its fragment,
  * which opens the outline on that block's node (`issue-address.ts`,
  * dispatch://INFRA-5702/spec#b-r-new-page). A decision's own address opens the document its
  * `decision` block stands in at that block, which is the document and not the conversation.
@@ -203,7 +217,10 @@ export function conversationPath(node: Pick<TreeNode, "reference">): string | un
   if (route.kind === "ask" || route.kind === "comment" || route.kind === "message") {
     return buildIssuePath({ id: route.id, key: route.key, kind: route.kind });
   }
-  return blockPath(node, "conversation");
+  const block = "block" in route ? route.block : undefined;
+  return block === undefined
+    ? undefined
+    : `${presetPath(route.key, "conversation")}${blockFragment(block.id)}`;
 }
 
 /**

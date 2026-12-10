@@ -1,35 +1,30 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
+import { useLocation } from "react-router-dom";
 
+import { primarySpec } from "../../../api/issue-cache";
 import { whoAmIQuery } from "../../../api/queries";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { useAddressTarget } from "../address-target";
 import { DecisionsFilterBody } from "../decisions-filter/DecisionsFilterBody";
+import { issueAddress } from "../issue-address";
 import { artifactsBySlug } from "../issue-artifacts";
 import { NoTooltips } from "../NoTooltips";
 import { useOutlineReads } from "../outline-reads";
 import { useOutlineRequest } from "../outline-request";
 import { EMPTY_STATE_LINES } from "../page-words";
 import { presetView } from "../presets";
-import { useViewAddress } from "./body";
-import { useFirstFrame } from "./first-frame";
 import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
 
 /** Filled by INFRA-1196 part Q, "The Decisions view". */
-export function ViewDecisionsSlot({
-  acts,
-  issue,
-  onAddressDrawn,
-  route,
-}: ViewSlotProps): ReactNode {
+export function ViewDecisionsSlot({ issue, onAddressDrawn, route }: ViewSlotProps): ReactNode {
   // The Decisions view (part Q's R1): the issue's asks and decisions as one list in parts, drawn
   // from the issue's one tree as the Decisions view leaves it. The stage draws this slot only
-  // where the address opens Decisions (`slots/stage.tsx`). Its address, and the row the entry of
-  // the reader's history records they had there (`useViewAddress`), which the list lands on, where
-  // it draws it, before the entry or the part the address names: Back from a press of a line of
-  // the view's index or of a Contents entry.
-  const { address, readerRow } = useViewAddress({ issue, route });
+  // where the address opens Decisions (`slots/stage.tsx`).
+  const { hash, search } = useLocation();
+  const specSlug = primarySpec(issue)?.slug;
+  const address = issueAddress(route, search, hash, specSlug);
   // The tree, the line of each read it is built from that stands refused, and whether every one
   // of those reads has settled (`useOutlineReads`), each under the key and with the freshness the
   // tree reads it by, so they cost no request of their own; what the page publishes of its
@@ -51,7 +46,7 @@ export function ViewDecisionsSlot({
   // Whether the list draws the node the address names, which the stage is told by the rule for
   // refused reads (`useTellsAddressDrawn`). The list draws a line of its own for the decisions
   // read and the asks read (`DecisionsFilterBody`), each under the key the outline draws its line
-  // under (`outline-reads.ts`). Where the view may tell, the body says whether it draws the node
+  // under (`tree-read-state.ts`). Where the view may tell, the body says whether it draws the node
   // (`onRevealDrawn`): only the body knows the rows it draws, and which nodes are a write-up of
   // an answered question - a `reading` node under it - which is no row here, so that an address
   // naming one lands on the row of the question it answers where the list draws one. Where the
@@ -65,50 +60,33 @@ export function ViewDecisionsSlot({
     ["issue-decisions", "asks"],
     onAddressDrawn
   );
-  // The list is drawn at the page's first frame (`useFirstFrame`), and the view of the tree it
-  // draws from is made then and not before: the stage is told by the body (`onRevealDrawn`) and
-  // no part of the view is read sooner.
-  const firstFrame = useFirstFrame();
   const view = useMemo(
-    () => (firstFrame ? presetView(root, "decisions", address.filter, named) : undefined),
-    [address.filter, firstFrame, named, root]
+    () => presetView(root, "decisions", address.filter, named),
+    [address.filter, named, root]
   );
   const artifacts = useMemo(() => artifactsBySlug(issue), [issue]);
   // What the Contents list asks of the outline, which the view takes as the outline does.
   const request = useOutlineRequest();
   return (
     <NoTooltips>
-      {/* The list is drawn at the page's first frame (`useFirstFrame`), the frame the view row
-          draws its controls in. */}
-      {view === undefined ? null : (
-        <DecisionsFilterBody
-          // The reader's acts since the address was followed, which the stage watches and the
-          // body's landing on a part reads: a reader who acted keeps the page as they left it.
-          {...(acts === undefined ? {} : { addressActs: acts })}
-          artifacts={artifacts}
-          emptyLine={
-            address.filter.trim() === "" ? EMPTY_STATE_LINES.decisions : EMPTY_STATE_LINES.no_match
-          }
-          // The view's Escape, which turns it off, comes before the list is left (part N).
-          // The part the address names by its fixed fragment, which the body lands on once every
-          // read the tree is built from has settled: the parts above it may grow until then.
-          {...(readsSettled && address.group !== undefined ? { group: address.group } : {})}
-          holdsEscape
-          isClosed={issue.closed_at !== null}
-          issue={issue}
-          namesLine={names}
-          {...(tells ? { onRevealDrawn: onAddressDrawn } : {})}
-          published={published}
-          reader={viewer}
-          // The row the reader had, given once every read the tree is built from has settled, as
-          // the part is: the parts above it may grow until then.
-          {...(readsSettled && readerRow !== undefined ? { readerRow } : {})}
-          request={request}
-          reveal={reveal?.at(-1)?.id}
-          root={root}
-          view={view.root}
-        />
-      )}
+      <DecisionsFilterBody
+        artifacts={artifacts}
+        emptyLine={
+          address.filter.trim() === "" ? EMPTY_STATE_LINES.decisions : EMPTY_STATE_LINES.no_match
+        }
+        // The view's Escape, which turns it off, comes before the list is left (part N).
+        holdsEscape
+        isClosed={issue.closed_at !== null}
+        issue={issue}
+        namesLine={names}
+        {...(tells ? { onRevealDrawn: onAddressDrawn } : {})}
+        published={published}
+        reader={viewer}
+        request={request}
+        reveal={reveal?.at(-1)?.id}
+        root={root}
+        view={view.root}
+      />
     </NoTooltips>
   );
 }

@@ -42,20 +42,6 @@ export const processPinCookie = "dispatch-e2e-process";
 export const pagePinCookie = "dispatch-e2e-page";
 export const apiPinCookie = "dispatch-e2e-api";
 
-/** The cookie that names the html file the proxy serves a browser context's navigations from, in
- *  place of the page the route names: the proxy sends such a navigation to its process as `/` and
- *  the file (the query kept), and no other request. A30 sets it, to `baseDocumentFile`, on the
- *  samples of the build that a round serves from that file, the base's and the head's by turns, so
- *  one process serves both builds' documents, each through its own `servePage` and its own
- *  `/assets/`, with no second process in a sample. */
-export const pageDocumentCookie = "dispatch-e2e-document";
-
-/** The file of Dispatch A's web dist that holds the base's `index.html` as the Job of check
- *  `c-acts` leaves it: the Job copies `web/dist-b/index.html` to it, beside the head's own
- *  `index.html`, after copying the base's `assets/` into A's. A30 swaps the two files' pages in
- *  every other round, and puts them back when it ends. */
-export const baseDocumentFile = "index-b.html";
-
 /** packages/envoy, which a path in `DISPATCH_E2E_BINARY_B` is read from. */
 const envoyDirectory = fileURLToPath(new URL("../../envoy", import.meta.url));
 

@@ -1,4 +1,4 @@
-/** @stack real the server's reads build the outline; read marks and typed words persist */
+/** @stack real the server's reads fold the outline; read marks and typed words persist */
 import AxeBuilder from "@axe-core/playwright";
 import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
 import { ownWords } from "../web/src/features/issue/decision-words";
@@ -22,8 +22,10 @@ import {
   PRESET_ORDER,
   wordsIn,
 } from "../web/src/features/issue-page/page-words";
-import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
+import { blockNodeId, checkStanding } from "../web/src/features/issue-page/statement-rules";
+import { DRAWN_LEVELS } from "../web/src/features/issue-page/tree-fold";
 import { REF_PREVIEW_OPEN_DELAY_MS } from "../web/src/features/refs/ref-preview-timing";
+import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import { pageFocusedRow } from "../web/src/theme/classes";
 import {
   answerAsk,
@@ -95,6 +97,8 @@ import {
   unfoldEveryBranch,
 } from "./issue-page-g";
 import {
+  branchMoreIndents,
+  branchMoreRows,
   bulletBoxes,
   caretInNode,
   caretInRowBlock,
@@ -115,7 +119,6 @@ import {
   pickPreset,
   pinnedBodies,
   placeInStage,
-  recordScrolls,
   rowGaps,
   rowReference,
   rowTags,
@@ -124,24 +127,22 @@ import {
   standInControlBelow,
   standInFootBox,
   tabStopRow,
-  theScrolls,
   tooltipTexts,
   treeActiveDescendant,
   treeText,
 } from "./issue-page-i";
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
-import { indentPairs } from "./issue-page-views";
 import { expectIssueReference } from "./reference-surfaces";
-import { settledValue } from "./settled";
+import { spendPageClock } from "./round-trips";
 import { expect, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
 /**
- * The outline's rows of the new issue page: the outline - the conversation with every level
- * drawn open, its children as rows, its keys, and editing in a node - read on the real stack. Each
+ * The outline's rows of the new issue page: the outline - the conversation folded to the
+ * frontier, its children as rows, its keys, and editing in a node - read on the real stack. Each
  * row turns the new page on for its reader with `withIssuePage` (`e2e/issue-page.ts`'s `phase`
  * and this file's `openTree`), seeds what it reads with the seeds of `e2e/issue-layout-seed.ts`,
  * and reads the page through `e2e/issue-page.ts`, `e2e/issue-page-g.ts` and
@@ -438,18 +439,6 @@ function expectRowVocabulary(rows: readonly DrawnRow[], tags: ReadonlyMap<string
       expect(row.stateWord, `row ${row.id} draws a state word for a ${typeName}`).toBeNull();
       continue;
     }
-    // A decision stands in one of its four states only where its record holds one
-    // (`tree-drafts.ts`'s `decisionState`): one that waits for no review and that nobody kept,
-    // asked to change or replaced carries none, and draws no word for one. Every level is drawn
-    // now (dispatch://INFRA-6968's design part 5.1), so such a decision under its answered
-    // question is a row of the outline too.
-    if (type === "decision" && row.state === null) {
-      expect(
-        row.stateWord,
-        `row ${row.id} draws a state word for a decision with no state`
-      ).toBeNull();
-      continue;
-    }
     const state = row.state ?? "";
     expect(
       Object.keys(states),
@@ -577,10 +566,12 @@ function askNodeId(ask: PlacedAsk, slugOf: ReadonlyMap<string, string>): string 
 /** What the outline of `seedWholeIssue` holds, read from the server's own reads rather than from
  *  the page: every node of its conversation by the id the tree draws it under, the slugs of its
  *  documents and files, which no row may be, the summary callout, which the head draws
- *  (c-three-things), and the words the server stores for each node whose read sends them, by the
- *  same id: an ask's question, a comment's and a message's body, and a requirement's, a
- *  decision's and a check's text. */
+ *  (c-three-things), the frontier - every node open and unanswered, which the fold opens the
+ *  path to - and the words the server stores for each node whose read sends them, by the same
+ *  id: an ask's question, a comment's and a message's body, and a requirement's, a decision's
+ *  and a check's text. */
 interface SeededOutline {
+  readonly frontier: ReadonlySet<string>;
   readonly nodes: ReadonlySet<string>;
   readonly slugs: ReadonlySet<string>;
   readonly summary: string;
@@ -593,6 +584,7 @@ async function seededOutline(seeded: WholeIssueSeed): Promise<SeededOutline> {
   const slug = (id: string) => slugOf.get(id) ?? "";
   // The issue itself is no row: the header is the issue.
   const nodes = new Set<string>(seeded.children.keys);
+  const frontier = new Set<string>();
   const words = new Map<string, string>();
   const add = (id: string, stored: string) => {
     nodes.add(id);
@@ -601,6 +593,7 @@ async function seededOutline(seeded: WholeIssueSeed): Promise<SeededOutline> {
   for (const ask of await listIssueAsks(seeded.key)) {
     if (ask.kind !== "question") continue;
     add(askNodeId(ask, slugOf), ask.question);
+    if (ask.state === "open") frontier.add(askNodeId(ask, slugOf));
   }
   for (const comment of await listComments(seeded.key)) add(comment.id, comment.body);
   for (const thread of await listIssueMessages(seeded.key)) {
@@ -611,6 +604,7 @@ async function seededOutline(seeded: WholeIssueSeed): Promise<SeededOutline> {
   for (const requirement of (await getIssueCoverage(seeded.key)).requirements ?? []) {
     const id = blockNodeId(slug(seeded.specArtifactId), requirement.block_id);
     add(id, requirement.text);
+    if (requirement.checks === 0) frontier.add(id);
   }
   // Each decision is a `decision` block of a document of the issue, which the decisions read's
   // entry names (`document`), drawn under that block's node with its own content's words
@@ -619,14 +613,17 @@ async function seededOutline(seeded: WholeIssueSeed): Promise<SeededOutline> {
     if (entry.document === null) continue;
     const id = blockNodeId(slug(entry.document.artifact_id), entry.document.block_id);
     add(id, ownWords(entry.text));
+    if (entry.waiting_review) frontier.add(id);
   }
   for (const check of (await getIssueResults(seeded.key)).checks ?? []) {
     const id = blockNodeId(slug(check.artifact_id), check.block_id);
     add(id, check.text);
+    if (checkStanding(check).state !== "passed") frontier.add(id);
     for (const result of check.results ?? []) nodes.add(result.id);
   }
   for (const task of seeded.planTasks) nodes.add(blockNodeId(slug(seeded.planArtifactId), task));
   return {
+    frontier,
     nodes,
     slugs: new Set(artifacts.map((artifact) => artifact.slug)),
     summary: blockNodeId(slug(seeded.specArtifactId), seeded.summaryBlockId),
@@ -699,17 +696,18 @@ function rowsByKind(rows: readonly DrawnRow[]): Record<string, number> {
 }
 
 // c-tree. On the issue today's model holds, the one the conversion has not reached, with no
-// filter on, at 1440 px. This row carries no `@phone`: the row under it reads the tree below
-// 1024 px, where the outline's column is under 480 px and its indent 16 px a level.
+// filter on, at 1440 px. This row carries no `@phone`: below 1024 px the tree is read one node
+// at a time under a breadcrumb, one level below the node it is on, and every level, ancestor and
+// fold below would be a different claim; the row under this one reads the clauses the width
+// keeps.
 //
 // What waits on another issue, and is not read here: a criterion, a reading, a lens and a
 // finding, which the model cannot hold yet; the summary callout, which the head draws and
 // c-three-things reads, and which this row leaves out of its reading either way; and which row
 // of a node the edit key opens, which is c-editing's and touches nothing this row reads.
 // SLOW(>=2s): the whole issue seeded and read back through seven API reads, one load waited out
-// until its reads settle, the rows read whole, then every first-level branch folded press by press
-// and the rows read again.
-test("with no filter the page is the conversation, each node edited once, every level drawn open", async ({
+// until its reads settle, then every branch unfolded press by press and the rows read whole.
+test("with no filter the page is the conversation, each node edited once, folded to the frontier", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
@@ -736,67 +734,81 @@ test("with no filter the page is the conversation, each node edited once, every 
     await expectIssuePageDrawn(page);
     await expectOpeningLanded(page);
 
-    // The outline's measure (R24): the whole of the stage beside the Contents pane, which is the
-    // box every view draws its content in, the width inside the page's inset, 1328 px at 1440 px,
-    // less the pane's 25 % of the window, 360 px (dispatch://INFRA-6968's design part 3), and its
-    // 28 px of room: 940 px, with no gap to the stage's inner edge at either side.
+    // The outline's measure: at most 1000 px wide, the prototype's `#pane`, and centred in
+    // the stage, its gaps to the stage's insets on its two sides a pixel apart at most.
     const place = await placeInStage(tree(page));
     expect(place, "the tree stands in no stage").not.toBeNull();
     expect(
-      Math.abs((place?.width ?? 0) - 940),
-      `the tree is ${place?.width} px wide, not the stage's 940 px beside the pane`
-    ).toBeLessThanOrEqual(1);
+      place?.width ?? Number.POSITIVE_INFINITY,
+      `the tree is ${place?.width} px wide, wider than the outline's 1000 px`
+    ).toBeLessThanOrEqual(1000);
     expect(
-      Math.max(
-        Math.abs(place?.left ?? Number.POSITIVE_INFINITY),
-        Math.abs(place?.right ?? Number.POSITIVE_INFINITY)
-      ),
-      `the tree does not fill the stage: ${place?.left} px at its left, ${place?.right} px at its right`
+      Math.abs((place?.left ?? 0) - (place?.right ?? Number.POSITIVE_INFINITY)),
+      `the tree is not centred in the stage: ${place?.left} px at its left, ${place?.right} px at its right`
     ).toBeLessThanOrEqual(1);
 
     // No document, file or handoff is a row, folded or not: the spec is drawn nowhere
     // in the outline.
-    const opening = await drawnRows(page);
-    expectNoIssueNodeRows(opening, outline.slugs, "the page as it opens");
+    const folded = await drawnRows(page);
+    expectNoIssueNodeRows(folded, outline.slugs, "the page as it opens");
     expect(
-      opening.filter((row) => row.role !== "treeitem").map((row) => row.id),
+      folded.filter((row) => row.role !== "treeitem").map((row) => row.id),
       "these rows of the tree are no treeitem"
     ).toEqual([]);
-    expectRowVocabulary(opening, await rowTags(page));
+    expectRowVocabulary(folded, await rowTags(page));
 
     // No row repeats the issue: the first row is the first node under it (row 2), and it starts
     // at most 15 px under the view row's foot - the prototype's 14 px gap under `#tabs`, and 1 px
     // for rounding.
     expect(
-      rowOf(opening, seeded.key),
+      rowOf(folded, seeded.key),
       "the outline draws a row for the issue itself"
     ).toBeUndefined();
     const viewRow = await filterRow(page).boundingBox();
     expect(viewRow, "the page draws no view row").not.toBeNull();
-    const firstTop = opening.find((row) => row.visible)?.box?.y ?? Number.POSITIVE_INFINITY;
+    const firstTop = folded.find((row) => row.visible)?.box?.y ?? Number.POSITIVE_INFINITY;
     expect(
       firstTop - ((viewRow?.y ?? 0) + (viewRow?.height ?? 0)),
       "the outline's first row stands more than 15 px under the view row's foot"
     ).toBeLessThanOrEqual(15);
 
-    // Every level is drawn, unfolded (dispatch://INFRA-6968's design part 5.1): no row arrives
-    // folded, the first requirement, which holds a check that passed and a plan task, among them.
+    // The page opens folded to the frontier: the open ask, every check that has not passed,
+    // every decision waiting for review and every requirement no check serves is drawn with
+    // its whole path open, and no branch is open that holds none of them - so no plan task
+    // holds one open, and the first requirement, which holds a check that passed and a plan
+    // task, arrives folded.
+    expect(outline.frontier.size, "the seed holds nothing open and unanswered").toBeGreaterThan(0);
+    for (const id of outline.frontier) {
+      expect(
+        rowOf(folded, id),
+        `${id}, open and unanswered, draws no row as the page opens`
+      ).toBeDefined();
+      for (const above of ancestorsIn(folded, id)) {
+        expect(
+          rowOf(folded, above)?.expanded,
+          `${above} is folded over ${id}, which is open and unanswered`
+        ).toBe("true");
+      }
+    }
+    const paths = new Set([...outline.frontier].flatMap((id) => ancestorsIn(folded, id)));
     expect(
-      opening.filter((row) => row.expanded === "false").map((row) => row.id),
-      "rows arrive folded"
+      folded
+        .filter((row) => row.expanded === "true" && !paths.has(row.id ?? ""))
+        .map((row) => row.id),
+      "a branch opens on load that holds nothing open and unanswered"
     ).toEqual([]);
     expect(
-      rowOf(opening, blockNodeId(specSlug, requirementBlockId(1)))?.expanded,
-      "the first requirement does not arrive open"
-    ).toBe("true");
+      rowOf(folded, blockNodeId(specSlug, requirementBlockId(1)))?.expanded,
+      "the requirement whose check passed opens because a plan task serves it"
+    ).toBe("false");
 
     // With every branch open, the outline draws a row for each node of the conversation the seed
     // wrote - each ask, comment, message, reply, requirement, decision, check, result and plan
     // task, and each child under the issue - read by node id against the server's own reads,
-    // and a row for nothing else. A reader's fold would hide a branch, and the page folds none.
+    // and a row for nothing else.
     await unfoldEveryBranch(page);
-    // The ids read here are held to every node of the conversation below, so a read short of a
-    // row fails there before the loop at the foot.
+    // Every fold was pressed open above, and the ids read here are held to every node of the
+    // conversation below, so a read short of a row fails there before the loop at the foot.
     const whole = await drawnRows(page);
     expectNoIssueNodeRows(whole, outline.slugs, "the page with every branch open");
     // The memo callout is the head's three sentences and no row of the outline.
@@ -819,24 +831,7 @@ test("with no filter the page is the conversation, each node edited once, every 
       expect(ancestorsIn(whole, child), `the child ${child} sits under another row`).toEqual([]);
     }
 
-    // The reader folds each row of the first level that holds others, with its fold control:
-    // each shows its first line and counts the nodes under it.
-    const holders = tree(page).locator('[data-node-row][aria-level="1"][aria-expanded="true"]');
-    // How many still hold others open is read once the last fold has settled, so each press
-    // folds a row the page drew open, and no row is pressed twice.
-    for (
-      let pressed = 0;
-      pressed < 100 &&
-      (await settledValue("the first-level rows that hold others open", () => holders.count())) > 0;
-      pressed += 1
-    ) {
-      await holders.first().getByRole("button", { exact: true, name: CONTROL_LABELS.fold }).click();
-    }
-    await expect(holders, "a first-level row did not fold").toHaveCount(0);
-    await focusThePage(page);
-    // Read once every fold has settled - the count above waited until no first-level row was
-    // left open - so each row read here is one the reader's folds left drawn.
-    const folded = await drawnRows(page);
+    // Every branch the page opened folded shows its first line and counts the nodes under it.
     for (const row of folded) {
       if (row.expanded !== "false") continue;
       expect(row.foldedCount, `the folded ${row.id} does not count the nodes under it`).toBe(
@@ -874,12 +869,12 @@ test("with no filter the page is the conversation, each node edited once, every 
       "the answer is drawn as a row of its own"
     ).toEqual([]);
 
-    // A folded row is where the page draws one line for a node (the architect's ruling on a
+    // A folded branch is where the page draws one line for a node (the architect's ruling on a
     // node's one line): that line ends at a sentence end or at 100 characters, always at a word,
     // and is the first line of the words the server stores for the node, cut by the page's own
     // rule (`firstLineOf`). Every other row draws its words whole, so the focused row holds them.
     const lines = folded.filter((row) => row.firstLine !== null);
-    expect(lines.length, "the folded page draws no folded row's line").toBeGreaterThan(0);
+    expect(lines.length, "the page as it opens draws no folded branch's line").toBeGreaterThan(0);
     for (const row of lines) {
       const line = (row.firstLine ?? "").replace(/\s*(?:…|\.\.\.)$/u, "").trimEnd();
       expect(
@@ -921,20 +916,27 @@ test("with no filter the page is the conversation, each node edited once, every 
   });
 });
 
-/** The widths the outline is read at below 1024 px: the narrowest width the page holds to, the
- *  phone the `iphone` project runs, the last width the phone's classes draw and the first that
- *  draws the desktop's (`max-[761px]:` is `width < 761px`), and the narrowest width above a
- *  phone's (`PHONE_VIEWPORT_QUERY` is under 768 px). */
+/** The widths a folded branch's line is read at below 1024 px: the narrowest width the page
+ *  holds to, the phone the `iphone` project runs, the last width the phone's classes draw and
+ *  the first that draws the desktop's (`max-[761px]:` is `width < 761px`), and the narrowest
+ *  width above a phone's (`PHONE_VIEWPORT_QUERY` is under 768 px). */
 const ONE_LINE_WIDTHS = [320, 390, 760, 761, 768] as const;
+
+/** How a deeper branch's one line is indented at `width`: per level and past its level's
+ *  bullet, the phone's 17 px and 22 px at 760 px and below, and the desktop's 23 px and 26 px
+ *  above (`TreeRows.tsx`'s `BranchMore`). */
+function branchMoreIndent(width: number): { readonly inset: number; readonly step: number } {
+  return width <= 760 ? { inset: 22, step: 17 } : { inset: 26, step: 23 };
+}
 
 /**
  * The two gaps at a phone's bullet. Between a node's bullet column and its words stands the
  * row's own 6 px (`NODE_ROW_LAYOUT.box`, `NodeRow.tsx`) and no inset of the tree's box: at most
  * 7 px, a pixel for rounding, read on each row whose node holds no other, where the bullet is
  * the column itself, and whose words are not the reader's own, which stand inside their ink rule
- * (the row's second left edge). A node that holds others draws its fold control, 28 px with a
- * mouse and 36 px by touch (`NODE_ROW_LAYOUT.foldControl`), reaching past that column on both
- * sides: it ends before its words, so it covers none of them, and it stays inside the page.
+ * (the row's second left edge). A node that holds others draws its 24 px fold control
+ * reaching past that column on both sides (`NODE_ROW_LAYOUT.foldControl`): it ends before its
+ * words, so it covers none of them, and it stays inside the page.
  */
 async function expectPhoneBulletGaps(page: Page, spec: string, where: string): Promise<void> {
   // Its one caller waited for every read of the load to settle and for the rows to draw, so the
@@ -973,24 +975,24 @@ async function expectPhoneBulletGaps(page: Page, spec: string, where: string): P
   expect(holders, `${where} draws no row of a node that holds others`).toBeGreaterThan(0);
 }
 
-// c-tree below 1024 px, a row of its own: the row above reads the whole tree at 1440 px, and this
-// reads that the narrow tree is the same tree (dispatch://INFRA-6968's design part 5.1): every
-// level drawn, unfolded, with no press, each child's words 16 px right of its parent's in a
-// column under 480 px and 24 px from 480 px, and a row drawn whole (the architect's ruling on a
-// node's one line). A row the reader folds draws one line - its node's first line, cut at a word
-// by that rule - and "N rows inside", a quiet button that opens it, in a box that hides none of
-// it. It carries `@phone-only` beside `@phone` because the row above reads the same clauses
-// wherever the tree draws the whole of itself.
+// c-tree, at the widths the tree is read one node at a time at, which is a row of its own:
+// the row above reads the whole tree at 1440 px, and every level it names, every ancestor it
+// walks and every fold it counts is that tree's. This reads the clauses the narrow tree keeps:
+// a drawn row draws its node's words whole (the architect's ruling on a node's one line), and a
+// folded branch draws one line - its node's first line, cut at a word by that rule - and how
+// many nodes it holds, in a box that hides none of it. It carries `@phone-only` beside `@phone`
+// because the row above reads the same clauses wherever the tree draws the whole of itself.
 //
-// Two rows of the issue's own screen: the first requirement, which holds a check that passed and
-// a plan task, its author the page's own words for one nobody recorded; and the open question,
-// two levels down, its words whole.
+// Two rows of the issue's own screen: the first requirement, which holds a check that passed
+// and a plan task and so arrives folded, its author the page's own words for one nobody
+// recorded; and the open question, which the frontier draws two levels down whatever the
+// depth, its words whole.
 //
 // It sets the width itself, as every row of this file does: `phase` starts every page at the
 // desktop size in every project, the `iphone` project included.
 // SLOW(>=2s): the whole issue seeded, then five cold loads at five widths, each read row by row
-// and measured for its fit, and a branch folded and opened at each.
-test("below 1024 px every level is drawn, and a folded row's line is its first line, cut at a word @phone @phone-only", async ({
+// and measured for its fit, and a branch opened at two of them.
+test("a folded branch's line is its first line, cut at a word @phone @phone-only", async ({
   browser,
 }) => {
   await phase(browser, seedWholeIssue, async (page, seeded) => {
@@ -1016,83 +1018,79 @@ test("below 1024 px every level is drawn, and a folded row's line is its first l
       ).toBeVisible();
       const rows = await drawnRows(page);
 
-      // Every level drawn: no row arrives folded, and the first requirement is open over what it
-      // holds.
-      expect(
-        rows.filter((row) => row.expanded === "false").map((row) => row.id),
-        `rows arrive folded at ${width} px`
-      ).toEqual([]);
-      const required = rowOf(rows, nodeId);
-      expect(required?.expanded, `the first requirement is not drawn open at ${width} px`).toBe(
-        "true"
-      );
-      // The indent by the outline's column: each child's words one indent right of its parent's.
-      const pairs = await indentPairs(tree(page), "[data-node-row]", "[data-node-words]");
-      expect(pairs.length, `no row stands under another at ${width} px`).toBeGreaterThan(0);
-      expect(
-        pairs
-          .filter((pair) => pair.childLeft - pair.parentLeft < (pair.column >= 480 ? 24 : 16))
-          .map(
-            (pair) =>
-              `${pair.child} starts ${Math.round(pair.childLeft - pair.parentLeft)} px right of ${pair.parent} in a ${pair.column} px column`
-          ),
-        `rows stand too little right of their parents at ${width} px`
-      ).toEqual([]);
-
       // The open question: its words whole.
       const asked = rowOf(rows, questionId);
       expect(asked?.firstLine, `the open question is cut to one line at ${width} px`).toBeNull();
       expect(asked?.words, `the open question's row at ${width} px`).toContain(question);
 
-      // The model holds no author for a requirement, so its row draws none; its opened body says
-      // so, which is read below once the row has the focus.
+      // The folded requirement: its first line, cut at a word, and its count.
+      const required = rowOf(rows, nodeId);
+      expect(required?.expanded, `the first requirement is not folded at ${width} px`).toBe(
+        "false"
+      );
+      // The model holds no author for a requirement, so its row draws none; its
+      // opened body says so, which is read below once the row has the focus.
       expect(
         required?.author,
         `the first requirement's row draws an author the model does not hold at ${width} px`
       ).toBeNull();
+      expectCutAtAWord(
+        required,
+        requirementText(1),
+        `the two-sentence requirement's line at ${width} px`
+      );
+      expect(required?.text, `the folded requirement counts nothing at ${width} px`).toContain(
+        `${required?.foldedCount} ${CONTROL_LABELS.folded_rows}`
+      );
       // No row makes the page scroll sideways at any of these widths.
       await assertPageFits(page);
       if (width === PHONE.width) {
         await expectPhoneBulletGaps(page, specSlug, `the page at ${width} px`);
       }
 
-      // The reader folds the first requirement: its first line, cut at a word, and how many
-      // rows it holds, as the button that opens it again.
+      // The phone's form ends at 760 px itself and the desktop's starts at 761.
+      // Below 1024 px one level is drawn, so a branch the reader opens off the frontier folds
+      // what its nodes hold to one line: the first requirement's check holds its results.
+      if (width !== 760 && width !== 761) continue;
       await nodeRow(page, nodeId)
         .first()
-        .getByRole("button", { exact: true, name: CONTROL_LABELS.fold })
+        .getByRole("button", { exact: true, name: CONTROL_LABELS.unfold })
         .click();
-      await focusThePage(page);
-      const folded = rowOf(await drawnRows(page), nodeId);
-      expect(folded?.expanded, `the first requirement did not fold at ${width} px`).toBe("false");
-      expectCutAtAWord(
-        folded,
-        requirementText(1),
-        `the two-sentence requirement's line at ${width} px`
-      );
-      const held = Number(folded?.foldedCount ?? "0");
-      const inside = nodeRow(page, nodeId)
-        .first()
-        .getByRole("button", {
-          exact: true,
-          name: `${held} ${held === 1 ? CONTROL_LABELS.folded_row : CONTROL_LABELS.folded_rows}`,
-        });
-      await expect(
-        inside,
-        `the folded requirement draws no "N rows inside" at ${width} px`
-      ).toBeVisible();
-      await assertPageFits(page);
-      await inside.click();
-      await expect(
-        nodeRow(page, nodeId).first(),
-        `"N rows inside" did not open the first requirement at ${width} px`
-      ).toHaveAttribute("aria-expanded", "true");
+      await expect
+        .poll(() => branchMoreRows(page).count(), {
+          message: `opening the first requirement at ${width} px draws no deeper branch's line`,
+        })
+        .toBeGreaterThan(0);
+      const { inset, step } = branchMoreIndent(width);
+      // The poll above waited until the opened branch drew its deeper lines, so this read walks
+      // at least one of them.
+      for (const line of await branchMoreIndents(page)) {
+        expect(
+          line.padding,
+          `a deeper branch's line at depth ${line.depth} is indented ${line.padding} px at ${width} px`
+        ).toBe(line.depth * step + inset);
+      }
+      // The count and its words are one line of words, the space between them drawn: below
+      // 1280 px the line's button is a flex box (`styles.css`), and on a long issue the line
+      // read "21more rows below".
+      for (const line of await branchMoreRows(page).evaluateAll((lines) =>
+        lines.map((one) => ({
+          drawn: (one as HTMLElement).innerText.trim(),
+          held: Number.parseInt(one.textContent ?? "", 10),
+        }))
+      )) {
+        expect(
+          line.drawn,
+          `a deeper branch's line at ${width} px runs its count into its words`
+        ).toBe(
+          `${line.held} ${line.held === 1 ? CONTROL_LABELS.deeper_row : CONTROL_LABELS.deeper_rows}`
+        );
+      }
     }
 
-    // What a folded row's line leaves out is drawn the moment the row has the focus, so the
-    // reader loses no word to it.
+    // What the line left out is drawn the moment the row has the focus, so the reader
+    // loses no word to it.
     const opened = nodeRow(page, nodeId).first();
-    await opened.getByRole("button", { exact: true, name: CONTROL_LABELS.fold }).click();
     await opened.focus();
     await expect
       .poll(async () => (await rowWords(opened).innerText()).replace(/\s+/g, " "), {
@@ -1306,11 +1304,10 @@ test("each node sits under the parent the model stores", async ({ browser }) => 
     ).toEqual([]);
   });
 
-  // Every level is drawn, unfolded, at every width (dispatch://INFRA-6968's design part 5.1):
-  // the thread of `seedReplyNesting` is four levels deep - its head, the answer to it, the
-  // answer to that answer, and a third answer under that - and `phase` opens it at 1440 by 900
-  // px, where the outline's column is wider than 480 px and each level stands 24 px right of
-  // the one above it.
+  // From 1024 px up the outline draws three levels below the node it is rooted at, and a
+  // branch opened deeper is one line counting what it holds, which opens it in place. The
+  // thread of `seedReplyNesting` is four levels deep - its head, the answer to it, the answer to
+  // that answer, and a third answer under that - and `phase` opens it at 1440 by 900 px.
   await phase(browser, seedReplyNesting, async (page, seeded) => {
     const settling = watchApiRequests(page);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
@@ -1318,30 +1315,52 @@ test("each node sits under the parent the model stores", async ({ browser }) => 
     await expectLoadSettled(settling);
     await expectOpeningLanded(page);
     await expect(nodeRow(page, seeded.head), "the thread's head draws no row").toHaveCount(1);
-    await focusThePage(page);
-    const thread = [seeded.head, seeded.first, seeded.second, seeded.third];
-    const items = await drawnItems(page);
-    const levels = thread.map((id) => items.find((item) => item.id === id)?.level ?? null);
-    expect(levels, "the thread's four levels are not each drawn as a row with no press").toEqual(
-      levels.map((_level, at) => String(Number(levels[0]) + at))
-    );
-    await expect(
-      nodeRows(page).getByRole("button", { exact: true, name: CONTROL_LABELS.unfold }),
-      "a row of the outline arrives folded"
-    ).toHaveCount(0);
-    const pairs = (await indentPairs(tree(page), "[data-node-row]", "[data-node-words]")).filter(
-      (pair) => thread.includes(pair.child)
-    );
-    expect(
-      pairs.map((pair) => pair.child),
-      "the thread's levels are not read as children of the rows above them"
-    ).toEqual(thread.slice(1));
-    for (const pair of pairs) {
-      expect(
-        pair.childLeft - pair.parentLeft,
-        `${pair.child}'s words start too little right of ${pair.parent}'s in a ${pair.column} px column`
-      ).toBeGreaterThanOrEqual(pair.column >= 480 ? 24 : 16);
+    // The thread's folds are opened by their fold controls alone: `unfoldEveryBranch` also
+    // presses the line that counts a deeper branch, which is what this reading reads shut.
+    const folds = nodeRows(page).getByRole("button", { exact: true, name: CONTROL_LABELS.unfold });
+    // The load went quiet above, so the first count reads the folds the page settled on, and
+    // each press draws the branch it opens before its click resolves.
+    for (let pressed = 0; pressed < 20 && (await folds.count()) > 0; pressed += 1) {
+      await folds.first().click();
     }
+    await expect(folds, "a fold control of the thread is still shut").toHaveCount(0);
+    await focusThePage(page);
+    const rows = await drawnRows(page);
+    for (const id of [seeded.head, seeded.first, seeded.second]) {
+      expect(
+        rowOf(rows, id),
+        `${id}, of the thread's first three levels, draws no row`
+      ).toBeDefined();
+    }
+    expect(
+      rowOf(rows, seeded.third),
+      "the thread's fourth level is drawn as a row before the reader opened it"
+    ).toBeUndefined();
+    await expect(branchMoreRows(page), "the thread's fourth level is not one line").toHaveCount(1);
+    const items = await drawnItems(page);
+    const second = items.findIndex((item) => item.id === seeded.second);
+    expect(
+      items[second + 1],
+      "the line that counts the fourth level does not stand under its parent, counting it"
+    ).toEqual({
+      id: null,
+      level: String(Number(items[second]?.level) + 1),
+      more: `1 ${CONTROL_LABELS.deeper_row}`,
+    });
+
+    await branchMoreRows(page).getByRole("button").click();
+    await expect(
+      nodeRow(page, seeded.third),
+      "pressing the line does not draw the fourth level"
+    ).toHaveCount(1);
+    await expect(branchMoreRows(page), "the line stays once its branch is open").toHaveCount(0);
+    const opened = await drawnItems(page);
+    const parent = opened.findIndex((item) => item.id === seeded.second);
+    expect(opened[parent + 1], "the fourth level does not open in the line's place").toEqual({
+      id: seeded.third,
+      level: String(Number(opened[parent]?.level) + 1),
+      more: null,
+    });
   });
 });
 
@@ -2665,11 +2684,14 @@ test("a view replaces the outline, and the outline comes back", async ({ browser
 
 // Reading a thread on the issue page marks its Inbox row read, as the panel's list of the
 // conversation did on its own address: the row of the thread's newest reply, on screen for a
-// second, marks the thread read through that reply (`outline-thread-read.tsx`). The outline
-// draws every level open (dispatch://INFRA-6968's design part 5.1), so the thread is open as the
-// page opens, and its newest reply on screen reads it with no press of the reader's.
-// SLOW(>=2s): a seeded thread and a reply, the Inbox polled, a load settled, then the thread's
-// newest reply waited on for the dwell that marks it read.
+// second, marks the thread read through that reply (`outline-thread-read.tsx`). Before the
+// outline, the rows drawn with every branch open marked it read too, so the last reading of this
+// row is a guard that passes at the commit before the outline as well. The outline's own reading
+// is the one before it: a thread the outline folds is not read, however long the page stays
+// open, until the reader opens it.
+// SLOW(>=2s): a seeded thread and a reply, the Inbox polled, a load settled and left folded for
+// two seconds of the page's clock, spent at once, then the thread opened and waited on for the
+// dwell that marks it read.
 test("a thread read on the outline is read in the Inbox", async ({ browser }) => {
   await phase(browser, seedReplyNesting, async (page, seeded) => {
     // An agent replies in alice's thread, which makes the thread unread in her Inbox.
@@ -2685,22 +2707,36 @@ test("a thread read on the outline is read in the Inbox", async ({ browser }) =>
       );
     await expect.poll(unread, { message: "the agent's reply left the thread read" }).toBe(true);
 
-    // The page opens at 1440 by 900 with the thread open: no row arrives folded.
+    await page.clock.install();
+    // The page opens at 1440 by 900 with the thread folded, since it holds no open question.
+    // The load is let settle first, so the tree the span reads and the one opened after it hold
+    // every node the reads draw, and no branch drawn late is left shut by the opening.
     const settling = watchApiRequests(page);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     await expectLoadSettled(settling);
     await expectOpeningLanded(page);
     await expect(nodeRow(page, seeded.head), "the thread's head draws no row").toHaveCount(1);
+    // A mark's absence is the claim, so the wait is a span of the page's clock: twice the dwell
+    // that marks a thread read.
+    await spendPageClock(
+      page,
+      2 * DWELL_MS,
+      () => settling.quietFor(0),
+      true,
+      "a request the page sent in the span never ended"
+    );
+    expect(await unread(), "the thread was marked read before the reader opened it").toBe(true);
     expect(
       rowOf(await drawnRows(page), seeded.head)?.expanded,
-      "the thread is folded as the page opens"
-    ).toBe("true");
+      "the thread is not folded as the page opens"
+    ).toBe("false");
 
-    // With its newest write's row on screen, the thread is read.
+    // Opened, with its newest write's row on screen, the thread is read.
+    await unfoldEveryBranch(page);
     const newest = nodeRow(page, answer.id).first();
     await newest.scrollIntoViewIfNeeded();
-    await expect(newest, "the agent's reply draws no row in the open thread").toBeVisible();
+    await expect(newest, "the agent's reply draws no row once the thread is open").toBeVisible();
     await expect.poll(unread, { message: "reading the thread did not mark it read" }).toBe(false);
   });
 });
@@ -2875,32 +2911,28 @@ test("a crumb draws its node's first line, cut at a word @phone @phone-only", as
         101
       );
     }
-    // Read on each crumb's words, the box that would cut them: by touch the crumb's 44 px hit
-    // area is a pseudo-element reaching past a crumb narrower than 44 px (dispatch://INFRA-6968's
-    // design part 4), which the crumb's own `scrollWidth` counts though no word stands there.
     expect(
       await crumbs.evaluateAll(
         (all) =>
-          all.filter((crumb) =>
-            [...crumb.querySelectorAll("*")].some(
-              (box) => box.scrollWidth > box.clientWidth + 1 && box.clientWidth > 0
-            )
+          all.filter(
+            (crumb) =>
+              getComputedStyle(crumb).textOverflow === "ellipsis" ||
+              crumb.scrollWidth > crumb.clientWidth + 1
           ).length
       ),
       "a crumb is cut by its box, which cuts inside a word"
     ).toBe(0);
-    // A crumb is a control of the page (`IssueTree.tsx`; dispatch://INFRA-6968's design part 4):
-    // drawn at the page's control height, 28 px with a mouse and 36 px by touch, its 44 px a hit
-    // area by touch, and out of the floor of `styles.css`, which below 1280 px made each crumb a
-    // box at least 44 by 44 px. It is no shorter than WCAG 2.2's 24 px target (2.5.8). The two
-    // crumbs and the "/" after them fit on one line at 390 px, and that line is as tall as one
-    // crumb.
+    // A crumb is a word in a line of text and not a control box (`IssueTree.tsx`): below 1280 px
+    // the floor of `styles.css` made each crumb a box at least 44 by 44 px and the line 44 px
+    // tall, around a line of words 16 px tall. Its padding keeps it no shorter than WCAG 2.2's
+    // 24 px target (2.5.8). The two crumbs and the "/" after them fit on one line at 390 px, and
+    // that line is as tall as one line of a crumb's words and its padding.
     const drawn = await crumbs.evaluateAll((all) => {
       const [first] = all;
       const line = first?.parentElement?.getBoundingClientRect();
+      const style = first === undefined ? null : getComputedStyle(first);
       const crumbBox = first?.getBoundingClientRect();
       return {
-        crumbTall: crumbBox?.height ?? Number.NaN,
         heights: all.map((crumb) => crumb.getBoundingClientRect().height),
         line: line?.height ?? Number.NaN,
         oneLine: [...(first?.parentElement?.children ?? [])].every((element) => {
@@ -2911,12 +2943,18 @@ test("a crumb draws its node's first line, cut at a word @phone @phone-only", as
             box.bottom <= crumbBox.bottom + 1
           );
         }),
+        oneLineTall:
+          style === null
+            ? Number.NaN
+            : Number.parseFloat(style.lineHeight) +
+              Number.parseFloat(style.paddingTop) +
+              Number.parseFloat(style.paddingBottom),
       };
     });
     for (const [index, height] of drawn.heights.entries()) {
       expect(
         height,
-        `crumb ${index + 1} is the floor's 44 px box, not the page's control height`
+        `crumb ${index + 1} is a 44 px control box, not a word in a line of text`
       ).toBeLessThan(44);
       expect(
         height,
@@ -2929,8 +2967,8 @@ test("a crumb draws its node's first line, cut at a word @phone @phone-only", as
     ).toBe(true);
     expect(
       drawn.line,
-      `the crumb line is taller than one crumb, ${drawn.crumbTall} px`
-    ).toBeLessThanOrEqual(drawn.crumbTall + 1);
+      `the crumb line is taller than one line of a crumb's words and its padding, ${drawn.oneLineTall} px`
+    ).toBeLessThanOrEqual(drawn.oneLineTall + 1);
     // Nothing the zoom draws makes the page scroll sideways.
     await assertPageFits(page);
 
@@ -3118,10 +3156,7 @@ test("a body opens on focus and nothing opens on hover", async ({ browser }) => 
     ).toBe(0);
     await expectLoadSettled(settling);
     const resting = REF_PREVIEW_OPEN_DELAY_MS + 200;
-    // Read once two reads agree: a row's one-line cut is measured against the tree's width,
-    // which the pane beside Conversation (dispatch://INFRA-6968's design part 3) and the page's
-    // scroll bar take their room from a frame or two after the outline is drawn again.
-    const before = await settledValue("the tree's text", () => treeText(page));
+    const before = await treeText(page);
     const rows = nodeRows(page);
     // Every read the page made went quiet above, after Conversation drew the outline again, so
     // this count is every row the outline draws.
@@ -3277,23 +3312,21 @@ test("the tree's keys move, fold, zoom and open the focused node", async ({ brow
     await page.keyboard.press("Home");
     expect(await focusedRow(page), "Home did not reach the first visible row").toBe(order[0]);
 
-    // The left arrow folds the focused node and the right arrow unfolds it again, then moves
-    // into its first child, and the left arrow moves back to the parent and then folds it. Every
-    // level is drawn, unfolded, at every width (dispatch://INFRA-6968's design part 5.1), so any
-    // row that holds rows is a branch the arrows fold and open.
-    const open = (await drawnRows(page)).find((row) => row.visible && row.expanded === "true");
+    // The right arrow unfolds the focused node and then moves into its first child; the left
+    // arrow moves back to the parent and then folds it. The branch is one above the drawn
+    // levels, because that is where unfolding draws the children as rows of their own: a
+    // branch below them folds to one line the open-deeper key is for (`tree-fold.ts`), which
+    // is no child row for an arrow to move into. The page opens folded to the frontier, so
+    // there are plenty either way.
+    const folded = (await drawnRows(page)).find(
+      (row) => row.expanded === "false" && Number(row.level) < DRAWN_LEVELS
+    );
     expect(
-      open,
-      "no row that holds rows is drawn open, so the arrows have nothing to fold"
+      folded,
+      "no branch above the drawn levels is folded, so the arrows have nothing to unfold"
     ).toBeDefined();
-    const branch = open?.id ?? "";
+    const branch = folded?.id ?? "";
     await nodeRow(page, branch).first().focus();
-    await page.keyboard.press("ArrowLeft");
-    expect(
-      (await drawnRows(page)).find((row) => row.id === branch)?.expanded,
-      "the left arrow did not fold the focused node"
-    ).toBe("false");
-    expect(await focusedRow(page), "the left arrow left the node it folded").toBe(branch);
     await page.keyboard.press("ArrowRight");
     expect(
       (await drawnRows(page)).find((row) => row.id === branch)?.expanded,
@@ -3318,19 +3351,6 @@ test("the tree's keys move, fold, zoom and open the focused node", async ({ brow
       await focusedRow(page),
       "the second right arrow did not move into the branch's first child"
     ).toBe(firstChild?.id);
-    // A first child that holds rows is drawn open too (design part 5.1), and the left arrow on
-    // an open node folds it, as on any node of the tree (WAI-ARIA's tree view), so there it
-    // folds the child first, with the focus kept, and the next left arrow moves to the parent.
-    if (firstChild?.expanded === "true") {
-      await page.keyboard.press("ArrowLeft");
-      expect(
-        (await drawnRows(page)).find((row) => row.id === firstChild.id)?.expanded,
-        "the left arrow did not fold the open first child"
-      ).toBe("false");
-      expect(await focusedRow(page), "the left arrow left the first child it folded").toBe(
-        firstChild.id
-      );
-    }
     await page.keyboard.press("ArrowLeft");
     expect(await focusedRow(page), "the left arrow did not move to the parent").toBe(branch);
     await page.keyboard.press("ArrowLeft");
@@ -4016,11 +4036,12 @@ test("the chain is reachable and only gaps that tell a node apart are drawn", as
 
 // The tester's finding: what a key says when it has nowhere to go - `w` on a row no decision
 // stands behind - is drawn at the row it was pressed on, once, and the reader's next move lets
-// it go. At 1440 px Home on the first row, End on the last and Right on a row with nothing under
-// it moved nothing and said nothing, and so did `.` on the row the tree is zoomed to: each says
-// so at its row, and the next move lets it go. At 390 px the tree is the same tree, every level
-// drawn (dispatch://INFRA-6968's design part 5.1): a reply's address zooms nowhere, and the keys
-// say the same there.
+// it go. At 390 px, where the tree is read one node at a time, Left on a child of the row the
+// tree is zoomed to asked to zoom to that row, which is the zoom already, and said nothing: it
+// says so at the row, and on the zoom's own row it zooms back out. At 1440 px Home on the first
+// row, End on the last and Right on a row with nothing under it moved nothing and said nothing,
+// and at 390 px so did `.` on the row the tree is zoomed to: each says so at its row, and the
+// next move lets it go.
 // SLOW(>=2s): a seeded thread loaded cold and one of its rows focused, for nine keys pressed,
 // then loaded again at a phone's size on a reply's address, waited on until the reply has the
 // focus, for five keys more and a zoom out waited on.
@@ -4096,34 +4117,30 @@ test("a key with nowhere to go says so at its row, and the next move lets it go"
       .poll(() => focusedNodeId(page), { message: "the reply's address does not focus its row" })
       .toBe(seeded.first);
     const crumbs = issuePage(page).locator("[data-crumb]");
-    await expect(crumbs, "the reply's address zooms the tree at 390 px").toHaveCount(0);
-    // `.` zooms into the reply, and `.` again on the zoom's own row asks for the zoom the tree
-    // holds already: it says so at the row, and zooms nowhere. The zoom's line draws a crumb for
-    // each node above the reply, outermost first (`tree-fold.ts`'s `zoomBreadcrumb`): the issue,
-    // then the thread's head it answers.
-    await page.keyboard.press(".");
-    await expect(crumbs, ". on the reply did not zoom into it").toHaveCount(2);
-    await expect(crumbs.last(), "the zoom's last crumb is not the reply's head").toHaveAttribute(
-      "data-crumb",
-      seeded.head
-    );
-    await page.keyboard.press(".");
-    await reportedAt(". on the row the tree is zoomed to", KEY_REPORTS.already_zoomed);
-    await expect(crumbs, ". on the row the tree is zoomed to zoomed elsewhere").toHaveCount(2);
-    expect(await focusedNodeId(page), ". on the zoom's own row moved the focus").toBe(seeded.first);
-    await page.keyboard.press(",");
-    await expect(crumbs, ", on the zoom's own row did not zoom out").toHaveCount(0);
-    await expect
-      .poll(() => focusedNodeId(page), { message: "zooming out took the focus off the reply" })
-      .toBe(seeded.first);
-    // The thread's head, a child of the issue: Left folds it, and Left again, with nothing to
-    // fold and the whole issue drawn, says so at the row.
-    await focusRow(page, seeded.head);
+    await expect(crumbs, "the reply's address does not zoom the tree to its thread").toHaveCount(1);
     await page.keyboard.press("ArrowLeft");
     await expect(
-      nodeRow(page, seeded.head).first(),
-      "Left on the open head did not fold it"
-    ).toHaveAttribute("aria-expanded", "false");
+      nodeRow(page, seeded.first).first().locator("[data-row-report]"),
+      "Left on a child of the row the tree is zoomed to says nothing at the row"
+    ).toHaveText(KEY_REPORTS.parent_zoomed);
+    expect(await focusedNodeId(page), "Left on a child of the zoom moved the focus").toBe(
+      seeded.first
+    );
+    // The zoom's own row, the thread's head: Left zooms out to the issue, and there Left on the
+    // head, a child of the issue, says the whole issue is drawn.
+    await page.keyboard.press("ArrowUp");
+    await expect.poll(() => focusedNodeId(page)).toBe(seeded.head);
+    // `.` on the zoom's own row asks for the zoom the tree holds already: it says so at the row,
+    // and zooms nowhere.
+    await page.keyboard.press(".");
+    await reportedAt(". on the row the tree is zoomed to", KEY_REPORTS.already_zoomed);
+    await expect(crumbs, ". on the row the tree is zoomed to zoomed elsewhere").toHaveCount(1);
+    expect(await focusedNodeId(page), ". on the zoom's own row moved the focus").toBe(seeded.head);
+    await page.keyboard.press("ArrowLeft");
+    await expect(crumbs, "Left on the zoom's own row did not zoom out").toHaveCount(0);
+    await expect
+      .poll(() => focusedNodeId(page), { message: "zooming out took the focus off the head" })
+      .toBe(seeded.head);
     await page.keyboard.press("ArrowLeft");
     await expect(
       nodeRow(page, seeded.head).first().locator("[data-row-report]"),
@@ -4622,10 +4639,7 @@ test("a read that drops the focused row with no act of the reader's leaves the f
     });
     // Where the page stands once the row holds the focus, before the event.
     await nextFrames(page);
-    // One instant's scroll is the place the row holds the page to: the frames above let it settle.
     const scrolled = await page.evaluate(() => window.scrollY);
-    // Every move of the page's scroll from here on, for the failure to name what made one.
-    await recordScrolls(page);
     await resolveComment(other);
     await expect(
       nodeRow(page, gone),
@@ -4638,22 +4652,10 @@ test("a read that drops the focused row with no act of the reader's leaves the f
       await page.evaluate(() => document.activeElement === document.body),
       "a read that dropped the focused row, with no act of the reader's, took the focus off the page's body"
     ).toBe(true);
-    // One instant's scroll is what the row means to read: the frames above let every move come.
-    // The place is held where it was, or at the page's new end where the drop leaves too little
-    // of the document below it: the browser keeps a scroll inside the document, which is no move
-    // of the page's. With every level drawn (dispatch://INFRA-6968's design part 5.1) the dropped
-    // thread takes its replies with it, 114 px at 1440 px, more than the page holds below the place
-    // the focused row put it at, where on `main` the thread stood folded to one line.
-    const { end, now } = await page.evaluate(() => ({
-      end: document.documentElement.scrollHeight - window.innerHeight,
-      now: window.scrollY,
-    }));
-    const held = Math.min(scrolled, end);
-    const moves = now === held ? "" : `: ${await theScrolls(page)}`;
     expect(
-      now,
-      `a read that dropped the focused row, with no act of the reader's, scrolled the page${moves}`
-    ).toBe(held);
+      await page.evaluate(() => window.scrollY),
+      "a read that dropped the focused row, with no act of the reader's, scrolled the page"
+    ).toBe(scrolled);
   });
 });
 

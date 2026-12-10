@@ -6,7 +6,7 @@ import type { Actor, AskResolution } from "../../api/types";
 import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
 import { inlineWarningText, pageStateText } from "../../theme/classes";
 import { askResolutionBadge } from "./actor";
-import { type AgentState, type RegistryTitles, useRegistryTitles } from "./agent-registry";
+import { type AgentRegistry, type AgentState, useAgentRegistry } from "./agent-registry";
 import {
   AGENT_SPAN_CLASS,
   type AgentRef,
@@ -14,6 +14,7 @@ import {
   type AgentVariant,
   drawnSessionName,
   isSessionActor,
+  type RegistryTitles,
   resolveAgent,
   SessionAgentName,
 } from "./SessionName";
@@ -212,7 +213,7 @@ export function actorLabelText(actor: Actor): string {
 /** `AgentText.author` inside `NoTooltips`: a session as `drawnSessionName` names it there, a
  *  person as `personAuthor` does, and no actor by the page's words for an author nobody
  *  recorded. */
-function authorName(actor: Actor | undefined, registry: RegistryTitles, words: PageWords): string {
+function authorName(actor: Actor | undefined, registry: AgentRegistry, words: PageWords): string {
   if (actor === undefined) return words.CONTROL_LABELS.unknown_author;
   if (!isSessionActor(actor)) {
     const { login, through } = personAuthor(actor, words);
@@ -272,11 +273,10 @@ function markedPersonName(
  * a name by the rule `AgentName` draws by outside `NoTooltips`, on every surface, so text that is
  * stored or sent names the same session wherever it was written; `sessionShown` and `author` say
  * what `AgentName` draws on the surface they are read on. Reads the registry titles the cache
- * already holds and fetches nothing itself; its readers draw again when a title changes, not
- * when a poll brings only newer heartbeats.
+ * already holds and fetches nothing itself.
  */
 export function useAgentText(): AgentText {
-  const registry = useRegistryTitles();
+  const registry = useAgentRegistry(false);
   const page = usePageWords();
   return useMemo(() => {
     const label = (ref: AgentRef) => labelText(ref, registry);

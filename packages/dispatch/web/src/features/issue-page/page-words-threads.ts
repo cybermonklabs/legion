@@ -81,7 +81,7 @@ export default {
        *  messages' or the questions' page. */
       threads_unreadable: "Could not load the threads.",
       /** A build that answers a thread page with the route's bare list, as one from before the
-       *  pages does while a release rolls out (`threadPageNotOffered`), which is not read
+       *  pages does while a release rolls out (`notOfferedYetError`), which is not read
        *  again. */
       threads_older_build:
         "The server that answered cannot list threads yet, because a new release is in progress.",
@@ -115,8 +115,7 @@ export default {
       threads_none_open: "Open a thread from the list, or start one with New thread.",
     },
     FILTER_SIGNAL_WORDS: {
-      /** After the number of the rows of Waiting on me, in Threads' header line (root R37,
-       *  version 194). The Threads control draws its name and that count and nothing more. */
+      /** After the number of the rows of Waiting on me, on the Threads control (R1). */
       new_replies: "with new replies to you",
     },
   },

@@ -34,6 +34,8 @@ import { type DrawnRow, nodeRows, parentOfRow, tree } from "./issue-page-g";
  *   `a[data-row-reference]` naming the reference it links.
  * - **A node's body** `[data-node-body]`, drawn for the focused row and each row pinned open
  *   (`[data-node-body][data-pinned]`), and for no other row.
+ * - **A branch deeper than the drawn levels**, one row `[data-branch-more]` whose text says how
+ *   many nodes it holds and whose `button` opens them in place.
  * - **A gap the page names** `[data-gap]` with `data-gap-kind`.
  * - **What a key reports** where it has nowhere to go: `[data-row-report]`, a `role="status"`
  *   drawn at the row the key was pressed on.
@@ -41,7 +43,7 @@ import { type DrawnRow, nodeRows, parentOfRow, tree } from "./issue-page-g";
  *   section the page drew above the outline before the children became its rows,
  *   `[data-testid="issue-children"]`, which no address draws now.
  * - **What stays at the top of the screen**: the header's band `[data-identity-block]` from
- *   761 px up, and the view row's band under it at every width, alone at 760 px and below.
+ *   761 px up, and the view row's band at 760 px and below.
  * - **What stays at the foot of the screen**: the box to write in, whose height the page
  *   publishes on the document element as `--issue-composer-height` (`FOOT_HEIGHT_PROPERTY` of
  *   `identity-block.ts`). Until it is drawn, `standInFootBox` draws a box in its place.
@@ -51,6 +53,7 @@ import { type DrawnRow, nodeRows, parentOfRow, tree } from "./issue-page-g";
 
 /** The selectors the readers pass into the browser. */
 const SELECTORS = {
+  branchMore: "[data-branch-more]",
   /** The part of the header that stays at the top of the screen from 761 px up. */
   identityBand: "[data-identity-block]",
   gap: "[data-gap]",
@@ -96,6 +99,10 @@ export function nodeBodies(page: Page): Locator {
 
 export function pinnedBodies(page: Page): Locator {
   return issuePage(page).locator(`${SELECTORS.nodeBody}[data-pinned]`);
+}
+
+export function branchMoreRows(page: Page): Locator {
+  return issuePage(page).locator(SELECTORS.branchMore);
 }
 
 /** The gaps drawn on one row. */
@@ -191,11 +198,8 @@ export function placeInStage(
 
 /** The box of each visible row's bullet, in document order, as `issue-page-g.ts`'s `rowLayouts`
  *  reads the rows: the bullet's column on a node that holds no other, and its fold control on
- *  one that does. That reader gives the middle of the bullet's mark, which stands where every
- *  bullet's does, and not the edges of the box it stands in. The column is the row's first grid
- *  column, centred on the bullet: 16 px on a phone with a mouse, which the bullet's own box fills,
- *  and by touch 36 px, the fold control's box (dispatch://INFRA-6968's design part 4), where a
- *  leaf's 16 px bullet stands in its middle. */
+ *  one that does. That reader gives the left of the bullet's dot, which stands where every
+ *  bullet's does, and not the edges of the box it stands in. */
 export function bulletBoxes(
   page: Page
 ): Promise<{ readonly id: string; readonly left: number; readonly right: number }[]> {
@@ -204,38 +208,58 @@ export function bulletBoxes(
       [...document.querySelectorAll(`${selectors.issuePage} ${selectors.nodeRow}`)]
         .filter((row) => row.getClientRects().length > 0)
         .map((row) => {
-          const bullet = row.querySelector(selectors.nodeBullet);
-          const box = bullet?.getBoundingClientRect();
-          const id = row.getAttribute("data-node-id") ?? "";
-          if (box === undefined) return { id, left: -1, right: -1 };
-          if (bullet?.matches("button") === true) return { id, left: box.left, right: box.right };
-          const grid = bullet?.parentElement;
-          const column =
-            grid === null || grid === undefined
-              ? box.width
-              : Number.parseFloat(getComputedStyle(grid).gridTemplateColumns.split(" ")[0] ?? "");
-          const half = (Number.isFinite(column) ? column : box.width) / 2;
-          const middle = (box.left + box.right) / 2;
-          return { id, left: middle - half, right: middle + half };
+          const box = row.querySelector(selectors.nodeBullet)?.getBoundingClientRect();
+          return {
+            id: row.getAttribute("data-node-id") ?? "",
+            left: box?.left ?? -1,
+            right: box?.right ?? -1,
+          };
         }),
     SELECTORS
   );
 }
 
-/** Every row the tree draws, in order, with its `aria-level`, by its node's id. */
+/** Every item the tree draws, in order, with its `aria-level`: a node's row by its node's id,
+ *  and the one line a branch below the drawn levels folds to by its text, which counts what it
+ *  holds. */
 export function drawnItems(
   page: Page
-): Promise<{ readonly id: string | null; readonly level: string | null }[]> {
+): Promise<
+  { readonly id: string | null; readonly level: string | null; readonly more: string | null }[]
+> {
   return page.evaluate(
     (selectors) =>
       [
         ...document.querySelectorAll(
-          `${selectors.issuePage} ${selectors.tree} ${selectors.nodeRow}`
+          `${selectors.issuePage} ${selectors.tree} :is(${selectors.nodeRow}, ${selectors.branchMore})`
         ),
       ].map((item) => ({
         id: item.getAttribute("data-node-id"),
         level: item.getAttribute("aria-level"),
+        more: item.matches(selectors.branchMore)
+          ? (item.textContent ?? "").replace(/\s+/g, " ").trim()
+          : null,
       })),
+    SELECTORS
+  );
+}
+
+/** Each deeper branch's one line: the `--row-depth` it is drawn at and its computed left
+ *  padding, in pixels, which is its indent (`TreeRows.tsx`'s `BranchMore`). */
+export function branchMoreIndents(
+  page: Page
+): Promise<{ readonly depth: number; readonly padding: number }[]> {
+  return page.evaluate(
+    (selectors) =>
+      [...document.querySelectorAll(`${selectors.issuePage} ${selectors.branchMore}`)].map(
+        (line) => {
+          const style = getComputedStyle(line);
+          return {
+            depth: Number.parseFloat(style.getPropertyValue("--row-depth")),
+            padding: Number.parseFloat(style.paddingLeft),
+          };
+        }
+      ),
     SELECTORS
   );
 }
@@ -316,21 +340,18 @@ export async function onScreen(scope: Locator): Promise<boolean> {
     (element, { footHeight, selectors }) => {
       const rect = element.getBoundingClientRect();
       // What stays at the top of the screen: the header's band from 761 px up, and the view
-      // row's band under it at every width - each that is `position: sticky` and stands at its
-      // sticky top now. What stays at the foot: the box whose height the page publishes on the
-      // document element, as `bringOnScreen` reads it, unset while no box is drawn, which bounds
-      // the scope by the window alone.
+      // row's band at 760 px and below - whichever is `position: sticky` and at the top now.
+      // What stays at the foot: the box whose height the page publishes on the document element,
+      // as `bringOnScreen` reads it, unset while no box is drawn, which bounds the scope by the
+      // window alone.
       let sticky = 0;
       let foot = 0;
       if (element.closest('[data-testid="desktop-margin-shell"]') === null) {
         for (const start of [selectors.identityBand, selectors.presetRow]) {
           for (let at = document.querySelector(start); at !== null; at = at.parentElement) {
-            const style = getComputedStyle(at);
-            if (style.position !== "sticky") continue;
+            if (getComputedStyle(at).position !== "sticky") continue;
             const band = at.getBoundingClientRect();
-            if (band.top <= (Number.parseFloat(style.top) || 0) + 1) {
-              sticky = Math.max(sticky, band.bottom);
-            }
+            if (band.top <= 1) sticky = Math.max(sticky, band.bottom);
             break;
           }
         }
@@ -560,13 +581,13 @@ export function tooltipTexts(page: Page): Promise<string[]> {
   );
 }
 
-/** The whole visible text of the outline's tree, for a reading taken before and after a pointer
- *  crosses its rows. The outline's alone: the Contents pane beside it holds a tree too, whose
- *  current mark stands on the entry of the row at the column's top (dispatch://INFRA-6968's design
- *  part 3.2) and draws it in bold, cut to the room bold words leave, so a hover that scrolls a
- *  row into view moves the mark and changes that entry's cut. */
+/** The whole visible text of the tree, for a reading taken before and after a pointer crosses
+ *  it. */
 export function treeText(page: Page): Promise<string> {
-  return tree(page).evaluate((drawn) => (drawn.textContent ?? "").replace(/\s+/g, " ").trim());
+  return page.evaluate((selectors) => {
+    const drawn = document.querySelector(`${selectors.issuePage} ${selectors.tree}`);
+    return (drawn?.textContent ?? "").replace(/\s+/g, " ").trim();
+  }, SELECTORS);
 }
 
 /** The name of the view the page is on: the pressed toggle's own name at a width that draws the
@@ -669,34 +690,56 @@ export async function standInControlBelow(page: Page): Promise<{
   };
 }
 
+/** How many presses `openEveryDeeperBranch` makes before it gives up: well past the branches any
+ *  seeded issue holds, so a tree that draws the control whatever is pressed ends as the
+ *  caller's own failed reading rather than as this helper running until the row's deadline. */
+const BRANCHES_OPENED_AT_MOST = 200;
+
+/** Opens every branch the tree folded to one line because it sits below the drawn levels
+ *  (`tree-fold.ts`'s `DRAWN_LEVELS`), so a row reads the nodes such a branch holds as rows of
+ *  their own, as `issue-page-g.ts`'s `unfoldEveryBranch` does with a fold control. It opens the
+ *  tree as it stands, so a caller first waits for the tree it means to open to be drawn. No row
+ *  of this part calls it: it is the later parts' (their rows import it from this file). */
+export async function openEveryDeeperBranch(page: Page): Promise<void> {
+  const controls = branchMoreRows(page).getByRole("button");
+  for (let pressed = 0; pressed < BRANCHES_OPENED_AT_MOST; pressed += 1) {
+    const first = controls.first();
+    // The first count reads the tree as its caller waited for it, and each press draws the
+    // branch it opens before its click resolves, so none left is every deeper branch open.
+    if ((await first.count()) === 0) return;
+    await first.click();
+  }
+  expect(
+    await controls.count(),
+    `the tree still draws a deeper branch after ${BRANCHES_OPENED_AT_MOST} openings`
+  ).toBe(0);
+}
+
 /**
  * Moves to the view `name` by pressing the view row itself, however that row draws at the width
  * a row runs at: five toggles from 1280 px, and one control opening a menu of five below it. A
  * toggle already pressed is left as it is, since pressing it again turns it off. `openPreset`
- * goes to the control's own address instead, which is a load. `timeout` bounds each wait and
- * press, the action timeout where it is not given: a row that slows the processor gives a bound
- * of its own, which says why.
+ * goes to the control's own address instead, which is a load.
  */
-export async function pickPreset(page: Page, name: string, timeout?: number): Promise<void> {
-  const within = timeout === undefined ? {} : { timeout };
+export async function pickPreset(page: Page, name: string): Promise<void> {
   const row = presetRow(page);
   // The row has to be on the page before its shape can be read: a count taken while the page
   // is still loading answers zero for both shapes.
-  await row.waitFor(within);
+  await row.waitFor();
   const toggle = row.getByRole("button", { exact: true, name });
   // The wait above drew the row, which draws one shape or the other with it by one media query
   // and its negation, so one count says which shape this width draws.
   if ((await toggle.count()) > 0) {
     // Its `aria-pressed` is drawn with it, from the address the page is on, so it says whether
     // its view is on now: a press on one already on would turn it off.
-    if ((await toggle.getAttribute("aria-pressed", within)) !== "true") await toggle.click(within);
+    if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
     return;
   }
-  await presetChooser(page).click(within);
+  await presetChooser(page).click();
   // Each choice is named by its view's word and then its signal (`presetMenuItem`).
   await presetMenu(page)
     .getByRole("radio", { name: new RegExp(`^${name}( |$)`) })
-    .click(within);
+    .click();
 }
 
 /** Fails unless the page is on the view `name`, whichever shape the row has at this width: the
@@ -768,98 +811,4 @@ export async function expectFallbackLine(
   ).toBeFocused();
   await expect(view, `${what} draws the view beside the line`).toHaveCount(0);
   return heading;
-}
-
-declare global {
-  interface Window {
-    theScrolls?: string[];
-  }
-}
-
-/**
- * Records from now on every move of the page's scroll, for a failure to say which code made one
- * and why: each call of `window.scrollBy`, `scrollTo` and `scroll`, of an element's
- * `scrollIntoView`, `scrollBy` and `scrollTo`, and each write of the document's own `scrollTop`,
- * with the first lines of the stack that made it; and each `scroll` event of the window with the
- * page's scroll then, the view row's height and the document's height, so a move no call made -
- * the browser's own scroll anchoring, for a change of height above what the screen shows - is
- * read beside what changed. At most 80 entries are kept.
- */
-export function recordScrolls(page: Page): Promise<void> {
-  return page.evaluate(() => {
-    const entries: string[] = [];
-    window.theScrolls = entries;
-    const start = performance.now();
-    // What an entry says is read only while the record has room for it: past its 80th entry no
-    // stack is taken and no height is read.
-    const note = (what: () => string): void => {
-      if (entries.length < 80) entries.push(`${Math.round(performance.now() - start)}ms ${what()}`);
-    };
-    // The frames from the wrapped call on: past the error's own line, this function, the entry's
-    // words and `note`, which reads them.
-    const stack = (): string =>
-      (new Error().stack ?? "")
-        .split("\n")
-        .slice(4, 9)
-        .map((line) => line.trim())
-        .join(" < ");
-    const wrap = <T extends object>(owner: T, name: keyof T & string): void => {
-      const original = owner[name];
-      if (typeof original !== "function") return;
-      Object.defineProperty(owner, name, {
-        configurable: true,
-        value(this: unknown, ...args: unknown[]) {
-          note(() => `${name}(${JSON.stringify(args)}) at ${window.scrollY} by ${stack()}`);
-          return original.apply(this, args);
-        },
-        writable: true,
-      });
-    };
-    wrap(window, "scrollBy");
-    wrap(window, "scrollTo");
-    wrap(window, "scroll");
-    wrap(Element.prototype, "scrollIntoView");
-    wrap(Element.prototype, "scrollBy");
-    wrap(Element.prototype, "scrollTo");
-    const top = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
-    if (top?.set !== undefined && top.get !== undefined) {
-      const { get, set } = top;
-      Object.defineProperty(Element.prototype, "scrollTop", {
-        configurable: true,
-        get(this: Element) {
-          return get.call(this);
-        },
-        set(this: Element, value: number) {
-          if (this === document.documentElement || this === document.body) {
-            note(() => `scrollTop = ${value} at ${window.scrollY} by ${stack()}`);
-          }
-          set.call(this, value);
-        },
-      });
-    }
-    const heights = (): string => {
-      const tall = (selector: string): string =>
-        String(document.querySelector(selector)?.getBoundingClientRect().height ?? "none");
-      return (
-        `at ${window.scrollY}, header ${tall("[data-issue-page] [data-issue-header]")} px, ` +
-        `view row ${tall("[data-issue-page] [data-filter-row]")} px, ` +
-        `document ${document.documentElement.scrollHeight} px`
-      );
-    };
-    note(() => `start ${heights()}`);
-    window.addEventListener("scroll", () => note(() => `scroll ${heights()}`));
-  });
-}
-
-/** What `recordScrolls` recorded, as one line, with the heights as they stand now. */
-export function theScrolls(page: Page): Promise<string> {
-  return page.evaluate(() => {
-    const tall = (selector: string): string =>
-      String(document.querySelector(selector)?.getBoundingClientRect().height ?? "none");
-    const now =
-      `now at ${window.scrollY}, header ${tall("[data-issue-page] [data-issue-header]")} px, ` +
-      `view row ${tall("[data-issue-page] [data-filter-row]")} px, ` +
-      `document ${document.documentElement.scrollHeight} px`;
-    return [...(window.theScrolls ?? []), now].join("; ");
-  });
 }

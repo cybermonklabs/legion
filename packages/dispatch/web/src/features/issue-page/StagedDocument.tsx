@@ -1,15 +1,28 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, type Ref, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, type Ref, useLayoutEffect, useRef } from "react";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
-import { pageBuildingBox } from "../../theme/classes";
 import type { EditorHandle } from "../doc/editor";
 import { type DocumentToolbar, ProofDocument } from "../doc/ProofDocument";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { useReportAdmission } from "./document-admission";
 import { DocumentStage } from "./document-stage";
 import { EDITOR_BOX_ATTRIBUTE } from "./node-caret";
+
+/**
+ * The history the row's editor undoes from: its own alone, never the room's, which is
+ * `ProofDocument`'s default. Two rows of one document share its one editor, and the row being
+ * edited holds every transaction of the editor's own to its node's block (`node-caret.ts`'s
+ * `holdEditsToBlock`). The editor's own Undo is such a transaction, so in one row it takes back no
+ * edit an earlier row made in that row's block. A shared Undo comes back from the room as the
+ * collaboration's change, which the hold lets through, so once the editor's own history has
+ * nothing left to undo or redo, Undo and Redo change nothing rather than go on to the room's: the
+ * editor answers each Undo and Redo key with its own history before any keymap sees it, even with
+ * nothing to do (`@legion/proof-editor`'s `withLocalUndoKeys`), and the room's Undo records
+ * nothing (`connectWithLocalUndo`).
+ */
+export const ROW_EDITOR_UNDO = "local";
 
 /**
  * One document's editor, on that document's own stage (`document-stage.tsx`).
@@ -68,10 +81,6 @@ export function StagedDocument({
   // Whether the editor is made, and so the room has answered: `ProofDocument` hands it over as it
   // is made and takes it back as it is torn down.
   const editorMade = useRef(false);
-  // Whether the editor's build has ended, which releases the box that holds the build's layout to
-  // itself (`EditorBox`): `ProofDocument` hands the editor over after its last batch, and takes
-  // it back as it is torn down, and a build follows each editor it makes.
-  const [built, setBuilt] = useState(false);
   // A layout effect, so the commit that closes the issue takes the observer off before it hears
   // the mark the close sets: `disconnect` drops what it had not yet heard. The observer watches
   // the whole box, so it hears the mark of an article drawn in it after it starts.
@@ -90,7 +99,6 @@ export function StagedDocument({
   // `ProofDocument` reads the latest of these, so one made at each render reopens nothing.
   const takeEditor = (handle: EditorHandle | undefined) => {
     editorMade.current = handle !== undefined;
-    setBuilt(handle !== undefined);
     // The room answered before the editor was made, so the mark already says what it answered,
     // which an admission to write may not have changed.
     const readOnly =
@@ -102,7 +110,7 @@ export function StagedDocument({
   };
   return (
     <DocumentStage artifactId={artifact.id}>
-      <EditorBox building={!built} ref={box}>
+      <EditorBox ref={box}>
         {user.data === undefined ? (
           <p>Loading document…</p>
         ) : (
@@ -118,6 +126,7 @@ export function StagedDocument({
             onVersionChange={onVersionChange}
             owner={{ key: issueKey, kind: "issue" }}
             showDiff={showDiff}
+            undo={ROW_EDITOR_UNDO}
             user={user.data}
             version={undefined}
           />
@@ -166,36 +175,19 @@ export function StagedDocument({
  * closed issue's, or one this build's schema is out of date for, its article marked so
  * (`ProofDocument.tsx`'s `data-read-only`) - draws none of it.
  *
- * The box draws its words 12 px in from its left and right edges, at every width (`px-3`): with
- * none, the editor's first letter stood on the box's edge, where the cue draws its rule, at 1440
- * and at 390 px. The inset is across the box alone, so the height the row holds the box to and
- * the block it scrolls to the box's top (`holdEditorAtBlock`) are measured as they were.
- *
- * While the editor is built (`building`) the box holds its own layout and paint
- * (`pageBuildingBox`): the editor builds a document a batch of blocks at a time, and a batch
- * drawn in a box that holds nothing of its own made the browser lay out the whole page again for
- * each one, on a page of thousands of elements. Once the editor is built the box is released,
- * since a box that holds its layout is also the containing block of the `position: fixed`
- * elements the editor draws in it - its selection bar and an ask block's dialog - which the
- * window places.
- *
  * `ref` takes the box itself, where `StagedDocument` reads the article's mark.
  */
 export function EditorBox({
-  building = false,
   children,
   ref,
 }: {
-  /** Whether the editor in the box is still being built, which holds the box's layout and paint
-   *  to itself (`pageBuildingBox`). */
-  building?: boolean;
   children: ReactNode;
   ref?: Ref<HTMLDivElement>;
 }): ReactNode {
   return (
     <div className="min-w-0 [overflow-anchor:none]">
       <div
-        className={`dispatch-edit-cue ${building ? pageBuildingBox : ""} max-h-[calc(100dvh-var(--issue-identity-height,0px)-var(--issue-composer-height,0px))] overflow-y-auto overscroll-contain px-3 [&_.ProseMirror]:[overflow-wrap:anywhere]!`}
+        className="dispatch-edit-cue max-h-[calc(100dvh-var(--issue-identity-height,0px)-var(--issue-composer-height,0px))] overflow-y-auto overscroll-contain [&_.ProseMirror]:[overflow-wrap:anywhere]!"
         ref={ref}
         {...{ [EDITOR_BOX_ATTRIBUTE]: "" }}
       >

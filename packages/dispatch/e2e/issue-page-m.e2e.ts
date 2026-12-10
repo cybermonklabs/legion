@@ -95,7 +95,6 @@ import { asPlanner, PROJECT } from "./issue-layout-seed-support";
 import { requirementText } from "./issue-layout-seed-text";
 import {
   closeDetails,
-  filterRow,
   gotoIssue,
   iconRail,
   issuePage,
@@ -126,7 +125,7 @@ import {
   marginSectionDisclosure,
   pinsList,
 } from "./issue-page-h";
-import { focusedNodeId, focusInside } from "./issue-page-i";
+import { focusedNodeId, focusInside, openEveryDeeperBranch } from "./issue-page-i";
 import {
   clearOfBox,
   composer,
@@ -376,6 +375,7 @@ test("the conversation is the outline and the history is in the panel", async ({
     await expectLoadSettled(settling);
     await expectIssuePageDrawn(page);
     await unfoldEveryBranch(page);
+    await openEveryDeeperBranch(page);
     const turns = [
       ...seeded.comments.threads,
       ...seeded.comments.replies,
@@ -3981,9 +3981,8 @@ test("t o and a load of /collaborators keep the focused Collaborators control in
     };
 
     await gotoIssue(page, `/issues/${issue.key}/conversation`);
-    // The names read is held, so the page draws no tree yet (it draws it once that read has
-    // answered, `slots/first-frame.tsx`): the page is drawn once its view row's line is there.
-    await expectIssuePageHeld(page);
+    // The issue holds no node, so its tree is drawn empty: the page is drawn once it is there.
+    await expectIssuePageDrawn(page);
     await expect(marginShell(page)).toBeHidden();
     await focusThePage(page);
     await page.keyboard.press("t");
@@ -4036,18 +4035,6 @@ async function seedHeldRows({ waiting }: { waiting: boolean }): Promise<string> 
   return issue.key;
 }
 
-/**
- * Fails unless the page stands as it does while the batched names read is held, which these rows
- * hold until their act: its root, and the view row's line, which holds no control until the names
- * have answered. The outline draws only then (design part 5, `slots/first-frame.tsx`), so a row
- * that holds that read cannot wait for the tree (`expectIssuePageDrawn`) before it lets the read
- * through. Details, which these rows open with a key, does not wait on it.
- */
-async function expectIssuePageHeld(page: Page): Promise<void> {
-  await expect(issuePage(page), "the page draws no [data-issue-page] root").toHaveCount(1);
-  await expect(filterRow(page), "the page draws no view row").toHaveCount(1);
-}
-
 /** The reads Details makes once it opens that a row holds back, each until its promise settles:
  *  the blockers' titles, and, where named, the issue's log and the issues waiting on it with
  *  their titles. Blocks reads what waits on the issue, then those issues' titles in a read of
@@ -4091,8 +4078,8 @@ async function afterTo(
     await route.continue();
   });
   await gotoIssue(page, `/issues/${key}/conversation`);
-  // The titles' read is held, so the page draws no tree yet: see `expectIssuePageHeld`.
-  await expectIssuePageHeld(page);
+  // The issue holds no node, so its tree is drawn empty: the page is drawn once it is there.
+  await expectIssuePageDrawn(page);
   await expect(marginShell(page)).toBeHidden();
   await focusThePage(page);
   await page.keyboard.press("t");
@@ -4974,9 +4961,9 @@ test("the address of a short reply under a long agents' turn keeps the reply in 
 });
 
 // Each turn of the history is drawn whole, and a node's words keep a wide block - a table of
-// many columns, a long line of code - scrolling sideways inside itself (`styles.css`, the rules on
-// `:is(.dispatch-doc .milkdown, .dispatch-markdown) table` and
-// `[data-node-words] .dispatch-markdown pre`), so Details' own box never scrolls sideways.
+// many columns, a long line of code - scrolling sideways inside itself (`styles.css`, the rule on
+// `.dispatch-markdown table` and `[data-node-words] .dispatch-markdown pre`), so Details' own box
+// never scrolls sideways.
 test("a wide table or a long line of code in a history turn scrolls inside itself, and Details never scrolls sideways", async ({
   browser,
 }) => {
@@ -6331,7 +6318,7 @@ async function afterOpener(
     await route.continue();
   });
   await gotoIssue(page, `/issues/${key}/conversation`);
-  await expectIssuePageHeld(page);
+  await expectIssuePageDrawn(page);
   await expect(marginShell(page)).toBeHidden();
   await focusThePage(page);
   await page.keyboard.press("t");

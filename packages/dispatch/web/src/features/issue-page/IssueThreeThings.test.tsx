@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
+import userEvent from "@testing-library/user-event";
 import { type ReactNode, useLayoutEffect, useMemo, useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
@@ -42,12 +42,10 @@ import {
 } from "./page-words";
 import { filterSignals } from "./presets";
 import { Publisher, publishedTree } from "./projection-fixture";
-import { expectRecordedNavigation } from "./reader-entry-fixture";
 import { SENTENCE_TABLE } from "./sentence-table";
 import { ContentsSlot } from "./slots/contents";
 import { ProvidersSlot } from "./slots/providers";
 import { specSummary } from "./spec-summary";
-import { FocusAsAddressDraws, StandInStage } from "./stand-in-stage-fixture";
 import { blockNodeId } from "./statement-rules";
 import { nodeRowSelectorOf } from "./tree-focus";
 
@@ -440,9 +438,8 @@ test("a row's press turns its filter on", async () => {
   }
 });
 
-// Each row is one tab stop, after the heading line's control that folds In short (design part
-// 3.2), so the keyboard reaches both rows in three presses of Tab and Enter turns the focused
-// row's filter on.
+// Each row is one tab stop, so the keyboard reaches both in two presses of Tab and Enter turns the
+// focused row's filter on.
 test("each row is one tab stop, and Enter on it turns its filter on", async () => {
   const user = userEvent.setup();
   const view = render(
@@ -453,10 +450,6 @@ test("each row is one tab stop, and Enter on it turns its filter on", async () =
   );
   try {
     await user.tab();
-    expect(document.activeElement).toBe(
-      screen.getByRole("button", { name: CONTROL_LABELS.in_short })
-    );
-    await user.tab();
     expect(document.activeElement).toBe(rowFor("plan"));
     await user.tab();
     expect(document.activeElement).toBe(rowFor("verification"));
@@ -466,73 +459,6 @@ test("each row is one tab stop, and Enter on it turns its filter on", async () =
     view.unmount();
   }
 });
-
-/** Presses `control` by the pointer, and fails where its mousedown moved the focus off `held`:
- *  a row's press leaves the focus where it is, as the view row's controls do. */
-async function pointerPress(user: UserEvent, control: HTMLElement, held: Element): Promise<void> {
-  await user.pointer({ keys: "[MouseLeft>]", target: control });
-  expect(document.activeElement, "the press's mousedown moved the focus").toBe(held);
-  await user.pointer({ keys: "[/MouseLeft]", target: control });
-}
-
-// A row's press leaves the focus where it is, so where it stood on a row of what the stage draws,
-// the commit that draws the view the row turns on took a focused element out, and React ran no
-// blur of the view it left (dispatch://INFRA-6968/comment/332a2c70-472a-45ac-a1b9-b8eb663cf730).
-// The press of either row of In short, Plan's or Verification's, takes the focus off the stage's
-// row, onto the page's body, before it moves, as a press of the view row's control does
-// (`tree-focus.ts`'s `leaveTheView`;
-// dispatch://INFRA-6968/comment/f8835dd8-2717-413a-864a-a4b17e71e46f). A focus outside what the
-// stage draws stays where it is, and so does one on a row of the view the press keeps: Plan's row
-// pressed under Plan, where In short stands above the view with no Contents pane beside it.
-test.each([
-  {
-    from: "decisions",
-    held: "a row of the view",
-    leaves: true,
-    row: "plan",
-    to: "the page's body",
-  },
-  { from: "decisions", held: "Approve", leaves: false, row: "plan", to: "Approve" },
-  { from: "plan", held: "a row of the view", leaves: false, row: "plan", to: "the view's row" },
-  {
-    from: "decisions",
-    held: "a row of the view",
-    leaves: true,
-    row: "verification",
-    to: "the page's body",
-  },
-] as const)(
-  "the $row row's press from $from with the focus on $held leaves it on $to",
-  async ({ from, held: name, leaves, row }) => {
-    const user = userEvent.setup();
-    const seen = new Map<string, Element | null>();
-    const root = treeNode(KEY, "issue", { children: [planTask(1)] });
-    const view = render(
-      <MemoryRouter initialEntries={[presetPath(KEY, from)]}>
-        <header>
-          <button type="button">Approve</button>
-        </header>
-        <Head look="contents" root={root} summary={undefined} />
-        <StandInStage outlineAt={[]} />
-        <FocusAsAddressDraws seen={seen} />
-        <Where />
-      </MemoryRouter>
-    );
-    try {
-      const held = screen.getByRole("button", { name });
-      act(() => held.focus());
-      await pointerPress(user, rowFor(row), held);
-      const to = presetPath(KEY, row);
-      expect(where()).toBe(to);
-      if (from !== row) {
-        expect(seen.get(to), "the focus as the press moved").toBe(leaves ? document.body : held);
-      }
-      expect(document.activeElement).toBe(leaves ? document.body : held);
-    } finally {
-      view.unmount();
-    }
-  }
-);
 
 // R1: each check counts once, in the state the Verification view draws it in, and the counts of
 // the states add up to the number of checks, which is the Verification control's own count. A
@@ -1319,6 +1245,7 @@ test("a requirement, a decision and the head of a fully read issue draw no gap t
               artifacts={new Map([[specDocument.slug, specDocument]])}
               context={new Set()}
               emptyLine="Nothing here."
+              filtering={false}
               focusReveal={false}
               holdsEscape={false}
               isClosed={false}
@@ -1362,14 +1289,3 @@ test("a requirement, a decision and the head of a fully read issue draw no gap t
     view.unmount();
   }
 });
-
-test.each(["plan", "verification"] as const)(
-  "the In short %s row records the outgoing reader row and top before navigating",
-  async (filter) => {
-    const user = userEvent.setup();
-    await expectRecordedNavigation(
-      <Head look="contents" root={treeNode(KEY, "issue")} summary={undefined} />,
-      async () => user.click(rowFor(filter))
-    );
-  }
-);

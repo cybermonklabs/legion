@@ -1,20 +1,17 @@
 /** @stack real
  * The 44 px floor of `styles.css` below 1280 px holds only where a pointer of the device is coarse.
  * With a mouse alone each control takes the size its own classes give it, as at 1280 px.
- * With touch the floor holds for what is not a control of the page, and a control of the page
- * keeps its own height (28 px with a mouse, 36 px by touch) at every width.
+ * With touch the floor holds, and from 1280 px nothing changes.
  *
  * The size checks read a seeded issue's Conversation opened at `?issue_page=new`, the one view
  * that draws the outline and its Contents list. They also read today's Inbox.
- * The controls they read, with the size the page gives them (dispatch://INFRA-6968's design,
- * part 4: a control of the page is 28 px tall with a mouse and 36 px by touch, a line of a menu
- * 32 px and 44 px, and the floor does not hold it):
+ * The controls they read, with the size their own classes give them:
  *
- * - the Focus branch toggle above the Contents list (`IssueContents.tsx`): `pageControlHeight`,
- *   28 px with a mouse and 36 px by touch, at every width;
- * - each view menu row below 1280 px: the shared `DisplayMenu` label around its radio, whose
- *   `optionClassName` in `IssuePresets.tsx` is `pageListLine`, a line of a list, 32 px with a
- *   mouse and 44 px by touch;
+ * - the Focus branch toggle above the Contents list (`IssueContents.tsx`): `text-xs leading-5`,
+ *   `py-px` and a 1 px border, 24 px tall at every width;
+ * - each view menu row below 1280 px: the shared `DisplayMenu` label around its radio.
+ *   From 768 px without the touch floor, `IssuePresets.tsx` gives it 7 px of padding
+ *   above and below the 20 px text line, for a total of 34 px;
  * - the owner link of a row of today's Inbox list, whose height at 1280 px is the one its classes
  *   give it, read there;
  * - with a mouse, the seeded question's answer box in the reading pane or reading view, whose
@@ -26,8 +23,8 @@
  * Chromium's emulation reads touch as a coarse primary pointer, and its media-feature overrides
  * do not take `any-pointer`, so no row can drive a device whose primary pointer is a mouse and
  * which also has a touch screen. The CSSOM row checks the media conditions in the built stylesheet.
- * It finds the view row's rule under the coarse condition by every part of its selector list,
- * each whole, `:not([role="menu"] *):not([role="dialog"] *)` included (`holdsSelector`).
+ * It checks the whole selector for the view row's rule under the coarse condition, including
+ * `:not([role="menu"] *):not([role="dialog"] *)`.
  */
 
 import type { Locator, Page } from "@playwright/test";
@@ -135,16 +132,13 @@ test("with a mouse below 1280 px a control takes its 1280 px height", async ({ b
         await focusToggle(page, seed.key, width),
         `Focus branch at ${width}`
       );
-      expect(toggle.height, `Focus branch at ${width} px is not the page's 28 px`).toBeCloseTo(
-        28,
-        0
-      );
+      expect(toggle.height, `Focus branch at ${width} px is not its own 24 px`).toBeCloseTo(24, 0);
       // Wait for every view before measuring its clickable row.
       for (const item of await (await menuItems(page)).all()) {
         expect(
           (await box(item, `a view menu item at ${width}`)).height,
-          `a view menu item at ${width} px is not the page's 32 px line`
-        ).toBeCloseTo(32, 0);
+          `a view menu item at ${width} px is not its own 34 px`
+        ).toBeCloseTo(34, 0);
       }
       await page.keyboard.press("Escape");
       const link = await box(
@@ -170,9 +164,7 @@ test("with a mouse below 1280 px a control takes its 1280 px height", async ({ b
 });
 
 // SLOW(>=2s): an issue and a question seeded, and each control read with touch on.
-test("with touch the floor holds for a control outside the page's own height @phone", async ({
-  browser,
-}, testInfo) => {
+test("with touch the floor holds @phone", async ({ browser }, testInfo) => {
   const seed = await seedFloor();
   const width = testInfo.project.name === "iphone" ? 390 : 1024;
   const context = await asUser(browser, "alice", { hasTouch: true });
@@ -187,13 +179,7 @@ test("with touch the floor holds for a control outside the page's own height @ph
         .soft(read.width, `${what} is under 44 px wide at ${width} px`)
         .toBeGreaterThanOrEqual(44);
     };
-    // Focus branch is a control of the page, drawn 36 px tall by touch; the floor does not hold
-    // it, and a 44 px hit area around it makes its target (c-heights reads that area).
-    const focus = await box(await focusToggle(page, seed.key, width), "Focus branch");
-    expect.soft(focus.height, `Focus branch is not 36 px tall at ${width} px`).toBeCloseTo(36, 0);
-    expect
-      .soft(focus.width, `Focus branch is under 44 px wide at ${width} px`)
-      .toBeGreaterThanOrEqual(44);
+    atLeast44(await box(await focusToggle(page, seed.key, width), "Focus branch"), "Focus branch");
     if (width < 1024) await page.keyboard.press("Escape");
     // Wait for every view before measuring its clickable row.
     for (const item of await (await menuItems(page)).all()) {
@@ -214,18 +200,16 @@ test("with touch the floor holds for a control outside the page's own height @ph
   }
 });
 
-/** The heights of the page's controls at 1280 px and above, which the design gives them whatever
- *  the width (dispatch://INFRA-6968's design, part 4): Focus branch, then the view row's seven
- *  toolbar toggles, in order, 28 px with a mouse and 36 px by touch, to a tenth of a pixel. */
-const PAGE_HEIGHTS: Readonly<Record<"mouse" | "touch", readonly number[]>> = {
-  mouse: [28, 28, 28, 28, 28, 28, 28, 28],
-  touch: [36, 36, 36, 36, 36, 36, 36, 36],
+/** The heights these controls' own classes give them at 1280 and 1440 px, with a mouse and with
+ *  touch alike: Focus branch, then the view row's seven toolbar toggles, in order, to a tenth of
+ *  a pixel. */
+const BASE_HEIGHTS: Readonly<Record<1280 | 1440, readonly number[]>> = {
+  1280: [24, 33, 33, 33, 33, 33, 33, 33],
+  1440: [24, 33, 33, 33, 33, 33, 33, 33],
 };
 
 // SLOW(>=2s): an issue seeded and read at two widths, with a mouse and with touch.
-test("at 1280 px and above a page control is 28 px tall with a mouse and 36 px by touch", async ({
-  browser,
-}) => {
+test("at 1280 px and above nothing changes", async ({ browser }) => {
   const seed = await seedFloor();
   for (const hasTouch of [false, true]) {
     const pointer = hasTouch ? "touch" : "a mouse";
@@ -249,9 +233,9 @@ test("at 1280 px and above a page control is 28 px tall with a mouse and 36 px b
         expect
           .soft(
             tenths,
-            `Focus branch and the toolbar's toggles at ${width} px with ${pointer} are not the page's control height`
+            `Focus branch and the toolbar's toggles at ${width} px with ${pointer} are not the base's heights`
           )
-          .toEqual(PAGE_HEIGHTS[hasTouch ? "touch" : "mouse"]);
+          .toEqual(BASE_HEIGHTS[width]);
       }
     } finally {
       await context.close();
@@ -281,7 +265,7 @@ const FLOOR_RULES = [
   },
   {
     selector:
-      ":is([data-issue-page], [data-issue-layer]) :is(button, a[href], input, select, textarea, label).dispatch-page-control",
+      '[data-filter-row] :is(button, a, input, select):not([role="menu"] *):not([role="dialog"] *)',
     property: "min-height",
     condition: COARSE_FLOOR,
   },
@@ -331,12 +315,12 @@ const FLOOR_RULES = [
   },
   {
     selector:
-      'html [data-issue-page] [data-issue-composer] button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *)',
+      'html:has([data-issue-page]) [data-issue-composer] button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *)',
     property: "display",
     condition: COARSE_FLOOR,
   },
   {
-    selector: 'html [data-issue-page] [data-issue-composer] textarea:not([role="dialog"] *)',
+    selector: 'html:has([data-issue-page]) [data-issue-composer] textarea:not([role="dialog"] *)',
     property: "min-height",
     condition: COARSE_FLOOR,
   },
@@ -349,34 +333,6 @@ function normalizeSelector(selector: string): string {
     .replace(/\s+/g, " ")
     .replace(/\s*,\s*/g, ",")
     .replace(/\[([\w-]+)=(["'])([\w-]+)\2\]/g, "[$1=$3]");
-}
-
-/** The parts of a selector list, split at its top-level commas: a comma inside a `:is(...)`,
- *  `:not(...)` or an attribute selector does not split. */
-function selectorParts(selector: string): readonly string[] {
-  const parts: string[] = [];
-  let depth = 0;
-  let from = 0;
-  for (let at = 0; at < selector.length; at += 1) {
-    const char = selector[at];
-    if (char === "(" || char === "[") depth += 1;
-    else if (char === ")" || char === "]") depth -= 1;
-    else if (char === "," && depth === 0) {
-      parts.push(selector.slice(from, at));
-      from = at + 1;
-    }
-  }
-  parts.push(selector.slice(from));
-  return parts;
-}
-
-/** Whether the built rule's selector list holds every part of the inventory's selector. The
- *  build's minifier joins two adjacent rules that declare the same values into one rule with a
- *  selector list (the header's `revert-layer` rule and the page's controls' rule are such a
- *  pair), so a rule is found by the parts of its list and not by its whole text. */
-function holdsSelector(ruleSelector: string, selector: string): boolean {
-  const held = new Set(selectorParts(ruleSelector));
-  return selectorParts(selector).every((part) => held.has(part));
 }
 
 interface StyleRuleRead {
@@ -451,8 +407,7 @@ test("the floor's rule is keyed to any coarse pointer", async ({ browser }) => {
         ...new Set(
           rules
             .filter(
-              (rule) =>
-                holdsSelector(rule.selector, selector) && rule.declarations[property] !== undefined
+              (rule) => rule.selector === selector && rule.declarations[property] !== undefined
             )
             .map((rule) => mediaPath(rule.media))
         ),
@@ -470,8 +425,7 @@ test("the floor's rule is keyed to any coarse pointer", async ({ browser }) => {
       if (!media.includes(COARSE_FLOOR) && !media.includes(COARSE_PHONE_FLOOR)) continue;
       if (
         inventory.some(
-          (rule) =>
-            holdsSelector(selector, rule.selector) && declarations[rule.property] !== undefined
+          (rule) => rule.selector === selector && declarations[rule.property] !== undefined
         )
       ) {
         continue;

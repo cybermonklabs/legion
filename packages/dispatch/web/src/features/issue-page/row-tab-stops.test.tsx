@@ -1,32 +1,30 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
-import { Fragment, type ReactNode, useRef } from "react";
+import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
+import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
+import { CutWords } from "./CutWords";
+import { measureNearWords } from "./clamp-fixtures";
 import type { NodeFact } from "./issue-tree";
 import { NodeFacts } from "./NodeFacts";
 import { NoTooltips } from "./NoTooltips";
 import { CONTROL_LABELS } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
-import { RowText, SCROLLED_BY_RULE, useOutOfTabOrder } from "./RowText";
-import {
-  autoScrollSelectors,
-  overflowing,
-  selectorList,
-  wordsScrollSheet,
-} from "./words-scroll-fixtures";
+import { RowText, useOutOfTabOrder } from "./RowText";
+import { overflowing, wordsScrollSheet } from "./words-scroll-fixtures";
 
 /**
  * Whether the controls inside a node's words and facts take a place in the tab order (part G's
  * R9). The outline is one tab stop and its keys reach a row's
- * controls, so `NodeFacts` and `RowText` keep every control out of the tab order by default,
- * the ones that arrive after the first paint included; a view that no tree's keys reach passes
- * `tabStops`, and every control keeps its place, a late one included.
+ * controls, so `CutWords`, `NodeFacts` and `RowText` keep every control out of the tab order by
+ * default, the ones that arrive after the first paint included; a view that no tree's keys reach
+ * passes `tabStops`, and every control keeps its place, a late one included.
  */
 
 beforeAll(async () => {
@@ -54,6 +52,124 @@ function draw(children: ReactNode) {
   const view = render(page(children));
   return { ...view, redraw: (inside: ReactNode) => view.rerender(page(inside)) };
 }
+
+/** A link drawn after the first paint, as a reading's link arrives once its target answers. */
+function LateLink(): ReactNode {
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setShown(true), 0);
+    return () => clearTimeout(timer);
+  }, []);
+  return shown ? (
+    <a data-late="" href="/issues/CORE-3">
+      CORE-3
+    </a>
+  ) : null;
+}
+
+test("CutWords keeps its words' controls out of the tab order, and in it with tabStops, a late link included", async () => {
+  for (const tabStops of [false, true]) {
+    const view = draw(
+      <CutWords className="" tabStops={tabStops} whole={false}>
+        <p>
+          <a data-early="" href="/issues/CORE-2">
+            CORE-2
+          </a>{" "}
+          <LateLink />
+        </p>
+      </CutWords>
+    );
+    try {
+      const late = await waitFor(() => {
+        const found = view.container.querySelector("[data-late]");
+        expect(found).not.toBeNull();
+        return found;
+      });
+      await waitFor(() => {
+        expect(outOfTabOrder(view.container.querySelector("[data-early]"))).toBe(!tabStops);
+        expect(outOfTabOrder(late)).toBe(!tabStops);
+      });
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
+/** Lays the words out as a cut statement's are, until the answer is called: every element
+ *  600 px tall from the top, save the one `below` names, which stands 400 px down, under the
+ *  six lines the cut draws. No DOM of a unit test lays anything out, and the cut reads the
+ *  words' own boxes (`clamp-measurer.ts`'s `measureClamp`). */
+function layOutCut(below: string): () => void {
+  const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
+  Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+    configurable: true,
+    get: () => 600,
+  });
+  // On Element, which owns the method: a spy on HTMLElement leaves an own property behind once
+  // restored, which hides every later spy on Element (Margin.landing.test.tsx's `stubRects`).
+  const box = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return this.matches(below) ? new DOMRect(0, 400, 60, 24) : new DOMRect(0, 0, 600, 600);
+  });
+  return () => {
+    if (own === undefined) Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
+    else Object.defineProperty(HTMLElement.prototype, "scrollHeight", own);
+    box.mockRestore();
+  };
+}
+
+// Decision 85: in a view with tab stops, a link the cut hides leaves the tab order while the
+// words are cut, so Tab reaches "more" and puts the focus nowhere the reader cannot see; a link
+// above the cut keeps its place, and once the words are whole the hidden one takes its own back.
+test("a cut statement with a hidden link gives that link no tab stop while cut, and a tab stop once whole", async () => {
+  const restore = layOutCut("[data-hidden]");
+  const near = installIntersectionObserver();
+  const words = Array.from({ length: 100 }, (_unused, at) => `word${at + 1}`).join(" ");
+  const view = draw(
+    <CutWords className="" tabStops whole={false}>
+      <p>
+        <a data-shown="" href="/issues/CORE-2">
+          CORE-2
+        </a>{" "}
+        {words}{" "}
+        <a data-hidden="" href="/issues/CORE-3">
+          CORE-3
+        </a>
+      </p>
+    </CutWords>
+  );
+  try {
+    // The page measures only the words of rows near the viewport.
+    await measureNearWords(near);
+    const more = await waitFor(() => {
+      const found = view.container.querySelector<HTMLButtonElement>("[data-node-more]");
+      expect(found, "the statement is not cut").not.toBeNull();
+      return found;
+    });
+    const hidden = view.container.querySelector("[data-hidden]");
+    const shown = view.container.querySelector("[data-shown]");
+    expect(outOfTabOrder(hidden), "the link the cut hides keeps a tab stop").toBe(true);
+    expect(shown?.hasAttribute("tabindex"), "the link above the cut lost its tab stop").toBe(false);
+    act(() => {
+      more?.click();
+    });
+    await waitFor(() => {
+      expect(view.container.querySelector("[data-node-more]")?.textContent).toBe(
+        CONTROL_LABELS.read_less
+      );
+    });
+    expect(
+      hidden?.hasAttribute("tabindex"),
+      "the link the cut hid has no tab stop once the words are whole"
+    ).toBe(false);
+    expect(shown?.hasAttribute("tabindex")).toBe(false);
+  } finally {
+    view.unmount();
+    near.restore();
+    restore();
+  }
+});
 
 const COMMAND: NodeFact = { draw: "command", name: "run", value: "bun run e2e" };
 const LATER: NodeFact = { draw: "command", name: "run", value: "bun run test:web" };
@@ -565,179 +681,5 @@ test("useOutOfTabOrder marks each kept scroller with data-kept-scroller, and no 
   } finally {
     view.unmount();
     restore();
-  }
-});
-
-/** One row of a long conversation: a box holding a code block that scrolls and a link. The block
- *  stands outside a node's words and declares no overflow of its own, so no rule that `RowText`
- *  decides scrolling by reaches it (`SCROLLED_BY_RULE`): the browser says whether it scrolls. */
-function CodeRow(): ReactNode {
-  const box = useRef<HTMLDivElement>(null);
-  useOutOfTabOrder(box, true);
-  return (
-    <div data-code-row="" ref={box}>
-      <pre>bun run e2e</pre>
-      <a href="/issues/CORE-1">CORE-1</a>
-    </div>
-  );
-}
-
-const CODE_ROWS = 12;
-
-/** The rows of one commit: what a long conversation mounts at its first draw, under the rule that
- *  makes each code block scroll sideways. */
-function ManyCodeRows(): ReactNode {
-  return (
-    <>
-      <style>{"[data-code-row] pre { overflow-x: auto; }"}</style>
-      {Array.from({ length: CODE_ROWS }, (_unused, at) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: the rows are identical and never move.
-        <CodeRow key={at} />
-      ))}
-    </>
-  );
-}
-
-// A row that read the style of its scrollers after the rows before it had written their tab
-// indexes made the browser calculate the whole page's style and lay it out again for each row that
-// holds a code block or a table: 8 recalculations and 8 layouts, 680 to 750 ms of the 2 s in
-// which a conversation of 1161 rows first draws. happy-dom lays nothing out, so the cost is not
-// what this case reads: it reads the order of the reads and the writes, which is what decides it.
-// The browser calculates style once for all the reads that come before any write, and again for
-// each read that follows one. A block the page's rules decide scrolls (below) is asked of no
-// browser at all; the blocks that no rule reaches still are, and their reads come first.
-test("the rows one commit mounts read every style before any of them writes a tab index", () => {
-  const events: string[] = [];
-  const reading = window.getComputedStyle;
-  const styles = spyOn(window, "getComputedStyle").mockImplementation(((
-    element: Element,
-    pseudo?: string | null
-  ) => {
-    events.push("read");
-    return reading.call(window, element, pseudo);
-  }) as never);
-  const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "tabIndex");
-  if (descriptor?.get === undefined || descriptor.set === undefined) {
-    throw new Error("tabIndex is no accessor of HTMLElement here");
-  }
-  const { get, set } = descriptor;
-  Object.defineProperty(HTMLElement.prototype, "tabIndex", {
-    ...descriptor,
-    get() {
-      return get.call(this);
-    },
-    set(value: number) {
-      events.push("write");
-      set.call(this, value);
-    },
-  });
-  try {
-    const view = draw(<ManyCodeRows />);
-    try {
-      expect(
-        events.filter((event) => event === "read"),
-        "a row read no style of its code block"
-      ).toHaveLength(CODE_ROWS);
-      expect(events.includes("write"), "no row took its controls out of the tab order").toBe(true);
-      expect(
-        events.lastIndexOf("read") < events.indexOf("write"),
-        "a row read a style after another row wrote a tab index"
-      ).toBe(true);
-      // Every row's controls are out of the tab order by the time the commit returns.
-      expect(
-        [...view.container.querySelectorAll("a, pre")].filter((control) => !outOfTabOrder(control))
-      ).toHaveLength(0);
-    } finally {
-      view.unmount();
-    }
-  } finally {
-    Object.defineProperty(HTMLElement.prototype, "tabIndex", descriptor);
-    styles.mockRestore();
-  }
-});
-
-// The page's own rules decide that a code block of a node's words and a table scroll sideways
-// (`SCROLLED_BY_RULE`), so a row's pass asks the browser for the computed style of neither: a
-// style read for every code block and table of a conversation's rows forced the style of the whole
-// page, 816 ms in the commit that drew 1,162 rows.
-test("RowText out of the tab order reads the style of neither its wide code block nor its table, and takes both out of the tab order", async () => {
-  const styles = spyOn(window, "getComputedStyle");
-  const view = draw(
-    <ReferenceNamesProvider>
-      <div data-node-words="">
-        <RowText markdown={WIDE_BLOCKS} tabStops={false} tree={displayTree(WIDE_BLOCKS)} />
-      </div>
-    </ReferenceNamesProvider>
-  );
-  try {
-    const blocks = await waitFor(() => {
-      const pre = view.container.querySelector<HTMLElement>("[data-node-words] pre");
-      const table = view.container.querySelector<HTMLElement>("[data-node-words] table");
-      if (pre === null || table === null) throw new Error("the words draw no code block or table");
-      return { pre, table };
-    });
-    await waitFor(() => {
-      expect([blocks.pre, blocks.table].map(outOfTabOrder)).toEqual([true, true]);
-    });
-    expect(
-      styles.mock.calls.filter(([element]) => view.container.contains(element)).length,
-      "the pass read the style of a block the page's rules make scroll"
-    ).toBe(0);
-  } finally {
-    view.unmount();
-    styles.mockRestore();
-  }
-});
-
-/** A box `useOutOfTabOrder` keeps out of the tab order, holding three blocks that each declare
- *  their overflow in their own `style`: one that scrolls, one that hides it and one that shows it,
- *  on both axes. */
-function DeclaredScrollers(): ReactNode {
-  const box = useRef<HTMLDivElement>(null);
-  useOutOfTabOrder(box, true);
-  return (
-    <div ref={box}>
-      <div data-box="scrolls" style={{ overflow: "auto" }} />
-      <div data-box="hidden" style={{ overflow: "hidden" }} />
-      <div data-box="shown" style={{ overflowX: "visible", overflowY: "visible" }} />
-    </div>
-  );
-}
-
-// A block that declares its overflow scrolls or not by that declaration, and the browser is asked
-// for the style of none of them.
-test("a block that declares its own overflow is decided by the declaration, and the browser is asked for no style", async () => {
-  const styles = spyOn(window, "getComputedStyle");
-  const view = draw(<DeclaredScrollers />);
-  try {
-    await waitFor(() => {
-      expect(
-        [...view.container.querySelectorAll("[data-box]")].map((box) => [
-          box.getAttribute("data-box"),
-          outOfTabOrder(box),
-        ])
-      ).toEqual([
-        ["scrolls", true],
-        ["hidden", false],
-        ["shown", false],
-      ]);
-    });
-    expect(
-      styles.mock.calls.filter(([element]) => view.container.contains(element)).length,
-      "the pass read the style of a block that declares its own overflow on both axes"
-    ).toBe(0);
-  } finally {
-    view.unmount();
-    styles.mockRestore();
-  }
-});
-
-// The rules `RowText` names are the rules of `styles.css`: each selector of `SCROLLED_BY_RULE` is
-// one a rule of the sheet declares `overflow-x: auto` for, so the decision made by name is the
-// browser's.
-test("every selector RowText decides scrolling by is a rule of styles.css that declares overflow-x: auto", () => {
-  const declared = autoScrollSelectors();
-  for (const selector of selectorList(SCROLLED_BY_RULE)) {
-    expect(declared, `styles.css declares no overflow-x: auto for ${selector}`).toContain(selector);
   }
 });

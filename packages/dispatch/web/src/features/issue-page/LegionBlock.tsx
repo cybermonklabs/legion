@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fragment, type ReactNode, useEffect, useRef } from "react";
+import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
@@ -10,7 +11,6 @@ import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-cla
 import { standsFailed } from "../refs/reference-target";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
 import { TimeValue } from "./history-entries";
-import { IssueLink as Link } from "./IssueLink";
 import { type LegionPlacePart, legionBlockOf, waitReadsDocuments } from "./legion-block";
 import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";

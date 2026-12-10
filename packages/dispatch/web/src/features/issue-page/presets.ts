@@ -4,11 +4,10 @@ import type { FILTER_SIGNAL_WORDS, NodeType, Preset } from "./page-words";
 /**
  * The page with no filter on, and the four filters, as views of the one tree.
  *
- * With no filter on - Conversation - the view is the whole tree, every level of it drawn, and
- * only the reader's own folds hide a branch (`tree-fold.ts`). The words filter (`?q=`) narrows it
- * to the nodes whose words hold what is typed together with the chain above each, which is drawn
- * faint and marked as context (`data-node-context`), so a match is read where it stands in the
- * conversation.
+ * With no filter on - Conversation - the view is the whole tree, folded to the frontier by the
+ * outline (`tree-fold.ts`). The words filter (`?q=`) narrows it to the nodes whose words hold
+ * what is typed together with the chain above each, which is drawn faint and marked as context
+ * (`data-node-context`), so a match is read where it stands in the conversation.
  *
  * A filter draws as rows its own kinds and no other (R2): Spec the requirements; Verification
  * each requirement as context with the checks under it and their results; Plan the plan tasks;
@@ -82,6 +81,11 @@ export interface PresetView {
   /** The ids of the rows drawn as context: with no filter on, the chain above a match of the
    *  words filter; under Verification, each requirement. */
   readonly context: ReadonlySet<string>;
+  /** Whether this view is filtered at all: false for the page with no filter on and no words
+   *  typed, whose fold is the frontier's alone (R1). While one is, every branch the view kept
+   *  is drawn open (`IssueTree.tsx`): a filter exists to show what it matched, and the fold may
+   *  not hide it. */
+  readonly filtering: boolean;
   /** How many distinct nodes of the view's main kind it draws: a check drawn under two
    *  requirements is one node, so this is what the control's own count says. */
   readonly matches: number;
@@ -116,18 +120,6 @@ function holds(node: TreeNode, wanted: string): boolean {
   );
 }
 
-/** What `presetView` made of each tree, by the arguments it was given. A tree is one value for
- *  every caller that reads the same answers (`useIssueTree`'s `sharedTree`), and one render of
- *  the page asks for the same view of it from its row of counts, the Contents list, its three
- *  things and the view's own slot, so the walk is made once. The answer is read-only, as the
- *  tree is. */
-const viewsOfTree = new WeakMap<TreeNode, Map<string, PresetView>>();
-
-/** How many views `presetView` keeps of one tree, the oldest dropped first: the page's five
- *  views and each words filter a reader types over the same tree make one each, so a long query
- *  typed over a tree that does not change does not grow it for good. */
-const VIEWS_KEPT = 32;
-
 /**
  * The tree as `preset`, `query` and the address's own node leave it. With no filter on the root
  * is always drawn, because an issue whose words filter matches nothing still has to say so
@@ -145,24 +137,9 @@ export function presetView(
   memo?: string
 ): PresetView {
   const wanted = query.trim().toLowerCase();
-  const key = JSON.stringify([
-    preset,
-    wanted,
-    memo ?? "",
-    named.size > 0 ? [...named].sort() : undefined,
-  ]);
-  const kept = viewsOfTree.get(root);
-  const held = kept?.get(key);
-  if (held !== undefined) return held;
-  const view = isFilter(preset)
+  return isFilter(preset)
     ? filterView(root, preset, wanted, named)
     : conversationView(root, wanted, named, memo);
-  const views = kept ?? new Map<string, PresetView>();
-  if (kept === undefined) viewsOfTree.set(root, views);
-  views.set(key, view);
-  const oldest = views.keys().next();
-  if (views.size > VIEWS_KEPT && !oldest.done) views.delete(oldest.value);
-  return view;
 }
 
 /** The page with no filter on: the whole tree but the memo, or under a words filter each match
@@ -186,14 +163,16 @@ function conversationView(
     else context.add(node.id);
     return { ...node, children, held: heldBy(children) };
   };
+  const filtering = wanted !== "";
   const pruned = prune(root);
   if (pruned !== undefined) {
-    return { context, matches: matched.size, root: pruned, rootRow: true };
+    return { context, filtering, matches: matched.size, root: pruned, rootRow: true };
   }
   // Nothing under the issue matched, so the view is the issue alone, drawn as context.
   context.add(root.id);
   return {
     context,
+    filtering,
     matches: 0,
     root: { ...root, children: [], held: 0 },
     rootRow: true,
@@ -257,22 +236,37 @@ function filterView(
   const top = root.children.flatMap((child) => lift(child).rows);
   return {
     context,
+    filtering: true,
     matches: matched.size,
     root: { ...root, children: top, held: heldBy(top) },
     rootRow: false,
   };
 }
 
-/** What a filter control or the Threads control draws after its name (R2, root R2 version 194,
- *  dispatch://INFRA-5704/spec#b-r-control): its count, and nothing more. Dashboard and
- *  Conversation draw none. */
+/** What a filter control or the Threads control draws after its name (R2,
+ *  dispatch://INFRA-5704/spec#b-r-control): its count, with a unit or a flag where applicable.
+ *  Dashboard and Conversation draw no signal. */
 export interface PresetSignal {
   /** How many nodes of the filter's main kind it draws (R2), or for Threads how many rows Waiting
    *  on me holds (`slots/view-row.tsx`). */
   readonly count: number;
-  /** The noun the count is said in where a surface other than the control says it ("13 steps",
-   *  `IssueThreeThings.tsx`'s Plan row). The control does not draw it. */
+  /** The part of the count that asks something of the reader, with the word it is drawn with:
+   *  the checks that failed, the decisions waiting for the reader's review. */
+  readonly flag?: { readonly count: number; readonly word: keyof typeof FILTER_SIGNAL_WORDS };
+  /** The noun the count is drawn in, where the picture draws one ("13 steps"). */
   readonly unit?: keyof typeof FILTER_SIGNAL_WORDS;
+}
+
+/** The distinct nodes of `type` the view draws that `counts` holds for, each read as its kind
+ *  (`kindOf`), so a block that is no check is no failing check. */
+function countOf(root: TreeNode, type: NodeType, counts: (node: TreeNode) => boolean): number {
+  const found = new Set<string>();
+  const walk = (node: TreeNode): void => {
+    if (kindOf(node) === type && counts(node)) found.add(node.id);
+    for (const child of node.children) walk(child);
+  };
+  walk(root);
+  return found.size;
 }
 
 /** The signal each filter's control draws under `query`, which its count follows. */
@@ -281,14 +275,29 @@ export function filterSignals(
   query: string
 ): Readonly<Record<Filter, PresetSignal>> {
   const view = (filter: Filter) => presetView(root, filter, query);
+  const verification = view("verification");
   const decisions = view("decisions");
+  // A check's state is the page's one reading of it, as the server reads its results
+  // (`statement-rules.ts`'s `checkStanding`), so this flag and the Verification body count the same
+  // checks as failed.
+  const failing = countOf(verification.root, "check", (node) => node.state === "failed");
+  // The decisions of the review list (R35): an agent's decision that waits and that a link ties
+  // to a statement of this issue, which is what the tree marks `waiting` (`decision-review.ts`'s
+  // `inReviewList`), so the signal, the list and the header's count cannot disagree.
+  const toReview = countOf(decisions.root, "decision", (node) => node.waiting);
   // Each ask and each decision is one entry of the count: a person's decision is the answered
   // ask itself (`tree-drafts.ts`'s `addDecisions`), so no decision node restates an answer, and
   // a decision under an answered question is an agent's own that settles it.
   return {
-    decisions: { count: decisions.matches },
+    decisions: {
+      count: decisions.matches,
+      ...(toReview === 0 ? {} : { flag: { count: toReview, word: "to_review" } }),
+    },
     plan: { count: view("plan").matches, unit: "steps" },
     spec: { count: view("spec").matches },
-    verification: { count: view("verification").matches },
+    verification: {
+      count: verification.matches,
+      ...(failing === 0 ? {} : { flag: { count: failing, word: "failing" } }),
+    },
   };
 }

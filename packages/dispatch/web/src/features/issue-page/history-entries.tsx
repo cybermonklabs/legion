@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { Link } from "react-router-dom";
 
 import type { Artifact, HandoffSummary } from "../../api/types";
 import { PinButton } from "../../components/PinButton";
@@ -40,7 +41,6 @@ import type {
   HistoryTurn,
   NamedBlock,
 } from "./history-model";
-import { IssueLink as Link } from "./IssueLink";
 import { useMarginDrawer } from "./margin-slot";
 import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
 import { useOutlineWriter } from "./outline-writer";

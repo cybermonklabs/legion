@@ -2,11 +2,12 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { type ComponentProps, type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { displayTree } from "../../../__tests__/display-trees";
 import { nextFrame } from "../../../__tests__/frames";
+import { answerIssueComments } from "../../../__tests__/send-answers";
 import { ApiError, api } from "../../../api/client";
 import type {
   Actor,
@@ -17,33 +18,17 @@ import type {
   DecisionKeep,
   IssueDecisions,
 } from "../../../api/types";
-import {
-  pageEntryGaps,
-  pageFocusedRow,
-  pageLinkTarget,
-  pageOwnWordsRule,
-  pageStateText,
-} from "../../../theme/classes";
+import { pageFocusedRow, pageOwnWordsRule, pageStateText } from "../../../theme/classes";
 import { pageInkText } from "../../../theme/shell-classes";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { actorLabelText } from "../../refs/AgentName";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import type { PublishedReferences } from "../../refs/reference-names";
 import { useKeymapScope } from "../../shell/keymap";
-import { FocusedNodeProvider } from "../focused-node";
-import { useOfferedHeadings } from "../heading-groups";
-import { headingAt } from "../heading-line";
-import { IssueLink } from "../IssueLink";
 import type { OutlineRequest } from "../IssueTree";
-import {
-  HEADING_LINE_HEIGHT_PROPERTY,
-  IDENTITY_HEIGHT_PROPERTY,
-  publishHeadingHeads,
-} from "../identity-block";
 import { artifactsBySlug } from "../issue-artifacts";
 import type { TreeNode } from "../issue-tree";
 import { NoTooltips } from "../NoTooltips";
-import { NO_FAILED_READS } from "../outline-reads";
 import { OutlineRequestProvider } from "../outline-request";
 import { KEY_REPORTS, PAGE_CHROME_ATTRIBUTE } from "../page-structure";
 import {
@@ -51,7 +36,6 @@ import {
   CONTROL_LABELS,
   DECISIONS_WORDS,
   EMPTY_STATE_LINES,
-  FILTER_SIGNAL_WORDS,
   GLYPH_NAMES,
   GLYPH_TOKENS,
   NODE_STATE_WORDS,
@@ -61,19 +45,11 @@ import {
 } from "../page-words";
 import { presetView } from "../presets";
 import { blockReads, Publisher, publishedNames } from "../projection-fixture";
-import * as rowTexts from "../RowText";
-import {
-  EntryProbe,
-  type ReaderEntry,
-  readerColumn,
-  returnToReader,
-} from "../reader-entry-fixture";
-import { recordedRowOf } from "../readers-row-record";
-import { CHUNK_ROWS, firstRowCount, ROWS_PENDING } from "../row-chunks";
 import { ViewStage } from "../slots/stage";
 import { AppProviders } from "../slots/stage-fixtures";
 import { targetNaming } from "../target-naming";
 import { decisionBehind, nodesInOrder } from "../tree-keys";
+import { NO_FAILED_READS } from "../tree-read-state";
 import { overflowing, wordsScrollSheet } from "../words-scroll-fixtures";
 import { DecisionsFilterBody } from "./DecisionsFilterBody";
 import {
@@ -96,15 +72,15 @@ import {
   statement,
 } from "./decisions-fixtures";
 import type { DecisionsAsk } from "./decisions-parts";
-import { partWord } from "./decisions-states";
 
 /**
  * What the Decisions filter's body draws, read as a reader reads it. Which entry stands in which
  * part is the model's, read in `decisions-parts.test.ts`; these rows read the drawing: the four
  * parts under their headings, the words each state reads, Keep and Change on the review list
  * alone, the person's answer paragraph by paragraph as the store holds it, and where the focus
- * goes. How a row is laid out is the browser's to say, which no DOM of a unit test lays out, so
- * the browser suite's c-row, c-decisions and c-review-list read it.
+ * goes. How a row is laid out and where a long question is cut are the browser's to say, which
+ * no DOM of a unit test lays out, so the browser suite's c-row, c-decisions and c-review-list
+ * read them.
  */
 
 /** The page's line for an issue the view draws nothing for, which the slot hands the body. */
@@ -243,9 +219,6 @@ interface BodyProps {
   /** Whether the body is on the page: false takes it off, as the page does when the view is
    *  turned off, and true draws a new one. */
   readonly drawn?: boolean;
-  /** The part the address names by its fixed fragment (`#part-<part>`), which the body lands on
-   *  as the slot hands it, once the reads have settled. */
-  readonly group?: string;
   readonly isClosed?: boolean;
   /** What the page publishes of its batched names read, published to the names store and handed
    *  to the body, as the slot hands it: what it publishes for the tree's statements
@@ -308,21 +281,6 @@ function publishedStatements(root: TreeNode): PublishedReferences {
   };
 }
 
-/** What the view hands the heading line under the view row (`useOfferHeadings`), read by a case
- *  that tests the sticky heading offer. */
-function HeadingsProbe(): ReactNode {
-  const offered = useOfferedHeadings();
-  if (offered === undefined) return null;
-  const entries = [...offered.words].map(([id, words]) => ({
-    counts: words.counts.map((part) => part.words),
-    id,
-    words: words.words,
-  }));
-  return (
-    <output data-headings-probe="">{JSON.stringify({ entries, heads: offered.heads })}</output>
-  );
-}
-
 /** The body over the issue whose tree holds `children`, with `asks`, `comments` and the
  *  decisions read of `made` as the cache holds them. `made` or `asks` null leaves that read out
  *  of the cache, as before it answers. It is drawn under the names store, with what the page
@@ -343,22 +301,17 @@ function renderBody(
   props: BodyProps = {},
   {
     answeredAgo,
-    at = "/",
     main = false,
-    history,
     requests = false,
     stage = false,
   }: {
     /** How many milliseconds ago the cached reads answered, under the app's own `staleTime` of
      *  30 s (`main.tsx`) in place of the default here, where no answer ever goes stale. */
     answeredAgo?: number;
-    /** The initial address of the router, for `?state=` tests. */
-    at?: string;
     /** Whether the body is drawn in the app's main element, which takes the focus as the body
      *  mounts, after the body's own first effects, as on a page opened by a link inside the app
      *  (`PageChangeMain`). */
     main?: boolean;
-    history?: ReaderEntry;
     /** Whether the page's outline requests are held above the body, as the issue page holds
      *  them (`slots/providers.tsx`), with a control beside the body to take the focus to. */
     requests?: boolean;
@@ -400,11 +353,9 @@ function renderBody(
   // The view the slot hands the body where no address names a node and no words are typed
   // (`slots/view-decisions.tsx`).
   const decisionsView = presetView(root, "decisions", "", new Set()).root;
-  const Body = history === undefined ? DecisionsFilterBody : DecisionsAtEntry;
   const body = ({
     children: grown,
     drawn = true,
-    group,
     isClosed = false,
     published: given,
     request,
@@ -417,7 +368,7 @@ function renderBody(
       view ??
       (grown === undefined ? decisionsView : presetView(tree, "decisions", "", new Set()).root);
     const list = drawn ? (
-      <Body
+      <DecisionsFilterBody
         artifacts={artifactsBySlug(issue)}
         emptyLine={EMPTY_LINE}
         holdsEscape={false}
@@ -426,7 +377,6 @@ function renderBody(
         namesLine={NO_FAILED_READS}
         published={published}
         reader={READER}
-        {...(group === undefined ? {} : { group })}
         {...(request === undefined ? {} : { request })}
         {...(reveal === undefined ? {} : { reveal })}
         root={tree}
@@ -435,42 +385,24 @@ function renderBody(
     ) : null;
     const staged = stage ? <ViewStage>{list}</ViewStage> : list;
     const held = main ? <PageChangeMain>{staged}</PageChangeMain> : staged;
-    const page = (
-      <>
-        <Publisher published={published} />
-        <IssueScope />
-        <Where />
-        <HeadingsProbe />
-        {history === undefined ? null : (
-          <>
-            <EntryProbe into={history} />
-            <IssueLink to={`/issues/${KEY}/conversation`}>Conversation</IssueLink>
-          </>
-        )}
-        {/* Inside `NoTooltips`, as the view's slot draws it, so an author is named as the
-            page names one. */}
-        <NoTooltips>
-          {requests ? (
-            <OutlineRequestProvider>
-              <button type="button">Elsewhere</button>
-              {held}
-            </OutlineRequestProvider>
-          ) : (
-            held
-          )}
-        </NoTooltips>
-      </>
-    );
     return (
-      <MemoryRouter initialEntries={[at]}>
+      <MemoryRouter>
         <AppProviders client={client}>
-          {history === undefined ? (
-            page
-          ) : (
-            // The page holds the row the focus was last in above every view and the links that
-            // leave it (`slots/providers.tsx`), which a press that leaves the view records.
-            <FocusedNodeProvider>{page}</FocusedNodeProvider>
-          )}
+          <Publisher published={published} />
+          <IssueScope />
+          <Where />
+          {/* Inside `NoTooltips`, as the view's slot draws it, so an author is named as the
+              page names one. */}
+          <NoTooltips>
+            {requests ? (
+              <OutlineRequestProvider>
+                <button type="button">Elsewhere</button>
+                {held}
+              </OutlineRequestProvider>
+            ) : (
+              held
+            )}
+          </NoTooltips>
         </AppProviders>
       </MemoryRouter>
     );
@@ -630,25 +562,10 @@ test("the four parts are drawn under their headings, in order, and no sentence e
     },
   ]);
 
-  // The header counts each drawn part, each count a link to its part, and holds no filter
-  // control (design part 5.6); outside the header and the rows, the four headings are the whole
-  // of what the page says of the parts, and no explanatory paragraph stands over or between them.
-  const header = view.container.querySelector("[data-view-header]");
-  expect(header).not.toBeNull();
-  expect(
-    [...(header?.querySelectorAll("a[href]") ?? [])].map((link) => [
-      link.getAttribute("data-decisions-header-part"),
-      words(link),
-    ])
-  ).toEqual([
-    ["open_questions", `1 ${DECISIONS_WORDS.open_question_one}`],
-    ["review", `2 ${FILTER_SIGNAL_WORDS.to_review}`],
-    ["yours", `3 ${DECISIONS_WORDS.yours}`],
-    ["agents", `2 ${DECISIONS_WORDS.agents_many}`],
-  ]);
-  expect(header?.querySelectorAll("button, input, select")).toHaveLength(0);
+  // The headings are the whole of what the page says of the parts: outside the rows, the body
+  // writes nothing else of its own, and no paragraph stands over or between them.
   const outside = view.container.querySelector("[data-decisions-body]")?.cloneNode(true) as Element;
-  for (const skip of outside.querySelectorAll("[data-node-row], [data-view-header]")) skip.remove();
+  for (const row of outside.querySelectorAll("[data-node-row]")) row.remove();
   expect(chromeOf(outside)).toEqual([
     DECISIONS_WORDS.parts.open_questions,
     DECISIONS_WORDS.parts.review,
@@ -878,17 +795,11 @@ test("a part that holds nothing is not drawn, and an empty issue says so once", 
     expect(focusedRow(partial)).toBe(D("first"));
     expect(row.querySelector("[data-node-body]")).not.toBeNull();
     expect(row.querySelector("[data-node-card]")).toHaveClass(pageFocusedRow);
-    // Shift+Tab from the row goes up to the header's count link, and then to the Retry over the
-    // list; both are off every row, so the row the reader left is drawn as one they are not on.
     await user.tab({ shift: true });
-    expect(document.activeElement).toBe(
-      partial.container.querySelector('[data-decisions-header-part="review"]')
-    );
+    expect(document.activeElement).toBe(retryOf(partial, "asks"));
     expect(row.querySelector("[data-node-body]")).toBeNull();
     expect(row.querySelector("[data-node-card]")).not.toHaveClass(pageFocusedRow);
     expect(focusedRow(partial)).toBeUndefined();
-    await user.tab({ shift: true });
-    expect(document.activeElement).toBe(retryOf(partial, "asks"));
     partial.unmount();
   } finally {
     refusedAsks.mockRestore();
@@ -981,8 +892,9 @@ test("a part that holds nothing is not drawn, and an empty issue says so once", 
 
   // A refused read asked again by no Retry, as by a refetch the page makes of its own, stands
   // refused while it runs, as under a Retry: its line stays, the Retry busy and still holding
-  // the focus. The line leaves with the focus on its Retry once the read answers, which the
-  // reader did not ask for, so the focus stays on the page's body (decision 645).
+  // the focus. The line leaves with the focus on its Retry once the read answers: the focus goes
+  // to the next refused read's Retry, and from the last one to the tree, never to the page's
+  // body.
   const decisionsRefused = spyOn(api, "getIssueDecisions").mockRejectedValue(new Error("refused"));
   const asksRefused = spyOn(api, "listIssueAsks").mockRejectedValue(new Error("refused"));
   try {
@@ -1006,43 +918,16 @@ test("a part that holds nothing is not drawn, and an empty issue says so once", 
     expect(document.activeElement).toBe(retry);
     await act(async () => decisionsAnswer.resolve(decisionsRead([])));
     await waitFor(() => expect(failedLine(both, "issue-decisions")).toBeNull());
-    await act(() => nextFrame());
-    expect(
-      document.activeElement,
-      "the line a read nobody asked for took away handed the focus on"
-    ).toBe(document.body);
-    both.unmount();
-
-    // Where the reader's own Retry asked the read again, the line that leaves once it answers
-    // hands the focus to the next refused read's Retry, and from the last one to the tree, never
-    // to the page's body (decisions 207 and 214).
-    decisionsRefused.mockRejectedValue(new Error("refused"));
-    const pressed = renderBody(
-      { asks: null, children: [statement("s1")], made: null },
-      {},
-      { stage: true }
-    );
-    await waitFor(() => expect(retryOf(pressed, "issue-decisions")).not.toBeNull());
-    await waitFor(() => expect(retryOf(pressed, "asks")).not.toBeNull());
-    const own = retryOf(pressed, "issue-decisions");
-    await act(async () => own?.focus());
-    const ownAnswer = Promise.withResolvers<IssueDecisions>();
-    decisionsRefused.mockReturnValue(ownAnswer.promise);
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(own?.getAttribute("aria-busy")).toBe("true"));
-    await act(async () => ownAnswer.resolve(decisionsRead([])));
-    await waitFor(() => expect(failedLine(pressed, "issue-decisions")).toBeNull());
-    await waitFor(() => expect(document.activeElement).toBe(retryOf(pressed, "asks")));
-    const asksAnswer = Promise.withResolvers<never[]>();
-    asksRefused.mockReturnValue(asksAnswer.promise);
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(retryOf(pressed, "asks")?.getAttribute("aria-busy")).toBe("true"));
-    await act(async () => asksAnswer.resolve([]));
-    await waitFor(() => expect(failedLine(pressed, "asks")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(retryOf(both, "asks")));
+    asksRefused.mockResolvedValue([]);
+    await act(async () => {
+      void both.client.refetchQueries({ queryKey: ["asks", KEY] });
+    });
+    await waitFor(() => expect(failedLine(both, "asks")).toBeNull());
     await waitFor(() =>
-      expect(document.activeElement).toBe(pressed.getByRole("tree", { name: CONTROL_LABELS.tree }))
+      expect(document.activeElement).toBe(both.getByRole("tree", { name: CONTROL_LABELS.tree }))
     );
-    pressed.unmount();
+    both.unmount();
   } finally {
     decisionsRefused.mockRestore();
     asksRefused.mockRestore();
@@ -1228,8 +1113,8 @@ test("Keep and Change are drawn on the review list's rows and on no other", asyn
   await act(async () => rowOf(view, D("minor")).focus());
   expect(controls(D("minor"))).toEqual([]);
   // Every control inside a row is out of the tab order (R9): of everything in the body that
-  // can take the focus, only the header's links to its parts, the row the tab stop rests on and
-  // the foot's own control are reachable by Tab, and every control inside a row carries tabindex -1.
+  // can take the focus, only the row the tab stop rests on and the foot's own control are
+  // reachable by Tab, and every other one carries tabindex -1.
   const reachable = [
     ...view.container.querySelectorAll<HTMLElement>(
       "[data-decisions-body] :is(button, a[href], input, textarea, select, [tabindex])"
@@ -1242,19 +1127,10 @@ test("Keep and Change are drawn on the review list's rows and on no other", asyn
           ? "the row"
           : element.hasAttribute("data-decisions-heading")
             ? "the foot's control"
-            : element.hasAttribute("data-decisions-header-part")
-              ? `header:${element.getAttribute("data-decisions-header-part")}`
-              : element.outerHTML
+            : element.outerHTML
       )
       .sort()
-  ).toEqual([
-    "header:agents",
-    "header:open_questions",
-    "header:review",
-    "header:yours",
-    "the foot's control",
-    "the row",
-  ]);
+  ).toEqual(["the foot's control", "the row"]);
 });
 
 // R2, R35: Keep is `DecisionActions.tsx`'s own write. The kept decision leaves the review list
@@ -1282,32 +1158,6 @@ test("a kept decision moves to the reader's own decisions and the focus to the n
       words(rowOf(view, D("second")).querySelector("[data-node-margin] [data-node-state]"))
     ).toBe(`${NODE_STATE_WORDS.decision.kept} alice`);
     expect(rowOf(view, D("second")).querySelectorAll("button[data-row-action]").length).toBe(0);
-    await waitFor(() => expect(focusedRow(view)).toBe(D("first")));
-  } finally {
-    kept.mockRestore();
-  }
-});
-
-// The same Keep with the Filter menu's review part on (`?state=review`), which draws the review
-// list alone: the kept decision goes to the reader's own decisions, drawn nowhere now, and the
-// focus goes to the decision that stood after it all the same, since the reader's Keep took it
-// out (decision 110).
-test("a decision the reader keeps under ?state=review leaves the list, and the focus goes to the next", async () => {
-  const user = userEvent.setup();
-  const kept = spyOn(api, "keepDecision").mockResolvedValue({
-    ...KEPT,
-    block_id: "second",
-    kept_at: "2026-11-16T09:00:00Z",
-  } as never);
-  const view = renderBody(wholeIssue(), {}, { at: "/issues/CORE-1/decisions?state=review" });
-  try {
-    expect(rowsOfPart(view, "review")).toEqual([D("second"), D("first")]);
-    const keep = rowOf(view, D("second")).querySelector('button[data-row-action="keep"]');
-    if (keep === null) throw new Error("the review row draws no Keep");
-    await user.click(keep);
-    await waitFor(() => expect(kept).toHaveBeenCalled());
-    await waitFor(() => expect(rowsOfPart(view, "review")).toEqual([D("first")]));
-    expect(view.container.querySelector(`[data-node-id="${D("second")}"]`)).toBeNull();
     await waitFor(() => expect(focusedRow(view)).toBe(D("first")));
   } finally {
     kept.mockRestore();
@@ -1521,56 +1371,46 @@ test("a closed issue draws the review list with no Keep and no Change", () => {
   expect(view.container.querySelectorAll("button[data-row-action]").length).toBe(0);
 });
 
-// Decision 110 (2), as decision 645 narrows it, and R6: an entry the reader is on that another
-// person deletes takes its row, and the focus with it, off the page, by no act of the reader's.
-// The focus stays on the page's body, and nothing scrolls, wherever the entry stood: the newer or
-// the older of the review list, the only entry of its part, or the view's one entry.
-test("a focused entry that another person deletes leaves the focus on the page's body", async () => {
+// Decision 110 (2), R6: an entry the reader is on that another person deletes takes its row,
+// and the focus with it, off the page. The focus goes to the entry that stood after it in its
+// part, else to the one before it where it was the last, else, where its part is left empty,
+// to the view's first row, else, where no row is left, to the tree: never to the page.
+test("a focused entry that another person deletes gives the focus to its neighbour", async () => {
   /** Reads the issue again with `block`'s decision deleted: gone from the tree and from the
-   *  decisions read. Says whether the page scrolled as the decision went, a frame on. */
+   *  decisions read. */
   const deleted = async (
     view: Drawn,
     issue: { children: TreeNode[]; made: Decision[] },
     block: string
-  ): Promise<boolean> => {
-    const scrolls = [
-      spyOn(window, "scrollBy").mockImplementation(() => {}),
-      spyOn(window, "scrollTo").mockImplementation(() => {}),
-      spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {}),
-    ];
-    try {
-      await act(async () => {
-        view.client.setQueryData(
-          ["decisions", KEY],
-          decisionsRead(issue.made.filter((made) => made.block_id !== block))
-        );
-        view.again({ children: issue.children.filter((child) => child.id !== D(block)) });
-      });
-      await act(() => nextFrame());
-      return scrolls.some((scroll) => scroll.mock.calls.length > 0);
-    } finally {
-      for (const scroll of scrolls) scroll.mockRestore();
-    }
+  ) => {
+    await act(async () => {
+      view.client.setQueryData(
+        ["decisions", KEY],
+        decisionsRead(issue.made.filter((made) => made.block_id !== block))
+      );
+      view.again({ children: issue.children.filter((child) => child.id !== D(block)) });
+    });
   };
   const whole = wholeIssue();
 
-  // The newer of the two decisions that wait for review, with the older after it.
+  // The newer of the two decisions that wait for review: the focus goes to the older, after it.
   const next = renderBody(whole);
   await act(async () => rowOf(next, D("second")).focus());
-  expect(await deleted(next, whole, "second"), "the newer's delete scrolled the page").toBe(false);
+  await deleted(next, whole, "second");
   expect(rowsOfPart(next, "review")).toEqual([D("first")]);
-  expect(document.activeElement, "the newer's delete moved the focus").toBe(document.body);
+  await waitFor(() => expect(focusedRow(next)).toBe(D("first")));
   next.unmount();
 
-  // The older, the last of them, with the newer before it.
+  // The older, the last of them: the focus goes to the newer, before it.
   const last = renderBody(whole);
   await act(async () => rowOf(last, D("first")).focus());
-  expect(await deleted(last, whole, "first"), "the older's delete scrolled the page").toBe(false);
+  await deleted(last, whole, "first");
   expect(rowsOfPart(last, "review")).toEqual([D("second")]);
-  expect(document.activeElement, "the older's delete moved the focus").toBe(document.body);
+  await waitFor(() => expect(focusedRow(last)).toBe(D("second")));
   last.unmount();
 
-  // The reader's one decision, the only entry of its part: the part goes.
+  // The reader's one decision, the only entry of its part: the part goes, and the focus goes to
+  // the view's first row, the open question, not to the decision drawn just before it.
   const own = {
     children: [statement("s1"), openAsk("q-open"), decisionNode("first"), decisionNode("kept")],
     made: [
@@ -1581,23 +1421,22 @@ test("a focused entry that another person deletes leaves the focus on the page's
   const only = renderBody(own);
   expect(rowsOfPart(only, "yours")).toEqual([D("kept")]);
   await act(async () => rowOf(only, D("kept")).focus());
-  expect(await deleted(only, own, "kept"), "the only entry's delete scrolled the page").toBe(false);
+  await deleted(only, own, "kept");
   expect(only.container.querySelector('[data-decisions-part="yours"]')).toBeNull();
-  expect(document.activeElement, "the only entry's delete moved the focus").toBe(document.body);
+  await waitFor(() => expect(focusedRow(only)).toBe("q-open"));
   only.unmount();
 
-  // The view's one entry: no row is left.
+  // The view's one entry: no row is left to take the focus, and the tree keeps it, which leaves
+  // it in the list.
   const lone = {
     children: [statement("s1"), decisionNode("first")],
     made: [decision("first", { links: [shaped(specRef("s1"))] })],
   };
   const alone = renderBody(lone);
   await act(async () => rowOf(alone, D("first")).focus());
-  expect(await deleted(alone, lone, "first"), "the one entry's delete scrolled the page").toBe(
-    false
-  );
+  await deleted(alone, lone, "first");
   expect(alone.container.querySelector("[data-node-row]")).toBeNull();
-  expect(document.activeElement, "the one entry's delete moved the focus").toBe(document.body);
+  await waitFor(() => expect(document.activeElement).toBe(alone.getByRole("tree")));
   // The focus is off every row, so what the deleted row's focus opened is let go: the same
   // decision read back draws as a row the reader is not on.
   await act(async () => {
@@ -2266,8 +2105,7 @@ test("a body drawn again does not act on a request the page already took", async
 // focus. A page opened on it with nothing focused gives the focus to the foot's control, and
 // so does a focus on the tree, which is where `t d` puts it when the tree holds no tab stop
 // (`useIssueKeymap.ts`): the tree element keeps no focus while the list draws a row or the
-// foot. The foot a read takes off the page with the focus on its control leaves that focus on the
-// page's body (decision 645).
+// foot. The foot leaving the page with the focus on its control leaves that focus in the list.
 test("a list that holds only the foot gives the focus to the foot's control", async () => {
   const user = userEvent.setup();
   expect(document.activeElement).toBe(document.body);
@@ -2290,9 +2128,9 @@ test("a list that holds only the foot gives the focus to the foot's control", as
   early.unmount();
 
   // A read ties the foot's one decision to a statement, which takes it up to the review list,
-  // and the foot leaves the page with the focus on its control. No act of the reader's took the
-  // control away, so the focus stays on the page's body, and nothing scrolls, whether the reader
-  // put it on the control, by Tab, or the body did, on a page opened here.
+  // and the foot leaves the page with the focus on its control. The focus goes to the
+  // decision's row there, never to the page's body, whether the reader put it on the control,
+  // by Tab, or the body did, on a page opened here.
   const tieable = { children: [statement("s1"), decisionNode("minor")], made: [decision("minor")] };
   const tied = decisionsRead([decision("minor", { links: [shaped(specRef("s1"))] })]);
   for (const placed of ["the reader", "the body"] as const) {
@@ -2300,35 +2138,15 @@ test("a list that holds only the foot gives the focus to the foot's control", as
     await waitFor(() => expect(document.activeElement).toBe(footControlOf(left)));
     if (placed === "the reader") {
       await act(async () => (document.activeElement as HTMLElement).blur());
-      // Tab crosses the header's link for the foot, then lands on the foot's control.
-      await user.tab();
-      expect(document.activeElement).toBe(
-        left.container.querySelector('[data-decisions-header-part="agents"]')
-      );
       await user.tab();
       expect(document.activeElement).toBe(footControlOf(left));
     }
-    const scrolls = [
-      spyOn(window, "scrollBy").mockImplementation(() => {}),
-      spyOn(window, "scrollTo").mockImplementation(() => {}),
-      spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {}),
-    ];
-    try {
-      await act(async () => left.client.setQueryData(["decisions", KEY], tied));
-      await waitFor(() => expect(rowsOfPart(left, "review")).toEqual([D("minor")]));
-      expect(footControlOf(left)).toBeNull();
-      await act(() => nextFrame());
-      expect({ body: document.activeElement === document.body, placed }).toEqual({
-        body: true,
-        placed,
-      });
-      expect(
-        { placed, scrolled: scrolls.some((scroll) => scroll.mock.calls.length > 0) },
-        "the foot's leave scrolled the page"
-      ).toEqual({ placed, scrolled: false });
-    } finally {
-      for (const scroll of scrolls) scroll.mockRestore();
-    }
+    await act(async () => left.client.setQueryData(["decisions", KEY], tied));
+    await waitFor(() => expect(rowsOfPart(left, "review")).toEqual([D("minor")]));
+    expect(footControlOf(left)).toBeNull();
+    await waitFor(() =>
+      expect({ placed, row: focusedRow(left) }).toEqual({ placed, row: D("minor") })
+    );
     left.unmount();
   }
 
@@ -2398,7 +2216,7 @@ test("a decision the reader sent a Change on says so, leaves the review list and
   const user = userEvent.setup();
   const whole = wholeIssue();
   const sent = changeOf("second", "2026-11-16T09:00:00Z", "Name the read, please.");
-  const create = spyOn(api, "createComment").mockResolvedValue(sent as never);
+  const create = answerIssueComments().mockResolvedValue(sent as never);
   const list = spyOn(api, "listComments").mockResolvedValue([sent] as never);
   const markdown = decisionsText(whole.made);
   const text = spyOn(api, "getArtifactText").mockImplementation(
@@ -2818,799 +2636,4 @@ test("nothing the body draws is hidden at a width", async () => {
       .map((element) => element.getAttribute("class"))
   ).toEqual([]);
   expect(view.container.querySelectorAll("[data-decisions-body] [hidden]").length).toBe(0);
-});
-
-// R2, root R6, decision 424: each entry draws its words whole, with no cut and no control that
-// opens the rest. An answered question and an agent's decision at the foot, the two the six-line
-// cut reached, draw every word of their 3,000, and no "more" stands under either.
-test("an entry's words are drawn whole, with no cut", async () => {
-  const user = userEvent.setup();
-  // The rows draw the reading of their words, which is the page's engine's.
-  await warmMarkdownRenderer();
-  const text = Array.from({ length: 3000 }, (_unused, at) => `word${at + 1}`).join(" ");
-  const view = renderBody({
-    children: [
-      answeredAsk("a-long", { at: "2026-11-14T09:00:00Z", text: "Yes." }, { text }),
-      decisionNode("long", { text }),
-    ],
-    made: [decision("long", { text })],
-  });
-  // The foot opens folded; its control unfolds it.
-  await user.click(footControlOf(view) as HTMLElement);
-  expect(rowsOfPart(view, "yours")).toEqual(["a-long"]);
-  expect(rowsOfPart(view, "agents")).toEqual([D("long")]);
-  for (const id of ["a-long", D("long")]) {
-    const row = rowOf(view, id);
-    const drawn = row.querySelector<HTMLElement>("[data-node-words]");
-    expect({ id, maxHeight: drawn?.style.maxHeight, words: words(drawn) }).toEqual({
-      id,
-      maxHeight: "",
-      words: text,
-    });
-    expect({
-      id,
-      more: [...row.querySelectorAll("[data-node-more], button")].filter(
-        (control) =>
-          control.hasAttribute("data-node-more") ||
-          control.textContent?.startsWith(CONTROL_LABELS.read_more) === true
-      ).length,
-    }).toEqual({ id, more: 0 });
-  }
-  view.unmount();
-});
-
-// Design part 5.6: the header counts each part of root R2 that the view draws, with singular and
-// plural words, each count a link that jumps to its part; a part the view does not draw is not
-// counted, an empty issue draws no header, and a part on in `?state=` narrows the header and says
-// what is shown inside it. The jump goes through readers-place.ts's placeInView, which measures
-// the browser's own `scrollIntoView({ block: "start" })` and scrolls the page by (0, dy).
-// happy-dom lays nothing out, so the two parts the case jumps to stand where `groupTops` says.
-test("the header counts each drawn part as a link to it, omits empty parts and narrows with ?state=", async () => {
-  const user = userEvent.setup();
-  const groupTops: Readonly<Record<string, number>> = { agents: 900, yours: 400 };
-  const real = Element.prototype.getBoundingClientRect;
-  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: Element
-  ) {
-    const top = groupTops[this.getAttribute("data-group") ?? ""];
-    return top === undefined ? real.call(this) : new DOMRect(0, top, 600, 100);
-  });
-  const scrollBy = spyOn(window, "scrollBy").mockImplementation(() => {});
-  try {
-    const view = renderBody(wholeIssue());
-    const header = view.container.querySelector("[data-view-header]");
-    expect(header).not.toBeNull();
-    // Clicking a headed part's link brings its group to the top and puts the focus on its first row.
-    const yoursLink = view.container.querySelector<HTMLElement>(
-      '[data-decisions-header-part="yours"]'
-    );
-    if (yoursLink === null) throw new Error("no header link for yours");
-    // The link's address is its part's fixed one, which a press writes as one entry of the
-    // history (the architect's answer, dispatch://INFRA-6968/comment/664ce442-770e-4658-9639-
-    // 570d7e51d40c): the fragment of an element id the page makes up for itself named no address
-    // a copy of the link or a new tab could open.
-    const yoursAddress = `/issues/${KEY}/decisions#part-yours`;
-    expect(yoursLink.getAttribute("href")).toBe(yoursAddress);
-    await user.click(yoursLink);
-    expect(view.getByTestId("where").textContent).toBe(yoursAddress);
-    expect(scrollBy.mock.calls).toEqual([[0, 400]]);
-    expect(focusedRow(view)).toBe(D("kept"));
-
-    // Clicking the folded foot's link brings the foot's group to the top and focuses its control.
-    const agentsLink = view.container.querySelector<HTMLElement>(
-      '[data-decisions-header-part="agents"]'
-    );
-    if (agentsLink === null) throw new Error("no header link for agents");
-    await user.click(agentsLink);
-    expect(scrollBy.mock.calls.at(-1)).toEqual([0, 900]);
-    expect(document.activeElement).toBe(footControlOf(view));
-    view.unmount();
-
-    // Two open questions agree in the plural, and one foot decision in the singular; empty parts
-    // (`review`, `yours`) are not counted.
-    const twoOpen = renderBody({
-      children: [openAsk("q-1"), openAsk("q-2"), decisionNode("minor")],
-      made: [decision("minor")],
-    });
-    expect(
-      [...twoOpen.container.querySelectorAll("[data-view-header] a[href]")].map((link) => [
-        link.getAttribute("data-decisions-header-part"),
-        words(link),
-      ])
-    ).toEqual([
-      ["open_questions", `2 ${DECISIONS_WORDS.open_question_many}`],
-      ["agents", `1 ${DECISIONS_WORDS.agents_one}`],
-    ]);
-    twoOpen.unmount();
-
-    // Narrowing with `?state=review` counts only the drawn part and draws what is shown inside
-    // the header.
-    const narrowed = renderBody(wholeIssue(), {}, { at: "/issues/CORE-1/decisions?state=review" });
-    expect(
-      [...narrowed.container.querySelectorAll("[data-view-header] a[href]")].map((link) => [
-        link.getAttribute("data-decisions-header-part"),
-        words(link),
-      ])
-    ).toEqual([["review", `2 ${FILTER_SIGNAL_WORDS.to_review}`]]);
-    expect(words(narrowed.container.querySelector("[data-view-header] [data-filter-shown]"))).toBe(
-      `2 of 8: ${DECISIONS_WORDS.parts.review}`
-    );
-    narrowed.unmount();
-
-    // An empty issue draws no header.
-    const empty = renderBody({ children: [statement("s1")] });
-    expect(empty.container.querySelector("[data-view-header]")).toBeNull();
-    empty.unmount();
-  } finally {
-    scrollBy.mockRestore();
-    boxes.mockRestore();
-  }
-});
-
-// Design part 4's last row: each count of the header is a link that stands on its own, a line of
-// jump links being no running text. By touch each is a target of at least 44 px by 44 px with the
-// control's hit area, which the line sets 8 px from the next (`gap-x-2`) and 44 px under the line
-// above (36 px and `gap-y-2`), so no two squares overlap; with a mouse they are the links they
-// were. happy-dom reads no media query, so the case reads the classes that give each.
-test("each count of the header is a link that stands on its own, a 44 px target by touch set 8 px from the next", () => {
-  const view = renderBody(wholeIssue());
-  try {
-    const line = view.container.querySelector("[data-view-header] p");
-    for (const token of ["any-pointer-coarse:gap-x-2", "any-pointer-coarse:gap-y-2"]) {
-      expect(line?.classList.contains(token), `the header's line of counts lacks ${token}`).toBe(
-        true
-      );
-    }
-    const links = [...view.container.querySelectorAll("[data-view-header] a[href]")];
-    expect(links.length).toBeGreaterThan(1);
-    // Each link's address is its part's fixed one, `#part-<part>`, which a copy of the link and a
-    // new tab can open: no fragment of an element id the page makes up for itself.
-    expect(
-      links.map((link) => [
-        link.getAttribute("data-decisions-header-part"),
-        link.getAttribute("href"),
-      ])
-    ).toEqual(
-      links.map((link) => {
-        const part = link.getAttribute("data-decisions-header-part");
-        return [part, `/issues/${KEY}/decisions#part-${part}`];
-      })
-    );
-    for (const link of links) {
-      for (const token of pageLinkTarget.split(" ")) {
-        expect(link.classList.contains(token), `"${link.textContent}" lacks ${token}`).toBe(true);
-      }
-      expect(
-        link.classList.contains("dispatch-inline-link"),
-        `"${link.textContent}" keeps the padding of a link in a sentence`
-      ).toBe(false);
-    }
-  } finally {
-    view.unmount();
-  }
-});
-
-// Each count of the header reads as its number, a space and its part's words, "53 yours", with a
-// mouse and by touch. By touch the link is a flex box (`pageLinkTarget`), which draws no white
-// space that stands alone between two boxes, so a link of one box for the number and one for the
-// words read "53yours", 0 px between them. happy-dom reads no media query and lays nothing out,
-// so the case reads that the link holds its number, its space and its words as one run of text,
-// which a flex box draws whole.
-test("each count of the header holds its number, its space and its words as one run of text, so a flex box keeps the space", () => {
-  const view = renderBody(wholeIssue());
-  try {
-    const links = [...view.container.querySelectorAll("[data-view-header] a[href]")];
-    expect(links.length).toBeGreaterThan(1);
-    for (const link of links) {
-      expect(
-        link.textContent,
-        "a header link does not read as its number, a space and its words"
-      ).toMatch(/^[\d,]+ \S/);
-      const boxes = [...link.childNodes].filter(
-        (node) => node instanceof Element || (node.textContent ?? "").trim() !== ""
-      );
-      expect(
-        boxes.length,
-        `"${link.textContent}" is ${boxes.length} boxes of a flex box, which draws the space between them as none`
-      ).toBe(1);
-    }
-  } finally {
-    view.unmount();
-  }
-});
-
-// Design parts 5 and 5.6, row A9: a press on a part's link in the header leaves the part at the top
-// of the column, its top at the view row's foot, so that the heading line names it (`headingAt`)
-// and the pane's mark is on its line. The part's first row takes the focus there, and the page's
-// rule for a focused row, which clears the heading line as well (`bringOnScreen`), must not move
-// the part off the top: the row placed whole under the line left the part 30 px under the row, and
-// the line named the part before it. happy-dom lays nothing out, so the case lays the page out as
-// a column - each group and each row at a place of its own, less how far the page has scrolled,
-// which the page's own scrolls (`window.scrollBy`) move - under a band of 100 px and a heading
-// line of 36 px.
-test("a press on a part's link in the header leaves the part at the column's top, where the heading line names it", async () => {
-  const user = userEvent.setup();
-  const band = 100;
-  const lineHeight = 36;
-  const root = document.documentElement;
-  root.style.setProperty(IDENTITY_HEIGHT_PROPERTY, `${band}px`);
-  root.style.setProperty(HEADING_LINE_HEIGHT_PROPERTY, `${lineHeight}px`);
-  root.style.setProperty("scroll-padding-top", `${band}px`);
-  // Where each part stands on the page, 700 px apart; its heading takes 26 px, then its rows
-  // follow 124 px apart.
-  const parts = ["open_questions", "review", "yours", "agents"];
-  let scrolled = 0;
-  const real = Element.prototype.getBoundingClientRect;
-  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: Element
-  ) {
-    const group = this.closest("[data-group]");
-    const part = group?.getAttribute("data-group") ?? "";
-    if (group === null || !parts.includes(part)) return real.call(this);
-    const top = parts.indexOf(part) * 700;
-    if (this === group) return new DOMRect(0, top - scrolled, 600, 600);
-    const at = [...group.querySelectorAll("[data-node-row]")].indexOf(this);
-    return at < 0 ? real.call(this) : new DOMRect(0, top + 26 + at * 124 - scrolled, 600, 100);
-  });
-  // The body scrolls by `scrollBy(0, down)` alone, so the mock reads the second argument.
-  const scrollBy = spyOn(window, "scrollBy").mockImplementation(((
-    _across: number,
-    down: number
-  ) => {
-    scrolled += Number(down);
-  }) as typeof window.scrollBy);
-  try {
-    const view = renderBody(wholeIssue());
-    // The heading line tells the page's rule for a row where the heads of the groups it names
-    // are (`HeadingLine`), so a row under a head is placed clear of the line.
-    const offered = JSON.parse(
-      view.container.querySelector("[data-headings-probe]")?.textContent ?? "null"
-    ) as { heads: string } | null;
-    publishHeadingHeads(offered?.heads);
-    for (const part of ["yours", "review"]) {
-      const link = view.container.querySelector<HTMLElement>(
-        `[data-decisions-header-part="${part}"]`
-      );
-      if (link === null) throw new Error(`no header link for ${part}`);
-      await user.click(link);
-      await waitFor(() => expect(focusedRow(view)).toBe(rowsOfPart(view, part)[0]));
-      // The line names the group whose top stands at or above the view row's foot, as the page
-      // reads it every frame.
-      const groups = [...view.container.querySelectorAll<HTMLElement>("[data-group]")];
-      const named = headingAt({
-        count: groups.length,
-        edge: band,
-        height: lineHeight,
-        idAt: (index) => groups[index]?.getAttribute("data-group") ?? undefined,
-        topAt: (index) => groups[index]?.getBoundingClientRect().top ?? Number.POSITIVE_INFINITY,
-      });
-      expect(named?.id, `the heading line names the part ${part} brought to the top`).toBe(part);
-    }
-    expect(scrollBy).toHaveBeenCalled();
-    view.unmount();
-  } finally {
-    publishHeadingHeads(undefined);
-    scrollBy.mockRestore();
-    boxes.mockRestore();
-    root.style.removeProperty(IDENTITY_HEIGHT_PROPERTY);
-    root.style.removeProperty(HEADING_LINE_HEIGHT_PROPERTY);
-    root.style.removeProperty("scroll-padding-top");
-  }
-});
-
-// Design part 5.6: the list sets 24 px with a 1 px line in the middle between each entry and the
-// next, at every width, so it holds whatever draws the entry (`DecisionsRow` or an Inbox card).
-// Each list of entries draws the space and the line with CSS (`pageEntryGaps`): a row that follows
-// another takes the space as its top margin and the line as its `::before`, and no element stands
-// for a gap. Browser row A7 reads the space and the line as drawn.
-test("the list sets a 24 px space with a 1 px line between each pair of entries with CSS, in the parts and the unfolded foot", async () => {
-  const user = userEvent.setup();
-  const view = renderBody(wholeIssue());
-
-  // The entries of the list: each row that stands in no other row.
-  const entries = () =>
-    [...view.container.querySelectorAll("[data-node-row]")].filter(
-      (row) => row.parentElement?.closest("[data-node-row]") === null
-    );
-  // The entries of a part that follow another entry, each of which the CSS sets apart from it.
-  const gapsIn = (part: string) =>
-    entries().filter(
-      (row) =>
-        row.closest(`[data-group="${part}"]`) !== null &&
-        row.previousElementSibling?.hasAttribute("data-node-row") === true
-    );
-
-  // One open question → no gap; two review entries → 1 gap; three yours entries → 2 gaps.
-  expect(gapsIn("open_questions")).toHaveLength(0);
-  expect(gapsIn("review")).toHaveLength(1);
-  expect(gapsIn("yours")).toHaveLength(2);
-  expect(gapsIn("agents")).toHaveLength(0);
-
-  // Unfolding the foot draws its two entries with one gap between them.
-  await user.click(view.getByRole("button", FOOT_CONTROL));
-  expect(gapsIn("agents")).toHaveLength(1);
-
-  // Each entry stands in a list that carries the gap's classes, right after the part's heading,
-  // another entry or nothing, so no element is drawn for a gap; and no row carries vertical
-  // margins of its own.
-  const gapClasses = pageEntryGaps.split(" ");
-  for (const row of entries()) {
-    expect(row.parentElement?.className.split(/\s+/)).toEqual(expect.arrayContaining(gapClasses));
-    const before = row.previousElementSibling;
-    expect(
-      before === null ||
-        before.hasAttribute("data-node-row") ||
-        before.hasAttribute("data-decisions-heading")
-    ).toBe(true);
-    expect(row.className).not.toMatch(/\bm[ty]-/);
-  }
-});
-
-// Design part 5.6 and row A9: each drawn part carries `data-group` beside `data-decisions-part`
-// and offers its heading and count to the sticky heading line under the view row.
-test("each drawn part marks its group and offers its heading and count to the heading line", () => {
-  const view = renderBody(wholeIssue());
-  expect(
-    [...view.container.querySelectorAll("[data-group]")].map((group) => [
-      group.getAttribute("data-group"),
-      group.getAttribute("data-decisions-part"),
-    ])
-  ).toEqual([
-    ["open_questions", "open_questions"],
-    ["review", "review"],
-    ["yours", "yours"],
-    ["agents", "agents"],
-  ]);
-  const probe = view.container.querySelector("[data-headings-probe]");
-  expect(JSON.parse(probe?.textContent ?? "null")).toEqual({
-    entries: [
-      { counts: ["1"], id: "open_questions", words: partWord("open_questions") },
-      { counts: ["2"], id: "review", words: partWord("review") },
-      { counts: ["3"], id: "yours", words: partWord("yours") },
-      { counts: ["2"], id: "agents", words: partWord("agents") },
-    ],
-    heads: "[data-decisions-body] [data-group]",
-  });
-  view.unmount();
-
-  const narrowed = renderBody(wholeIssue(), {}, { at: "/issues/CORE-1/decisions?state=yours" });
-  expect(
-    JSON.parse(narrowed.container.querySelector("[data-headings-probe]")?.textContent ?? "null")
-  ).toEqual({
-    entries: [{ counts: ["3"], id: "yours", words: partWord("yours") }],
-    heads: "[data-decisions-body] [data-group]",
-  });
-  narrowed.unmount();
-});
-
-/** An issue with `count` entries in each of the open questions, the review list and the reader's
- *  own decisions, `q1` to `q<count>`, `r1` to `r<count>` and `y1` to `y<count>`, and three
- *  decisions no statement rests on, which the foot folds. */
-function manyEntries(count: number): { children: TreeNode[]; made: Decision[] } {
-  const ids = (prefix: string) =>
-    Array.from({ length: count }, (_unused, at) => `${prefix}${at + 1}`);
-  const review = ids("r");
-  const yours = ids("y");
-  const foot = ["f1", "f2", "f3"];
-  return {
-    children: [
-      statement("s1"),
-      ...ids("q").map((id) => openAsk(id)),
-      ...[...review, ...yours, ...foot].map((id) => decisionNode(id)),
-    ],
-    made: [
-      ...review.map((id) => decision(id, { links: [shaped(specRef("s1"))] })),
-      ...yours.map((id) =>
-        decision(id, {
-          kept: { ...KEPT, block_id: id },
-          links: [shaped(specRef("s1"))],
-          waiting_review: false,
-        })
-      ),
-      ...foot.map((id) => decision(id)),
-    ],
-  };
-}
-
-/** The ids of every row the body draws, in the order the document holds them. */
-function drawnRowIds(view: RenderResult): string[] {
-  return [...view.container.querySelectorAll<HTMLElement>("[data-node-row]")].map(
-    (row) => row.dataset.nodeId ?? ""
-  );
-}
-
-/** Whether the body's list still has chunks of rows to come (`ROWS_PENDING`). */
-function rowsPending(view: RenderResult): boolean {
-  return view.container.querySelector(ROWS_PENDING) !== null;
-}
-
-/** Whether the body draws the group of `part`. */
-function partDrawn(view: RenderResult, part: string): boolean {
-  return view.container.querySelector(`[data-decisions-part="${part}"]`) !== null;
-}
-
-/** Whether the body draws the foot's control. */
-function footDrawn(view: RenderResult): boolean {
-  return footControlOf(view) !== null;
-}
-
-// A list of hundreds of entries held the main thread for seconds in the commit that opened the
-// page (dispatch://INFRA-6968's root R43): the body draws the rows that fill two screens in that
-// commit, and the rest after it in chunks, each in a task of its own, below the rows already
-// drawn (`useRowChunks`). A part is drawn once its first entry is, the foot once every entry
-// above it is, and the header counts every part from the first drawing.
-test("the first drawing holds the rows that fill two screens and marks the list, and the rest arrive in later tasks below them, the foot last, until every row is drawn", async () => {
-  const count = 30;
-  const view = renderBody(manyEntries(count));
-  const chunks: number[] = [];
-  const watch = new MutationObserver((records) => {
-    let added = 0;
-    for (const record of records) {
-      for (const inserted of record.addedNodes) {
-        if (inserted instanceof Element) {
-          added += inserted.querySelectorAll("[data-node-row]").length;
-          if (inserted.matches("[data-node-row]")) added += 1;
-        }
-      }
-    }
-    if (added > 0) chunks.push(added);
-  });
-  try {
-    const first = [...view.container.querySelectorAll<HTMLElement>("[data-node-row]")];
-    const headed = 3 * count;
-    expect(
-      first.length,
-      "the first drawing drew a number of rows other than the two screens' worth"
-    ).toBe(firstRowCount(window.innerHeight));
-    expect(first.length, "the first drawing drew every row").toBeLessThan(headed);
-    expect(rowsOfPart(view, "open_questions").length).toBe(count);
-    expect(
-      rowsOfPart(view, "review").length,
-      "the first drawing drew other rows of the review list than the first"
-    ).toBe(first.length - count);
-    expect(partDrawn(view, "yours"), "a part none of whose entries is drawn yet was drawn").toBe(
-      false
-    );
-    expect(footDrawn(view), "the foot was drawn before every entry above it").toBe(false);
-    expect(rowsPending(view), "the list did not say rows were still to come").toBe(true);
-    expect(
-      [...view.container.querySelectorAll("[data-decisions-header-part]")].map((link) =>
-        link.getAttribute("data-decisions-header-part")
-      ),
-      "the header did not count every part in the first drawing"
-    ).toEqual(["open_questions", "review", "yours", "agents"]);
-    watch.observe(view.container, { childList: true, subtree: true });
-    await waitFor(() => expect(drawnRowIds(view).length).toBe(headed));
-    await waitFor(() => expect(rowsPending(view)).toBe(false));
-    expect(footDrawn(view), "the foot was not drawn once every row above it was").toBe(true);
-    const all = [...view.container.querySelectorAll<HTMLElement>("[data-node-row]")];
-    expect(
-      first.every((row, at) => row === all[at]),
-      "a chunk drew an element of an earlier row anew"
-    ).toBe(true);
-    expect(chunks.length, "the rest of the rows arrived in the one task").toBeGreaterThanOrEqual(2);
-    expect(Math.max(...chunks), "a chunk drew more rows than a short task").toBeLessThanOrEqual(
-      CHUNK_ROWS
-    );
-    expect(
-      chunks.reduce((sum, size) => sum + size, 0),
-      "the chunks did not draw the rest of the rows"
-    ).toBe(headed - first.length);
-  } finally {
-    watch.disconnect();
-    view.unmount();
-  }
-});
-
-// An entry is a tall card, so eight of them already fill two screens, and the first drawing draws
-// the few rows that reach the second screen's foot and not a whole chunk of them (`CHUNK_ROWS`)
-// that the reader would scroll past. happy-dom lays nothing out, so the list's box is given a
-// height from the rows it holds.
-test("the first drawing of tall entries draws the few rows that reach the second screen's foot, fewer than a chunk, and the rest arrive in chunks", async () => {
-  const count = 30;
-  // An entry at this height is one of eight that fill two screens.
-  const height = Math.ceil((2 * window.innerHeight) / 8);
-  // On `Element.prototype`, as this file's other cases spy it: a spy on `HTMLElement.prototype`
-  // left behind as its own property would hide theirs.
-  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: Element
-  ) {
-    return this.getAttribute("role") === "tree"
-      ? new DOMRect(0, 0, 800, this.querySelectorAll("[data-node-row]").length * height)
-      : new DOMRect();
-  });
-  const view = renderBody(manyEntries(count));
-  try {
-    const first = drawnRowIds(view).length;
-    expect(first, "the first drawing drew a chunk of rows or more").toBeLessThan(CHUNK_ROWS);
-    expect(
-      first * height,
-      "the first drawing ended short of the second screen's foot"
-    ).toBeGreaterThanOrEqual(2 * window.innerHeight);
-    expect(rowsPending(view), "the list did not say rows were still to come").toBe(true);
-    await waitFor(() => expect(drawnRowIds(view).length).toBe(3 * count));
-    await waitFor(() => expect(rowsPending(view)).toBe(false));
-  } finally {
-    view.unmount();
-    boxes.mockRestore();
-  }
-});
-
-// A chunk draws its own rows and no other: a row's words are drawn when its chunk comes, and once
-// more at most, for the names the page publishes after the list's first drawing - never again at
-// each chunk after it.
-test("a chunk draws the words of the rows it adds and of no row drawn before it", async () => {
-  const count = 30;
-  const drawn = spyOn(rowTexts, "RowText");
-  const view = renderBody(manyEntries(count));
-  try {
-    await waitFor(() => expect(rowsPending(view)).toBe(false));
-    expect(drawnRowIds(view).length).toBe(3 * count);
-    const times = new Map<string, number>();
-    for (const [props] of drawn.mock.calls) {
-      times.set(props.markdown, (times.get(props.markdown) ?? 0) + 1);
-    }
-    expect(times.size, "a row's words were not drawn").toBe(3 * count);
-    expect(
-      Math.max(...times.values()),
-      "a row's words were drawn again at a chunk after its own"
-    ).toBeLessThanOrEqual(2);
-  } finally {
-    view.unmount();
-    drawn.mockRestore();
-  }
-});
-
-// The entry an address names is drawn with every row before it in the first drawing, so the
-// landing finds its row and focuses it; the rows after it still come in chunks.
-test("an address naming an entry far down draws every row up to it in the first drawing, and focuses it", async () => {
-  const count = 30;
-  const view = renderBody(manyEntries(count), { reveal: D("y20") });
-  try {
-    const ids = drawnRowIds(view);
-    expect(
-      ids.includes(D("y20")),
-      "the first drawing did not draw the entry the address names"
-    ).toBe(true);
-    expect(ids.length, "the first drawing drew rows after the entry the address names").toBe(
-      2 * count + 20
-    );
-    expect(rowsPending(view), "the rows after the address's came at once").toBe(true);
-    await waitFor(() => expect(focusedRow(view)).toBe(D("y20")));
-  } finally {
-    view.unmount();
-  }
-});
-
-// A part the address names by its fixed fragment is drawn in the first drawing, with every row
-// before it and a first commit's rows below its first entry: its landing brings it to the
-// column's top once (`useGroupLanding`), and a page that ended under the part would stop that
-// scroll short, with the part lower down.
-test("an address naming a part far down draws its group in the first drawing, with a first commit's rows below its first entry, and lands on its first row", async () => {
-  const count = 100;
-  const view = renderBody(manyEntries(count), { group: "yours" });
-  try {
-    expect(
-      partDrawn(view, "yours"),
-      "the first drawing did not draw the part the address names"
-    ).toBe(true);
-    expect(
-      rowsOfPart(view, "yours").length,
-      "the first drawing drew other rows of the part than a first commit's worth from its first entry"
-    ).toBe(firstRowCount(window.innerHeight));
-    expect(rowsPending(view), "the rows after the part's came at once").toBe(true);
-    await waitFor(() => expect(focusedRow(view)).toBe(rowsOfPart(view, "yours")[0]));
-  } finally {
-    view.unmount();
-  }
-});
-
-// The foot is drawn after every entry above it, so an address that names it draws them all.
-test("an address naming the foot draws every row above it in the first drawing, and the foot", () => {
-  const count = 30;
-  const view = renderBody(manyEntries(count), { group: "agents" });
-  try {
-    expect(footDrawn(view), "the first drawing did not draw the foot the address names").toBe(true);
-    expect(drawnRowIds(view).length).toBe(3 * count);
-  } finally {
-    view.unmount();
-  }
-});
-
-// A press on a part's link in the header takes the reader to its group, which is drawn in the
-// press with every row before it and a first commit's rows below its first entry, as the address's
-// landing draws it.
-test("a press on the header's link to a part not drawn yet draws it with a first commit's rows below its first entry and lands on its first row", async () => {
-  const user = userEvent.setup();
-  const count = 100;
-  const view = renderBody(manyEntries(count));
-  try {
-    expect(partDrawn(view, "yours")).toBe(false);
-    const link = view.container.querySelector<HTMLElement>('[data-decisions-header-part="yours"]');
-    if (link === null) throw new Error("no header link for yours");
-    await user.click(link);
-    expect(partDrawn(view, "yours"), "the press did not draw the part").toBe(true);
-    expect(
-      rowsOfPart(view, "yours").length,
-      "the press drew fewer rows of the part than a first commit's worth from its first entry"
-    ).toBeGreaterThanOrEqual(firstRowCount(window.innerHeight));
-    await waitFor(() => expect(focusedRow(view)).toBe(rowsOfPart(view, "yours")[0]));
-  } finally {
-    view.unmount();
-  }
-});
-
-test("a press on the header's link to the foot draws every row above it and gives the foot's control the focus", async () => {
-  const user = userEvent.setup();
-  const count = 30;
-  const view = renderBody(manyEntries(count));
-  try {
-    expect(footDrawn(view)).toBe(false);
-    const link = view.container.querySelector<HTMLElement>('[data-decisions-header-part="agents"]');
-    if (link === null) throw new Error("no header link for the foot");
-    await user.click(link);
-    const control = footControlOf(view);
-    expect(footDrawn(view), "the press did not draw the foot").toBe(true);
-    expect(drawnRowIds(view).length).toBe(3 * count);
-    expect(document.activeElement === control, "the press did not focus the foot's control").toBe(
-      true
-    );
-  } finally {
-    view.unmount();
-  }
-});
-
-// A key that goes to the last row draws every row at once, in the key, and focuses that row.
-test("End draws every row at once and focuses the last one", async () => {
-  const user = userEvent.setup();
-  const count = 30;
-  const view = renderBody(manyEntries(count));
-  try {
-    act(() => rowOf(view, "q1").focus());
-    expect(
-      drawnRowIds(view).length,
-      "every row was drawn before the key: nothing came in chunks"
-    ).toBeLessThan(3 * count);
-    await user.keyboard("{End}");
-    expect(drawnRowIds(view).length, "End did not draw every row before it moved").toBe(3 * count);
-    expect(focusedRow(view), "End did not focus the last row").toBe(
-      rowsOfPart(view, "yours").at(-1)
-    );
-    expect(rowsPending(view), "rows were still to come after End drew them all").toBe(false);
-  } finally {
-    view.unmount();
-  }
-});
-
-test("j on the last row drawn so far moves to the row after it", async () => {
-  const user = userEvent.setup();
-  const count = 30;
-  const view = renderBody(manyEntries(count));
-  try {
-    const before = drawnRowIds(view);
-    expect(before.length, "every row was drawn before the key").toBeLessThan(3 * count);
-    const last = before.at(-1) ?? "";
-    act(() => rowOf(view, last).focus());
-    await user.keyboard("j");
-    expect(focusedRow(view), "j from the last row drawn did not go to the row after it").toBe(
-      drawnRowIds(view)[before.length]
-    );
-  } finally {
-    view.unmount();
-  }
-});
-
-// A list drawn before its entries arrive - the page's reads answered with none, or a read that
-// failed and then answered - has nothing to count when it opens; the entries that come afterwards
-// are drawn in chunks as well, and not whole in the one task the read answered in.
-test("entries that arrive after the body was drawn with none are drawn in chunks too", async () => {
-  const count = 30;
-  const { children, made } = manyEntries(count);
-  const view = renderBody({ children: [], made });
-  try {
-    expect(drawnRowIds(view).length).toBe(0);
-    view.again({ children });
-    expect(
-      drawnRowIds(view).length,
-      "the entries that arrived were drawn in other than the two screens' worth"
-    ).toBe(firstRowCount(window.innerHeight));
-    expect(rowsPending(view), "the list did not say rows were still to come").toBe(true);
-    await waitFor(() => expect(drawnRowIds(view).length).toBe(3 * count));
-    await waitFor(() => expect(rowsPending(view)).toBe(false));
-  } finally {
-    view.unmount();
-  }
-});
-
-/** A real cross-view move takes the Decisions body away. Back mounts a new body with no stop
- *  remembered in component state, so only the history record can supply its opening row. */
-function DecisionsAtEntry(props: ComponentProps<typeof DecisionsFilterBody>): ReactNode {
-  const { pathname, state } = useLocation();
-  return pathname.endsWith("/conversation") ? null : (
-    <DecisionsFilterBody {...props} readerRow={recordedRowOf(state)} />
-  );
-}
-
-test("Back from Conversation restores a deep Decisions row at its recorded top before the stage can focus row zero", async () => {
-  const user = userEvent.setup();
-  const history: ReaderEntry = {};
-  const grown = { by: 0 };
-  const selector = "[data-decisions-body] [data-node-row]";
-  const restore = readerColumn(selector, grown);
-  const view = renderBody(
-    manyEntries(40),
-    {},
-    { at: `/issues/${KEY}/decisions`, history, stage: true }
-  );
-  try {
-    await waitFor(() => expect(rowsPending(view)).toBe(false));
-    const ids = drawnRowIds(view);
-    const id = ids[90];
-    expect(id).toBeDefined();
-    act(() => rowOf(view, id).focus());
-    window.scrollTo(0, 1000 + 90 * 100 - 332);
-    await user.click(view.getByRole("link", { name: /^Conversation$/ }));
-    expect(view.container.querySelector(selector)).toBeNull();
-    const focused: string[] = [];
-    const heard = (event: FocusEvent) => {
-      const row = event.target instanceof Element ? event.target.closest("[data-node-row]") : null;
-      if (row !== null) focused.push(row.getAttribute("data-node-id") ?? "");
-    };
-    document.addEventListener("focusin", heard);
-    try {
-      grown.by = 2400;
-      await returnToReader(history, () => rowOf(view, id), 1000 + 90 * 100 - 332);
-      expect(drawnRowIds(view)).toContain(id);
-      expect(recordedRowOf(history.state)?.readerPlace).toMatchObject({ at: 90, top: 332 });
-      expect(rowOf(view, id).getBoundingClientRect().top).toBe(332);
-      expect(focused).not.toContain(ids[0]);
-    } finally {
-      document.removeEventListener("focusin", heard);
-    }
-  } finally {
-    view.unmount();
-    restore();
-    window.scrollTo(0, 0);
-  }
-});
-
-test("a Decisions header count records the outgoing row and top before drawing and placing its part", async () => {
-  const history: ReaderEntry = {};
-  const grown = {
-    // Drawing the destination part changes the outgoing row's geometry before any placement.
-    get by(): number {
-      return document.querySelector('[data-decisions-body] [data-group="yours"]') === null
-        ? 0
-        : 200;
-    },
-  };
-  const restore = readerColumn("[data-decisions-body] [data-node-row]", grown);
-  // In the stage, as the page draws a view, so the row the focus was last in is a view's row.
-  const view = renderBody(
-    manyEntries(100),
-    {},
-    { at: `/issues/${KEY}/decisions`, history, stage: true }
-  );
-  try {
-    const id = drawnRowIds(view)[0];
-    act(() => rowOf(view, id).focus());
-    window.scrollTo(0, 1000 - 332);
-    const link = view.container.querySelector('[data-decisions-header-part="yours"]');
-    expect(link).not.toBeNull();
-    await userEvent.setup().click(link as Element);
-    expect(history.address).toBe(`/issues/${KEY}/decisions#part-yours`);
-    await act(async () => {
-      await history.navigate?.(-1);
-    });
-    expect(recordedRowOf(history.state)).toMatchObject({
-      readerPlace: { at: 0, top: 332 },
-      readerRow: id,
-      readerTop: false,
-    });
-    expect(recordedRowOf(history.state)?.readerPlace?.drawings).toHaveLength(300);
-  } finally {
-    view.unmount();
-    restore();
-    window.scrollTo(0, 0);
-  }
 });

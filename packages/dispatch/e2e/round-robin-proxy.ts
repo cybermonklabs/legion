@@ -17,12 +17,6 @@
  *    browser context, websocket upgrades included. The header wins. Any other value of any of
  *    them is refused (400), never read as no pin. A pinned request takes no turn from the
  *    alternation.
- *  - A navigation carrying the cookie `dispatch-e2e-document=<file>` goes to its process as `/<file>`,
- *    its query kept, in place of the route it names: A30 serves the base's `index.html` that way,
- *    from a copy of it in A's dist, so one process serves both builds' documents. Only a
- *    navigation (`Sec-Fetch-Mode: navigate`) outside `/assets/`, `/api/`, `/auth/` and `/ws/` is
- *    rewritten; a websocket upgrade, an asset, an API call and a plain fetch are not. A value that
- *    is no bare `index.html` or `index-<name>.html` file name is refused (400), on any request.
  *  - An HTTP request whose path contains `/_test/` (a `DISPATCH_TEST_HOOKS` route: close every
  *    live socket, quiesce every document) goes to both processes whatever its pin, since each
  *    holds its own connections and rooms, or to the remaining process alone while the other is
@@ -48,7 +42,6 @@ import {
   type DispatchProcess,
   dispatchProcesses,
   isDispatchProcess,
-  pageDocumentCookie,
   pagePinCookie,
   processPinCookie,
   processPinHeader,
@@ -150,17 +143,6 @@ function isPageRequest(request: Request, pathname: string): boolean {
   );
 }
 
-/** The value of the first cookie of `request` named `name`, undefined when it has none. */
-function cookieOf(request: Request, name: string): string | undefined {
-  for (const pair of (request.headers.get("cookie") ?? "").split(";")) {
-    const separator = pair.indexOf("=");
-    if (separator !== -1 && pair.slice(0, separator).trim() === name) {
-      return pair.slice(separator + 1).trim();
-    }
-  }
-  return undefined;
-}
-
 /** The process `request` is pinned to, undefined when it names none, or the refusal of a pin
  *  that names no process: the header, else the cookie of the request's kind, else the context's
  *  cookie. Every pin cookie is read, so one of the other kind that names no process is refused
@@ -177,9 +159,13 @@ function pinOf(request: Request, pathname: string): DispatchProcess | undefined 
   const header = request.headers.get(processPinHeader);
   if (header !== null) return isDispatchProcess(header) ? header : refuse(processPinHeader, header);
   const cookies = new Map<string, DispatchProcess>();
-  for (const name of [processPinCookie, pagePinCookie, apiPinCookie]) {
-    const value = cookieOf(request, name);
-    if (value === undefined) continue;
+  for (const pair of (request.headers.get("cookie") ?? "").split(";")) {
+    const separator = pair.indexOf("=");
+    const name = separator === -1 ? "" : pair.slice(0, separator).trim();
+    if (![processPinCookie, pagePinCookie, apiPinCookie].includes(name) || cookies.has(name)) {
+      continue;
+    }
+    const value = pair.slice(separator + 1).trim();
     if (!isDispatchProcess(value)) return refuse(`cookie ${name}`, value);
     cookies.set(name, value);
   }
@@ -189,43 +175,14 @@ function pinOf(request: Request, pathname: string): DispatchProcess | undefined 
   );
 }
 
-/** A bare `index.html`, or `index-<name>.html`, the files of a dist's root that hold a page. */
-const DOCUMENT_FILE = /^index(-[a-z0-9]+)?\.html$/;
-
-/** The path `request` is served from in place of its own, when it is a navigation of a context
- *  that carries the document cookie: `/` and the cookie's file. Undefined when it carries none or is
- *  no navigation, or the refusal of a cookie that names no such file, on any request. */
-function documentOf(request: Request, pathname: string): string | undefined | Response {
-  const file = cookieOf(request, pageDocumentCookie);
-  if (file === undefined) return undefined;
-  if (!DOCUMENT_FILE.test(file)) {
-    return Response.json(
-      {
-        code: "E2E_DOCUMENT_UNKNOWN",
-        error: `cookie ${pageDocumentCookie} names ${JSON.stringify(file)}, which is no bare index*.html file name`,
-      },
-      { status: 400 }
-    );
-  }
-  const navigation =
-    request.headers.get("sec-fetch-mode") === "navigate" &&
-    !pathname.startsWith("/assets/") &&
-    isPageRequest(request, pathname);
-  return navigation ? `/${file}` : undefined;
-}
-
-/** Forwards `request` to `upstream`; where `document` is set it asks for that path in place of its
- *  own, the query kept. */
 async function forward(
   request: Request,
   upstream: DispatchProcess,
   headers: Headers,
-  body: ArrayBuffer | undefined,
-  document?: string
+  body: ArrayBuffer | undefined
 ): Promise<Response> {
   const { name, origin } = upstreams[upstream];
   const url = upstreamUrl(request, origin, false);
-  if (document !== undefined) url.pathname = document;
   requests.push({ method: request.method, path: `${url.pathname}${url.search}`, upstream });
   try {
     return await relayHttp(request, url, headers, body);
@@ -337,8 +294,6 @@ const listener = Bun.serve<RoundRobinSocket>({
     if (captureRum && pathname === "/api/v2/rum") return receiveRum(request);
     const pin = pinOf(request, pathname);
     if (pin instanceof Response) return pin;
-    const document = documentOf(request, pathname);
-    if (document instanceof Response) return document;
     const websocket = isWebSocketUpgrade(request);
     const headers = forwardedHeaders(request.headers, websocket);
     headers.delete(processPinHeader);
@@ -363,7 +318,7 @@ const listener = Bun.serve<RoundRobinSocket>({
     if (!pathname.includes("/_test/")) {
       const target = chooseTarget("http", pin);
       if (target === undefined) return noProcessRunning();
-      return forward(request, target, headers, body, document);
+      return forward(request, target, headers, body);
     }
     const targets = runningProcesses();
     if (targets.length === 0) return noProcessRunning();

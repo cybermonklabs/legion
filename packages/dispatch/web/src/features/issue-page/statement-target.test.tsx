@@ -74,6 +74,7 @@ function PageBody({ held, root }: { held: { writer?: OutlineWriter }; root: Tree
       artifacts={new Map()}
       context={new Set()}
       emptyLine="Nothing here."
+      filtering={false}
       focusReveal={false}
       holdsEscape={false}
       isClosed={false}

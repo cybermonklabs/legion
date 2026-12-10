@@ -21,9 +21,9 @@ import (
 // them, which the bound of 200 ms is on. The bound is a time, which the race detector stretches,
 // so this file is out of the race build, and envoy-go-race-impossible's step "Test what the race
 // build cannot run at all or at full size" runs it, on the Postgres its step "Start a Postgres
-// that preloads pg_stat_statements" starts (ci_job_reads.py derives the test step's -run list from
-// this tag). The test holds no time: c-both-forms' step holds the bound, on the median of three
-// build Jobs' readings.
+// that preloads pg_stat_statements" starts (go_name_lists.py holds that a plain unit runs it).
+// The test holds no time: c-both-forms' step holds the bound, on the median of three build Jobs'
+// readings.
 const (
 	prioritiesReadReads    = 200
 	prioritiesReadQuantile = 0.9
@@ -63,10 +63,9 @@ const (
 // events_issue_key_seq_key in the read's plans (prioritiesStatementPlan.eventProbes). fields and
 // pair say where the form's statement takes its member issues' fields and their newest-event pair
 // from, priority_members or issues, as a write of them onto priority_members alone shows
-// (prioritiesReadSources). The seed ran both fills of priority_members, so this is the steady
-// state: the test fails where a form sends other than 2 statements in 2 round trips, where it
-// probes an event, and where it takes a member issue's fields or its pair from anything but
-// priority_members.
+// (prioritiesReadSources). This is the steady state: the test fails where a form sends other than
+// 2 statements in 2 round trips, where it probes an event, and where it takes a member issue's
+// fields or its pair from anything but priority_members.
 //
 // Last, it holds each form's own statement to the two plans reading alike, the rule this read is
 // held under wherever its plans are read (planBuffersRatio), which this test holds for the

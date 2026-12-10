@@ -12,19 +12,20 @@ import type { TextSource } from "../../refs/text-references";
 import { askIdOf } from "../decisions-filter/decisions-parts";
 import { drawnLine, firstLineOf, firstSentenceLength } from "../first-line";
 import { firstBlockWordsRaw, isStatement, lineWordsRaw, type TreeNode } from "../issue-tree";
+import { chipWords } from "../node-row-chip";
 import { type LineNames, referenceStandIns } from "../one-line";
 import { isReader, type NodeState, type NodeType, type StatementState } from "../page-words";
 import { nodesInOrder } from "../tree-keys";
-import { type StatementStanding, statementStandings } from "../verification-filter/statement-state";
+import { statementStandings } from "../verification-filter/statement-state";
 
 /**
  * What decided each statement of the Spec filter, and the mark each statement carries (R5, R17,
  * R22, R35).
  *
- * The Spec view draws each statement with the decisions that shaped it, each as one line under
- * the statement's words, in the words it came from (R5, design part 5.2). This module is that
- * reading of the tree, and nothing else: it is pure, holds no React and makes no request, so the
- * body (`SpecFilterBody.tsx`) and the unit tests read one model.
+ * The Spec filter draws two columns: the statements, and beside each run of statements one
+ * decision shaped, that decision in the words it came from (R5). This module is that reading of
+ * the tree, and nothing else: it is pure, holds no React and makes no request, so the body
+ * (`SpecFilterBody.tsx`) and the unit tests read one model.
  *
  * What a statement's decisions are, in the order they are drawn:
  *
@@ -77,8 +78,8 @@ import { type StatementStanding, statementStandings } from "../verification-filt
  * `unsure`; the level and the reason arrive with the work that adds them to that read.
  */
 
-/** Whose words a decision came from, which its line opens with (`SpecFilterBody.tsx`'s
- *  `SAID_WORDS`): the reader's own, another person's, or an agent's. */
+/** Whose words a run of statements came from, which the column's heading says: the reader's own,
+ *  another person's, or an agent's. */
 export type SpecSaid = "agent" | "person" | "you";
 
 /** The mark at the right of a statement's row: how its checks stand, each at the commit the
@@ -86,21 +87,16 @@ export type SpecSaid = "agent" | "person" | "you";
  *  (R10, R17). */
 export type SpecMark = StatementState | "no_check";
 
-/** The mark a statement carries (R10, R17): that no check serves it, where its gaps say so or it
- *  carries none, else how its checks stand (`standing`, `statementStandings`). The Spec filter's
- *  rows and its index (`spec-index.ts`) read this one rule. */
-export function statementMark(node: TreeNode, standing: StatementStanding | undefined): SpecMark {
-  return node.gaps.includes("no_check") || standing === undefined || !standing.covered
-    ? "no_check"
-    : standing.state;
-}
-
-/** The decision that shaped a run of statements, as its line under each of them draws it (R5). */
+/** The decision that shaped a run of statements, as the left column draws it (R5). */
 export interface SpecDecision {
   /** When it was decided: the person's answer's time, or the decision's last change. */
   readonly at?: string;
   /** Who decided it, where the model holds an author. */
   readonly by?: Actor;
+  /** How a line names the decision among others, after "informed by": its quote cut to a chip's
+   *  length as a chip names its target (`chipWords`), cut with each reference it cites unnamed
+   *  and each named after the cut (`referenceStandIns`), so the cut never falls inside a name. */
+  readonly chip: string;
   /** The options a person chose, in the ask's own words with each reference they cite named
    *  (`referenceStandIns`); empty where they chose none. */
   readonly chose: readonly string[];
@@ -125,12 +121,6 @@ export interface SpecDecision {
   /** The node's own `dispatch://` address, which the link to the whole of it follows. */
   readonly reference?: string;
   readonly said: SpecSaid;
-  /** An agent's decision's text's first sentence, word for word, read from the words under its
-   *  own heading (`quote` names the decision by that heading), with each reference named
-   *  (`underHeading`, design part 5.2): today's decisions read holds no reason of an agent's apart
-   *  from these words. Absent for a person's, for a text that opens with no heading, whose first
-   *  line the quote is already, and where the text holds no words under its heading. */
-  readonly sentence?: string;
   /** How the decision stands with the reader, where the model gives it a state. */
   readonly state?: NodeState;
   /** What the node is: the ask whose answer this is, or the decision. */
@@ -164,18 +154,19 @@ export interface SpecStatement {
   readonly node: TreeNode;
 }
 
-/** One run of statements that one decision shaped (R5), each of which draws that decision's
- *  line. */
+/** One run of statements that one decision shaped, which the bracket in the left column ties
+ *  together (R5: "the same decision stands in a column beside the statements it shaped"). */
 export interface SpecRun {
   /** The decision that shaped every statement of the run; absent where none did (R35), and
    *  where the one that did is a person's whose answer the asks read has not brought yet. Such a
-   *  run is that decision's all the same, and draws no decision's line, as no statement does
-   *  until what decided each statement is held (`SpecFilterBody.tsx`'s `decidedHeld`). */
+   *  run is that decision's all the same, and its cell says nothing, as every cell with no
+   *  decision does until what decided each statement is held (`SpecFilterBody.tsx`'s
+   *  `decidedHeld`). */
   readonly decision?: SpecDecision;
   readonly statements: readonly SpecStatement[];
 }
 
-/** One of a statement's ties as the runs are built: the decision as its line draws it, the
+/** One of a statement's ties as the runs are built: the decision as the column draws it, the
  *  key the runs are split by, and whether the statement changed after the decision named it
  *  (`changed_since_tie`). A person's decision whose answer the asks read has not brought yet keeps
  *  its place by its reference, with no decision drawn for it until the read is in. The answered
@@ -295,6 +286,7 @@ export function specDecidedBy({
       ...(shaped.get(node.id) ?? []).filter((tie) => tie.key !== under?.id),
     ];
     const head = ties.at(0);
+    const standing = standings.get(node.id);
     const statement: SpecStatement = {
       alsoShapedBy: ties
         .slice(1)
@@ -302,7 +294,10 @@ export function specDecidedBy({
       // Only the tie of the decision the run is headed by, which the line under the statement
       // names; the answered question it hangs under carries no `changed`, having no tie.
       changedSince: head?.decision !== undefined && head.changed === true,
-      mark: statementMark(node, standings.get(node.id)),
+      mark:
+        node.gaps.includes("no_check") || standing === undefined || !standing.covered
+          ? "no_check"
+          : standing.state,
       node,
     };
     const fresh = {
@@ -342,7 +337,7 @@ export function firstSentenceOf(text: string): string {
  *  `decisions-filter/decisions-parts.ts`'s `placements`, which reads each node's parent line as
  *  well (`issue-tree.ts`'s `parentLineOf`): the Spec view reads a parent's line by its own rule
  *  (`parentOf`), so this walks the nodes alone. */
-export function nodesById(root: TreeNode): ReadonlyMap<string, TreeNode> {
+function nodesById(root: TreeNode): ReadonlyMap<string, TreeNode> {
   const nodes = new Map<string, TreeNode>();
   const walk = (node: TreeNode): void => {
     if (!nodes.has(node.id)) nodes.set(node.id, node);
@@ -420,7 +415,7 @@ function tieOf(decision: SpecDecision): Tie {
   return { decision, key: decision.id };
 }
 
-/** One decision as its line draws it: a person's by the answer they gave, an agent's by its
+/** One decision as the column draws it: a person's by the answer they gave, an agent's by its
  *  own words. */
 function decisionOf(
   decision: DecisionEntry,
@@ -442,7 +437,7 @@ function decisionOf(
   }
 ): SpecDecision {
   const node = nodes.get(nodeIdOf(decision.ref) ?? "");
-  // A person's decision is their answer to a question, so the words its line quotes are the
+  // A person's decision is their answer to a question, so the words the column quotes are the
   // answer's own and never a restatement of them (R4): an entry naming an answered ask of this
   // issue (`personDecisionAsk`) is drawn by that ask's answer in the tree.
   const askId = personDecisionAsk(decision);
@@ -466,27 +461,20 @@ function decisionOf(
   // node's, with none of the symbols the cell draws as formatting. A decision the tree holds no
   // node for is read from its own text and its reading in the same way.
   const words = lineWordsRaw(node ?? { text: own.text, tree: own.tree });
-  // The quote is cut from the stood-in line before its references are named, so no cut falls
-  // inside a word of a name.
+  // The quote and the name a line gives it among others are cut from the one stood-in line, each
+  // before its references are named, so no cut falls inside a word of a name.
   const references = referenceStandIns(lineNames);
   const line = drawnLine(firstLineOf(references.standIn(words)));
-  // The text's first sentence is its words', under the heading the decision's own content opens
-  // with, which the quote names it by: read from the decision's own reading (`decisionContent`),
-  // as stored where the read sent none. A text that opens with no heading is quoted by its own
-  // first line already.
-  const body = underHeading(own.tree ?? storedReading(own.text, decision));
-  const sentence =
-    body === undefined ? "" : firstSentenceOf(references.standIn(firstBlockWordsRaw(body)));
   return {
     ...(at === undefined ? {} : { at }),
     ...(node?.author === undefined ? {} : { by: node.author }),
+    chip: references.named(chipWords(line)),
     chose: [],
     id: node?.id ?? decision.ref,
     ...(node === undefined ? {} : { node: node.id }),
     quote: references.named(line),
     reference: decision.ref,
     said: "agent",
-    ...(sentence === "" ? {} : { sentence: references.named(sentence) }),
     ...(node?.state === undefined ? {} : { state: node.state }),
     type: "decision",
     unsure: decision.uncertainty === "high",
@@ -498,19 +486,10 @@ function decisionOf(
   };
 }
 
-/** `reading` without the heading it opens with, where it opens with one: a decision's own
- *  content (`decisionContent`) opens with the heading that names it, and its words stand under
- *  it. Undefined where it opens with none. */
-function underHeading(reading: DisplayTree): DisplayTree | undefined {
-  const content = Array.isArray(reading.content) ? reading.content : [];
-  return content[0]?.type === "heading" ? { ...reading, content: content.slice(1) } : undefined;
-}
-
-/** A person's answer to `ask` as the decision's line draws it: the first sentence of the words
- *  it opens with (`firstBlockWordsRaw`) with each reference named, or the options they chose
- *  where they wrote none (R5), with the whole answer as stored wherever it is not what the quote
- *  draws, and the question's own first sentence whole, cut by the same rule
- *  (`namedFirstSentence`). */
+/** A person's answer to `ask` as the column draws it: the first sentence of the words it opens
+ *  with (`firstBlockWordsRaw`) with each reference named, or the options they chose where they
+ *  wrote none (R5), with the whole answer as stored wherever it is not what the quote draws, and
+ *  the question's own first sentence whole, cut by the same rule (`namedFirstSentence`). */
 function answerDecision(
   ask: TreeNode,
   answer: NonNullable<TreeNode["answer"]>,
@@ -527,8 +506,9 @@ function answerDecision(
   const words = firstBlockWordsRaw(storedReading(answer.text, answer));
   const written = firstSentenceOf(references.standIn(words));
   // An option's label is a plain line too, so each reference it cites is named as the quote
-  // names one, wherever the options are drawn: the quote and the line of what was chosen. The
-  // quote is cut from the stood-in line before its references are named.
+  // names one, wherever the options are drawn: the quote, the cell's line of what was chosen,
+  // each line naming the decision. The quote and the name a line gives it among others are cut
+  // from the one stood-in line, each before its references are named.
   const labels = answer.selected.map((label) => references.standIn(label));
   const line = written === "" ? labels.join(", ") : written;
   const quote = references.named(line);
@@ -536,6 +516,7 @@ function answerDecision(
   return {
     at: answer.at,
     by: answer.by,
+    chip: references.named(chipWords(line)),
     chose: labels.map((label) => references.named(label)),
     id: ask.id,
     question: namedFirstSentence(lineWordsRaw(ask), lineNames),

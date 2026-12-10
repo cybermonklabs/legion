@@ -4,8 +4,6 @@ import {
   forcedColorsPressedOutline,
   pageComposer,
   pageComposerControl,
-  pageControlHeight,
-  pageControlHitArea,
   pageFailedText,
   pageHairBg,
   pageHairBorder,
@@ -43,14 +41,10 @@ type ChipTone = "neutral" | keyof typeof askBlockPill;
 type ChipSize = ControlSize | "narrow-or-short";
 
 /** One of the issue page's own shapes, which a host inside `NoTooltips` may pick in place of
- *  `Chip`'s own: the page's pill (the prototype's chip), a part of the page's segmented control
- *  (`ChipSegments`), or its composer's kind chip (`theme/classes.ts`'s `pageComposer`), smaller,
- *  outlined in the kind's colour at rest and filled with it while pressed, and on a phone drawn
- *  only while the box holds the caret. */
-type ChipPageShape =
-  | "pill"
-  | "segment"
-  | { readonly composerKind: keyof typeof pageComposer.chipOn };
+ *  `Chip`'s own: the page's pill (the prototype's chip), or its composer's kind chip
+ *  (`theme/classes.ts`'s `pageComposer`), smaller, outlined in the kind's colour at rest and
+ *  filled with it while pressed, and on a phone drawn only while the box holds the caret. */
+type ChipPageShape = "pill" | { readonly composerKind: keyof typeof pageComposer.chipOn };
 
 /** What a chip of `Chip`'s own shape or the page's pill says by its colours: selected, its tone;
  *  else whether it warns or rests. */
@@ -104,51 +98,14 @@ const pageChipColours: Record<ChipLook, string> = {
  *  where the chip warns; selected, its ink, or the page's colour of its tone. */
 const pagePillShape = `max-w-full rounded-full border px-3 py-0.5 text-sm leading-5 font-semibold ${focusVisibleRing} ${forcedColorsPressedOutline}`;
 
-/** One part of the page's segmented control, which stands in its frame (`ChipSegments`):
- *  borderless, the frame being its border, at the page's control height with its hit area by
- *  touch (design part 4), in the page's type and focus ring. */
-const pageSegmentShape = `inline-flex items-center rounded-full px-3 text-sm leading-5 font-semibold ${pageControlHeight} ${pageControlHitArea} ${focusVisibleRing}`;
-
 /** The class of the page's shape a host picks: the page's pill, in `colours`, the page's colours
- *  of the chip's look; a part of the segmented control, filled with the page's ink while pressed
- *  and in its muted words at rest, whatever its tone and whether it warns, since the part that is
- *  on is all it says; or the composer's kind chip, in its kind's colours at rest or pressed
+ *  of the chip's look, or the composer's kind chip, in its kind's colours at rest or pressed
  *  whatever the chip's tone and whether it warns, since its kind is its tone, and whose words
  *  `pageComposerControl` centres in the box's 24 px target (`styles.css`). */
 function pageShapeClass(shape: ChipPageShape, colours: string, selected: boolean): string {
   if (shape === "pill") return `${pagePillShape} ${colours}`;
-  if (shape === "segment") return `${pageSegmentShape} ${selected ? pageInkFill : pageMutedText}`;
   const kindColours = selected ? pageComposer.chipOn : pageComposer.chipOff;
   return `${pageComposer.chip} ${pageComposerControl} ${kindColours[shape.composerKind]}`;
-}
-
-/**
- * The frame of the issue page's segmented control: the parts of one control side by side in one
- * rounded frame of the page's hairline on its paper, each part a `Chip` of the segmented shape
- * (`pageShape="segment"`), borderless inside it, the part that is on filled with the page's ink
- * (Plan's Chart and Steps, design part 5.5). It is a group named by `aria-label`, and carries the
- * host's `hooks` (`data-plan-switch`).
- */
-export function ChipSegments({
-  "aria-label": ariaLabel,
-  children,
-  hooks,
-}: {
-  "aria-label": string;
-  children: ReactNode;
-  hooks?: { readonly [name: `data-${string}`]: string };
-}): ReactNode {
-  return (
-    // biome-ignore lint/a11y/useSemanticElements: the parts of one control; a fieldset would draw a frame of its own over the control's.
-    <div
-      {...hooks}
-      aria-label={ariaLabel}
-      className={`inline-flex shrink-0 rounded-full border ${pageHairBorder} ${pagePaperBg}`}
-      role="group"
-    >
-      {children}
-    </div>
-  );
 }
 
 /**
@@ -167,22 +124,19 @@ export function ChipSegments({
  * outside `NoTooltips` the host can pass the whole text as `title`, or the host has them wrap
  * (`wraps`), where the host's `title` is not drawn. Inside `NoTooltips` the host may pick one of
  * the issue page's own shapes instead (`pageShape`): the page's pill, with the page's padding and
- * type and its words wrapping; a part of the page's segmented control (`"segment"`), one of the
- * borderless parts that stand side by side in one frame (`ChipSegments`), its word the button's
- * own text; or the composer's kind chip. `Chip`'s own shape and the pill are never wider than
- * their row; a part and the composer's kind chip have no such bound.
+ * type and its words wrapping, or the composer's kind chip. `Chip`'s own shape and the pill are
+ * never wider than their row; the composer's kind chip has no such bound.
  *
  * Its colours are the page's inside `NoTooltips`, chosen by the page's context as `SearchBox`
  * chooses `pageField`, and `main`'s elsewhere; inside `NoTooltips` it draws no title either.
  * `warns` draws the words of a value the host's act leaves out in the danger colour, the page's
  * failed red inside `NoTooltips`, on the page's pill as on `Chip`'s own shape, and selected the
- * pill takes the colour of its `tone` as that shape does. A part of the segmented control and the
- * composer's kind chip keep colours of their own, whatever the `tone` and `warns`: a part's ink
- * while pressed and the page's muted words at rest, the kind chip its kind's, its kind being its
- * tone. A chip that opens a panel - the control row's `+N more` - says so (`aria-expanded`,
- * `aria-haspopup`) and hands the panel its button as the anchor (`ref`). `hooks` are the host's
- * own `data-*` attributes, which its checks find it by (`data-verification-chip`,
- * `data-plan-view`, `data-composer-kind`); the chip's `data-control` stays its own.
+ * pill takes the colour of its `tone` as that shape does. The composer's kind chip keeps the
+ * colours of its kind, whatever the `tone` and `warns`: its kind is its tone. A chip that opens a
+ * panel - the control row's `+N more` - says so (`aria-expanded`, `aria-haspopup`) and hands the
+ * panel its button as the anchor (`ref`). `hooks` are the host's own `data-*` attributes, which
+ * its checks find it by (`data-verification-chip`, `data-plan-view`, `data-composer-kind`); the
+ * chip's `data-control` stays its own.
  */
 export function Chip({
   "aria-disabled": ariaDisabled,
@@ -249,10 +203,9 @@ export function Chip({
     >
       {shape === undefined && !wraps ? (
         <TruncatedText title={tooltips ? title : undefined}>{children}</TruncatedText>
-      ) : typeof shape === "object" || shape === "segment" ? (
+      ) : typeof shape === "object" ? (
         // The composer's kind chip spaces its glyph and its word with its own `gap-1`, so they
-        // stay two items of its row; a part of the segmented control draws its word as the
-        // button's own text.
+        // stay two items of its row.
         children
       ) : (
         <span className="min-w-0 [overflow-wrap:anywhere]">{children}</span>

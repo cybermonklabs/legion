@@ -7,10 +7,11 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useContext, useEffect, useMemo, useSyncExternalStore } from "react";
 
 import { api, isAgentListRefilling } from "../../api/client";
 import type { Agent } from "../../api/types";
+import { ReferenceReadsHeld } from "./reference-reads-held";
 
 /**
  * The agent registry (`GET /api/v1/agents`: the sessions the Envoy listener lists, as of
@@ -92,20 +93,14 @@ export function registeredAgent(
   return agents === undefined ? undefined : registryLookup(agents).byId.get(sessionId);
 }
 
-/** A listed session's title as the registry gives it: trimmed, and undefined where blank, which
- *  names nobody. */
-function nonBlankTitle(title: string | undefined): string | undefined {
-  const trimmed = title?.trim();
-  return trimmed === undefined || trimmed === "" ? undefined : trimmed;
-}
-
 /** The title the registry response `agents` gives `sessionId`, trimmed: undefined for a session
  *  it does not list or lists with a blank title, which names nobody. */
 export function registeredTitle(
   agents: readonly Agent[] | undefined,
   sessionId: string
 ): string | undefined {
-  return nonBlankTitle(registeredAgent(agents, sessionId)?.title);
+  const title = registeredAgent(agents, sessionId)?.title.trim();
+  return title === undefined || title === "" ? undefined : title;
 }
 
 let pollingReaders = 0;
@@ -263,14 +258,22 @@ export interface AgentRegistry {
  * agent's name in many places, and each of them would ask a failed registry again with every
  * try the dashboard's retry rule allows, where the poller's own interval already asks it again
  * every 15 s.
+ *
+ * Under a hold (`ReferenceReadsHeld`: a card far off the screen in a long list) the reader stays
+ * unsubscribed and keeps the poller off: it reads the list the cache holds as it renders, and
+ * follows the list again once the hold ends. Every byline's `AgentName` and every
+ * `useAgentText` of a card reads it, so on the largest issue's Conversation each answer of the
+ * list would draw every name of a thousand cards again, in one task.
  */
 export function useAgentRegistry(enabled: boolean): AgentRegistry {
-  useRegistryPolling(enabled);
+  const held = useContext(ReferenceReadsHeld);
+  useRegistryPolling(enabled && !held);
   const { data, error, errorUpdateCount, status } = useQuery({
     ...agentsQuery(),
     enabled,
     refetchOnMount: false,
     retryOnMount: false,
+    subscribed: !held,
   });
   const agents = data ?? EMPTY_AGENTS;
   const lookup = registryLookup(agents);
@@ -305,48 +308,4 @@ export function useAgentRegistry(enabled: boolean): AgentRegistry {
     }),
     [agents, isError, known, lookup, refilling]
   );
-}
-
-/** What a reader that names agents takes of the registry: its titles alone, so that it does not
- *  draw again for what a heartbeat changes (`useRegistryTitles`). */
-export type RegistryTitles = Pick<AgentRegistry, "title" | "titles">;
-
-/** Each listed session's id and title, in the response's order: a plain array, which TanStack's
- *  structural sharing keeps the previous reference of while the ids and titles are the same. */
-type TitlePairs = readonly (readonly [sessionId: string, title: string])[];
-
-const NO_TITLE_PAIRS: TitlePairs = [];
-const titleLookups = new WeakMap<TitlePairs, RegistryTitles>();
-
-function selectTitlePairs(agents: Agent[]): TitlePairs {
-  return agents.map((agent) => [agent.session_id, agent.title] as const);
-}
-
-/** The titles lookup for one selected array, built once and shared by every reader of it. */
-function registryTitles(pairs: TitlePairs): RegistryTitles {
-  let lookup = titleLookups.get(pairs);
-  if (lookup === undefined) {
-    const titles: ReadonlyMap<string, string> = new Map(pairs);
-    lookup = { title: (sessionId) => nonBlankTitle(titles.get(sessionId)), titles };
-    titleLookups.set(pairs, lookup);
-  }
-  return lookup;
-}
-
-/**
- * The registry's titles, for a reader that names agents and draws no state or `lastSeen`: what
- * `useAgentRegistry(false)` gives for `title` and `titles`, read the same way (the cache's data,
- * never fetched or registered with the poller), but the object it returns changes only with a
- * listed session's id or title, not with the heartbeats (`last_seen`, `state`) that change the
- * data of every poll. It reads `data` alone, so nothing else of the query draws a reader again.
- */
-export function useRegistryTitles(): RegistryTitles {
-  const { data } = useQuery({
-    ...agentsQuery(),
-    enabled: false,
-    refetchOnMount: false,
-    retryOnMount: false,
-    select: selectTitlePairs,
-  });
-  return registryTitles(data ?? NO_TITLE_PAIRS);
 }

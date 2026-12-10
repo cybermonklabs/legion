@@ -1,44 +1,21 @@
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import type { CommentThreadPage } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-import type { ReactNode } from "react";
-import { MemoryRouter, useLocation } from "react-router-dom";
 
-import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
+import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
-import { api } from "../../../api/client";
-import type { MyRepliesResponse } from "../../../api/types";
-import { dashboardRepliesQuery, isDaemon } from "../../dashboard/useWaitingItems";
-import { parseIssuePath } from "../../refs/page-routes";
-import {
-  ANSWER_LINES,
-  CONTROL_LABELS,
-  EMPTY_STATE_LINES,
-  FILTER_SIGNAL_WORDS,
-  THREADS_WORDS,
-} from "../page-words";
-import { ProvidersSlot } from "../slots/providers";
-import { StageSlot } from "../slots/stage";
-import { AppProviders, stubReads } from "../slots/stage-fixtures";
-import { ViewRowSlot } from "../slots/view-row";
+import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
+import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsBareBody from "./fixtures/comments-bare.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
-import repliesUnreadBody from "./fixtures/replies-unread.json";
 import { commentThreadsQuery, messageThreadsQuery, threadEventsQuery } from "./thread-reads";
-import {
-  answerThreads,
-  drawThreads,
-  ISSUE,
-  KEY,
-  stubWindow,
-  threadsAt,
-} from "./threads-view-fixture";
+import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
 
 /**
  * The Threads view over the server's answers captured at the stack base (`fixtures/README.md`),
@@ -251,133 +228,6 @@ describe("load, failure, an older build and empty", () => {
       expect(sent.agents).toBe(1);
     } finally {
       drawn.done();
-      window.restore();
-    }
-  });
-});
-
-/** The page's view row over its stage at the address the router holds, under the page's own
- *  providers, as the page's root draws them (`IssueOutlinePage.tsx`). */
-function Page(): ReactNode {
-  const { pathname, search } = useLocation();
-  const route = parseIssuePath(pathname, search);
-  if (route === undefined) throw new Error(`${pathname} names no route`);
-  return (
-    <ProvidersSlot issue={ISSUE} route={route}>
-      <ViewRowSlot issue={ISSUE} route={route} />
-      <StageSlot issue={ISSUE} route={route} />
-    </ProvidersSlot>
-  );
-}
-
-// Root R37, version 194: Threads' view draws one header line at its top, "N with new replies to
-// you", from the number of the rows of Waiting on me that the Threads control of the view row
-// draws (`useWaitingRead`, one read for both). The words left the control, which draws its name
-// and its count alone. Like the control, the header draws no count at 0.
-describe("the header line (root R37, version 194)", () => {
-  const header = () => document.querySelector("[data-view-header]");
-
-  test("Threads draws one line of the number of the reader's unread threads that wait on them, in words with their unit, over the two columns", async () => {
-    const window = stubWindow(DESKTOP_WIDTH);
-    answerThreads();
-    const drawn = drawThreads(listPath);
-    try {
-      // The captured read holds six unread threads, one of them the Legion daemon's, which
-      // Waiting on me leaves out.
-      expect(repliesUnreadBody.rows).toHaveLength(6);
-      await waitFor(() =>
-        expect(header()?.textContent, "Threads drew no header line").toBe(
-          `5 ${FILTER_SIGNAL_WORDS.new_replies}`
-        )
-      );
-      expect(document.querySelectorAll("[data-view-header]")).toHaveLength(1);
-      await waitFor(() => expect(rows().length, "the list draws no row").toBeGreaterThan(0));
-      expect(
-        (header()?.compareDocumentPosition(list() ?? document.body) ?? 0) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-        "the header is not above the list"
-      ).not.toBe(0);
-    } finally {
-      drawn.done();
-      window.restore();
-    }
-  });
-
-  test("Threads draws no header line where no thread waits on the reader", async () => {
-    const window = stubWindow(DESKTOP_WIDTH);
-    answerThreads();
-    answerRequests(
-      http.get("/api/v1/me/replies", () =>
-        Response.json({ ...repliesUnreadBody, rows: [], total: 0 })
-      )
-    );
-    const drawn = drawThreads(listPath);
-    try {
-      await waitFor(() => expect(rows().length, "the list draws no row").toBeGreaterThan(0));
-      await waitFor(() => expect(drawn.client.isFetching(), "a read is still out").toBe(0));
-      expect(header(), "Threads drew a header line at 0").toBeNull();
-    } finally {
-      drawn.done();
-      window.restore();
-    }
-  });
-
-  // The page's one watcher of the waiting read (`WaitingReadProvider`), which the page's providers
-  // draw over the view row and the stage, answers both the Threads control and the header line:
-  // the two draw one number, and still do as the read answers another, and the header line opens
-  // no watcher of its own, whose options, setup and first result a press of Threads paid for.
-  // Threads' list keeps its own, which reads Waiting on me's rows and not their number alone
-  // (`useThreadLists`).
-  test("the header line and the view row's Threads control draw one count, from the page's one watcher of the read", async () => {
-    const window = stubWindow(DESKTOP_WIDTH);
-    const stubs = [...stubReads(), spyOn(api, "listAgents").mockResolvedValue([])];
-    answerThreads();
-    const client = signedInAsReader(newQueryClient());
-    const view = render(
-      <MemoryRouter initialEntries={[listPath]}>
-        <AppProviders client={client}>
-          <Page />
-        </AppProviders>
-      </MemoryRouter>
-    );
-    // The header line's words and the Threads control's count, as the page draws them now.
-    const counts = () => [
-      header()?.textContent,
-      view.container.querySelector('[data-preset-count="threads"]')?.textContent,
-    ];
-    try {
-      await waitFor(() =>
-        expect(counts(), "the header line and the Threads control drew no count").toEqual([
-          `5 ${FILTER_SIGNAL_WORDS.new_replies}`,
-          "5",
-        ])
-      );
-      expect(
-        client
-          .getQueryCache()
-          .find({ exact: true, queryKey: dashboardRepliesQuery(KEY).queryKey })
-          ?.getObserversCount(),
-        "the waiting read has a watcher beside the page's one and the list's own"
-      ).toBe(2);
-      // The read answers again with two of the threads that wait on the reader.
-      const unread = repliesUnreadBody as unknown as MyRepliesResponse;
-      const waiting = (unread.rows ?? []).filter(
-        (row) => !isDaemon(row.root_author, ISSUE.project)
-      );
-      act(() => {
-        client.setQueryData(dashboardRepliesQuery(KEY).queryKey, {
-          ...unread,
-          rows: waiting.slice(0, 2),
-          total: 2,
-        });
-      });
-      expect(counts(), "the header line and the Threads control drew two numbers").toEqual([
-        `2 ${FILTER_SIGNAL_WORDS.new_replies}`,
-        "2",
-      ]);
-    } finally {
-      view.unmount();
-      for (const stub of stubs) stub.mockRestore();
       window.restore();
     }
   });

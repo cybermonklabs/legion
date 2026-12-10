@@ -7,8 +7,8 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
-  useState,
 } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 
 import { dispatchOrigins } from "../../api/origins";
 import type { DisplayTree } from "../../api/types";
@@ -29,7 +29,6 @@ import { joinSplitLinks } from "./joined-links";
 import { documentWord } from "./node-row-chip";
 import { authorText } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
-import { useWriteEntry } from "./readers-row-record";
 import {
   drawnRowReferences,
   knownIssueKeys,
@@ -37,6 +36,7 @@ import {
   type RowReferenceNaming,
   rowReferenceNames,
   rowReferences,
+  rowReferenceWords,
 } from "./row-references";
 import { titleReading } from "./statement-rules";
 
@@ -99,6 +99,7 @@ import { titleReading } from "./statement-rules";
 export function RowText({
   focused = false,
   markdown,
+  onRedrawn,
   source,
   tabStops = false,
   tree,
@@ -109,6 +110,10 @@ export function RowText({
   focused?: boolean;
   /** The text as stored: parsed on the page where `tree` is absent. */
   markdown: string;
+  /** Called once the words the text draws change after they were first drawn - a reference
+   *  takes the name that came to it - so the row measures its cut again, as it does for words of
+   *  another value (`NodeRow.tsx`'s `useClamp`). */
+  onRedrawn?: () => void;
   /** The record the text is (`MarkdownBody`'s `source`). */
   source?: TextSource;
   /** Whether the controls inside the text keep their place in the tab order: false in the
@@ -118,11 +123,18 @@ export function RowText({
   tree?: DisplayTree;
 }): ReactNode {
   return tree === undefined ? (
-    <ParsedText focused={focused} markdown={markdown} source={source} tabStops={tabStops} />
+    <ParsedText
+      focused={focused}
+      markdown={markdown}
+      onRedrawn={onRedrawn}
+      source={source}
+      tabStops={tabStops}
+    />
   ) : (
     <DrawnText
       focused={focused}
       markdown={markdown}
+      onRedrawn={onRedrawn}
       source={source}
       tabStops={tabStops}
       tree={tree}
@@ -142,11 +154,13 @@ export function RowText({
 function ParsedText({
   focused,
   markdown,
+  onRedrawn,
   source,
   tabStops,
 }: {
   focused: boolean;
   markdown: string;
+  onRedrawn: (() => void) | undefined;
   source: TextSource | undefined;
   tabStops: boolean;
 }): ReactNode {
@@ -159,6 +173,7 @@ function ParsedText({
     <DrawnText
       focused={focused}
       markdown={markdown}
+      onRedrawn={onRedrawn}
       source={source}
       tabStops={tabStops}
       tree={tree}
@@ -172,6 +187,9 @@ interface RowNames extends RowReferenceNaming {
   /** The references among `names` whose post its author deleted, which a row draws in the
    *  deleted line's italic (`KnownReferences.deleted`). */
   readonly deleted: ReadonlySet<string>;
+  /** The words each reference is drawn in, as one key, which changes only where one of them
+   *  does. */
+  readonly drawn: string;
   /** The reads of the references the page reads no name for, which draw nothing. */
   readonly reads: ReactNode;
 }
@@ -202,9 +220,7 @@ function useRowNames(words: string, issue: string | undefined): RowNames {
     names: known,
   } = useKnownReferences();
   const { author } = useAgentText();
-  // The same list for every row of a draw: it is read once for each answer of the page's names
-  // (`knownIssueKeys`), and not once for each row.
-  const issues = knownIssueKeys(known);
+  const issues = useMemo(() => knownIssueKeys(known), [known]);
   const found = useMemo(() => rowReferences(words, issues, ambiguous), [ambiguous, issues, words]);
   // A document's own read would answer only the name its chip never draws.
   const addresses = useMemo(
@@ -245,12 +261,42 @@ function useRowNames(words: string, issue: string | undefined): RowNames {
     () => new Set(found.map((one) => one.reference).filter((one) => deletions.has(one))),
     [deletions, found]
   );
+  const drawn = useMemo(
+    () =>
+      found
+        .map((one) => {
+          const drawn = rowReferenceWords(one, { edited, names, statuses }, issue);
+          return drawn.key === undefined
+            ? ` ${drawn.words}`
+            : `${drawn.key} ${drawn.status} ${drawn.title}`;
+        })
+        .join("\n"),
+    [edited, found, issue, names, statuses]
+  );
   // One value for as long as every field holds, so the row's link pass runs again only when one
   // of them changes.
   return useMemo(
-    () => ({ ambiguous, deleted, edited, issues, names, reads, statuses }),
-    [ambiguous, deleted, edited, issues, names, reads, statuses]
+    () => ({ ambiguous, deleted, drawn, edited, issues, names, reads, statuses }),
+    [ambiguous, deleted, drawn, edited, issues, names, reads, statuses]
   );
+}
+
+/** Calls `onRedrawn` after each commit, past the first, in which `drawn`, the words a row's
+ *  references are drawn in (`RowNames.drawn`), changed: a reference took the name that came to
+ *  it. Words drawn again as they were - a later read's names in new objects - call nothing, so a
+ *  row held whole in view keeps its length (decision 261). */
+function useRedrawn(drawn: string, onRedrawn: (() => void) | undefined): void {
+  const first = useRef(true);
+  const called = useRef(onRedrawn);
+  called.current = onRedrawn;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: what changed is `drawn`, and `onRedrawn` is read from its ref.
+  useLayoutEffect(() => {
+    if (first.current) {
+      first.current = false;
+      return;
+    }
+    called.current?.();
+  }, [drawn]);
 }
 
 /** The mark a reference in a node's words carries where it is drawn as a chip (`styles.css`). */
@@ -311,8 +357,10 @@ function dropDirectiveLines(root: HTMLElement): void {
  * tie's chip to that address.
  */
 function useFollowInPlace(): (event: MouseEvent<HTMLElement>) => void {
-  const navigate = useWriteEntry();
+  const navigate = useNavigate();
+  const here = useLocation();
   const workspace = useContext(AgentWorkspaceNavigation);
+  const current = `${here.pathname}${here.search}${here.hash}`;
   return useCallback(
     (event: MouseEvent<HTMLElement>) => {
       if (event.defaultPrevented || !isPlainClick(event.nativeEvent)) return;
@@ -324,9 +372,9 @@ function useFollowInPlace(): (event: MouseEvent<HTMLElement>) => void {
       event.preventDefault();
       if (openStandaloneAgentPath(workspace, anchor, url.pathname, url.search, url.hash)) return;
       const path = `${url.pathname}${url.search}${url.hash}`;
-      navigate(path);
+      navigate(path, { replace: path === current });
     },
-    [navigate, workspace]
+    [current, navigate, workspace]
   );
 }
 
@@ -342,58 +390,20 @@ export const FOCUSABLE = "a[href], area[href], button, input, select, textarea, 
  *  sideways when the diagram is wider than the words (`styles.css`). */
 const DIAGRAM_PREVIEW = "dispatch-mermaid-preview";
 
-/** The kinds of element `styles.css` gives an `overflow-x: auto`, in a node's words, a document's
- *  reading and an ask block's footer: a code block's `pre`, a table, and a drawn diagram's
- *  preview (`DIAGRAM_PREVIEW`). */
-const SCROLLER_KINDS = `pre, table, .${DIAGRAM_PREVIEW}`;
-
-/** Every element in drawn words that can scroll its own content: the kinds `styles.css` gives an
- *  `overflow-x: auto` (`SCROLLER_KINDS`) and one whose own `style` sets its overflow. A row's
- *  words hold hundreds of elements, so `useOutOfTabOrder` looks at only these. */
-const SCROLLABLE = `${SCROLLER_KINDS}, [style*="overflow"]`;
-
-/** Where `styles.css` makes a block of a node's words scroll sideways by a rule of its own - a
- *  table in any Markdown body or a document's editor, drawn as its own scroll box
- *  (`:is(.dispatch-doc .milkdown, .dispatch-markdown) table`), a code block in the words of a
- *  node (`[data-node-words] .dispatch-markdown pre`), and a diagram's preview wherever it is
- *  (`.dispatch-mermaid-preview`) - which `scrolls` reads by these names instead of asking the
- *  browser for the element's computed style. Each is written as its rule writes it. A rule of
- *  `styles.css` that changes one of them changes this (`row-tab-stops.test.tsx` reads the
- *  rules). */
-export const SCROLLED_BY_RULE = `.${DIAGRAM_PREVIEW}, :is(.dispatch-doc .milkdown, .dispatch-markdown) table, [data-node-words] .dispatch-markdown pre`;
-
-/** The overflow values that scroll. */
-const SCROLLING = /^(?:auto|scroll)$/u;
-
-/** What `element`'s own `style` declares for its overflow on `axis`, or "" where it declares
- *  none. The shorthand `overflow: a b` declares `a` sideways and `b` down, and `overflow: a`
- *  declares both. */
-function declaredOverflow(element: Element, axis: "x" | "y"): string {
-  const { style } = element as HTMLElement;
-  const own = style.getPropertyValue(`overflow-${axis}`);
-  if (own !== "") return own;
-  const [sideways = "", down = sideways] = style.getPropertyValue("overflow").split(/\s+/);
-  return axis === "x" ? sideways : down;
-}
+/** Every element in drawn words that can scroll its own content: the ones `styles.css` gives an
+ *  `overflow-x: auto` - a code block's `pre` and a table (in a node's words, a document's reading,
+ *  an ask block's footer), and a drawn diagram's preview (`DIAGRAM_PREVIEW`) - and one whose own
+ *  `style` sets its overflow. A row's words hold hundreds of elements, and a style read for each
+ *  of them cost seconds of a large issue's load, so `useOutOfTabOrder` reads the style only of
+ *  these. */
+const SCROLLABLE = `pre, table, .${DIAGRAM_PREVIEW}, [style*="overflow"]`;
 
 /** Whether `element`'s overflow lets it scroll its own content, on either axis. Chromium makes
  *  such an element a tab stop of its own once its content runs past its box, while no control
- *  inside it is in the tab order: a wide code block's `pre`, a table's scrolling wrapper.
- *
- *  It is decided from what the page itself declares - the element's own `style`, and the rules of
- *  its stylesheet that `SCROLLED_BY_RULE` names - and asks the browser for no computed style,
- *  which forced the style of the whole page: 816 ms in the commit that drew a conversation's
- *  1,162 rows. Only a code block or a table that no such rule reaches, or that declares one axis
- *  of its own, is asked of the browser. */
+ *  inside it is in the tab order: a wide code block's `pre`, a table's scrolling wrapper. */
 function scrolls(element: Element): boolean {
-  const sideways = declaredOverflow(element, "x");
-  const down = declaredOverflow(element, "y");
-  if (SCROLLING.test(sideways) || SCROLLING.test(down)) return true;
-  if (sideways === "" && element.matches(SCROLLED_BY_RULE)) return true;
-  // An element of another kind scrolls by what its own style declares alone, read above.
-  if (!element.matches(SCROLLER_KINDS)) return false;
   const { overflowX, overflowY } = getComputedStyle(element);
-  return SCROLLING.test(overflowX) || SCROLLING.test(overflowY);
+  return [overflowX, overflowY].some((overflow) => overflow === "auto" || overflow === "scroll");
 }
 
 /** The mark a scroller carries while `useOutOfTabOrder` keeps its tab stop, so that a tree's keys
@@ -412,58 +422,6 @@ function scrollerName(scroller: HTMLElement): string {
   }
   if (scroller.classList.contains(DIAGRAM_PREVIEW)) return CONTROL_LABELS.scrolls_diagram;
   return CONTROL_LABELS.scrolls_content;
-}
-
-/**
- * One row's pass over the controls of its box (`useOutOfTabOrder`), in two halves: the first
- * reads every style and every size the pass depends on and answers the second, which writes the
- * tab indexes, names, roles and marks. The reads write nothing, so the passes of every row a
- * commit mounts run all their reads, in one style calculation and one layout, before any of them
- * writes (`runTabPasses`). Each row running its own, its reads after the writes of the rows
- * before it, made the browser calculate the whole page's style again for each row that holds a
- * code block or a table: 8 recalculations of about 10,000 elements and 8 layouts, 680 to 750 ms
- * of the 2 s in which a conversation of 1161 rows first draws.
- */
-type TabPass = () => () => void;
-
-/** The passes asked for and not yet run, in the order they were asked. */
-const waitingPasses = new Set<TabPass>();
-
-/** Whether a microtask that runs the waiting passes is queued, and whether a commit has been
- *  asked to run them (`askTabPass`). Both end with the run. */
-let microtaskQueued = false;
-let commitAsked = false;
-
-/** Runs every waiting pass: all their reads, then all their writes. */
-function runTabPasses(): void {
-  microtaskQueued = false;
-  commitAsked = false;
-  if (waitingPasses.size === 0) return;
-  const passes = [...waitingPasses];
-  waitingPasses.clear();
-  for (const write of passes.map((read) => read())) write();
-}
-
-/**
- * Asks for `pass` to run, with every other pass asked for beside it, before the browser paints,
- * so no tab stop shows for a frame. Asked from a layout effect (`inCommit`), it runs in the
- * commit that `inCommit` draws next: React makes that commit as the one that asked ends, in the
- * same task and once the layout effects of every row have asked, so a test that draws a row
- * finds its controls out of the tab order as it returns. `inCommit` is called once for the whole
- * commit. A microtask runs the waiting passes too, and finds none where that commit ran them: it
- * runs the pass of a row that was gone before the commit drew again, and those of changes the
- * page makes outside a commit, which a document's mutation observers report together.
- */
-function askTabPass(pass: TabPass, inCommit?: () => void): void {
-  waitingPasses.add(pass);
-  if (!microtaskQueued) {
-    microtaskQueued = true;
-    queueMicrotask(runTabPasses);
-  }
-  if (inCommit !== undefined && !commitAsked) {
-    commitAsked = true;
-    inCommit();
-  }
 }
 
 /**
@@ -493,12 +451,6 @@ export function useOutOfTabOrder(
   out: boolean,
   { keepScrollers = false }: { readonly keepScrollers?: boolean } = {}
 ): void {
-  // Draws this caller again in the commit after the one in which the first row asked for its
-  // pass, which runs the passes of that whole commit (`askTabPass`).
-  const [asked, ask] = useState(0);
-  useLayoutEffect(() => {
-    if (asked > 0) runTabPasses();
-  }, [asked]);
   useLayoutEffect(() => {
     const element = box.current;
     if (!out || element === null) return;
@@ -520,19 +472,15 @@ export function useOutOfTabOrder(
     };
     // With `keepScrollers` a scroller's tab stop rests on whether its content runs past its box,
     // which a change of its size, or of the box's width, can turn either way with no change to the
-    // box's children: the pass runs again on either, at once and alone: the observer's report
-    // comes after the page has laid itself out, so its reads cost no layout.
+    // box's children: the pass runs again on either.
     const sized = new Set<HTMLElement>();
     const sizes =
       keepScrollers && typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(() => {
-            waitingPasses.delete(pass);
-            pass()();
-          })
+        ? new ResizeObserver(() => untab())
         : undefined;
-    const pass: TabPass = () => {
-      // Every style and every size is read before any tab index is written, here and in every
-      // other row's pass of the batch (`runTabPasses`).
+    const untab = (): void => {
+      // Every style and every size is read before any tab index is written, so the reads cost
+      // one style pass and one layout.
       const scrollers = [...element.querySelectorAll<HTMLElement>(SCROLLABLE)].filter(scrolls);
       const kept = new Map<HTMLElement, string>(
         keepScrollers
@@ -545,55 +493,50 @@ export function useOutOfTabOrder(
               .map((scroller) => [scroller, scrollerName(scroller)] as const)
           : []
       );
-      return () => {
-        for (const control of element.querySelectorAll<HTMLElement>(FOCUSABLE)) {
-          if (!kept.has(control) && control.tabIndex !== -1) control.tabIndex = -1;
+      for (const control of element.querySelectorAll<HTMLElement>(FOCUSABLE)) {
+        if (!kept.has(control) && control.tabIndex !== -1) control.tabIndex = -1;
+      }
+      // An element that is no control reads `tabIndex` -1 with no `tabindex` of its own, and a
+      // scroller can too, so a scroller is read by its attribute.
+      for (const scroller of scrollers) {
+        const name = kept.get(scroller);
+        if (name === undefined) {
+          if (scroller.getAttribute("tabindex") !== "-1") scroller.tabIndex = -1;
+          giveBack(scroller);
+          continue;
         }
-        // An element that is no control reads `tabIndex` -1 with no `tabindex` of its own, and a
-        // scroller can too, so a scroller is read by its attribute.
-        for (const scroller of scrollers) {
-          const name = kept.get(scroller);
-          if (name === undefined) {
-            if (scroller.getAttribute("tabindex") !== "-1") scroller.tabIndex = -1;
-            giveBack(scroller);
-            continue;
-          }
-          if (!named.has(scroller)) {
-            named.set(scroller, {
-              label: scroller.getAttribute("aria-label"),
-              role: scroller.getAttribute("role"),
-            });
-          }
-          if (scroller.getAttribute("tabindex") !== "0") scroller.tabIndex = 0;
-          if (!scroller.hasAttribute(KEPT_SCROLLER)) scroller.setAttribute(KEPT_SCROLLER, "");
-          if (scroller.getAttribute("aria-label") !== name) {
-            scroller.setAttribute("aria-label", name);
-          }
-          if (scroller.localName !== "table" && scroller.getAttribute("role") !== "region") {
-            scroller.setAttribute("role", "region");
-          }
+        if (!named.has(scroller)) {
+          named.set(scroller, {
+            label: scroller.getAttribute("aria-label"),
+            role: scroller.getAttribute("role"),
+          });
         }
-        // Watches each scroller of the box once, since watching one again reports it again, and
-        // lets go of one that has left the box.
-        if (sizes === undefined) return;
-        for (const scroller of sized) {
-          if (element.contains(scroller)) continue;
-          sizes.unobserve(scroller);
-          sized.delete(scroller);
+        if (scroller.getAttribute("tabindex") !== "0") scroller.tabIndex = 0;
+        if (!scroller.hasAttribute(KEPT_SCROLLER)) scroller.setAttribute(KEPT_SCROLLER, "");
+        if (scroller.getAttribute("aria-label") !== name) scroller.setAttribute("aria-label", name);
+        if (scroller.localName !== "table" && scroller.getAttribute("role") !== "region") {
+          scroller.setAttribute("role", "region");
         }
-        for (const scroller of scrollers) {
-          if (sized.has(scroller)) continue;
-          sizes.observe(scroller);
-          sized.add(scroller);
-        }
-      };
+      }
+      // Watches each scroller of the box once, since watching one again reports it again, and
+      // lets go of one that has left the box.
+      if (sizes === undefined) return;
+      for (const scroller of sized) {
+        if (element.contains(scroller)) continue;
+        sizes.unobserve(scroller);
+        sized.delete(scroller);
+      }
+      for (const scroller of scrollers) {
+        if (sized.has(scroller)) continue;
+        sizes.observe(scroller);
+        sized.add(scroller);
+      }
     };
     sizes?.observe(element);
-    askTabPass(pass, () => ask((count) => count + 1));
-    const watching = new MutationObserver(() => askTabPass(pass));
+    untab();
+    const watching = new MutationObserver(untab);
     watching.observe(element, { childList: true, subtree: true });
     return () => {
-      waitingPasses.delete(pass);
       watching.disconnect();
       sizes?.disconnect();
       for (const scroller of named.keys()) giveBack(scroller);
@@ -608,12 +551,14 @@ export function useOutOfTabOrder(
 function DrawnText({
   focused,
   markdown,
+  onRedrawn,
   source,
   tabStops,
   tree,
 }: {
   focused: boolean;
   markdown: string;
+  onRedrawn: (() => void) | undefined;
   source: TextSource | undefined;
   tabStops: boolean;
   tree: DisplayTree;
@@ -659,6 +604,7 @@ function DrawnText({
     if (element === null) return;
     return registerCopiedReferences(element, () => drawnRowReferences(element));
   }, []);
+  useRedrawn(rowNames.drawn, onRedrawn);
   useOutOfTabOrder(box, !tabStops, { keepScrollers: focused });
   const follow = useFollowInPlace();
   return (

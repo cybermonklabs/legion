@@ -81,13 +81,13 @@ import {
  */
 
 /** The two reads that say which entries there are, in the order the body says which of them
- *  stands refused, each by the key the outline draws its line under (`outline-reads.ts`). */
-export type DecisionsRead = "issue-decisions" | "asks";
+ *  stands refused, each by the key the outline draws its line under (`tree-read-state.ts`). */
+type DecisionsRead = "issue-decisions" | "asks";
 
 /** The seam's answer: the view's parts, and beside them whether the reads that say which
  *  entries there are hold their answers, which of them stands refused, which runs now and how
  *  many times each has failed, and how to ask one again. */
-export interface DecisionsEntries {
+interface DecisionsEntries {
   /** How many times each of the decisions read and the asks has failed, by its word (TanStack
    *  Query's `errorUpdateCount`). It keys the alert of a refused read's line (`FailedReadLine`'s
    *  `failure`), so each new failure is said again, and a run that ends with none, cancelled or

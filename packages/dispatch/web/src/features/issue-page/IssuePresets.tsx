@@ -1,26 +1,13 @@
+import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
+import { DisplayMenu } from "../../components/DisplayMenu";
 import {
-  type KeyboardEvent,
-  type ReactNode,
-  type RefObject,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
-import { useLocation } from "react-router-dom";
-import { DisplayMenu, type DisplayMenuSection } from "../../components/DisplayMenu";
-import { SearchBox } from "../../components/SearchBox";
-import {
-  pageControlHeight,
-  pageControlHitArea,
+  pageDecisionText,
+  pageFailedText,
   pageHairBorder,
-  pageInkBg,
+  pageHeaderControl,
   pageInkBorder,
-  pageListLine,
   pagePaperBg,
-  pageSmallControl,
-  textMutedOnSelectedCard,
 } from "../../theme/classes";
 import {
   borderTransparent,
@@ -33,61 +20,30 @@ import { keepFocusOnPress } from "../conversation/MentionComposer";
 import { buildIssuePath } from "../refs/page-routes";
 import { useMediaQuery } from "../shell/useDialog";
 import { FILTER_ROW_ATTRIBUTE, HEADER_SCROLLS_QUERY } from "./identity-block";
-import { presetPath, wordsQuery } from "./issue-address";
-import { NodeGlyph } from "./NodeGlyph";
+import { presetPath } from "./issue-address";
 import { authorText, pageChrome } from "./page-structure";
 import {
   CONTROL_LABELS,
+  FILTER_SIGNAL_WORDS,
   PRESET_NAMES,
   PRESET_ORDER,
   type Preset,
-  VERIFICATION_WORDS,
 } from "./page-words";
 import { type Filter, isFilter, type PresetSignal } from "./presets";
-import { useWriteEntry } from "./readers-row-record";
 import { useShortcutHelpOpener } from "./shortcut-help-opener";
-import { leaveTheView } from "./tree-focus";
-import { type FilterState, filterStateOf, type ViewFilter } from "./view-row-tools";
-
-/** What the view row's Filter control is drawn from (`FilterControl`), where the view draws
- *  one: how the words box writes `?q=`, how a press on a state of its menu writes `?state=`
- *  (undefined is "All"), the address's `?state=`, which the control names where it is one of
- *  `states`, and the states the view drawn offers (`view-row-tools.tsx`), which its menu draws
- *  under the words box; none where the view offers none. */
-export interface FilterMenu {
-  readonly onFilterChange: (next: string) => void;
-  readonly onStateChange?: (state: string | undefined) => void;
-  readonly stateOn?: string;
-  readonly states?: ViewFilter;
-}
 
 /**
  * The view row (R2, R11, R20, and the prototype's view tabs): seven controls, Dashboard - the
- * page's opening view, which draws no count (dispatch://INFRA-5702/spec#b-r-new-page) - and
+ * page's opening view, which draws no signal (dispatch://INFRA-5702/spec#b-r-new-page) - and
  * Conversation - the page with no view on - then Spec, Verification, Plan, Decisions and Threads;
- * the four filters draw their counts, Threads draws its count where it has one
+ * the four filters draw signals, Threads draws its count where it has one
  * (dispatch://INFRA-5704/spec#b-r-control), and Dashboard and Conversation draw none. Keys sits at
  * the right end.
  *
- * Each view control draws its name and its count, and nothing more (root R2, version 194): the
- * words a view adds to its count stand in that view's own header, so every control is as wide as
- * its name and its count, with the same room around its words as every other, and the gaps
- * between the controls are equal. A control with no count draws no label and no room for one.
- *
  * The row is one line at every width (the architect's ruling 5, the 1440 and 390 px pictures).
- * Wherever the Contents pane does not stand under a view that draws the Contents list, the
- * Outline control stands first, at the row's left, in both shapes (`outline`, design part 3.1).
- * The view's one Filter control stands at the row's right end at every width, before Keys
- * (`FilterControl`, design part 5), wherever the view draws its menu's words box (`filter`); at
- * 760 px and below the row is Outline, the one control and Filter, and Keys is not drawn; the row
- * stays at the top of the screen at every width (`slots/view-row.tsx`, which `identity-block.ts`
- * finds by `FILTER_ROW_ATTRIBUTE`). Where its controls do not fit its one line, they give way in
- * one order, read from the row's own width (`useGivingWay`): the Filter control's words, then the
- * Outline control's word, and each comes back wherever it fits again, so the row never wraps,
- * cuts no word (root R2, R18) and draws a control's icon form only where its words do not fit.
- *
- * While `held` the row draws its line at its height and no control at all, the Outline control,
- * the Filter control and Keys included (`slots/view-row.tsx` says when).
+ * At 760 px and below the row is the one control and Outline,
+ * which stay at the top of the screen while the header scrolls away (`identity-block.ts` finds
+ * the row by `FILTER_ROW_ATTRIBUTE`), and Keys is not drawn.
  *
  * One view is on at a time or none. The row is a toolbar of toggle buttons, each carrying
  * `aria-pressed`: pressing a view turns it on and any other off, pressing the view that is on
@@ -97,104 +53,74 @@ export interface FilterMenu {
  * the arrow keys, Home and End move between the seven, and Enter and Space press.
  *
  * A toggle is the prototype's `.tab`: its name, which is the button, named by that word alone -
- * the word a voice user says. A control's count is beside the button in the same box, as a
- * `<label>` so a press on the count presses the button too. The count is the button's
+ * the word a voice user says. A control's signal is beside the button in the same box, as a
+ * `<label>` so a press on the count presses the button too. The signal is the button's
  * description (`aria-describedby`), not a word drawn inside the button and missing from its
- * name (WCAG 2.5.3). A control with no count draws no label.
+ * name (WCAG 2.5.3). Each filter holds its signal's room from its first draw, empty until the
+ * counts are read (`Signal`), so no control moves when they arrive. Threads holds no room: it
+ * draws its signal only where it has one.
  *
  * The row has two shapes and no third. From 1280 px it is the row of seven, which is where R2
  * says the views are one row; below it - R2's 1024 px and every width between, where the row of
  * five, before Dashboard, and the small controls measured up to 47 px wider than the row at
- * 1025 px with a view on - it is one control naming the one on, with its count if drawn, which
+ * 1025 px with a view on - it is one control naming the one on, with its signal if drawn, which
  * opens the shared display menu of the seven (`DisplayMenu`), one radio each, the one on
- * checked (R2, R14). One query and its negation decide the two (`ONE_CONTROL_QUERY`), so no
- * width answers both shapes or neither, and the row is one line at every width. The menu is
- * placed, named and dismissed by the rules every panel of Dispatch follows (`PanelTrigger`).
- * Enter, Space, Down and Up open it with the focus on the view that is on. A view chosen in it -
- * by a press, or by Up and Down, which choose the previous or the next view as a radio group
- * does - closes it and gives the focus back to the control, as a press on the view that is on
- * does. Escape from inside it or from the control closes it with the focus on the control, Tab
- * closes it with the focus on the control, and a press outside it closes it.
+ * checked; below 1024 px the Outline control stands beside it (R2, R14). One query and its
+ * negation decide the two (`ONE_CONTROL_QUERY`), so no width answers both shapes or neither, and
+ * the row is one line at every width. The menu is placed, named and dismissed by the rules every
+ * panel of Dispatch follows (`PanelTrigger`). Enter, Space, Down and Up open it with the focus on
+ * the view that is on. A view chosen in it - by a press, or by Up and Down, which choose the
+ * previous or the next view as a radio group does - closes it and gives the focus back to the
+ * control, as a press on the view that is on does. Escape from inside it or from the control
+ * closes it with the focus on the control, Tab closes it with the focus on the control, and a
+ * press outside it closes it.
  */
 export function IssuePresets({
   active,
-  filter,
-  filterMenu,
-  held = false,
   issueKey,
   outline,
   signals,
   threads,
 }: {
-  /** What the filter by words holds, which is `?q=`. No Filter control is drawn without it and
-   *  `filterMenu`. */
-  filter?: string;
-  /** What the view's Filter control is drawn from, where the view draws one (`FilterMenu`). */
-  filterMenu?: FilterMenu;
-  /** Whether the row draws its line empty: its box at the height its controls give it, and no
-   *  control in it. */
-  held?: boolean;
   active: Preset;
   issueKey: string;
-  /** The Outline control and its sheet (`contents-frame.tsx`'s `OutlineSheet`), drawn first in
-   *  the row wherever the Contents pane does not stand (design part 3.1), in its icon form where
-   *  the row has no room for its word (`compact`). Where it is not given no Outline control is
-   *  drawn (`slots/view-row.tsx`). */
-  outline?: (compact: boolean) => ReactNode;
-  /** What each filter control draws after its name (`presets.ts`'s `filterSignals`): its count.
-   *  Dashboard draws none, since what waits on the reader is counted in the header
+  /** The Outline control, beside the one control below 1024 px where the Contents pane is not
+   *  drawn (R14), and undefined wherever no Outline control is drawn. */
+  outline?: ReactNode;
+  /** What each filter control draws after its name (`presets.ts`'s `filterSignals`). Dashboard
+   *  draws no signal, since what waits on the reader is counted in the header
    *  (dispatch://INFRA-5702/spec#b-r-header-count), and nor does Conversation.
    *  The whole record is undefined until the counts can be read (`slots/view-row.tsx`), and until
-   *  then each filter draws its name alone. */
+   *  then each filter holds its signal's room empty. */
   signals?: Readonly<Record<Filter, PresetSignal>>;
-  /** What the Threads control draws after its name: the number of the rows of Waiting on me
-   *  (dispatch://INFRA-5704/spec#b-r-control). It is read off no tree, so it is drawn whether or
-   *  not `signals` is, and it is undefined at 0 and while its read has not answered
-   *  (`slots/view-row.tsx`): then the control draws its name alone. */
+  /** What the Threads control draws after its name: the number of the rows of Waiting on me, in
+   *  the words `new_replies` (dispatch://INFRA-5704/spec#b-r-control). It is read off no tree, so
+   *  it is drawn whether or not `signals` is, and it is undefined at 0 and while its read has not
+   *  answered (`slots/view-row.tsx`): then the control draws its name alone, and holds no room. */
   threads?: PresetSignal;
 }): ReactNode {
-  const navigate = useWriteEntry();
+  const navigate = useNavigate();
   const { pathname } = useLocation();
   const openKeys = useShortcutHelpOpener();
   // The row of seven is drawn exactly where the one control is not.
   const row = !useMediaQuery(ONE_CONTROL_QUERY);
-  // Where the header scrolls away, the row holds Outline, the one control and Filter alone.
+  // Where the header scrolls away, the row holds the one control and Outline alone.
   const phone = useMediaQuery(HEADER_SCROLLS_QUERY);
-  // Whether the view menu is open. The Filter control holds its own (`FilterControl`), which
-  // closes this one as it opens and is closed by any press outside it, so the page has one menu
-  // open at a time.
   const [open, setOpen] = useState(false);
-  const wrapper = useRef<HTMLDivElement>(null);
   const toggles = useRef<Partial<Record<Preset, HTMLButtonElement | null>>>({});
-  // The ids a control's name and count are read by; one prefix per drawn row, since two issue
+  // The ids a control's name and signal are read by; one prefix per drawn row, since two issue
   // pages in one document would otherwise write the same ids.
   const ids = useId();
   const nameId = (preset: Preset) => `${ids}-name-${preset}`;
   const signalId = (preset: Preset) => `${ids}-signal-${preset}`;
   const toggleId = (preset: Preset) => `${ids}-toggle-${preset}`;
-  // What `preset`'s control draws after its name: a filter its count once the counts are read,
-  // Threads its count where it has one; Dashboard and Conversation nothing.
+  // What `preset`'s control draws after its name: a filter its signal, in the room it holds from
+  // its first draw; Threads its count where it has one; Dashboard and Conversation nothing.
   const drawnSignal = (preset: Preset): DrawnSignal | undefined => {
-    if (isFilter(preset)) {
-      const signal = signals?.[preset];
-      return signal === undefined ? undefined : { count: signal.count, preset };
-    }
-    return preset === "threads" && threads !== undefined
-      ? { count: threads.count, preset }
-      : undefined;
+    if (isFilter(preset)) return { preset, signal: signals?.[preset] };
+    return preset === "threads" && threads !== undefined ? { preset, signal: threads } : undefined;
   };
   const activeSignal = drawnSignal(active);
-  // The state of the view's Filter menu that is on, read once for the row and its control.
-  const chosen = filterStateOf(filterMenu?.states, filterMenu?.stateOn)?.state;
-  // Which of the row's parts give way to keep it one line (`YIELDING`), read from the row's own
-  // width and its controls' once the browser has laid them out (`useGivingWay`). A part's widths
-  // are its own while the words it holds stay the same; a part drawn small is measured small at
-  // every reading, so the icon's box, which a finger widens, is always read as drawn.
-  const given = useGivingWay(wrapper, {
-    filter: chosen?.word ?? "",
-    outline: "",
-  });
-  const small = (part: Yielding): boolean => given.includes(part);
 
   // A press on a view turns it on, or off where it is the one on; Conversation turns every view
   // off, and is a press that changes nothing only where Conversation is on at its own address or
@@ -211,14 +137,9 @@ export function IssuePresets({
     ) {
       return;
     }
-    // Part N's words (its R4) go with the reader, as `?q=`, to the control they press: the view
-    // pressed draws with the words, and the box keeps them.
-    const to = preset === active && preset !== "conversation" ? "conversation" : preset;
-    // The view the stage draws now goes, so the focus leaves it first (`tree-focus.ts`'s
-    // `leaveTheView`).
-    navigate(`${presetPath(issueKey, to)}${wordsQuery(filter ?? "")}`, {
-      before: () => leaveTheView(to),
-    });
+    navigate(
+      presetPath(issueKey, preset === active && preset !== "conversation" ? "conversation" : preset)
+    );
   };
   const walk = (event: KeyboardEvent<HTMLElement>, from: Preset) => {
     const at = PRESET_ORDER.indexOf(from);
@@ -245,44 +166,13 @@ export function IssuePresets({
 
   const keys =
     openKeys === undefined ? null : (
-      <button className={pageSmallControl} onClick={showKeys} type="button" {...pageChrome}>
+      <button className={pageHeaderControl} onClick={showKeys} type="button" {...pageChrome}>
         {CONTROL_LABELS.keys}
       </button>
     );
-  // The view's one Filter control (design part 5), wherever the view draws the words box: on
-  // Conversation and each filter, and neither on Dashboard nor on Threads (`slots/view-row.tsx`).
-  // Opening its menu closes the view menu, so the page has one menu open at a time.
-  const filterControl =
-    filter === undefined || filterMenu === undefined ? null : (
-      <FilterControl
-        chosen={chosen}
-        compact={small("filter")}
-        filter={filter}
-        menu={filterMenu}
-        onOpen={() => setOpen(false)}
-      />
-    );
+  // The small controls, at the row's right end from 761 px up.
+  const atTheEnd = <div className="flex shrink-0 items-center gap-2">{keys}</div>;
   const filterRow = { [FILTER_ROW_ATTRIBUTE]: "" };
-
-  if (held) {
-    // The row's line at the height its controls give it, which is the height of one control in
-    // both shapes: the one control's line takes its 8 px above and below, the row of seven's
-    // takes the 2 px its small controls stand up by. No control is drawn, so the reader finds
-    // none before the counts are read (design part 5).
-    return (
-      <div
-        className={
-          row
-            ? "relative z-[1] flex min-w-0 items-end gap-x-2 any-pointer-coarse:pt-1"
-            : "flex min-w-0 items-center gap-2 py-2"
-        }
-        ref={wrapper}
-        {...filterRow}
-      >
-        <div aria-hidden="true" className={`${row ? "mb-0.5 " : ""}${pageControlHeight}`} />
-      </div>
-    );
-  }
 
   if (!row) {
     // A view chosen in the menu is pressed as its toggle is.
@@ -291,34 +181,26 @@ export function IssuePresets({
       if (preset !== undefined) press(preset);
     };
     return (
-      // The prototype's `#viewbar`: Outline, the one control and Filter on one line, 8 px above
-      // and below, and from 761 px Keys after Filter at its right end.
-      <div className="flex min-w-0 items-center gap-2 py-2" ref={wrapper} {...filterRow}>
-        {outline === undefined ? null : (
-          <div className="flex shrink-0" {...{ [ROW_YIELDS_ATTRIBUTE]: "outline" }}>
-            {outline(small("outline"))}
-          </div>
-        )}
-        {/* Named by what it draws - "Spec 21" - since the count is inside this control and
+      // The prototype's `#viewbar`: the one control and Outline on one line, 8 px above and
+      // below, and from 761 px the small controls at its right end.
+      <div className="flex min-w-0 items-center gap-2 py-2" {...filterRow}>
+        {/* Named by what it draws - "Spec 21" - since the signal is inside this control and
             nothing holds it to a name of its own (WCAG 2.5.3). As a toggle's press does (below),
             a press on the control leaves the focus where it is (`keepFocusOnPress`), and the menu
             takes it once it opens. */}
         {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only keeps a press on the control inside it from moving the focus, and the control is the keyboard's way in. */}
         <div
-          className="relative flex shrink-0"
+          className="relative flex min-w-0 max-[761px]:flex-1 min-[761px]:shrink"
           data-testid="issue-presets"
           onMouseDown={keepFocusOnPress}
         >
-          {/* Each choice is one line of the list (design part 4): the menu widens to its widest
-              choice (`widens`), and a choice wraps only where the window is narrower than that,
-              rather than run past the screen's edge. */}
           <DisplayMenu
             closeOnChoice
             label={CONTROL_LABELS.presets}
             onOpenChange={setOpen}
             open={open}
             openOnArrow
-            optionClassName={pageListLine}
+            optionClassName="min-h-11 py-[7px] md:min-h-0"
             sections={[
               {
                 id: "view",
@@ -334,7 +216,7 @@ export function IssuePresets({
                   return {
                     detail:
                       drawn === undefined ? undefined : (
-                        <Signal count={drawn.count} preset={drawn.preset} />
+                        <Signal preset={drawn.preset} signal={drawn.signal} />
                       ),
                     label: PRESET_NAMES[preset],
                     value: preset,
@@ -350,51 +232,41 @@ export function IssuePresets({
                     {PRESET_NAMES[active]}
                   </span>
                   {activeSignal === undefined ? null : (
-                    <Signal count={activeSignal.count} preset={activeSignal.preset} />
+                    <Signal preset={activeSignal.preset} signal={activeSignal.signal} />
                   )}
                 </span>
                 <MenuMark />
               </>
             }
-            triggerClassName={`flex items-center justify-between gap-2 rounded-lg border px-3 text-sm leading-5 font-semibold whitespace-nowrap ${pageControlHeight} ${pageControlHitArea} ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
-            widens
+            triggerClassName={`flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-sm leading-5 font-semibold ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
           />
         </div>
-        <div className="ml-auto flex shrink-0 items-center gap-2">
-          {filterControl}
-          {phone ? null : keys}
-        </div>
+        {/* After the one control, as the 390 px picture draws it. */}
+        {outline}
+        {phone ? null : (
+          <>
+            <span className="flex-1" />
+            {atTheEnd}
+          </>
+        )}
       </div>
     );
   }
 
   return (
-    // Over the heading line that hangs under it (`heading-line.tsx`): the toggles end at the
-    // row's lower edge, and by touch their 44 px hit areas reach 4 px under it (design part 4).
-    // By touch the row keeps 4 px above them too: on a scrolled page it sticks right under the
-    // header's band, which stands over it and would cut the top of each control's hit area.
-    <div
-      className="relative z-[1] flex min-w-0 items-end gap-x-2 any-pointer-coarse:pt-1"
-      ref={wrapper}
-      {...filterRow}
-    >
-      {/* 2 px up, as the small controls are, so its box stands level with a tab's. */}
-      {outline === undefined ? null : (
-        <div className="mb-0.5" {...{ [ROW_YIELDS_ATTRIBUTE]: "outline" }}>
-          {outline(small("outline"))}
-        </div>
-      )}
+    <div className="flex min-w-0 items-end gap-x-2" {...filterRow}>
       <div
         aria-label={CONTROL_LABELS.presets}
-        className="flex shrink-0 items-end gap-0.5"
+        className="flex min-w-0 items-end gap-0.5"
         data-testid="issue-presets"
         role="toolbar"
       >
         {PRESET_ORDER.map((preset) => {
           const on = preset === active;
           const drawn = drawnSignal(preset);
+          const signal = drawn?.signal;
           return (
-            // The prototype's `.tab`: the name and any count on one baseline, the rule under
+            // The prototype's `.tab`: the name and any signal on one baseline, the rule under
             // both, ink and semibold for the one on.
             <span
               className={`-mb-px inline-flex shrink-0 items-baseline whitespace-nowrap border-b-2 text-sm leading-5 ${
@@ -405,10 +277,10 @@ export function IssuePresets({
               key={preset}
             >
               <button
-                aria-describedby={drawn === undefined ? undefined : signalId(preset)}
+                aria-describedby={signal === undefined ? undefined : signalId(preset)}
                 aria-labelledby={nameId(preset)}
                 aria-pressed={on}
-                className={`inline-flex items-center pl-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-page-ink ${drawn === undefined ? "pr-3" : ""} ${pageControlHeight} ${pageControlHitArea}`}
+                className="pt-[7px] pb-1.5 pl-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-page-ink"
                 id={toggleId(preset)}
                 onClick={() => press(preset)}
                 onFocus={() => setStop(preset)}
@@ -416,8 +288,7 @@ export function IssuePresets({
                 // A press leaves the focus where it is. Focus taken on mousedown leaves the
                 // outline, which closes the body its row had open: on an address that names a
                 // node (`#b-`) the page grows shorter under the pointer, the press ends on
-                // something else, and the view does not change. Its click then takes the focus
-                // off the view it leaves (`press`, `leaveTheView`).
+                // something else, and the view does not change.
                 onMouseDown={(event) => event.preventDefault()}
                 ref={(node) => {
                   toggles.current[preset] = node;
@@ -429,43 +300,32 @@ export function IssuePresets({
                   {PRESET_NAMES[preset]}
                 </span>
               </button>
-              {/* A control with a count draws it in a label beside the button, so a press on the
-                  count presses the view too. Its press leaves the focus where it is, as the
-                  button's does: a label takes no focus, so its mousedown would move the focus to
-                  the body and out of the outline; and its own activation focuses the button
-                  before pressing it. So the label holds the mousedown, and its click presses the
-                  view itself in place of that activation. The label is centred beside the name,
-                  the control's height, and takes no part in the tab's baseline. A control with
-                  no count draws no label, and the button carries the 12 px after its name that
-                  the label carries after a count, so every control stands as far from its words
-                  to its box's edge, and a count is no room held in a control before it is read
-                  (design part 5, row A28). */}
-              {drawn === undefined ? null : (
-                <>
-                  {/* biome-ignore lint/a11y/useKeyWithClickEvents: the button beside it is the
-                      keyboard's way in; the label takes no focus, so no key reaches it. */}
-                  <label
-                    className={`inline-flex cursor-pointer items-center self-center pr-3 pl-1.5 ${pageControlHeight}`}
-                    htmlFor={toggleId(preset)}
-                    onClick={(event) => {
-                      event.preventDefault();
-                      press(preset);
-                    }}
-                    onMouseDown={(event) => event.preventDefault()}
-                  >
-                    <Signal count={drawn.count} id={signalId(preset)} preset={drawn.preset} />
-                  </label>
-                </>
-              )}
+              {/* Its press leaves the focus where it is too, as its button's does. A label
+                  takes no focus, so its mousedown would move the focus to the body and out of
+                  the outline; and its own activation focuses the button before pressing it. So
+                  the label holds the mousedown, and its click presses the view itself in place
+                  of that activation. */}
+              {/* biome-ignore lint/a11y/useKeyWithClickEvents: the button beside it is the
+                  keyboard's way in; the label takes no focus, so no key reaches it. */}
+              <label
+                className="cursor-pointer pt-[7px] pr-3 pb-1.5 pl-1.5"
+                htmlFor={toggleId(preset)}
+                onClick={(event) => {
+                  event.preventDefault();
+                  press(preset);
+                }}
+                onMouseDown={(event) => event.preventDefault()}
+              >
+                {drawn === undefined ? null : (
+                  <Signal id={signalId(preset)} preset={drawn.preset} signal={signal} />
+                )}
+              </label>
             </span>
           );
         })}
       </div>
-      {/* 2 px up, the tabs' rule under them, so each control's box stands level with a tab's. */}
-      <div className="mb-0.5 ml-auto flex shrink-0 items-center gap-2">
-        {filterControl}
-        {keys}
-      </div>
+      <span className="flex-1" />
+      <div className="mb-[7px]">{atTheEnd}</div>
     </div>
   );
 }
@@ -492,396 +352,6 @@ export function MenuMark(): ReactNode {
  *  1279 px, not `80rem`: the row's widths are the reader's pixels, as the header's are. */
 const ONE_CONTROL_QUERY = "(max-width: 1279px)";
 
-/**
- * The filter by words (R2's `?q=`, `t f`, part N's R4 and its ST-1), the first control of the
- * Filter menu (`FilterControl`, design part 5), where it is drawn open. The box is `main`'s one
- * search box (`SearchBox`), which shows its name as its placeholder, so a reader sees what it is
- * for before typing (WCAG 3.3.2), and is drawn at the page's control height, as the row's controls
- * are (design part 4): `min-h-0!` takes off its compact size's 44 px least height, which no class
- * of the same weight would outrank, and it keeps 16 px type below 1280 px (`styles.css`).
- * `SearchBox` takes no mark of a page's own, so the element around it carries the mark and draws
- * no box (`contents`).
- */
-function WordsFilter({
-  filter,
-  onFilterChange,
-}: {
-  filter: string;
-  onFilterChange: (next: string) => void;
-}): ReactNode {
-  return (
-    <span className="contents" {...{ [WORDS_FILTER_ATTRIBUTE]: "" }}>
-      <SearchBox
-        className={`${pageControlHeight} min-h-0! w-full`}
-        data-testid="issue-filter"
-        label={CONTROL_LABELS.filter}
-        onChange={onFilterChange}
-        placeholder={CONTROL_LABELS.filter}
-        size="compact"
-        value={filter}
-      />
-    </span>
-  );
-}
-
-/** The mark the filter by words carries, on the element that holds its box, by which `t f`
- *  finds it (`useIssueKeymap.ts`). */
-const WORDS_FILTER_ATTRIBUTE = "data-words-filter";
-
-/** The filter by words' box: the one input inside the element that carries the mark. */
-export const WORDS_BOX = `[${WORDS_FILTER_ATTRIBUTE}] input`;
-
-/** The mark of the element around the view row's Filter control. */
-const FILTER_CONTROL_ATTRIBUTE = "data-filter-control";
-
-/** The view row's Filter control, whose menu holds the words box: `t f` opens it
- *  (`useIssueKeymap.ts`). */
-export const FILTER_CONTROL = `[${FILTER_ROW_ATTRIBUTE}] [${FILTER_CONTROL_ATTRIBUTE}] button`;
-
-/** The Filter control's 16 px funnel, in the control's colour. The control's words, or its name
- *  in its icon form, say what it is, so the shape is hidden from assistive technology. */
-function FilterIcon(): ReactNode {
-  return (
-    <svg
-      aria-hidden="true"
-      className="size-4 shrink-0"
-      fill="none"
-      focusable="false"
-      stroke="currentColor"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      strokeWidth="1.5"
-      viewBox="0 0 16 16"
-    >
-      <path d="M2.5 3.5h11l-4.25 5v4l-2.5 1.25V8.5z" />
-    </svg>
-  );
-}
-
-/** The value no choice of the Filter menu carries, which a section of it is given where the state
- *  on is none of its own, so none of its radios is checked. "All" carries the empty value. */
-const NONE_OF_THESE = "\u0000";
-
-/**
- * The view's one Filter control (design part 5), at the view row's right end: its 16 px icon and
- * "Filter", or "Filter · Failed" while a state is on, at the page's control height with its hit
- * area by touch (part 4); in its icon form (`compact`), where the row has no room for its words,
- * the icon alone in a square box, named "Filter" or "Filter: Failed", with a dot while a state is
- * on. It is the shared display menu (`DisplayMenu`, over `PanelTrigger`), so its menu - a dialog
- * named "Filter" - is placed, dismissed and named by the rules every panel of Dispatch follows:
- * its press opens it with the caret in the words box, its first control; under the box stand
- * "All", with the view's total, and the view's states (`states`, which the view hands over by
- * `view-row-tools.tsx`), each group of them under its heading, each state one line of the list
- * (part 4) with its shape, its word and its count, the menu as wide as its widest line
- * (`widens`) and as tall as its lines, to the room down to the screen's foot less 8 px, where it
- * scrolls inside only where the screen holds less (`lengthens`, the architect's ruling 7). A press
- * or an arrow key turns one on (`onStateChange`, which writes `?state=`). A
- * view that hands no states has the words box alone.
- * The menu stays open as a state is chosen, so the reader can type words too; Escape, Tab past
- * its ends and a press outside it close it, the first two with the focus on the control.
- */
-function FilterControl({
-  chosen,
-  compact,
-  filter,
-  menu,
-  onOpen,
-}: {
-  /** The state of `menu`'s states that is on, which the control names. */
-  chosen: FilterState | undefined;
-  compact: boolean;
-  filter: string;
-  menu: FilterMenu;
-  /** Told as the menu opens, which closes the row's other menu. */
-  onOpen: () => void;
-}): ReactNode {
-  const [open, setOpen] = useState(false);
-  const { onFilterChange, onStateChange, states } = menu;
-  const word = chosen?.word;
-  const choose = (state: string) => onStateChange?.(state === "" ? undefined : state);
-  const sections: readonly DisplayMenuSection[] =
-    states === undefined || states.groups.length === 0 || onStateChange === undefined
-      ? []
-      : [
-          {
-            id: "all",
-            onChange: choose,
-            options: [{ detail: stateCount(states.all), label: VERIFICATION_WORDS.all, value: "" }],
-            value: chosen === undefined ? "" : NONE_OF_THESE,
-          },
-          ...states.groups.map(
-            (group): DisplayMenuSection => ({
-              id: group.heading,
-              label: group.heading,
-              onChange: choose,
-              options: group.states.map((state) => ({
-                detail: stateCount(state.count),
-                glyph:
-                  state.glyph === undefined ? undefined : (
-                    <NodeGlyph className={`size-3 ${state.glyph.tone}`} token={state.glyph.token} />
-                  ),
-                label: state.word,
-                value: state.token,
-              })),
-              value: chosen?.token ?? NONE_OF_THESE,
-            })
-          ),
-        ];
-  return (
-    <span
-      className="flex shrink-0"
-      {...{ [FILTER_CONTROL_ATTRIBUTE]: "", [ROW_YIELDS_ATTRIBUTE]: "filter" }}
-    >
-      <DisplayMenu
-        align="right"
-        ariaLabel={
-          compact
-            ? word === undefined
-              ? CONTROL_LABELS.filter
-              : `${CONTROL_LABELS.filter}: ${word}`
-            : undefined
-        }
-        detailAtEnd
-        head={
-          <div className="p-1">
-            <WordsFilter filter={filter} onFilterChange={onFilterChange} />
-          </div>
-        }
-        label={CONTROL_LABELS.filter}
-        lengthens
-        onOpenChange={(next) => {
-          if (next) onOpen();
-          setOpen(next);
-        }}
-        open={open}
-        optionClassName={pageListLine}
-        sections={sections}
-        trigger={
-          <>
-            <FilterIcon />
-            {compact ? (
-              word === undefined ? null : (
-                <span
-                  aria-hidden="true"
-                  className={`absolute top-1 right-1 size-1.5 rounded-full ${pageInkBg}`}
-                />
-              )
-            ) : (
-              <span {...pageChrome}>
-                {word === undefined
-                  ? CONTROL_LABELS.filter
-                  : `${CONTROL_LABELS.filter} ${CONTROL_LABELS.target_separator} ${word}`}
-              </span>
-            )}
-          </>
-        }
-        triggerClassName={`${rowLayerControl(compact)} whitespace-nowrap`}
-        widens
-      />
-    </span>
-  );
-}
-
-/** A count of the Filter menu, "All"'s or a state's, as its line draws it after its word: at the
- *  line's end, in one column with the other lines' (`DisplayMenu`'s `detailAtEnd`), in the small
- *  type and the one shade that holds on the line's resting surface and on its chosen fill
- *  (`classes.ts`' stronger muted shade, which clears AA on both). None where the count is
- *  undefined, while the view's reads cannot count it yet. */
-function stateCount(count: number | undefined): ReactNode {
-  return count === undefined ? undefined : (
-    <span className={`text-xs font-medium ${textMutedOnSelectedCard}`}>{count}</span>
-  );
-}
-
-/** The look of the view row's two controls that open a layer, the Filter control and the Outline
- *  control (`contents-frame.tsx`): bordered, at the page's control height with its hit area by
- *  touch (design part 4), its icon and its word, or in its icon form (`compact`) the icon alone in
- *  a square box. */
-export function rowLayerControl(compact: boolean): string {
-  return `inline-flex shrink-0 items-center rounded-lg border text-sm leading-5 font-semibold ${
-    compact ? "w-7 justify-center any-pointer-coarse:w-9" : "gap-1 px-3"
-  } ${pageControlHeight} ${pageControlHitArea} ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`;
-}
-
-/**
- * The parts of the view row that give way where its controls do not fit its one line, in the
- * order they do (design part 5): the Filter control's words first, which leave its icon form, so
- * Spec at 390 px with a state on keeps its count beside Filter's icon; then the Outline control's
- * word, last, so it is found at once (O5). A view control gives way to nothing: it is its name
- * and its count. A part that gave way comes back wherever its words fit beside the rest as they
- * stand (`nextGiven`). Each is the element of the row that carries `ROW_YIELDS_ATTRIBUTE`, where
- * it is drawn: the Outline control stands where the Contents pane does not.
- */
-const YIELDING = ["filter", "outline"] as const;
-export type Yielding = (typeof YIELDING)[number];
-const ROW_YIELDS_ATTRIBUTE = "data-row-yields";
-
-/** The parts of the row that gave way at its first draw: none. */
-const NONE_GIVEN: readonly Yielding[] = [];
-
-/** One part's widths as the row measured them, drawn whole and drawn small; each undefined until
- *  the part has been drawn so for what it holds now. */
-export interface PartWidths {
-  readonly small?: number;
-  readonly whole?: number;
-}
-
-/** How far the row's boxes may sum past its own width and still stand on its one line: each box
- *  is laid out to a fraction of a pixel. */
-const ROW_ROUNDING = 0.5;
-
-/**
- * Which of the row's parts give way after a draw in which `given` did, in `YIELDING`'s order:
- * `needed` is how wide the row's controls and the gaps between them were drawn, `room` the row's
- * own width, and `parts` each part's widths (`PartWidths`), none for a part the row does not
- * draw, which gives no way. Where the controls run past the row, the first part in `YIELDING`'s
- * order that is drawn whole gives way, and the row is measured again. Where they fit, a part that
- * gave way comes back, the last in that order first: where its whole width fits beside the rest
- * as they are drawn, or where it has not been drawn whole for what it holds yet, which the next
- * measure says; where it does not fit, the part before it is read the same way. So a part takes
- * its small form only where its words do not fit: Filter's words come back where they fit beside
- * the rest (Verification at 390 px, 341 of its 362 px), and a
- * Filter that was drawn small for a state's words is drawn whole again once the state goes off.
- * The row settles one part at a time, and no part comes back to run past the row again. `given`
- * itself where nothing changes.
- */
-export function nextGiven({
-  given,
-  needed,
-  parts,
-  room,
-}: {
-  given: readonly Yielding[];
-  needed: number;
-  parts: Readonly<Partial<Record<Yielding, PartWidths>>>;
-  room: number;
-}): readonly Yielding[] {
-  const drawn = given.filter((part) => parts[part] !== undefined);
-  const held = drawn.length === given.length ? given : drawn;
-  if (needed > room + ROW_ROUNDING) {
-    const next = YIELDING.find((part) => parts[part] !== undefined && !held.includes(part));
-    return next === undefined
-      ? held
-      : YIELDING.filter((part) => part === next || held.includes(part));
-  }
-  // From the last part to give way to the first: `held` stands in `YIELDING`'s order.
-  for (let at = held.length - 1; at >= 0; at -= 1) {
-    const part = held[at];
-    const widths = part === undefined ? undefined : parts[part];
-    if (widths === undefined) continue;
-    if (
-      widths.whole === undefined ||
-      widths.small === undefined ||
-      needed - widths.small + widths.whole <= room + ROW_ROUNDING
-    ) {
-      return held.filter((one) => one !== part);
-    }
-  }
-  return held;
-}
-
-/**
- * Which of the view row's parts give way (`YIELDING`, `nextGiven`), read from the row's own
- * width and its controls' as the browser laid them out, never from the window's, and never in
- * the commit that first draws them, where the page around the row may not have taken its place
- * yet: a `ResizeObserver` reads the row once it has settled, and again whenever the row or one of
- * its controls changes size - a part drawn whole or small, a control whose words or count change,
- * the row's own width - or the document's fonts finish loading, which draws every word at another
- * width. So a reading taken while the page was still laying itself out is read again once it
- * has, and a part that gave way then comes back where the row has room for it. Each part's widths
- * are kept for what it holds (`keys`), so a part that changes its words is measured again. A row
- * laid out at no width - a document that lays out nothing - gives nothing way.
- *
- * Two draws are read once they are laid out, observer or not, since each may change no size for
- * the observer to report. One a reading asked for: a part may give way and change no size the
- * observer reports - Filter's icon form in a box as wide as the words' box was - where the next
- * part must still give way, or the row runs past the screen at 320 px. And one that changes what a
- * part holds (`keys`): Filter's icon form is one 36 px box with a state on and with none, so as
- * a state goes off at 390 px no size changed, and its words, which fit again, stayed away until
- * a reload (the preview's third use at dae86557).
- */
-function useGivingWay(
-  row: RefObject<HTMLElement | null>,
-  keys: Readonly<Record<Yielding, string>>
-): readonly Yielding[] {
-  const [given, setGiven] = useState(NONE_GIVEN);
-  const widths = useRef(new Map<Yielding, PartWidths & { readonly key: string }>());
-  // The parts the last reading asked to give way, until the draw that holds them has been read.
-  const asked = useRef<readonly Yielding[] | undefined>(undefined);
-  // What each part held at the last draw, by which a draw that changes it is read.
-  const drawnKeys = useRef(keys);
-  const fit = useRef(() => {});
-  fit.current = () => {
-    const element = row.current;
-    if (element === null) return;
-    const room = element.getBoundingClientRect().width;
-    if (room <= 0) return;
-    const items = [...element.children];
-    const gap = Number.parseFloat(getComputedStyle(element).columnGap) || 0;
-    const needed =
-      items.reduce((sum, item) => sum + item.getBoundingClientRect().width, 0) +
-      gap * Math.max(0, items.length - 1);
-    const parts: Partial<Record<Yielding, PartWidths>> = {};
-    for (const part of YIELDING) {
-      const box = element.querySelector(`[${ROW_YIELDS_ATTRIBUTE}="${part}"]`);
-      if (box === null) continue;
-      const held = widths.current.get(part);
-      const known = held?.key === keys[part] ? held : { key: keys[part] };
-      const width = box.getBoundingClientRect().width;
-      const measured = given.includes(part)
-        ? { ...known, small: width }
-        : { ...known, whole: width };
-      widths.current.set(part, measured);
-      parts[part] = measured;
-    }
-    const next = nextGiven({ given, needed, parts, room });
-    if (next === given) return;
-    asked.current = next;
-    setGiven(next);
-  };
-  // One observer for the row's life, watching the row - the row of seven's or the one control's,
-  // whichever is drawn - each control in it and each part that gives way: after every draw the
-  // elements drawn now are watched, and the ones gone are let go. A newly watched element is read
-  // as soon as the browser has laid it out.
-  const sizes = useRef<ResizeObserver | undefined>(undefined);
-  const watched = useRef<ReadonlySet<Element>>(new Set());
-  useLayoutEffect(() => {
-    if (typeof ResizeObserver === "undefined") return;
-    sizes.current ??= new ResizeObserver(() => fit.current());
-    const element = row.current;
-    const now = new Set<Element>(
-      element === null
-        ? []
-        : [element, ...element.children, ...element.querySelectorAll(`[${ROW_YIELDS_ATTRIBUTE}]`)]
-    );
-    for (const gone of watched.current) if (!now.has(gone)) sizes.current.unobserve(gone);
-    for (const drawn of now) if (!watched.current.has(drawn)) sizes.current.observe(drawn);
-    watched.current = now;
-    // The draw the last reading asked for, or one that changed what a part holds, is laid out
-    // now: read it.
-    const changed = YIELDING.some((part) => keys[part] !== drawnKeys.current[part]);
-    drawnKeys.current = keys;
-    if (!changed && asked.current !== given) return;
-    asked.current = undefined;
-    fit.current();
-  });
-  useEffect(() => {
-    const fonts = "fonts" in document ? document.fonts : undefined;
-    const loaded = () => {
-      widths.current.clear();
-      fit.current();
-    };
-    fonts?.addEventListener("loadingdone", loaded);
-    return () => {
-      fonts?.removeEventListener("loadingdone", loaded);
-      sizes.current?.disconnect();
-      sizes.current = undefined;
-      watched.current = new Set();
-    };
-  }, []);
-  return given;
-}
-
 /** Where a roving focus goes from `at` of `count` controls on `key`: Left and Right step one,
  *  wrapping, and Home and End go to the ends; undefined for any other key. */
 function step(key: string, at: number, count: number): number | undefined {
@@ -892,36 +362,94 @@ function step(key: string, at: number, count: number): number | undefined {
   return undefined;
 }
 
-/** The count a control draws after its name (`IssuePresets`'s `drawnSignal`): a filter's, once
- *  the counts are read, or Threads' count, which is drawn only where it has one. */
+/**
+ * The room each filter's signal takes from its control's first draw, in the signal's own `ch`,
+ * the advance of "0" in its 12 px medium face: the counts arrive seconds after the row on a large
+ * issue (`slots/view-row.tsx`), and a control that grew then moved every control after it under a
+ * press aimed at one of them. Each room holds its filter's longest signal (`PresetSignal`) with a
+ * count of three digits and a flag of two. In the page's Inter, where "0" is 7.57 px at 12 px and
+ * no digit is wider, "000" is 3.00 ch, "000 steps" 7.53 ch, "000 · 00 failing" 11.33 ch and
+ * "000 · 00 to review" 13.73 ch; each room rounds that up, which leaves room for the medium face
+ * the signal is drawn in. A longer signal still widens its control.
+ *
+ * With every room drawn the five controls after Dashboard are 732 px: each control its 12 px
+ * before the name, the name (14 px: Conversation 88 px, Spec 34, Verification 76, Plan 28,
+ * Decisions 64), the label's 6 px and 12 px and the room (Spec 23 px, Verification 91, Plan 61,
+ * Decisions 110), and 2 px between controls. Dashboard, which holds no room, adds its name and
+ * those 32 px. With Keys (50 px) and the row's two 8 px gaps the row needs 798 px and
+ * Dashboard's, which the 1168 px the row has at 1280 px (less the 56 px rail and the 28 px
+ * insets) and the 1328 px it has at 1440 px hold on one line. Below 1280 px the one control's
+ * widest name and room, Decisions', take 230 px of the 362 px it has at 390 px; the menu is the
+ * shared panel, 256 px wide (`PANEL_FRAME`), and its widest choice, Decisions with its room,
+ * takes 222 px of the 246 px inside its padding and rule - the choice's 16 px of padding, its
+ * 16 px radio and two 8 px gaps besides the name and the room - so no choice wraps when the
+ * signals arrive. Threads, the last control of the row, holds no room (`Signal`), so these
+ * widths leave it out.
+ */
+const SIGNAL_ROOM: Readonly<Record<Filter, string>> = {
+  decisions: "min-w-[14.5ch]",
+  plan: "min-w-[8ch]",
+  spec: "min-w-[3ch]",
+  verification: "min-w-[12ch]",
+};
+
+/** The signal a control draws after its name (`IssuePresets`'s `drawnSignal`): a filter's, which
+ *  is undefined until the counts are read, or Threads' count, which is drawn only where it has
+ *  one. */
 interface DrawnSignal {
-  readonly count: number;
   readonly preset: Filter | "threads";
+  readonly signal: PresetSignal | undefined;
 }
 
 /**
- * What one control draws after its name: its count alone, in the prototype's `.sig` (12 px, the
- * quiet grey), the author's number. The words a view adds to its count stand in that view's own
- * header (root R2, version 194), so the control is as wide as its name and its count. The count
- * carries `data-preset-count`, which the checks read it by.
+ * What one control draws after its name: its count, then the noun the count is in, or what of
+ * it asks something of the reader, in the prototype's `.sig` (12 px, the quiet grey; the failed
+ * red for what failed and the decision violet for what waits for review, each with its word, so
+ * the colour repeats what the word says). The count is the author's number and carries
+ * `data-preset-count`, which the checks read it by. A filter's signal stands in its room
+ * (`SIGNAL_ROOM`): until the signal is known the room is drawn empty and hidden from assistive
+ * technology, so it holds the control's width and no screen reader hears it or find-in-page
+ * matches in it. The room carries `data-preset-signal` either way. Threads' signal holds no room,
+ * and is drawn only once it is known (`IssuePresets`'s `threads`).
  */
 function Signal({
-  count,
   id,
   preset,
+  signal,
 }: {
-  count: number;
   id?: string;
   preset: DrawnSignal["preset"];
+  signal: PresetSignal | undefined;
 }): ReactNode {
+  const room = preset === "threads" ? "" : ` ${SIGNAL_ROOM[preset]}`;
   return (
     <span
-      className={`inline-block text-xs leading-4 font-medium ${pageQuietText}`}
-      data-preset-count={preset}
+      aria-hidden={signal === undefined ? true : undefined}
+      className={`inline-block${room} text-xs leading-4 font-medium ${pageQuietText}`}
+      data-preset-signal={preset}
       id={id}
-      {...authorText}
     >
-      {count}
+      {signal === undefined ? null : (
+        <>
+          <span data-preset-count={preset} {...authorText}>
+            {signal.count}
+          </span>
+          {signal.unit === undefined ? null : (
+            <span {...pageChrome}> {FILTER_SIGNAL_WORDS[signal.unit]}</span>
+          )}
+          {signal.flag === undefined ? null : (
+            <span
+              className={signal.flag.word === "failing" ? pageFailedText : pageDecisionText}
+              data-preset-flag={signal.flag.word}
+              {...pageChrome}
+            >
+              {" · "}
+              <span {...authorText}>{signal.flag.count}</span>{" "}
+              {FILTER_SIGNAL_WORDS[signal.flag.word]}
+            </span>
+          )}
+        </>
+      )}
     </span>
   );
 }

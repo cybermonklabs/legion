@@ -1,11 +1,11 @@
 import { Fragment, type ReactNode } from "react";
+import { Link } from "react-router-dom";
 
 import type { IssueChild } from "../../api/types";
 import { pageKindTag } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
-import { IssueLink as Link } from "./IssueLink";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { issueStatusWord } from "./page-words";
 

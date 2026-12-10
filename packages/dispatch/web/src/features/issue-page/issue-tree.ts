@@ -399,7 +399,8 @@ export function isStatement(node: Pick<TreeNode, "statement">): boolean {
  * issue read names by `verification_artifact_id`, or a check the results read answers for. Each
  * draws a state - `no-result` until the results read answers (`tree-drafts.ts`'s
  * `addDocumentBlocks`) - and a `check` block of any other document draws none and is a block and
- * nothing more: no row and no count of the Verification filter, and no check of a statement.
+ * nothing more: no row and no count of the Verification filter, no check of a statement, and no
+ * open check of the fold's frontier (`tree-fold.ts`).
  */
 export function isCheck(node: Pick<TreeNode, "state" | "type">): boolean {
   return node.type === "check" && node.state !== undefined;

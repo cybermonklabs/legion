@@ -8,32 +8,6 @@ import {
   withoutComments,
 } from "../../theme/css-source";
 
-/** One rule of `styles.css`: its selector list, kept whole, since a comma inside `:is(…)`
- *  separates no selectors, its body as written, and its declarations, each written
- *  `property: value`. */
-interface StyleRule {
-  readonly body: string;
-  readonly declared: ReadonlySet<string>;
-  readonly selectors: string;
-}
-
-/** Every rule of `styles.css` at any depth - an at-rule's block (`@media`, `@supports`) holds
- *  rules of its own - with its selector list kept whole. */
-function styleRules(): StyleRule[] {
-  const css = withoutComments(
-    readFileSync(join(import.meta.dir, "..", "..", "styles.css"), "utf8")
-  );
-  const rulesOf = (sheet: string): CssBlock[] =>
-    topLevelBlocks(sheet).flatMap((block) =>
-      block.prelude.startsWith("@") ? rulesOf(block.body) : [block]
-    );
-  return rulesOf(css).map(({ body, prelude }) => ({
-    body,
-    declared: new Set(ruleDeclarations(body).map(({ property, value }) => `${property}: ${value}`)),
-    selectors: prelude,
-  }));
-}
-
 /**
  * Rules of `styles.css` that give blocks in a node's words their own sideways scroll
  * (decision 282). Keep the row's rule and the shared Markdown rules: the latter reach a
@@ -41,44 +15,27 @@ function styleRules(): StyleRule[] {
  * `styles.css`, so tests append this sheet and read the computed styles on the actual blocks.
  */
 export function wordsScrollSheet(): HTMLStyleElement {
-  const rules = styleRules().filter(
-    ({ declared, selectors }) =>
-      (selectors.includes("[data-node-words]") || selectors.includes(".dispatch-markdown")) &&
-      declared.has("overflow-x: auto")
+  const css = withoutComments(
+    readFileSync(join(import.meta.dir, "..", "..", "styles.css"), "utf8")
   );
+  // Each rule at any depth: an at-rule's block (`@media`, `@supports`) holds rules of its own.
+  const rulesOf = (sheet: string): CssBlock[] =>
+    topLevelBlocks(sheet).flatMap((block) =>
+      block.prelude.startsWith("@") ? rulesOf(block.body) : [block]
+    );
+  const rules = rulesOf(css).flatMap(({ body, prelude }) => {
+    const inWords = prelude.includes("[data-node-words]") || prelude.includes(".dispatch-markdown");
+    const scrolls = ruleDeclarations(body).some(
+      ({ property, value }) => property === "overflow-x" && value === "auto"
+    );
+    // Keep the whole selector: a comma inside :is(…) does not split a selector list.
+    return inWords && scrolls ? [`${prelude} { ${body} }`] : [];
+  });
   if (rules.length === 0)
     throw new Error("no rule of styles.css scrolls a block in a node's words");
   const sheet = document.createElement("style");
-  sheet.textContent = rules.map(({ body, selectors }) => `${selectors} { ${body} }`).join("\n");
+  sheet.textContent = rules.join("\n");
   return sheet;
-}
-
-/** The selectors, one by one, of every rule of `styles.css` that declares `overflow-x: auto`,
- *  which `RowText.tsx` decides that a block scrolls from by name (`SCROLLED_BY_RULE`). */
-export function autoScrollSelectors(): string[] {
-  return styleRules()
-    .filter(({ declared }) => declared.has("overflow-x: auto"))
-    .flatMap(({ selectors }) => selectorList(selectors));
-}
-
-/** The selectors of a selector list, each trimmed, split at its top-level commas: a comma inside
- *  `:is(…)` or an attribute selector's brackets does not split, so
- *  `:is(.dispatch-doc .milkdown, .dispatch-markdown) table` is one selector. */
-export function selectorList(selectors: string): string[] {
-  const parts: string[] = [];
-  let depth = 0;
-  let from = 0;
-  for (let at = 0; at < selectors.length; at += 1) {
-    const char = selectors[at];
-    if (char === "(" || char === "[") depth += 1;
-    else if (char === ")" || char === "]") depth -= 1;
-    else if (char === "," && depth === 0) {
-      parts.push(selectors.slice(from, at).trim());
-      from = at + 1;
-    }
-  }
-  parts.push(selectors.slice(from).trim());
-  return parts;
 }
 
 /**

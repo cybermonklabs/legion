@@ -1,0 +1,120 @@
+-- with no other connection to the database: psql "$DSN" -XAtq -c "set stats_fetch_consistency = none" -c "begin" -c "set local debug_parallel_query = on" -c "set local enable_seqscan = off" -c "set local enable_bitmapscan = off" -c "set local enable_indexonlyscan = off" -c "select pg_stat_clear_snapshot()" -c "select 'before', sum(pg_stat_get_xact_numscans(indexrelid)), sum(pg_stat_get_numscans(indexrelid)) from pg_index where indrelid = 'claims'::regclass" -c "explain (format json, analyze, buffers) select count(state) from claims where project = 'legion'" -c "select pg_stat_clear_snapshot()" -c "select 'after', sum(pg_stat_get_xact_numscans(indexrelid)), sum(pg_stat_get_numscans(indexrelid)) from pg_index where indrelid = 'claims'::regclass" -c "rollback"
+-- PostgreSQL 18.7 (Debian 18.7-1.pgdg13+5) on x86_64-pc-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit
+
+before|0|37
+[
+  {
+    "Plan": {
+      "Node Type": "Gather",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Startup Cost": 2575.03,
+      "Total Cost": 2575.14,
+      "Plan Rows": 1,
+      "Plan Width": 8,
+      "Actual Startup Time": 22.055,
+      "Actual Total Time": 27.771,
+      "Actual Rows": 1.00,
+      "Actual Loops": 1,
+      "Disabled": false,
+      "Workers Planned": 1,
+      "Workers Launched": 1,
+      "Single Copy": true,
+      "Shared Hit Blocks": 607,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0,
+      "Plans": [
+        {
+          "Node Type": "Aggregate",
+          "Strategy": "Plain",
+          "Partial Mode": "Simple",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Startup Cost": 1575.03,
+          "Total Cost": 1575.04,
+          "Plan Rows": 1,
+          "Plan Width": 8,
+          "Actual Startup Time": 10.911,
+          "Actual Total Time": 10.912,
+          "Actual Rows": 1.00,
+          "Actual Loops": 1,
+          "Disabled": false,
+          "Shared Hit Blocks": 607,
+          "Shared Read Blocks": 0,
+          "Shared Dirtied Blocks": 0,
+          "Shared Written Blocks": 0,
+          "Local Hit Blocks": 0,
+          "Local Read Blocks": 0,
+          "Local Dirtied Blocks": 0,
+          "Local Written Blocks": 0,
+          "Temp Read Blocks": 0,
+          "Temp Written Blocks": 0,
+          "Workers": [
+          ],
+          "Plans": [
+            {
+              "Node Type": "Index Scan",
+              "Parent Relationship": "Outer",
+              "Parallel Aware": false,
+              "Async Capable": false,
+              "Scan Direction": "Forward",
+              "Index Name": "claims_issue",
+              "Relation Name": "claims",
+              "Alias": "claims",
+              "Startup Cost": 0.29,
+              "Total Cost": 1549.52,
+              "Plan Rows": 10204,
+              "Plan Width": 7,
+              "Actual Startup Time": 0.188,
+              "Actual Total Time": 9.995,
+              "Actual Rows": 10204.00,
+              "Actual Loops": 1,
+              "Disabled": false,
+              "Index Cond": "(project = 'legion'::text)",
+              "Rows Removed by Index Recheck": 0,
+              "Index Searches": 1,
+              "Shared Hit Blocks": 607,
+              "Shared Read Blocks": 0,
+              "Shared Dirtied Blocks": 0,
+              "Shared Written Blocks": 0,
+              "Local Hit Blocks": 0,
+              "Local Read Blocks": 0,
+              "Local Dirtied Blocks": 0,
+              "Local Written Blocks": 0,
+              "Temp Read Blocks": 0,
+              "Temp Written Blocks": 0,
+              "Workers": [
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "Planning": {
+      "Shared Hit Blocks": 140,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0
+    },
+    "Planning Time": 0.774,
+    "Triggers": [
+    ],
+    "Execution Time": 27.805
+  }
+]
+
+after|0|38

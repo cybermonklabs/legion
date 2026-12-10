@@ -29,7 +29,6 @@ import { publishedTree } from "./projection-fixture";
 import { AppProviders } from "./slots/stage-fixtures";
 import asksThreadBody from "./threads/fixtures/asks-thread.json";
 import commentsInBody from "./threads/fixtures/comments-in.json";
-import { WaitingReadProvider } from "./threads/ThreadList";
 import { ThreadsView } from "./threads/ThreadsView";
 import {
   answerThreads,
@@ -133,11 +132,7 @@ function renderRecord(id: string) {
     <MemoryRouter initialEntries={[threadsAt(id)]}>
       <AppProviders client={signedInAsReader(newQueryClient())}>
         <NoTooltips>
-          {/* The page's one watcher of the waiting read, which the page's providers draw over
-              the stage (`ProvidersSlot`), and Threads' header line reads. */}
-          <WaitingReadProvider issueKey={THREADS_ISSUE.key} project={THREADS_ISSUE.project}>
-            <ThreadsPage />
-          </WaitingReadProvider>
+          <ThreadsPage />
         </NoTooltips>
       </AppProviders>
     </MemoryRouter>
@@ -400,6 +395,7 @@ function renderOutline() {
                     <IssueTree
                       artifacts={new Map()}
                       context={new Set()}
+                      filtering={false}
                       focusReveal={false}
                       holdsEscape={false}
                       isClosed={false}

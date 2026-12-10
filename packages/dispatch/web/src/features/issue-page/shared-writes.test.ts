@@ -14,7 +14,7 @@ import { MemoryRouter } from "react-router-dom";
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { pickNamed } from "../../__tests__/list-picks";
 import { renderWithQueries } from "../../__tests__/query-provider";
-import { answerIssuePatches } from "../../__tests__/send-answers";
+import { answerArtifactReviews, answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { landIssueWrite } from "../../api/issue-cache";
@@ -692,7 +692,7 @@ test("landIssueWrite merges an answer and reads the issue again when none came",
     const client = new QueryClient();
     client.setQueryData(["issue", issue.key], issue);
     client.setQueryData(["issues", "pinned"], []);
-    void landIssueWrite(client, issue.key, next);
+    landIssueWrite(client, issue.key, next);
     const landed = {
       details: client.getQueryData<IssueDetails>(["issue", issue.key]),
       issueReadAgain: client.getQueryState(["issue", issue.key])?.isInvalidated,
@@ -734,7 +734,7 @@ function entryOf(view: RenderResult, step: string): HTMLElement {
 
 /** Records the reader's every review as Dispatch answers an approval of `artifactId`. */
 function answerReviews(artifactId: string) {
-  return spyOn(api, "createArtifactReview").mockResolvedValue({
+  return answerArtifactReviews().mockResolvedValue({
     actor: { id: "alice", kind: "user" },
     artifact_id: artifactId,
     ask_id: null,

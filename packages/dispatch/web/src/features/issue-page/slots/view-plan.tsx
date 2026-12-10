@@ -1,22 +1,22 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useMemo } from "react";
+import { useLocation } from "react-router-dom";
 
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import { artifactBlocksQuery } from "../../../api/queries";
-import { pageColumn } from "../../../theme/classes";
 import { standsFailed } from "../../refs/reference-target";
 import { useAddressTarget } from "../address-target";
 import { useOutlineEditing } from "../IssuePresetPanels";
+import { issueAddress } from "../issue-address";
 import { artifactsBySlug } from "../issue-artifacts";
 import { NoTooltips } from "../NoTooltips";
-import { blocksKey, useOutlineReads } from "../outline-reads";
+import { useOutlineReads } from "../outline-reads";
 import { useOutlineRequest } from "../outline-request";
 import { EMPTY_STATE_LINES } from "../page-words";
 import { type PlanFailedRead, PlanFilterBody, type PlanReads } from "../plan-filter/PlanFilterBody";
 import { presetView } from "../presets";
 import type { SlotProps } from "../slot-props";
-import { useViewAddress } from "./body";
-import { useFirstFrame } from "./first-frame";
+import { blocksKey } from "../tree-read-state";
 import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
 
@@ -30,13 +30,13 @@ import type { ViewSlotProps } from "./stage";
  * handed the whole plan beside what the words filter left of it, for the order.
  */
 export function ViewPlanSlot({
-  acts,
   issue,
   onAddressDrawn,
   route,
-}: SlotProps & Partial<Pick<ViewSlotProps, "acts" | "onAddressDrawn">>): ReactNode {
-  const { address, readerRow } = useViewAddress({ issue, route });
+}: SlotProps & Partial<Pick<ViewSlotProps, "onAddressDrawn">>): ReactNode {
+  const { hash, search } = useLocation();
   const spec = primarySpec(issue);
+  const address = issueAddress(route, search, hash, spec?.slug);
   // The tree, the line of each read it is built from that stands refused, and whether every one
   // of those reads has settled (`useOutlineReads`), each under the key and with the freshness the
   // tree reads it by, so they cost no request of their own; what the page publishes of its
@@ -120,6 +120,14 @@ export function ViewPlanSlot({
     const node = reveal?.at(-1);
     return new Set(node === undefined ? [] : [node.id]);
   }, [reveal]);
+  // The whole plan's tasks, with no words filter on: the order and each bar's start are worked
+  // out from every task of the plan, and the words filter chooses which of its places the view
+  // draws. With no words filter on it is the view's own.
+  const whole = useMemo(() => presetView(root, "plan", "", named), [named, root]);
+  const view = useMemo(
+    () => (address.filter === "" ? whole : presetView(root, "plan", address.filter, named)),
+    [address.filter, named, root, whole]
+  );
   // Whether the view draws a row of the node the address names, which the stage is told by the
   // rule for refused reads (`useTellsAddressDrawn`). The view draws a line of its own for the
   // plan's blocks and the spec's (`watched`). It draws a row for a task alone - a step of the
@@ -130,26 +138,10 @@ export function ViewPlanSlot({
   // outline's place. Drawn outside the stage, the slot is handed no call and tells no one.
   const own = watched.flatMap(({ id }) => (id === undefined ? [] : [blocksKey(id)]));
   const tells = useTellsAddressDrawn(refusedLines, readsSettled, own, onAddressDrawn);
-  // The whole plan's tasks, with no words filter on: the order and each bar's start are worked
-  // out from every task of the plan, and the words filter chooses which of its places the view
-  // draws. With no words filter on it is the view's own. The body is drawn at the page's first
-  // frame (`useFirstFrame`), and the views are made then, and sooner only where the stage is to
-  // be told whether the view draws the task the address names (`tells`, `named`): with none
-  // named the answer is no, from no view.
-  const firstFrame = useFirstFrame();
-  const views = useMemo(() => {
-    if (!firstFrame && !(tells && named.size > 0)) return undefined;
-    const whole = presetView(root, "plan", "", named);
-    return {
-      view: address.filter === "" ? whole : presetView(root, "plan", address.filter, named),
-      whole,
-    };
-  }, [address.filter, firstFrame, named, root, tells]);
   useLayoutEffect(() => {
-    if (tells) {
-      onAddressDrawn?.(views?.view.root.children.some(({ id }) => named.has(id)) === true);
-    }
-  }, [named, onAddressDrawn, tells, views]);
+    if (tells) onAddressDrawn?.(view.root.children.some(({ id }) => named.has(id)));
+  }, [named, onAddressDrawn, tells, view.root]);
+  const plan = whole.root.children;
   const artifacts = useMemo(() => artifactsBySlug(issue), [issue]);
   const request = useOutlineRequest();
   // The document a step is being edited in, and that document's one editor, which the view draws
@@ -159,35 +151,29 @@ export function ViewPlanSlot({
   const isClosed = issue.closed_at !== null;
   return (
     <NoTooltips>
-      {/* The view's box: the width every view draws its content at (`pageColumn`), on a phone
-          too, so Plan's column is Verification's and Decisions' there, 362 px at 390 px (design
-          part 5.1, row A26: no view keeps a width of its own). The body is drawn at the page's
-          first frame (`useFirstFrame`), the frame the view row draws its controls in, though it
-          draws from fewer reads than the row waits on. */}
-      <div className={`${pageColumn} flex min-w-0 flex-col`}>
-        {firstFrame && views !== undefined ? (
-          <PlanFilterBody
-            {...(acts === undefined ? {} : { addressActs: acts })}
-            artifacts={artifacts}
-            context={views.view.context}
-            emptyLine={address.filter === "" ? EMPTY_STATE_LINES.plan : EMPTY_STATE_LINES.no_match}
-            focusReveal
-            // The words filter's Escape comes before the view is left.
-            holdsEscape={address.filter !== ""}
-            isClosed={isClosed}
-            namesLine={names}
-            onEditing={onEditing}
-            plan={views.whole.root.children}
-            published={published}
-            {...(readerRow === undefined ? {} : { readersRow: readerRow })}
-            readsSettled={readsSettled}
-            reads={reads}
-            {...(request === undefined ? {} : { request })}
-            reveal={reveal}
-            root={views.view.root}
-            rootRow={views.view.rootRow}
-          />
-        ) : null}
+      {/* The view's box, the prototype's `.plan`: at most 1300 px, in the middle of the column,
+          and at 760 px and below the column less 10 px at each side. That is `max-[761px]:`,
+          since Tailwind writes `max-[N]:` as `(width < N)` and 760 px itself is a phone. */}
+      <div className="mx-auto flex w-full max-w-[1300px] min-w-0 flex-col max-[761px]:max-w-[calc(100%-20px)]">
+        <PlanFilterBody
+          artifacts={artifacts}
+          context={view.context}
+          emptyLine={address.filter === "" ? EMPTY_STATE_LINES.plan : EMPTY_STATE_LINES.no_match}
+          filtering={view.filtering}
+          focusReveal
+          // The words filter's Escape comes before the view is left.
+          holdsEscape={address.filter !== ""}
+          isClosed={isClosed}
+          namesLine={names}
+          onEditing={onEditing}
+          plan={plan}
+          published={published}
+          reads={reads}
+          {...(request === undefined ? {} : { request })}
+          reveal={reveal}
+          root={view.root}
+          rootRow={view.rootRow}
+        />
       </div>
       {panels}
     </NoTooltips>

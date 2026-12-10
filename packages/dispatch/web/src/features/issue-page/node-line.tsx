@@ -1,7 +1,7 @@
 import { type ReactNode, useMemo } from "react";
+import { Link } from "react-router-dom";
 
 import type { DisplayTree } from "../../api/types";
-import { pageLinkTarget } from "../../theme/classes";
 import { pageQuietText } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
@@ -10,7 +10,6 @@ import { usePlainHeadline } from "../refs/plain-text";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { parseNodeReference, referenceHref } from "../refs/routes";
 import { drawnLine, firstLineOf } from "./first-line";
-import { IssueLink as Link } from "./IssueLink";
 import { lineReading, type ParentLine, type TreeNode } from "./issue-tree";
 import { authorText, pageChrome } from "./page-structure";
 import { NODE_TYPE_NAMES, type NodeType } from "./page-words";
@@ -19,7 +18,7 @@ import { NODE_TYPE_NAMES, type NodeType } from "./page-words";
  * A node's one line (R1), as every place that draws one draws it - a folded branch's line
  * (`FirstLine`), a parent's line under a filter (`NodeParentLine`), a crumb above a zoom
  * (`IssueTree.tsx`'s `CrumbName`), a pin in Details (`IssuePins.tsx`'s `PinLine`) and a task's
- * line in the Plan view (`plan-filter/PlanChart.tsx`'s `useTaskLine`): its node's first
+ * line in the Plan view (`plan-filter/PlanFilterBody.tsx`'s `useTaskLine`): its node's first
  * line, projected from its words by the shared plain-text projection (`lineReading`) and cut by
  * R1's first-line rule (`firstLineOf`), with an ellipsis only where the cut ended inside a
  * sentence (`drawnLine`), so a heading never runs into the paragraph after it. A reference in it
@@ -107,16 +106,12 @@ export function FirstLine({ node }: { node: TreeNode }): ReactNode {
 export function NodeParentLine({
   line,
   spaced = false,
-  standalone = false,
   tabStops,
 }: {
   line: ParentLine;
   /** Whether the line stands 2 px under the words above it, as the Verification view's rows draw
    *  it. */
   spaced?: boolean;
-  /** Whether the parent's link stands on its own in a line of links, as it does in a step's line
-   *  under Plan's Steps, and so is a target of its own by touch (`ParentLink`). */
-  standalone?: boolean;
   /** Whether the parent's link is a tab stop (`ParentLink`). */
   tabStops: boolean;
 }): ReactNode {
@@ -130,30 +125,10 @@ export function NodeParentLine({
       <span className="shrink-0" {...pageChrome}>
         {NODE_TYPE_NAMES[line.type]}
       </span>
-      <ParentLink line={line} standalone={standalone} tabStops={tabStops} />
+      <ParentLink line={line} tabStops={tabStops} />
     </p>
   );
 }
-
-/**
- * The parent's link where it stands on its own in a line of links (`standalone`): Steps' line
- * under a step, where its words, the statement's first line, may run over more than one line. By
- * touch it is a target of design part 4's last row (`pageLinkTarget`), but its box is at least
- * 36 px tall and grows with its words, and it takes its whole box in its line, so the line is as
- * tall as the words and nothing drawn after it stands over their last line: on a phone, the row's
- * kind tag under the words. A box held at 36 px that gave 6 px back above and below kept the line
- * 24 px tall whatever the words' height, and the kind tag stood over the last line of a statement
- * that wrapped (row A22 by touch). The words give back the 2 px above their first line and below
- * their last that their letters do not reach, since 12 px letters stand 2.7 px inside a 20 px
- * line, so a link of two lines is the control's 36 px with its letters inside its box
- * (`STANDALONE_WORDS`). Its hit area is the 44 px square centred on it while it is 36 px tall,
- * and its own box once that is 44 px or more (`pageControlHitArea`). With a mouse it is the link
- * it is today.
- */
-const STANDALONE_LINK = `${pageLinkTarget} any-pointer-coarse:h-auto! any-pointer-coarse:min-h-9`;
-
-/** The words of a link that stands on its own (`STANDALONE_LINK`). */
-const STANDALONE_WORDS = "any-pointer-coarse:-my-0.5";
 
 /** The parent's own first line, as every one line of a node is drawn (`useNodeLine`), and the
  *  page's word for its kind where its words hold none (R22): as the link a reader follows to
@@ -164,15 +139,7 @@ const STANDALONE_WORDS = "any-pointer-coarse:-my-0.5";
  *  as the deleted line, as its own row draws it (`DeletedLine`), and one its author edited says
  *  ` · edited` after its line (`EditedMark`), so the line holds both marks wherever the parent's
  *  own row is not drawn (deleted-post R2 and R3). */
-function ParentLink({
-  line,
-  standalone,
-  tabStops,
-}: {
-  line: ParentLine;
-  standalone: boolean;
-  tabStops: boolean;
-}): ReactNode {
+function ParentLink({ line, tabStops }: { line: ParentLine; tabStops: boolean }): ReactNode {
   const parent = line.reference === undefined ? undefined : parseNodeReference(line.reference);
   const href = parent === undefined ? undefined : referenceHref(parent);
   const { line: drawn, reads } = useNodeLine(line, { surface: "node-row-parent-line" });
@@ -194,14 +161,12 @@ function ParentLink({
     </span>
   ) : (
     <Link
-      className={`${standalone ? STANDALONE_LINK : "dispatch-inline-link"} min-w-0 break-words underline decoration-page-bullet underline-offset-[3px] ${pageQuietText}`}
+      className={`dispatch-inline-link min-w-0 break-words underline decoration-page-bullet underline-offset-[3px] ${pageQuietText}`}
       tabIndex={tabStops ? undefined : -1}
       to={href}
       {...authorText}
     >
-      {/* One run of text: a standalone link is a flex box by touch (`pageLinkTarget`), which
-          drops the space that opens ` · edited` where the mark is a box beside the words. */}
-      <span className={standalone ? STANDALONE_WORDS : undefined}>{words}</span>
+      {words}
     </Link>
   );
 }

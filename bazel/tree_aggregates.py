@@ -12,24 +12,28 @@ from typing import NamedTuple
 
 HEADER = (
     "# The all_files of every package under this directory, for the tests that read the whole tree:\n"
-    "# bazel/tree-aggregates.sh writes the list.\n"
+    "# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of\n"
+    "# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.\n"
     "# keep\n"
 )
 CONTEXT_HEADER = (
     "# The context_files of every package under this directory, for the image targets whose builds copy\n"
-    "# it whole: bazel/tree-aggregates.sh writes the list.\n"
+    "# it whole: bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of\n"
+    "# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.\n"
     "# keep\n"
 )
 GO_HEADER = (
     "# The go_files (bazel/go/defs.bzl) of every package under this directory outside a Go module of\n"
     "# its own below it, and go_tree_srcs, for the steps that read or type-check the directory's\n"
-    "# packages: bazel/tree-aggregates.sh writes the list.\n"
+    "# packages: bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of\n"
+    "# .github/scripts/ci-bazel-jobs.test.sh holds it to those packages.\n"
     "# keep\n"
 )
 GO_SRCS_HEADER = (
     "# What go_tree's globs miss: the files the Go packages under this directory outside a Go module\n"
     "# of its own below it embed, and the sources of every package of this repository they import.\n"
-    "# bazel/tree-aggregates.sh writes the list.\n"
+    "# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of\n"
+    "# .github/scripts/ci-bazel-jobs.test.sh holds it to those packages' go_library targets.\n"
     "# keep\n"
 )
 GO_SRCS_LOAD = 'load("//bazel/go:srcs.bzl", "go_srcs")  # keep\n'

@@ -2,7 +2,7 @@ import type { Artifact } from "../../../api/types";
 import { parseNodeReference } from "../../refs/routes";
 import { documentOfNode } from "../issue-artifacts";
 import type { NodeChip, TreeNode } from "../issue-tree";
-import { BLOCK_ATTRIBUTE_LABELS, FILTER_SIGNAL_WORDS, PLAN_WORDS } from "../page-words";
+import { BLOCK_ATTRIBUTE_LABELS } from "../page-words";
 import { blockNodeId } from "../statement-rules";
 
 /**
@@ -24,8 +24,8 @@ import { blockNodeId } from "../statement-rules";
  *
  * Today's reads hold no position of their own. `needs` is a `block[]` attribute of the plan's
  * own blocks (`packages/envoy/internal/dispatch/pmdoc/schema/blocks.json:123-127`), which the
- * tree draws as a chip on the task's row (`tree-drafts.ts`'s `placeBlocks`), and no read gives a
- * task its position. So the order is worked out here, from the edges the model does hold, and a
+ * tree draws as a chip on the task's row (`tree-drafts.ts`'s `servePlacements`), and no read gives
+ * a task its position. So the order is worked out here, from the edges the model does hold, and a
  * task whose `needs` names a task this plan does not hold waits on nothing: its row says the
  * target is gone or names an address nothing answers to (`NodeRow.tsx`'s `Chip`), and the order
  * is the plan's own.
@@ -51,7 +51,7 @@ export interface PlanCycle {
 /** One place in the plan's order: a step, or a cycle the page draws as one line. */
 export type PlanEntry = PlanCycle | PlanStep;
 
-/** The document part of a block node's id, `<slug>#b-<block id>` (`tree-drafts.ts`'s
+/** The document part of a block node's id, `<slug>#b-<block id>` (`statement-rules.ts`'s
  *  `blockNodeId`), and `""` for a node that is no block of a document. */
 function documentOf(id: string): string {
   const at = id.lastIndexOf("#b-");
@@ -61,7 +61,7 @@ function documentOf(id: string): string {
 /**
  * The ids of the nodes `task` needs, as this issue addresses them: one per task its block's
  * `needs` pointers name, each once. The tree draws each pointer as a chip that says it is a need
- * (`tree-drafts.ts`'s `placeBlocks`, `NodeChip.label`), which is what tells it from a chip for
+ * (`tree-drafts.ts`'s `servePlacements`, `NodeChip.label`), which is what tells it from a chip for
  * anything else the task names - a document its words cite, a statement it is also under - so a
  * chip naming a block of another document is no need, whatever that block's id is.
  *
@@ -253,9 +253,9 @@ export function planOrder(drawn: readonly TreeNode[]): readonly PlanEntry[] {
   return entries;
 }
 
-/** One step's row of the chart of time: the step and the unit it starts at, after every task it
- *  needs has ended. Each step takes one unit, since the model holds no size for a task, which is
- *  also why the chart draws it no bar and its row says why instead (`trackWords`). */
+/** One bar of the chart of time: one step and the unit it starts at. Every bar is one unit
+ *  long, because the model holds no size for a task, and a task with no size is a short bar
+ *  marked No size. */
 export interface PlanBar {
   readonly kind: "bar";
   /** The tasks drawn above it that it needs, steps and tasks of a cycle alike. */
@@ -265,29 +265,22 @@ export interface PlanBar {
   readonly task: TreeNode;
 }
 
-/** One cycle's row of the chart: its tasks, and the tasks drawn above it that they need from
- *  outside the cycle. */
-export interface PlanCycleRow extends PlanCycle {
-  readonly needs: readonly TreeNode[];
-}
-
 /** One row of the chart, in the plan's order. */
-export type PlanChartRow = PlanBar | PlanCycleRow;
+export type PlanChartRow = PlanBar | PlanCycle;
 
 /** The chart of time, as `planChart` answers it. */
 export interface PlanChart {
-  /** Where the last step ends: how many steps the longest chain of steps that each need the one
-   *  before holds, a cycle counted as one. */
+  /** Where the last bar ends, which is how many units the chart's axis spans. */
   readonly end: number;
   readonly rows: readonly PlanChartRow[];
 }
 
 /**
- * The chart of time over the plan's order: one row per step, starting after every task it needs
- * has ended, and one row per cycle at its place in the order.
+ * The chart of time over the plan's order: one bar per step, starting after every task it
+ * needs has ended, and one line per cycle at its place in the order.
  *
- * Where a step starts is worked out here from the `needs` the plan holds, since the reads give
- * no position, and every step is one unit long, since they give no size. A cycle takes one unit
+ * Where a bar starts is worked out here from the `needs` the plan holds, since the reads give
+ * no position, and every bar is one unit long, since they give no size. A cycle takes one unit
  * after whatever its tasks need from outside it, since the order cannot say more of tasks that
  * need each other.
  */
@@ -296,89 +289,28 @@ export function planChart(entries: readonly PlanEntry[]): PlanChart {
   const tasks = new Map<string, TreeNode>();
   const endOf = (ids: readonly string[]): number =>
     Math.max(0, ...ids.map((id) => ends.get(id) ?? 0));
-  const placed = (ids: readonly string[]): TreeNode[] => [
-    ...new Set(
-      ids.flatMap((id) => {
-        const needed = tasks.get(id);
-        return needed === undefined ? [] : [needed];
-      })
-    ),
-  ];
   const rows = entries.map((entry): PlanChartRow => {
     if (entry.kind === "cycle") {
       const inside = new Set(entry.tasks.map((task) => task.id));
-      const needs = placed(
+      const start = endOf(
         entry.tasks.flatMap((task) => neededIds(task).filter((id) => !inside.has(id)))
       );
-      const start = endOf(needs.map((needed) => needed.id));
       for (const task of entry.tasks) {
         ends.set(task.id, start + 1);
         tasks.set(task.id, task);
       }
-      return { ...entry, needs };
+      return entry;
     }
-    const needs = placed(neededIds(entry.task));
+    const needs = neededIds(entry.task).flatMap((id) => {
+      const needed = tasks.get(id);
+      return needed === undefined ? [] : [needed];
+    });
     const start = endOf(needs.map((needed) => needed.id));
     ends.set(entry.task.id, start + 1);
     tasks.set(entry.task.id, entry.task);
     return { kind: "bar", needs, start, task: entry.task };
   });
   return { end: Math.max(1, ...ends.values()), rows };
-}
-
-/** The place of each task the chart's rows hold, by its id, the first row's 1: a step's own, and
- *  the cycle's one place for each task of a cycle. A place is the whole plan's, so a words
- *  filter that draws fewer rows numbers none of them again. */
-export function chartPlaces(rows: readonly PlanChartRow[]): ReadonlyMap<string, number> {
-  const places = new Map<string, number>();
-  for (const [index, row] of rows.entries()) {
-    for (const task of row.kind === "bar" ? [row.task] : row.tasks) places.set(task.id, index + 1);
-  }
-  return places;
-}
-
-/**
- * The rows of the chart that each begin a run of steps that needs nothing of the rows above it,
- * by their index, the first row never: where no row from there on needs a row above it, the
- * steps above and the steps below are chains that need nothing of each other, and the chart draws
- * a line between them (dispatch://INFRA-6968's design part 5.5). Read off the plan's own order
- * (`planOrder`), which puts every task a row needs above it, and the rows' places (`places`,
- * `chartPlaces`).
- */
-export function chainStarts(
-  rows: readonly PlanChartRow[],
-  places: ReadonlyMap<string, number>
-): ReadonlySet<number> {
-  // The first row each row needs, by its index, or its own where it needs none above it.
-  const earliest = rows.map((row, index) =>
-    Math.min(index, ...row.needs.map((needed) => (places.get(needed.id) ?? index + 1) - 1))
-  );
-  const starts = new Set<number>();
-  let reached = Number.POSITIVE_INFINITY;
-  for (let index = rows.length - 1; index > 0; index -= 1) {
-    reached = Math.min(reached, earliest[index] ?? index);
-    if (reached >= index) starts.add(index);
-  }
-  return starts;
-}
-
-/** How many characters the cell where a step's bar would stand holds (design part 5.5). */
-export const TRACK_LIMIT = 16;
-
-/**
- * What the cell where a step's bar would stand says of why the chart draws none, in at most
- * `TRACK_LIMIT` characters (dispatch://INFRA-6968's design part 5.5, root R26): "No estimate"
- * for a step that waits on no step, since the model holds no size for it; otherwise the places of
- * the steps it waits on (`waitsOn`), whose ends are not known either, "after 12" or "after 2, 5",
- * and how many they are where their places pass the cell, "after 3 steps". The names of those
- * steps stand in the row opened in place.
- */
-export function trackWords(waitsOn: readonly number[]): string {
-  if (waitsOn.length === 0) return PLAN_WORDS.no_estimate;
-  const places = [...new Set(waitsOn)].sort((one, other) => one - other);
-  const listed = `${PLAN_WORDS.after} ${places.join(", ")}`;
-  if (listed.length <= TRACK_LIMIT) return listed;
-  return `${PLAN_WORDS.after} ${places.length} ${FILTER_SIGNAL_WORDS.steps}`;
 }
 
 /**

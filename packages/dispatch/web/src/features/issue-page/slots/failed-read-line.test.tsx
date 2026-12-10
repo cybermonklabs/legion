@@ -224,26 +224,23 @@ type Stands = "failed" | "out" | "answered";
 
 /** A view drawn from two reads: a failed read's line for each read that failed, in the order of
  *  the reads, over a tree that holds the view's rows once both have answered, its first row
- *  holding the tab stop. A press of a line's Retry runs its read again, and its Retry reads busy
- *  until the case has the read stand otherwise. */
+ *  holding the tab stop. */
 function TwoReadsView({ results, statements }: { results: Stands; statements: Stands }): ReactNode {
-  const [asked, setAsked] = useState<ReadonlySet<string>>(new Set());
-  const ask = (read: string) => setAsked((held) => new Set(held).add(read));
   const answered = statements === "answered" && results === "answered";
   return (
     <>
       {statements === "failed" ? (
         <FailedReadLine
           message="Couldn't read the statements."
-          onRetry={() => ask("statements")}
-          retrying={asked.has("statements")}
+          onRetry={() => undefined}
+          retrying={false}
         />
       ) : null}
       {results === "failed" ? (
         <FailedReadLine
           message="Couldn't read the results."
-          onRetry={() => ask("results")}
-          retrying={asked.has("results")}
+          onRetry={() => undefined}
+          retrying={false}
         />
       ) : null}
       <div aria-label={CONTROL_LABELS.tree} role="tree" tabIndex={-1}>
@@ -262,12 +259,7 @@ function TwoReadsView({ results, statements }: { results: Stands; statements: St
   );
 }
 
-// Decisions 207 and 214, as decision 645 narrows them: a line that leaves after the reader's own
-// Retry - its read asked again by their press, and answered - hands the focus to what replaces
-// it. A line a read nobody asked for takes away leaves the focus on the page's body
-// (`stage.test.tsx`).
-test("a failed read's line that leaves after the reader's Retry gives the focus to what replaces it: the next failed read's Retry, or the view's first row", async () => {
-  const user = userEvent.setup();
+test("a failed read's line that leaves with the focus in it gives the focus to what replaces it: the next failed read's Retry, or the view's first row", async () => {
   const drawn = (statements: Stands, results: Stands) => (
     <ViewStage>
       <TwoReadsView results={results} statements={statements} />
@@ -279,7 +271,6 @@ test("a failed read's line that leaves after the reader's Retry gives the focus 
   try {
     const [statements, results] = view.getAllByRole("button", { name: "Retry" });
     await waitFor(() => expect(document.activeElement).toBe(statements));
-    await user.keyboard("{Enter}");
     view.rerender(drawn("answered", "failed"));
     await waitFor(() =>
       expect(
@@ -287,7 +278,6 @@ test("a failed read's line that leaves after the reader's Retry gives the focus 
         "the statements answered and their line left the focus elsewhere than the results' Retry"
       ).toBe(results)
     );
-    await user.keyboard("{Enter}");
     view.rerender(drawn("answered", "answered"));
     await waitFor(() =>
       expect(
@@ -299,15 +289,13 @@ test("a failed read's line that leaves after the reader's Retry gives the focus 
     view.unmount();
   }
 
-  // A read the reader asked again that holds no answer is out again, so its line leaves before
-  // the rows come: the tree itself holds the focus meanwhile, and the first row takes it once
-  // drawn.
+  // A read asked again that holds no answer is out again, so its line leaves before the rows
+  // come: the tree itself holds the focus meanwhile, and the first row takes it once drawn.
   (document.activeElement as HTMLElement | null)?.blur();
   const again = render(drawn("answered", "failed"));
   try {
     const retry = again.getByRole("button", { name: "Retry" });
     await waitFor(() => expect(document.activeElement).toBe(retry));
-    await user.keyboard("{Enter}");
     again.rerender(drawn("answered", "out"));
     const tree = again.getByRole("tree", { name: CONTROL_LABELS.tree });
     await waitFor(() =>
@@ -329,17 +317,15 @@ test("a failed read's line that leaves after the reader's Retry gives the focus 
 });
 
 /** A view whose row is drawn from a read that answered, under the lines of two other reads that
- *  failed, the first of them while `first`. A press of the first line's Retry runs its read
- *  again, and that Retry reads busy while the line stays. */
+ *  failed, the first of them while `first`. */
 function RowsUnderLinesView({ first }: { first: boolean }): ReactNode {
-  const [asked, setAsked] = useState(false);
   return (
     <ViewStage>
       {first ? (
         <FailedReadLine
           message="Couldn't read the statements."
-          onRetry={() => setAsked(true)}
-          retrying={asked}
+          onRetry={() => undefined}
+          retrying={false}
         />
       ) : null}
       <FailedReadLine
@@ -357,16 +343,14 @@ function RowsUnderLinesView({ first }: { first: boolean }): ReactNode {
 }
 
 // A view may draw rows from the reads that answered while the lines of others still stand over
-// them. The line that leaves after the reader's Retry gives the focus to the next failed read's
-// Retry all the same, ahead of the tree's tab-stop row: that Retry is the one control there that
-// says what is missing.
-test("a failed read's line that leaves over drawn rows after the reader's Retry gives the focus to the next failed read's Retry, not the first row", async () => {
+// them. The line that leaves gives the focus to the next failed read's Retry all the same, ahead
+// of the tree's tab-stop row: that Retry is the one control there that says what is missing.
+test("a failed read's line that leaves over drawn rows gives the focus to the next failed read's Retry, not the first row", async () => {
   (document.activeElement as HTMLElement | null)?.blur();
   const view = render(<RowsUnderLinesView first />);
   try {
     const [statements, results] = view.getAllByRole("button", { name: "Retry" });
     await act(async () => statements?.focus());
-    await userEvent.keyboard("{Enter}");
     view.rerender(<RowsUnderLinesView first={false} />);
     await waitFor(() =>
       expect(
@@ -380,11 +364,9 @@ test("a failed read's line that leaves over drawn rows after the reader's Retry 
 });
 
 /** A view with one read refused whose answer draws a control and focuses it in the render that
- *  takes the read's line off the page, as a view of its own may move the focus. A press of the
- *  line's Retry runs its read again, and that Retry reads busy while the line stays. */
+ *  takes the read's line off the page, as a view of its own may move the focus. */
 function FocusingView({ answered }: { answered: boolean }): ReactNode {
   const control = useRef<HTMLButtonElement>(null);
-  const [asked, setAsked] = useState(false);
   useLayoutEffect(() => {
     if (answered) control.current?.focus();
   }, [answered]);
@@ -397,8 +379,8 @@ function FocusingView({ answered }: { answered: boolean }): ReactNode {
       ) : (
         <FailedReadLine
           message="Couldn't read the statements."
-          onRetry={() => setAsked(true)}
-          retrying={asked}
+          onRetry={() => undefined}
+          retrying={false}
         />
       )}
       <div aria-label={CONTROL_LABELS.tree} role="tree" tabIndex={-1}>
@@ -412,15 +394,14 @@ function FocusingView({ answered }: { answered: boolean }): ReactNode {
   );
 }
 
-// The stage places the focus a line leaves after the reader's Retry only where nothing took it in
-// the render the line left in: a control the view focused there keeps it.
+// The stage places the focus a line leaves only where nothing took it in the render the line
+// left in: a control the view focused there keeps it.
 test("a focus the view puts on a control in the render its failed read's line leaves stays on that control", async () => {
   (document.activeElement as HTMLElement | null)?.blur();
   const view = render(<FocusingView answered={false} />);
   try {
     const retry = view.getByRole("button", { name: "Retry" });
     await waitFor(() => expect(document.activeElement).toBe(retry));
-    await userEvent.keyboard("{Enter}");
     view.rerender(<FocusingView answered />);
     const control = view.getByRole("button", { name: "A control the view focuses" });
     await frames(2);
@@ -505,13 +486,11 @@ test("the chord that opens a view with no row reaches its failed read's Retry fr
   }
 });
 
-// A view opens at the top of the page (part N's R1: "a press that turns a view on scrolls the page
-// 0 px"): the chord that opens a view gives its tree the view's opening focus and shows nothing
-// (`reachPart`), and the stage hands that focus to the failed read's Retry as the view's opening
-// focus too, which brings nothing on screen. happy-dom lays nothing out, so the Retry's box is
-// given, 100 px above the screen, where bringing it on screen would scroll, and every other box
-// is empty.
-test("the chord that opens a view with no row leaves the page at 0 px with the focus on its failed read's Retry", async () => {
+// The chord scrolls the tree to the screen's top once it has focused it (`reachPart`), which left
+// the Retry the stage gave the chord's focus to, standing over the tree, above the screen: the
+// stage brings that Retry on screen in the next frame. happy-dom lays nothing out, so the Retry's
+// box is given, 100 px above the screen, and every other box is empty.
+test("the chord that opens a view with no row brings its failed read's Retry on screen in the next frame", async () => {
   const user = userEvent.setup();
   const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
     this: HTMLElement
@@ -532,7 +511,12 @@ test("the chord that opens a view with no row leaves the page at 0 px with the f
     const retry = await page.findByRole("button", { name: "Retry" });
     await waitFor(() => expect(document.activeElement).toBe(retry));
     await frames(2);
-    expect(scrolled, "the Retry the chord reached scrolled the page").not.toHaveBeenCalled();
+    // Its top is brought 8 px below the band, which nothing publishes here (`bringOnScreen`). The
+    // move goes through readers-place.ts's moveTheBox, which scrolls the page by (0, dy).
+    expect(scrolled, "the Retry the chord reached was left above the screen").toHaveBeenCalledWith(
+      0,
+      -108
+    );
   } finally {
     page.unmount();
     boxes.mockRestore();

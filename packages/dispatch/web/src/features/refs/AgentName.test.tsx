@@ -557,65 +557,6 @@ test("the text API names agents by the cached registry titles and fetches nothin
   }
 });
 
-// The shell's poller replaces the registry's data every 15 s, and a heartbeat alone changes it
-// (`last_seen`, `state`). A page of a thousand rows reads names through `useAgentText`, so each
-// of its readers drawing again for a heartbeat is a long task after every poll.
-test("the text API's readers draw again for a changed title, not for a heartbeat", async () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
-  const client = newClient();
-  const other = "fedcba9876543210";
-  const seen = Date.now() - 3 * 60_000;
-  client.setQueryData(["agents"], [listed(LISTED_ID, "Planner", seen), listed(other, "Reviewer")]);
-  let draws = 0;
-  function Reader(): ReactNode {
-    const text = useAgentText();
-    draws += 1;
-    return <span data-testid="text">{text.sessionText(LISTED_ID, undefined)}</span>;
-  }
-  function StateReader(): ReactNode {
-    const registry = useAgentRegistry(false);
-    return <span data-testid="state">{registry.state(LISTED_ID)}</span>;
-  }
-  const { view } = renderWith(
-    <>
-      <Reader />
-      <StateReader />
-    </>,
-    client
-  );
-  try {
-    await act(async () => {});
-    expect(screen.getByTestId("text").textContent).toBe("Planner");
-    expect(screen.getByTestId("state").textContent).toBe("running");
-    const settled = draws;
-    // The same sessions under the same titles, heard 15 s later, one of them gone unresponsive.
-    act(() => {
-      client.setQueryData(
-        ["agents"],
-        [
-          { ...listed(LISTED_ID, "Planner", seen + 15_000), state: "unresponsive" },
-          listed(other, "Reviewer", seen + 15_000),
-        ]
-      );
-    });
-    // The reader of the states drew the heartbeat, so the registry did change.
-    expect(screen.getByTestId("state").textContent).toBe("unresponsive");
-    expect(draws).toBe(settled);
-    act(() => {
-      client.setQueryData(
-        ["agents"],
-        [listed(LISTED_ID, "Planner Bot", seen + 30_000), listed(other, "Reviewer")]
-      );
-    });
-    expect(screen.getByTestId("text").textContent).toBe("Planner Bot");
-    expect(draws).toBeGreaterThan(settled);
-    expect(agents).not.toHaveBeenCalled();
-  } finally {
-    view.unmount();
-    agents.mockRestore();
-  }
-});
-
 function PolledAgents(): ReactNode {
   useAgents(true, true);
   return null;

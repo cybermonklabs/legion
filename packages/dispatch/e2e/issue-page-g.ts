@@ -14,6 +14,7 @@ import {
   NODE_TYPE_NAMES,
   type NodeType,
 } from "../web/src/features/issue-page/page-words";
+import { buildDispatchReference } from "../web/src/features/refs/routes";
 import {
   answerAsk,
   baseUrl,
@@ -41,9 +42,9 @@ import { asUser } from "./users";
  * them (decision 2 of the parts).
  *
  * The page is the one the reader turns on (`withIssuePage`), opened at the issue's own address
- * with `page.goto`; the body is `slots/body.tsx`'s: the outline draws every node unfolded at every
- * width, and a row the reader folded stays folded until it is unfolded: so a row that reads a node
- * after a fold unfolds every folded branch first (`unfoldEveryBranch`).
+ * with `page.goto`; the body is `slots/body.tsx`'s: G's rows drew every branch unfolded, and
+ * part I's outline later, which folds to the frontier: so a row that reads a node unfolds every
+ * folded branch first (`unfoldEveryBranch`), and holds on either body.
  *
  * The DOM a row reads: each node is a `role="treeitem"` `[data-node-row]` inside the
  * `role="tree"` named "Issue tree", carrying `data-node-id`, `data-node-type`, `data-node-state`
@@ -157,6 +158,11 @@ export function rowWords(row: Locator): Locator {
   return row.locator(SELECTORS.nodeWords).first();
 }
 
+/** The control that opens the rest of the words a row cut at six lines, and closes them. */
+export function rowMore(row: Locator): Locator {
+  return row.locator("[data-node-more]");
+}
+
 /** One of the focused row's acts under its words: Reply, Answer or Change answer (R7). */
 export function rowAct(row: Locator, act: "answer" | "change-answer" | "reply"): Locator {
   return row.locator(`[data-row-act="${act}"]`);
@@ -249,20 +255,19 @@ function cssValue(value: string): string {
 const BRANCHES_OPENED_AT_MOST = 200;
 
 /**
- * Opens every branch a fold left shut, as a reader does to read past one: the outline draws
- * every node unfolded at every width (dispatch://INFRA-6968's design part 5.1), and a row the
- * reader folded, by its fold control or the left arrow, draws its first line and "N rows inside"
- * until it is unfolded. So a row that reads what a branch holds presses each "Unfold" until none
- * is left, which on a page the reader folded nothing of is none at all, rather than asserting
- * that the drawing carried it. It ends with the focus on no row: a press may leave it on the row
- * it opened, and a focused row draws its body, while the rows read the tree as it stands with no
- * row focused.
+ * Opens every branch a fold left shut, as a reader does to read past one: these rows were drawn
+ * with every branch open before the outline, which folds to the frontier and draws a
+ * branch deeper than the levels it draws - one below 1024 px, three from there up - as one
+ * `[data-branch-more]` line counting its nodes. So a row that reads what a branch holds presses
+ * each fold control and each such line's control, until neither is left, rather than asserting
+ * that the first drawing carried it. It ends with the focus on no row: a press may leave it on
+ * the row it opened, and a focused row draws its body, while the rows read the tree as it stands
+ * with no row focused.
  */
 export async function unfoldEveryBranch(page: Page): Promise<void> {
-  const controls = nodeRows(page).getByRole("button", {
-    exact: true,
-    name: CONTROL_LABELS.unfold,
-  });
+  const controls = nodeRows(page)
+    .getByRole("button", { exact: true, name: CONTROL_LABELS.unfold })
+    .or(issuePage(page).locator("[data-branch-more] button"));
   for (let pressed = 0; pressed < BRANCHES_OPENED_AT_MOST; pressed += 1) {
     const first = controls.first();
     // A caller waits for the tree it opens first - a settled load, or an expect.poll that reads
@@ -289,7 +294,7 @@ const SEED_DRAWN_MS = 30_000;
  * (`useIssueTree.ts`), so a reading taken as soon as the tree exists may find a row, or a chip's
  * name, not drawn yet. The needs chip of `t2` draws nothing until the names have come
  * (`NodeRow.tsx`'s `NodeReference`), so it stands for them. Each poll first opens every branch a
- * fold left shut (`unfoldEveryBranch`).
+ * fold left shut (`unfoldEveryBranch`), since a node that arrives late may arrive folded.
  */
 export async function expectSeedDrawn(page: Page, seeded: RowSeed): Promise<void> {
   const ids = [
@@ -387,9 +392,7 @@ export interface DrawnRow {
   readonly id: string | null;
   /** `aria-level`, as drawn. */
   readonly level: string | null;
-  /** The one line a filter's row draws for its parent, or null where it draws none: under its
-   *  words, or under Plan's Steps in the step's one line of links (`[data-node-trail-line]`,
-   *  dispatch://INFRA-6968's design part 5.5), which holds the statement it serves. */
+  /** The one line a filter's row draws for its parent, or null where it draws none. */
   readonly parent: { readonly id: string; readonly line: string; readonly type: string } | null;
   /** Whether the row's body is pinned open. */
   readonly pinned: boolean;
@@ -446,9 +449,7 @@ export function drawnRows(page: Page): Promise<DrawnRow[]> {
     return rows.map((row) => {
       const firstLine = row.querySelector(selectors.nodeFirstLine);
       const answerLine = row.querySelector(selectors.answerLine);
-      const parentLine = row.querySelector(
-        `[data-node-content] > ${selectors.parentLine}, [data-node-content] > [data-node-trail-line] > ${selectors.parentLine}`
-      );
+      const parentLine = row.querySelector(`[data-node-content] > ${selectors.parentLine}`);
       return {
         answerAuthor: text(answerLine?.querySelector(selectors.answerAuthor) ?? null),
         answerLine: text(answerLine),
@@ -528,15 +529,11 @@ export interface RowLayout {
   readonly byline: { readonly left: number; readonly top: number } | null;
   /** The time's computed colour. */
   readonly bylineColor: string | null;
-  /** The middle of the bullet's mark, its computed colour, and the colour its kind's token
-   *  resolves to. The mark, not its box: a fold control's box reaches past the bullet's column on
-   *  both sides (`NODE_ROW_LAYOUT.foldControl`); and its middle, not its left: a node that holds
-   *  others draws its fold's chevron in a mark wider than a dot (dispatch://INFRA-6968's design
-   *  part 5.1), and both stand at the column's middle, where every bullet's does. A dot is its
-   *  kind's colour as a fill; a fold's chevron is a shape drawn in its kind's colour as its tag's
-   *  words are (`pageKindTag`), so it is read as a text colour. A requirement's kind is a
-   *  statement's in the spec alone, and a block's anywhere else. */
-  readonly bullet: { readonly fill: string; readonly kindFill: string; readonly middle: number };
+  /** The left of the bullet's dot, its computed fill, and the fill its kind's token resolves to.
+   *  The dot, not its box: on a phone a fold control's box reaches past the bullet's column on
+   *  both sides (`NODE_ROW_LAYOUT.foldControl`), and its dot stands where every bullet's does.
+   *  A requirement's kind is a statement's in the spec alone, and a block's anywhere else. */
+  readonly bullet: { readonly fill: string; readonly kindFill: string; readonly left: number };
   /** The row's own box: its height, which a one-line row holds to 29 px at 1440 px. */
   readonly height: number;
   readonly context: boolean;
@@ -545,6 +542,8 @@ export interface RowLayout {
   readonly id: string;
   /** The words' first line: its top, its bottom and the right end of its last character. */
   readonly line: { readonly bottom: number; readonly right: number; readonly top: number };
+  /** The text of the control that opens a cut text, or null where the words are whole. */
+  readonly more: string | null;
   /** Whether these are the reader's own words, which carry the ink rule. */
   readonly own: boolean;
   /** The page's quiet grey, as computed, for comparison with the byline. */
@@ -597,13 +596,6 @@ export function rowLayouts(page: Page, spec: string): Promise<RowLayout[]> {
       requirement: "page-statement",
       result: "page-check",
     };
-    // Where a kind's words take another shade than its dot (`pageKindTag`): a child issue's
-    // deeper pink, a person's ink and an agent's quiet grey.
-    const WORDS: Record<string, string> = {
-      "page-bullet": "page-quiet",
-      "page-child": "page-child-text",
-      "page-person": "page-ink",
-    };
     const rows = [...document.querySelectorAll(`${selectors.issuePage} ${selectors.nodeRow}`)];
     return rows
       .filter((row) => row.getClientRects().length > 0)
@@ -628,8 +620,6 @@ export function rowLayouts(page: Page, spec: string): Promise<RowLayout[]> {
           null;
         const bullet = row.querySelector("[data-node-bullet]");
         const dot = bullet?.querySelector("i") ?? null;
-        const mark = (dot ?? bullet)?.getBoundingClientRect();
-        const fold = bullet?.matches("button") === true ? bullet : null;
         // The words' first line: the boxes of their text alone, the first line being those
         // whose top is the first box's.
         const rects: DOMRect[] = [];
@@ -648,6 +638,7 @@ export function rowLayouts(page: Page, spec: string): Promise<RowLayout[]> {
         const bylineBox = row.querySelector("[data-node-byline]")?.getBoundingClientRect();
         const time = row.querySelector("[data-node-time]");
         const name = author?.querySelector("[data-author-text], [data-page-chrome]") ?? null;
+        const fold = bullet?.matches("button") === true ? bullet : null;
         const card = row.querySelector("[data-node-card]") ?? row;
         return {
           author:
@@ -655,15 +646,9 @@ export function rowLayouts(page: Page, spec: string): Promise<RowLayout[]> {
               ? null
               : { color: getComputedStyle(name).color, name: (name.textContent ?? "").trim() },
           bullet: {
-            fill:
-              dot === null
-                ? ""
-                : getComputedStyle(dot)[fold === null ? "backgroundColor" : "color"],
-            kindFill:
-              fold === null
-                ? computed("backgroundColor", kindToken)
-                : computed("color", WORDS[kindToken] ?? kindToken),
-            middle: mark === undefined ? -1 : (mark.left + mark.right) / 2,
+            fill: dot === null ? "" : getComputedStyle(dot).backgroundColor,
+            kindFill: computed("backgroundColor", kindToken),
+            left: (dot ?? bullet)?.getBoundingClientRect().left ?? -1,
           },
           byline: bylineBox === undefined ? null : { left: bylineBox.left, top: bylineBox.top },
           bylineColor: time === null ? null : getComputedStyle(time).color,
@@ -684,6 +669,8 @@ export function rowLayouts(page: Page, spec: string): Promise<RowLayout[]> {
             right: Math.max(...first.map((rect) => rect.right), 0),
             top,
           },
+          more:
+            row.querySelector("[data-node-more]")?.textContent?.replace(/\s+/g, " ").trim() ?? null,
           own: content?.hasAttribute("data-node-own") === true,
           quiet,
           rule: content !== null && getComputedStyle(content).boxShadow.includes("inset"),
@@ -729,7 +716,7 @@ export function expectRowLayouts(
   width: number
 ): void {
   expect(layouts.length, `${where} draws no row`).toBeGreaterThan(0);
-  const edge = (row: RowLayout) => Math.round(row.wordsLeft - row.bullet.middle);
+  const edge = (row: RowLayout) => Math.round(row.wordsLeft - row.bullet.left);
   const others = [...new Set(layouts.filter((row) => !row.own).map(edge))];
   const own = [...new Set(layouts.filter((row) => row.own).map(edge))];
   expect(
@@ -750,7 +737,7 @@ export function expectRowLayouts(
     const at = `the ${row.type} ${row.id} on ${where}`;
     expect(row.wordsFirst, `${at} draws something between its bullet and its words`).toBe(true);
     expect(row.rule, `${at} draws the ink rule on words that are not the reader's`).toBe(row.own);
-    expect(row.bullet.middle, `${at} draws its bullet right of its words`).toBeLessThan(
+    expect(row.bullet.left, `${at} draws its bullet right of its words`).toBeLessThan(
       row.wordsLeft
     );
     if (row.fold !== null) {
@@ -824,6 +811,9 @@ export interface RowGroup {
   }[];
   /** The bottom of what the row draws under its bullet's line. */
   readonly contentBottom: number;
+  /** Whether the row's words are cut, which draws the chips beside the control that opens the
+   *  rest. */
+  readonly cut: boolean;
   readonly fold: { readonly height: number; readonly width: number } | null;
   /** The page's grey for a bullet and its ink, as computed. */
   readonly grey: string;
@@ -871,16 +861,13 @@ export function rowGroups(page: Page): Promise<RowGroup[]> {
         return {
           author: text(margin?.querySelector("[data-node-author]")),
           chips: [...row.querySelectorAll("[data-node-chip]")].map((chip) => ({
-            // In the box of the node's words, or on the one line of links a step of Plan's Steps
-            // draws under its words, which holds its ties by design (dispatch://INFRA-6968's
-            // design part 5.5, `NodeRow.tsx`'s `trailUnderWords`).
-            inWords:
-              words?.contains(chip) === true || chip.closest("[data-node-trail-line]") !== null,
+            inWords: words?.contains(chip) === true,
             name: text(chip.querySelector("[data-chip-name]")) ?? "",
             text: text(chip) ?? "",
           })),
           contentBottom:
             row.querySelector("[data-node-content]")?.getBoundingClientRect().bottom ?? 0,
+          cut: row.querySelector("[data-node-more]") !== null,
           fold: fold === undefined ? null : { height: fold.height, width: fold.width },
           grey,
           group:
@@ -917,11 +904,10 @@ export function rowGroups(page: Page): Promise<RowGroup[]> {
  * Rulings 4 and 5 on every row one view draws. At 761 px and above a row that is not open draws
  * its kind, its author and its time on one line, and its state on a second line under it; at
  * 760 px and below that line stands under the row's words. No row draws the page's words for an
- * author nobody recorded. Each tie is a chip inside the box of the node's words, or on the one
- * line of links a step of Plan's Steps draws under them (dispatch://INFRA-6968's design part 5.5),
- * named by at most 32 characters and by no address, slug or short form of one (`addresses`). A
- * link in a node's words is the words' own colour, a child's blocker the ink, each underlined in
- * the bullets' grey. On a phone a fold control is 24 px square at least (WCAG 2.5.8).
+ * author nobody recorded. Each tie is a chip inside the box of the node's words, named by at most
+ * 32 characters and by no address, slug or short form of one (`addresses`). A link in a node's
+ * words is the words' own colour, a child's blocker the ink, each underlined in the bullets'
+ * grey. On a phone a fold control is 24 px square at least (WCAG 2.5.8).
  */
 export function expectRowGroups(
   groups: readonly RowGroup[],
@@ -968,9 +954,11 @@ export function expectRowGroups(
         addresses.test(chip.text),
         `${at} draws an address or a slug on a chip: "${chip.text}"`
       ).toBe(false);
-      expect(chip.inWords, `${at} draws the chip "${chip.text}" on a line under its words`).toBe(
-        true
-      );
+      if (!row.cut) {
+        expect(chip.inWords, `${at} draws the chip "${chip.text}" on a line under its words`).toBe(
+          true
+        );
+      }
     }
     for (const link of row.links) {
       expect(
@@ -1115,7 +1103,7 @@ async function uploadPicture(key: string, name: string): Promise<string> {
  * change - and its `decision` block of the plan holding `:::requirement{#r1}` and a block's
  * address, so `r1` is a requirement of a document other than the spec (decision 246); a
  * picture; an open question with two options waiting on the reader, an answered one, and the
- * long texts c-cut reads.
+ * long texts c-cut reads. It is at most three levels deep (`DRAWN_LEVELS`).
  *
  * A decision is a `decision` block of the document that holds it, which the seed names by the
  * id it writes on it: Dispatch refuses a document of decisions (409 `DECISIONS_ARE_NODES`).
@@ -1341,6 +1329,84 @@ export async function seedRows(): Promise<RowSeed> {
   };
 }
 
+/** How many long rows of the planner's `seedLongRows` writes: whole, at 1440 px, more than ten
+ *  screens of them. */
+export const LONG_ROWS = 60;
+
+/** How many of the planner's rows stand above the reader's own run of long rows, which is a
+ *  third of the way down the page: well away from both the middle and the rows drawn at load. */
+const ROWS_ABOVE_OWN = 20;
+
+/** How many long rows of the reader's own `seedLongRows` writes: more than fill a screen. */
+const OWN_ROWS = 6;
+
+/** What `seedLongRows` wrote: the issue; the planner's long rows by node id, top to bottom; the
+ *  reader's own long rows, top to bottom; the planner's row right above the reader's; and the
+ *  planner's long statement, the first row of the body. */
+export interface LongRowsSeed {
+  readonly key: string;
+  readonly rows: readonly string[];
+  readonly own: readonly string[];
+  readonly aboveOwn: string;
+  readonly statement: string;
+}
+
+/**
+ * One issue whose spec opens with one long statement the planner wrote, which a check of its
+ * Verification document serves and no result proves, and whose conversation is the reader's
+ * comment and, under it, `LONG_ROWS` replies of the planner's of 160 short words each, which a
+ * row cuts at six lines at either width and draws whole shorter than a phone's screen, with a
+ * run of `OWN_ROWS` replies of the reader's own of the same words after the first
+ * `ROWS_ABOVE_OWN`, which no cut ever shortens. Drawn whole they make a page many screens tall,
+ * so a jump into it lands on rows no batch measured. The statement is the body's first row, and
+ * the check nothing proves keeps it open in an outline folded to what is open.
+ */
+export async function seedLongRows(): Promise<LongRowsSeed> {
+  await createProject({ key: PROJECT, name: "Rows" });
+  const issue = await createIssue({
+    force: true,
+    project: PROJECT,
+    title: "A conversation of long rows",
+  });
+  const key = issue.key;
+  const body = longWords("w", 160);
+  await editArtifact(
+    issue.primary_artifact_id,
+    { ops: [{ after: "end", markdown: `:::requirement{#r-long}\n${body}\n:::\n`, op: "insert" }] },
+    asPlanner
+  );
+  const serves = buildDispatchReference({ block: { id: "r-long" }, key, kind: "spec" });
+  await createIssueArtifact(key, {
+    content:
+      `:::check{#c-long serves="${serves}" surface="browser" run="bun run e2e" ` +
+      `when="before_merge"}\nThe long statement holds.\n:::\n`,
+    name: "verification.md",
+  });
+  const specSlug =
+    ((await getIssue(key)).artifacts ?? []).find((artifact) => artifact.primary)?.slug ?? "";
+  // A question that waits on the reader, which an outline that opens with the focus on such a
+  // question focuses in place of its first row, so the statement keeps its cut.
+  await createAsk(key, { question: "At which width is the cut read?", urgency: "high" }, asPlanner);
+  const head = await createComment(key, { body: "Each reply under this one is long." });
+  const rows: string[] = [];
+  const own: string[] = [];
+  for (let at = 0; at < LONG_ROWS; at += 1) {
+    if (at === ROWS_ABOVE_OWN) {
+      for (let mine = 0; mine < OWN_ROWS; mine += 1) {
+        own.push((await createComment(key, { body, reply_to: head.id })).id);
+      }
+    }
+    rows.push((await createComment(key, { body, reply_to: head.id }, asPlanner)).id);
+  }
+  return {
+    aboveOwn: rows[ROWS_ABOVE_OWN - 1] ?? "",
+    key,
+    own,
+    rows,
+    statement: blockNode(specSlug, "r-long"),
+  };
+}
+
 /** How many columns the table of `seedWideNote`'s note holds: at 390 px, each headed by one word
  *  that no line breaks, far more than the width of a row's words. */
 export const WIDE_NOTE_COLUMNS = 16;
@@ -1359,8 +1425,8 @@ export interface WideNoteSeed {
  * outline takes the spec's first callout for the issue's summary and draws no row of it
  * (`spec-summary.ts`), so a note that stood first would have no row, and its table would be
  * drawn nowhere on the Conversation view.
- * A row draws its words whole, so its row draws the table whole. It is an issue of its own, so no
- * seed another row reads changes,
+ * A row cuts words taller than six lines (ruling 1), and the table is two lines tall, so its row
+ * draws it whole. It is an issue of its own, so no seed another row reads changes,
  * and no row that reads every row of `seedRows` - c-row-layout reads where each typed row's first
  * line ends against its tag - meets a table wider than a row's words.
  */

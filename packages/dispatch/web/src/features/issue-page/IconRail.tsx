@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { Link } from "react-router-dom";
 
 import type { AuthenticatedUser } from "../../api/types";
 import {
@@ -11,7 +12,6 @@ import {
 import { focusVisibleRing } from "../../theme/shell-classes";
 import { PRIORITIES_PATH } from "../priorities/priority-routes";
 import { buildProjectPath } from "../refs/page-routes";
-import { IssueLink as Link } from "./IssueLink";
 
 /**
  * The shell's navigation on the issue page, from the phone's width up: a 56 px column of icons

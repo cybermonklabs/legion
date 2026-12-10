@@ -12,7 +12,6 @@ import { MOD_KEY_LABEL, useKeymap, useKeymapScope } from "../features/shell/keym
 import { useDialog } from "../features/shell/useDialog";
 import { AnchoredPanel, type PanelDismissal } from "./AnchoredPanel";
 import { DisplayMenu } from "./DisplayMenu";
-import { ISSUE_LAYER_ATTRIBUTE, ISSUE_LAYER_MARK } from "./issue-layer";
 import { MultiSelect } from "./MultiSelect";
 
 /** A page with keys of its own - `j` and ArrowDown, as a table's next row takes them - and its
@@ -522,9 +521,41 @@ function SheetWithItsLists() {
   );
 }
 
+/** Holds every animation frame asked for until `release`, as a loaded machine draws its next
+ *  frame late; a cancelled frame does not run. */
+function heldFrames(): { pending: () => number; release: () => void; restore: () => void } {
+  const held = new Map<number, FrameRequestCallback>();
+  let next = 0;
+  const frames = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+    next += 1;
+    held.set(next, callback);
+    return next;
+  });
+  const cancels = spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+    held.delete(id);
+  });
+  return {
+    pending: () => held.size,
+    release: () =>
+      act(() => {
+        const callbacks = [...held.values()];
+        held.clear();
+        for (const callback of callbacks) callback(performance.now());
+      }),
+    restore: () => {
+      frames.mockRestore();
+      cancels.mockRestore();
+    },
+  };
+}
+
 // A panel opened inside a dialog stands over it as the dialog's own, and the dialog's opening
 // closes it no more than it closes the dialog: neither the list that opens with the dialog, whose
 // panel already hears dialogs open as the dialog's own layout effect runs, nor one opened later.
+// The list that opens with the dialog puts the focus on its first control as it opens, outside the
+// dialog's element, since the panel is portalled to the body. That focus is the dialog's own all
+// the same, so the dialog's frame, held here as a loaded machine draws it late, leaves it there
+// once it has run, rather than putting it on the dialog's text box.
 test("a panel opened inside a dialog, as the dialog opens or once it is open, stays open while the dialog stays open", async () => {
   const user = userEvent.setup();
   const view = render(
@@ -532,11 +563,18 @@ test("a panel opened inside a dialog, as the dialog opens or once it is open, st
       <SheetWithItsLists />
     </KeymapProvider>
   );
+  const frames = heldFrames();
   try {
     await user.click(screen.getByRole("button", { name: "Edit" }));
     const sheet = screen.getByRole("dialog", { name: "Sheet" });
-    // The sheet's frame gives its text box the focus: it has opened whole.
-    await waitFor(() => expect(within(sheet).getByRole("textbox")).toHaveFocus());
+    const first = screen.getByRole("button", { name: "Open" });
+    expect(first, "the list that opened with the sheet took no focus").toHaveFocus();
+    expect(frames.pending(), "the sheet asked for no frame").toBeGreaterThan(0);
+    expect(sheet.getAttribute("tabindex"), "the sheet took no focus as it opened").toBe("-1");
+    frames.release();
+    // The sheet's frame has run: the sheet is focusable no longer.
+    expect(sheet.getAttribute("tabindex"), "the sheet's frame did not run").toBeNull();
+    expect(first, "the sheet's frame took the focus from its own list").toHaveFocus();
     expect(
       screen.queryByRole("dialog", { name: "Status" }),
       "the list that opened with the sheet closed"
@@ -551,6 +589,7 @@ test("a panel opened inside a dialog, as the dialog opens or once it is open, st
     ).not.toBeNull();
   } finally {
     view.unmount();
+    frames.restore();
   }
 });
 
@@ -1212,84 +1251,6 @@ test("a panel with room for its text box, one row and its foot is placed and cut
     // Cut to the room over it, from the window's 8 px margin.
     ["8px", "388px", 0],
   ]);
-});
-
-/** A panel a host opens from its anchor, which stands where `around` draws it. */
-function LayerHost({ around }: { around: (anchor: ReactNode) => ReactNode }) {
-  const [open, setOpen] = useState(false);
-  const anchor = useRef<HTMLButtonElement>(null);
-  return (
-    <>
-      {around(
-        <button onClick={() => setOpen(true)} ref={anchor} type="button">
-          Open
-        </button>
-      )}
-      {open ? (
-        <AnchoredPanel
-          anchorRef={anchor}
-          className=""
-          label="Panel"
-          onDismiss={() => setOpen(false)}
-          role="dialog"
-        >
-          <button type="button">Inside</button>
-        </AnchoredPanel>
-      ) : null}
-    </>
-  );
-}
-
-// INFRA-6968, design part 4: below 1280 px the new issue page's controls are drawn at the page's
-// own heights in place of the 44 px floor (`styles.css`), and a panel one of them opens is drawn in
-// the body, outside the page's element, so it carries the page's layer mark, as the Outline sheet
-// does. A panel the page's header or its box at the foot opens keeps the floor, as one another
-// page opens does.
-test("a panel the new issue page's controls open carries the page's layer mark, and one its header, its box or another page opens does not", async () => {
-  const places: {
-    readonly around: (anchor: ReactNode) => ReactNode;
-    readonly marked: boolean;
-    readonly name: string;
-  }[] = [
-    { around: (anchor) => <div data-issue-page="">{anchor}</div>, marked: true, name: "the page" },
-    {
-      around: (anchor) => <div {...ISSUE_LAYER_MARK}>{anchor}</div>,
-      marked: true,
-      name: "the Outline sheet",
-    },
-    {
-      around: (anchor) => (
-        <div data-issue-page="">
-          <header data-issue-header="">{anchor}</header>
-        </div>
-      ),
-      marked: false,
-      name: "the page's header",
-    },
-    {
-      around: (anchor) => (
-        <div data-issue-page="">
-          <form data-issue-composer="">{anchor}</form>
-        </div>
-      ),
-      marked: false,
-      name: "the page's box",
-    },
-    { around: (anchor) => anchor, marked: false, name: "another page" },
-  ];
-  for (const { around, marked, name } of places) {
-    const user = userEvent.setup();
-    const view = render(<LayerHost around={around} />);
-    try {
-      await user.click(screen.getByRole("button", { name: "Open" }));
-      expect(
-        screen.getByRole("dialog", { name: "Panel" }).hasAttribute(ISSUE_LAYER_ATTRIBUTE),
-        `a panel opened from ${name}`
-      ).toBe(marked);
-    } finally {
-      view.unmount();
-    }
-  }
 });
 
 function SplitFocusPanel({ separate }: { separate: boolean }) {

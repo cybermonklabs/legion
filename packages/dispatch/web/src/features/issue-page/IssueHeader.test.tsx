@@ -17,7 +17,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { afterFrameAndTasks, nextFrame } from "../../__tests__/frames";
+import { nextFrame } from "../../__tests__/frames";
 import {
   COMPOSING,
   KEY_CODE_229,
@@ -32,7 +32,7 @@ import {
   decisionsAndReadMarkHandlers,
 } from "../../__tests__/proof-document";
 import { installResizeObserver } from "../../__tests__/scroll-box";
-import { answerIssuePatches } from "../../__tests__/send-answers";
+import { answerArtifactReviews, answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -61,7 +61,6 @@ import { ShellNavigationContext } from "../shell/shell-navigation";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { ACTION_WORDS } from "./approval-chip-box";
-import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { decisionsRead } from "./decisions-filter/decisions-fixtures";
 import { LABELS_MEASURE } from "./IssuePropertiesRow";
 import { HEADER_SCROLLS_QUERY } from "./identity-block";
@@ -1124,9 +1123,7 @@ test("the approval chip's keys press its own actions, and only while those take 
     open_asks: [approvalAsk()],
   });
   const answered = Promise.withResolvers<ArtifactReview>();
-  const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-    () => answered.promise
-  );
+  const createArtifactReview = answerArtifactReviews().mockImplementation(() => answered.promise);
   const view = renderHeader();
   // Whether each of the two keys applies now, as the key card reads it (`appKeymap.describe`).
   const bothApply = () =>
@@ -1395,7 +1392,7 @@ function answerChangeRequest(landing: Promise<void> = Promise.resolve()): {
   let read = awaitingApprovalIssue();
   const restoreHeader = stubHeader(read);
   const getIssue = spyOn(api, "getIssue").mockImplementation(async () => read);
-  const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(async () => {
+  const createArtifactReview = answerArtifactReviews().mockImplementation(async () => {
     await landing;
     read = answeredApprovalIssue("changes_requested");
     stubbedIssue = read;
@@ -1564,13 +1561,11 @@ test.each(["Cancel", "Escape"])(
 
 // The keeper finds the document's chip from where the lost control stood (`chipOfLostAction`):
 // the box `ApprovalChip` draws the chip in holds only the chip, its two actions and the dialogs it
-// opens. The Status select stands on the same line but outside that box, so when the reader's
-// press of it closes the issue and the issue's read turns closed and disables it, the focus goes
-// on to "Issue actions", not to the chip, whether the document's request still waits on the
-// reader or not. The press and the read it brings are drawn in one commit here, as a browser
-// draws the commit a press makes before the next frame.
+// opens. The Status select stands on the same line but outside that box, so when the issue's read
+// turns closed and disables it, the focus goes on to "Issue actions", not to the chip, whether the
+// document's request still waits on the reader or not.
 test.each(["waits on the reader", "is answered"])(
-  "the Status select the reader's press disables as the issue turns closed while the document's request %s leaves the focus on Issue actions, not on the chip",
+  "the Status select disabled as the issue turns closed while the document's request %s leaves the focus on Issue actions, not on the chip",
   async (request) => {
     const open =
       request === "is answered" ? answeredApprovalIssue("approved") : awaitingApprovalIssue();
@@ -1585,7 +1580,6 @@ test.each(["waits on the reader", "is answered"])(
       expect(headerReviewActions(stateActions).length).toBe(request === "is answered" ? 0 : 2);
       act(() => status.focus());
       act(() => {
-        status.click();
         queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
           ...open,
           closed_at: "2026-09-12T10:00:00Z",
@@ -1604,173 +1598,6 @@ test.each(["waits on the reader", "is answered"])(
     }
   }
 );
-
-// Decision 645: another session closes the issue, and its read disables the Status select the
-// reader had only focused. No act of theirs caused the loss, so the keeper moves nothing: the
-// focus falls to the page's body, as Chromium drops it (`emulateChromiumFocusFixup`).
-test("the Status select another session's close disables, with no press of the reader's, leaves the focus on the page's body", async () => {
-  const open = awaitingApprovalIssue();
-  const restore = stubHeader(open);
-  const stopFixup = emulateChromiumFocusFixup();
-  const queryClient = headerClient();
-  const view = renderHeader("/issues/CORE-1", queryClient);
-
-  try {
-    const stateActions = await screen.findByTestId("issue-state-actions");
-    const status = within(stateActions).getByRole("combobox", { name: "Status" });
-    act(() => status.focus());
-    act(() => {
-      queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
-        ...open,
-        closed_at: "2026-09-12T10:00:00Z",
-        status: "done",
-      });
-    });
-    await waitFor(() => expect(status).toBeDisabled());
-    // The keeper's move, had it read the loss as the reader's, would run a task after it.
-    await act(() => nextFrame());
-    await act(async () => {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      setTimeout(resolve, 0);
-      await promise;
-    });
-    expect(document.activeElement, "another session's close moved the focus").toBe(document.body);
-  } finally {
-    view.unmount();
-    stopFixup();
-    restore();
-  }
-});
-
-/**
- * The search palette as the shell draws it over the header, opened from `opener`: a dialog the app
- * draws in its root beside the header, whose row takes the focus as it opens. The row, pressed,
- * closes the palette and gives the focus back to `opener` in the press's own task, and only then
- * runs the palette's Close issue (`useIssuePalette`), as `SearchPalette` runs a chosen row once
- * the palette has gone. Answers the row.
- */
-function openPaletteOver(opener: HTMLElement, root: HTMLElement): HTMLElement {
-  const palette = document.createElement("div");
-  palette.setAttribute("aria-label", "Search");
-  palette.setAttribute("role", "dialog");
-  const row = document.createElement("button");
-  row.textContent = "Close issue";
-  row.type = "button";
-  row.addEventListener("click", () => {
-    palette.remove();
-    opener.focus();
-    appKeymap
-      .actions()
-      .find((action) => action.label === "Close issue")
-      ?.run();
-  });
-  palette.append(row);
-  root.append(palette);
-  row.focus();
-  return row;
-}
-
-/** Lets three frames pass, each with two tasks after it: past the two frames that answer a press
- *  of a control nothing holds (`watchPresses`), and past the task after a write's end that ends
- *  the reach of the reader's write (`useFocusKeeper`). */
-async function framesAndTasksPass(): Promise<void> {
-  for (const _ of [0, 1, 2]) await afterFrameAndTasks();
-}
-
-// Decision 645: the reader runs the palette's Close issue from the Status, and its write lands
-// with no answer to give (Dispatch answers its key `KEY_COMMITTED`), so the page reads the issue
-// again (`landIssueWrite`). That read answers after the frames that answer the reader's act, and
-// after the write itself has landed, and draws the issue closed, which disables the Status. The
-// read is still the write's answer: the write stays out until it has settled, and the loss is the
-// reader's own, so the focus goes on to Issue actions rather than to the page's body.
-test("the palette's Close issue whose write lands with no answer hands the focus on in the header once the issue read again disables the Status", async () => {
-  const user = userEvent.setup();
-  const restore = stubHeader(issue);
-  const patchIssue = answerIssuePatches().mockRejectedValueOnce(
-    new ApiError(409, { code: "KEY_COMMITTED", error: "already made" })
-  );
-  const stopFixup = emulateChromiumFocusFixup();
-  const view = renderHeader();
-
-  try {
-    const stateActions = await screen.findByTestId("issue-state-actions");
-    const status = within(stateActions).getByRole("combobox", { name: "Status" });
-    act(() => status.focus());
-    const readAgain = Promise.withResolvers<IssueDetails>();
-    api.getIssue = () => readAgain.promise;
-    // Control+k opens the palette, which takes the focus.
-    const row = openPaletteOver(status, view.container);
-    await act(async () => {});
-    await user.click(row);
-    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
-    await framesAndTasksPass();
-    expect(status, "the Status lost the focus before the issue was read again").toHaveFocus();
-    await act(async () => {
-      readAgain.resolve({
-        ...issue,
-        closed_at: "2026-09-12T10:00:00Z",
-        status: "done",
-        updated_at: "2026-09-12T10:00:00Z",
-      });
-    });
-    await waitFor(() => expect(status).toBeDisabled());
-    await waitFor(() =>
-      expect(
-        screen.getByRole("button", { name: CONTROL_LABELS.issue_actions }),
-        "the close the reader's write made, drawn by the issue read again, left the focus on the page's body"
-      ).toHaveFocus()
-    );
-  } finally {
-    view.unmount();
-    stopFixup();
-    restore();
-  }
-});
-
-// Decision 645: the reader's own write reaches only as far as its answer. Their new title lands
-// with no answer to give, and the issue read again draws it; with both settled, another session
-// closes the issue, and the read of that live update takes Edit title, which holds the focus,
-// away. No write of the reader's is out, so the focus stays on the page's body.
-test("a live update after the reader's write landed with no answer and the issue read again settled leaves the focus on the page's body", async () => {
-  const user = userEvent.setup();
-  const restore = stubHeader(issue);
-  answerIssuePatches().mockRejectedValueOnce(
-    new ApiError(409, { code: "KEY_COMMITTED", error: "already made" })
-  );
-  const stopFixup = emulateChromiumFocusFixup();
-  const queryClient = headerClient();
-  const view = renderHeader("/issues/CORE-1", queryClient);
-
-  try {
-    const renamed = { ...issue, title: "Review the plan", updated_at: "2026-09-10T00:00:00Z" };
-    api.getIssue = async () => renamed;
-    await editTitle(user, "Review the plan");
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(editTitleButton()).toHaveFocus());
-    await titleLanded(queryClient, "Review the plan");
-    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
-    await framesAndTasksPass();
-    expect(editTitleButton()).toHaveFocus();
-    act(() => {
-      queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
-        ...renamed,
-        closed_at: "2026-09-12T10:00:00Z",
-        status: "done",
-        updated_at: "2026-09-12T10:00:00Z",
-      });
-    });
-    await waitFor(() =>
-      expect(screen.queryByRole("button", { name: CONTROL_LABELS.edit_title })).toBeNull()
-    );
-    // The keeper's move, had it read the loss as the reader's, would run a task after it.
-    await framesAndTasksPass();
-    expect(document.activeElement, "another session's close moved the focus").toBe(document.body);
-  } finally {
-    view.unmount();
-    stopFixup();
-    restore();
-  }
-});
 
 /** Edit title, the button laid over the title's heading that opens its editor, as the header
  *  draws it while the issue is open and its title is not being edited. */

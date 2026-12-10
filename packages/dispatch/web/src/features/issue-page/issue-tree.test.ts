@@ -3665,8 +3665,8 @@ test("a requirement block outside the spec is no statement, and the spec's are, 
 // A `check` block of a document other than the issue's Verification document
 // is a block and nothing more. The results read never answers for it, so it draws no state word
 // - "No result" would be drawn on it for ever - and it is no check of the Verification filter's
-// rows or count, or of the statement it serves. The Verification document's own check reads No
-// result until the results read answers, and then as it stands.
+// rows or count, of the statement it serves, or of the fold's frontier. The Verification
+// document's own check reads No result until the results read answers, and then as it stands.
 test("a check block outside the Verification document draws no state and is counted nowhere", () => {
   const spec = artifact("artifact-spec", SPEC, "spec.md", true);
   const plan = artifact("artifact-plan", "plan-md", "plan.md");
@@ -3719,12 +3719,11 @@ test("a check block outside the Verification document draws no state and is coun
     covered: true,
     state: "met",
   });
-  // Every level is drawn (design part 5.1): the statement's row is open, and the plan's block
-  // under it is a row of its own, which draws no state.
-  const rows = treeRows(root);
-  expect(rows.find((row) => row.node.id === statement)).toMatchObject({ expanded: true });
-  expect(rows.find((row) => row.node.id === planned)?.node.state).toBeUndefined();
-  expect(rows.some((row) => row.node.id === planned)).toBe(true);
+  // Nothing under the statement is open, so the fold leaves it folded.
+  expect(treeRows(root).some((row) => row.kind === "node" && row.node.id === planned)).toBe(false);
+  expect(
+    treeRows(root).find((row) => row.kind === "node" && row.node.id === statement)
+  ).toMatchObject({ expanded: false });
 });
 
 /** The state the page reads for the one check of a Verification document: what `payload`
@@ -3851,8 +3850,9 @@ test("a check reads one state whatever order the read sends its results in", () 
 
 // The latest evidence at the check's basis decides, and a newer result at another
 // commit says nothing about the basis. A check passed at its basis and then failed there is
-// Failed, though the server still counts the older pass as standing (`pass_stands` is yes) and
-// a newer fail at another commit is the newest result of all.
+// Failed, though a newer fail at another commit is the newest result of all. The server does not
+// send `pass_stands` yes for these results. This test supplies yes to show that the page reads
+// the fail at the basis whatever `pass_stands` says.
 test("a pass and then a fail at the basis read Failed under a newer fail elsewhere", () => {
   const results = [
     recorded("result-elsewhere", "Fix the fault and it passes.", {

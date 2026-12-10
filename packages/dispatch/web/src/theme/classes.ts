@@ -954,14 +954,6 @@ export const pageGuideBg = "bg-page-guide";
 export const pageInkBg = "bg-page-ink";
 export const pageInkBorder = "border-page-ink";
 export const pageHairBg = "bg-page-hair";
-/** The space a list sets between one entry and the next, given to the list itself (Decisions'
- *  parts and its foot, design part 5.6): each entry (`[data-node-row]`, whatever draws it) that
- *  follows another in the list takes a 24 px top margin, and its `::before` draws a 1 px line in
- *  the hairline grey across the entry's width, centred in that margin (11.5 px above it and
- *  11.5 px under it). No element is drawn for a gap. The line takes no press, so a press on it
- *  lands on the list, as a press anywhere else in the space does. */
-export const pageEntryGaps =
-  "[&>[data-node-row]+[data-node-row]]:relative [&>[data-node-row]+[data-node-row]]:mt-6 [&>[data-node-row]+[data-node-row]]:before:pointer-events-none [&>[data-node-row]+[data-node-row]]:before:absolute [&>[data-node-row]+[data-node-row]]:before:inset-x-0 [&>[data-node-row]+[data-node-row]]:before:top-[-12.5px] [&>[data-node-row]+[data-node-row]]:before:h-px [&>[data-node-row]+[data-node-row]]:before:bg-page-hair";
 /** The bullet of a node by its kind: an ask, a person's words, the issue itself; and the dot of
  *  something that waits on the reader. A bullet sits beside its words, which say the kind. */
 export const pageQuestionBg = "bg-page-question";
@@ -1022,17 +1014,25 @@ export const pageFocusedRow =
 /** The ink rule at the leading edge of the reader's own words (`.k-his .nc`), which is their
  *  second left edge: 2 px of ink and 10 px of padding (R34). */
 export const pageOwnWordsRule = "shadow-[inset_2px_0_0_var(--color-page-ink)] pl-2.5";
+/** A folded branch's bullet keeps a halo of the hairline grey around it (`.card.collapsed`). */
+export const pageFoldedHalo = "shadow-[0_0_0_4px_var(--color-page-hair)]";
 /** The conversation's current point, the node the reader's next turn answers: a quiet ring 2 px
- *  off the bullet's dot, or its fold control's chevron, on the point's own row. It is an outline
- *  and not a shadow because an outline is still drawn in forced colours, where a shadow is not.
- *  The colour is part B's `--color-page-quiet` (styles.css), which Tailwind serves as
- *  `outline-page-quiet`. */
+ *  off the bullet's dot on the point's own row. It is an outline and not a shadow because a
+ *  folded branch's halo is a box-shadow, and the ring has to stand outside it without the two
+ *  classes fighting over one property; an outline is also still drawn in forced colours, where a
+ *  shadow is not. The colour is part B's `--color-page-quiet` (styles.css), which Tailwind serves
+ *  as `outline-page-quiet`. */
 export const pagePointRing = "outline-[1.5px] outline-offset-2 outline-page-quiet";
+/** The same ring on a folded branch's bullet (R12), 5 px off the dot so it stands outside the
+ *  4 px halo (`pageFoldedHalo`). */
+export const pagePointRingFolded = "outline-[1.5px] outline-offset-[5px] outline-page-quiet";
 /** A lighter ring on the bullet of each row above the current point on its path while the
  *  point's own row is folded away (R12), so the reader sees which branch to open: thinner, and
  *  in part B's `--color-page-bullet`, served as `outline-page-bullet`. An outline for the same
  *  reasons as `pagePointRing`. */
 export const pagePathRing = "outline-1 outline-offset-2 outline-page-bullet";
+/** The path's ring on a folded branch's bullet (R12), outside its 4 px halo. */
+export const pagePathRingFolded = "outline-1 outline-offset-[5px] outline-page-bullet";
 /** Each kind of node's colour (the prototype's `--k`): its bullet's fill, and the words of the
  *  tag that names a typed kind at the right of its row (R34). An agent's words have the quiet
  *  grey bullet and no tag; a person's the ink. The tag's word says the kind, and the author's
@@ -1080,60 +1080,6 @@ export const pageStateText = {
 } as const;
 
 /**
- * The one control height of the issue page's views, its Contents pane, its Outline sheet and
- * the menus they open (dispatch://INFRA-6968's design, part 4): a button, a chip, a toggle, a
- * menu's control and a text box are drawn 28 px tall with a mouse and 36 px by touch. Touch is
- * `any-pointer: coarse`, which reads every pointer of the device, so a laptop with a touch
- * screen beside its mouse draws the finger's size. `dispatch-page-control` is the mark by which
- * `styles.css` takes the control out of its 44 px floor below 1280 px on the new page and in
- * its layers, so the height is the control's own at every width, and a control of the page that
- * does not take it keeps the floor. The height no longer comes from the control's padding, so
- * it centres what it holds itself (`inline-flex items-center`, or a flex box of its own).
- */
-export const pageControlHeight = "dispatch-page-control h-7 any-pointer-coarse:h-9";
-
-/**
- * A control's hit area by touch (part 4): a box of at least 44 by 44 px centred on the control,
- * drawn by its `::after`, so a press anywhere in the box presses the control while its drawn box
- * stays 36 px. Each edge of the box stands `min(0px, 50% - 22px)` outside the control's own: 4 px
- * for a 36 px control, and nothing on a side where the control is already 44 px or more. The
- * control is `relative`, so the box stands on it. With a mouse there is none. An element that
- * clips its overflow cuts the box: a control stands at least 4 px inside the edge of an element
- * that scrolls, and one that cuts its own words does so inside itself (`TruncatedText`).
- */
-export const pageControlHitArea =
-  "relative any-pointer-coarse:after:absolute any-pointer-coarse:after:inset-[min(0px,calc(50%-22px))]";
-
-/**
- * A link that stands on its own in a line of links (design part 4's last row): Decisions' header
- * counts, a check's "Also serves", Steps' line under a step, a row's "Also under", and the
- * statements an opened chart row serves. With a mouse it is the link it is today, an underlined
- * link in its line; by touch it is a target of its own, drawn 36 px tall and at least 44 px wide,
- * its words centred in that box, with the hit area of any control (`pageControlHitArea`), so the
- * drawn link keeps its look and its 44 px square is its own: the line it stands in sets its
- * links 8 px apart and one line 44 px under the next, so no two squares overlap (WCAG 2.2's
- * 2.5.5 excepts a link inside a sentence, which a line of links is not). It carries no
- * `dispatch-inline-link`, the mark that gives a link in a sentence 6 px of padding by touch
- * (`styles.css`), and it carries `dispatch-page-control`'s mark, which takes it out of the 44 px
- * floor there. Steps' link to the statement a step serves, whose words may wrap, is at least
- * 36 px tall instead and grows with them (`issue-page/node-line.tsx`'s `STANDALONE_LINK`).
- */
-export const pageLinkTarget = `dispatch-page-control any-pointer-coarse:inline-flex any-pointer-coarse:h-9 any-pointer-coarse:min-w-11 any-pointer-coarse:items-center any-pointer-coarse:justify-center ${pageControlHitArea}`;
-
-/**
- * The box a row's editor scrolls in, while the editor is built (`issue-page/StagedDocument.tsx`'s
- * `EditorBox`): the box holds its own layout and paint, so the blocks each batch of the build
- * draws in it (`@legion/proof-editor`'s `progressive-build.ts`) lay out that box alone, and not
- * the thousands of elements of the page around it. The box is not size-contained, since its
- * height is its content's, up to the room the window leaves it. Layout and paint containment
- * make the box the containing block of its `position: fixed` descendants, which the editor draws
- * in the box - the selection bar (`@legion/proof-editor`'s `dispatch-action-bar.ts`) and the
- * dialog of an ask block in the document - so the box is held only while the editor builds, and
- * once it is built they are placed by the window again.
- */
-export const pageBuildingBox = "contain-layout contain-paint";
-
-/**
  * The issue page's one place to write, at the foot of its outline (the prototype's `#composer`
  * and `.cbox`): a box on the paper inside the hairline, its ink rule while the caret is in it,
  * and while it answers a question the waiting colour around it and on the line naming the
@@ -1143,13 +1089,7 @@ export const pageBuildingBox = "contain-layout contain-paint";
  * caret is in the box. Every word in it says what it is, so the colours repeat what is written
  * (R6). A phone here is a window 760 px wide or narrower, the prototype's breakpoint; Tailwind
  * builds `max-[761px]:` as a width under 761 px, so it holds 760 px, as the issue page's design
- * decided. By touch a kind's chip and Send are the page's 36 px controls with their 44 px hit
- * areas, 8 px apart (dispatch://INFRA-6968's design part 4), and the foot's 8 px under the box
- * keeps Send's hit area on the screen. Each gives back above and below what it is taller than the
- * line's 24 px (`-my-1.5`), as a row's fold control does, so the empty box at rest stays one
- * line, 38 px, its controls filling it inside the hairline; on a phone, once the box holds the
- * caret and they stand on a line of their own under the field, they take their whole height
- * there, clear of it.
+ * decided.
  */
 export const pageComposer = {
   answering:
@@ -1157,7 +1097,7 @@ export const pageComposer = {
   box: "group flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-page-hair bg-page-paper py-[5px] pr-1.5 pl-3 shadow-[0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-ink",
   // The kinds' chips, which `components/Chip.tsx` draws as its composer kind shape
   // (`ChipPageShape`): the shape here, and the kind's colours at rest and while pressed.
-  chip: `inline-flex items-center gap-1 rounded-full border px-2 text-xs leading-5 font-semibold -my-0.5 any-pointer-coarse:-my-1.5 max-[761px]:hidden max-[761px]:group-focus-within:my-0 max-[761px]:group-focus-within:inline-flex ${pageControlHeight} ${pageControlHitArea}`,
+  chip: "inline-flex items-center gap-1 rounded-full border px-2 text-xs leading-5 font-semibold max-[761px]:hidden max-[761px]:group-focus-within:inline-flex",
   chipOff: {
     ask: "border-page-question bg-page-paper text-page-question",
     comment: "border-page-ink bg-page-paper text-page-ink",
@@ -1166,7 +1106,7 @@ export const pageComposer = {
     ask: "border-page-question bg-page-question text-page-paper",
     comment: "border-page-ink bg-page-ink text-page-paper",
   },
-  controls: "flex flex-none flex-wrap items-center gap-[5px] pb-px any-pointer-coarse:gap-2",
+  controls: "flex flex-none flex-wrap items-center gap-[5px] pb-px",
   // The placeholder is one line, cut by its box: the field grows with what is typed and reads
   // its own scroll height for that (`MentionComposer`'s autosize), which a wrapped placeholder
   // would count, so the empty box at rest would be as tall as its hint (162 px at 390 px).
@@ -1185,7 +1125,7 @@ export const pageComposer = {
 } as const;
 /** Send as the composer draws it (`#csend`): the ink, the waiting colour's text shade while it
  *  sends an answer, and the hairline grey while it refuses (`RefusableButton`'s `page-send`). */
-const pageSendBox = `ml-1 rounded-[7px] px-3 text-xs leading-[22px] font-semibold text-page-paper -my-0.5 any-pointer-coarse:-my-1.5 max-[761px]:group-focus-within:my-0 refused:cursor-default refused:bg-page-hair refused:text-page-muted ${pageControlHeight} ${pageControlHitArea} ${focusVisibleRing}`;
+const pageSendBox = `ml-1 rounded-[7px] px-3 py-px text-xs leading-[22px] font-semibold text-page-paper refused:cursor-default refused:bg-page-hair refused:text-page-muted ${focusVisibleRing}`;
 export const pageSend = `${pageSendBox} bg-page-ink`;
 export const pageSendAnswer = `${pageSendBox} bg-page-waiting-text`;
 
@@ -1213,40 +1153,8 @@ export const pageRowOption =
  *  caller says which edge it hangs from (`left-0` or `right-0`). */
 export const pageMenu = `absolute top-full z-30 mt-1 flex min-w-[260px] flex-col rounded-[10px] border p-1.5 shadow-[0_12px_30px_var(--color-menu-shadow)] ${pageHairBorder} ${pagePaperBg}`;
 /** One item of that menu, the prototype's `.mi`: 14 px in the ink, the mark grey under the
- *  pointer. It keeps the 44 px floor below 1280 px (`styles.css`). */
+ *  pointer. */
 export const pageMenuItem = `min-h-11 rounded-[7px] px-2 py-[7px] text-left text-sm font-medium md:min-h-0 ${pageInkText} ${pageRowHoverBg}`;
-
-/** The 8 px between two controls side by side, with a mouse and by touch (part 4), on the
- *  element that holds them: by touch the 44 px hit areas of two 36 px controls then meet and
- *  cover none of each other. */
-export const pageControlGap = "gap-2";
-
-/** The header's small bordered control (`pageHeaderControl`) at the page's control height, with
- *  its hit area by touch (design part 4): the view row's Keys and a failed read's Retry. */
-export const pageSmallControl = `${pageHeaderControl} ${pageControlHeight} ${pageControlHitArea}`;
-
-/** A line of a list that is its own target (part 4): a Contents entry, an item of a menu. It is
- *  32 px with a mouse and 44 px by touch, and the whole line is its target; a line whose words
- *  wrap grows with them. It carries `pageControlHeight`'s mark, so a line that is a button
- *  leaves the 44 px floor too (`styles.css`). */
-export const pageListLine = "dispatch-page-control min-h-8 any-pointer-coarse:min-h-11";
-
-/** A link inside a line of words in the issue page's views: the hair-coloured underline marks it
- *  as one, and it stays inside its line, which the 44 px floor leaves alone
- *  (`dispatch-inline-link`, `styles.css`). */
-export const pageInlineLink =
-  "dispatch-inline-link underline decoration-page-hair underline-offset-[3px]";
-
-/** The one width every view of the issue page draws its content at (R24): the whole width inside
- *  the page's inset (`issue-page/contents-frame.tsx`'s `PAGE_INSET`) at every window width, with
- *  no maximum. Each view's container takes it in place of a width of its own, so the page's edges
- *  stand still as the reader changes views, on a phone as at every other width. */
-export const pageColumn = "mx-auto w-full";
-
-/** The outline's column: the page's one width (`pageColumn`), and on a phone 4 px from the left
- *  edge and 10 px from the right, as the prototype's `#reading` is there, so the bullets keep the
- *  picture's place. The views draw no bullet, and keep `pageColumn` on a phone too. */
-export const pageOutlineColumn = `${pageColumn} flex min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2.5 max-[761px]:w-auto`;
 
 for (const ground of ["page-paper", "page-pane"] as const) {
   for (const ink of ["page-ink", "page-words", "page-muted", "page-quiet"] as const) {
@@ -1383,9 +1291,7 @@ registerText("icon rail accent", pageColor("icon-rail-accent"), pageColor("icon-
 export const backdrop40 = "bg-backdrop/40";
 /** The darker backdrop a picture opened at full size sits on (`picture-lightbox.ts`). */
 export const backdrop80 = "bg-backdrop/80";
-/** The prototype's translucent ink in both schemes, the shade that dims the page under a sheet
- *  that covers part of it: the Details drawer's scrim, and the shade under the new issue page's
- *  Outline sheet from 600 px (`issue-page/contents-frame.tsx`). */
+/** The Details drawer's scrim uses the prototype's translucent ink in both schemes. */
 export const detailsBackdrop25 = "bg-details-scrim";
 
 /** An invisible fill, same reasoning as `borderTransparent` (an editable field that only shows

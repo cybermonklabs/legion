@@ -3,15 +3,9 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { NoTooltips } from "../features/issue-page/NoTooltips";
-import {
-  forcedColorsPressedOutline,
-  pageComposer,
-  pageComposerControl,
-  pageControlHeight,
-  pageControlHitArea,
-} from "../theme/classes";
+import { forcedColorsPressedOutline, pageComposer, pageComposerControl } from "../theme/classes";
 import { dangerText, focusVisibleRing } from "../theme/shell-classes";
-import { Chip, ChipSegments } from "./Chip";
+import { Chip } from "./Chip";
 
 /** The class tokens of `className`. */
 const tokens = (className: string): string[] => className.split(/\s+/).filter(Boolean);
@@ -276,55 +270,6 @@ test("inside NoTooltips an unselected page's pill that warns keeps its shape and
     expect(pageColours(own.className), "Chip's own shape's colours where it warns").toEqual(
       pageColours(pill.className)
     );
-  } finally {
-    view.unmount();
-  }
-});
-
-// Plan's Chart and Steps switch inside `NoTooltips` (design part 5.5): the segmented shape, two
-// parts of one control in one frame. The frame is a group named by its host, rounded, in the
-// page's hairline on its paper; each part is borderless inside it, at the page's control height
-// with its hit area by touch (design part 4), and the part that is on is filled with the page's
-// ink, the other in the page's muted words.
-test("inside NoTooltips the segmented shape draws its parts borderless in one frame, the pressed one in the ink", () => {
-  const view = render(
-    <NoTooltips>
-      <ChipSegments aria-label="Plan" hooks={{ "data-plan-switch": "" }}>
-        <Chip hooks={{ "data-plan-view": "chart" }} onClick={() => {}} pageShape="segment" selected>
-          Chart
-        </Chip>
-        <Chip
-          hooks={{ "data-plan-view": "steps" }}
-          onClick={() => {}}
-          pageShape="segment"
-          selected={false}
-        >
-          Steps
-        </Chip>
-      </ChipSegments>
-    </NoTooltips>
-  );
-  try {
-    const frame = screen.getByRole("group", { name: "Plan" });
-    expect(frame).toHaveAttribute("data-plan-switch", "");
-    expect(tokens(frame.className)).toEqual(
-      expect.arrayContaining(["rounded-full", "border", "border-page-hair", "bg-page-paper"])
-    );
-    const pressed = screen.getByRole("button", { name: "Chart", pressed: true });
-    const resting = screen.getByRole("button", { name: "Steps", pressed: false });
-    expect([...frame.children]).toEqual([pressed, resting]);
-    expect(pageColours(pressed.className), "the pressed part's fill").toEqual(
-      ["bg-page-ink", "text-page-paper"].sort()
-    );
-    expect(pageColours(resting.className), "the resting part's words").toEqual(["text-page-muted"]);
-    for (const part of [pressed, resting]) {
-      const classes = tokens(part.className);
-      expect(classes, `${part.textContent}'s height and hit area`).toEqual(
-        expect.arrayContaining([...tokens(pageControlHeight), ...tokens(pageControlHitArea)])
-      );
-      expect(classes, `${part.textContent} draws a border of its own`).not.toContain("border");
-      expect(part.textContent).toBe(part === pressed ? "Chart" : "Steps");
-    }
   } finally {
     view.unmount();
   }

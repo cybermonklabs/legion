@@ -146,10 +146,9 @@ export function IssueAddMenu({
   // hidden by another component's own commit draws the menu no further time: a refused save of
   // the priorities gives their control back in a commit of `IssuePriorityLine` alone. Every
   // control an entry reaches is under the panel or the header (the assignee's), so those two are
-  // watched, for each attribute `usableControl` reads, and `controlNamed` searches those two
-  // alone. `usableControl` reads `hidden` and `inert` on every element around a control
-  // (`canHoldFocus`), and `aria-hidden` from a control of Details up to Details' own `aside`, and
-  // the `aside` itself, which is hidden while Details is
+  // watched, for each attribute `usableControl` reads. `usableControl` reads `hidden` and `inert`
+  // on every element around a control (`canHoldFocus`), and `aria-hidden` from a control of
+  // Details up to Details' own `aside`, and the `aside` itself, which is hidden while Details is
   // closed; an element between them can be hidden too, as the phone's sheet hides the box that
   // holds the panel while a margin thread is open (`features/margin/MarginSheet.tsx`). So where an
   // `aside` holds the panel (`drawerBox`), the whole `aside` is watched in the panel's place. An
@@ -163,7 +162,23 @@ export function IssueAddMenu({
     read();
   });
   useEffect(() => {
-    const watching = new MutationObserver(read);
+    // Details' history holds no control an entry reaches: it is drawn after every row of Details
+    // (`IssueMarginPanel`), and a long one keeps drawing into its entries while its reads answer,
+    // a reference's name or an agent's name at a time. A read asks of a control whether it is
+    // drawn (`checkVisibility()`), which lays the page out, so a batch of changes made inside the
+    // history alone reads nothing. A change of the history's own element, or of anything outside
+    // it, is read as before.
+    const watching = new MutationObserver((records) => {
+      const history = (drawerBox ?? panel.current)?.querySelector(HISTORY_SECTION);
+      if (
+        history != null &&
+        records.length > 0 &&
+        records.every((record) => history.contains(record.target) && record.target !== history)
+      ) {
+        return;
+      }
+      read();
+    });
     let header: Element | null = null;
     const watch = () => {
       header = document.querySelector(ISSUE_HEADER);
@@ -281,11 +296,8 @@ export function IssueAddMenu({
     // since a script's click opens no select's list and puts no focus in a text box.
     const atControl = (...names: readonly string[]) => {
       const reached = () => {
-        // Read when the control is looked for, not when the entry is made: the panel's element
-        // is a ref, and the header can be drawn after this render.
-        const roots = [drawerBox ?? panel.current, document.querySelector(ISSUE_HEADER)];
         for (const name of names) {
-          const control = controlNamed(name, roots);
+          const control = controlNamed(name);
           if (control !== null) return control;
         }
         return null;
@@ -427,6 +439,10 @@ interface AddableField {
 /** The issue page's header, which draws the assignee's control. */
 const ISSUE_HEADER = "[data-issue-header]";
 
+/** Details' history (`IssueHistory.tsx`), drawn under the panel after every control an entry
+ *  reaches, and none of them inside it. */
+const HISTORY_SECTION = '[data-testid="issue-history"]';
+
 /** What Add watches under Details and the header: each element drawn or removed, and each
  *  attribute that names a control or that `usableControl` reads. */
 const WATCHED: MutationObserverInit = {
@@ -436,24 +452,12 @@ const WATCHED: MutationObserverInit = {
   subtree: true,
 };
 
-/** The control named `name` under `roots`, while it takes a press (`usableControl`), else `null`:
- *  the one lookup both an entry's listing and its press read, so Add lists an entry exactly while
- *  a press on it opens its control. A control in the closed drawer still takes a press, and the
- *  press opens Details first. The fields the panel draws are edited by their own controls; this
- *  is how the add menu reaches one instead of drawing it twice.
- *
- *  `roots` are the two places every control an entry reaches is drawn - the panel, or the
- *  `aside` that holds it, and the issue's header - and only those are searched: Add reads the
- *  page after each commit of its own and on each change under those roots, and a search of the
- *  whole document made each read walk every element of the page, the rows of a long conversation
- *  and the editor of the row being edited among them, which that editor's build changes a batch
- *  of blocks at a time. The first root that holds a control of the name answers, as the first
- *  such element of the page did. */
-function controlNamed(name: string, roots: readonly (Element | null)[]): HTMLElement | null {
-  const selector = `[aria-label="${CSS.escape(name)}"]`;
-  for (const root of roots) {
-    const control = root?.querySelector<HTMLElement>(selector) ?? null;
-    if (control !== null) return usableControl(control) ? control : null;
-  }
-  return null;
+/** The control named `name`, anywhere on the page, while it takes a press (`usableControl`),
+ *  else `null`: the one lookup both an entry's listing and its press read, so Add lists an entry
+ *  exactly while a press on it opens its control. A control in the closed drawer still takes a
+ *  press, and the press opens Details first. The fields the panel draws are edited by their own
+ *  controls; this is how the add menu reaches one instead of drawing it twice. */
+function controlNamed(name: string): HTMLElement | null {
+  const control = document.querySelector<HTMLElement>(`[aria-label="${CSS.escape(name)}"]`);
+  return usableControl(control) ? control : null;
 }

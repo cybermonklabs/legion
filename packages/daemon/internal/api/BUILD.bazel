@@ -52,11 +52,16 @@ go_library(
         "contract_20261203053527_defect-request-of-a-person.go",
         "contract_20261203092931_start-wait-token.go",
         "contract_20261204042728_delivery-rank.go",
+        "contract_20261204221307_pull-requests.go",
         "contract_20261205030037_gh-session-rest-budget.go",
+        "contract_20261205113131_operator-claims-page.go",
         "contract_20261205161145_production-checks.go",
         "contract_20261206024004_workspace-merged-heads.go",
         "contract_20261206051627_launch-due-and-failure-hour.go",
+        "contract_20261207092854_plan-stored-file.go",
         "contract_20261207143754_reviewer-no-auto-maintenance.go",
+        "contract_20261208050656_unread-merger-completion.go",
+        "contract_20261209150614_retired-merger-retries.go",
         "contracts.go",
         "controller.go",
         "credentials.go",
@@ -134,8 +139,8 @@ go_library(
 )
 
 # The census of the codes the plan routes answer (plan_route_codes_test.go): it type-checks this
-# package, the workflow and intake from their source with the host go, whose go list reads the
-# source of every package they import. It runs in
+# package, the workflow and intake from their source with the host go in the checkout
+# (testcheckout), whose go list reads the source of every package they import. It runs in
 # api_census_test, whose data is //:tree; api_test skips it, so a change outside this package's
 # data reaches that part alone.
 PLAN_ROUTE_CENSUS = ["TestEveryCodeThePlanRoutesAnswerIsInTheContractHistory"]
@@ -165,9 +170,12 @@ go_test(
         "claims_activity_test.go",
         "claims_owed_test.go",
         "claims_owed_tree_size_test.go",
+        "claims_placement_test.go",
+        "claims_reads_test.go",
         "claims_release_records_test.go",
         "claims_test.go",
         "claims_to_refresh_test.go",
+        "close_wait_pull_requests_test.go",
         "close_waits_narrow_test.go",
         "compact_step_test.go",
         "compact_test.go",
@@ -181,6 +189,7 @@ go_test(
         "contract_20261202200044_branch-refused_test.go",
         "contract_20261203053525_defect-calls_test.go",
         "contract_20261204042728_delivery-rank_test.go",
+        "contract_20261204221307_pull-requests_test.go",
         "contract_20261205161145_production-checks_test.go",
         "contract_comparisons_test.go",
         "contract_shapes_test.go",
@@ -207,6 +216,9 @@ go_test(
         "handoff_deployment_role_test.go",
         "handoff_entry_test.go",
         "handoff_head_repository_test.go",
+        "handoff_merger_legacy_test.go",
+        "handoff_merger_merging_test.go",
+        "handoff_merger_retry_test.go",
         "handoff_rating_test.go",
         "handoff_rename_test.go",
         "handoff_retro_beside_merge_test.go",
@@ -252,8 +264,10 @@ go_test(
         "plan_version_nobody_gave_test.go",
         "pod_update_request_test.go",
         "priority_test.go",
+        "pull_requests_contract_test.go",
         "quiet_time_test.go",
         "reachstates_test.go",
+        "reads_by_branch_test.go",
         "recordfields_test.go",
         "recovery_refusals_test.go",
         "registration_test.go",
@@ -368,6 +382,7 @@ go_test(
         "//packages/daemon/internal/testgolden",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg",
+        "//packages/daemon/internal/testpg/pgplan",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testrank",
@@ -377,6 +392,7 @@ go_test(
         "//packages/daemon/internal/workflow",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/steprecord",
+        "//packages/envoy/testcheckout",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
@@ -385,11 +401,8 @@ go_test(
     ],
 )
 
-# The shape gate in main's merge order: the two shape tests, linked with the contract entries'
-# order in a manual stamped run (bazel test --stamp
-# --workspace_status_command=bazel/go/contract-order-status.sh, in a clone that holds main's
-# history; that script's header says what it needs). No workflow runs this target: daemon-go's step
-# "Test the shape gate in main's merge order" runs the two tests with go test.
+# The shape gate in main's merge order (daemon-go's merge-order unit): the two shape tests linked
+# with the contract entries' order, which that unit stamps (--stamp, bazel/go/contract-order-status.sh).
 # Unstamped, rules_go links no value and the tests read the entries by id, as api_test does.
 # keep
 go_test_part(
@@ -406,8 +419,7 @@ go_test_part(
 )
 
 # The census (PLAN_ROUTE_CENSUS), outside the sandbox with the host go, and the whole tree in its
-# data, as a part apart from api_test. No workflow runs this target: daemon-go's step "Test the Go
-# daemon" runs the census with go test, with the rest of internal/api, in the leg that runs it.
+# data; text-checks runs it, keeping a change outside packages/daemon from starting daemon-go.
 # keep
 go_test_part(
     name = "api_census_test",
@@ -417,7 +429,7 @@ go_test_part(
         anchored(PLAN_ROUTE_CENSUS),
     ],
     data = ["//:tree"],
-    # Its test runs the host go, with the runner's module cache.
+    # Its test runs the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -454,6 +466,18 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/workflow:__pkg__",
+    ],
+)
+
+# worker-image's contract_order step reads version.go to detect pre-cutover heads
+# (//.github/ci/jobs:worker-image_steps).
+# keep
+exports_files(
+    [
+        "version.go",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
     ],
 )
 

@@ -1,9 +1,9 @@
 import { type ReactNode, useCallback, useState } from "react";
+import { useNavigate } from "react-router-dom";
 
 import type { Artifact, IssueDetails } from "../../api/types";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { buildIssuePath } from "../refs/page-routes";
-import { useWriteEntry } from "./readers-row-record";
 import { StagedDocument } from "./StagedDocument";
 import { useToolbarSink } from "./useDocumentToolbars";
 import type { OnEditing, RowEditorHandlers } from "./useNodeEditing";
@@ -23,7 +23,7 @@ export function useOutlineEditing(issue: IssueDetails): {
   readonly onEditing: OnEditing;
   readonly panels: ReactNode;
 } {
-  const navigate = useWriteEntry();
+  const navigate = useNavigate();
   const toolbarSink = useToolbarSink();
   const [editing, setEditing] = useState<
     { readonly artifactId: string; readonly handlers?: RowEditorHandlers } | undefined

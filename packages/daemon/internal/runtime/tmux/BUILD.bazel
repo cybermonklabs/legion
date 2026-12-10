@@ -78,7 +78,7 @@ go_test(
         "//packages/daemon/cmd/legion:files_testdata_gh_help_all",  # keep
     ],
     embed = [":tmux"],
-    # Its tests run the host go, with the runner's module cache.
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -107,5 +107,6 @@ go_test(
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/testcheckout",
     ],
 )

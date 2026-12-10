@@ -1,31 +1,14 @@
-import {
-  type ReactNode,
-  type RefObject,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
-import { useLocation, useNavigationType } from "react-router-dom";
+import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
-import { putThePageAtItsStart } from "../../doc/readers-place";
 import { focusOnDocument } from "../../shell/roving";
-import { ThreeThingsAbove } from "../contents-frame";
 import { DocumentStages } from "../document-stage";
 import { bringOnScreen } from "../identity-block";
 import { issueAddress } from "../issue-address";
 import type { Preset } from "../page-words";
-import { useKeepReadersRow } from "../readers-row-record";
 import type { SlotProps } from "../slot-props";
-import {
-  focusAsOpening,
-  focusIsLoose,
-  STAGE_VIEW_ATTRIBUTE,
-  TAB_STOP_ROW,
-  takesOpeningFocus,
-} from "../tree-focus";
+import { focusIsLoose, TAB_STOP_ROW } from "../tree-focus";
 import { BodySlot, ReaderActsWatch } from "./body";
 import { FAILED_READ_RETRY, FailedLineLeaves } from "./failed-read-line";
 import { useFollowing } from "./following";
@@ -70,15 +53,6 @@ import { ViewVerificationSlot } from "./view-verification";
  * the row being edited in takes onto its own stage (`document-stage.tsx`). The outline is drawn
  * in a stage's box as a view is (`StageBox`), so a failed read's line over its tree gives the
  * focus back as it leaves.
- *
- * Wherever no Contents pane stands - below 1024 px, where the reader hid it, where it gave way to
- * Details - the issue's three sentences stand above the slot (`contents-frame.tsx`'s
- * `ThreeThingsAbove`), but under the Spec view, whose own first group draws them (R13, root R8).
- *
- * While the reader stands at an entry of their history that records the place they left there,
- * the stage, which draws the rows of that place whichever slot it chooses, keeps the record
- * current at the end of each of their scrolls and at each move of their focus
- * (`readers-row-record.ts`'s `useKeepReadersRow`), so Back gives the place they left last.
  */
 export function StageSlot({
   filled = SLOT_FILLED,
@@ -93,28 +67,12 @@ export function StageSlot({
   readonly views?: ViewSlots;
 }): ReactNode {
   const { hash, search } = useLocation();
-  const move = useNavigationType();
-  // Whether the stage has drawn before: the first draw is the load's, whose move the router
-  // calls "POP" too.
-  const drawnBefore = useRef(false);
-  useEffect(() => {
-    drawnBefore.current = true;
-  }, []);
-  useKeepReadersRow();
   const following = useFollowing();
   const address = issueAddress(props.route, search, hash, primarySpec(props.issue)?.slug);
   const { preset } = address;
   // Whether the address names a node beside the view's own address and opens no document, which
   // is the outline's to land on wherever the view draws none of it.
   const beside = address.target !== undefined && address.document === undefined;
-  // Whether the view the address turns on opens at the top of the page (part N's R1,
-  // `useOpensAtTop`): unless the address names a node for it to land on - beside a view's own
-  // address, a block of the spec on the Spec view's, or a record of Threads (R6) - or it is Back
-  // or Forward after the load, where the browser keeps the page's place.
-  const opensAtTop =
-    address.target === undefined &&
-    address.record === undefined &&
-    !(move === "POP" && drawnBefore.current);
   // The following of the address whose first call from the view the stage took, which takes no
   // other call in it, and the following for which the view said its tree draws no node the
   // address names (`ViewSlotProps.onAddressDrawn`): the body is drawn in the view's place for the
@@ -149,15 +107,12 @@ export function StageSlot({
   return (
     <DocumentStages>
       <ReaderActsWatch into={acts} key={following} />
-      {/* Wherever no Contents pane stands, the issue's three sentences above the slot's first
-          row (R13, root R8). */}
-      <ThreeThingsAbove {...props} view={View !== undefined} />
       {View === undefined ? (
-        <StageBox view="conversation">
+        <StageBox>
           <BodySlot {...props} acts={swapped && undrawn.viewsFocus ? undefined : acts} />
         </StageBox>
       ) : (
-        <ViewStage box={viewBox} key={preset} opensAtTop={opensAtTop} view={preset}>
+        <ViewStage box={viewBox} key={preset}>
           <View {...props} acts={acts} onAddressDrawn={onAddressDrawn} />
         </ViewStage>
       )}
@@ -244,45 +199,25 @@ const SLOT_TREE = '[role="tree"]';
  * are drawn a focus on the tree stays there, since a press on what the tree draws outside its
  * rows focuses the tree and moves no row's focus.
  *
- * A failed read's line that leaves the page with the focus in it after the reader's own Retry
- * gives the focus back as every stage's box does, and one a read nobody asked for takes away
- * leaves it on the page's body (`StageBox`); the view draws its own measure. The stage draws one
- * for each view, keyed on it, so a view turned on is a new one, which takes the focus once.
- *
- * A view opens at the top of the page (part N's R1) where `opensAtTop` says so (`StageSlot`,
- * `useOpensAtTop`): every way a view opens draws a new stage - a cold load of its address, its
- * control on the row, its chord or the palette's row of it, a brief row of Contents - and a change
- * that keeps the view on, as words typed, draws none, so it moves no page.
- *
- * The focus the take places is the view's opening focus (`focusAsOpening`): the row takes it
- * without placing itself on screen, so the page stays at the top as the view opens, as the
- * outline's first row the page opens on does not place itself (`IssueTree.tsx`); a row the reader
- * moves to later places itself as before. The chord that opens a view gives the same focus
- * (`reachPart`), on the tab-stop row or on the tree itself, and shows nothing of the view.
+ * A failed read's line that leaves the page with the focus in it gives the focus back as every
+ * stage's box does (`StageBox`), and the view draws its own measure. The stage draws one for each
+ * view, keyed on it, so a view turned on is a new one, which takes the focus once.
  */
 export function ViewStage({
   box: given,
   children,
-  opensAtTop = false,
-  view,
 }: {
   /** The box's element, for a caller that reads it too (`StageSlot`); else the stage's own. */
   box?: RefObject<HTMLDivElement | null>;
   children: ReactNode;
-  /** Whether the view opens at the top of the page (`StageSlot`, `useOpensAtTop`). */
-  opensAtTop?: boolean;
-  /** The view it draws, which its box's mark names (`StageBox`); none for a test's stand-in. */
-  view?: Preset;
 }): ReactNode {
   const own = useRef<HTMLDivElement>(null);
   const box = given ?? own;
-  useOpensAtTop(opensAtTop);
   useEffect(() => {
     const stage = box.current;
     if (stage === null) return;
-    // Whether the focus placed is brought on screen too: once a focus on the tree itself from
-    // outside the view started the take again - a failed read's line leaving with it, or a press
-    // on the tree - but not the chord's, which is the view's opening focus and shows nothing.
+    // Whether the focus placed is brought on screen too: once a focus on the tree itself started
+    // the take again, as the chord's does, which scrolls the tree to the screen's top.
     let bring = false;
     // What the take gave the focus to, until the next frame. The chord that opens a view
     // focuses the tree a frame after it opens it (`reachPart`), so where the view draws its
@@ -295,11 +230,9 @@ export function ViewStage({
     // gone would focus what the take placed the focus on, off the page.
     const ending = new Set<number>();
     // Puts the focus on `to`, and brings it on screen too once `bring`.
-    // Without `bring` the focus is the view's opening focus, which places no row on screen and
-    // draws no ring until the reader's first key (`focusAsOpening`'s `quiet`).
     const place = (to: HTMLElement): void => {
       if (bring) focusOn(to);
-      else focusAsOpening(to, { quiet: true });
+      else to.focus({ preventScroll: true });
     };
     // True once the focus is placed, or once something other than the view's tree holds it.
     // Nothing holds it on the page itself, or on an element that holds the stage
@@ -348,7 +281,7 @@ export function ViewStage({
       const from = event.relatedTarget;
       if (from instanceof Node && from !== placed && stage.contains(from)) return;
       if (stage.querySelector(TAB_STOP_ROW) !== null) return;
-      bring = !takesOpeningFocus(target);
+      bring = true;
       watch();
     };
     stage.addEventListener("focusin", treeFocused);
@@ -358,122 +291,32 @@ export function ViewStage({
       for (const frame of ending) cancelAnimationFrame(frame);
     };
   }, [box]);
-  return (
-    <StageBox box={box} view={view}>
-      {children}
-    </StageBox>
-  );
-}
-
-/**
- * Puts the page at its top, 0 px, with no smooth scroll, as a view is first drawn, where `opens`
- * (part N's R1: "a cold load of a view's address, or a press that turns a view on, scrolls the
- * page 0 px"). It runs in the commit that draws it, after what it holds has laid itself out and
- * before the browser paints. The window kept the place of what the stage drew before:
- * Conversation scrolled 900 px down left Spec 784 px down at 390 px, as far down as the shorter
- * view let the page stand. `opens` is read as the stage is first drawn alone.
- *
- * It reads no place to do so: a reading of the window lays out, in Blink, the render this commit
- * has just drawn, in the commit of every press that turns a view on. It writes the page's start
- * instead, 0 px down and 0 px across as a load opens it, which needs no layout and leaves a page
- * already there where it is (`putThePageAtItsStart`).
- */
-function useOpensAtTop(opens: boolean): void {
-  const atTop = useRef(opens);
-  useLayoutEffect(() => {
-    if (atTop.current) putThePageAtItsStart();
-  }, []);
+  return <StageBox box={box}>{children}</StageBox>;
 }
 
 /**
  * What the stage draws a slot in, the outline or a view: a box that adds none
- * (`display: contents`), a place to look for the slot's tree, which draws its own measure. It
- * carries the stage's mark (`STAGE_VIEW_ATTRIBUTE`), which names the view it draws, by which a
- * move to another view finds the focus in the view it leaves (`tree-focus.ts`'s `leaveTheView`).
- * A failed read's line drawn in it that leaves the page with the focus in it says so
- * (`FailedLineLeaves`). Where it leaves after the reader's own Retry - their press of its Retry
- * stands while the read it asked again is out (`pressed`) - the focus goes to the next failed
- * read's Retry, to the tree's tab-stop row, or to the tree itself, in that order, without
- * scrolling (decisions 207 and 214); if something else took the focus in the render the line left
- * in, it stays there. Where it leaves with no such press standing - a read the page asked again on
- * its own, as an event's refresh or the window's focus does, answers - the reader did not cause
- * it: the focus stays on the page's body, where the browser put it, and nothing scrolls (decision
- * 645).
+ * (`display: contents`), a place to look for the slot's tree, which draws its own measure. A
+ * failed read's line drawn in it that leaves the page with the focus in it says so
+ * (`FailedLineLeaves`), and the focus goes to the next failed read's Retry, to the tree's
+ * tab-stop row, or to the tree itself, in that order, without scrolling. If something else
+ * took the focus in the render the line left in, it stays there. Otherwise the browser has moved
+ * the focus to the page's body, where nothing says where the reader was.
  */
 function StageBox({
   box: given,
   children,
-  view,
 }: {
   /** The box's element, for a caller that reads it too (`ViewStage`): the box keeps a ref of its
    *  own where none is given. */
   box?: RefObject<HTMLDivElement | null>;
   children: ReactNode;
-  /** The view it draws, which its mark names (`STAGE_VIEW_ATTRIBUTE`): Conversation for the
-   *  outline, wherever the stage draws it, and none for a test's stand-in view. */
-  view?: Preset;
 }): ReactNode {
   const own = useRef<HTMLDivElement>(null);
   const box = given ?? own;
-  // The reader's own Retry: the failed read's Retry they pressed, recorded in the click that
-  // starts its act (a press, or Enter or Space, which the browser makes a click), and whether the
-  // read has run since, its Retry busy (`aria-busy`). The press stands while the read it asked
-  // again is out, as each Retry of the page's own follows it (`useRetryHandOff`,
-  // `details-error.tsx`): it is spent once that read is refused again with the line still drawn,
-  // its Retry idle again after it ran, and it belongs to the Retry it was made on, so it is
-  // forgotten once the focus moves to another control. A Retry's act is its read, so no count of
-  // frames answers it.
-  const pressed = useRef<{ ran: boolean; readonly retry: Element } | null>(null);
-  useEffect(() => {
-    const stage = box.current;
-    if (stage === null) return;
-    const listening = new AbortController();
-    const runs = new MutationObserver(() => {
-      const held = pressed.current;
-      if (held === null) return;
-      if (held.retry.getAttribute("aria-busy") === "true") held.ran = true;
-      else if (held.ran && held.retry.isConnected) forget();
-    });
-    const forget = () => {
-      pressed.current = null;
-      runs.disconnect();
-    };
-    const press = (event: Event) => {
-      const retry =
-        event.target instanceof Element ? event.target.closest(FAILED_READ_RETRY) : null;
-      if (retry === null) return;
-      forget();
-      // A press while the read runs joins that run, which answers it as it ends.
-      pressed.current = { ran: retry.getAttribute("aria-busy") === "true", retry };
-      runs.observe(retry, { attributeFilter: ["aria-busy"] });
-    };
-    const moved = (to: EventTarget | null) => {
-      if (pressed.current !== null && to !== pressed.current.retry) forget();
-    };
-    stage.addEventListener("click", press, { capture: true, signal: listening.signal });
-    stage.addEventListener("focusin", (event) => moved(event.target), {
-      signal: listening.signal,
-    });
-    stage.addEventListener(
-      "focusout",
-      (event) => {
-        const next = event.relatedTarget;
-        if (next instanceof Node && !stage.contains(next)) moved(next);
-      },
-      { signal: listening.signal }
-    );
-    return () => {
-      listening.abort();
-      forget();
-    };
-  }, [box]);
   // The line calls this while React takes it off the page, before what replaces it is drawn: the
-  // focus in it is on its Retry, and whether the reader's press of that Retry stands is read now.
-  // The focus is placed once that render is on the page.
+  // focus is placed once that render is on the page.
   const lineLeaves = useCallback(() => {
-    const caused = pressed.current !== null && pressed.current.retry === document.activeElement;
-    pressed.current = null;
-    if (!caused) return;
     queueMicrotask(() => {
       const stage = box.current;
       if (stage === null || !focusOnDocument()) return;
@@ -486,7 +329,7 @@ function StageBox({
   }, [box]);
   return (
     <FailedLineLeaves.Provider value={lineLeaves}>
-      <div className="contents" ref={box} {...{ [STAGE_VIEW_ATTRIBUTE]: view ?? "" }}>
+      <div className="contents" ref={box}>
         {children}
       </div>
     </FailedLineLeaves.Provider>
@@ -494,9 +337,9 @@ function StageBox({
 }
 
 /** Puts the focus on `to` without scrolling to it, then brings it on screen on the next frame
- *  where it still holds the focus (`bringOnScreen`), once the page has laid out the render that
- *  drew it: a focus on the tree itself from outside the view that the take hands on to what the
- *  view draws (`ViewStage`'s `bring`). */
+ *  where it still holds the focus (`bringOnScreen`). The frame is for the chord that opens a view:
+ *  `reachPart` scrolls the tree to the screen's top after it focuses it, which would leave a Retry
+ *  that stands over the tree above the screen. */
 function focusOn(to: HTMLElement): void {
   to.focus({ preventScroll: true });
   requestAnimationFrame(() => {

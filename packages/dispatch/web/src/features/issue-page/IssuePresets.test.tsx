@@ -1,6 +1,6 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
@@ -12,9 +12,7 @@ import { useDialog } from "../shell/useDialog";
 import { IssuePresets } from "./IssuePresets";
 import { presetPath } from "./issue-address";
 import { CONTROL_LABELS, PRESET_NAMES, PRESET_ORDER, type Preset } from "./page-words";
-import type { Filter, PresetSignal } from "./presets";
-import { expectRecordedNavigation } from "./reader-entry-fixture";
-import { FocusAsAddressDraws, StandInStage } from "./stand-in-stage-fixture";
+import { type Filter, isFilter, type PresetSignal } from "./presets";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -243,150 +241,6 @@ test("a press on the one control leaves the focus where it is, then opens its me
   }
 });
 
-/** The row at `address` with `active` on, between the page's header and its Contents pane, each
- *  with a control of its own, and over the stage (`StandInStage`). */
-function drawPage(
-  address: string,
-  active: Preset,
-  outlineAt: readonly string[],
-  seen: Map<string, Element | null>
-): RenderResult {
-  return render(
-    <MemoryRouter initialEntries={[address]}>
-      <header>
-        <button type="button">Approve</button>
-      </header>
-      <IssuePresets active={active} issueKey="CORE-1" signals={SIGNALS} />
-      <aside>
-        <button type="button">an entry of Contents</button>
-      </aside>
-      <StandInStage outlineAt={outlineAt} />
-      <FocusAsAddressDraws seen={seen} />
-      <Address />
-    </MemoryRouter>
-  );
-}
-
-/** Presses `control` by the pointer, and fails where its mousedown moved the focus off `held`
- *  (decision 93). */
-async function pointerPress(user: UserEvent, control: HTMLElement, held: Element): Promise<void> {
-  await user.pointer({ keys: "[MouseLeft>]", target: control });
-  expect(document.activeElement, "the press's mousedown moved the focus").toBe(held);
-  await user.pointer({ keys: "[/MouseLeft]", target: control });
-}
-
-// A press of a view control by the pointer leaves the focus where it is (decision 93), so where
-// it stands on a row of what the stage draws, the commit that draws the view pressed took a
-// focused element out, and Chromium brought style and layout up to date inside that removal
-// (dispatch://INFRA-6968/comment/fd26e606-661d-4bc4-bf6f-3d099d4d8dd9). Its click takes the focus
-// off that row, onto the page's body, before it moves to the view's address: from a view to
-// another, and from the outline to a view, which the stage draws in the outline's place.
-test.each([
-  { active: "decisions", outlineAt: [], pressed: "threads", row: "a row of the view" },
-  {
-    active: "conversation",
-    outlineAt: [presetPath("CORE-1", "conversation")],
-    pressed: "spec",
-    row: "a row of the outline",
-  },
-] as const)(
-  "a pointer press of $pressed from $active takes the focus off $row, onto the page's body, before it moves to that view's address",
-  async ({ active, outlineAt, pressed, row }) => {
-    const user = userEvent.setup();
-    const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
-    const seen = new Map<string, Element | null>();
-    const view = drawPage(presetPath("CORE-1", active), active, outlineAt, seen);
-    try {
-      const held = screen.getByRole("button", { name: row });
-      held.focus();
-      await pointerPress(user, screen.getByRole("button", { name: PRESET_NAMES[pressed] }), held);
-      const to = presetPath("CORE-1", pressed);
-      expect(screen.getByRole("status", { name: "address" }).textContent).toBe(to);
-      expect(seen.get(to), "the focus was off the page's body as the press moved").toBe(
-        document.body
-      );
-      expect(document.activeElement).toBe(document.body);
-    } finally {
-      view.unmount();
-      restoreMatchMedia();
-    }
-  }
-);
-
-// A press made from the keyboard on the view control itself, Enter or Space, keeps the focus on
-// that control: no row of the view the press leaves holds it.
-test.each([
-  ["Enter", "{Enter}"],
-  ["Space", " "],
-])("a press of a view control by %s keeps the focus on the control", async (_key, key) => {
-  const user = userEvent.setup();
-  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
-  const seen = new Map<string, Element | null>();
-  const view = drawPage(presetPath("CORE-1", "decisions"), "decisions", [], seen);
-  try {
-    const threads = screen.getByRole("button", { name: PRESET_NAMES.threads });
-    act(() => threads.focus());
-    await user.keyboard(key);
-    const to = presetPath("CORE-1", "threads");
-    expect(screen.getByRole("status", { name: "address" }).textContent).toBe(to);
-    expect(seen.get(to), "the focus was off the control as the press moved").toBe(threads);
-    expect(document.activeElement).toBe(threads);
-  } finally {
-    view.unmount();
-    restoreMatchMedia();
-  }
-});
-
-// A press of a view control by the pointer leaves a focus outside the view it leaves where it is:
-// in the page's header, and in the Contents pane.
-test.each([
-  ["the header", "Approve"],
-  ["the Contents pane", "an entry of Contents"],
-])(
-  "a pointer press of a view control with the focus in %s leaves it there",
-  async (_where, name) => {
-    const user = userEvent.setup();
-    const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
-    const seen = new Map<string, Element | null>();
-    const view = drawPage(presetPath("CORE-1", "decisions"), "decisions", [], seen);
-    try {
-      const held = screen.getByRole("button", { name });
-      held.focus();
-      await pointerPress(user, screen.getByRole("button", { name: PRESET_NAMES.threads }), held);
-      const to = presetPath("CORE-1", "threads");
-      expect(screen.getByRole("status", { name: "address" }).textContent).toBe(to);
-      expect(seen.get(to), "the focus left its place as the press moved").toBe(held);
-      expect(document.activeElement).toBe(held);
-    } finally {
-      view.unmount();
-      restoreMatchMedia();
-    }
-  }
-);
-
-// A press that goes to Conversation where the stage draws the outline keeps that outline, so it
-// takes no row out and leaves the focus on the outline's row: the view that is on pressed at its
-// address naming a node beside it, which the stage draws the outline for.
-test("a pointer press that keeps the outline the stage draws leaves the focus on the outline's row", async () => {
-  const user = userEvent.setup();
-  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
-  const seen = new Map<string, Element | null>();
-  const spec = presetPath("CORE-1", "spec");
-  const conversation = presetPath("CORE-1", "conversation");
-  const view = drawPage(`${spec}#b-r1`, "spec", [spec, conversation], seen);
-  try {
-    const row = screen.getByRole("button", { name: "a row of the outline" });
-    row.focus();
-    await pointerPress(user, screen.getByRole("button", { name: PRESET_NAMES.spec }), row);
-    expect(screen.getByRole("status", { name: "address" }).textContent).toBe(conversation);
-    expect(seen.get(conversation), "the focus left the outline's row as the press moved").toBe(row);
-    expect(document.activeElement).toBe(row);
-  } finally {
-    view.unmount();
-    restoreMatchMedia();
-  }
-});
-
 /** A dialog over the row that `useDialog` holds open, opened by a press on its own control
  *  outside the menu, as the Outline control opens the Outline sheet. It names itself no
  *  `aria-modal`, so only `useDialog`'s registry says that it is open. */
@@ -607,39 +461,50 @@ test("with no signals the one control and its menu draw every view named alone, 
   }
 });
 
-// Each view control draws its name and its count and nothing more (root R2, version 194): the
-// words a view adds to its count stand in that view's own header, and a control holds no room or
-// label for a count it has not got. Before the counts arrive every control is its name alone, as
-// wide as its name; once they have each filter's control is its name and its number, and so is
-// Threads' where it has a count, whatever words its view adds to it. From 1280 px the count
-// describes its toggle, so no toggle's name changes as it arrives; below 1280 px the one control
-// and each item of its menu are named by the count beside their name (WCAG 2.5.3), so each is
-// named by its view's name alone before it and by that name first after it. The case draws the
-// row of seven at 1440 px (`DESKTOP_WIDTH`) and the one control and its menu at 390 px
-// (`PHONE_WIDTH`).
+/** The room `control` holds for its signal (`data-preset-signal`): whether it is hidden from
+ *  assistive technology, the words it holds, and its class, which sizes it; null where the
+ *  control holds none. */
+function signalRoom(
+  control: Element
+): { readonly className: string; readonly hidden: string | null; readonly words: string } | null {
+  const room = control.querySelector("[data-preset-signal]");
+  return room === null
+    ? null
+    : {
+        className: room.className,
+        hidden: room.getAttribute("aria-hidden"),
+        words: room.textContent ?? "",
+      };
+}
+
+// On a large issue the counts arrive seconds after the row, once every read has answered
+// (`slots/view-row.tsx`), and a control that grew then moved every control after it under a press
+// aimed at one of them. So each filter control holds its signal's room from its first draw: drawn
+// empty and hidden from assistive technology until the signal is known, with the class that sizes
+// it, which it keeps once the signal is in it. Dashboard and Conversation draw no signal and hold
+// no room, and Threads, which draws its count only where it has one (`IssuePresets`'s `threads`),
+// holds none either. From 1280 px the signal describes its toggle, so no toggle's name changes as
+// it arrives; below 1280 px the one control and each item of its menu are named by the signal
+// beside their name (WCAG 2.5.3), so each is named by its view's name alone before it and by that
+// name first after it. The case draws the row of seven at 1440 px (`DESKTOP_WIDTH`) and the one
+// control and its menu at 390 px (`PHONE_WIDTH`).
 test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
-  "each view control draws its name alone until the counts arrive, then its name and its count and nothing more, with no label held for a count that is not there (width %i)",
+  "before the counts arrive each filter control holds its signal's room, empty and hidden, in the class it keeps once they do, Dashboard, Conversation and Threads hold none, and no name changes but by the signal (width %i)",
   async (width) => {
     const user = userEvent.setup();
     const restoreMatchMedia = stubViewport(width);
-    const threads: PresetSignal = { count: 3 };
-    const drawn = (counted: boolean): ReactNode => (
+    const drawn = (signals?: Readonly<Record<Filter, PresetSignal>>): ReactNode => (
       <MemoryRouter initialEntries={[presetPath("CORE-1", "spec")]}>
-        <IssuePresets
-          active="spec"
-          issueKey="CORE-1"
-          signals={counted ? SIGNALS : undefined}
-          threads={counted ? threads : undefined}
-        />
+        <IssuePresets active="spec" issueKey="CORE-1" signals={signals} />
       </MemoryRouter>
     );
-    const view = render(drawn(false));
+    const view = render(drawn());
     try {
       const row = width === DESKTOP_WIDTH;
       if (!row) await user.click(screen.getByRole("button", { name: PRESET_NAMES.spec }));
-      // What each control draws, by the view it is drawn for: the row's seven toggles, each read
-      // in the box it stands in with the label beside it, or the one control, which draws the
-      // view that is on, and each item of its menu.
+      // Each control by what it is and the view it is drawn for, found by `named`, its name: the
+      // row's seven toggles, each read in the box it stands in with its signal's label, or the one
+      // control, which draws the view that is on, and each item of its menu.
       const controls = (
         named: (preset: Preset) => RegExp | string
       ): (readonly [string, Preset, Element])[] =>
@@ -662,58 +527,45 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
                   [`the menu's ${PRESET_NAMES[preset]}`, preset, menuChoice(named(preset))] as const
               ),
             ];
-      /** The words a control draws, with no space between them: a choice of the menu draws a
-       *  space between its name and its count (`DisplayMenu`'s `detail`), a toggle and the one
-       *  control none. */
-      const wordsOf = (control: Element): string => (control.textContent ?? "").replace(/\s/g, "");
+      const classes = new Map<string, string>();
       for (const [what, preset, control] of controls((preset) => PRESET_NAMES[preset])) {
-        expect(wordsOf(control), `${what} draws more than its name before the counts arrive`).toBe(
-          PRESET_NAMES[preset]
+        const room = signalRoom(control);
+        if (!isFilter(preset)) {
+          expect(room, `${what} holds a room for a signal before the counts arrive`).toBeNull();
+          continue;
+        }
+        expect(
+          room,
+          `${what} holds no room for its signal before the counts arrive`
+        ).not.toBeNull();
+        expect(room?.hidden, `${what}'s empty room is not hidden from assistive technology`).toBe(
+          "true"
         );
+        expect(room?.words, `${what}'s room draws words before the counts arrive`).toBe("");
+        expect(room?.className, `${what}'s room reserves no width`).toMatch(/(^| )min-w-\[/);
+        classes.set(what, room?.className ?? "");
       }
-      // The menu is drawn in the document's body, outside the row's container, and each of its
-      // choices is the shared menu's label around its radio (`DisplayMenu`): the row holds no
-      // label and no count, and the menu no count.
-      expect(
-        view.container.querySelector("label, [data-preset-count]"),
-        "a control holds a label or a count before the counts arrive"
-      ).toBeNull();
-      expect(
-        view.baseElement.querySelector("[data-preset-count]"),
-        "the menu draws a count before the counts arrive"
-      ).toBeNull();
 
-      view.rerender(drawn(true));
-      const counts: Readonly<Partial<Record<Preset, number>>> = {
-        decisions: SIGNALS.decisions.count,
-        plan: SIGNALS.plan.count,
-        spec: SIGNALS.spec.count,
-        threads: threads.count,
-        verification: SIGNALS.verification.count,
-      };
-      // From 1280 px each toggle is named by its view's name alone after the counts as before
-      // them; below 1280 px each control is named by its view's name first, then its count.
+      view.rerender(drawn(SIGNALS));
+      // From 1280 px each toggle is named by its view's name alone after the counts as before them;
+      // below 1280 px each control is named by its view's name first, then its signal.
       for (const [what, preset, control] of controls((preset) =>
         row ? PRESET_NAMES[preset] : new RegExp(`^${PRESET_NAMES[preset]}\\b`)
       )) {
+        const room = signalRoom(control);
+        if (!isFilter(preset)) {
+          expect(room, `${what} holds a room for a signal once the counts arrive`).toBeNull();
+          continue;
+        }
         expect(
-          wordsOf(control),
-          `${what} draws other than its name and its count once the counts arrive`
-        ).toBe(`${PRESET_NAMES[preset]}${counts[preset] ?? ""}`);
-      }
-      expect(
-        view.baseElement.querySelectorAll("[data-preset-count]").length,
-        "a control other than the five that have a count draws one"
-      ).toBe(row ? 5 : 1 + 5);
-      if (row) {
+          room?.className,
+          `${what}'s room changed its class when the counts arrived, so its width may change`
+        ).toBe(classes.get(what));
+        expect(room?.hidden, `${what}'s signal is hidden from assistive technology`).toBeNull();
         expect(
-          view.container.querySelectorAll("label").length,
-          "a control with no count holds a label"
-        ).toBe(5);
-        expect(
-          screen.getByRole("button", { name: PRESET_NAMES.spec, pressed: true }),
-          "Spec's count does not describe its toggle"
-        ).toHaveAccessibleDescription(String(SIGNALS.spec.count));
+          control.querySelector(`[data-preset-count="${preset}"]`)?.textContent,
+          `${what}'s room does not draw its count once the counts arrive`
+        ).toBe(String(SIGNALS[preset].count));
       }
       expect(missingReferences(view.baseElement), "a control names a missing element").toEqual([]);
     } finally {
@@ -813,253 +665,3 @@ test("Dashboard is the first control, draws no count, and a press of it while it
     restorePhone();
   }
 });
-
-// The view row's fit (design part 5) at 280 px on Conversation, whose one control draws no
-// count: Filter takes its icon form first, then the Outline control its icon, one at a time, since
-// no part of the row is the view control (it is its name and its count, and gives way to
-// nothing). The row is read again after each draw that changed what gave way. The widths are
-// the design's by touch: a row of 252 px (280 px less the page's 14 px insets), the Outline
-// control 96 px with its word and 36 px without, Conversation's one control 140 px, "Filter"
-// 86 px and its icon 36 px; the stand-in observer reports each element once, as it is first
-// watched.
-test("at 280 px Conversation's row takes Filter's icon form, and then the Outline control's", async () => {
-  const restoreMatchMedia = stubViewport(280);
-  const original = globalThis.ResizeObserver;
-  globalThis.ResizeObserver = class {
-    constructor(private readonly report: ResizeObserverCallback) {}
-    disconnect(): void {}
-    observe(): void {
-      queueMicrotask(() => this.report([], this));
-    }
-    unobserve(): void {}
-  };
-  const widthOf = (element: Element): number => {
-    if (element.matches("[data-filter-row]")) return 252;
-    if (element.matches('[data-testid="issue-presets"]')) return 140;
-    const part = element.matches("[data-row-yields]")
-      ? element
-      : element.parentElement?.matches("[data-filter-row]") === true
-        ? element.querySelector("[data-row-yields]")
-        : null;
-    const words = part?.textContent ?? "";
-    switch (part?.getAttribute("data-row-yields")) {
-      case "outline":
-        return words.includes(CONTROL_LABELS.outline) ? 96 : 36;
-      case "filter":
-        return words.includes(CONTROL_LABELS.filter) ? 86 : 36;
-      default:
-        return 0;
-    }
-  };
-  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: Element
-  ) {
-    return new DOMRect(0, 0, widthOf(this), 36);
-  });
-  const view = render(
-    <MemoryRouter initialEntries={[presetPath("CORE-1", "conversation")]}>
-      <IssuePresets
-        active="conversation"
-        filter=""
-        filterMenu={{ onFilterChange: () => {} }}
-        issueKey="CORE-1"
-        outline={(compact) => (
-          <button aria-label={compact ? CONTROL_LABELS.outline : undefined} type="button">
-            {compact ? null : CONTROL_LABELS.outline}
-          </button>
-        )}
-        signals={SIGNALS}
-      />
-    </MemoryRouter>
-  );
-  try {
-    await waitFor(() =>
-      expect(
-        view.container.querySelector('[data-row-yields="outline"]')?.textContent,
-        "the Outline control kept its word in a row it runs past"
-      ).toBe("")
-    );
-    expect(
-      view.container.querySelector('[data-row-yields="filter"]')?.textContent,
-      "Filter kept its words in a row they run past"
-    ).not.toContain(CONTROL_LABELS.filter);
-    expect(
-      screen.getByRole("button", { name: CONTROL_LABELS.filter }),
-      "Filter's icon form lost its name"
-    ).toBeTruthy();
-    expect(
-      screen.getByRole("button", { name: CONTROL_LABELS.outline }),
-      "the Outline control's icon form lost its name"
-    ).toBeTruthy();
-  } finally {
-    view.unmount();
-    boxes.mockRestore();
-    globalThis.ResizeObserver = original;
-    restoreMatchMedia();
-  }
-});
-
-// The preview's third use at dae86557: Spec at 390 px with a state on drew Filter in its icon
-// form, and once the state went off its words did not come back until a reload, though they fit.
-// The icon form is one 36 px box with a state on and with none, so no size changed for the
-// observer to report, and the row was not read again. A draw that changes what a part holds is
-// read once it is laid out. The widths are the design's by touch, with no gaps: a row of 362 px,
-// the Outline control 96 px, Spec's one control 146 px, "Filter · Could not read" 192 px,
-// "Filter" 86 px and its icon 36 px; the stand-in observer reports each element once, as it is
-// first watched.
-test("at 390 px Filter takes its words back once its state goes off, though its icon kept its size", async () => {
-  const restoreMatchMedia = stubViewport(390);
-  const original = globalThis.ResizeObserver;
-  globalThis.ResizeObserver = class {
-    constructor(private readonly report: ResizeObserverCallback) {}
-    disconnect(): void {}
-    observe(): void {
-      queueMicrotask(() => this.report([], this));
-    }
-    unobserve(): void {}
-  };
-  const widthOf = (element: Element): number => {
-    if (element.matches("[data-filter-row]")) return 362;
-    if (element.matches('[data-testid="issue-presets"]')) return 146;
-    const part = element.matches("[data-row-yields]")
-      ? element
-      : element.parentElement?.matches("[data-filter-row]") === true
-        ? element.querySelector("[data-row-yields]")
-        : null;
-    const words = part?.textContent ?? "";
-    switch (part?.getAttribute("data-row-yields")) {
-      case "outline":
-        return 96;
-      case "filter":
-        if (!words.includes(CONTROL_LABELS.filter)) return 36;
-        return words.includes(CONTROL_LABELS.target_separator) ? 192 : 86;
-      default:
-        return 0;
-    }
-  };
-  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: Element
-  ) {
-    return new DOMRect(0, 0, widthOf(this), 36);
-  });
-  const row = (stateOn: string | undefined) => (
-    <MemoryRouter initialEntries={[presetPath("CORE-1", "spec")]}>
-      <IssuePresets
-        active="spec"
-        filter=""
-        filterMenu={{
-          onFilterChange: () => {},
-          onStateChange: () => {},
-          ...(stateOn === undefined ? {} : { stateOn }),
-          states: {
-            groups: [
-              { heading: "Checks", states: [{ token: "could_not_read", word: "Could not read" }] },
-            ],
-          },
-        }}
-        issueKey="CORE-1"
-        outline={() => <button type="button">{CONTROL_LABELS.outline}</button>}
-        signals={SIGNALS}
-      />
-    </MemoryRouter>
-  );
-  const view = render(row("could_not_read"));
-  const filterWords = () =>
-    view.container.querySelector('[data-row-yields="filter"]')?.textContent ?? "";
-  try {
-    await waitFor(() =>
-      expect(
-        screen.getByRole("button", { name: `${CONTROL_LABELS.filter}: Could not read` }),
-        "Filter kept the state's words in a row they run past"
-      ).toBeTruthy()
-    );
-    expect(filterWords(), "Filter's icon form drew words").toBe("");
-    view.rerender(row(undefined));
-    await waitFor(() =>
-      expect(filterWords(), "Filter stayed an icon where its words fit").toContain(
-        CONTROL_LABELS.filter
-      )
-    );
-    expect(filterWords(), "Filter still names the state that went off").not.toContain(
-      CONTROL_LABELS.target_separator
-    );
-  } finally {
-    view.unmount();
-    boxes.mockRestore();
-    globalThis.ResizeObserver = original;
-    restoreMatchMedia();
-  }
-});
-
-// Until the page's reads have answered the view row draws its line and no control: the Outline
-// control, the Filter control, Keys and every view control stand out of it (design part 5), so no
-// control is found, pressed or moved before the counts that size it are known. The case draws it
-// in both shapes, at 1440 px (`DESKTOP_WIDTH`) and 390 px (`PHONE_WIDTH`), held and then not.
-test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
-  "a held row draws its line with no control at all, and every control once it is not held (width %i)",
-  (width) => {
-    const restoreMatchMedia = stubViewport(width);
-    const drawn = (held: boolean): ReactNode => (
-      <MemoryRouter initialEntries={[presetPath("CORE-1", "spec")]}>
-        <IssuePresets
-          active="spec"
-          filter=""
-          filterMenu={{ onFilterChange: () => {} }}
-          held={held}
-          issueKey="CORE-1"
-          outline={() => <button type="button">{CONTROL_LABELS.outline}</button>}
-          signals={SIGNALS}
-        />
-      </MemoryRouter>
-    );
-    const view = render(drawn(true));
-    try {
-      expect(
-        view.container.querySelector("[data-filter-row]"),
-        "a held row draws no line for the page to measure"
-      ).not.toBeNull();
-      expect(screen.queryAllByRole("button"), "a held row draws a control").toEqual([]);
-      expect(view.container.textContent, "a held row draws words").toBe("");
-
-      view.rerender(drawn(false));
-      // Below 1280 px the view controls are the one control, which names the view that is on.
-      for (const name of [
-        CONTROL_LABELS.outline,
-        ...(width === DESKTOP_WIDTH ? [PRESET_NAMES.dashboard] : []),
-        PRESET_NAMES.spec,
-        CONTROL_LABELS.filter,
-      ]) {
-        expect(
-          screen.getAllByRole("button", { name: new RegExp(`^${name}\\b`) }).length,
-          `a row that is not held draws no ${name} control`
-        ).toBeGreaterThan(0);
-      }
-    } finally {
-      view.unmount();
-      restoreMatchMedia();
-    }
-  }
-);
-
-test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
-  "at %i px, choosing a view records the outgoing reader row and top before leaving it",
-  async (width) => {
-    const user = userEvent.setup();
-    const restoreMatchMedia = stubViewport(width);
-    try {
-      await expectRecordedNavigation(
-        <IssuePresets active="decisions" issueKey="CORE-1" signals={SIGNALS} />,
-        async (view) => {
-          if (width === PHONE_WIDTH) {
-            await user.click(view.getByRole("button", { name: /^Decisions\b/ }));
-            await user.click(menuChoice(/^Plan\b/));
-          } else {
-            await user.click(view.getByRole("button", { name: PRESET_NAMES.plan }));
-          }
-        }
-      );
-    } finally {
-      restoreMatchMedia();
-    }
-  }
-);

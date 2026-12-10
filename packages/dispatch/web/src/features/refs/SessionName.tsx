@@ -19,7 +19,7 @@ import {
   stalledDotBorder,
   unknownDotBorder,
 } from "../../theme/shell-classes";
-import { type AgentState, type RegistryTitles, useAgentRegistry } from "./agent-registry";
+import { type AgentRegistry, type AgentState, useAgentRegistry } from "./agent-registry";
 import { buildAgentLivePath } from "./page-routes";
 import { relativeTimeLabel } from "./relative-time";
 import { WorkspaceLink } from "./WorkspaceLink";
@@ -62,6 +62,9 @@ interface ResolvedAgent {
   readonly attribution: string;
 }
 
+/** What `resolveAgent` reads of the registry: its titles alone. */
+export type RegistryTitles = Pick<AgentRegistry, "title" | "titles">;
+
 /** The name and attribution `main` gives an agent: every name `AgentName.tsx` spells as text
  *  (`AgentText`'s `label`, `part`, `sessionText` and `initials`, on every surface) and every name
  *  it draws outside `NoTooltips` comes from here. Inside `NoTooltips` a drawn session name follows
@@ -96,7 +99,7 @@ export function resolveAgent(ref: AgentRef, registry: RegistryTitles): ResolvedA
  *  nobody. */
 export function drawnSessionName(
   ref: SessionRef,
-  registry: RegistryTitles,
+  registry: AgentRegistry,
   words: PageWords | null
 ): { readonly name: string; readonly unnamed: boolean } {
   if (words === null) return { name: resolveAgent(ref, registry).name, unnamed: false };

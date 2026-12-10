@@ -1,6 +1,5 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import { cutMayEndAfter, drawnLine, firstLineOf } from "../web/src/features/issue-page/first-line";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { createComment, createIssue, createProject, editArtifact, getArtifact } from "./api";
@@ -21,24 +20,23 @@ import { expectLoadSettled, watchApiRequests } from "./traffic";
  * What the Spec view and the Contents slot draw, beyond what those files name:
  *
  * - **The issue's three sentences** `[data-testid="issue-three-things"]`, each an `li` whose
- *   label is `[data-page-chrome]` and whose sentence is `[data-author-text]`: In short, in the
- *   Contents pane where it stands, and else above the view's first row, the Spec view's first
- *   group (dispatch://INFRA-6968's design part 3.2).
+ *   label is `[data-page-chrome]` and whose sentence is `[data-author-text]`: in the Contents
+ *   slot (the Contents pane and the Outline sheet), and as the Spec view's first group.
  * - **The two rows under them**, one `button[data-brief-row="plan" | "verification"]` each, named
  *   by its label alone, with what it counts in `[data-brief-counts]`: the Plan control's count and
  *   noun, or the number of checks and its noun `[data-brief-total]` and, for each state that
  *   holds one, `[data-brief-state="<state>"]` with its shape, count and word.
  * - **The Contents list**, one `[data-contents-entry="<node id>"]` per entry, its line
  *   `[data-contents-line]`, and above it the toggle named `CONTROL_LABELS.focus_branch`.
- * - **The Spec view** `[data-spec-body]` (design part 5.2): its header `[data-view-header]`, which
- *   counts the statements and each state `[data-spec-state-count="<mark>"]`, its tree
- *   `[data-spec-tree]`, one `[data-spec-group]` per parent, its statements
- *   `[data-spec-statement]` (`data-spec-mark`), each at the column's whole width with its state
- *   and the link to its checks `[data-spec-checks]`, where a check serves it, and under it one
- *   line `[data-decision-line]` (`data-said`) for each decision that shaped it: the question it
- *   answers `[data-spec-question]`, the quote `[data-spec-quote]`, the link to the whole of it
- *   `[data-spec-whole]`, and `[data-spec-changed-since]` where the statement changed after its
- *   tie; "No decision" `[data-spec-no-decision]` at a statement's end where others have one.
+ * - **The Spec view** `[data-spec-body]`: its legend `[data-spec-legend]` of four
+ *   `[data-spec-legend-mark]`, its column heads `[data-spec-head]`, its tree `[data-spec-tree]`,
+ *   one `[data-spec-group]` per parent and one `[data-spec-run]` per run of statements, its
+ *   decision cells `[data-spec-cell]` (`data-said`, `data-spec-statements`), its statements
+ *   `[data-spec-statement]` (`data-spec-mark`), each with the count of the checks that serve it,
+ *   the link `[data-spec-checks]`, where a check serves it, and under each statement the line
+ *   `[data-spec-because]` naming its decision: the question it answers `[data-spec-question]`,
+ *   as the cell draws it too, the quote's link `[data-spec-because-link]`, and
+ *   `[data-spec-changed-since]` where the statement changed after its tie.
  */
 
 // ---------------------------------------------------------------------------------------------
@@ -185,11 +183,9 @@ export function seedStatement(
 // The readers.
 // ---------------------------------------------------------------------------------------------
 
-/** The issue's three sentences under "In short", wherever the reader sees them: in the pane, or
- *  above the view's first row. The In short of a pane hidden under a view that draws none, which
- *  stays in the document once the pane has stood (`contents-frame.tsx`), is none of them. */
+/** The issue's three sentences under "In short", wherever they are drawn. */
 export function threeThings(page: Page): Locator {
-  return page.getByTestId("issue-three-things").filter({ visible: true });
+  return page.getByTestId("issue-three-things");
 }
 
 /** One of the two rows under the sentences in `scope`: the button that turns the Plan filter on
@@ -239,95 +235,74 @@ export function focusBranchControl(scope: Locator): Locator {
 }
 
 /**
- * Where the page may cut `line` short of its end to a row's width (design part 3.2): right after
- * each segment of it by `Intl.Segmenter`'s word granularity (UAX #29) that a cut may end after
- * (`cutMayEndAfter`), so a mark the cut drops - a separator, an opening bracket or quote - stands
- * between the cut and the next word, and a space need not follow the cut.
- */
-export function wordCutEnds(line: string): number[] {
-  const ends: number[] = [];
-  for (const { index, segment } of new Intl.Segmenter(undefined, { granularity: "word" }).segment(
-    line
-  )) {
-    const end = index + segment.length;
-    if (end < line.length && cutMayEndAfter(line, index, segment)) ends.push(end);
-  }
-  return ends;
-}
-
-/**
  * What is wrong with the line a Contents entry draws of `text`, read from the browser's own
  * layout in the face the page draws in now: the line must fit the box the entry leaves it, and
- * must hold the next word of `text`'s first line too wherever that word and the ellipsis fit
- * there (R1's first-line rule, cut at a word to the entry's width). The next word is the page's
- * next cut (`wordCutEnds`), past any mark the cut drops, laid out as the page would draw it: the
- * first line to that word and "…", or the whole first line as drawn (`drawnLine`). Empty where
- * the line is the right one.
+ * must hold the next word of `text` too wherever that word and the ellipsis fit there (R1's
+ * first-line rule, cut at a word to the entry's width). Empty where the line is the right one.
  */
 export function contentsLineFaults(entry: Locator, text: string): Promise<string[]> {
-  const first = firstLineOf(text);
-  const cuts = [
-    ...wordCutEnds(first.line).map((end) => ({ drawn: `${first.line.slice(0, end)}…`, end })),
-    { drawn: drawnLine(first), end: first.line.length },
-  ];
-  return entry.evaluate(
-    (element, { cuts, line: whole }) => {
-      const line = element.querySelector<HTMLElement>("[data-contents-line]");
-      if (line === null) return ["the entry draws no line"];
-      const shown = line.textContent ?? "";
-      const words = shown.endsWith("…") ? shown.slice(0, -1) : shown;
-      if (!whole.startsWith(words)) {
-        return [`the entry draws "${shown}", which "${whole}" does not begin with`];
-      }
-      const room = line.getBoundingClientRect().width;
-      const drawn = document.createRange();
-      drawn.selectNodeContents(line);
-      const width = drawn.getBoundingClientRect().width;
-      const faults: string[] = [];
-      if (width > room + 1) {
-        faults.push(`"${shown}" is ${width.toFixed(1)} px, past its ${room.toFixed(1)} px box`);
-      }
-      const next = cuts.find((cut) => cut.end > words.length);
-      if (next === undefined) return faults;
-      // The longer cut, laid out beside the line in the same face and size.
-      const probe = line.cloneNode(false) as HTMLElement;
-      probe.textContent = next.drawn;
-      probe.style.cssText =
-        "position: absolute; visibility: hidden; flex: none; width: auto; white-space: nowrap";
-      line.after(probe);
-      const longer = probe.getBoundingClientRect().width;
-      probe.remove();
-      if (longer <= room - 2) {
-        faults.push(
-          `"${shown}" leaves out "${whole.slice(words.length, next.end).trim()}", though "${next.drawn}" is ${longer.toFixed(1)} px, inside its ${room.toFixed(1)} px box`
-        );
-      }
-      return faults;
-    },
-    { cuts, line: first.line }
-  );
+  return entry.evaluate((element, text) => {
+    const line = element.querySelector<HTMLElement>("[data-contents-line]");
+    if (line === null) return ["the entry draws no line"];
+    const shown = line.textContent ?? "";
+    const words = shown.endsWith("…") ? shown.slice(0, -1) : shown;
+    if (!text.startsWith(words)) {
+      return [`the entry draws "${shown}", which "${text}" does not begin with`];
+    }
+    const room = line.getBoundingClientRect().width;
+    const drawn = document.createRange();
+    drawn.selectNodeContents(line);
+    const width = drawn.getBoundingClientRect().width;
+    const faults: string[] = [];
+    if (width > room + 1) {
+      faults.push(`"${shown}" is ${width.toFixed(1)} px, past its ${room.toFixed(1)} px box`);
+    }
+    const next = text.slice(words.length).trim().split(" ")[0] ?? "";
+    if (next === "") return faults;
+    // The line with its next word, laid out beside it in the same face and size.
+    const probe = line.cloneNode(false) as HTMLElement;
+    probe.textContent = `${words} ${next}…`;
+    probe.style.cssText =
+      "position: absolute; visibility: hidden; flex: none; width: auto; white-space: nowrap";
+    line.after(probe);
+    const longer = probe.getBoundingClientRect().width;
+    probe.remove();
+    if (longer <= room - 2) {
+      faults.push(
+        `"${shown}" leaves out "${next}", though "${words} ${next}…" is ${longer.toFixed(1)} px, inside its ${room.toFixed(1)} px box`
+      );
+    }
+    return faults;
+  }, text);
 }
 
-/** One decision's line under a statement of the Spec view (dispatch://INFRA-6968's design part
- *  5.2): whose words it draws (`data-said`) and its drawn text. */
-export interface DecisionLine {
+/** One Decided by cell of the Spec view: whose words it draws, the statements its bracket
+ *  spans, and its drawn text. */
+export interface DecidedByCell {
+  readonly ids: readonly string[];
   readonly said: string | null;
   readonly text: string;
 }
 
-/** The decisions' lines under each statement of the Spec view, by statement id, in the order they
- *  are drawn; an empty list for a statement that draws none. */
-export function decisionLines(page: Page): Promise<Record<string, DecisionLine[]>> {
+/** Each Decided by cell of the Spec view, in the order they are drawn. */
+export function decidedByCells(page: Page): Promise<DecidedByCell[]> {
+  return page.evaluate(() =>
+    [...document.querySelectorAll("[data-spec-cell]")].map((cell) => ({
+      ids: (cell.getAttribute("data-spec-statements") ?? "").split(" ").filter(Boolean),
+      said: cell.getAttribute("data-said"),
+      text: (cell.textContent ?? "").replace(/\s+/g, " ").trim(),
+    }))
+  );
+}
+
+/** The one line under each statement of the Spec view that names the decision that shaped it,
+ *  by statement id; `""` for a statement that draws none. */
+export function becauseLines(page: Page): Promise<Record<string, string>> {
   return page.evaluate(() =>
     Object.fromEntries(
       [...document.querySelectorAll("[data-spec-statement]")].map((row) => [
         row.getAttribute("data-node-id") ?? "",
-        [...row.querySelectorAll("[data-decision-line]")].map((line) => ({
-          said: line.getAttribute("data-said"),
-          text: (line.querySelector("[data-spec-line]")?.textContent ?? "")
-            .replace(/\s+/g, " ")
-            .trim(),
-        })),
+        (row.querySelector("[data-spec-because]")?.textContent ?? "").replace(/\s+/g, " ").trim(),
       ])
     )
   );
@@ -340,6 +315,30 @@ export interface SpecBox {
   readonly right: number;
   readonly top: number;
   readonly width: number;
+}
+
+/** One run of the Spec view, `[data-spec-run]`: the box of its decision cell and of its first
+ *  statement, each null where the run draws none. */
+export interface SpecRun {
+  readonly cell: SpecBox | null;
+  readonly first: SpecBox | null;
+}
+
+/** Each run of the Spec view, in the order they are drawn. */
+export function specRuns(page: Page): Promise<SpecRun[]> {
+  return page.locator("[data-issue-page] [data-spec-run]").evaluateAll((runs) =>
+    runs.map((run) => {
+      const box = (element: Element | null) => {
+        if (element === null) return null;
+        const { bottom, left, right, top, width } = element.getBoundingClientRect();
+        return { bottom, left, right, top, width };
+      };
+      return {
+        cell: box(run.querySelector("[data-spec-cell]")),
+        first: box(run.querySelector("[data-spec-statement]")),
+      };
+    })
+  );
 }
 
 /** The text of each `[data-page-chrome]` element inside `scope`, which is the page's own words,
@@ -419,14 +418,15 @@ async function turnWheel(page: Page, deltaY: number): Promise<void> {
 /**
  * A turn of the wheel, the reader's own act, by `statement`'s top and 200 px more, which stands
  * that top 200 px above the screen; its failure calls `statement` the long statement, which is
- * the one a row seeds for this. Returns the statement's box and the bottom of what stays at the
- * top of the screen over the view - the view row and the heading line under it (dispatch://
- * INFRA-6968's design part 3) - each read once the page has stopped moving.
+ * the one a row seeds for this. Returns the bottom of the Spec view's column heads, read before
+ * the wheel, and the statement's box, read once the page has stopped moving.
  */
 export async function wheelPastTop(
   page: Page,
   statement: Locator
-): Promise<{ box: Omit<SpecBox, "right">; stuckBottom: number }> {
+): Promise<{ box: Omit<SpecBox, "right">; headsBottom: number }> {
+  const heads = issuePage(page).locator("[data-spec-body]").locator("[data-spec-head]");
+  const headsBottom = await heads.evaluate((head) => head.getBoundingClientRect().bottom);
   const top = await statement.evaluate((row) => row.getBoundingClientRect().top);
   await turnWheel(page, top + 200);
   const box = await statement.evaluate((row) => {
@@ -436,82 +436,5 @@ export async function wheelPastTop(
   expect(box.top, "after the wheel the long statement's top is not above the screen").toBeLessThan(
     0
   );
-  const stuckBottom = await page.evaluate(() =>
-    Math.max(
-      0,
-      ...[...document.querySelectorAll("[data-filter-row], [data-heading-line]")].map(
-        (stuck) => stuck.getBoundingClientRect().bottom
-      )
-    )
-  );
-  return { box, stuckBottom };
-}
-
-/** The page's record of a press, which `recordTheDrag` writes on the window and `theDrag` reads. */
-interface DragRecord {
-  readonly entries: string[];
-}
-
-declare global {
-  interface Window {
-    theDrag?: DragRecord;
-  }
-}
-
-/**
- * Records from now on, for a failure to say what a press over `statement`'s words did: each
- * mousedown, mouseup, click, selectstart, focusin and focusout, heard on the window after the page
- * has answered it, with its target and whether its default was prevented; each change of the
- * selection; each scroll of the page; and each change inside the statement (nodes added or
- * removed, text written, an attribute of the editor's set). Each entry says whether the
- * selection is collapsed then, whether its anchor is in the statement and still in the page, what
- * holds the focus, the page's scroll and the view row's height. At most 120 entries are kept.
- */
-export function recordTheDrag(statement: Locator): Promise<void> {
-  return statement.evaluate((row) => {
-    const record: DragRecord = { entries: [] };
-    window.theDrag = record;
-    const start = performance.now();
-    const named = (node: EventTarget | Node | null): string => {
-      if (!(node instanceof Element)) return node instanceof Node ? node.nodeName : "none";
-      const id = node.getAttribute("data-node-id") ?? node.getAttribute("data-testid");
-      return `${node.tagName.toLowerCase()}${id === null ? "" : `[${id}]`}`;
-    };
-    const note = (what: string): void => {
-      if (record.entries.length >= 120) return;
-      const selection = document.getSelection();
-      const anchor = selection?.anchorNode ?? null;
-      const viewRow = document.querySelector("[data-issue-page] [data-filter-row]");
-      record.entries.push(
-        `${Math.round(performance.now() - start)}ms ${what} collapsed=${selection?.isCollapsed ?? "none"} ` +
-          `anchorIn=${anchor !== null && row.contains(anchor)} anchorLive=${anchor?.isConnected ?? "none"} ` +
-          `focus=${named(document.activeElement)} scroll=${window.scrollY} ` +
-          `viewRow=${viewRow?.getBoundingClientRect().height ?? "none"}`
-      );
-    };
-    for (const type of ["mousedown", "mouseup", "click", "selectstart", "focusin", "focusout"]) {
-      window.addEventListener(type, (event) =>
-        note(`${type} on ${named(event.target)} prevented=${event.defaultPrevented}`)
-      );
-    }
-    document.addEventListener("selectionchange", () => note("selectionchange"));
-    window.addEventListener("scroll", () => note("scroll"));
-    new MutationObserver((changes) => {
-      for (const change of changes) {
-        note(
-          `${change.type} in ${named(change.target)} +${change.addedNodes.length} -${change.removedNodes.length}${change.attributeName === null ? "" : ` ${change.attributeName}`}`
-        );
-      }
-    }).observe(row, {
-      attributeFilter: ["contenteditable", "style"],
-      characterData: true,
-      childList: true,
-      subtree: true,
-    });
-  });
-}
-
-/** What `recordTheDrag` recorded, as one line. */
-export function theDrag(page: Page): Promise<string> {
-  return page.evaluate(() => (window.theDrag?.entries ?? []).join("; "));
+  return { box, headsBottom };
 }

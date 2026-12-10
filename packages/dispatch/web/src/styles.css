@@ -632,38 +632,29 @@ html:has([data-issue-page]) {
 /* What a scroll brings into view on the new issue page stands below everything that stays at the
    top of the screen above its rows (decision 113 of the parts). The page scrolls the document,
    so the padding is on `html`. `--issue-identity-height` is the band the header publishes
-   (`identity-block.ts`): its identity block from 761 px up with the view row under it, which
-   stays at every width, and at 760 px and below the view row alone, where the header scrolls
-   away. `--issue-view-row-height` is the view row's own height (`slots/view-row.tsx`), so the
-   row is counted on a page that draws no header too. On a page with a header the band holds the
-   row, so the padding is the larger of the two rather than their sum: at every width, it is the
-   height of what stays. */
+   (`identity-block.ts`): its identity block from 761 px up, and at 760 px and below the view row,
+   where the header scrolls away. `--issue-view-row-height` is the view row's own height while it
+   stays, at 760 px and below, and 0 px above (`slots/view-row.tsx`), so the row is counted on a
+   page that draws no header too. At 760 px and below, on a page with a header, both name the
+   same row, so the padding is the larger of the two rather than their sum: at every width, it is
+   the height of what stays. */
 html:has([data-issue-page]) {
   scroll-padding-top: max(var(--issue-identity-height, 0px), var(--issue-view-row-height, 0px));
 }
 
-/* A control inside the view row takes a top scroll margin of minus the row's height, so a focus
-   that enters the row never scrolls the page (decision 113). The row stays at the top of the
-   screen at every width, in the band the padding above keeps clear, so without it a focus there
-   - Escape or a choice in the view menu, the Outline sheet giving the focus back, Tab - scrolls
-   the page up to bring the control below the band, and the row, which stays, does not move.
-   `[data-filter-row]` is the row's own box (`identity-block.ts`'s `FILTER_ROW_ATTRIBUTE`), which
-   only the new page draws, so the rule needs no `:has()` scope; the Outline sheet is drawn in the
-   body, outside it. Its subject names the controls rather than every element: a universal
-   subject under an `html:has()` ancestor made each change of the page recalculate the style of
-   the whole document (decision 176). */
+/* A control inside the view row takes a top scroll margin of minus the row's height while the row
+   stays, so a focus that enters the row never scrolls the page (decision 113). The row stands
+   in the band the padding above keeps clear, so without it a focus there - Escape or a choice in
+   the view menu, the Outline sheet giving the focus back, Tab - scrolls the page up to bring
+   the control below the band, and the row, which stays, does not move. `[data-filter-row]` is
+   the row's own box (`identity-block.ts`'s `FILTER_ROW_ATTRIBUTE`), which only the new page
+   draws, so the rule needs no `:has()` scope; the Outline sheet is drawn in the body, outside
+   it. Its subject names the controls rather than every element: a universal subject under an
+   `html:has()` ancestor made each change of the page recalculate the style of the whole
+   document (decision 176). Where the row scrolls away, above 760 px, the height is 0 px and so
+   is the margin. */
 [data-filter-row] :is(a[href], button, input, select, textarea, [tabindex]) {
   scroll-margin-top: calc(-1 * var(--issue-view-row-height, 0px));
-}
-
-/* A focus a view gives itself as it opens - its tab-stop row, or a failed read's Retry
-   (`tree-focus.ts`'s `focusAsOpening`) - draws no ring while no key has been pressed: the reader
-   did not ask for it, and a browser draws its ring on a focus a script gives at a load as it
-   does on one the keyboard moves, a 2 px ring around Verification's header, whose rows have no
-   focused look of their own. The mark goes with the reader's first key or the focus leaving, so
-   a focus the reader moves with the keyboard draws the ring. */
-[data-issue-page] [data-quiet-focus]:focus-visible {
-  outline: none;
 }
 
 /* Each control inside the header's identity block takes a top scroll margin of minus the whole
@@ -758,6 +749,17 @@ html:has([data-issue-page]) {
     min-height: 44px;
   }
 
+  /* The new issue page's view row, `[data-filter-row]`, is one line of 35 px at every width
+     (the architect's ruling 5), so its controls take WCAG
+     2.2's 24 px target (2.5.8) rather than the floor above. A menu or a dialog the row opens
+     keeps the floor. Only the new page draws the row (`identity-block.ts`'s
+     `FILTER_ROW_ATTRIBUTE`), so the rule takes no `html:has()` scope: under one, each row the
+     page added recalculated the style of every button and link of the page (decision 176). */
+  [data-filter-row] :is(button, a, input, select):not([role="menu"] *):not([role="dialog"] *) {
+    min-width: 24px;
+    min-height: 24px;
+  }
+
   /* The new issue page's header, `[data-issue-header]`, draws its controls at the prototype's
      size: each at least 24 by 24 px, or spaced so that a 24 px circle on it meets no other
      target (WCAG 2.2's 2.5.8), because the header at 390 px is held to eight lines and 250 px,
@@ -769,31 +771,6 @@ html:has([data-issue-page]) {
   [data-issue-page]
     [data-issue-header]
     :is(button, a, select, textarea):not([role="menu"] *):not([role="dialog"] *) {
-    min-width: revert-layer;
-    min-height: revert-layer;
-  }
-
-  /* Below 1280 px, where the floor above holds, a control of the new issue page that is drawn at
-     the page's own height takes none of it: in its views, its Contents pane and its view row,
-     and in its Outline sheet and every panel its controls open (dispatch://INFRA-6968's design,
-     part 4). Such a control is 28 px tall with a mouse and 36 px by touch, a line of a list 32 px
-     and 44 px, and by touch a pseudo-element of the control draws its 44 px hit area around it,
-     so its drawn box stays 36 px (`theme/classes.ts`'s `pageControlHeight`, `pageListLine` and
-     `pageControlHitArea`). The two height composites carry `dispatch-page-control`, so a control
-     leaves the floor exactly where it takes the page's height: every other control of the page,
-     its Threads and Dashboard views included, keeps the floor, and the header and the box at
-     the foot keep their own rules. `revert-layer` takes the floor off and gives back the size the
-     control's own classes set. The sheet and the panels are drawn in the body, outside
-     `[data-issue-page]`, so each carries the page's mark of its own, `[data-issue-layer]`
-     (`components/issue-layer.ts`'s `ISSUE_LAYER_ATTRIBUTE`). A link's `[href]` keeps the rule
-     above the floor's `a:not(.prose a):not(.dispatch-inline-link)` and its
-     `input:not(...):not(...)`. A label is among them: a line of the Filter menu is a label around
-     its radio (`components/DisplayMenu.tsx`), which the floor's `label:has(input[type="radio"])`
-     below made 44 px with a mouse, where the page's line is 32 px. The rule takes no `html:has()`
-     scope, because under one each change of the page recalculated the style of every control of
-     the page (decision 176). */
-  :is([data-issue-page], [data-issue-layer])
-  :is(button, a[href], input, select, textarea, label).dispatch-page-control {
     min-width: revert-layer;
     min-height: revert-layer;
   }
@@ -945,21 +922,20 @@ html:has([data-issue-page]) {
   }
 }
 
-/* Below `xl` (1280 px at a 16 px default font) with a coarse pointer, where the floor above
-   holds, a row of the new issue page takes none of it on its fold control and its inline
-   controls (part G, R1; the floor itself stays as it is on every other page and control),
-   wherever the row is drawn: inside `[data-issue-page]`
-   the fold control's `dispatch-page-control` gives the same back by the rule above. A node's
-   bullet is its fold control, at the page's control height with a hit area of its own by touch
-   (`NODE_ROW_LAYOUT.foldControl`), where a 44 px box would push every row's words off their one
-   left edge. A row's `dispatch-inline-link` controls (Reply, Copy reference, Keep open)
-   and the links in its words stand in a line of text, keep its line box and take the 6 px of
-   padding above, which reaches 24 px at 12 px. An open question's option is such a control too
-   and takes none of the floor, but it is no part of a line of text: it lays out its dot and its
+/* Below `xl` (1280 px at a 16 px default font) with a coarse pointer, the new issue page's fold
+   and inline controls in each row are exempt from the floor. A node's bullet is its fold
+   control, the prototype's 18 by 24 px `.bul`, and 24 by 24 px at 760 px and below
+   (`NODE_ROW_LAYOUT.foldControl`): nothing else in its row is a target beside it, so a 24 px
+   circle on it meets no other target
+   (WCAG 2.2's 2.5.8), and a 44 px box would push every row's words off their one left edge. A
+   row's `dispatch-inline-link` controls ("more", Reply, Copy reference, Keep open) and the
+   links in its words stand in a line of text, keep its line box and take the 6 px of padding
+   above, which reaches 24 px at 12 px. An open question's option is such a control too and
+   takes none of the floor, but it is no part of a line of text: it lays out its dot and its
    words side by side on their first baseline (`pageRowOption`'s `flex items-baseline`), which
    the floor's `inline-flex` and `center` above, in no layer, would outrank, so it is given them
    back here. `[data-node-row]` and `[data-node-words]` are drawn only by the new page
-   (`NodeRow.tsx`), so the rules take no `html:has()` scope: under one, each row
+   (`NodeRow.tsx`, `CutWords.tsx`), so the rules take no `html:has()` scope: under one, each row
    the page added recalculated the style of every button and link of the page. A
    link's `[href]` keeps it above the floor's `a:not(.prose a):not(.dispatch-inline-link)`,
    which a link outside a `.prose` text matches, as the scope did. */
@@ -1000,27 +976,17 @@ html:has([data-issue-page]) {
 }
 
 /* Each button of the new issue page's box, `[data-issue-composer]`, is at least WCAG 2.2's 24 px
-   target (2.5.8) at every width, and this rule alone sets it: the control that ends a target,
-   Stop trying, and a refusal's Retry and Discard draft, which their own classes draw shorter
-   (`pageComposerControl` only centres their words). A kind's chip and Send are controls of the
-   page's first row (design part 4): `pageControlHeight` draws them 28 px tall with a mouse and 36
-   px by touch, and `pageControlHitArea` gives them their 44 px hit area by touch, so the 24 px
-   below never reaches them. Below
+   target (2.5.8) at every width, and this rule alone sets it: a kind's chip, the control that
+   ends a target, Send, Stop trying, and a refusal's Retry and Discard draft,
+   which their own classes draw shorter (`pageComposerControl` only centres their words). Below
    `xl` (1280 px at a 16 px default font), where a pointer of the device is coarse, that 24 px
    replaces the 44 px floor on its buttons. Its line takes none of the floor: at rest it is one
    line, its form at most 40 px tall, its line 26 px, the height its own classes give it. There
    each button also takes back the display its own classes give it, which the floor's
    `inline-flex`, in no layer, would outrank: a kind's chip is hidden at 760 px and below until
    the box holds the caret (`pageComposer.chip`). A menu or a dialog the box opens, and the
-   reference picker's list, keep the floor, as every box's do. The box stands inside the page's
-   own element (`IssueOutlinePage.tsx`), and the rules are scoped by that element, not by
-   `html:has([data-issue-page])`: under that scope each element the page inserted made the browser
-   restyle about 10 to 14 elements of every row already drawn, as the floor's rule above says of
-   such a scope (decision 176). A trace of INFRA-1196's Conversation on the preview at 29d2a97e gave
-   each chunk of rows 111 to 131 ms of style recalculation at 1440 px with 737 to 881 rows drawn,
-   and 8 to 49 ms with these three rules taken out. The leading `html` keeps the rules' weight. */
-html
-  [data-issue-page]
+   reference picker's list, keep the floor, as every box's do. */
+html:has([data-issue-page])
   [data-issue-composer]
   button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {
   min-width: 24px;
@@ -1028,14 +994,13 @@ html
 }
 
 @media (width < 80rem) and (any-pointer: coarse) {
-  html
-    [data-issue-page]
+  html:has([data-issue-page])
     [data-issue-composer]
     button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {
     display: revert-layer;
   }
 
-  html [data-issue-page] [data-issue-composer] textarea:not([role="dialog"] *) {
+  html:has([data-issue-page]) [data-issue-composer] textarea:not([role="dialog"] *) {
     min-width: revert-layer;
     min-height: revert-layer;
   }
@@ -1052,10 +1017,7 @@ html
   --blockquote-color: var(--color-editor-quote-ink);
 }
 
-/* A wide code block scrolls inside a node's words instead of widening its row. `RowText.tsx`'s
-   `SCROLLED_BY_RULE` names this rule's selector, the table rule's below and the diagram
-   preview's (`.dispatch-mermaid-preview`), and decides from them that a block scrolls, with no
-   computed style: a change to what they set is a change there. */
+/* A wide code block scrolls inside a node's words instead of widening its row. */
 [data-node-words] .dispatch-markdown pre {
   display: block;
   max-width: 100%;
@@ -1473,9 +1435,15 @@ html
    `features/margin/MarginSheet.tsx`). The sheet is a modal dialog, so it is no element of the
    foot's layers (`hooks/useFootInset.ts`) and publishes its own height for this one reader.
    `!important` beats the inline `top` and `left` the library writes beside a selection; the
-   docked styling is the library's own, for the bar that is already docked. */
+   docked styling is the library's own, for the bar that is already docked.
+
+   The sheet says it is expanded on the document element (`data-margin-sheet-expanded`,
+   `MarginSheet.tsx`), and the rule takes no `:has()` search for it: under
+   `body:has([data-testid="margin-sheet"][data-expanded="true"])` every element the page adds
+   would have the browser search the whole document for the sheet again, below 80rem, which on
+   the largest issue's Conversation would cost seconds of style recalculation. */
 @media (width < 80rem) {
-  body:has([data-testid="margin-sheet"][data-expanded="true"]) .dispatch-action-bar {
+  html[data-margin-sheet-expanded] .dispatch-action-bar {
     /* biome-ignore lint/complexity/noImportantStyles: the library writes `top` inline beside a selection, and only this beats it. */
     top: auto !important;
     bottom: calc(var(--margin-sheet-height, 0px) + 12px);

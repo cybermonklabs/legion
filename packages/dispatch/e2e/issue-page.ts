@@ -13,7 +13,6 @@ import {
   PRESET_NAMES,
   type Preset,
 } from "../web/src/features/issue-page/page-words";
-import { ROWS_PENDING } from "../web/src/features/issue-page/row-chunks";
 import { withIssuePage } from "./issue-page-option";
 import { resetDatabase } from "./seed";
 import { asUser } from "./users";
@@ -40,13 +39,9 @@ import { asUser } from "./users";
  * - **Details**, the shell's margin as a drawer over the right of the page,
  *   `[data-testid="desktop-margin-shell"]`, `hidden` while closed, which is how every load opens
  *   it; its head's Close is `[data-testid="details-close"]` (`features/margin/Margin.tsx`).
- * - **The Contents pane** `aside[data-testid="issue-contents"]` beside Conversation and each view
- *   that draws the Contents list, from 1024 px up, and wherever it does not stand the `button`
- *   named `CONTROL_LABELS.outline`, the view row's first control, which opens the same slot in
- *   `[data-testid="issue-outline-sheet"]` (`contents-frame.tsx`, dispatch://INFRA-6968's design
- *   part 3). Under a view that draws none (Threads, Dashboard), a pane that has stood in the load
- *   stays in the document, out of the column's flow, with `visibility: hidden`,
- *   `content-visibility: hidden` and `inert` (part 3.2), so `contentsPane` is the one shown.
+ * - **The Contents pane** `aside[data-testid="issue-contents"]` from 1024 px up with no view on,
+ *   and below 1024 px the `button` named `CONTROL_LABELS.outline` beside the view control, which
+ *   opens the same slot in `[data-testid="issue-outline-sheet"]` (`contents-frame.tsx`).
  */
 
 /** The size every row's page opens at. The `iphone` project runs each `@phone` row too, so a
@@ -95,34 +90,11 @@ export async function phase<T>(
  *  its own and not a navigation that never settled (decision 26 of the parts). The root is drawn
  *  in its first frame, while it still says "Loading issue…", so this waits on until the read has
  *  answered: for the loaded issue's column, or the refused address's heading. A check of absence
- *  made next reads the page, not its loading state. An outline that already draws its rows in
- *  chunks has drawn them all before this returns (`expectRowsDrawn`); one the page has not drawn
- *  yet is waited for where a row waits for the page's reads to go quiet (`openView`).
- *  `rowsWithin` is how long the rows may take to draw, for an issue too large for the expect
- *  timeout (`expectRowsDrawn`). */
-export async function gotoIssue(page: Page, path: string, rowsWithin?: number): Promise<void> {
+ *  made next reads the page, not its loading state. */
+export async function gotoIssue(page: Page, path: string): Promise<void> {
   await page.goto(path);
   await expect(issuePage(page), `${path} drew no [data-issue-page]`).toHaveCount(1);
   await issueRead(page, path);
-  await expectRowsDrawn(page, rowsWithin);
-}
-
-/** Waits until no outline the reader sees carries `ROWS_PENDING`: the outline draws the first
- *  rows of a view in the frame that opens the page and the rest in chunks after it, each in a
- *  task of its own (`useRowChunks.ts`), and a row that reads the rows reads the whole list once
- *  the mark is gone, with every row in the document. A list that draws rows to come holds its
- *  first chunk, so it has a box. The Contents pane hidden under a view that draws none keeps
- *  its list as the move left it, with `visibility: hidden` and its chunks stopped
- *  (`contents-frame.tsx`, `pane-shown.ts`): the address of a message only Threads draws opens
- *  Conversation, whose pane starts its list's chunks, and then Threads, so that list keeps its
- *  mark, hidden, until the pane is shown again.
- *  `within` is the wait's bound in ms, the expect timeout where it is not given: a row on an
- *  issue of thousands of rows gives a bound of its own, which says why. */
-export async function expectRowsDrawn(page: Page, within?: number): Promise<void> {
-  await expect(
-    page.locator(ROWS_PENDING).filter({ visible: true }),
-    "an outline is still drawing the rest of its rows in chunks"
-  ).toHaveCount(0, within === undefined ? undefined : { timeout: within });
 }
 
 /** Waits until the page's read of its issue has answered, as `gotoIssue` does after `goto`: for
@@ -251,15 +223,12 @@ export async function closeDetails(page: Page): Promise<void> {
   ).toBe(false);
 }
 
-/** The Contents pane at the page's left that the reader sees, from 1024 px up, beside
- *  Conversation and each view that draws the Contents list. A pane hidden under a view that draws
- *  none, which stays in the document once it has stood (`contents-frame.tsx`), is none: a row that
- *  counts the pane to 0 there reads that no pane is drawn, and fails on one that is shown. */
+/** The Contents pane at the page's left, from 1024 px up with no view on. */
 export function contentsPane(page: Page): Locator {
-  return page.getByTestId("issue-contents").filter({ visible: true });
+  return page.getByTestId("issue-contents");
 }
 
-/** The Outline control, the view row's first control wherever the Contents pane does not stand. */
+/** The Outline control beside the view control, below 1024 px with no view on. */
 export function outlineControl(page: Page): Locator {
   return page.getByRole("button", { exact: true, name: CONTROL_LABELS.outline });
 }

@@ -1,6 +1,6 @@
 import { createContext, type ReactNode, useCallback, useContext, useState } from "react";
 
-import { pageFailedText, pageSmallControl } from "../../../theme/classes";
+import { pageFailedText, pageHeaderControl } from "../../../theme/classes";
 import { pageChrome } from "../page-structure";
 import { CONTROL_LABELS } from "../page-words";
 
@@ -50,12 +50,10 @@ export interface FailedReadLineProps {
  * reader says it again even in the same words; it keys the alert alone, so Retry stays the same
  * button, with its focus.
  *
- * When the line leaves the page with the focus in it, its read answered or out again, it tells
- * the box the stage draws the view or the outline in (`StageBox`), which hands the focus on only
- * where the reader's own press of this Retry took the line away: to the next failed read's
- * Retry, the tree's tab-stop row where rows came, or the tree itself while a read is out, unless
- * something else took the focus in that render. A line a read nobody asked for takes away leaves
- * the focus on the page's body (R4, decision 645).
+ * When the line leaves the page with the focus in it, its read answered or out again, the box the
+ * stage draws the view or the outline in (`StageBox`) puts the focus on the next failed read's
+ * Retry, on the tree's tab-stop row where rows came, or on the tree itself while a read is out,
+ * unless something else took the focus in that render.
  */
 export function FailedReadLine({
   failure,
@@ -95,7 +93,7 @@ export function FailedReadLine({
       </p>
       <button
         aria-busy={retrying || undefined}
-        className={`${pageSmallControl} aria-busy:opacity-50`}
+        className={`${pageHeaderControl} aria-busy:opacity-50`}
         onClick={() => {
           if (!retrying) onRetry();
         }}
@@ -106,39 +104,4 @@ export function FailedReadLine({
       </button>
     </div>
   );
-}
-
-/**
- * Each failed read's line of a view (`lines`), in the order given: a `FailedReadLine`, each in an
- * element of its own that names its read, by `nameAttribute` set to the line's `key`, so one read's
- * line is found by that name. The Plan view and the Verification view draw their lines by it.
- */
-export function NamedFailedReadLines({
-  className,
-  lines,
-  nameAttribute,
-}: {
-  /** The classes of the element each line stands in, which has none where this is undefined. */
-  readonly className?: string;
-  /** Each line: the key that names its read, and what its `FailedReadLine` says and asks. */
-  readonly lines: readonly {
-    readonly failure: number;
-    readonly key: string;
-    readonly message: string;
-    readonly retry: () => void;
-    readonly retrying: boolean;
-  }[];
-  /** The attribute of the element each line stands in that names its read. */
-  readonly nameAttribute: `data-${string}`;
-}): ReactNode {
-  return lines.map((line) => (
-    <div className={className} {...{ [nameAttribute]: line.key }} key={line.key}>
-      <FailedReadLine
-        failure={line.failure}
-        message={line.message}
-        onRetry={line.retry}
-        retrying={line.retrying}
-      />
-    </div>
-  ));
 }

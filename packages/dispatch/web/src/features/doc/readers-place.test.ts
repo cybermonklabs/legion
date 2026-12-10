@@ -1,4 +1,5 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
+import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 
 import {
   COLUMN_HEIGHT,
@@ -17,7 +18,6 @@ import {
   moveTheBox,
   placeInView,
   putTheBoxAt,
-  putThePageAtItsStart,
   scrollportHeight,
   scrollportTop,
   thePageLeftItThere,
@@ -185,6 +185,103 @@ test("a document shown again after the reader read another tab leaves the page w
     release();
   }
 });
+
+for (const initiallyFolded of [true, false]) {
+  test(`a Markdown body ${initiallyFolded ? "initially folded" : "folded while kept"} reads no hidden boxes, scrolls nothing as it grows, and resumes after unfolding`, () => {
+    const page = pageOf(3, 0);
+    page.scrollTo(1_250);
+    const shell = document.createElement("section");
+    page.drawn.before(shell);
+    shell.append(page.drawn);
+    if (initiallyFolded) shell.setAttribute(OUTLINE_HIDDEN_ATTR, "");
+    let hiddenReads = 0;
+    const restore: (() => void)[] = [];
+    for (const element of [page.drawn, ...page.drawn.children]) {
+      const bounds = element.getBoundingClientRect.bind(element);
+      const rects = element.getClientRects.bind(element);
+      const boundsSpy = spyOn(element, "getBoundingClientRect").mockImplementation(() => {
+        if (shell.hasAttribute(OUTLINE_HIDDEN_ATTR)) hiddenReads++;
+        return bounds();
+      });
+      const rectsSpy = spyOn(element, "getClientRects").mockImplementation(() => {
+        if (shell.hasAttribute(OUTLINE_HIDDEN_ATTR)) hiddenReads++;
+        return rects();
+      });
+      restore.push(() => {
+        boundsSpy.mockRestore();
+        rectsSpy.mockRestore();
+      });
+    }
+    const release = keepTheReadersPlace(page.drawn);
+    try {
+      if (!initiallyFolded) {
+        page.grow(0, 20);
+        page.resized();
+        expect(page.scrollY()).toBe(1_270);
+        shell.setAttribute(OUTLINE_HIDDEN_ATTR, "");
+      }
+      const foldedAt = page.scrollY();
+      page.grow(0, 200);
+      page.resized();
+      expect(page.scrollY()).toBe(foldedAt);
+      // The scroll listener must stand down too, without waiting for the fold's mutation.
+      page.scrollTo(foldedAt + 10);
+      page.grow(0, 50);
+      page.resized();
+      expect(page.scrollY()).toBe(foldedAt + 10);
+      expect(hiddenReads).toBe(0);
+      shell.removeAttribute(OUTLINE_HIDDEN_ATTR);
+      page.resized();
+      expect(page.scrollY()).toBe(foldedAt + 10);
+      page.grow(0, 40);
+      page.resized();
+      expect(page.scrollY()).toBe(foldedAt + 50);
+    } finally {
+      release();
+      for (const putBack of restore) putBack();
+      shell.remove();
+    }
+  });
+}
+
+for (const trigger of ["resize", "scroll"] as const) {
+  test(`a kept block folded inside a visible root is replaced by a visible place on ${trigger} without reading its hidden boxes`, () => {
+    const page = pageOf(40, 0);
+    page.scrollTo(1_250);
+    const kept = page.drawn.children[12];
+    const shell = document.createElement("section");
+    const box = kept.getBoundingClientRect();
+    shell.getBoundingClientRect = () => new DOMRect(0, box.top, 600, 0);
+    let hiddenReads = 0;
+    const bounds = kept.getBoundingClientRect.bind(kept);
+    const rects = kept.getClientRects.bind(kept);
+    const boundsSpy = spyOn(kept, "getBoundingClientRect").mockImplementation(() => {
+      if (shell.hasAttribute(OUTLINE_HIDDEN_ATTR)) hiddenReads++;
+      return bounds();
+    });
+    const rectsSpy = spyOn(kept, "getClientRects").mockImplementation(() => {
+      if (shell.hasAttribute(OUTLINE_HIDDEN_ATTR)) hiddenReads++;
+      return rects();
+    });
+    const release = keepTheReadersPlace(page.drawn);
+    try {
+      kept.before(shell);
+      shell.append(kept);
+      shell.setAttribute(OUTLINE_HIDDEN_ATTR, "");
+      if (trigger === "resize") page.resized();
+      else page.scrollTo(1_250);
+      expect(page.scrollY()).toBe(1_250);
+      page.grow(0, 40);
+      page.resized();
+      expect(page.scrollY()).toBe(1_290);
+      expect(hiddenReads).toBe(0);
+    } finally {
+      release();
+      rectsSpy.mockRestore();
+      boundsSpy.mockRestore();
+    }
+  });
+}
 
 test("the page is left alone once the document has gone", () => {
   const page = pageOf(40, 0);
@@ -626,38 +723,6 @@ test("a transcript written to its end is recorded where the box clamped it", () 
     expect(thePageLeftItThere(box)).toBe(true);
   } finally {
     box.remove();
-  }
-});
-
-// A view of the new issue page opens at the page's top in the commit that draws it
-// (`slots/stage.tsx`'s `useOpensAtTop`), and a reading of `window.scrollY` there lays out, in
-// Blink, the render that commit has just drawn. So the page is put at its start by a write to
-// (0, 0), which no engine lays out a page already there for, with no reading before it or after.
-test("the page put at its start reads where it stands neither from down the page nor from its start, and says the page put it there", () => {
-  const root = document.documentElement;
-  const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
-  let reads = 0;
-  Object.defineProperty(window, "scrollY", {
-    configurable: true,
-    get: () => {
-      reads += 1;
-      return root.scrollTop;
-    },
-  });
-  try {
-    root.scrollTop = 900;
-    putThePageAtItsStart();
-    expect(reads, "the page put at its start from 900 px down read where it stood").toBe(0);
-    expect(root.scrollTop).toBe(0);
-
-    putThePageAtItsStart();
-    expect(reads, "the page put at its start from its start read where it stood").toBe(0);
-    expect(root.scrollTop).toBe(0);
-    expect(thePageLeftItThere(null)).toBe(true);
-  } finally {
-    if (scrollY === undefined) Reflect.deleteProperty(window, "scrollY");
-    else Object.defineProperty(window, "scrollY", scrollY);
-    root.scrollTop = 0;
   }
 });
 

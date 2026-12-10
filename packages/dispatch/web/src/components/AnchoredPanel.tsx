@@ -17,7 +17,6 @@ import { PANEL_ATTRIBUTE } from "../features/shell/keymap";
 import { dialogOpenWithin } from "../features/shell/useDialog";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { CLIPPING_OVERFLOW, firstFocusableIn, focusableIn } from "./focus-place";
-import { ISSUE_LAYER_ATTRIBUTE, ISSUE_LAYER_MARK } from "./issue-layer";
 import { closeUnderDialogs, EnclosingPanel, type HoldPanel } from "./panel-nesting";
 
 /** The panel's widest, before the 8 px margin it keeps from each viewport edge. */
@@ -49,16 +48,6 @@ const EDGE: CSSProperties = {
 /** The keymap's mark on the panel's element: a key pressed inside it is the panel's own
  *  (`PANEL_ATTRIBUTE`). */
 const PANEL_MARK = { [PANEL_ATTRIBUTE]: "" };
-
-/** Whether a panel opened from `anchor` is one of the issue page's layers: the anchor stands in
- *  the new page or in one of its layers, and not in its header or its box at the foot, whose
- *  menus keep the floor (`styles.css`). */
-function opensOnIssuePage(anchor: Element): boolean {
-  return (
-    anchor.closest(`[data-issue-page], [${ISSUE_LAYER_ATTRIBUTE}]`) !== null &&
-    anchor.closest("[data-issue-header], [data-issue-composer]") === null
-  );
-}
 
 /** Where the panel stands in the window, and the height it is cut to where it is cut. */
 interface Placement {
@@ -272,10 +261,7 @@ export type PanelDismissal = "dialog" | "escape" | "gone" | "press" | "tab";
  *
  * The panel's element carries the keymap's `PANEL_ATTRIBUTE`, so a key pressed anywhere inside
  * it fires only the page's bindings that fire in a text field (`inEditable`): a radio or a
- * checkbox here stands where a select used to, and `j` on it must not walk the table behind. A
- * panel opened from a control of the new issue page carries that page's mark of its own
- * (`ISSUE_LAYER_ATTRIBUTE`), read off where its anchor stands, so its controls take the page's
- * heights below 1280 px as the page's own do.
+ * checkbox here stands where a select used to, and `j` on it must not walk the table behind.
  *
  * The host owns whether it is open: it renders the panel or it does not. Every popover in
  * Dispatch is built on this, so a dismissal fix is made once (`MultiSelect`, and the issues
@@ -353,14 +339,6 @@ export function AnchoredPanel({
     if (panel === null || enclosing === null) return;
     return enclosing(panel);
   }, [enclosing]);
-
-  // Whether the panel is one of the new issue page's layers, read off where its anchor stands
-  // once both are in the page, before the panel is first painted.
-  const [onIssuePage, setOnIssuePage] = useState(false);
-  useLayoutEffect(() => {
-    const anchor = anchorRef.current;
-    setOnIssuePage(anchor !== null && opensOnIssuePage(anchor));
-  }, [anchorRef]);
 
   // A dialog that opens while this panel is open closes it, unless the dialog is this panel's own
   // (`closeUnderDialogs`). It is heard in the layout phase of the commit that opens it, before it
@@ -609,7 +587,6 @@ export function AnchoredPanel({
         tabIndex={-1}
         {...named}
         {...PANEL_MARK}
-        {...(onIssuePage ? ISSUE_LAYER_MARK : undefined)}
       >
         <EnclosingPanel.Provider value={hold}>{children}</EnclosingPanel.Provider>
       </div>

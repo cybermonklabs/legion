@@ -1,26 +1,20 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
-import { createElement, type ReactNode, useState } from "react";
+import { createElement, type ReactNode } from "react";
 
-import { afterFrameAndTasks } from "../../__tests__/frames";
 import type { Actor } from "../../api/types";
 import {
   currentPath,
-  entryAtOrBefore,
   type PointAim,
   type PointMark,
   pointMarks,
   useCurrentPoint,
-  useWatchReaderPlace,
 } from "./current-point";
-import { FOOT_HEIGHT_PROPERTY, IDENTITY_HEIGHT_PROPERTY } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
 import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
 import type { NodeType } from "./page-words";
-import { PaneShown, usePaneShownSignal } from "./pane-shown";
-import { placeOnScreen, readerPlaceNode, useReaderPlaceEntry } from "./reader-place-node";
-import { NOTHING_OPENED, type OpenedBranches, treeRows } from "./tree-fold";
+import { NARROW_LEVELS, NOTHING_OPENED, type OpenedBranches, treeRows } from "./tree-fold";
 
 /**
  * The conversation's current point: the node the reader's next turn answers, and the drawn rows
@@ -348,7 +342,7 @@ test("the rows of a zoomed outline are marked by their trails", () => {
   const path = currentPath(root, NOTHING_AIMED);
   const [zoom] = root.children;
   if (zoom === undefined) throw new Error("the issue holds no comment to zoom into");
-  const zoomed = (opened: OpenedBranches) => treeRows(zoom, opened, [KEY]);
+  const zoomed = (opened: OpenedBranches) => treeRows(zoom, opened, [KEY], NARROW_LEVELS);
   expect(Object.fromEntries(pointMarks(zoomed(NOTHING_OPENED), path))).toEqual({
     "CORE-1>c1>c2>a1": "here",
   });
@@ -364,16 +358,31 @@ test("a transcluded placement's rows are never marked", () => {
   const root = placedTwice(true, [waitingAsk("a1", at(1))]);
   const path = currentPath(root, NOTHING_AIMED);
   const open = treeRows(root);
-  expect(open.filter((row) => row.node.id === "a1")).toHaveLength(2);
+  expect(open.filter((row) => row.kind === "node" && row.node.id === "a1")).toHaveLength(2);
   expect(Object.fromEntries(pointMarks(open, path))).toEqual({
     [`CORE-1>spec#b-r2>${CHECK}>a1`]: "here",
   });
   const folded = treeRows(root, closed(CHECK));
-  expect(folded.filter((row) => row.node.id === CHECK)).toHaveLength(2);
+  expect(folded.filter((row) => row.kind === "node" && row.node.id === CHECK)).toHaveLength(2);
   expect(Object.fromEntries(pointMarks(folded, path))).toEqual({
     "CORE-1": "path",
     "CORE-1>spec#b-r2": "path",
     [`CORE-1>spec#b-r2>${CHECK}`]: "path",
+  });
+});
+
+// A branch opened below the drawn levels folds to one row standing for it, which is no node's
+// own row and is never marked, though the point is inside it.
+test("a row standing for a deeper branch is never marked", () => {
+  const root = issue([comment("c1", at(1), [comment("c2", at(2), [comment("c3", at(3))])])]);
+  const path = currentPath(root, NOTHING_AIMED);
+  expect(path).toEqual([KEY, "c1", "c2", "c3"]);
+  const opened = { ...NOTHING_OPENED, branches: new Set(["c1"]) };
+  const rows = treeRows(root, opened, [], NARROW_LEVELS);
+  expect(rows.map((row) => row.kind)).toEqual(["node", "node", "deeper"]);
+  expect(Object.fromEntries(pointMarks(rows, path))).toEqual({
+    "CORE-1": "path",
+    "CORE-1>c1": "path",
   });
 });
 
@@ -423,355 +432,5 @@ test("the page's point follows the writer's targets and nothing else the writer 
     expect(view.result.current.point).toEqual([KEY, "c9"]);
   } finally {
     view.unmount();
-  }
-});
-
-// Design part 3.2: the current mark stands on the nearest Contents entry at or before the row at
-// the column's top, in the outline's order: an entry marks itself, a node under no entry of its
-// own - a statement, a check, a reply - marks the entry before it, a node before the first entry
-// marks none, and a transcluded copy is read at its own place.
-test("the reader's place marks the nearest entry at or before its row, in the outline's order", () => {
-  const root = issue([
-    node({ id: STATEMENT, statement: true, type: "requirement" }),
-    comment("c1", at(1), [comment("c1-reply", at(2))]),
-    node({ id: "a1", type: "ask" }),
-    node({
-      children: [node({ id: CHECK, state: "passed", type: "check" })],
-      id: "s2",
-      type: "requirement",
-    }),
-    node({ id: "c1", transcluded: true, type: "comment" }),
-  ]);
-  const entries = new Set(["c1", "a1"]);
-  expect(
-    [STATEMENT, "c1", "c1-reply", "a1", CHECK, "unknown", undefined].map((id) =>
-      entryAtOrBefore(root, entries, id)
-    )
-  ).toEqual([undefined, "c1", "c1", "a1", "a1", undefined, undefined]);
-});
-
-// Design parts 3.2 and 5.1 and row A17: the reader's place is the row at the column's top, at the
-// page's end as anywhere, so the current mark says what the heading line names there; and the
-// row the address names while it is on the screen, wherever the landing placed it.
-test("the reader's place is the top row, at the page's end too, and the address's while shown", () => {
-  const shown = ["r1", "r2", "r3"];
-  expect(placeOnScreen({ addressed: undefined, shown })).toBe("r1");
-  expect(placeOnScreen({ addressed: "r2", shown })).toBe("r2");
-  expect(placeOnScreen({ addressed: "r9", shown })).toBe("r1");
-  expect(placeOnScreen({ addressed: undefined, shown: [] })).toBeUndefined();
-});
-
-// The watch reads the band's and the box's heights as the rows of a long conversation first draw,
-// and a computed style read there made the browser calculate the style of the whole page. Both
-// heights stand on the document element's own style (`identity-block.ts`, `IssueComposer.tsx`),
-// which holds what a computed read would answer.
-test("the watch of the reader's place reads the band's and the box's heights from the document element's own style, and no computed style", () => {
-  const root = document.documentElement;
-  root.style.setProperty(IDENTITY_HEIGHT_PROPERTY, "56px");
-  root.style.setProperty(FOOT_HEIGHT_PROPERTY, "80px");
-  const page = document.createElement("div");
-  page.setAttribute("data-issue-page", "");
-  document.body.append(page);
-  const margins: (string | undefined)[] = [];
-  const original = globalThis.IntersectionObserver;
-  globalThis.IntersectionObserver = class {
-    constructor(_report: IntersectionObserverCallback, options?: IntersectionObserverInit) {
-      margins.push(options?.rootMargin);
-    }
-    disconnect(): void {}
-    observe(): void {}
-    takeRecords(): IntersectionObserverEntry[] {
-      return [];
-    }
-    unobserve(): void {}
-  } as unknown as typeof IntersectionObserver;
-  const styles = spyOn(window, "getComputedStyle");
-  try {
-    const watch = renderHook(() => useWatchReaderPlace(undefined));
-    expect(margins, "the watch's observer took no margin from the published heights").toEqual([
-      "-56px 0px -80px 0px",
-    ]);
-    expect(
-      styles.mock.calls.filter(([element]) => element === root),
-      "the watch read the document element's computed style"
-    ).toHaveLength(0);
-    watch.unmount();
-  } finally {
-    styles.mockRestore();
-    globalThis.IntersectionObserver = original;
-    page.remove();
-    root.style.removeProperty(IDENTITY_HEIGHT_PROPERTY);
-    root.style.removeProperty(FOOT_HEIGHT_PROPERTY);
-  }
-});
-
-/** The observer the watch makes, which answers only when the test says: `report` hands its
- *  callback the rows on the screen, as the browser does a frame after it first sees them. It
- *  keeps the rows it was given to watch, and whether it still watches them. */
-class HeldIntersectionObserver {
-  static latest: HeldIntersectionObserver | undefined;
-  readonly observed: Element[] = [];
-  watching = true;
-  constructor(readonly callback: IntersectionObserverCallback) {
-    HeldIntersectionObserver.latest = this;
-  }
-  disconnect(): void {
-    this.watching = false;
-  }
-  observe(target: Element): void {
-    this.observed.push(target);
-  }
-  report(...onScreen: Element[]): void {
-    this.callback(
-      onScreen.map((target) => ({ isIntersecting: true, target }) as IntersectionObserverEntry),
-      this as unknown as IntersectionObserver
-    );
-  }
-  takeRecords(): IntersectionObserverEntry[] {
-    return [];
-  }
-  unobserve(): void {}
-}
-
-/** The column's rows `r1` and `r2` after a row of the Contents pane, which is no row of the
- *  column, so it is no row the place is read from. */
-const ROWS =
-  '<aside data-testid="issue-contents"><div data-node-row data-node-id="in-pane"></div></aside>' +
-  '<div data-node-row data-node-id="r1"></div><div data-node-row data-node-id="r2"></div>';
-
-// The observer of the rows answers a frame after it first sees them, and a long conversation's
-// frame took 133 to 150 ms, so the pane's mark of the reader's place drew a frame after the rows.
-// Where the reader stands at the page's top, the column's first row is the row at its top, so it
-// is the place from the commit in which the caller says so, before the observer has answered;
-// once it answers, the rows it says are on the screen are.
-test("at the page's top the column's first row is the reader's place from the commit that draws the rows, until the observer answers", async () => {
-  const original = globalThis.IntersectionObserver;
-  globalThis.IntersectionObserver =
-    HeldIntersectionObserver as unknown as typeof IntersectionObserver;
-  const page = document.createElement("div");
-  page.setAttribute("data-issue-page", "");
-  document.body.append(page);
-  const watch = renderHook(
-    ({ atTop }) => {
-      useWatchReaderPlace(undefined, atTop);
-    },
-    { initialProps: { atTop: false } }
-  );
-  try {
-    // The rows draw: the commit in which the caller says the reader is at the top.
-    page.innerHTML = ROWS;
-    expect(
-      readerPlaceNode(),
-      "the place was a row before the caller said the page was at its top"
-    ).toBeUndefined();
-    watch.rerender({ atTop: true });
-    expect(
-      readerPlaceNode(),
-      "the place was not the column's first row in the commit that drew the rows"
-    ).toBe("r1");
-
-    // A frame on, the watch has found the rows, and the observer says the second is on the screen.
-    await afterFrameAndTasks();
-    expect(readerPlaceNode(), "the watch's pass over the rows took the place away").toBe("r1");
-    const row = page.querySelector('[data-node-id="r2"]');
-    if (row === null) throw new Error("the page holds no second row");
-    act(() => HeldIntersectionObserver.latest?.report(row));
-    expect(readerPlaceNode(), "the observer's answer did not replace the first row").toBe("r2");
-  } finally {
-    watch.unmount();
-    page.remove();
-    globalThis.IntersectionObserver = original;
-  }
-});
-
-// A page that lands the reader elsewhere than its top - at a row the address names, or at the row
-// their history entry recorded - has no first row for their place before the observer answers.
-test("a reader the page lands on a row has no place before the observer answers, not the column's first row", () => {
-  const original = globalThis.IntersectionObserver;
-  globalThis.IntersectionObserver =
-    HeldIntersectionObserver as unknown as typeof IntersectionObserver;
-  const page = document.createElement("div");
-  page.setAttribute("data-issue-page", "");
-  document.body.append(page);
-  page.innerHTML = ROWS;
-  try {
-    const named = renderHook(() => useWatchReaderPlace("r2", true));
-    expect(
-      readerPlaceNode(),
-      "an address that names a row left the first row the place"
-    ).toBeUndefined();
-    named.unmount();
-    const landed = renderHook(() => useWatchReaderPlace(undefined, false));
-    expect(
-      readerPlaceNode(),
-      "a page that lands the reader elsewhere left the first row the place"
-    ).toBeUndefined();
-    landed.unmount();
-  } finally {
-    page.remove();
-    globalThis.IntersectionObserver = original;
-  }
-});
-
-// Only the commit in which the caller says the reader is at the top seeds the place. A view turned
-// on later draws its rows with the reader down the page, and its first row is no row at the
-// column's top: the place is the observer's.
-test("a view turned on after the first frame takes its place from the observer, not from its first row", async () => {
-  const original = globalThis.IntersectionObserver;
-  globalThis.IntersectionObserver =
-    HeldIntersectionObserver as unknown as typeof IntersectionObserver;
-  const page = document.createElement("div");
-  page.setAttribute("data-issue-page", "");
-  document.body.append(page);
-  const watch = renderHook(() => useWatchReaderPlace(undefined, true));
-  try {
-    // The first frame drew no row: the view is turned on afterwards.
-    page.innerHTML = ROWS;
-    await afterFrameAndTasks();
-    expect(
-      readerPlaceNode(),
-      "the first row of a view turned on later was the place before the observer answered"
-    ).toBeUndefined();
-    const row = page.querySelector('[data-node-id="r2"]');
-    if (row === null) throw new Error("the page holds no second row");
-    act(() => HeldIntersectionObserver.latest?.report(row));
-    expect(readerPlaceNode(), "the observer's answer was not the place").toBe("r2");
-  } finally {
-    watch.unmount();
-    page.remove();
-    globalThis.IntersectionObserver = original;
-  }
-});
-
-// Only a Contents list reads the reader's place, so under a view that draws none the view row's
-// slot does not watch it (`slots/view-row.tsx`), and the Contents pane hidden under that view has
-// no place computed for it: the watch makes no observer, hears no row drawn and holds no place.
-// Watched again as a view that draws the list is turned on, it reads the place from a new
-// observer, and seeds no first row: that view is one turned on after the first frame.
-test("a watch paused under a view that draws no Contents list observes no row and holds no place, and watched again takes its place from the observer", async () => {
-  const original = globalThis.IntersectionObserver;
-  globalThis.IntersectionObserver =
-    HeldIntersectionObserver as unknown as typeof IntersectionObserver;
-  const page = document.createElement("div");
-  page.setAttribute("data-issue-page", "");
-  document.body.append(page);
-  page.innerHTML = ROWS;
-  const watch = renderHook(
-    ({ watched }) => {
-      useWatchReaderPlace(undefined, true, watched);
-    },
-    { initialProps: { watched: true } }
-  );
-  try {
-    const first = HeldIntersectionObserver.latest;
-    if (first === undefined) throw new Error("the watch made no observer");
-    expect(readerPlaceNode(), "the watch at the page's top seeded no first row").toBe("r1");
-
-    watch.rerender({ watched: false });
-    expect(first.watching, "the paused watch's observer still watches the rows").toBe(false);
-    expect(readerPlaceNode(), "the paused watch still holds a place").toBeUndefined();
-    page.insertAdjacentHTML("beforeend", '<div data-node-row data-node-id="r3"></div>');
-    await afterFrameAndTasks();
-    expect(HeldIntersectionObserver.latest, "the paused watch made an observer").toBe(first);
-    expect(
-      first.observed.map((row) => (row as HTMLElement).dataset.nodeId),
-      "the paused watch watched a row drawn while it was paused"
-    ).toEqual(["r1", "r2"]);
-    expect(readerPlaceNode(), "the paused watch took a place").toBeUndefined();
-
-    watch.rerender({ watched: true });
-    const again = HeldIntersectionObserver.latest;
-    expect(again, "the watch watched again made no observer of its own").not.toBe(first);
-    expect(
-      again?.observed.map((row) => (row as HTMLElement).dataset.nodeId),
-      "the watch watched again does not watch the column's rows"
-    ).toEqual(["r1", "r2", "r3"]);
-    expect(
-      readerPlaceNode(),
-      "the watch watched again seeded the column's first row before the observer answered"
-    ).toBeUndefined();
-    const row = page.querySelector('[data-node-id="r2"]');
-    if (row === null) throw new Error("the page holds no second row");
-    act(() => again?.report(row));
-    expect(readerPlaceNode(), "the observer's answer was not the place").toBe("r2");
-  } finally {
-    watch.unmount();
-    page.remove();
-    globalThis.IntersectionObserver = original;
-  }
-});
-
-/** A reader inside a Contents pane, shown or hidden as `held.show` says, by the pane's own
- *  signal (`usePaneShownSignal`). */
-function InPane({
-  children,
-  held,
-}: {
-  readonly children?: ReactNode;
-  readonly held: { show?: (shown: boolean) => void };
-}): ReactNode {
-  const [shown, setShown] = useState(true);
-  held.show = setShown;
-  const signal = usePaneShownSignal(shown);
-  return createElement(PaneShown.Provider, { value: signal }, children);
-}
-
-// A Contents pane hidden under a view that draws none draws nothing again while it is hidden (the
-// architect's ruling, dispatch://INFRA-6968/comment/1abef78c-6c52-498e-93de-e3b3dccdd366), so its
-// mark of the reader's place hears no move of the place then (`useReaderPlaceEntry`), and reads
-// the place once as the pane shows again.
-test("the reader's place entry in a hidden Contents pane draws nothing as the place moves, and reads the place as the pane shows again", () => {
-  const original = globalThis.IntersectionObserver;
-  globalThis.IntersectionObserver =
-    HeldIntersectionObserver as unknown as typeof IntersectionObserver;
-  const page = document.createElement("div");
-  page.setAttribute("data-issue-page", "");
-  document.body.append(page);
-  page.innerHTML = ROWS;
-  const watch = renderHook(() => useWatchReaderPlace(undefined));
-  const held: { show?: (shown: boolean) => void } = {};
-  const nearest = new Map([
-    ["r1", "entry-1"],
-    ["r2", "entry-2"],
-  ]);
-  let drawings = 0;
-  const mark = renderHook(
-    () => {
-      drawings += 1;
-      return useReaderPlaceEntry(nearest);
-    },
-    {
-      wrapper: ({ children }: { readonly children?: ReactNode }) =>
-        createElement(InPane, { held }, children),
-    }
-  );
-  try {
-    const observer = HeldIntersectionObserver.latest;
-    const one = page.querySelector('[data-node-id="r1"]');
-    const two = page.querySelector('[data-node-id="r2"]');
-    if (observer === undefined || one === null || two === null) {
-      throw new Error("the watch made no observer of the column's rows");
-    }
-    // The second row stands at the column's top, then the first comes onto the screen above it.
-    act(() => observer.report(two));
-    expect(mark.result.current, "the shown pane's mark is not the place's entry").toBe("entry-2");
-
-    act(() => held.show?.(false));
-    const drawn = drawings;
-    act(() => observer.report(one));
-    expect(readerPlaceNode(), "the watch did not move the place").toBe("r1");
-    expect(drawings, "the hidden pane's mark drew again as the place moved").toBe(drawn);
-    expect(mark.result.current, "the hidden pane's mark moved").toBe("entry-2");
-
-    act(() => held.show?.(true));
-    expect(
-      mark.result.current,
-      "the pane shown again does not mark the entry of the place it moved to"
-    ).toBe("entry-1");
-  } finally {
-    mark.unmount();
-    watch.unmount();
-    page.remove();
-    globalThis.IntersectionObserver = original;
   }
 });

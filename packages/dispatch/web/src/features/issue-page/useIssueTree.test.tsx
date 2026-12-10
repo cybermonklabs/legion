@@ -507,12 +507,6 @@ test("The names are read in one batched request, after every other read has answ
       // out: no name is read yet.
       await waitFor(() => expect(view.result.current.fetching).toBe(1));
       expect(asked, `no names read while the ${read} read is out`).toEqual([]);
-      // Nor is a tree built from the reads that have answered: it holds the issue alone, which no
-      // row draws from before the page's first frame.
-      expect(
-        nodesInOrder(view.result.current.root).map((node) => node.id),
-        `a tree built from part of the reads while the ${read} read is out`
-      ).toEqual([KEY]);
 
       await act(async () => {
         out.resolve();
@@ -524,12 +518,6 @@ test("The names are read in one batched request, after every other read has answ
       expect(asked, `one names read after the ${read} read answers`).toHaveLength(1);
       expect(asked[0]).toContain(TASK_REF);
       expect(asked[0]).toContain(cited);
-      await waitFor(() =>
-        expect(
-          nodesInOrder(view.result.current.root).some((node) => node.id === `${PLAN}#b-t1`),
-          `the plan's task in the tree once the ${read} read has answered`
-        ).toBe(true)
-      );
       view.unmount();
     } finally {
       out.resolve();
@@ -1701,91 +1689,6 @@ test("blocks a failed refetch leaves in hand stay held while they stop counting 
   }
 });
 
-// The tree is built from the reads once every one has answered or failed, and a failed read's
-// Retry, which puts it back in `pending`, shuts that gate again without taking the tree back to
-// the issue alone: what then arrives of the tree is still counted with the addresses the names
-// read was asked for, so no second names read is sent for it while the gate stands shut. The
-// names are read once more when the gate opens again, for all of them.
-test("a failed read's Retry that shuts the gate again leaves the tree built, and reads no names meanwhile", async () => {
-  const cited = "dispatch://CORE-9";
-  const arrived = {
-    anchor: null,
-    answer: null,
-    artifact_id: null,
-    asked_of: null,
-    asked_of_at: null,
-    asked_of_by: null,
-    author: { id: "session-1", kind: "session" },
-    block_id: null,
-    created_at: "2026-11-10T09:00:00Z",
-    edited_at: null,
-    id: "a-arrived",
-    issue_key: KEY,
-    kind: "question",
-    last_reply: null,
-    multiple: false,
-    options: null,
-    question: "Where does the box sit?",
-    resolution: {
-      actor: { id: "alice", kind: "user" },
-      at: "2026-11-13T09:00:00Z",
-      kind: "declined",
-      reason: `Ask about ${cited} first.`,
-    },
-    state: "resolved",
-    urgency: "normal",
-  } satisfies IssueAskRow;
-  const asked: string[][] = [];
-  const stubs = stubTreeReads(async (refs) => {
-    asked.push([...refs]);
-    return namedTargets(refs);
-  });
-  const listComments = api.listComments as Mock<typeof api.listComments>;
-  listComments.mockRejectedValue(new Error("the comments read failed"));
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={client}>{children}</QueryClientProvider>
-  );
-  const again = Promise.withResolvers<void>();
-  try {
-    const view = renderHook(() => useIssueTree(issue).root, { wrapper });
-    // The failed read leaves nothing to wait for: the tree is built and its names are read.
-    await waitFor(() => expect(asked).toHaveLength(1));
-    await waitFor(() => expect(taskWords(view.result.current)).toBe(TASK_WORDS));
-
-    // The comments are read again and are out, which puts that read back in `pending`.
-    listComments.mockImplementation(async () => {
-      await again.promise;
-      return [];
-    });
-    await act(async () => {
-      void client.refetchQueries({ queryKey: ["comments", KEY] });
-    });
-    await waitFor(() => expect(client.getQueryState(["comments", KEY])?.status).toBe("pending"));
-
-    // An ask arrives meanwhile. The tree holds it and the names read is not sent for it yet.
-    await act(async () => {
-      client.setQueryData(["asks", KEY], [arrived]);
-    });
-    expect(
-      nodesInOrder(view.result.current).some((node) => node.id === arrived.id),
-      "the ask that arrived is in the tree"
-    ).toBe(true);
-    expect(asked, "a names read while the comments read is out").toHaveLength(1);
-
-    await act(async () => {
-      again.resolve();
-      await again.promise;
-    });
-    await waitFor(() => expect(asked).toHaveLength(2));
-    expect(asked[1], "the names read once the gate opened again").toContain(cited);
-    view.unmount();
-  } finally {
-    again.resolve();
-    for (const stub of stubs) stub.mockRestore();
-  }
-});
-
 // The page's stage mounts the tree's slot again on every
 // press of a view, and under the app's `staleTime` a read is stale 30 s after it answered
 // (`main.tsx`). The tree's reads are kept fresh by events instead: the slot mounted again more
@@ -1857,103 +1760,6 @@ test("a tree mounted again past 30 s reads nothing, and a comment event reads th
     again.unmount();
   } finally {
     setSystemTime();
-    for (const stub of stubs) stub.mockRestore();
-  }
-});
-
-// The page's components each call `useIssueTree` for the issue they draw, and read the same
-// answers from the one client, so each built the whole tree for itself: seconds of a cold load
-// on a large issue. They are given the one tree, the blocks of the document that answer after
-// both mounted included, and the one new tree when a read answers again.
-test("two components reading one issue's answers are given one tree, a new one when a read answers again", async () => {
-  const stubs = stubTreeReads(async (refs) => namedTargets(refs));
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={client}>{children}</QueryClientProvider>
-  );
-  const holdsComment = (root: TreeNode): boolean =>
-    nodesInOrder(root).some((node) => node.id === comment.id);
-  try {
-    // Both are mounted before any read has answered.
-    const one = renderHook(() => useIssueTree(issue).root, { wrapper });
-    const other = renderHook(() => useIssueTree(issue).root, { wrapper });
-    await waitFor(() => expect(taskWords(one.result.current)).toBe(TASK_WORDS));
-    await waitFor(() => expect(taskWords(other.result.current)).toBe(TASK_WORDS));
-    await waitFor(() => expect(client.isFetching()).toBe(0));
-    const before = one.result.current;
-    expect(other.result.current === before, "both components hold one tree").toBe(true);
-
-    await act(async () => {
-      client.setQueryData(["comments", KEY], [comment]);
-      await Promise.resolve();
-    });
-    await waitFor(() => {
-      expect(holdsComment(one.result.current) && holdsComment(other.result.current)).toBe(true);
-    });
-    await waitFor(() => expect(client.isFetching()).toBe(0));
-    expect(one.result.current !== before, "the first component is given a new tree").toBe(true);
-    expect(other.result.current !== before, "the second component is given a new tree").toBe(true);
-    expect(
-      other.result.current === one.result.current,
-      "both components hold the new tree as one"
-    ).toBe(true);
-    one.unmount();
-    other.unmount();
-  } finally {
-    for (const stub of stubs) stub.mockRestore();
-  }
-});
-
-// The names the page publishes are made from the documents, the issue and the names a read
-// answered, which every component that calls `useIssueTree` reads from the one client, and each
-// of them made its own, a chip for every target the batched read named. They publish one value
-// once the names land, and one new value when a names read answers again with another name.
-test("two components reading one issue's answers publish one value, a new one when a names read answers with another name", async () => {
-  const cited = "dispatch://CORE-7";
-  let name = "The cited issue";
-  const stubs = stubTreeReads(
-    async (refs) => ({
-      targets: namedTargets(refs).targets.map((target) =>
-        target.ref === cited ? { ...target, kind: "issue", name } : target
-      ),
-    }),
-    { comments: [{ ...comment, body: `Read ${cited} first.` }] }
-  );
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={client}>{children}</QueryClientProvider>
-  );
-  const names = (published: PublishedReferences): boolean => published.readings.has(cited);
-  try {
-    // Both are mounted before any read has answered.
-    const one = renderHook(() => useIssueTree(issue).published, { wrapper });
-    const other = renderHook(() => useIssueTree(issue).published, { wrapper });
-    await waitFor(() =>
-      expect(names(one.result.current) && names(other.result.current)).toBe(true)
-    );
-    await waitFor(() => expect(client.isFetching()).toBe(0));
-    const before = one.result.current;
-    expect(other.result.current === before, "both components publish one value").toBe(true);
-
-    // The names read answers again, with another name for the cited issue.
-    name = "The cited issue, renamed";
-    await act(async () => {
-      await client.refetchQueries({ queryKey: ["reference-targets"] });
-    });
-    const renamed = (published: PublishedReferences): boolean =>
-      published.readings.get(cited) !== before.readings.get(cited);
-    await waitFor(() =>
-      expect(renamed(one.result.current) && renamed(other.result.current)).toBe(true)
-    );
-    await waitFor(() => expect(client.isFetching()).toBe(0));
-    const after = one.result.current;
-    expect(after !== before, "the first component is given a new value").toBe(true);
-    expect(other.result.current === after, "both components publish the new value as one").toBe(
-      true
-    );
-    one.unmount();
-    other.unmount();
-  } finally {
     for (const stub of stubs) stub.mockRestore();
   }
 });

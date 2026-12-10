@@ -1,13 +1,14 @@
 import type {
   Actor,
   Artifact,
+  Decision,
   DecisionEntry,
   DecisionLink,
   IssueCoverage,
   IssueDecisions,
   IssueDetails,
 } from "../../../api/types";
-import { KEY, type MadeDecision } from "../../decision-card/decision-fixture";
+import { KEY } from "../../decision-card/decision-fixture";
 import {
   askRef,
   issueDetails as decisionsIssueDetails,
@@ -38,7 +39,7 @@ import type { TreeAsk, TreeNode } from "../issue-tree";
  *
  * The addresses are the ones this issue would answer with: a statement and an agent's decision
  * are blocks of the spec, and an ask is its own id, so a tie resolves through the page's own rule
- * for addressing a node (`tree-drafts.ts`'s `treeContext`) rather than through a rule written
+ * for addressing a node (`target-naming.ts`'s `treeContext`) rather than through a rule written
  * here.
  */
 
@@ -71,12 +72,10 @@ export function shaped(ref: string): DecisionLink {
   };
 }
 
-/** One decision of the issue, as a spec `decision` block (or a person's answered ask), with the
- *  decider its entry names where the case gives one (`decided_by`, null for none), else the
- *  server's for the node (`decisions-fixtures.ts`'s `entryOf`). */
+/** One decision of the issue, as a spec `decision` block (or a person's answered ask). */
 export function decision(
-  partial: Partial<MadeDecision> & { block_id: string; kind: "agent" | "person" }
-): MadeDecision {
+  partial: Partial<Decision> & { block_id: string; kind: "agent" | "person" }
+): Decision {
   const askId = partial.kind === "person" ? partial.asks?.[0] : undefined;
   return {
     asks: [],
@@ -96,7 +95,7 @@ export function decision(
 }
 
 /** The decisions read over `made`. */
-export function decisionsRead(made: readonly MadeDecision[]): IssueDecisions {
+export function decisionsRead(made: readonly Decision[]): IssueDecisions {
   return {
     decisions: [],
     document: null,

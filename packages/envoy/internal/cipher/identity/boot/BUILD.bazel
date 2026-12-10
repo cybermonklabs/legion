@@ -11,6 +11,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/cipher/identity/boot",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/github",
         "//packages/envoy/internal/cipher/identity/google",
@@ -27,6 +28,7 @@ go_test(
         "config_kinds_test.go",
         "config_variables_test.go",
         "contract_run_test.go",
+        "fatal_reads_test.go",
         "nats_audiences_test.go",
         "omit_test.go",
         "open_refusals_test.go",
@@ -38,7 +40,7 @@ go_test(
         "//packages/envoy:tree",  # keep
     ],
     embed = [":boot"],
-    # Its boundary test runs the host go's go list, with the
+    # Its boundary test runs the host go's go list in the checkout (testcheckout), with the
     # runner's module cache.
     tags = [
         "no-sandbox",
@@ -58,6 +60,7 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/testcheckout",
         "@com_github_nats_io_nkeys//:nkeys",
     ],
 )

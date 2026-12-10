@@ -161,7 +161,7 @@ func natsArgs() *envoyaws.NatsServiceArgs {
 
 		Family:           "example-nats-family",
 		LogGroupName:     "/ecs/example-nats",
-		LogRetentionDays: 7,
+		LogRetentionDays: pulumi.IntRef(7),
 		Cpu:              "256",
 		Memory:           "1024",
 		PlatformVersion:  "LATEST",
@@ -203,12 +203,12 @@ func listenerArgs() *envoyaws.WebhookListenerArgs {
 
 		Family:           "example-listener-family",
 		LogGroupName:     "/ecs/example-listener",
-		LogRetentionDays: 7,
+		LogRetentionDays: pulumi.IntRef(7),
 		Cpu:              "256",
 		Memory:           "512",
 
 		ListenHost:     "0.0.0.0",
-		NatsReplicas:   1,
+		NatsReplicas:   pulumi.IntRef(1),
 		MentionTrigger: pulumi.StringRef("@legion"),
 
 		AlarmTopicArn:   pulumi.String("arn:aws:sns:example-region-1:000000000000:example-alarms"),
@@ -374,7 +374,7 @@ func TestWebhookListenerEnvIsTheEnvironmentWebhookListenerRegisters(t *testing.T
 
 			in := listenerArgs()
 			in.NatsUrls = pulumi.ToStringArray(c.natsUrls)
-			in.ListenHost, in.NatsReplicas = c.listenHost, c.replicas
+			in.ListenHost, in.NatsReplicas = c.listenHost, pulumi.IntRef(c.replicas)
 			in.Webhooks = c.webhooks
 			in.MentionTrigger, in.ReviewerAppId = pulumi.StringRef(c.trigger), pulumi.StringRef(c.appID)
 			if !github {

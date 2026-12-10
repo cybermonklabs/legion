@@ -1,11 +1,10 @@
 import { type RefObject, useCallback, useEffect, useMemo, useRef } from "react";
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 
 import { parseIssuePath } from "../refs/page-routes";
 import { bringOnScreen } from "./identity-block";
 import { issueAddress, presetPath } from "./issue-address";
 import { abortOnReaderAct } from "./reader-acts";
-import { useWriteEntry } from "./readers-row-record";
 
 /**
  * The presses of the header's count of what waits on the reader (dispatch://INFRA-3940 R5, the
@@ -198,7 +197,7 @@ export function useWaitingWalk({
  * dropped, so it is never the reader's after they moved on.
  */
 export function useWaitingPress(issueKey: string): () => void {
-  const navigate = useWriteEntry();
+  const navigate = useNavigate();
   const { hash, pathname, search } = useLocation();
   const route = parseIssuePath(pathname, search);
   const address = route === undefined ? undefined : issueAddress(route, search, hash, undefined);

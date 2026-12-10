@@ -125,30 +125,6 @@ export function useHistoryEntry(): HistoryEntry {
   return useMemo(() => ({ back, key, navigationType, state }), [back, key, navigationType, state]);
 }
 
-/**
- * Writes `kept` into what the history entry the page stands on holds besides its address (what
- * `useNavigationState` reads), in place and behind the router's back: no navigation, so nothing
- * is drawn again, and the entry keeps the key and the place in the history that React Router
- * wrote beside its state (`{ usr, key, idx }`), so a page that tells one following from another by
- * that key (`features/issue-page/slots/following.ts`) sees the same one. Every other field of the
- * entry's state stays as it was. The router reads the entry's state again only when the browser
- * comes back to it, by Back or Forward, which is when the write is for: the issue page's record of
- * the reader's row, kept current while they stand at an entry
- * (`features/issue-page/readers-row-record.ts`).
- *
- * It writes only while the browser still stands on the entry of `key`: a write a scroll or a
- * focus left for later, once the browser has gone to another entry, would land on that entry
- * instead. An entry whose state carries no key - one the browser made, a load or a fragment typed
- * in the address bar - is never written.
- */
-export function keepInEntry(key: string, kept: object): void {
-  const entry: unknown = window.history.state;
-  if (typeof entry !== "object" || entry === null || Reflect.get(entry, "key") !== key) return;
-  const usr: unknown = Reflect.get(entry, "usr");
-  const held = typeof usr === "object" && usr !== null ? usr : {};
-  window.history.replaceState({ ...entry, usr: { ...held, ...kept } }, "");
-}
-
 /** The one write: `rewrite` is handed a copy of the live parameters and returns what the
  *  address should hold. It may mutate the copy and return it, or return a fresh set. */
 export type AddressUpdate = (rewrite: (params: URLSearchParams) => URLSearchParams) => void;

@@ -1,459 +1,87 @@
-import { useQuery } from "@tanstack/react-query";
-import { createContext, type ReactNode, useCallback, useContext, useMemo } from "react";
-import { createPath, parsePath, useLocation } from "react-router-dom";
+import { type ReactNode, useMemo } from "react";
+import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
-import { whoAmIQuery } from "../../../api/queries";
-import type { IssueDetails } from "../../../api/types";
-import { EVENT_FRESH } from "../../refs/reference-target";
-import { useAddressTarget } from "../address-target";
 import { useContentsChosen } from "../contents-chosen";
 import { producingMessages } from "../contents-entries";
-import { entriesAtOrBefore } from "../current-point";
-import { useDecisionsEntries } from "../decisions-filter/decisions-entries";
-import { decisionsIndex } from "../decisions-filter/decisions-index";
-import { conversationPath } from "../decisions-filter/decisions-parts";
-import { DECISIONS_STATES, narrowedParts, partWord } from "../decisions-filter/decisions-states";
-import { useHeadingGroup } from "../heading-groups";
-import {
-  ContentsList,
-  contentsEntryIds,
-  contentsOf,
-  type IndexLine,
-  IndexSection,
-} from "../IssueContents";
+import { ContentsList } from "../IssueContents";
 import { briefCounts, IssueThreeThings } from "../IssueThreeThings";
-import {
-  blockPath,
-  type IssueAddress,
-  issueAddress,
-  keepingTheView,
-  noStatementPath,
-  partPath,
-  presetPath,
-  wordsQuery,
-} from "../issue-address";
-import { lineWordsRaw, type TreeNode } from "../issue-tree";
+import { issueAddress } from "../issue-address";
 import { NoTooltips } from "../NoTooltips";
-import { type LineNames, useIssueNames } from "../one-line";
+import { useIssueNames } from "../one-line";
 import { useOutlineReads } from "../outline-reads";
 import { useAskOutline, useFocusBranch } from "../outline-request";
-import { CONTROL_LABELS, SPEC_WORDS, VERIFICATION_WORDS } from "../page-words";
-import { presetView } from "../presets";
-import { useReaderPlaceEntry } from "../reader-place-node";
-import { currentEntryKey, useWriteEntry } from "../readers-row-record";
+import { isFilter, presetView } from "../presets";
 import type { SlotProps } from "../slot-props";
-import { landOnGroup } from "../spec-filter/address-landing";
-import { specIndex, statementNumbers } from "../spec-filter/spec-index";
-import { MARK_TONES, markToken, markWord, SPEC_STATES } from "../spec-filter/spec-states";
 import { specSummary } from "../spec-summary";
-import { nodeRowSelectorOf } from "../tree-focus";
-import { pathTo } from "../tree-fold";
-import { NO_STATEMENT_GROUP } from "../verification-filter/no-statement-group";
-import { verificationReading } from "../verification-filter/statement-state";
-import { queryTyped } from "../verification-filter/VerificationFilterBody";
-import { childChecks, verificationIndex } from "../verification-filter/verification-index";
-import { drawnReading, VERIFICATION_STATES } from "../verification-filter/verification-states";
-import { stateIn, useStateOn } from "../view-row-tools";
-import { useVerificationReads } from "./view-verification";
 
 /**
- * The contents slot: the sections the page's Contents pane holds from 1024 px up and its Outline
- * sheet holds wherever the pane does not stand (`contents-frame.tsx`), beside Conversation and
- * under every view that draws the Contents list (R1, R2, part T's R13, design part 3.2), each
- * under a heading line that sticks under the pane's or the sheet's head and folds and opens its
- * section for the load. From the top: the issue's three sentences under "In short" and the two
- * rows under them (`IssueThreeThings`), in the pane alone (`ContentsSentences`), since wherever
- * the pane does not stand the view draws them above its first row; the view's index under Spec,
- * Verification and Decisions (`ViewIndex`); then the Contents list of each question and each
- * thread the reader began (`ContentsList`). One line carries the current mark, the reader's place
- * (the architect's ruling 1): under a view with an index, the index line of the group at the top
- * of the column (`useHeadingGroup`), the index's first line at the view's top; under every other
- * view, the Contents entry of the row there (`useReaderPlaceEntry`).
+ * The contents slot, which the Spec view's work fills: what the page's Contents pane holds from
+ * 1024 px up, and its Outline sheet below that (`contents-frame.tsx`), with no view on (R1, R2).
+ * From the top: the issue's three sentences under "In short" and the two rows under them
+ * (`IssueThreeThings`), then the Contents list of each question and each thread the reader began
+ * (`ContentsList`). Under a view it draws nothing: the Spec view draws the three sentences as its
+ * own first group, and no other view draws them.
  *
  * The list reads the tree the outline draws (`useIssueTree`), as the Conversation view leaves it
- * with the words filter's `?q=`. An entry chosen writes one entry of the reader's history: the
- * address of its node in the conversation (`conversationPath`, the address Spec, Plan's chart and
- * Decisions go to a node by: an ask's, a comment's or a message's own), with the words filter
- * kept, which the outline lands on as it lands on every address that names a node. Before it,
- * the entry the reader leaves records the row they had there and where it stood on the screen
- * (`readers-row-record.ts`'s `ReaderRow`, `readersRowNow`): the row of the view the focus was
- * last in, else the row at the column's top; the entry it writes records the entry's own node.
- * The browser's Back comes back to the address the reader was at and lands that row where it
- * stood, and Forward on the entry's (plan v22, check `c-contents-back`). A choice at
- * the address the reader is at replaces it, as a link to it does (`RowText.tsx`'s
- * `useFollowInPlace`), so a second choice of an entry adds nothing to Back. It also sends the
- * outline to the node through the outline's own request (`useAskOutline`), which Focus branch
- * zooms by, then closes the Outline sheet the list is drawn in (`useContentsChosen`), which does
- * nothing in the pane. Focus branch is the outline's own (`useFocusBranch`), so the pane and the
- * sheet share it.
- *
- * A press on a line of the view's index writes one entry of the history as an entry of Contents
- * does (`writeEntry`, the one mechanism of both): the address of the line's group, the
- * statement's block fragment under Spec and Verification, which Back leaves for the address and
- * the place of before the press and Forward comes back to, with the group at the column's top.
+ * with the words filter's `?q=`. An entry chosen sends the outline to its node through the
+ * outline's own request (`useAskOutline`), then closes the Outline sheet the list is drawn in
+ * (`useContentsChosen`), which does nothing in the pane. Focus branch is the outline's own
+ * (`useFocusBranch`), so the pane and the sheet share it.
  */
 export function ContentsSlot({ issue, route }: SlotProps): ReactNode {
-  const tree = useContentsTree({ issue, route });
-  const { address, namesHeld, readsHeld, root, summary } = tree;
+  const { hash, search } = useLocation();
+  const specSlug = primarySpec(issue)?.slug ?? "";
+  const address = issueAddress(route, search, hash, specSlug);
+  const { namesHeld, readsHeld, root } = useOutlineReads(issue);
   // The sentences are drawn from the summary node's reading (`TreeNode.tree`), which comes with
   // the batched names read, and that read waits until no read of the tree is still out - the
   // plan's blocks, the comments, the messages and the reader's login among them
   // (`useIssueTree.ts`) - so until then "In short" draws its heading and the labels of its two
   // rows, with nothing under them. The rows count over the same tree and the same words filter
   // as the view row does, once it may be counted (`briefCounts`).
+  const memo = useMemo(() => specSummary(root, specSlug), [root, specSlug]);
   const counts = useMemo(
     () => briefCounts({ namesHeld, readsHeld, root }, address.filter),
     [address.filter, namesHeld, readsHeld, root]
   );
+  const view = useMemo(
+    () => presetView(root, "conversation", address.filter, undefined, memo?.id),
+    [address.filter, memo, root]
+  );
+  // Whether a message produced a node is read over the whole tree: the words filter's view drops
+  // the node a matching message produced (`isContentsEntry`).
+  const producing = useMemo(() => producingMessages(root), [root]);
   // What a reference the sentences and the entries cite is named by: the names the page
   // published, as the node's row in the outline names it (`referenceStandIns`).
   const lineNames = useIssueNames(issue.key);
   const ask = useAskOutline();
   const [focusBranch, setFocusBranch] = useFocusBranch();
   const chosen = useContentsChosen();
-  const sentences = useContext(ContentsSentences);
-  const entry = useReaderPlaceEntry(usePlaceEntries(tree));
-  // Under a view with an index, the reader's place is the index line of the group at the top of
-  // the column, which the heading line names, and no Contents entry carries it (the architect's
-  // ruling 1).
-  const group = useHeadingGroup();
-  const indexed = hasIndex(address.preset);
-  const writeEntry = useWriteEntry();
-  // Every push records the outgoing row before a Contents request can change its drawing.
-  const here = useLocation();
-  // A line of the index writes one entry of the reader's history (`writeEntry`), closes the sheet,
-  // then brings its group to the top of the column, a frame later, once the sheet has given the
-  // focus back (`landOnGroup`: the focus on the group's first row as a view's opening focus, which
-  // the row does not place itself on screen for). The frame is asked for before the entry is
-  // written, so it runs before the frame in which the view lands on the address the entry names
-  // (`useGroupLanding`, and a statement's own landing). The entry's address is the line's
-  // (`IndexLine.href`) with the reader's words and state kept, since the press stays in the view:
-  // a statement's `#b-` block (`blockPath`), a part of Decisions' `#part-<part>` and Verification's
-  // `#no-statement` (`partPath`, `noStatementPath`), each of which the page reads as the group it
-  // names and lands the group on again at Forward, in a copy of the address and in a new tab.
-  const toGroup = useCallback(
-    (line: IndexLine) => {
-      let key: string | undefined;
-      requestAnimationFrame(() => {
-        if (currentEntryKey() !== key) return;
-        const group = document.querySelector<HTMLElement>(line.target);
-        if (group !== null) landOnGroup(group, key);
-      });
-      // A statement is a node, whose row the entry records as it does a Contents entry's; a part
-      // and the checks that serve no statement are groups, which no row stands for.
-      const { hash, pathname } = parsePath(line.href);
-      const node = hash?.startsWith("#b-") === true;
-      writeEntry(
-        keepingTheView(`${pathname ?? ""}${hash ?? ""}`, here.search),
-        node ? { state: { readerRow: line.id } } : undefined
-      );
-      // The synchronous push has written K2 now; the render that handled the press was K1.
-      key = currentEntryKey();
-      chosen();
-    },
-    [chosen, here.search, writeEntry]
-  );
+  if (isFilter(address.preset)) return null;
   return (
     <NoTooltips>
-      {sentences ? (
-        <IssueThreeThings
-          counts={counts}
-          issueKey={issue.key}
-          lineNames={lineNames}
-          look="contents"
-          summary={summary}
-        />
-      ) : null}
-      <ViewIndex
-        address={address}
-        issue={issue}
+      <IssueThreeThings
+        counts={counts}
+        issueKey={issue.key}
         lineNames={lineNames}
-        onChosen={toGroup}
-        place={group}
-        root={root}
+        look="contents"
+        summary={memo}
       />
       <ContentsList
-        current={indexed ? undefined : entry}
         focusBranch={focusBranch}
-        {...(indexed ? { indexPlace: { group } } : {})}
         lineNames={lineNames}
         onFocusBranch={(current) => {
           setFocusBranch(!focusBranch);
           ask(current, !focusBranch);
         }}
         onGo={(id) => {
-          const node = pathTo(tree.view, id)?.at(-1);
-          const path = node === undefined ? undefined : conversationPath(node);
-          if (path !== undefined) {
-            const to = createPath({ ...parsePath(path), search: wordsQuery(address.filter) });
-            writeEntry(to, { before: () => ask(id, focusBranch), state: { readerRow: id } });
-          } else {
-            ask(id, focusBranch);
-          }
+          ask(id, focusBranch);
           chosen();
         }}
-        producing={tree.producing}
-        root={tree.view}
+        producing={producing}
+        root={view.root}
       />
     </NoTooltips>
-  );
-}
-
-/**
- * Whether the Contents slot draws the issue's three sentences above its sections: so where none
- * is given, as in the Contents pane, and not in the Outline sheet, which provides false, since
- * wherever the pane does not stand the view draws them above its first row (part T's R13, root
- * R8). Declared here and not by the frame that draws the sheet (`contents-frame.tsx`), because
- * that frame draws this slot.
- */
-export const ContentsSentences = createContext(true);
-
-/** What the Contents list is read from (`useContentsTree`). */
-interface ContentsTree {
-  readonly address: IssueAddress;
-  readonly namesHeld: boolean;
-  readonly producing: ReadonlySet<string>;
-  readonly readsHeld: boolean;
-  /** The whole tree. */
-  readonly root: TreeNode;
-  readonly summary: TreeNode | undefined;
-  /** The tree as the Conversation view leaves it with the words filter. */
-  readonly view: TreeNode;
-  /** Who is reading, read as the tree reads it. */
-  readonly viewer: string | undefined;
-}
-
-/** The tree the Contents list is read from: the outline's, as the Conversation view leaves it
- *  with the words filter's `?q=`, whatever view is on, and what it is read with. */
-function useContentsTree({ issue, route }: SlotProps): ContentsTree {
-  const { hash, search } = useLocation();
-  const specSlug = primarySpec(issue)?.slug ?? "";
-  const address = issueAddress(route, search, hash, specSlug);
-  const { namesHeld, readsHeld, root } = useOutlineReads(issue);
-  const summary = useMemo(() => specSummary(root, specSlug), [root, specSlug]);
-  const view = useMemo(
-    () => presetView(root, "conversation", address.filter, undefined, summary?.id).root,
-    [address.filter, summary, root]
-  );
-  // Whether a message produced a node is read over the whole tree: the words filter's view drops
-  // the node a matching message produced (`isContentsEntry`).
-  const producing = useMemo(() => producingMessages(root), [root]);
-  const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
-  return { address, namesHeld, producing, readsHeld, root, summary, view, viewer };
-}
-
-/** The Contents entry at or before each node of the whole tree, in its order
- *  (`entriesAtOrBefore`), over the entries the list draws: read once per tree, so the slot draws
- *  again only when the reader's place moves to another entry. */
-function usePlaceEntries({
-  producing,
-  root,
-  view,
-  viewer,
-}: ContentsTree): ReadonlyMap<string, string | undefined> {
-  const entries = useMemo(
-    () => contentsEntryIds(contentsOf(view, viewer, producing)),
-    [producing, view, viewer]
-  );
-  return useMemo(() => entriesAtOrBefore(root, entries), [entries, root]);
-}
-
-/** Where a group of the view is drawn: its own element (`data-group`, which each of
- *  Verification's and Decisions' groups carries), else, on Spec, which marks none, the
- *  statement's row (`fallback`). */
-function groupTarget(id: string, fallback?: string): string {
-  const own = `[data-issue-page] [data-group="${CSS.escape(id)}"]`;
-  return fallback === undefined ? own : `${own}, [data-issue-page] ${fallback}`;
-}
-
-/** What the view's index reads, beside the view on. */
-interface IndexProps {
-  readonly address: IssueAddress;
-  readonly issue: IssueDetails;
-  readonly lineNames: LineNames;
-  readonly onChosen: (line: IndexLine) => void;
-  /** The group at the top of the column, whose line carries the reader's place
-   *  (`IndexSection`). */
-  readonly place: string | undefined;
-  readonly root: TreeNode;
-}
-
-/** Whether the view `preset` draws an index (`ViewIndex`): its index line, and not a Contents
- *  entry, carries the reader's place. */
-function hasIndex(preset: IssueAddress["preset"]): boolean {
-  return preset === "spec" || preset === "verification" || preset === "decisions";
-}
-
-/**
- * The view's index (design part 3.2): Spec's statements, Verification's statements with their
- * checks and the checks that serve none, Decisions' parts; Conversation, Plan, Dashboard and
- * Threads draw none (`hasIndex`). Each is read from the reads its view already holds and by its
- * view's own model, so it costs no request and narrows with the view's filter.
- */
-function ViewIndex(props: IndexProps): ReactNode {
-  switch (props.address.preset) {
-    case "spec":
-      return <SpecIndex {...props} />;
-    case "verification":
-      return <ChecksIndex {...props} />;
-    case "decisions":
-      return <PartsIndex {...props} />;
-    default:
-      return null;
-  }
-}
-
-/** Spec's statements: the number, the state's word with its shape in a box as wide as "No
- *  check", and the first line (`spec-index.ts`), the line saying the state before the first line
- *  (`IndexLine.stated`), narrowed as the view is by the mark its Filter menu has on
- *  (`spec-states.ts`). The statements are read again only where the reads or the view change,
- *  and a press in the Filter menu only narrows them. */
-function SpecIndex({ address, issue, lineNames, onChosen, place, root }: IndexProps): ReactNode {
-  const { named } = useAddressTarget(root, address);
-  const { checks } = useVerificationReads(issue.key);
-  const on = stateIn(SPEC_STATES, useStateOn());
-  const statements = useMemo(
-    () => specIndex({ checks, root, view: presetView(root, "spec", address.filter, named).root }),
-    [address.filter, checks, named, root]
-  );
-  const lines = useMemo(
-    () =>
-      statements
-        .filter((line) => on === undefined || line.mark === on)
-        .map(
-          (line): IndexLine => ({
-            href: blockPath(line.node, "spec") ?? presetPath(issue.key, "spec"),
-            id: line.node.id,
-            ...(line.number === undefined ? {} : { lead: String(line.number) }),
-            parts: [
-              {
-                glyph: { token: markToken(line.mark), tone: MARK_TONES[line.mark] },
-                key: "mark",
-                least: markWord("no_check"),
-                words: markWord(line.mark),
-              },
-            ],
-            stated: true,
-            target: groupTarget(line.node.id, nodeRowSelectorOf(line.node.id)),
-            words: lineWordsRaw(line.node),
-          })
-        ),
-    [issue.key, on, statements]
-  );
-  return (
-    <IndexSection
-      heading={CONTROL_LABELS.index_spec}
-      lineNames={lineNames}
-      lines={lines}
-      onChosen={onChosen}
-      place={place}
-    />
-  );
-}
-
-/** Verification's statements, each with the number, its checks' counts by state in the header's
- *  order with its child issues' checks after them, then its first line (`IndexLine.stated`), and
- *  last the checks that serve no statement, with their count (`verification-index.ts`): what the
- *  view draws, read by its own rule (`verification-states.ts`'s `drawnReading`), so the index
- *  lists the statements the view draws, narrowed by the state its Filter menu has on, with the
- *  counts its group headings say. The readings are read again only where the reads or the view
- *  change, and a press in the Filter menu only narrows them. */
-function ChecksIndex({ address, issue, lineNames, onChosen, place, root }: IndexProps): ReactNode {
-  const { named } = useAddressTarget(root, address);
-  const { checks } = useVerificationReads(issue.key);
-  const on = stateIn(VERIFICATION_STATES, useStateOn());
-  // The query's reading and the issue's, as the view's slot and body read them
-  // (`view-verification.tsx`, `VerificationFilterBody`): one where no query is typed.
-  const readings = useMemo(() => {
-    const read = verificationReading({
-      checks,
-      view: presetView(root, "verification", address.filter, named).root,
-    });
-    const queried = queryTyped(address.filter);
-    const whole = queried
-      ? verificationReading({ checks, view: presetView(root, "verification", "", named).root })
-      : read;
-    return { queried, read, whole };
-  }, [address.filter, checks, named, root]);
-  const numbers = useMemo(() => statementNumbers(root), [root]);
-  const lines = useMemo(() => {
-    const drawn = drawnReading(readings.read, readings.whole, readings.queried, on);
-    const statements = new Map(drawn.statements.map((statement) => [statement.node.id, statement]));
-    return verificationIndex(drawn, numbers).map((line): IndexLine => {
-      const states = line.states.map(({ count, state }) => ({
-        key: state,
-        words: `${count} ${VERIFICATION_WORDS.counted[state]}`,
-      }));
-      if (line.node === undefined) {
-        return {
-          href: noStatementPath(issue.key),
-          id: NO_STATEMENT_GROUP,
-          parts: [{ key: "count", words: String(line.checks) }, ...states],
-          stated: false,
-          target: groupTarget(NO_STATEMENT_GROUP),
-          words: VERIFICATION_WORDS.serve_no_statement,
-        };
-      }
-      const children = childChecks(statements.get(line.node.id), on);
-      return {
-        href: blockPath(line.node, "verification") ?? presetPath(issue.key, "verification"),
-        id: line.node.id,
-        ...(line.number === undefined ? {} : { lead: String(line.number) }),
-        parts:
-          children === 0
-            ? states
-            : [...states, { key: "children", words: `${children} ${SPEC_WORDS.in_child_issues}` }],
-        stated: true,
-        target: groupTarget(line.node.id),
-        words: lineWordsRaw(line.node),
-      };
-    });
-  }, [issue.key, numbers, on, readings]);
-  return (
-    <IndexSection
-      heading={VERIFICATION_WORDS.checks}
-      lineNames={lineNames}
-      lines={lines}
-      onChosen={onChosen}
-      place={place}
-    />
-  );
-}
-
-/** Decisions' parts with their counts (`decisions-index.ts`), each named as the view heads it
- *  (`decisions-states.ts`'s `partWord`), and narrowed as the view is by the part its Filter menu
- *  has on. */
-function PartsIndex({ address, issue, lineNames, onChosen, place, root }: IndexProps): ReactNode {
-  const { named } = useAddressTarget(root, address);
-  const reader = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
-  const view = useMemo(
-    () => presetView(root, "decisions", address.filter, named).root,
-    [address.filter, named, root]
-  );
-  const { parts } = useDecisionsEntries({ issue, reader, root, view });
-  const on = stateIn(DECISIONS_STATES, useStateOn());
-  const lines = useMemo(
-    () =>
-      decisionsIndex(narrowedParts(parts, on)).map(
-        ({ count, part }): IndexLine => ({
-          href: partPath(issue.key, part),
-          id: part,
-          parts: [{ key: "count", words: String(count) }],
-          stated: false,
-          target: groupTarget(part),
-          words: partWord(part),
-        })
-      ),
-    [issue.key, on, parts]
-  );
-  return (
-    <IndexSection
-      heading={CONTROL_LABELS.index_decisions}
-      lineNames={lineNames}
-      lines={lines}
-      onChosen={onChosen}
-      place={place}
-    />
   );
 }

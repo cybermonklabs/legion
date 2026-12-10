@@ -7,9 +7,8 @@ import { chipWords } from "./node-row-chip";
 /**
  * The pure rules of a node's one line, which the outline and every place that draws one line of
  * a node read (R1): where its first sentence ends (`firstSentenceLength`), where its first line
- * ends (`firstLineOf`), how it is drawn with its ellipsis (`drawnLine`), after which segment of
- * its words a cut to a row's width may end (`cutMayEndAfter`), and the words a chip names its
- * target by (`chipName`).
+ * ends (`firstLineOf`), how it is drawn with its ellipsis (`drawnLine`), and the words a chip
+ * names its target by (`chipName`).
  *
  * They hold no React, make no request, and import no code of the tree's model - `tree-drafts.ts`,
  * `issue-tree.ts`, `useIssueTree.ts` - so a node's words drawn with `RowText` on Dashboard cut a
@@ -146,56 +145,15 @@ function abbreviationEndsAt(text: string, at: number): boolean {
  * sentence's end: the two are what the row draws its ellipsis by (`drawnLine`). A line the limit
  * cut, at a word or at the limit itself, ends at none, whatever its last character: a token cut
  * at the limit may end on a `.`, `!` or `?` of its own, as `x.yyyy` cut after its dot does.
- *
- * The answer depends on `text` and `lead` alone, so it is worked out once for each pair and every
- * later ask is given that one answer, which no caller changes: a place that cuts a line to its
- * width asks it for the same words again to cut them (`oneLineCut`), the Contents list asks it of
- * each entry's words twice and again each time its box or its names change, and a chip asks it of
- * the same target's line in every row that cites that target (`chipName`).
  */
-export function firstLineOf(text: string, lead = ""): FirstLine {
-  let ofLead = answers.get(lead);
-  if (ofLead === undefined) {
-    ofLead = new Map();
-    answers.set(lead, ofLead);
-  }
-  const kept = ofLead.get(text);
-  if (kept !== undefined) return kept;
-  if (answersKept >= ANSWERS_KEPT || answerChars + text.length > ANSWER_CHARS_KEPT) {
-    answers.clear();
-    answersKept = 0;
-    answerChars = 0;
-    ofLead = new Map();
-    answers.set(lead, ofLead);
-  }
-  const read = readFirstLine(text, lead);
-  ofLead.set(text, read);
-  answersKept += 1;
-  answerChars += text.length;
-  return read;
-}
-
-/** A text's first line, as `firstLineOf` answers it. */
-interface FirstLine {
+export function firstLineOf(
+  text: string,
+  lead = ""
+): {
   readonly cut: boolean;
   readonly line: string;
   readonly sentence: boolean;
-}
-
-/** How many answers `firstLineOf` keeps, and how many characters of the texts asked they hold
- *  between them, which an answer's line keeps alive as well. A page draws one line for each of
- *  its rows and each entry of its Contents list, and a line for each target its rows cite, which
- *  a conversation of 1,161 rows holds well within these. A page past either forgets them all and
- *  reads again: the answer is the same, only read anew. */
-const ANSWERS_KEPT = 8192;
-const ANSWER_CHARS_KEPT = 2 ** 21;
-
-/** The answers kept, by `lead` and then by the text asked. */
-const answers = new Map<string, Map<string, FirstLine>>();
-let answersKept = 0;
-let answerChars = 0;
-
-function readFirstLine(text: string, lead: string): FirstLine {
+} {
   const own = text.replace(/\s+/gu, " ").trim();
   const opening = lead === "" ? "" : `${lead} `;
   const whole = `${opening}${own}`.trimEnd();
@@ -240,50 +198,13 @@ export function drawnLine({
   return cut && !sentence && !line.endsWith("…") ? `${line}…` : line;
 }
 
-/** A mark no cut leaves last before its ellipsis: one that opens what follows it, a bracket or a
- *  quote, or joins a name to what follows it or parts it from what follows it, a separator - `#`,
- *  `/`, `\`, `@`, `:`, `;`, `,`, `·`, `•`, `|`, a dash - and so says nothing once that is cut away:
- *  "cybermonklabs/legion#4034 (…", "theorem-labs/agent-infra#…", "INFRA-481 ·…" and
- *  "model-gateway/…" left a mark hanging before the ellipsis. A hyphen stays, since it ends a part
- *  of a word: "theorem-labs/agent-…" (design part 3.2). */
-const MARK = String.raw`[\p{Ps}\p{Pi}#/\\@:;,·•|–—―]`;
-const DANGLING = new RegExp(`${MARK}$`, "u");
-
-/** The marks a word ends with that no cut leaves last (`MARK`): "INFRA-1196:" ends with one, and
- *  a citation's "·" is one alone. */
-export const TRAILING_MARKS = new RegExp(`${MARK}+$`, "u");
-
-/** A straight quote, which opens what follows it where it starts a word: at the line's start, or
- *  after white space or an opening mark (`OPENS_A_WORD`), as in `the "Ready` cut short of its
- *  closing quote, so no cut leaves it last either. Anywhere else it closes what it follows, and
- *  is that word's own end. */
-const STRAIGHT_QUOTE = /^["']$/u;
-const OPENS_A_WORD = /[\s\p{Ps}\p{Pi}]/u;
-
-/**
- * Whether a cut of a one-line entry's line to its row's width may end right after `segment`, a
- * segment of `line` that starts at `index` (design part 3.2, `one-line.ts`'s `oneLineCut`): after
- * any segment but white space, so the cut leaves no space before its ellipsis, and a mark that
- * opens what follows it or joins or parts it from what follows it (`DANGLING`, `STRAIGHT_QUOTE`),
- * which the cut drops with the space before it, so the line ends on a word and then "…". The
- * segments are `Intl.Segmenter`'s, at word granularity (UAX #29), or at grapheme granularity
- * where no word end falls inside the room.
- */
-export function cutMayEndAfter(line: string, index: number, segment: string): boolean {
-  if (segment.trim() === "" || DANGLING.test(segment)) return false;
-  return !(
-    STRAIGHT_QUOTE.test(segment) &&
-    (index === 0 || OPENS_A_WORD.test(line.charAt(index - 1)))
-  );
-}
-
 /** The words a chip draws for a target `name` names: a block's first line, as a row draws one
  *  (R1, `firstLineOf`, `drawnLine`), and any other target's name, each cut to a
  *  chip's room (`chipWords`). The page publishes every name as a link to its target reads it
  *  (R8), so a tie's chip (`NodeRow.tsx`), a block or a document drawn as a chip in a node's words
- *  (`row-references.ts`), the Plan chart's needs and serves (`plan-filter/PlanChart.tsx`) and a
- *  statement a decision informs (`decisions-filter/DecisionsFilterBody.tsx`) each cut it again
- *  here, where they draw it, and draw one target alike. */
+ *  (`row-references.ts`), the Plan chart's needs and serves (`plan-filter/PlanFilterBody.tsx`)
+ *  and a check's "Also under" line (`verification-filter/VerificationFilterBody.tsx`) each cut it
+ *  again here, where they draw it, and draw one target alike. */
 export function chipName(route: DispatchReferenceRoute | undefined, name: string): string {
   const block = route !== undefined && referenceTargetKind(route) === "block";
   return chipWords(block ? drawnLine(firstLineOf(name)) : name);

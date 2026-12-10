@@ -67,10 +67,12 @@ import type { CheckWhen, DeliveryAttemptState, ResultCommitStands } from "@legio
 import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts/dispatch-api-constants";
 
 import type { Actor } from "../../api/types";
+import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
 import { DUE_DATE_REFUSAL_WORDS } from "../issue/due-date-words";
 import { issueStatuses, statusLabel, statusText } from "../project/board-model";
 import { ASK_RESOLUTION_WORDS, isViewer } from "../refs/actor";
 import { POST_MARK_WORDS } from "../refs/post-marks";
+import { notSentText } from "../writes/write-words";
 import {
   freeze,
   HELP_LINES,
@@ -319,13 +321,15 @@ export const PRESET_NAMES = joinWords("PRESET_NAMES", {
 } as const satisfies Record<Preset, string>);
 
 /**
- * The words after a count in a view's own header, which the view's control drew after its count
- * until root R2's version 194 (the control draws its name and its count and nothing more): Plan's
- * "33 steps", Decisions' "3 to review", Threads' "3 with new replies to you" (`add` of
- * `page-words-threads.ts`), and the noun the Plan row of In short counts the steps in ("13
- * steps"). The count itself is a number and no word.
+ * The words a control of the filter row draws after its count where its nodes are in a state
+ * that asks something of the reader, in the prototype's style ("Verification 2 failing",
+ * "Decisions 6 to review"), and the noun the Plan filter counts its tasks in ("Plan 13
+ * steps", R26's "ordered steps"). The count itself is a number and no word.
  */
 export const FILTER_SIGNAL_WORDS = joinWords("FILTER_SIGNAL_WORDS", {
+  /** After the number of checks whose state is failed at the commit the server names for each
+   *  (`checkStanding`), the state their rows draw. */
+  failing: "failing",
   /** After the number of plan tasks. */
   steps: "steps",
   /** After the number of decisions waiting for the reader's review (R35). */
@@ -351,45 +355,34 @@ export type ContentsMark = keyof typeof CONTENTS_MARK_WORDS;
 /**
  * The words the Spec filter's body draws of its own (dispatch://INFRA-1196 R5, R17, R22, R35,
  * `spec-filter/SpecFilterBody.tsx`). Nothing here says anything about the page or about
- * Dispatch. The state at the right of a statement's first line is how it stands at the commit
- * the page names, in the Verification filter's own words (`VERIFICATION_WORDS.states`: Met, Not
- * met, Unknown), so one statement reads the same in both views; a statement no check serves
- * carries `no_check` in their place. A statement no decision shaped says `no_decision` where
- * other statements have one, and the header says `EMPTY_STATE_LINES.spec_no_decision` once
- * where none has (dispatch://INFRA-6968's design part 5.2). `decided_by` and `informed_by` are
- * the words of the decision column and its line that that design takes away, which no view
- * draws: row A16 of `e2e/issue-page-views.ts` reads them to place what the base's page drew.
+ * Dispatch. The mark at the right of a statement is how it stands at the commit the page
+ * names, in the Verification filter's own words (`VERIFICATION_WORDS.states`: Met, Not met,
+ * Unknown), so one statement reads the same in both views; a statement no check serves
+ * carries `no_check` in their place. What the Decided by column says beside statements no
+ * decision shaped is an empty line (`EMPTY_STATE_LINES.spec_no_decision_one`,
+ * `spec_no_decision_many`).
  */
 export const SPEC_WORDS = joinWords("SPEC_WORDS", {
+  /** Opens the line under a statement that names the decision that shaped it. */
+  because: "because:",
   /** On a decision's line, where the statement's own words changed after the decision was
    *  made (R5). */
   changed_since: "Changed since",
   /** Before the options a person chose, where the ask offered them. */
   chose: "chose",
-  /** The heading of the decision column the base drew, which no view draws now (above). */
+  /** The left column's heading: what decided the statements beside it. */
   decided_by: "Decided by",
-  /** After the count of a statement's checks of the issue's own that failed, at the end of its
-   *  checks' link: "18 checks (17 in child issues) · 1 failed" (design part 5.2). A phrase of the
-   *  link, not the label of a check's state (`NODE_STATE_WORDS.check.failed`). */
-  failed: "failed",
-  /** After the count of a statement's checks that its child issues hold, inside the count of
-   *  all its checks: "18 checks (17 in child issues)" (design part 5.2). */
-  in_child_issues: "in child issues",
-  /** Before the other decisions that shaped a statement on the base's line, which no view draws
-   *  now (above). */
+  /** Before the other decisions that shaped a statement, beyond the one beside it (R5). */
   informed_by: "informed by",
-  /** The state of a statement no check serves, which its row and the header name (R10, R17). */
+  /** The mark of a statement no check serves, which the legend names (R10, R17). */
   no_check: "no check",
-  /** At the end of a statement no decision shaped, where other statements of the view have a
-   *  decision (R35, design part 5.2). */
-  no_decision: "No decision",
-  /** What opens a decision's line under a statement it shaped: an agent's decision. */
+  /** The heading over an agent's decision. */
   said_agent: "Because an agent decided",
-  /** The words of a person who is not the reader. */
+  /** The heading over the words of a person who is not the reader. */
   said_person: "Because a person said",
-  /** The reader's own words, as the picture draws it. */
+  /** The heading over the reader's own words, as the picture draws it. */
   said_you: "Because you said",
-  /** Opens the whole of a person's answer, where the line draws its first sentence. */
+  /** Opens the whole of a person's answer, where the column draws its first sentence. */
   whole_answer: "whole answer",
   /** Opens the whole decision. */
   whole_decision: "whole decision",
@@ -416,12 +409,6 @@ export const DECISIONS_WORDS = joinWords("DECISIONS_WORDS", {
   in_conversation: "in the conversation",
   /** Before the spec's statements that an entry's links tie it to, as the picture draws it. */
   informs: "informs",
-  /** In the header, after the count of open questions: "1 open question" / "2 open questions"
-   *  (design part 5.6). */
-  open_question_many: "open questions",
-  open_question_one: "open question",
-  /** In the header, after the count of decisions decided by others, where that part is drawn. */
-  others: "by others",
   /** The headings of the headed parts, in the order the filter draws them (R2): the reader's
    *  own decisions are "his own decisions", and what another person answered, declined, kept or
    *  asked to change stands under a heading that says it is theirs. */
@@ -431,8 +418,6 @@ export const DECISIONS_WORDS = joinWords("DECISIONS_WORDS", {
     review: "Waiting for your review",
     yours: "Your decisions",
   },
-  /** In the header, after the count of the reader's decisions: "40 yours" (design part 5.6). */
-  yours: "yours",
 } as const);
 
 /**
@@ -445,55 +430,21 @@ export const DECISIONS_WORDS = joinWords("DECISIONS_WORDS", {
 export const VERIFICATION_WORDS = joinWords("VERIFICATION_WORDS", {
   /** The chip that narrows to nothing, which is the body as it opens. */
   all: "All",
-  /** On a check's line, before the numbers of the other statements it serves, each a link to
-   *  that statement (design part 5.3). */
-  also_serves: "Also serves",
   /** The heading over the checks that serve each statement. */
   checks: "Checks",
-  /** A statement group's last line, after the count of the checks the coverage read counts for
-   *  the statement beyond the issue's own, which serve it from child issues and which the view
-   *  draws none of: "83 checks of child issues, not drawn here" (design part 5.3). */
-  children_many: "checks of child issues, not drawn here",
-  children_one: "check of a child issue, not drawn here",
-  /** A group heading's counts, each after how many of the group's checks stand in the state:
-   *  "2 failed · 7 no result" (design part 5.3). Each is the state's word
-   *  (`NODE_STATE_WORDS.check`) as a count reads it, inside the line. */
-  counted: {
-    failed: "failed",
-    "no-result": "no result",
-    older: "out of date",
-    passed: "passed",
-    retracted: "retracted",
-    unmarked: "cannot tell",
-    unreadable: "could not read",
-  },
+  /** Before the one commit the issue's results are read against. */
+  commit: "Commit",
   /** The count of the statements that carry a check: "6 of 13 covered" (R17, R22). */
   covered: "covered",
-  /** On the one line a check stands as under a statement other than the one the view draws it
-   *  whole under, before that statement's number: "c-focus drawn under 1" (design part 5.3). */
-  drawn_under: "drawn under",
   /** After the count of a check's other results, which the line opens in place (ruling 6). */
   earlier_many: "earlier results",
   earlier_one: "earlier result",
-  /** After the count of the checks of child issues the base drew under a statement, and the
-   *  heading over each check's latest result it drew, which no view draws now: row A16 of
-   *  `e2e/issue-page-views.ts` reads them to place what the base's page drew. */
+  /** After the count of the checks the coverage read counts for a statement beyond those the
+   *  view draws with it, which serve it from an issue under this one. */
   elsewhere_many: "more checks elsewhere",
   elsewhere_one: "more check elsewhere",
+  /** The heading over each check's latest result. */
   latest_result: "Latest result",
-  /** After how many checks of a group its page does not draw yet, on the control that draws
-   *  the next 50: "10 more" (design part 5, root R40). */
-  more: "more",
-  /** The header's first count, the checks the issue holds of its own, each once: "150 checks
-   *  of this issue" (design part 5.3). */
-  own_many: "checks of this issue",
-  own_one: "check of this issue",
-  /** In the header, before the one commit the issue's results are read against: "results at
-   *  8868205a18" (design part 5.3, root R17). */
-  results_at: "results at",
-  /** The last group: the checks that serve no statement of the issue, and its line in the
-   *  Checks index, each with its count (design parts 3.2, 5.3). */
-  serve_no_statement: "Serve no statement",
   /** Between the two numbers of the covered count. */
   of: "of",
   /** How a statement stands at the commit the page names (R17): every check of it passed
@@ -513,33 +464,21 @@ export type StatementState = keyof typeof VERIFICATION_WORDS.states;
 
 /**
  * The words the Plan filter's body draws of its own (dispatch://INFRA-1196 R26, ruling 5 of
- * build-rulings-md, `plan-filter/`; dispatch://INFRA-6968's design part 5.5): the two ways it
- * draws the plan, which its one control switches between, the header's count of the longest
- * chain, the line for tasks that need each other, and the words a step's row says why the chart
- * draws it no bar in. The header counts the steps in `FILTER_SIGNAL_WORDS.steps`, the noun the
- * view row counts them in, and `step` where there is one.
+ * build-rulings-md, `plan-filter/`): the two ways it draws the plan, which its one control
+ * switches between, the chart's two headings, the line for tasks that need each other, and the
+ * mark of a bar whose task holds no size.
  */
 export const PLAN_WORDS = joinWords("PLAN_WORDS", {
-  /** Before the places of the steps a step waits on, in the cell where its bar would stand:
-   *  "after 12", "after 2, 5", "after 3 steps". */
-  after: "after",
   /** The chart of time: one bar per task, after every task it needs (R26). */
   chart: "Chart",
   /** The line that lists tasks which need each other, so no order can put one after the rest. */
   cycle: "Steps that need each other",
-  /** In the header, before how many steps the longest run of steps that each need the one
-   *  before holds. */
-  longest_chain: "longest chain",
   /** Before the tasks a step needs. */
   needs: "needs",
-  /** A step whose task holds no size, which the model gives none (R26): the cell where its bar
-   *  would stand, and its size in the row opened in place and under Steps. */
-  no_estimate: "No estimate",
-  /** The heading over the statements each step served on the base's chart, which no view draws
-   *  now: row A16 of `e2e/issue-page-views.ts` reads it to place what the base's page drew. */
+  /** A bar whose task holds no size, drawn one unit long (R26). */
+  no_size: "No size",
+  /** The heading over the statements each step serves. */
   serves: "Serves",
-  /** After the count of steps in the header where the plan holds one. */
-  step: "step",
   /** The heading over each step's words, and the control that draws the plan as ordered
    *  steps. */
   steps: "Steps",
@@ -619,15 +558,13 @@ export const EMPTY_STATE_LINES = joinWords("EMPTY_STATE_LINES", {
   no_match: "Nothing here holds these words.",
   plan: "This issue has no plan tasks yet.",
   spec: "This issue has no statements yet.",
-  /** What the Spec view's header says once where no statement it draws has a decision (R35,
-   *  root R10: no gap true of every node is drawn at each one; design part 5.2). */
-  spec_no_decision: "No decision shaped a statement.",
+  /** What the Spec filter's Decided by column says beside a run of statements no decision
+   *  shaped (R35): one statement, and several. */
+  spec_no_decision_many: "No decision shaped these statements.",
+  spec_no_decision_one: "No decision shaped this statement.",
   verification: "This issue has no checks yet.",
-  /** What the Verification view says where the state of its Filter menu that is on leaves no
-   *  check (design part 5.3). */
-  verification_no_check: "No check stands in this state.",
-  /** What the Spec view says where the mark of its Filter menu that is on leaves no statement,
-   *  in the words the Verification view's chips said it in. */
+  /** What the Verification filter's table says where the state its chip narrows to holds no
+   *  statement. */
   verification_none: "No statement stands in this state.",
 } as const);
 
@@ -784,6 +721,16 @@ export const ANSWER_LINES = joinWords("ANSWER_LINES", {
   /** What a decision's Change form says when Dispatch refused its send, whatever the server
    *  answered: the reader's words stay in the field, to send again (`DecisionActions.tsx`). */
   change_not_sent: "Could not send the change.",
+  /** What a decision's Change says once it ended without Dispatch's verdict after its request
+   *  went out - the reader stopped it, or a reload ended it - in the page's one sentence: it may
+   *  have been posted, and Send makes a new comment of it, since a Change's Retry is a new
+   *  comment (`DecisionActions.tsx`). */
+  change_not_confirmed:
+    "Dispatch has not confirmed your change, which may have been posted, so Send posts it again as a new comment.",
+  /** What a decision's Change a reload ended before any request of it went out says: it was not
+   *  sent, the sentence every write surface says of one (`notSentText`), and no sentence of what
+   *  Retry does after it, as the box at the foot of the outline says its own. */
+  change_interrupted: notSentText(DECISION_ACT_WORDS.stopped.change),
   /** What Left on a row of the Decisions list says, and so does the key that zooms out, since
    *  the list has no level above its rows: the outline's own report for those keys speaks of
    *  the whole issue, which the list is not (`decisions-filter/DecisionsFilterBody.tsx`). */
@@ -1023,6 +970,12 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   /** The one panel of the issue's properties, which opens over the right of the page, and the
    *  control at the right of the header's first row that opens it (R14). */
   details: "Details",
+  /** The one row a branch below the three drawn levels folds to, which opens it in place: the
+   *  count before it is the branch's own and carries `AUTHOR_TEXT_ATTRIBUTE` (R1), and the
+   *  words agree with it: "1 more row below", "3 more rows below". A node is a row to the
+   *  reader, the word the tree's own keys use (`useTreeKeymap.ts`). */
+  deeper_row: "more row below",
+  deeper_rows: "more rows below",
   /** The panel's list of the issue's history (R15): its status moves, claims, handoffs, the
    *  Legion daemon's messages, what agents wrote outside every thread a person wrote in, and
    *  every other event that is no row of the outline, newest first. `/activity` opens it. */
@@ -1054,11 +1007,11 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   filter_files: "Filter files and documents",
   /** Closes a branch of the tree (R1). */
   fold: "Fold",
-  /** What a folded row says it holds, after the count of the rows under it (R1, dispatch://
-   *  INFRA-6968's design part 5.1): a quiet button that opens the row, "1 row inside", "3 rows
-   *  inside". The count carries `AUTHOR_TEXT_ATTRIBUTE`, and the words agree with it. */
-  folded_row: "row inside",
-  folded_rows: "rows inside",
+  /** What a folded branch says it holds, after the count of the rows under it (R1): they are
+   *  not gone, they are out of sight until the branch is opened. It agrees with its count, as
+   *  `deeper_row` does. */
+  folded_row: "row hidden inside",
+  folded_rows: "rows hidden inside",
   /** Draws one branch of the outline at a time, the Contents pane's current one, by zooming the
    *  outline to it; pressed again, the whole outline (R14). */
   focus_branch: "Focus branch",
@@ -1070,15 +1023,8 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   in_short_what: "What it is:",
   in_short_why: "Why it matters:",
   in_short_done: "Done when:",
-  /** The heading over the issue's three sentences, which folds and opens them for the load: the
-   *  Contents pane's first section from 1024 px, and above the view's first row wherever the pane
-   *  does not stand (R8, design part 3.2). */
+  /** The heading over the issue's three sentences in the Contents pane (R8). */
   in_short: "In short",
-  /** The heading of the Contents pane's and the Outline sheet's section that lists the view's
-   *  groups, one line each: Spec's statements, and Decisions' parts (design part 3.2).
-   *  Verification's is `VERIFICATION_WORDS.checks`. */
-  index_spec: "Statements",
-  index_decisions: "Parts",
   /** The one control row one keeps the actions behind: close, reopen, the pin and setting the
    *  parent. It names actions, never a property (R11 bans "more"). */
   issue_actions: "Issue actions",
@@ -1154,8 +1100,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   /** The node menu beside the presets, holding every document and artifact of the issue and
    *  the upload (R3). */
   other_nodes: "Files and documents",
-  /** Opens the Contents pane's list as the Outline sheet wherever the pane does not stand, and
-   *  shows the pane again where the reader hid it (R14, design part 3.1). */
+  /** Opens the Contents pane's list below 1024 px, where the pane is not drawn (R14). */
   outline: "Outline",
   /** The pin, as the issue's actions control holds it (R13, the Design's "Where each thing
    *  goes"): it reads what pressing it does, and carries `aria-pressed` for what is so. */
@@ -1180,11 +1125,13 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   release_claim: "Release",
   /** Turns a suggestion down, beside Accept. */
   reject: "Reject",
-  /** The words of the control the base drew under the words a row cut at six lines, "more · 80
-   *  words" (the architect's ruling 1 on R1). No row is cut now (dispatch://INFRA-6968's design
-   *  part 1): row A16 of `e2e/issue-page-views.ts` reads these to place what the base's page
-   *  drew, and the rows that draw a node's words whole read that no such control stands. */
+  /** Opens, in place, the rest of the words a row cut at six lines, and closes them again: an
+   *  agent's words and an answered question are cut where more than 20 words would be hidden,
+   *  and the control says how many, "more · 80 words" (the architect's ruling 1 on R1, the
+   *  prototype's `CUT_LINES`). The count is the node's own and carries
+   *  `AUTHOR_TEXT_ATTRIBUTE`. */
   read_more: "more",
+  read_less: "less",
   read_more_words: "words",
   /** What reopening does, as the control's own words rather than a tooltip (R11). */
   reopen_into_backlog: "Reopen into Backlog",
@@ -1237,9 +1184,6 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
    *  them again (the old conversation's handoff card, R19). */
   show_fields: "Show fields",
   hide_fields: "Hide fields",
-  /** Takes the Contents pane away, from its head; the Outline control shows it again (design
-   *  part 3). */
-  hide: "Hide",
   /** What the claim says of the moment another agent may take an unresponsive holder's issue,
    *  which is its last heartbeat plus the grace the server refuses a take until (R11, row
    *  four). The moment itself follows this word, drawn as a date and a time and never as an

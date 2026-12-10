@@ -1,36 +1,23 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
 import { myRepliesOwnerQuery } from "../../../api/queries";
 import type { Message } from "../../../api/types";
 import { useIsHuman } from "../../../hooks/useIsHuman";
-import { pageColumn } from "../../../theme/classes";
-import {
-  focusVisibleRing,
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-} from "../../../theme/shell-classes";
+import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
 import { buildIssuePath } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { useKeymap } from "../../shell/keymap";
 import { useMediaQuery } from "../../shell/useDialog";
 import { issueAddress } from "../issue-address";
-import { authorText, pageChrome } from "../page-structure";
-import {
-  ANSWER_LINES,
-  EMPTY_STATE_LINES,
-  FILTER_SIGNAL_WORDS,
-  PRESET_NAMES,
-  THREADS_WORDS,
-} from "../page-words";
-import { useWriteEntry } from "../readers-row-record";
+import { pageChrome } from "../page-structure";
+import { ANSWER_LINES, EMPTY_STATE_LINES, PRESET_NAMES, THREADS_WORDS } from "../page-words";
 import type { SlotProps } from "../slot-props";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { NewThread } from "./NewThread";
-import { ThreadList, useThreadLists, useWaitingRead } from "./ThreadList";
+import { ThreadList, useThreadLists } from "./ThreadList";
 import { OpenedRecord } from "./ThreadRecord";
 import { focusedEntry, recordChoice } from "./thread-address";
 import { useThreadLookup } from "./thread-lookup";
@@ -72,16 +59,14 @@ interface DrawnRecord {
  * where its choice now holds it.
  *
  * It draws no outline, no children's section, none of the issue's three sentences and no version
- * control (R1): one header line (`ThreadsHeader`), and under it the two columns, at the width
- * every view draws its content at (`pageColumn`).
+ * control (R1): only the two columns, in the outline's measure.
  */
 export function ThreadsView({ issue, route }: SlotProps): ReactNode {
   const { hash, search, state } = useLocation();
-  const navigate = useWriteEntry();
+  const navigate = useNavigate();
   const { record } = issueAddress(route, search, hash, primarySpec(issue)?.slug);
   const wide = useMediaQuery(SIDE_BY_SIDE_QUERY);
   const lists = useThreadLists(issue);
-  const waiting = useWaitingRead().count;
   const [newThread, setNewThread] = useState(false);
   // A record the reader opens takes the main column from New thread. Its choice is decided once
   // the view holds it (`placing`, below).
@@ -142,7 +127,7 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
   // itself, as long as Threads stays open, so each mark that lands, and each event that moves
   // it, reads it again at once, while a record is open or not, and the next record opened
   // finds it fresh and sends no read of its own.
-  const human = useIsHuman(EVENT_FRESH);
+  const human = useIsHuman({ freshness: EVENT_FRESH });
   const [marking, setMarking] = useState(false);
   if (opened !== undefined && !marking) setMarking(true);
   useQuery({
@@ -220,43 +205,21 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
   return (
     <section
       aria-label={PRESET_NAMES.threads}
-      className={`${pageColumn} flex min-w-0 flex-col gap-3 pb-6`}
+      className="mx-auto flex w-full max-w-[1000px] min-w-0 gap-6 pb-6"
     >
-      {waiting === undefined || waiting === 0 ? null : <ThreadsHeader count={waiting} />}
-      <div className="flex min-w-0 gap-6">
-        {wide || !open ? (
-          <div className={wide ? "w-[340px] min-w-0 shrink-0" : "w-full min-w-0"}>
-            <ThreadList
-              issue={issue}
-              lists={lists}
-              onNewThread={() => {
-                setNewThread(true);
-                if (record !== undefined) navigate(listPath);
-              }}
-            />
-          </div>
-        ) : null}
-        {wide || open ? main : null}
-      </div>
+      {wide || !open ? (
+        <div className={wide ? "w-[340px] min-w-0 shrink-0" : "w-full min-w-0"}>
+          <ThreadList
+            issue={issue}
+            lists={lists}
+            onNewThread={() => {
+              setNewThread(true);
+              if (record !== undefined) navigate(listPath);
+            }}
+          />
+        </div>
+      ) : null}
+      {wide || open ? main : null}
     </section>
-  );
-}
-
-/**
- * Threads' header line (root R37, version 194; the design's part 5): the number of the rows of
- * Waiting on me, in words with its unit, "3 with new replies to you". It is the count the Threads
- * control of the view row draws (`useWaitingRead`, one read for both, from the page's one watcher
- * of that number), so the two cannot differ, and none where that count is 0 or its read has not
- * answered, as the control draws none. It scrolls away with the page, holds no control, and takes
- * the place at the view's top that the other views' headers take (`data-view-header`).
- */
-function ThreadsHeader({ count }: { count: number }): ReactNode {
-  return (
-    <p className={`min-w-0 text-sm leading-5 ${pageMutedText}`} data-view-header="">
-      <span className={pageInkText} {...authorText}>
-        {count}
-      </span>{" "}
-      <span {...pageChrome}>{FILTER_SIGNAL_WORDS.new_replies}</span>
-    </p>
   );
 }

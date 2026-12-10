@@ -17,7 +17,7 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { issueCollaborators, plannerAgent, searchResponse } from "../../__tests__/search-fixture";
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, commentBodyRequest } from "../../api/client";
 import type {
   Actor,
   Agent,
@@ -28,10 +28,9 @@ import type {
   SearchResult,
 } from "../../api/types";
 import {
-  pageControlHeight,
-  pageControlHitArea,
   pageFailedText,
   pagePathRing,
+  pagePathRingFolded,
   pagePointRing,
 } from "../../theme/classes";
 import { pageMutedText } from "../../theme/shell-classes";
@@ -319,28 +318,6 @@ test("the box draws two kinds, and none with a target or on a closed issue", asy
     expect(createComment).toHaveBeenCalledWith(KEY, { body: "Is the box done?" }, keyedAttempt)
   );
   expect(createAsk).not.toHaveBeenCalled();
-});
-
-// Design part 4's first row, which the box's Send and its Question chip belong to: a control of the
-// page is drawn 28 px tall with a mouse and 36 px by touch, with a 44 px hit area made by a
-// pseudo-element of the control, so the drawn box stays 36 px. The preview measured both at 24 px
-// with a mouse. happy-dom lays nothing out and reads no media query, so the case reads that each
-// control carries the page's two composites, which give the height and the hit area
-// (`theme/classes.ts`), and no height of its own.
-test("Send and a kind's chip are controls of the page's first row, with its height and hit area", () => {
-  renderPage();
-  const send = within(composerBox()).getByRole("button", { name: CONTROL_LABELS.send });
-  const chips = [...composerBox().querySelectorAll<HTMLElement>("[data-composer-kind]")];
-  expect(chips, "the box draws no kind chip").toHaveLength(2);
-  for (const control of [send, ...chips]) {
-    const name = control.textContent;
-    for (const token of `${pageControlHeight} ${pageControlHitArea}`.split(" ")) {
-      expect(
-        control.classList.contains(token),
-        `"${name}" does not carry ${token}, which the page's control height and hit area hold`
-      ).toBe(true);
-    }
-  }
 });
 
 // R1: while a view is on or a document is open the box is hidden, never unmounted, so what the
@@ -1256,13 +1233,17 @@ test("the writer's answer, its change and an option's press open nothing in the 
 });
 
 // R5: the writer holding the reader's own comment (an Edit of it), the box holds its words, and
-// Save writes the words the reader left there; the edit then ends on the comment's row.
+// Save writes the words the reader left there, held to the ETag the editor read the comment's
+// body under; the edit then ends on the comment's row.
 test("an edit saves the comment's words", async () => {
   const user = userEvent.setup();
-  const editComment = stub(
-    spyOn(api, "editComment").mockImplementation(async (id, input) =>
-      commentRecord(id, ALICE, input.body ?? "")
-    )
+  const saveCommentBody = stub(
+    spyOn(api, "saveCommentBody").mockResolvedValue({
+      blocks: [],
+      body: "My better words",
+      id: "comment-2",
+      indexed: false,
+    })
   );
   const page = renderPage();
 
@@ -1279,7 +1260,10 @@ test("an edit saves the comment's words", async () => {
   const readsBefore = commentsRead.mock.calls.length;
   await user.keyboard("{Control>}a{/Control}My better words{Enter}");
   await waitFor(() =>
-    expect(editComment).toHaveBeenCalledWith("comment-2", { body: "My better words" }, keyedAttempt)
+    expect(saveCommentBody).toHaveBeenCalledWith(
+      commentBodyRequest("comment-2", { body: "My better words" }, '"0"'),
+      keyedAttempt
+    )
   );
   await waitFor(() => expect(page.writer().editing).toBeUndefined());
   // The outline draws the comment again from the read that answers after the save.
@@ -2448,35 +2432,37 @@ test("the current point is the question that waits on the reader, then the newes
 });
 
 // R12: while the point's row is folded away, each row above it on its path carries the path's
-// mark and the lighter ring on its chevron, and no row carries `aria-current`; unfolded, the
-// point's own row alone is marked, with the quiet ring. The page opens with every level drawn
-// (dispatch://INFRA-6968's design part 5.1); a Fold pressed by hand puts the path back, and its
-// Unfold the point.
+// mark and the lighter ring - outside the halo on a folded branch's bullet - and no row carries
+// `aria-current`; unfolded, the point's own row alone is marked, with the quiet ring. The reply's
+// Fold, pressed by hand, puts the path back, and its Unfold the point.
 test("the rows above a folded-away point carry the path's ring, and its own row the point's", async () => {
   const user = userEvent.setup();
   renderPage({}, branchOutline());
-  // The page opens with every level drawn, so the newest act two levels down is the point.
-  expect(drawnPoint()).toEqual(pointOn("comment-1b"));
-  expect(dotOf("comment-1b")).toHaveClass(pagePointRing);
+  // The page opens with bob's comment folded, the newest act two levels under it.
+  expect(drawnPoint()).toEqual(pathThrough("comment-1"));
+  expect(dotOf("comment-1")).toHaveClass(pagePathRingFolded);
 
-  const toggle = (row: string, name: string) =>
-    user.click(within(rowOf(row)).getByRole("button", { name }));
-  // Bob's comment folded: it is the path, ringed on its chevron.
-  await toggle("comment-1", CONTROL_LABELS.fold);
-  await waitFor(() => expect(drawnPoint()).toEqual(pathThrough("comment-1")));
-  expect(dotOf("comment-1")).toHaveClass(pagePathRing);
-
-  // Bob's comment unfolded and his reply folded: both are on the path, each ringed.
-  await toggle("comment-1", CONTROL_LABELS.unfold);
-  await toggle("comment-1a", CONTROL_LABELS.fold);
+  // Bob's comment unfolded and his reply still folded: both are on the path, each ringed as its
+  // bullet is drawn.
+  await user.click(within(rowOf("comment-1")).getByRole("button", { name: CONTROL_LABELS.unfold }));
   await waitFor(() => expect(drawnPoint()).toEqual(pathThrough("comment-1", "comment-1a")));
   expect(dotOf("comment-1")).toHaveClass(pagePathRing);
-  expect(dotOf("comment-1a")).toHaveClass(pagePathRing);
+  expect(dotOf("comment-1a")).toHaveClass(pagePathRingFolded);
 
-  await toggle("comment-1a", CONTROL_LABELS.unfold);
+  const toggle = (name: string) =>
+    user.click(within(rowOf("comment-1a")).getByRole("button", { name }));
+  await toggle(CONTROL_LABELS.unfold);
   await waitFor(() => expect(drawnPoint()).toEqual(pointOn("comment-1b")));
   expect(dotOf("comment-1b")).toHaveClass(pagePointRing);
   expect(dotOf("comment-1")).not.toHaveClass("outline-page-bullet");
+
+  await toggle(CONTROL_LABELS.fold);
+  await waitFor(() => expect(drawnPoint()).toEqual(pathThrough("comment-1", "comment-1a")));
+  expect(dotOf("comment-1")).toHaveClass(pagePathRing);
+  expect(dotOf("comment-1a")).toHaveClass(pagePathRingFolded);
+  await toggle(CONTROL_LABELS.unfold);
+  await waitFor(() => expect(drawnPoint()).toEqual(pointOn("comment-1b")));
+  expect(dotOf("comment-1b")).toHaveClass(pagePointRing);
 });
 
 /** Every string `value` holds, however deeply, in the order it holds them. */
@@ -2812,10 +2798,11 @@ test("every string the box draws, in each of its states, is a word or sentence o
   const send = () => within(composerBox()).getByRole("button", { name: CONTROL_LABELS.send });
 
   // A comment still out when the page reloads, more than five minutes after its press
-  // (`KEPT_SEND_RESUME_MS`): the reload ended it before Dispatch confirmed it, and the page the
-  // reload loads draws it refused (`SendInterruptedError`). The tab keeps a write for the reader
-  // signed in, so both pages are signed in as the reader; the case starts here, while the tab
-  // keeps nothing else of the reader's, so the page the reload loads takes up this send alone.
+  // (`KEPT_SEND_RESUME_MS`), whose request the stubbed route never told the page went out: the
+  // page the reload loads draws it not sent (`SendInterruptedError`), in a comment's words. The
+  // tab keeps a write for the reader signed in, so both pages are signed in as the reader; the
+  // case starts here, while the tab keeps nothing else of the reader's, so the page the reload
+  // loads takes up this send alone.
   createComment.mockImplementationOnce(() => new Promise<CommentWithTrees>(() => {}));
   const reloaded = renderPage({}, outline(), signedInAsReader(newQueryClient()));
   await user.click(writeField());
@@ -2826,8 +2813,7 @@ test("every string the box draws, in each of its states, is a word or sentence o
     await jump(KEPT_SEND_RESUME_MS + 1);
     endAsAReload(() => reloaded.view.unmount());
     renderPage({}, outline(), signedInAsReader(newQueryClient()));
-    const { interrupted } = COMPOSER_ANSWER_WORDS.stopped;
-    await drawn(`${interrupted.before}${KEY_HOURS}${interrupted.after}`);
+    await drawn("Not sent: this page was closed before your comment went out.");
     found.push(...unlisted("a comment a reload ended"));
   } finally {
     realClock();
@@ -3323,7 +3309,9 @@ test("every string the box draws, in each of its states, is a word or sentence o
     await clocked.click(
       within(composerBox()).getByRole("button", { name: CONTROL_LABELS.write_on_issue })
     );
-    await drawn(`${stopped.moved.before}${address.reply}${stopped.moved.after}`);
+    // The reply to bob's comment was a comment, and the box says so of it.
+    const { after, before } = stopped.moved.comment;
+    await drawn(`${before}${address.reply}${after}`);
     found.push(...unlisted("a stopped send carried to the issue"));
   } finally {
     realClock();
@@ -3415,11 +3403,19 @@ async function offeredModeWarnings(): Promise<string[]> {
 // plain sentence. The box's own list holds them all - what the box says (`COMPOSER_ANSWER_WORDS`)
 // and what its picker says (`BOX_PICKER_LINES`) - and each is read whole in every form the box
 // builds of it: a sentence the box cuts around a name, read with one in its place, and the
-// warning it joins of two of the list's parts, read off the box (`offeredModeWarnings`).
+// warning it joins of two of the list's parts, read off the box (`offeredModeWarnings`). A
+// sentence keyed by what the send is - a stopped send carried elsewhere, a comment's or a
+// message's - is read whole for each kind.
 test("every answer of the box's own list is one sentence", async () => {
   const answers = [COMPOSER_ANSWER_WORDS, BOX_PICKER_LINES].flatMap(wholeAnswers);
   const warnings = await offeredModeWarnings();
   expect(answers.length).toBeGreaterThan(0);
   expect(warnings).toHaveLength(3);
+  const { moved } = COMPOSER_ANSWER_WORDS.stopped;
+  expect(answers).toEqual(
+    expect.arrayContaining(
+      [moved.comment, moved.message].map(({ after, before }) => `${before}NAME${after}`)
+    )
+  );
   expect([...answers, ...warnings].filter((answer) => sentencesIn(answer).length > 1)).toEqual([]);
 });

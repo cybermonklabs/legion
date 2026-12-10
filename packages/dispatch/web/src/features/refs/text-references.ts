@@ -541,21 +541,6 @@ function readAddress(
   };
 }
 
-/** Each list of issue keys a caller handed over, as the set a key is looked up in. A list is
- *  made a set once, where a text first holds a bare key to look up in it, and not for every text
- *  read against it: a row of the issue page reads each of its texts against the page's one list,
- *  and the set was made again for every text, whether or not it held a key. */
-const issueSets = new WeakMap<readonly string[], ReadonlySet<string>>();
-
-function issueSetOf(issues: readonly string[]): ReadonlySet<string> {
-  let set = issueSets.get(issues);
-  if (set === undefined) {
-    set = new Set(issues);
-    issueSets.set(issues, set);
-  }
-  return set;
-}
-
 /**
  * Every reference `text` holds, and what a caller would have to ask to resolve the rest. The
  * reference-shaped spans are read first, as the server reads them, and a bare key or `#id` only
@@ -568,6 +553,7 @@ function issueSetOf(issues: readonly string[]): ReadonlySet<string> {
  */
 export function readTextReferences(text: string, facts: TextReferenceFacts = {}): TextReading {
   const origins = facts.origins ?? dispatchOrigins();
+  const issues = facts.issues === undefined ? undefined : new Set(facts.issues);
   const references: TextReference[] = [];
   const keys: string[] = [];
   const seenKeys = new Set<string>();
@@ -628,7 +614,7 @@ export function readTextReferences(text: string, facts: TextReferenceFacts = {})
         seenKeys.add(key);
         keys.push(key);
       }
-      const exists = facts.issues !== undefined && issueSetOf(facts.issues).has(key);
+      const exists = issues?.has(key) === true;
       references.push({
         end: candidate.end,
         form: "key",

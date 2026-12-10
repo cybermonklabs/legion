@@ -1,6 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
 
-import { invalidateWaitingForPaused } from "./query-client";
 import type { Artifact, ArtifactWithTrees, DocumentRole, Issue, IssueDetails } from "./types";
 
 /** The issue's primary document (its spec), or undefined until the details have loaded. It is
@@ -81,24 +80,12 @@ export function mergeIssue(queryClient: QueryClient, next: Issue): void {
  * `features/issue-page/useIssueHeaderWrites.ts`, and any later write of them from the new issue
  * page), so a field edited in Details and a field edited in the header leave the cache in the
  * same state.
- *
- * Answers the read again, where it reads the issue again, which settles once that read has
- * answered, waiting on a fetch the network has paused (`invalidateWaitingForPaused`); else
- * undefined. Until it settles the cache still holds the issue as it was before the write, so a
- * caller that holds its write through what the write changed waits on it: the header's writes
- * stay out until then (`useIssueHeaderWrites.ts`).
  */
-export function landIssueWrite(
-  queryClient: QueryClient,
-  key: string,
-  next: Issue | null
-): Promise<void> | undefined {
-  let readAgain: Promise<void> | undefined;
+export function landIssueWrite(queryClient: QueryClient, key: string, next: Issue | null): void {
   if (next === null) {
-    readAgain = invalidateWaitingForPaused(queryClient, ["issue", key]);
+    void queryClient.invalidateQueries({ queryKey: ["issue", key] });
   } else {
     mergeIssue(queryClient, next);
   }
   void queryClient.invalidateQueries({ queryKey: ["issues"] });
-  return readAgain;
 }

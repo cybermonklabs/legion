@@ -1,4 +1,5 @@
 import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef } from "react";
+import { Link } from "react-router-dom";
 
 import type { IssueDetails } from "../../api/types";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -8,7 +9,6 @@ import { buildIssuePath } from "../refs/page-routes";
 import { focusOnDocument } from "../shell/roving";
 import { blockedByControlName } from "./details-names";
 import { FormActions } from "./IssueFieldForms";
-import { IssueLink as Link } from "./IssueLink";
 import { authorText, HELP_LINES, pageChrome } from "./page-structure";
 import { ANSWER_LINES, BLOCKED_BY_REFUSALS, CONTROL_LABELS } from "./page-words";
 import { ROW_LINK } from "./row-references";

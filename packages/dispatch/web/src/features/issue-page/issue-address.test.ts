@@ -3,22 +3,12 @@ import { screen, waitFor } from "@testing-library/react";
 
 import type { Message } from "../../api/types";
 import { KEY } from "../decision-card/decision-fixture";
-import { DECISIONS_PART_ORDER } from "./decisions-filter/decisions-part-order";
 import { conversationPath } from "./decisions-filter/decisions-parts";
-import {
-  historyItem,
-  issueAddress,
-  keepingTheView,
-  noStatementPath,
-  partPath,
-  pathToTarget,
-  presetPath,
-} from "./issue-address";
+import { historyItem, issueAddress, pathToTarget, presetPath } from "./issue-address";
 import type { TreeNode } from "./issue-tree";
 import { type NodeType, PRESET_ORDER, type Preset } from "./page-words";
 import { drawStage, stubReads } from "./slots/stage-fixtures";
 import { CHORDS } from "./useIssueKeymap";
-import { NO_STATEMENT_GROUP } from "./verification-filter/no-statement-group";
 
 /** A message of the issue, which the rows below give an author and an id. */
 const messageFixture: Message = {
@@ -115,50 +105,6 @@ test("the address says which filter it opens, which document, and which node it 
   }
 });
 
-// A group of a view that is no node has a fixed address of its own (the architect's answer,
-// dispatch://INFRA-6968/comment/664ce442-770e-4658-9639-570d7e51d40c): `#part-<part>` for each part of
-// Decisions, with the names of `DECISIONS_PART_ORDER`, and `#no-statement` for Verification's checks
-// that serve no statement. The address names the group and no node, so a view lands on the group
-// as the outline lands on a `#b-` block, and the same address opens it in a copy and a new tab.
-test("a part of Decisions is named by #part-<part> and the checks that serve no statement by #no-statement, on their own views alone", () => {
-  for (const part of DECISIONS_PART_ORDER.filter((one) => one !== "named")) {
-    expect(partPath("CORE-1", part), `the address of the part ${part}`).toBe(
-      `/issues/CORE-1/decisions#part-${part}`
-    );
-    const address = issueAddress({ key: "CORE-1", kind: "decisions" }, "", `#part-${part}`, "spec");
-    expect(address.group, `#part-${part} names the part ${part}`).toBe(part);
-    expect(address.target, `#part-${part} names a node`).toBeUndefined();
-    expect(address.preset).toBe("decisions");
-  }
-  expect(noStatementPath("CORE-1")).toBe("/issues/CORE-1/verification#no-statement");
-  const checks = issueAddress({ key: "CORE-1", kind: "verification" }, "", "#no-statement", "spec");
-  expect(checks.group, "#no-statement names the checks that serve no statement").toBe(
-    NO_STATEMENT_GROUP
-  );
-  expect(checks.target).toBeUndefined();
-  // Another view's fragment, an unknown part and a part of no group name no group; `named` is the
-  // node an address names beside the view and no part of its own.
-  const none = (kind: "decisions" | "verification" | "spec", hash: string) =>
-    issueAddress({ key: "CORE-1", kind }, "", hash, "spec").group;
-  expect(none("verification", "#part-yours")).toBeUndefined();
-  expect(none("decisions", "#no-statement")).toBeUndefined();
-  expect(none("decisions", "#part-nothing")).toBeUndefined();
-  expect(none("decisions", "#part-named")).toBeUndefined();
-  expect(none("decisions", "")).toBeUndefined();
-  expect(none("spec", "#part-yours")).toBeUndefined();
-});
-
-test("a press inside a view writes a group's address with the reader's words and state kept, and nothing else of the address", () => {
-  const to = partPath("CORE-1", "yours");
-  expect(keepingTheView(to, "?q=flag&state=yours&ask=ask-9&comment=c1")).toBe(
-    "/issues/CORE-1/decisions?q=flag&state=yours#part-yours"
-  );
-  expect(keepingTheView(to, "")).toBe(to);
-  expect(keepingTheView(noStatementPath("CORE-1"), "?q=a+b")).toBe(
-    "/issues/CORE-1/verification?q=a+b#no-statement"
-  );
-});
-
 // dispatch://INFRA-5702/spec#b-r-new-page (R2): the issue's own address opens Dashboard where it
 // names no node and no words filter, as `/dashboard` does, and Conversation at what it names
 // where it names a block (`#b-`), an ask (`?ask=`), a comment (`?comment=`) or words (`?q=`), as
@@ -248,9 +194,7 @@ test("Threads' addresses open Threads, /threads/<id> with its record, and t t op
   const chord = CHORDS.find(({ keys }) => keys === "t t");
   if (chord === undefined) throw new Error("the view row binds no t t");
   for (const view of PRESET_ORDER.filter((preset) => preset !== "threads")) {
-    expect(presetPath("CORE-1", chord.opens(view)), `t t on ${view}`).toBe(
-      "/issues/CORE-1/threads"
-    );
+    expect(chord.path("CORE-1", view), `t t on ${view}`).toBe("/issues/CORE-1/threads");
   }
 });
 
@@ -269,9 +213,7 @@ test("Conversation's address is /conversation from each place that writes it", a
   for (const chord of CHORDS) {
     const active = PRESET_ORDER.find((view) => view === chord.tab);
     if (active === undefined) throw new Error(`the chord ${chord.keys} names no view`);
-    expect(presetPath(KEY, chord.opens(active)), `${chord.keys} on its own view`).toBe(
-      conversation
-    );
+    expect(chord.path(KEY, active), `${chord.keys} on its own view`).toBe(conversation);
   }
   const reads = stubReads();
   const view = drawStage("#b-no-such-block", { preset: "conversation" });
