@@ -980,27 +980,29 @@ const textTreePoolSize = 2
 
 // TextTreeStatementTimeout is the statement_timeout of every connection of the display tree
 // fill's pool (Pool.TextTrees), which Postgres holds each of the fill's statements to and ends
-// with 57014 past it: the scans that choose a batch, the reads of its texts, the inserts of its
-// trees and the retention's deletes. Each of those is sized to take seconds (texttreefill's
-// fillBatch, fillChunk and retainBatch), so a statement still running after a minute is one the
-// database is too loaded to answer, and the pass that sent it is better ended - its next tick
-// starts again at its cursor - than left holding a backend for as long as the load lasts. The
-// requests' reads and stores of trees run on the shared pool, which this does not bound.
+// with 57014 past it: the reads that take a batch's rows and texts by key, the count of the rows
+// left that a pass makes as it begins, the inserts of the trees and the retention's deletes. Each
+// of those is sized to take seconds (texttreefill's fillBatch, fillChunk and retainBatch), so a
+// statement still running after a minute is one the database is too loaded to answer, and the
+// pass that sent it is better ended - its next tick starts again at its cursor - than left holding
+// a backend for as long as the load lasts. The requests' reads and stores of trees run on the
+// shared pool, which this does not bound.
 const TextTreeStatementTimeout = time.Minute
 
 // textTreeSessionSettings are the settings each connection of the display tree fill's pool sends
-// beside sessionSettings: its statement timeout, in the milliseconds Postgres reads a bare number
-// as.
+// beside sessionSettings: its statement timeout, as StatementTimeout holds it, in the milliseconds
+// Postgres reads a bare number as.
 var textTreeSessionSettings = map[string]string{
-	"statement_timeout": strconv.FormatInt(TextTreeStatementTimeout.Milliseconds(), 10),
+	"statement_timeout": strconv.FormatInt(StatementTimeout(TextTreeStatementTimeout).Milliseconds(), 10),
 }
 
-// TextTrees is where the background display tree fill takes its connections: the two scans that
-// choose a batch, the reads that take its texts back by key, the inserts of the trees and the
-// retention's deletes, each bounded at TextTreeStatementTimeout. The fill is housekeeping that
-// runs for hours - its first pass of a version ends only once every stored text has a tree - so
-// on the shared pool it would hold a connection every request reads through for that whole time,
-// and on the compaction pool it would queue a document's fold behind a batch of markdown readings.
+// TextTrees is where the background display tree fill takes its connections: the reads that take
+// a batch's rows and texts by key, the count of the rows left that a pass makes as it begins, the
+// inserts of the trees and the retention's deletes, each bounded at TextTreeStatementTimeout. The
+// fill is housekeeping that runs for hours - its first pass of a version ends only once every
+// stored text has a tree - so on the shared pool it would hold a connection every request reads
+// through for that whole time, and on the compaction pool it would queue a document's fold behind
+// a batch of markdown readings.
 // Unlike the rooms and compaction pools it is inside the nested-acquire guard, because the fill
 // reaches it through this type and stores its trees through texttrees.Table, which takes a *Pool:
 // the fill drains each batch's cursor before it stores anything, so it never asks for a second

@@ -3,7 +3,6 @@ package texttreefill
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
@@ -23,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
@@ -376,18 +377,6 @@ func TestTheFillReadsOnlyTheRowsBeforeItsTimeBound(t *testing.T) {
 	}
 }
 
-// planNodes is every node of an EXPLAIN (FORMAT JSON) plan, each as its fields.
-func planNodes(node map[string]any) []map[string]any {
-	nodes := []map[string]any{node}
-	children, _ := node["Plans"].([]any)
-	for _, child := range children {
-		if plan, ok := child.(map[string]any); ok {
-			nodes = append(nodes, planNodes(plan)...)
-		}
-	}
-	return nodes
-}
-
 // Each kind's batch reads its rows in the order of its table's primary key, from that key's
 // index, past the key the cursor holds, so a batch costs about the pages of the rows it takes
 // wherever the pass stands, where a read in another order would sort every row of the table under
@@ -402,9 +391,9 @@ func TestEachKindsBatchReadsItsPrimaryKeyInOrder(t *testing.T) {
 	for _, source := range treeSources {
 		table := strings.Fields(source.from)[0]
 		for name, query := range map[string]string{"first": source.firstQuery, "after": source.afterQuery} {
-			args := []any{time.Now(), 1000}
+			args := []any{time.Now(), fillBatch}
 			if name == "after" {
-				args = append(source.afterArgs(cursor{through: time.Now(), owner: "TEST", id: "00000000-0000-4000-8000-000000000000"}), 1000)
+				args = append(source.afterArgs(cursor{through: time.Now(), owner: "TEST", id: "00000000-0000-4000-8000-000000000000"}), fillBatch)
 			}
 			tx, err := database.Pool.Begin(ctx)
 			if err != nil {
@@ -413,21 +402,22 @@ func TestEachKindsBatchReadsItsPrimaryKeyInOrder(t *testing.T) {
 			if _, err := tx.Exec(ctx, `set local enable_sort = off; set local enable_seqscan = off; set local enable_bitmapscan = off`); err != nil {
 				t.Fatalf("price out the other plans: %v", err)
 			}
-			var plan []map[string]map[string]any
-			err = tx.QueryRow(ctx, `explain (format json) `+query, args...).Scan(&plan)
+			var raw []byte
+			err = tx.QueryRow(ctx, `explain (format json) `+query, args...).Scan(&raw)
 			_ = tx.Rollback(ctx)
 			if err != nil {
 				t.Fatalf("explain the %s read of %q: %v", name, source.kind, err)
 			}
 			var scanned bool
-			for _, node := range planNodes(plan[0]["Plan"]) {
-				if node["Node Type"] == "Sort" {
-					t.Errorf("the %s read of %q sorts (%v): no index gives its order", name, source.kind, node["Sort Key"])
+			for _, node := range explaintest.Nodes(t, explaintest.OnePlan(t, raw)) {
+				if node.Type == "Sort" {
+					t.Errorf("the %s read of %q sorts: no index gives its order", name, source.kind)
 				}
-				if node["Relation Name"] == table {
+				if node.Relation == table {
 					scanned = true
-					if index := node["Index Name"]; index != table+"_pkey" {
-						t.Errorf("the %s read of %q reads %s by %v, want its primary key's index %s_pkey", name, source.kind, table, index, table)
+					if node.Index != table+"_pkey" {
+						t.Errorf("the %s read of %q reads %s by %q (%s), want its primary key's index %s_pkey",
+							name, source.kind, table, node.Index, node, table)
 					}
 				}
 			}
@@ -550,23 +540,7 @@ func TestTheFillRestsAsLongAsEachBatchRanSoItStoresAtMostHalfItsUnpacedRate(t *t
 	}
 }
 
-// loggedLines is every line logger wrote to logs whose msg is message, each decoded.
-func loggedLines(t *testing.T, logs *bytes.Buffer, message string) []map[string]any {
-	t.Helper()
-	var lines []map[string]any
-	for raw := range strings.SplitSeq(strings.TrimSpace(logs.String()), "\n") {
-		var line map[string]any
-		if err := json.Unmarshal([]byte(raw), &line); err != nil {
-			t.Fatalf("decode the log line %q: %v", raw, err)
-		}
-		if line["msg"] == message {
-			lines = append(lines, line)
-		}
-	}
-	return lines
-}
-
-// The fill says where it stands: once as it begins, with the rows of stored texts left below its
+// The fill says where it stands: once as it begins, with the rows of stored texts left past its
 // cursor, and then at most once every progressEvery of its time, with the rows and texts it has
 // stored, the rows left, its rate over its whole time - its rests counted - and the seconds that
 // rate leaves it. Each statement here moves the pass's clock by 20 s, so every batch and its rest
@@ -578,18 +552,31 @@ func TestTheFillLogsTheRowsLeftItsRateAndItsTimeLeft(t *testing.T) {
 	withFillBatch(t, 3)
 	fake := clocktest.New(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
 	fill, _ := tracedFill(t, database, fake, 20*time.Second)
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	rests := newRestRecorder(fake)
 
 	done, err := fillVersion(ctx, fill, pmdoc.DisplayTreeVersionNow(), rests.pace(slog.New(slog.NewJSONHandler(&logs, nil))))
 	if err != nil || !done.finished {
 		t.Fatalf("fill the seeded texts: finished=%v, %v", done.finished, err)
 	}
-	began := loggedLines(t, &logs, fillBeganMessage)
-	if len(began) != 1 || began[0]["rows_left"] != float64(12) {
-		t.Fatalf("the pass logged %v as it began, want one line with rows_left 12:\n%s", began, logs.String())
+	lines := logtest.JSONLines(t, logs.String())
+	began, logged := logtest.LineWhere(lines, func(line map[string]any) bool { return line["msg"] == fillBeganMessage })
+	if !logged || began["rows_left"] != float64(12) {
+		t.Fatalf("the pass logged %v as it began, want a line with rows_left 12:\n%s", began, logs.String())
 	}
-	progress := loggedLines(t, &logs, fillProgressMessage)
+	var beganLines int
+	var progress []map[string]any
+	for _, line := range lines {
+		switch line["msg"] {
+		case fillBeganMessage:
+			beganLines++
+		case fillProgressMessage:
+			progress = append(progress, line)
+		}
+	}
+	if beganLines != 1 {
+		t.Errorf("the pass logged %d lines as it began, want one:\n%s", beganLines, logs.String())
+	}
 	if len(progress) < done.batches-1 {
 		t.Fatalf("the pass logged %d progress lines over %d batches, want one after each batch but the last:\n%s",
 			len(progress), done.batches, logs.String())

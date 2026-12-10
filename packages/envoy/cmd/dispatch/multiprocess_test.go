@@ -4163,8 +4163,11 @@ const (
 // milliseconds, so this window holds several of its periods, each served once;
 // server-processes' prune is one delete on server_processes, the table every process's heartbeat
 // writes every five seconds, so a lock that held the prune would hold the registry itself;
-// text-tree-fill's first pass is at each process's start, and on a database whose stored texts
-// already carry their trees it takes one candidate scan and ends done; and parent-status-fix is
+// text-tree-fill's first pass is at each process's start: it counts the rows of the eight tables
+// that hold stored texts, walks each once by keyset over its primary key, storing the tree of each
+// row written before the pass began with a rest after each batch, and records its version done,
+// which a later pass reads and ends at once, so on this row's few stored texts the passes take
+// milliseconds and whether two of them meet is luck; and parent-status-fix is
 // taken only at a boot with DISPATCH_PARENT_STATUS_RULE on, which this row does not set
 // (api.TestTheFixRunsOnceUnderItsLeaseBesideASecondProcess holds what its lease is for).
 func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
@@ -4273,7 +4276,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 		{"edit-notices", "a woken loop whose passes take milliseconds here, so its boot passes meet by luck"},
 		{"settlement-resumption", "its period is SettlementResumeInterval (1 min), so the window holds several periods, each served once"},
 		{"server-processes", "its pass is one delete on server_processes, which every process's heartbeat writes, so holding it would hold the heartbeats too"},
-		{"text-tree-fill", "its first pass is at each process's start, and on a database whose stored texts already carry their trees it takes one candidate scan and ends done"},
+		{"text-tree-fill", "its first pass is at each process's start; it counts the eight tables that hold stored texts, walks each once by keyset over its primary key with a rest after each batch, and records its version done, which a later pass reads and ends at once, so on this row's few stored texts whether two passes meet is luck"},
 		{"parent-status-fix", "it is taken only at a boot with DISPATCH_PARENT_STATUS_RULE on, which this row does not set; api.TestTheFixRunsOnceUnderItsLeaseBesideASecondProcess holds its lease"},
 	} {
 		if ran := countLease(pair.a, leaseRan, unobserved.lease) + countLease(pair.b, leaseRan, unobserved.lease); ran > 0 {
