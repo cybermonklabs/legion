@@ -8,6 +8,7 @@ bazel test --config=race //packages/envoy/internal/bus:bus_test    # under the r
 bazel test //packages/contracts:bun_test //packages/contracts:typecheck  # Bun tests and package scripts
 bazel test //.github/scripts:check_workflow_files_test             # one shell harness
 bazel run //:gazelle                                               # refresh Go BUILD.bazel files after adding, removing, or changing Go files or imports
+bazel test //:gazelle_diff                                         # check every Go package's BUILD.bazel is the one Gazelle writes, and print the diff (always executes)
 bazel/affected.sh origin/main HEAD                                 # test targets bazel-diff reaches from base to head (hashes both commits, stores nothing between runs)
 bazel/test-inventory.sh                                            # check every tracked test file belongs to a Bazel test target
 ```

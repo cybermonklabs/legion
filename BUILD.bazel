@@ -1,4 +1,4 @@
-load("@gazelle//:def.bzl", "gazelle")
+load("@gazelle//:def.bzl", "gazelle", "gazelle_test")
 
 # Gazelle writes the BUILD.bazel file of every Go package, and CI's lint job runs
 # `bazel run //:gazelle -- -mode=diff`: a Go change whose BUILD.bazel change is missing fails the
@@ -36,6 +36,25 @@ load("@gazelle//:def.bzl", "gazelle")
 # gazelle:exclude scripts/nats-census
 # gazelle:exclude scripts/red-at-base
 gazelle(name = "gazelle")
+
+# What `bazel run //:gazelle -- -mode=diff` checks, as a test: the same Gazelle, with the same
+# settings and directives, in diff mode. It prints each change Gazelle would make to a BUILD.bazel
+# and fails when there is one. gazelle_test's script runs Gazelle in the directory of the file its
+# workspace runfile links to. MODULE.bazel is a file of the repository's root, so that directory is
+# the checkout that Bazel runs in, and Gazelle reads it outside the sandbox. The macro adds the tags
+# no-sandbox, no-cache and external, so Bazel reruns the test instead of reusing a prior result.
+# Its data declares what Gazelle's walk reads, every package's files (:tree), and the pins that
+# every test holds (:bazel_pins).
+# keep
+gazelle_test(
+    name = "gazelle_diff",
+    data = [
+        ":bazel_pins",
+        ":tree",
+    ],
+    tags = ["quality"],
+    workspace = "MODULE.bazel",
+)
 
 # The pins no rule reads as a label: every test target holds them through its macro.
 filegroup(
@@ -592,6 +611,7 @@ filegroup(
     srcs = glob([".dispatch/architecture/**"]),
     visibility = [
         "//.github/ci/jobs:__pkg__",
+        "//packages/envoy/cmd/architecture-check:__pkg__",
         "//packages/envoy/cmd/dispatch-modules:__pkg__",
         "//packages/envoy/internal/dispatch/tables:__pkg__",
     ],
@@ -610,6 +630,7 @@ filegroup(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//packages/envoy/cmd/spec-check:__pkg__",
     ],
 )
 
