@@ -96,15 +96,6 @@ jobs:
         run: go vet -tags e2e ./...
         working-directory: packages/daemon
 
-      # The x86_64 leg alone; the test binaries are compiled, never run. The race build's one
-      # host-go reader is daemon-go's forced-order targets: the host `go test -tags odatrace -race
-      # ./internal/testnats/` that forced-order.sh runs takes from it the race standard library,
-      # the packages it shares with these five and their vet facts, and compiles the rest
-      # (nats-server, from a hooked copy in a directory of its own, and what imports it) itself. A
-      # fill of only what that `go test` shares leaves no vet facts (the reader then vetted 258
-      # packages, 9.1 s of CPU, in the pod), and the download it saves is not measured, so the
-      # fill stays the five packages' race build. The race units themselves are Bazel runs
-      # (--config=race), whose objects Bazel's caches hold.
       - name: Build what daemon-go builds of the daemon module
         if: runner.arch == 'X64'
         run: |
@@ -311,17 +302,6 @@ jobs:
         run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd
         working-directory: packages/envoy
 
-      # envoy-go's set, each binary built and started; `-run '^$'` runs no test, so no Postgres or
-      # image is needed. The jobs that restore this entry run their tests as Bazel runs, whose
-      # test binaries Bazel's caches hold, so their host go reads this build's package objects
-      # (the commands cmdtest and go build make, go run, go vet, go list -export) and, in envoy-go's
-      # skips unit, the test binaries of the five packages database-skips.test.sh runs a go test on.
-      # Whether the three counted `go test -c` readers (internal/dispatch/api, specform and pmdoc)
-      # read the test variants it compiles is not measured. A fill of only what the readers read,
-      # a plain build of the module's packages and then those five test binaries, built from
-      # nothing in 450 s in the pod, saves a download nobody has measured, so the fill stays one
-      # `go test` of every package. No natslive build: envoy-go's natslive unit is a Bazel run
-      # (--config=natslive), and no reader's host go builds under that tag.
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary
       - name: Build and start the test binary of every package of the envoy module, running no test
         run: go test -count=1 -run '^$' ./...
@@ -467,17 +447,6 @@ jobs:
       - name: Mark the restored build cache's entries unused until the builds use them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-race-working-set"
 
-      # The race lane's packages, each test binary built and started as go test starts it, running
-      # no test. The lane's tests are Bazel runs (--config=race), whose objects Bazel's caches
-      # hold, so the host go of the lane reads two parts of this build:
-      # the sizing program's objects below, in every leg, and, in the forced-order unit alone, the
-      # race standard library, the packages it shares and their vet facts, for the `go test -tags
-      # odatrace -race` that forced-order.sh runs on hooktest, internal/bus, consumernames,
-      # cmd/listener and internal/dispatch/legion against a hooked copy of nats-server in a
-      # directory of its own (nats-server, and what imports it, compile there). A trial fill for
-      # hooktest and cmd/listener alone left no vet facts (the reader ran 916 vet actions, 896 on
-      # packages the trial compiled, 39.1 s of command CPU, in the pod), and the download it saves
-      # is not measured, so the fill stays the lane's race build.
       - name: Build what the envoy race lane builds
         run: |
           go test -count=1 -race -run '^$' ./internal/dispatch/delivery/... ./internal/dispatch/store/... ./internal/bus/ ./cmd/listener/ ./internal/store/ ./internal/session/ ./internal/kvwatch/... ./natscred/ ./internal/cipher/natscallout/ ./internal/oidc/ ./internal/testnats/ ./internal/dispatch/api/ ./internal/dispatch/docs/
