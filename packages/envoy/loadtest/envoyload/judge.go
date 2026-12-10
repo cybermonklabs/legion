@@ -1043,7 +1043,9 @@ type jvEvaluator struct {
 	Rules []struct {
 		Group         string   `json:"group"`
 		Alert         string   `json:"alert"`
+		Series        []string `json:"series"`
 		Status        string   `json:"status"`
+		Program       string   `json:"program"`
 		MissingSeries []string `json:"missing_series"`
 	} `json:"rules"`
 }
@@ -1399,21 +1401,41 @@ func targetIdentityIssues(rec *EndRecord) []string {
 
 // notServedIssues passes each rule reported not_served only for a build with before_counters:
 // true, where it fails nothing; for any other build such a rule, or a workload not run for a
-// route it lacks, fails the run.
+// route it lacks, fails the run. A not_run rule passes only where the record's run file starts no
+// program of its series (seriesProgram), the programs its program names; a not_run rule whose
+// program the run file starts fails.
 func notServedIssues(v *judgeView) ([]string, string) {
 	var issues issueList
 	before := len(v.rec.Builds) > 0 && !slices.ContainsFunc(v.rec.Builds, func(b BuildResult) bool { return !b.BeforeCounters })
+	started, programsRead := runFilePrograms(v.rec)
 	notServed := 0
+	var notRun []string
 	for _, r := range v.evaluator.Rules {
-		if r.Status != "not_served" {
-			continue
-		}
-		notServed++
-		if !before {
-			issues.addf("rule %s/%s is not served by a build with before_counters: false", r.Group, r.Alert)
-		}
-		if len(r.MissingSeries) == 0 {
-			issues.addf("the not-served rule %s/%s names no series the build lacks", r.Group, r.Alert)
+		switch r.Status {
+		case "not_served":
+			notServed++
+			if !before {
+				issues.addf("rule %s/%s is not served by a build with before_counters: false", r.Group, r.Alert)
+			}
+			if len(r.MissingSeries) == 0 {
+				issues.addf("the not-served rule %s/%s names no series the build lacks", r.Group, r.Alert)
+			}
+		case "not_run":
+			needs := rulePrograms(r.Series)
+			switch {
+			case !programsRead:
+				issues.addf("the not_run rule %s/%s is unchecked: the record's run file names no programs", r.Group, r.Alert)
+			case len(needs) == 0:
+				issues.addf("the not_run rule %s/%s names no series", r.Group, r.Alert)
+			case r.Program != strings.Join(needs, ","):
+				issues.addf("the not_run rule %s/%s names the program %q, but its series %v are served by %s", r.Group, r.Alert, r.Program, r.Series, strings.Join(needs, ","))
+			}
+			for _, p := range needs {
+				if started[p] {
+					issues.addf("rule %s/%s is not_run, but the run file starts %s, which serves its series %v", r.Group, r.Alert, p, r.Series)
+				}
+			}
+			notRun = append(notRun, fmt.Sprintf("%s/%s (%s)", r.Group, r.Alert, r.Program))
 		}
 	}
 	for _, n := range v.notRun {
@@ -1421,7 +1443,31 @@ func notServedIssues(v *judgeView) ([]string, string) {
 			issues.addf("%s was not run for route %s, which build %s with before_counters: false does not serve", n.Name, n.Route, n.Build)
 		}
 	}
-	return issues, fmt.Sprintf("%d of %d rules not served, each by a build with before_counters: true, and none fails the run", notServed, len(v.evaluator.Rules))
+	detail := fmt.Sprintf("%d of %d rules not served, each by a build with before_counters: true, and none fails the run", notServed, len(v.evaluator.Rules))
+	if len(notRun) > 0 {
+		detail += "; not run, each for a program the run file does not start: " + strings.Join(notRun, ", ")
+	}
+	return issues, detail
+}
+
+// runFilePrograms is each program the record's run file starts: each program of its programs,
+// but Dispatch where its dispatch is off. ok is false where the record's run file holds no list
+// of programs.
+func runFilePrograms(rec *EndRecord) (started map[string]bool, ok bool) {
+	programs, ok := rec.Run.Effective["programs"].([]any)
+	if !ok {
+		return nil, false
+	}
+	started = map[string]bool{}
+	for _, p := range programs {
+		entry, _ := p.(map[string]any)
+		name, _ := entry["program"].(string)
+		if name == "" || (name == programDispatch && rec.Run.Effective["dispatch"] == DispatchOff) {
+			continue
+		}
+		started[name] = true
+	}
+	return started, true
 }
 
 // durableIssues is what keeps the attempt's record from being its complete stored evidence: its

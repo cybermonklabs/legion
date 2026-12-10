@@ -461,6 +461,13 @@ Each stop has its `session_id`, `listener_instance`, `client_instance_id` and `s
 Each role hand-back has its `role`, `status`, `answered_at`, `took_ms` and `error`, and so has the stop's `delete`.
 A `status` of 0 is a call that got no answer.
 
+At the step's end, its entry in `phases` stores the whole `registration_transcripts` and `recipient_transcripts` once.
+These are the registration answers and frames of every session in that step's record period, including sessions no event touches.
+The period begins before the step's preparation and ends at its end snapshot, after the settle when the step completes; it includes no records from the previous step.
+Whole-population comparisons read these phase fields, never an event's session-scoped copy.
+Transcript members keep the Go types' serialized names, such as `SessionID`, `ListenerInstance`, `At` and `ReceivedAt`.
+A transcript slice with no records can be `null`, and a registration's `Topics` can be `null`.
+
 Sessions carry across the steps and phases of a run.
 A step starts the sessions its schedule adds and stops the ones it drops, at most `drop_concurrency` at a time ("Knobs"), and every drop's stop ends before its window begins, so no window counts one among its session ends.
 Each phase's record gives how its step came by its sessions under `sessions`: `carried` from the step before, `started` before its schedule's clock, `dropped`, and `drops_started_at` and `drops_ended_at`.
@@ -516,6 +523,20 @@ An event names the evidence outside the program under test that shows it happene
 A drive event runs at whatever build its run names, so the work that runs the drives can run each at its fix's build and at that build's first parent.
 The log lines a drive parses are read from `testdata/captured/logs/<drive>.txt`, captured at the drive's first run at its fix's build.
 A store fault's record compares three observations of it, the sender's status, the recipients' transcripts and the committed effect, and says whether they agree and whether the fault was seen; a fault run whose record does not show its fault fails its check.
+
+An event's `evidence` entries hold JSON in `detail` for these four `kind` values:
+
+| Kind | Records in `detail` |
+| --- | --- |
+| `registration_transcripts` | Registration answers of the sessions the event acts on; for a replica move, only the moved sessions. |
+| `recipient_transcripts` | Frames of those same sessions. |
+| `moved_registration_transcripts` | Registration answers of the moved sessions, captured after the move's registration wait. |
+| `post_move_recipient_transcripts` | Frames of the moved sessions, captured after the post-move delivery wait. |
+
+Each field is scoped by session, from the step's record-period start through that evidence entry's capture time, not from the event's start.
+The move fields include the moved sessions' pre-move records as well as their records at the new listener; `post_move` describes when evidence is captured, not a time filter.
+`reconnect_all` acts on every session, so its transcript evidence includes every session.
+The phase's whole transcripts remain the source for whole-population comparisons.
 
 The kill and the rolling restart run the hooks registered before a kill and before a `SIGTERM`.
 Side A registers none; side B's kill fence scrapes the victim and snapshots its taps there.
@@ -595,6 +616,11 @@ Run `git apply --check` on each patch before building its copy.
 The sibling issue's `h-v-events` holds the same ten clauses, verdicts from the same judge, beside side B's receipt, move, bind and excess comparisons; a pass of `h-v-event-faults` is no pass of it.
 `events.count-at-send` passes when the planted fault's delivered count exceeds the distinct receipts, from the raw `/metrics` snapshots and the transcripts.
 A build with `before_counters: true` reports each rule whose series it does not serve as `not_served`, which fails nothing (`job.not-served`); for every other build such a rule fails the run.
+A build that answers `/metrics` with 404 serves no series, so each rule that reads its series is `not_served`.
+A fixed map gives each series of the rules file its program: each `envoy_probe_*` series is the probe's, every other series the listener's.
+A rule whose every series belongs to a program the run file does not start is `not_run`, with the `program` it needs: no rules file that Prometheus loads holds it, so it can never fire, and the record still lists it.
+A rule that reads a series of a program the run starts is evaluated: a listener series absent from the build at the head still makes its rule `not_served`.
+The run file's programs alone decide `not_run`, never a scrape: `job.not-served` passes a `not_run` rule only when the record's run file starts no program of its series, and fails one whose program the run starts.
 
 ## The profiles file
 
@@ -871,7 +897,7 @@ The audit run is the stepped run of `h-v-memory` again, with the same profile ve
 
 ### Other parts of the record
 
-- `evaluator`: the Prometheus version, the rules' paths, the intervals (the probe scraped each 10 seconds, the listener and Dispatch each 60 seconds, the rules evaluated each 30 seconds, the alerts read each 5 seconds), each override, and each rule's status (`served` or `not_served`, with the series a build lacks) and its alert's transitions.
+- `evaluator`: the Prometheus version, the rules' paths, the intervals (the probe scraped each 10 seconds, the listener and Dispatch each 60 seconds, the rules evaluated each 30 seconds, the alerts read each 5 seconds), each override, each `/metrics` answer read at the start (its status, SHA-256 and size, its body stored as `metrics/<instance id>-0.prom`), and each rule's status (`served`; `not_served`, with the series a build lacks; or `not_run`, with the program it needs, which the run file does not start) and its alert's transitions.
 - `replay`: the corpus's name, source, manifest object, SHA-256 and generation, whether each staged file matched its manifest, the stated and offered rates, the deliveries sent, their answers by status and their answer times, and the `foreign_secret` deliveries sent and refused.
 - `finalizers`: each observer's finalizer, with its verdict and its record.
 - `comparison`: side B's object, by `testdata/comparison-v1.schema.json`. `results-v1.schema.json` requires only its `schema` version, so a record of side A alone is valid with no `comparison` and no side B schema.

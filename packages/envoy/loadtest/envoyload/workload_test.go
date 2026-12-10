@@ -56,6 +56,9 @@ type workloadTestRig struct {
 	// subscribeDelay, set before the run starts, is how long a stub takes to answer each
 	// registration, so a step's preparation takes a measurable time.
 	subscribeDelay time.Duration
+	// metrics, set before the run starts, is the /metrics body the stubs answer, as the rule
+	// evaluator reads it at the run's start; where nil they answer /metrics with 404.
+	metrics []byte
 }
 
 // workloadTestSubscribe is a registration a stub listener took: its session, the client instance
@@ -102,9 +105,20 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 				}
 			}
 			_, _ = w.Write([]byte(`{"status":"serving"}`))
-		case "/v1", "/metrics":
+		case "/v1":
 			r.probes.Add(1)
 			http.NotFound(w, req)
+		case "/metrics":
+			r.probes.Add(1)
+			r.mu.Lock()
+			body := r.metrics
+			r.mu.Unlock()
+			if body == nil {
+				http.NotFound(w, req)
+				return
+			}
+			w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+			_, _ = w.Write(body)
 		case "/v1/interests/subscribe":
 			var body listenerwire.SubscribeRequest
 			if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
@@ -541,6 +555,7 @@ func TestLoadWorkloadRunsEndToEndWithInProcessStubs(t *testing.T) {
 					}, nil
 				},
 			}
+			fakeEvaluatorRuntime(t, &options)
 			ctx = WithWorkloadRuntimeOptions(ctx, options)
 			attempt := &runAttempt{eff: effective, rec: rec, workDir: workDir, controlsDir: t.TempDir(), bound: 3 * time.Second,
 				fetch: fetcher, build: builder, workload: buildLoadWorkload}
@@ -570,7 +585,8 @@ func TestLoadWorkloadRunsEndToEndWithInProcessStubs(t *testing.T) {
 			if end.Status != StatusComplete || !end.LoadOffered || len(end.Failures) != 0 {
 				t.Fatalf("end: status=%s failures=%+v", end.Status, end.Failures)
 			}
-			if len(end.ProcessOutput) != 2 {
+			// Each listener and the evaluator's Prometheus.
+			if len(end.ProcessOutput) != 3 {
 				t.Fatalf("process output: %+v", end.ProcessOutput)
 			}
 			for _, output := range end.ProcessOutput {
@@ -768,6 +784,7 @@ func newWorkloadTestRun(ctx context.Context, t *testing.T, events []ScheduledEve
 			}, nil
 		},
 	}
+	fakeEvaluatorRuntime(t, &r.options)
 	return r
 }
 
@@ -1175,6 +1192,8 @@ func TestLoadWorkloadRefusesAStagedCorpusThatDiffersFromItsRun(t *testing.T) {
 // step's phase record holds the stops of its drops with their answers; the role binds through the
 // driver with its holder's client instance; and the run's end closes every connection with no
 // deregistration.
+// Each step also keeps every session's registrations and frames, including the sessions no event
+// touches, without carrying the preceding step's records into its own.
 func TestLoadWorkloadCarriesSessionsAcrossStepsAndLeavesThemRegistered(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1209,12 +1228,16 @@ func TestLoadWorkloadCarriesSessionsAcrossStepsAndLeavesThemRegistered(t *testin
 			t.Parallel()
 			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 			defer cancel()
-			run := newWorkloadTestRun(ctx, t, nil)
+			// Only the first step's event changes session 0's policy; the other sessions are untouched.
+			run := newWorkloadTestRun(ctx, t, []ScheduledEvent{
+				{At: 100 * time.Millisecond, Name: "slow_recipients", Params: map[string]any{"share": 0.25}},
+			})
 			// Two steps of one phase; the run provisions the fourth session's NATS user.
 			phase := &run.effective.Phases[0]
 			profile := phase.Profiles[0]
 			profile.Axes.LiveSessions.Value = 4
 			phase.Profiles = []ResolvedProfile{profile, profile}
+			phase.StepDuration = time.Second
 			schedules := 0
 			run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
 				ids := []int{0, 1, 2}
@@ -1226,7 +1249,7 @@ func TestLoadWorkloadCarriesSessionsAcrossStepsAndLeavesThemRegistered(t *testin
 					sessions[i] = ProfileSession{ID: id, Topics: 1, AnswerPolicy: "done", RegistrationInterval: time.Hour}
 				}
 				return Schedule{Seed: seed, Duration: time.Second, Sessions: sessions, Roles: []ProfileRole{{ID: 0, Session: 0}},
-					Messages: []ProfileMessage{{At: 20 * time.Millisecond, Family: "github", Recipients: []ProfileRecipients{{Kind: "session", IDs: []int{0}}}}},
+					Messages: []ProfileMessage{{At: 20 * time.Millisecond, Family: "github", Recipients: []ProfileRecipients{{Kind: "session", IDs: ids}}}},
 				}, nil
 			}
 			end := run.run(ctx, t, "load-carry-"+tc.name)
@@ -1257,8 +1280,9 @@ func TestLoadWorkloadCarriesSessionsAcrossStepsAndLeavesThemRegistered(t *testin
 				t.Errorf("load-role-0 was claimed naming client instance %q, want its holder's registration's %q", got, want)
 			}
 			var phases []struct {
-				StartedAt time.Time `json:"started_at"`
-				Sessions  struct {
+				PreparedAt time.Time `json:"prepared_at"`
+				StartedAt  time.Time `json:"started_at"`
+				Sessions   struct {
 					Carried        int        `json:"carried"`
 					Started        int        `json:"started"`
 					Dropped        int        `json:"dropped"`
@@ -1270,12 +1294,55 @@ func TestLoadWorkloadCarriesSessionsAcrossStepsAndLeavesThemRegistered(t *testin
 						Ends float64 `json:"ends"`
 					} `json:"session_starts_and_ends_per_min"`
 				} `json:"offered"`
-				SessionStops []StopTranscript `json:"session_stops"`
+				SessionStops  []StopTranscript         `json:"session_stops"`
+				Registrations []RegistrationTranscript `json:"registration_transcripts"`
+				Frames        []FrameTranscript        `json:"recipient_transcripts"`
 			}
 			if err := json.Unmarshal(end.LoadSections.Phases, &phases); err != nil || len(phases) != 2 {
 				t.Fatalf("the record's phases do not read as two steps: %v (%s)", err, end.LoadSections.Phases)
 			}
+			previousFrames := map[uint64]bool{}
 			for i, p := range phases {
+				if p.PreparedAt.IsZero() {
+					t.Errorf("step %d records no preparation time", i)
+				}
+				ids := []int{0, 1, 2}
+				if i == 1 {
+					ids = tc.second
+				}
+				wantRegistrations, wantFrames := map[string]int{}, map[string]int{}
+				for _, id := range ids {
+					session := scheduleSessionID(id)
+					wantFrames[session] = 1
+					if i == 0 || id == 3 {
+						// Carried sessions do not register again; only session 3 is new.
+						wantRegistrations[session] = 1
+					}
+				}
+				registrations := map[string]int{}
+				for _, registration := range p.Registrations {
+					registrations[registration.SessionID]++
+					if registration.At.Before(p.PreparedAt) || registration.Status != http.StatusOK || registration.Err != "" || registration.ListenerInstance == "" {
+						t.Errorf("step %d records registration %+v, want this step's successful answer with its listener", i, registration)
+					}
+				}
+				if !maps.Equal(registrations, wantRegistrations) {
+					t.Errorf("step %d records registrations %v, want %v: keep every session's answers from only this step", i, registrations, wantRegistrations)
+				}
+				frames := map[string]int{}
+				for _, frame := range p.Frames {
+					frames[frame.SessionID]++
+					if frame.ReceivedAt.Before(p.PreparedAt) || frame.StreamSeq == 0 || previousFrames[frame.StreamSeq] ||
+						frame.Subject != "notifications.agent."+frame.SessionID || frame.ListenerInstance == "" || frame.AnswerWord != "done" || frame.AnswerErr != "" {
+						t.Errorf("step %d records frame %+v, want this step's direct delivery and successful answer, not a previous step's frame", i, frame)
+					}
+				}
+				if !maps.Equal(frames, wantFrames) {
+					t.Errorf("step %d records frames %v, want %v: keep all sessions' frames, including those the event never touched", i, frames, wantFrames)
+				}
+				for _, frame := range p.Frames {
+					previousFrames[frame.StreamSeq] = true
+				}
 				if got := [3]int{p.Sessions.Carried, p.Sessions.Started, p.Sessions.Dropped}; got != tc.steps[i] {
 					t.Errorf("step %d came by its sessions as carried, started, dropped %v, want %v", i, got, tc.steps[i])
 				}

@@ -346,6 +346,34 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 				rule := m["evaluator"].(jobj)["rules"].([]any)[0].(jobj)
 				rule["status"], rule["missing_series"] = "not_served", jlist("envoy_delivered_total")
 			}},
+			{"a listener rule whose series the head lacks", fails("job.not-served"), func(m jobj) {
+				rule := m["evaluator"].(jobj)["rules"].([]any)[0].(jobj)
+				rule["alert"], rule["series"] = "envoy_session_without_consumer", jlist("envoy_sessions_without_consumer")
+				rule["status"], rule["missing_series"] = "not_served", jlist("envoy_sessions_without_consumer")
+			}},
+			{"a listener rule not_run in a run that starts the listener", fails("job.not-served"), func(m jobj) {
+				m["run"].(jobj)["effective"] = jobj{"programs": []any{jobj{"program": "listener"}}}
+				rule := m["evaluator"].(jobj)["rules"].([]any)[0].(jobj)
+				rule["alert"], rule["series"] = "envoy_session_without_consumer", jlist("envoy_sessions_without_consumer")
+				rule["status"], rule["program"] = "not_run", "listener"
+			}},
+			{"a probe rule not_run in a run that starts the probe", fails("job.not-served"), func(m jobj) {
+				m["run"].(jobj)["effective"] = jobj{"programs": []any{jobj{"program": "listener"}, jobj{"program": "probe"}}}
+				rule := m["evaluator"].(jobj)["rules"].([]any)[0].(jobj)
+				rule["alert"], rule["series"] = "envoy_probe_stopped", jlist("envoy_probe_last_send_timestamp_seconds")
+				rule["status"], rule["program"] = "not_run", "probe"
+			}},
+			{"a not_run rule naming another program than its series'", fails("job.not-served"), func(m jobj) {
+				m["run"].(jobj)["effective"] = jobj{"programs": []any{jobj{"program": "dispatch"}}}
+				rule := m["evaluator"].(jobj)["rules"].([]any)[0].(jobj)
+				rule["alert"], rule["series"] = "envoy_session_without_consumer", jlist("envoy_sessions_without_consumer")
+				rule["status"], rule["program"] = "not_run", "probe"
+			}},
+			{"a not_run rule in a record whose run file names no programs", fails("job.not-served"), func(m jobj) {
+				rule := m["evaluator"].(jobj)["rules"].([]any)[0].(jobj)
+				rule["alert"], rule["series"] = "envoy_probe_stopped", jlist("envoy_probe_last_send_timestamp_seconds")
+				rule["status"], rule["program"] = "not_run", "probe"
+			}},
 			{"a finalization past its bound", fails("job.durable-results"), func(m jobj) { m["finalization"].(jobj)["timed_out"] = true }},
 			{"no seed", fails("job.profile"), func(m jobj) { phaseOf(m, 0)["profile"].(jobj)["seed"] = 0 }},
 			{"another chart", fails("job.chart-once"), func(m jobj) { m["cluster"].(jobj)["chart_archive"].(jobj)["path"] = "infra/chart.tgz" }},
@@ -362,6 +390,17 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 		rule["status"], rule["missing_series"] = "not_served", jlist("envoy_delivered_total")
 		if r := judgeOK(t, reg, "h-v-job", m, JudgeOptions{}); !r.Passed || statusOf(r, "job.not-served") != ClausePass {
 			t.Errorf("a before_counters build's not-served rule reads %s (%s)\n%s", r.Status, r.Error, verdictText(r))
+		}
+
+		// A probe rule is not_run in a run whose run file starts the listener and Dispatch but no
+		// probe: it passes, and the verdict names it.
+		m = base()
+		m["run"].(jobj)["effective"] = jobj{"programs": []any{jobj{"program": "listener"}, jobj{"program": "dispatch"}}, "dispatch": DispatchOn}
+		evaluator := m["evaluator"].(jobj)
+		evaluator["rules"] = append(evaluator["rules"].([]any), jobj{"group": "envoy_delivery", "alert": "envoy_probe_stopped",
+			"series": jlist("envoy_probe_last_send_timestamp_seconds"), "status": "not_run", "program": "probe", "missing_series": []any{}, "transitions": []any{}})
+		if r := judgeOK(t, reg, "h-v-job", m, JudgeOptions{}); !r.Passed || statusOf(r, "job.not-served") != ClausePass || !strings.Contains(verdictText(r), "envoy_delivery/envoy_probe_stopped (probe)") {
+			t.Errorf("a not_run probe rule in a run with no probe reads %s (%s)\n%s", r.Status, r.Error, verdictText(r))
 		}
 
 		invalid := func(expect ...string) jobj {

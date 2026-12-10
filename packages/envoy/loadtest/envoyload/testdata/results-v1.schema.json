@@ -527,7 +527,64 @@
         "stream_bytes_per_delivered": { "$ref": "#/$defs/nullable_number" },
         "events": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "fault": { "type": ["string", "null"] },
+        "registration_transcripts": {
+          "$comment": "The whole step's registration answers, from its record-period start before preparation to its end snapshot, stored once for whole-population comparisons, including sessions no event touches. No previous step's records.",
+          "$ref": "#/$defs/registration_transcripts"
+        },
+        "recipient_transcripts": {
+          "$comment": "The whole step's recipient frames over the same record period as registration_transcripts, stored once for whole-population comparisons rather than read from an event's session-scoped copy.",
+          "$ref": "#/$defs/recipient_transcripts"
+        },
         "session_stops": { "type": "array", "items": { "$ref": "#/$defs/session_stop" } }
+      }
+    },
+    "registration_transcripts": {
+      "$comment": "Registrations() can return a nil slice (JSON null) or an empty array when no records exist.",
+      "type": ["array", "null"],
+      "items": { "$ref": "#/$defs/registration_transcript" }
+    },
+    "recipient_transcripts": {
+      "$comment": "Transcripts() can return a nil slice (JSON null) or an empty array when no records exist.",
+      "type": ["array", "null"],
+      "items": { "$ref": "#/$defs/frame_transcript" }
+    },
+    "registration_transcript": {
+      "$comment": "RegistrationTranscript's existing serialized Go member names; no snake-case translation. Topics may be nil.",
+      "type": "object",
+      "required": ["SessionID", "ListenerInstance", "ListenerAddr", "At", "Topics", "ResumeSeq", "ResumeStreamID", "GapAnswer", "ConsumerStart", "Status", "Err"],
+      "properties": {
+        "SessionID": { "type": "string" },
+        "ListenerInstance": { "type": "string" },
+        "ListenerAddr": { "type": "string" },
+        "At": { "$ref": "#/$defs/time" },
+        "Topics": { "type": ["array", "null"], "items": { "type": "string" } },
+        "ResumeSeq": { "$ref": "#/$defs/count" },
+        "ResumeStreamID": { "type": "string" },
+        "GapAnswer": { "type": "boolean" },
+        "ConsumerStart": { "$ref": "#/$defs/count" },
+        "Status": { "type": "integer" },
+        "Err": { "type": "string" }
+      }
+    },
+    "frame_transcript": {
+      "$comment": "FrameTranscript's existing serialized Go member names; timestamps, including an unanswered frame's zero AnsweredAt, remain date-time strings.",
+      "type": "object",
+      "required": ["SessionID", "ListenerInstance", "ReplyInbox", "ReplySubject", "Subject", "StreamSeq", "StreamID", "Delivered", "StoredAt", "ReceivedAt", "GapHeader", "AnswerWord", "AnsweredAt", "AnswerErr"],
+      "properties": {
+        "SessionID": { "type": "string" },
+        "ListenerInstance": { "type": "string" },
+        "ReplyInbox": { "type": "string" },
+        "ReplySubject": { "type": "string" },
+        "Subject": { "type": "string" },
+        "StreamSeq": { "$ref": "#/$defs/count" },
+        "StreamID": { "type": "string" },
+        "Delivered": { "type": "integer" },
+        "StoredAt": { "$ref": "#/$defs/time" },
+        "ReceivedAt": { "$ref": "#/$defs/time" },
+        "GapHeader": { "type": "boolean" },
+        "AnswerWord": { "type": "string" },
+        "AnsweredAt": { "$ref": "#/$defs/time" },
+        "AnswerErr": { "type": "string" }
       }
     },
     "session_stop": {
@@ -824,7 +881,7 @@
       }
     },
     "evidence": {
-      "$comment": "A fact outside the program under test that shows an event happened: a registration answer, a process start, stop or Wait result, a consumer advisory, a frame from a reply inbox, a log line.",
+      "$comment": "A fact outside the program under test that shows an event happened: a registration answer, a process start, stop or Wait result, a consumer advisory, a frame from a reply inbox, a log line. For the four transcript kinds, detail is JSON scoped by the event's own sessions from the step's record-period start through this evidence's capture, never from the event's start. registration_transcripts and recipient_transcripts keep those sessions' answers and frames; moved_registration_transcripts and post_move_recipient_transcripts keep the moved sessions' answers and frames, including pre-move records, captured after the registration and post-move delivery waits respectively. reconnect_all includes every session. Whole-population comparisons read phases[].registration_transcripts and phases[].recipient_transcripts, stored once at the step's end, not an event copy.",
       "type": "object",
       "required": ["kind", "at", "detail", "object"],
       "properties": {
@@ -832,7 +889,25 @@
         "at": { "$ref": "#/$defs/time" },
         "detail": { "type": "string" },
         "object": { "type": ["string", "null"] }
-      }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "enum": ["registration_transcripts", "moved_registration_transcripts"] } }, "required": ["kind"] },
+          "then": {
+            "properties": {
+              "detail": { "contentMediaType": "application/json", "contentSchema": { "$ref": "#/$defs/registration_transcripts" } }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "kind": { "enum": ["recipient_transcripts", "post_move_recipient_transcripts"] } }, "required": ["kind"] },
+          "then": {
+            "properties": {
+              "detail": { "contentMediaType": "application/json", "contentSchema": { "$ref": "#/$defs/recipient_transcripts" } }
+            }
+          }
+        }
+      ]
     },
     "event_common": {
       "type": "object",
@@ -1178,7 +1253,11 @@
             "properties": {
               "group": { "type": "string" },
               "alert": { "type": "string", "minLength": 1 },
-              "status": { "enum": ["served", "not_served"] },
+              "status": {
+                "$comment": "not_run: every series the rule reads belongs to a program the run file does not start, so no rules file Prometheus loads holds it.",
+                "enum": ["served", "not_served", "not_run"]
+              },
+              "program": { "type": "string", "minLength": 1 },
               "missing_series": { "type": "array", "items": { "type": "string" } },
               "transitions": {
                 "type": "array",

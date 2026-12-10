@@ -29,9 +29,10 @@ import (
 // release (fetch_prometheus.go) that scrapes the run's programs at production's intervals and
 // evaluates the alert rules of the harness's own checkout, rendered by packages/envoy/alertrules.
 // The harness reads Prometheus's answers about its alerts, rules and targets as they are; it
-// counts nothing itself. A rule that reads a series no program of the run serves at the start is
-// reported not_served with the series it lacks, which the judge passes only for a build with
-// before_counters: true (job.not-served).
+// counts nothing itself. A rule whose every series belongs to a program the run file does not
+// start (seriesProgram) is not_run: Prometheus never loads it. Of the rules it evaluates, one that
+// reads a series no program of the run serves at the start is reported not_served with the series
+// it lacks, which the judge passes only for a build with before_counters: true (job.not-served).
 
 // The production intervals: the probe is scraped every 10 s, the listener and Dispatch every
 // 60 s, and the rules are evaluated every 30 s (the rules' own tests, packages/envoy/alerts/check,
@@ -94,7 +95,11 @@ const (
 const (
 	ruleServed    = "served"
 	ruleNotServed = "not_served"
+	ruleNotRun    = "not_run"
 )
+
+// probeSeriesPrefix begins the name of each series the probe serves (seriesProgram).
+const probeSeriesPrefix = "envoy_probe_"
 
 // ScrapeTarget is one program generation the evaluator scrapes: its program (listener, dispatch
 // or probe), its instance id, and the host:port that answers its /metrics. Started is whether the
@@ -119,7 +124,8 @@ type EvaluatorConfig struct {
 	WorkDir string
 	// Prometheus is the server FetchPrometheus extracted.
 	Prometheus FetchedPrometheus
-	// Targets are the run's program generations.
+	// Targets are the run's program generations. Their programs are the programs the run file
+	// starts, which decide each not_run rule.
 	Targets []ScrapeTarget
 	// Overrides are the run file's rule_overrides, none by default.
 	Overrides []RuleOverride
@@ -175,13 +181,15 @@ type RuleOverrideUsed struct {
 
 // EvaluatorRule is one rule of the render: its group and alert, its expression and the series it
 // reads, whether the run's programs serve each of them (status, and missing_series where not),
-// Prometheus's last health and error of it, and each change of its state.
+// Prometheus's last health and error of it, and each change of its state. A not_run rule names in
+// Program the program its series need, which the run file does not start.
 type EvaluatorRule struct {
 	Group         string           `json:"group"`
 	Alert         string           `json:"alert"`
 	Expr          string           `json:"expr"`
 	Series        []string         `json:"series"`
 	Status        string           `json:"status"`
+	Program       string           `json:"program,omitempty"`
 	MissingSeries []string         `json:"missing_series"`
 	Health        string           `json:"health"`
 	LastError     string           `json:"last_error"`
@@ -196,12 +204,14 @@ type RuleTransition struct {
 	ReadAt time.Time `json:"read_at"`
 }
 
-// MetricsAtStart is one /metrics answer Start read.
+// MetricsAtStart is one /metrics answer Start read: its status, 200, or 404 from a build that
+// serves no /metrics and so no series, and the SHA-256, size and bytes of a 200's body.
 type MetricsAtStart struct {
 	Program    string    `json:"program"`
 	InstanceID string    `json:"instance_id"`
 	Address    string    `json:"address"`
 	ReadAt     time.Time `json:"read_at"`
+	Status     int       `json:"status"`
 	SHA256     string    `json:"sha256"`
 	Bytes      int       `json:"bytes"`
 	Body       []byte    `json:"-"`
@@ -278,8 +288,9 @@ type ruleObservation struct {
 }
 
 // NewEvaluator renders the rules of cfg.Checkout's packages/envoy/alerts/delivery.rules.yaml with
-// the run's overrides, and writes the render and Prometheus's configuration under
-// cfg.WorkDir/evaluator. It starts nothing.
+// the run's overrides, marks not_run each rule whose every series belongs to a program none of
+// cfg.Targets is, and writes under cfg.WorkDir/evaluator the render of the other rules, the file
+// Prometheus loads, and Prometheus's configuration. It starts nothing.
 func NewEvaluator(cfg EvaluatorConfig) (*Evaluator, error) {
 	if cfg.Checkout == "" || cfg.WorkDir == "" {
 		return nil, errors.New("evaluator: a checkout and a work directory are required")
@@ -309,15 +320,27 @@ func NewEvaluator(cfg EvaluatorConfig) (*Evaluator, error) {
 		return nil, err
 	}
 	e.overrides = overrides
-	if e.rendered, err = group.Marshal(); err != nil {
-		return nil, fmt.Errorf("evaluator: %w", err)
+	// The run file's programs: a rule none of whose series they serve is not_run, and loaded nowhere.
+	started := map[string]bool{}
+	for _, t := range cfg.Targets {
+		started[t.Program] = true
 	}
+	evaluated := alertrules.Group{Name: group.Name, Rules: []alertrules.AlertingRule{}}
 	for _, r := range group.Rules {
 		series, err := ruleSeries(r.Expr)
 		if err != nil {
 			return nil, fmt.Errorf("evaluator: rule %s: %w", r.Alert, err)
 		}
-		e.rules = append(e.rules, EvaluatorRule{Group: group.Name, Alert: r.Alert, Expr: r.Expr, Series: nonNilSlice(series), MissingSeries: []string{}})
+		rule := EvaluatorRule{Group: group.Name, Alert: r.Alert, Expr: r.Expr, Series: nonNilSlice(series), MissingSeries: []string{}}
+		if programs := rulePrograms(series); len(programs) > 0 && !slices.ContainsFunc(programs, func(p string) bool { return started[p] }) {
+			rule.Status, rule.Program = ruleNotRun, strings.Join(programs, ",")
+		} else {
+			evaluated.Rules = append(evaluated.Rules, r)
+		}
+		e.rules = append(e.rules, rule)
+	}
+	if e.rendered, err = evaluated.Marshal(); err != nil {
+		return nil, fmt.Errorf("evaluator: %w", err)
 	}
 	config, err := prometheusConfig(cfg.Targets, e.rulesPath)
 	if err != nil {
@@ -469,9 +492,9 @@ func (e *Evaluator) HarnessRules() *HarnessRules {
 	return &HarnessRules{Source: rulesSourcePath, Rendered: e.rulesPath, RenderedSHA256: sha256Hex(e.rendered)}
 }
 
-// Start reads the /metrics of each started target once and reports each rule that reads a series
-// none of those answers serves as not_served; then it starts Prometheus as a child of the attempt
-// and waits for its /-/ready.
+// Start reads the /metrics of each started target once and reports each rule it evaluates that
+// reads a series none of those answers serves as not_served, a target that answers 404 serving
+// none; then it starts Prometheus as a child of the attempt and waits for its /-/ready.
 func (e *Evaluator) Start(ctx context.Context) error {
 	switch {
 	case e.child != nil:
@@ -496,8 +519,9 @@ func (e *Evaluator) Start(ctx context.Context) error {
 	return e.waitReady(ctx)
 }
 
-// readMetricsAtStart reads the /metrics of each started target and sets each rule's status from
-// the union of the series they serve.
+// readMetricsAtStart reads the /metrics of each started target and sets the status of each rule
+// that is not not_run from the union of the series they serve. A target that answers 404 serves
+// no /metrics, so no series, as the route probe records it; any other answer but 200 fails.
 func (e *Evaluator) readMetricsAtStart(ctx context.Context) error {
 	served := map[string]bool{}
 	var reads []MetricsAtStart
@@ -505,17 +529,23 @@ func (e *Evaluator) readMetricsAtStart(ctx context.Context) error {
 		if !t.Started {
 			continue
 		}
-		readAt := time.Now().UTC()
+		read := MetricsAtStart{Program: t.Program, InstanceID: t.InstanceID, Address: t.Address, ReadAt: time.Now().UTC(), Status: http.StatusOK}
 		body, err := e.get(ctx, "http://"+t.Address+metricsPath)
-		if err != nil {
+		var refused *statusError
+		switch {
+		case errors.As(err, &refused) && refused.code == http.StatusNotFound:
+			read.Status = refused.code
+		case err != nil:
 			return fmt.Errorf("evaluator: the /metrics of %s: %w", t.InstanceID, err)
+		default:
+			names, err := servedSeriesOf(body)
+			if err != nil {
+				return fmt.Errorf("evaluator: the /metrics of %s: %w", t.InstanceID, err)
+			}
+			maps.Copy(served, names)
+			read.SHA256, read.Bytes, read.Body = sha256Hex(body), len(body), body
 		}
-		names, err := servedSeriesOf(body)
-		if err != nil {
-			return fmt.Errorf("evaluator: the /metrics of %s: %w", t.InstanceID, err)
-		}
-		maps.Copy(served, names)
-		reads = append(reads, MetricsAtStart{Program: t.Program, InstanceID: t.InstanceID, Address: t.Address, ReadAt: readAt, SHA256: sha256Hex(body), Bytes: len(body), Body: body})
+		reads = append(reads, read)
 	}
 	if len(reads) == 0 {
 		return errors.New("evaluator: no target is started, so no /metrics shows which series the builds serve")
@@ -524,9 +554,31 @@ func (e *Evaluator) readMetricsAtStart(ctx context.Context) error {
 	defer e.mu.Unlock()
 	e.metrics = reads
 	for i := range e.rules {
-		e.rules[i].Status, e.rules[i].MissingSeries = ruleStatus(e.rules[i].Series, served)
+		if e.rules[i].Status != ruleNotRun {
+			e.rules[i].Status, e.rules[i].MissingSeries = ruleStatus(e.rules[i].Series, served)
+		}
 	}
 	return nil
+}
+
+// seriesProgram is the program that serves a series the rules read, by a fixed map of the rules
+// file's series: the probe serves each envoy_probe_* series, the listener every other. The run
+// file's programs and this map alone make a rule not_run, never a scrape.
+func seriesProgram(series string) string {
+	if strings.HasPrefix(series, probeSeriesPrefix) {
+		return scrapeProbe
+	}
+	return programListener
+}
+
+// rulePrograms is each program that serves one of series (seriesProgram), sorted and each once.
+func rulePrograms(series []string) []string {
+	programs := make([]string, 0, len(series))
+	for _, s := range series {
+		programs = append(programs, seriesProgram(s))
+	}
+	slices.Sort(programs)
+	return slices.Compact(programs)
 }
 
 // ruleStatus is served where served holds each of series, and otherwise not_served with the
@@ -640,7 +692,7 @@ func (e *Evaluator) readOnce(ctx context.Context) error {
 	return err
 }
 
-// get answers the body of a GET of url, refusing any status but 200.
+// get answers the body of a GET of url, refusing any status but 200 with a *statusError.
 func (e *Evaluator) get(ctx context.Context, url string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -658,9 +710,19 @@ func (e *Evaluator) get(ctx context.Context, url string) ([]byte, error) {
 	case len(body) > maxEvaluatorAnswer:
 		return nil, fmt.Errorf("GET %s answered more than %d bytes", url, maxEvaluatorAnswer)
 	case resp.StatusCode != http.StatusOK:
-		return nil, fmt.Errorf("GET %s answered %s", url, resp.Status)
+		return nil, &statusError{url: url, status: resp.Status, code: resp.StatusCode}
 	}
 	return body, nil
+}
+
+// statusError is a GET answered with a status other than 200.
+type statusError struct {
+	url, status string
+	code        int
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("GET %s answered %s", e.url, e.status)
 }
 
 // observeAlerts records each instance of an alerts answer, and each state it is in that it was
@@ -751,8 +813,9 @@ func (e *Evaluator) Stop(ctx context.Context) error {
 	return nil
 }
 
-// Record is the `evaluator` section as it stands: a copy that later reads leave alone. A rule's
-// status is set once Start has read the targets' /metrics.
+// Record is the `evaluator` section as it stands: a copy that later reads leave alone. A not_run
+// rule's status is set by NewEvaluator, every other rule's once Start has read the targets'
+// /metrics.
 func (e *Evaluator) Record() EvaluatorRecord {
 	e.mu.Lock()
 	defer e.mu.Unlock()

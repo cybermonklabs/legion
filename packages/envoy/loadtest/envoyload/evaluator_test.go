@@ -155,20 +155,24 @@ func TestTheEvaluatorScrapesAtTheProductionIntervals(t *testing.T) {
 }
 
 // TestTheEvaluatorRendersTheRulesAtTheHarnessCommit renders this checkout's
-// packages/envoy/alerts/delivery.rules.yaml through alertrules: with no override the render is the
-// committed production render byte for byte, and an override of one alert changes that alert's
-// line alone and is listed in the record.
+// packages/envoy/alerts/delivery.rules.yaml through alertrules for a run that starts the listener
+// and the probe, so that it evaluates every rule: with no override the render is the committed
+// production render byte for byte, and an override of one alert changes that alert's line alone
+// and is listed in the record.
 func TestTheEvaluatorRendersTheRulesAtTheHarnessCommit(t *testing.T) {
 	t.Parallel()
 	committed, err := os.ReadFile(filepath.Join(harnessCheckout(t), filepath.FromSlash(rulesCommittedPath)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	listener := []ScrapeTarget{{Program: programListener, InstanceID: "machine-0-a", Address: "127.0.0.1:18080", Started: true}}
+	targets := []ScrapeTarget{
+		{Program: programListener, InstanceID: "machine-0-a", Address: "127.0.0.1:18080", Started: true},
+		{Program: scrapeProbe, InstanceID: "probe-a", Address: "127.0.0.1:18095", Started: true},
+	}
 
 	t.Run("with no override the render is the committed one", func(t *testing.T) {
 		t.Parallel()
-		e := testEvaluator(t, EvaluatorConfig{Targets: listener})
+		e := testEvaluator(t, EvaluatorConfig{Targets: targets})
 		rendered, err := os.ReadFile(e.rulesPath)
 		if err != nil {
 			t.Fatal(err)
@@ -204,10 +208,10 @@ func TestTheEvaluatorRendersTheRulesAtTheHarnessCommit(t *testing.T) {
 
 	t.Run("an override changes its rule alone and is listed", func(t *testing.T) {
 		t.Parallel()
-		production := testEvaluator(t, EvaluatorConfig{Targets: listener}).Record().Rules[0]
+		production := testEvaluator(t, EvaluatorConfig{Targets: targets}).Record().Rules[0]
 		// An expression that always holds, as a control that makes the alert fire would write.
 		override := RuleOverride{Alert: production.Alert, Expr: "vector(1)"}
-		e := testEvaluator(t, EvaluatorConfig{Targets: listener, Overrides: []RuleOverride{override}})
+		e := testEvaluator(t, EvaluatorConfig{Targets: targets, Overrides: []RuleOverride{override}})
 		rendered, err := os.ReadFile(e.rulesPath)
 		if err != nil {
 			t.Fatal(err)
@@ -239,7 +243,7 @@ func TestTheEvaluatorRendersTheRulesAtTheHarnessCommit(t *testing.T) {
 
 	t.Run("an override of an alert the file does not have is refused", func(t *testing.T) {
 		t.Parallel()
-		_, err := NewEvaluator(EvaluatorConfig{Checkout: harnessCheckout(t), WorkDir: t.TempDir(), Targets: listener, Overrides: []RuleOverride{{Alert: "envoy_no_such_alert", For: "1m"}}})
+		_, err := NewEvaluator(EvaluatorConfig{Checkout: harnessCheckout(t), WorkDir: t.TempDir(), Targets: targets, Overrides: []RuleOverride{{Alert: "envoy_no_such_alert", For: "1m"}}})
 		if err == nil || !strings.Contains(err.Error(), "envoy_no_such_alert") {
 			t.Errorf("an override of an unknown alert answered %v; want a refusal naming it", err)
 		}
@@ -415,8 +419,10 @@ func editedAnswer(t *testing.T, answer []byte, edit func(data map[string]any)) [
 // registration and consumer series of the delivery change, so each of the three rules reading
 // them is not_served, naming the series it lacks, and no alert of them is recorded; the head
 // listener's (evaluator-head.metrics) serves them. The probe's served series are the list its own
-// package commits (cmd/envoy-probe/testdata/served-series.txt), and a run with no probe reports
-// the probe's two rules not_served.
+// package commits (cmd/envoy-probe/testdata/served-series.txt). A run with no probe reports the
+// probe's two rules not_run, for the probe, from its targets before any read, and the rules file
+// Prometheus loads holds neither. A listener series the head lacks still makes its rule
+// not_served, and a listener that answers /metrics with 404 serves none of its series.
 func TestTheEvaluatorReportsARuleOfAnOlderBuildAsNotServed(t *testing.T) {
 	t.Parallel()
 	probe, err := os.ReadFile(filepath.Join("..", "..", "cmd", "envoy-probe", "testdata", "served-series.txt"))
@@ -433,12 +439,18 @@ func TestTheEvaluatorReportsARuleOfAnOlderBuildAsNotServed(t *testing.T) {
 		"envoy_probe_delivery_overdue": {"envoy_probe_overdue_messages_total"},
 		"envoy_probe_stopped":          {"envoy_probe_last_send_timestamp_seconds"},
 	}
-	// started reads the /metrics of a listener, Dispatch and, where probe is not nil, the probe,
-	// each answered by a server of its own, as Start reads them.
+	allRules := []string{"envoy_registration_refused", "envoy_session_without_consumer", "envoy_session_consumer_restart", "envoy_probe_delivery_overdue", "envoy_probe_stopped"}
+	// started reads the /metrics of a listener (one that answers 404 where listener is nil),
+	// Dispatch and, where probe is not nil, the probe, each answered by a server of its own, as
+	// Start reads them.
 	started := func(t *testing.T, listener, probe []byte) *Evaluator {
 		t.Helper()
+		listenerAddress := notFoundServer(t)
+		if listener != nil {
+			listenerAddress = metricsServer(t, listener)
+		}
 		targets := []ScrapeTarget{
-			{Program: programListener, InstanceID: "machine-0-a", Address: metricsServer(t, listener), Started: true},
+			{Program: programListener, InstanceID: "machine-0-a", Address: listenerAddress, Started: true},
 			// A later generation: scraped once it runs, and never read at the start.
 			{Program: programListener, InstanceID: "machine-0-b", Address: "127.0.0.1:18082"},
 			{Program: programDispatch, InstanceID: "dispatch-a", Address: metricsServer(t, dispatch), Started: true},
@@ -455,7 +467,9 @@ func TestTheEvaluatorReportsARuleOfAnOlderBuildAsNotServed(t *testing.T) {
 		}
 		return e
 	}
-	requireStatuses := func(t *testing.T, rec EvaluatorRecord, notServed map[string][]string) {
+	// requireStatuses holds each rule to not_served with the series notServed names for it, to
+	// not_run for the program notRun names for it, and to served otherwise.
+	requireStatuses := func(t *testing.T, rec EvaluatorRecord, notServed map[string][]string, notRun map[string]string) {
 		t.Helper()
 		if len(rec.Rules) != len(listenerRules)+len(probeRules) {
 			t.Fatalf("the record holds %d rules; want %d", len(rec.Rules), len(listenerRules)+len(probeRules))
@@ -469,11 +483,17 @@ func TestTheEvaluatorReportsARuleOfAnOlderBuildAsNotServed(t *testing.T) {
 				t.Errorf("rule %s reads the series %v; want %v", r.Alert, r.Series, want)
 			}
 			missing, lacks := notServed[r.Alert]
+			program, skipped := notRun[r.Alert]
 			switch {
+			case skipped && (r.Status != ruleNotRun || r.Program != program || r.MissingSeries == nil || len(r.MissingSeries) != 0):
+				t.Errorf("rule %s is %s for the program %q, missing %#v; want not_run for %s, missing none", r.Alert, r.Status, r.Program, r.MissingSeries, program)
 			case lacks && (r.Status != ruleNotServed || !slices.Equal(r.MissingSeries, missing)):
 				t.Errorf("rule %s is %s, missing %v; want not_served, missing %v", r.Alert, r.Status, r.MissingSeries, missing)
-			case !lacks && (r.Status != ruleServed || r.MissingSeries == nil || len(r.MissingSeries) != 0):
+			case !lacks && !skipped && (r.Status != ruleServed || r.MissingSeries == nil || len(r.MissingSeries) != 0):
 				t.Errorf("rule %s is %s, missing %#v; want served, missing none", r.Alert, r.Status, r.MissingSeries)
+			}
+			if !skipped && r.Program != "" {
+				t.Errorf("rule %s is %s and names the program %q; only a not_run rule names one", r.Alert, r.Status, r.Program)
 			}
 			if len(r.Transitions) != 0 {
 				t.Errorf("rule %s has the transitions %+v; want none, no alert", r.Alert, r.Transitions)
@@ -485,21 +505,71 @@ func TestTheEvaluatorReportsARuleOfAnOlderBuildAsNotServed(t *testing.T) {
 		t.Parallel()
 		baseline := capturedBytes(t, "evaluator-baseline-9c715778.metrics")
 		rec := started(t, baseline, probe).Record()
-		requireStatuses(t, rec, listenerRules)
-		if rec.MetricsAtStart[0].SHA256 != sha256Hex(baseline) || rec.MetricsAtStart[0].InstanceID != "machine-0-a" || !bytes.Equal(rec.MetricsAtStart[0].Body, baseline) {
-			t.Errorf("the record keeps the listener's /metrics as %+v; want its bytes and their SHA-256", rec.MetricsAtStart[0])
+		requireStatuses(t, rec, listenerRules, nil)
+		if m := rec.MetricsAtStart[0]; m.SHA256 != sha256Hex(baseline) || m.InstanceID != "machine-0-a" || m.Status != http.StatusOK || !bytes.Equal(m.Body, baseline) {
+			t.Errorf("the record keeps the listener's /metrics as %+v; want status 200, its bytes and their SHA-256", m)
 		}
 		requireEvaluatorSchema(t, rec)
 	})
 
 	t.Run("the head listener serves them", func(t *testing.T) {
 		t.Parallel()
-		requireStatuses(t, started(t, capturedBytes(t, "evaluator-head.metrics"), probe).Record(), nil)
+		e := started(t, capturedBytes(t, "evaluator-head.metrics"), probe)
+		requireStatuses(t, e.Record(), nil, nil)
+		requireRendered(t, e, allRules...)
 	})
 
-	t.Run("a run with no probe serves none of the probe's series", func(t *testing.T) {
+	t.Run("a run with no probe runs none of the probe's rules", func(t *testing.T) {
 		t.Parallel()
-		requireStatuses(t, started(t, capturedBytes(t, "evaluator-head.metrics"), nil).Record(), probeRules)
+		notRun := map[string]string{"envoy_probe_delivery_overdue": scrapeProbe, "envoy_probe_stopped": scrapeProbe}
+		// The run's programs decide it before any /metrics is read.
+		unread := testEvaluator(t, EvaluatorConfig{Targets: []ScrapeTarget{{Program: programListener, InstanceID: "machine-0-a", Address: "127.0.0.1:18080", Started: true}}})
+		for _, r := range unread.Record().Rules {
+			if want := notRun[r.Alert]; r.Program != want || (want != "") != (r.Status == ruleNotRun) {
+				t.Errorf("before any read, rule %s is %q for the program %q; want not_run for the probe's rules alone", r.Alert, r.Status, r.Program)
+			}
+		}
+		e := started(t, capturedBytes(t, "evaluator-head.metrics"), nil)
+		rec := e.Record()
+		requireStatuses(t, rec, nil, notRun)
+		requireRendered(t, e, "envoy_registration_refused", "envoy_session_without_consumer", "envoy_session_consumer_restart")
+		requireEvaluatorSchema(t, rec)
+	})
+
+	t.Run("a listener series the head lacks makes its rule not_served", func(t *testing.T) {
+		t.Parallel()
+		head := capturedBytes(t, "evaluator-head.metrics")
+		var lacking []byte
+		for _, line := range bytes.SplitAfter(head, []byte("\n")) {
+			if !bytes.Contains(line, []byte("envoy_sessions_without_consumer")) {
+				lacking = append(lacking, line...)
+			}
+		}
+		if bytes.Equal(lacking, head) {
+			t.Fatal("evaluator-head.metrics serves no envoy_sessions_without_consumer to take away")
+		}
+		e := started(t, lacking, probe)
+		requireStatuses(t, e.Record(), map[string][]string{"envoy_session_without_consumer": {"envoy_sessions_without_consumer"}}, nil)
+		requireRendered(t, e, allRules...)
+	})
+
+	t.Run("a listener that answers /metrics with 404 serves none of its series", func(t *testing.T) {
+		t.Parallel()
+		rec := started(t, nil, probe).Record()
+		requireStatuses(t, rec, listenerRules, nil)
+		if m := rec.MetricsAtStart[0]; m.InstanceID != "machine-0-a" || m.Status != http.StatusNotFound || m.Body != nil || m.Bytes != 0 || m.SHA256 != "" {
+			t.Errorf("the record keeps the listener's 404 as %+v; want status 404 and no body", m)
+		}
+		requireEvaluatorSchema(t, rec)
+		// Any other answer but 200 fails the start.
+		failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		}))
+		t.Cleanup(failing.Close)
+		e := testEvaluator(t, EvaluatorConfig{Targets: []ScrapeTarget{{Program: programListener, InstanceID: "machine-0-a", Address: strings.TrimPrefix(failing.URL, "http://"), Started: true}}})
+		if err := e.readMetricsAtStart(t.Context()); err == nil || !strings.Contains(err.Error(), "503") {
+			t.Errorf("a /metrics answered 503 read as %v; want the start refused, naming the status", err)
+		}
 	})
 
 	t.Run("a scan of an expression names each series it reads", func(t *testing.T) {
@@ -548,6 +618,191 @@ func metricsServer(t *testing.T, body []byte) string {
 	}))
 	t.Cleanup(server.Close)
 	return strings.TrimPrefix(server.URL, "http://")
+}
+
+// notFoundServer answers every request 404, as a build that serves no /metrics does, and is the
+// address of its listener.
+func notFoundServer(t *testing.T) string {
+	t.Helper()
+	server := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(server.Close)
+	return strings.TrimPrefix(server.URL, "http://")
+}
+
+// loadedAlerts is each alert of the rules file at path, in order, and the file's bytes.
+func loadedAlerts(t *testing.T, path string) ([]string, []byte) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Groups []struct {
+			Rules []struct {
+				Alert string `yaml:"alert"`
+			} `yaml:"rules"`
+		} `yaml:"groups"`
+	}
+	if err := yaml.Unmarshal(data, &file); err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	var alerts []string
+	for _, g := range file.Groups {
+		for _, r := range g.Rules {
+			alerts = append(alerts, r.Alert)
+		}
+	}
+	return alerts, data
+}
+
+// requireRendered holds the rules file Prometheus loads, the one file its configuration names,
+// to the alerts want, in order, and the harness's identity to that file's digest.
+func requireRendered(t *testing.T, e *Evaluator, want ...string) {
+	t.Helper()
+	alerts, data := loadedAlerts(t, e.rulesPath)
+	if !slices.Equal(alerts, want) {
+		t.Errorf("the rules file Prometheus loads holds %v; want %v", alerts, want)
+	}
+	if got := e.HarnessRules().RenderedSHA256; got != sha256Hex(data) {
+		t.Errorf("the harness's identity names the render %s; want the digest of the file Prometheus loads, %s", got, sha256Hex(data))
+	}
+	config, err := os.ReadFile(e.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c struct {
+		RuleFiles []string `yaml:"rule_files"`
+	}
+	if err := yaml.Unmarshal(config, &c); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(c.RuleFiles, []string{e.rulesPath}) {
+		t.Errorf("Prometheus loads the rules files %v; want the render %s alone", c.RuleFiles, e.rulesPath)
+	}
+}
+
+// fakePrometheusVersion is the release of the fake Prometheus an in-process run fetches.
+const fakePrometheusVersion = "3.16.0"
+
+// fakeEvaluatorRuntime sets in options the rule evaluator's boundaries for an in-process run,
+// which reaches no network: a checkout holding this checkout's alert rules beside a promtool row
+// whose digest is a fake release's; the fetch of that release, whose prometheus is a /bin/sh
+// loop that exits 0 at SIGTERM; and the address of a Prometheus API that is ready at once and
+// answers no alert, rule or target.
+func fakeEvaluatorRuntime(t *testing.T, options *WorkloadRuntimeOptions) {
+	t.Helper()
+	script := []byte("#!/bin/sh\ntrap 'exit 0' TERM\nwhile :; do sleep 0.05; done\n")
+	archive := fakeReleaseArchive(t, []archiveMember{{name: "prometheus-" + fakePrometheusVersion + ".linux-amd64/prometheus", data: script}})
+	checkout := testCIToolsCheckout(t, fakePrometheusVersion, sha256Hex(archive))
+	rules, err := os.ReadFile(filepath.Join(harnessCheckout(t), filepath.FromSlash(rulesSourcePath)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(checkout, filepath.FromSlash(rulesSourcePath))
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, rules, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	answers := map[string]string{
+		evaluatorReadyPath:   "Prometheus Server is Ready.\n",
+		evaluatorAlertsPath:  `{"status":"success","data":{"alerts":[]}}`,
+		evaluatorRulesPath:   `{"status":"success","data":{"groups":[]}}`,
+		evaluatorTargetsPath: `{"status":"success","data":{"activeTargets":[],"droppedTargets":[]}}`,
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		answer, ok := answers[r.URL.Path]
+		if r.Method != http.MethodGet || !ok {
+			t.Errorf("%s %s: the fake Prometheus answers the evaluator's reads alone", r.Method, r.URL)
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(answer))
+	}))
+	t.Cleanup(server.Close)
+	var fetched []string
+	options.HarnessCheckout = checkout
+	options.PrometheusFetch = fakeArchiveFetch(&fetched, archive)
+	options.PrometheusAddress = strings.TrimPrefix(server.URL, "http://")
+}
+
+// TestTheEvaluatorOfALoadRunLandsInItsRecord runs a load attempt on the in-process stubs, whose
+// listeners answer the head listener's /metrics (evaluator-head.metrics), with a fake Prometheus
+// (fakeEvaluatorRuntime). The run record's evaluator section holds every rule of the file: the
+// listener's served, and the probe's not_run for the probe, which the run does not start. It
+// holds each listener's /metrics read at the start, stored as metrics/<instance id>-0.prom, and
+// Prometheus's reads. The harness's identity names the rules file Prometheus loaded, which holds
+// no probe rule, and the release the checkout's promtool row pins. Prometheus ran as a child of
+// the attempt and exited 0 at its stop.
+func TestTheEvaluatorOfALoadRunLandsInItsRecord(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	run := newWorkloadTestRun(ctx, t, nil)
+	head := capturedBytes(t, "evaluator-head.metrics")
+	run.rig.metrics = head
+	end := run.run(ctx, t, "load-evaluator")
+	if end.Status != StatusComplete || len(end.Failures) != 0 {
+		t.Fatalf("end: status=%s failures=%+v", end.Status, end.Failures)
+	}
+	var rec EvaluatorRecord
+	if err := json.Unmarshal(end.Evaluator, &rec); err != nil {
+		t.Fatalf("the record's evaluator does not read: %v (%s)", err, end.Evaluator)
+	}
+	requireEvaluatorSchema(t, rec)
+	listenerRules := []string{"envoy_registration_refused", "envoy_session_without_consumer", "envoy_session_consumer_restart"}
+	var alerts []string
+	for _, r := range rec.Rules {
+		alerts = append(alerts, r.Alert)
+		want, program := ruleServed, ""
+		if !slices.Contains(listenerRules, r.Alert) {
+			want, program = ruleNotRun, scrapeProbe
+		}
+		if r.Status != want || r.Program != program {
+			t.Errorf("rule %s is %s for the program %q; want %s for %q", r.Alert, r.Status, r.Program, want, program)
+		}
+	}
+	if want := append(slices.Clone(listenerRules), "envoy_probe_delivery_overdue", "envoy_probe_stopped"); !slices.Equal(alerts, want) {
+		t.Errorf("the record's rules are %v; want every rule of the file, %v", alerts, want)
+	}
+	if len(rec.MetricsAtStart) != 2 {
+		t.Fatalf("the record holds the start's /metrics reads %+v; want one of each listener", rec.MetricsAtStart)
+	}
+	for i, id := range []string{"listener-0", "listener-1"} {
+		if m := rec.MetricsAtStart[i]; m.Program != programListener || m.InstanceID != id || m.Status != http.StatusOK || m.SHA256 != sha256Hex(head) || m.Bytes != len(head) {
+			t.Errorf("the start's read %d is %+v; want %s's /metrics, status 200, of the head's digest", i, m, id)
+		}
+		stored, err := run.store.ReadObject(ctx, "metrics/"+id+"-0.prom", "")
+		if err != nil || !bytes.Equal(stored, head) {
+			t.Errorf("metrics/%s-0.prom holds %d bytes (%v); want the /metrics body read at the start", id, len(stored), err)
+		}
+	}
+	if rec.Reads < 2 || rec.ReadFailures != 0 {
+		t.Errorf("the record counts %d reads of Prometheus, %d failed (%+v); want one at the start and one at the stop at least, none failed", rec.Reads, rec.ReadFailures, rec.ReadErrors)
+	}
+	pin, err := ReadPrometheusPin(run.options.HarnessCheckout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := end.Harness.Prometheus; p == nil || *p != (HarnessPrometheus{Version: pin.Version, ArchiveSHA256: pin.Digest}) || rec.PrometheusVersion != pin.Version {
+		t.Errorf("the harness's identity names the Prometheus %+v, the evaluator %s; want the promtool row's %s, %s", p, rec.PrometheusVersion, pin.Version, pin.Digest)
+	}
+	rules := end.Harness.Rules
+	if rules == nil || rules.Source != rulesSourcePath || rules.Rendered != rec.RulesRendered {
+		t.Fatalf("the harness's identity names the rules %+v; want %s rendered at %s", rules, rulesSourcePath, rec.RulesRendered)
+	}
+	loaded, data := loadedAlerts(t, rules.Rendered)
+	if !slices.Equal(loaded, listenerRules) || rules.RenderedSHA256 != sha256Hex(data) {
+		t.Errorf("Prometheus loaded the rules %v of digest %s; want the listener's alone, of the identity's digest %s", loaded, sha256Hex(data), rules.RenderedSHA256)
+	}
+	i := slices.IndexFunc(end.ProcessOutput, func(o ProcessOutput) bool { return o.InstanceID == evaluatorInstanceID })
+	if i < 0 {
+		t.Fatalf("the attempt ran no Prometheus child: %+v", end.ProcessOutput)
+	}
+	if o := end.ProcessOutput[i]; o.Program != evaluatorProgram || len(o.Problems()) != 0 || o.WaitResult == nil || !o.WaitResult.Succeeded() {
+		t.Errorf("Prometheus's output is %+v; want it complete, and its exit 0 at the stop", o)
+	}
 }
 
 // requireEvaluatorSchema holds rec's JSON to the required fields and the status enum of

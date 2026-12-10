@@ -83,6 +83,14 @@ type WorkloadRuntimeOptions struct {
 	// the recorder's GCSAttemptStore with its client, where the Job writes its results.
 	CorpusClient *StorageClient
 	CorpusBucket string
+	// HarnessCheckout, PrometheusFetch and PrometheusAddress replace the rule evaluator's
+	// boundaries: the harness checkout's top, whose alert rules it renders and whose `promtool` row
+	// pins its Prometheus; the fetch of that release; and the loopback address Prometheus listens
+	// on. Empty is the top of RepoDir's git checkout, nil is FetchPrometheus's own HTTP client, and
+	// empty is the evaluator's default address.
+	HarnessCheckout   string
+	PrometheusFetch   ArchiveFetch
+	PrometheusAddress string
 }
 
 type workloadRuntimeKey struct{}
@@ -135,6 +143,7 @@ type loadWorkload struct {
 	audit          *workloadAudit
 	corpusDir      string
 	replay         *workloadReplay
+	evaluator      *workloadEvaluator
 
 	// mu guards answers. partMu orders the event parts: it guards part and is held for each
 	// WriteEventPart, an upload, so that no upload holds mu while a request waits to record its
@@ -1232,6 +1241,9 @@ func (w *loadWorkload) sections(cluster map[string]any) LoadSections {
 	if w.audit != nil && w.audit.engine != nil {
 		sections.Audit = workloadRaw(w.audit.engine.Record())
 	}
+	if w.evaluator != nil && w.evaluator.started {
+		sections.Evaluator = workloadRaw(w.evaluator.engine.Record())
+	}
 	if w.replay != nil {
 		sections.Replay = workloadRaw(w.replay)
 	}
@@ -1269,6 +1281,15 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 		return out, err
 	}
 	var err error
+	if err := w.prepareEvaluator(workCtx); err != nil {
+		return out, err
+	}
+	// A return before the run's end stops the evaluator as the run's end does.
+	defer func() {
+		stopCtx, cancelStop := context.WithTimeout(context.WithoutCancel(ctx), evaluatorStopBound)
+		defer cancelStop()
+		runErr = errors.Join(runErr, w.evaluator.stop(stopCtx))
+	}()
 	defer func() {
 		if w.conn != nil {
 			w.conn.Close()
@@ -1309,6 +1330,9 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 		}
 	}
 	if err := w.probe(workCtx); err != nil {
+		return out, err
+	}
+	if err := w.startEvaluator(workCtx); err != nil {
 		return out, err
 	}
 	if w.oc.Run.Dispatch {
@@ -1364,10 +1388,12 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 		return out, err
 	}
 	w.abandonSessions()
+	// The evaluator's last read and its stop come before the end stop ends the programs it scrapes.
+	evaluatorErr := w.evaluator.stop(workCtx)
 	if w.audit != nil {
-		return out, w.finishAudit(workCtx)
+		return out, errors.Join(evaluatorErr, w.finishAudit(workCtx))
 	}
-	return out, w.runEndStop(workCtx)
+	return out, errors.Join(evaluatorErr, w.runEndStop(workCtx))
 }
 
 // abandonSessions ends the run's session driver, once, and stops no session
@@ -1707,7 +1733,7 @@ func (s *workloadSessions) SetAnswerPolicy(id string, policy AnswerPolicy) error
 	return nil
 }
 
-func (s *workloadSessions) recordRegistrations() {
+func (s *workloadSessions) recordRegistrations() []RegistrationTranscript {
 	all := s.Registrations()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1715,6 +1741,7 @@ func (s *workloadSessions) recordRegistrations() {
 		s.work.tracker.RecordRegistration(registration.At, len(registration.Topics))
 	}
 	s.registrations = len(all)
+	return all
 }
 
 // spec is the running session id's spec.
@@ -2376,7 +2403,8 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		if ended.IsZero() {
 			ended = time.Now().UTC()
 		}
-		sessions.recordRegistrations()
+		registrations := sessions.recordRegistrations()
+		frames := sessions.Transcripts()
 		byKind := RegisteredEventMakers()
 		eventNames := []string{}
 		for _, record := range records {
@@ -2401,7 +2429,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			w.tracker.RecordEligibleRecipients(message.StreamSeq, w.ledger.EligibleRecipients(message).ByKind)
 		}
 		absent := sessions.absentSessions()
-		counts := (DeliveryAccounting{Registrations: sessions.Registrations()}).CountStorageToReceipt(stored, w.ledger, sessions.Transcripts(), absent)
+		counts := (DeliveryAccounting{Registrations: registrations}).CountStorageToReceipt(stored, w.ledger, frames, absent)
 		kvRates := map[string]float64{}
 		endCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		afterKV, kvErr := w.kvSequences(endCtx)
@@ -2455,6 +2483,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			"answers": w.answerSummary(rampEnd, ended), "kv_writes_per_s": kvRates,
 			"stream_bytes_read": bytesRead, "stream_bytes_per_delivered": StreamBytesPerDeliveredMessage(bytesRead, counts.Delivered),
 			"events": eventNames, "fault": fault, "session_stops": stops,
+			"registration_transcripts": registrations, "recipient_transcripts": frames,
 		})
 	}()
 	options := ScheduleRunOptions{Events: eventContext, StartConcurrency: workloadSessionConcurrency}
@@ -2912,6 +2941,97 @@ func (w *loadWorkload) runEndStop(ctx context.Context) error {
 		return err
 	}
 	return w.emit(ctx, "event", record)
+}
+
+// evaluatorStopBound bounds the evaluator's stop at a return before the run's end: Prometheus's
+// last read and its exit at SIGTERM.
+const evaluatorStopBound = 30 * time.Second
+
+// workloadEvaluator is the run's rule evaluator (evaluator.go) and the reads of its Prometheus,
+// which run on a goroutine of their own from the evaluator's start to its stop.
+type workloadEvaluator struct {
+	engine  *Evaluator
+	started bool
+	stopped bool
+	cancel  context.CancelFunc
+	read    chan error
+}
+
+// prepareEvaluator fetches the Prometheus release the harness checkout's `promtool` row pins,
+// writes the evaluator's render and configuration with a target for each program generation the
+// run starts (its first generation started) and the run file's rule_overrides, and records the
+// rules and the release in the harness's identity. It starts nothing.
+func (w *loadWorkload) prepareEvaluator(ctx context.Context) error {
+	checkout := w.opts.HarnessCheckout
+	if checkout == "" {
+		top, err := exec.CommandContext(ctx, "git", "-C", w.opts.RepoDir, "rev-parse", "--show-toplevel").Output()
+		if err != nil {
+			return fmt.Errorf("load workload: the harness checkout: %w", err)
+		}
+		checkout = strings.TrimSpace(string(top))
+	}
+	prometheus, err := FetchPrometheus(ctx, checkout, filepath.Join(w.oc.WorkDir, "prometheus", "prometheus"), w.opts.PrometheusFetch)
+	if err != nil {
+		return err
+	}
+	var targets []ScrapeTarget
+	for _, program := range w.oc.Run.Run.Programs {
+		if program.Program == programDispatch && !w.oc.Run.Dispatch {
+			continue
+		}
+		for i, generation := range program.Generations {
+			targets = append(targets, ScrapeTarget{Program: program.Program, InstanceID: generation.InstanceID, Address: generation.Address, Started: i == 0})
+		}
+	}
+	engine, err := NewEvaluator(EvaluatorConfig{
+		Checkout: checkout, WorkDir: w.oc.WorkDir, Prometheus: prometheus, Targets: targets,
+		Overrides: w.oc.Run.Run.RuleOverrides, Start: w.oc.Recorder.StartChild, HTTP: w.opts.HTTP,
+		Address: w.opts.PrometheusAddress,
+	})
+	if err != nil {
+		return err
+	}
+	w.evaluator = &workloadEvaluator{engine: engine}
+	w.oc.Recorder.Harness.Rules, w.oc.Recorder.Harness.Prometheus = engine.HarnessRules(), prometheus.Identity()
+	return nil
+}
+
+// startEvaluator starts the evaluator once the programs are up and their routes probed, stores
+// each /metrics body it read at the start as metrics/<instance id>-0.prom, and reads Prometheus's
+// answers on a goroutine of their own until the evaluator's stop.
+func (w *loadWorkload) startEvaluator(ctx context.Context) error {
+	e := w.evaluator
+	if err := e.engine.Start(ctx); err != nil {
+		return err
+	}
+	e.started = true
+	for _, m := range e.engine.Record().MetricsAtStart {
+		if m.Body == nil {
+			continue
+		}
+		if _, err := w.oc.Recorder.Store.InsertOnce(ctx, "metrics/"+m.InstanceID+"-0.prom", octetStream, m.Body); err != nil {
+			return err
+		}
+	}
+	readCtx, cancel := context.WithCancel(ctx)
+	e.cancel, e.read = cancel, make(chan error, 1)
+	go func() { e.read <- e.engine.Read(readCtx) }()
+	return nil
+}
+
+// stop ends the evaluator's reads, awaits their end and stops its Prometheus, once, answering the
+// reads' error joined with the stop's. It is nothing for a run that prepared no evaluator.
+func (e *workloadEvaluator) stop(ctx context.Context) error {
+	if e == nil || e.stopped {
+		return nil
+	}
+	e.stopped = true
+	var err error
+	if e.read != nil {
+		e.cancel()
+		err = <-e.read
+	}
+	return errors.Join(err, e.engine.Stop(ctx))
 }
 
 // programChildren are the processes of every program generation the run started.
