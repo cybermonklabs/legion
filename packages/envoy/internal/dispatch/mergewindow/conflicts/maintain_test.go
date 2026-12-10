@@ -66,17 +66,17 @@ func TestMaintenanceRollsTheSmallPacksAndKeepsTheLargeOne(t *testing.T) {
 	main := o.SHA("main")
 	// deep is main and 300 commits each on the one before, and tip the last of them; every commit
 	// here has main's tree.
-	commits := make([]mergewindowtest.ImportedCommit, 0, 307)
+	commits, parent := make([]mergewindowtest.ImportedCommit, 0, 307), main
 	for i := range 300 {
-		commits = append(commits, mergewindowtest.ImportedCommit{Parent: fmt.Sprintf("#%d", i-1), Message: fmt.Sprintf("deep %d", i)})
+		commits = append(commits, mergewindowtest.ImportedCommit{Parent: parent, Message: fmt.Sprintf("deep %d", i)})
+		parent = fmt.Sprintf("#%d", i)
 	}
-	commits[0].Parent = main
 	// Commits the clone fetches one by one after the deep one, each in a pack of its own.
 	for i := range 6 {
-		commits = append(commits, mergewindowtest.ImportedCommit{Parent: "#299", Message: fmt.Sprintf("later %d", i)})
+		commits = append(commits, mergewindowtest.ImportedCommit{Parent: parent, Message: fmt.Sprintf("later %d", i)})
 	}
 	// A commit the clone lacks until git fetches it after the pass.
-	commits = append(commits, mergewindowtest.ImportedCommit{Parent: "#299", Message: "fetched after the pass"})
+	commits = append(commits, mergewindowtest.ImportedCommit{Parent: parent, Message: "fetched after the pass"})
 	shas := o.Import(t, work, commits...)
 	deep := append([]string{main}, shas[:300]...)
 	tip := deep[len(deep)-1]

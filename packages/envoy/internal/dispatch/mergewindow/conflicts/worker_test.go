@@ -344,11 +344,11 @@ func TestWorkerFetchesOnlyWhatItLacks(t *testing.T) {
 	o := mergewindowtest.NewOrigin(t)
 	work := o.Clone(t)
 	// A chain of 200 commits on main, one tree, each pushed under a fixture ref.
-	links := make([]mergewindowtest.ImportedCommit, 200)
+	links, parent := make([]mergewindowtest.ImportedCommit, 200), o.SHA("main")
 	for i := range links {
-		links[i] = mergewindowtest.ImportedCommit{Parent: fmt.Sprintf("#%d", i-1), Message: fmt.Sprintf("chain %d", i)}
+		links[i] = mergewindowtest.ImportedCommit{Parent: parent, Message: fmt.Sprintf("chain %d", i)}
+		parent = fmt.Sprintf("#%d", i)
 	}
-	links[0].Parent = o.SHA("main")
 	chain := append([]string{o.SHA("main")}, o.Import(t, work, links...)...)
 	o.Push(t, work, chain[1:]...)
 	gitDir := t.TempDir()

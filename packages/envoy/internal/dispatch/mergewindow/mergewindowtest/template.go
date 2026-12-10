@@ -32,7 +32,9 @@ func Main(m *testing.M) int { return Run(m.Run) }
 // Run is Main for a package whose tests also need another harness's Main, which runs m.Run
 // itself: run runs the package's tests through that Main, and Run builds the origin before it
 // and removes it after, as Main does:
-// func TestMain(m *testing.M) { os.Exit(mergewindowtest.Run(func() int { return storetest.Main(m) })) }.
+// func TestMain(m *testing.M) { os.Exit(mergewindowtest.Run(func() int { return testnats.Main(m) })) }.
+// A package can as well give Main to the other harness's Run, as the merge window's own tests do:
+// os.Exit(storetest.Run(func() int { return mergewindowtest.Main(m) })).
 //
 // Before run it makes a directory of its own (os.MkdirTemp, under TMPDIR), runs
 // testdata/origin.sh into it as NewOrigin does where no Run built one, and clones the origin
@@ -90,7 +92,7 @@ func buildTemplate(dir string) (*originTemplate, error) {
 		return nil, fmt.Errorf("make the HOME of the template clone: %w", err)
 	}
 	o := &Origin{root: dir, home: home, shas: shas}
-	if err := o.clone(context.Background(), dir, filepath.Join(dir, "work")); err != nil {
+	if err := o.clone(context.Background(), filepath.Join(dir, "work")); err != nil {
 		return nil, fmt.Errorf("clone the template origin: %w", err)
 	}
 	return &originTemplate{dir: dir, shas: shas}, nil

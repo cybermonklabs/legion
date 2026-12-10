@@ -128,10 +128,9 @@ func (o *Origin) Serve(t testing.TB, repo string) {
 // built, it clones the origin.
 func (o *Origin) Clone(t testing.TB) string {
 	t.Helper()
-	parent := t.TempDir()
-	work := filepath.Join(parent, "work")
+	work := filepath.Join(t.TempDir(), "work")
 	if template == nil {
-		if err := o.clone(t.Context(), parent, work); err != nil {
+		if err := o.clone(t.Context(), work); err != nil {
 			t.Fatal(err)
 		}
 		return work
@@ -146,10 +145,10 @@ func (o *Origin) Clone(t testing.TB) string {
 	return work
 }
 
-// clone clones o/r of the origin into work, running in parent, with no worktree checked out,
-// then fetches every fixture ref into it (fetchFixtures).
-func (o *Origin) clone(ctx context.Context, parent, work string) error {
-	if err := o.try(ctx, parent, "clone", "--quiet", "--no-checkout", o.URL()+"/o/r.git", work); err != nil {
+// clone clones o/r of the origin into work, running in work's parent directory, with no worktree
+// checked out, then fetches every fixture ref into it (fetchFixtures).
+func (o *Origin) clone(ctx context.Context, work string) error {
+	if _, err := o.run(ctx, filepath.Dir(work), nil, "clone", "--quiet", "--no-checkout", o.URL()+"/o/r.git", work); err != nil {
 		return err
 	}
 	return o.fetchFixtures(ctx, work)
@@ -158,7 +157,8 @@ func (o *Origin) clone(ctx context.Context, parent, work string) error {
 // fetchFixtures fetches into work, a clone of o/r, every ref under refs/fixture/ of its origin,
 // where origin.sh and Push put each commit and which a clone's default refspec leaves out.
 func (o *Origin) fetchFixtures(ctx context.Context, work string) error {
-	return o.try(ctx, work, "fetch", "--quiet", "origin", "+refs/fixture/*:refs/fixture/*")
+	_, err := o.run(ctx, work, nil, "fetch", "--quiet", "origin", "+refs/fixture/*:refs/fixture/*")
+	return err
 }
 
 // Environment is the whole environment of the fixture's git commands: a HOME of the test's own,
@@ -185,26 +185,31 @@ func (o *Origin) Git(t testing.TB, dir string, args ...string) string {
 // GitWithEnv is Git with env added to the fixture's environment.
 func (o *Origin) GitWithEnv(t testing.TB, dir string, env []string, args ...string) string {
 	t.Helper()
-	out, err := o.command(t.Context(), dir, env, args...).CombinedOutput()
+	out, err := o.run(t.Context(), dir, env, args...)
 	if err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
+		t.Fatal(err)
 	}
-	return strings.TrimSpace(string(out))
+	return out
 }
 
-// try is Git answering the command's error, with its output, rather than failing a test, for a
-// caller with no test (Run) or one that fails it itself.
-func (o *Origin) try(ctx context.Context, dir string, args ...string) error {
-	if out, err := o.command(ctx, dir, nil, args...).CombinedOutput(); err != nil {
-		return fmt.Errorf("git %v: %v\n%s", args, err, out)
+// run is GitWithEnv answering the command's error, with its output, rather than failing a test,
+// for a caller with no test (Run) or one that fails it itself.
+func (o *Origin) run(ctx context.Context, dir string, env []string, args ...string) (string, error) {
+	out, err := o.command(ctx, dir, env, args...).CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("git %v: %v\n%s", args, err, out)
 	}
-	return nil
+	return strings.TrimSpace(string(out)), nil
 }
 
-// command is the git command GitWithEnv, try and Import run: git with the fixture's committer,
-// in dir, under the fixture's environment with env added.
+// committerName and committerEmail are the author and committer of every commit the fixture's
+// git makes (command) and of every commit Import writes.
+const committerName, committerEmail = "CI test", "ci-test@example.com"
+
+// command is the git command run and Import start: git with the fixture's committer, in dir,
+// under the fixture's environment with env added.
 func (o *Origin) command(ctx context.Context, dir string, env []string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "user.name=CI test", "-c", "user.email=ci-test@example.com"}, args...)...)
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "user.name=" + committerName, "-c", "user.email=" + committerEmail}, args...)...)
 	cmd.Dir = dir
 	cmd.Env = append(o.Environment(), env...)
 	return cmd
@@ -240,8 +245,8 @@ type ImportedCommit struct {
 	Files           map[string]string
 }
 
-// importCalls numbers the Import calls of the test binary, so that the refs one call writes are
-// never those of another on the same clone: fast-import refuses to move an existing ref to a
+// importCalls numbers the Import calls of the test binary, so that the ref one call writes is
+// never that of another on the same clone: fast-import refuses to move an existing ref to a
 // commit that does not descend from the one it names.
 var importCalls atomic.Int64
 
@@ -249,17 +254,19 @@ var importCalls atomic.Int64
 // several git commands for each commit, and answers their SHAs in order. Each commit has the
 // fixture's author and committer at the current second, as a commit Git makes has, its Message
 // ending in exactly one newline, as git commit-tree -m writes it, and each of its files mode
-// 100644, as Commit's writes give. fast-import commits on a ref, so each commit gets one of its
-// own under refs/imported/; work's worktree, index and HEAD stay as they are. Import pushes
-// nothing: Push sends the commits the origin must serve.
+// 100644, as Commit's writes give. fast-import commits on a ref, so the call's commits share one
+// of its own under refs/imported/, which ends at the last of them: a ref for each commit is a
+// file for each, about 0.2 s for 300 commits in a gVisor sandbox. work's worktree, index and HEAD
+// stay as they are. Import pushes nothing: Push sends the commits the origin must serve, each by
+// its SHA.
 //
 // It fails the test on a Parent #<i> that names no earlier commit of the call, on a path that
 // holds a newline or starts with a double quote, which fast-import would read as a quoted path,
 // and on a fast-import failure, with its output.
 func (o *Origin) Import(t testing.TB, work string, commits ...ImportedCommit) []string {
 	t.Helper()
-	call := importCalls.Add(1)
-	identity := fmt.Sprintf("CI test <ci-test@example.com> %d +0000", time.Now().Unix())
+	ref := fmt.Sprintf("refs/imported/%d", importCalls.Add(1))
+	identity := fmt.Sprintf("%s <%s> %d +0000", committerName, committerEmail, time.Now().Unix())
 	var stream bytes.Buffer
 	// data writes s in the exact-length form, which carries any bytes.
 	data := func(s string) { fmt.Fprintf(&stream, "data %d\n%s\n", len(s), s) }
@@ -272,7 +279,7 @@ func (o *Origin) Import(t testing.TB, work string, commits ...ImportedCommit) []
 			}
 			from = fmt.Sprintf(":%d", j+1)
 		}
-		fmt.Fprintf(&stream, "commit refs/imported/%d/%d\nmark :%d\nauthor %s\ncommitter %s\n", call, i, i+1, identity, identity)
+		fmt.Fprintf(&stream, "commit %s\nmark :%d\nauthor %s\ncommitter %s\n", ref, i+1, identity, identity)
 		data(strings.TrimRight(c.Message, "\n") + "\n")
 		fmt.Fprintf(&stream, "from %s\n", from)
 		for _, path := range slices.Sorted(maps.Keys(c.Files)) {
