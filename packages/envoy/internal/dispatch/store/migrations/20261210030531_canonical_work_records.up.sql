@@ -11,12 +11,7 @@
 -- This migration writes no graph row: each statement creates one of the seven tables or an
 -- index of a table it creates, and none reads or writes an existing row. The two supertags
 -- the work's and the operation's graph nodes carry are declared by
--- 20261209063000_graph_supertags_canonical_work, a type migration of its own: the census
--- admits a write of graph_tuples beside that table's question-map triggers only in a
--- migration whose every statement is a bounded write the census reads whole, and a create
--- table is none (cmd/dispatch/README.md, "Pre-deploy census"). That header says why the
--- type migration sorts below 20261209083726_primary_version_issue_lock_order; this one
--- defines no code and writes neither graph table, so it may sort above both, and the
+-- 20261209063000_graph_supertags_canonical_work, a type migration of its own. The
 -- server, which applies every pending migration before it serves, writes no canonical
 -- record before both have applied.
 --

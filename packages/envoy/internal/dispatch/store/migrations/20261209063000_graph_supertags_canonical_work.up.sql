@@ -11,35 +11,7 @@
 -- attribute node: the facts of a work and of an operation are value tuples their writer states.
 --
 -- The seven canonical tables are created by 20261210030531_canonical_work_records, and this file
--- holds the declarations alone. graph_tuples carries the question-map triggers of 20261203165025,
--- which are not on the census's reviewed list, and the census admits a write of graph_tuples beside
--- them only where it proves that none runs for the migration's writes. It proves that only where
--- every statement of the migration is a bounded insert into graph_tuples naming kind and to_kind as
--- bare constants, a bounded write of an ordinary table the database holds before the pending
--- migrations, or a set or reset of lock_timeout or statement_timeout (cmd/dispatch/README.md,
--- "Pre-deploy census"). A create table is none of them.
---
--- Prerequisites: apply the releases holding 20261125125703_btree_gin,
--- 20261129073743_pull_request_window_facts and 20261202010918_pull_request_link_reads first, and
--- a release holding 20261207134734_event_write_ids, as 20261208121500_graph_supertags_plan_task_issue
--- requires: the first three remove the census's size exemptions from later pending migrations, and
--- the last installs the question-revision triggers of 20261203165024 on graph_nodes and
--- 20261203165025 on graph_tuples, whose installed definitions the census reads.
---
--- It sorts below 20261209083726_primary_version_issue_lock_order on purpose, and a deployment can
--- meet both pending in one census. The graph_tuples proof refuses a migration after an earlier
--- pending migration that creates or replaces a function, a procedure, a trigger or a view, since a
--- write of graph_tuples can run that code and the census reads no function's body (pgmigrate's
--- questionEarlier and codeChange, internal/pgmigrate/question_triggers.go), and
--- 20261209083726 replaces the function embeddings_enqueue_issue_spec. Sorted below it, this file
--- meets that definition as a later pending migration, which the proof does not read. The two
--- migrations that can be pending before it change nothing the proof reads:
--- 20261208121500_graph_supertags_plan_task_issue writes graph_nodes by literal inserts and updates
--- by primary key and graph_tuples by literal inserts naming kind and to_kind as bare constants, none
--- a copied_from tuple to an ask, each a write the proof reads whole (questionWrite); and
--- 20261208152428_definition_question_owed adds a column with a constant default to definitions and
--- an index of it, statements that name neither graph table nor any relation this file writes and
--- create no code.
+-- holds the declarations alone.
 --
 -- Bounded writes only: two literal node rows and four literal tuple rows, with no select, CTE or
 -- on conflict, and no other statement. No existing row is read. The nodes stand in ascending
@@ -54,10 +26,8 @@
 -- installs the block schema it installed before.
 -- TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds the store to the closed list of types
 -- (closedSupertags in cmd/dispatch/supertag_nodes_test.go), which names both, and
--- TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema judges this file's census
--- over a backfilled store at a one-byte table limit, in the step after the 20261207134734 checkpoint
--- (appliedBeforeLaterMigrations), where 20261208121500 and 20261208152428 are pending before it and
--- 20261209083726 after it. This post-backfill migration runs once, as the
+-- TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema applies this file over a
+-- backfilled store. This post-backfill migration runs once, as the
 -- runner applies every file, and joins no second run (typeMigrations); a run by hand stops at its
 -- first insert, on graph_nodes' primary key (kind, id), and writes nothing.
 --
