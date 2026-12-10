@@ -229,18 +229,14 @@ jobs:
         run: .github/scripts/dispatch-browser-postgres.sh 4
       # why: .github/ci-notes/dispatch-browser.md#file-store
       - name: Start an S3-compatible server for uploaded files
-        run: |
-          mkdir -p "$RUNNER_TEMP/weed"
-          nohup weed server -s3 -dir="$RUNNER_TEMP/weed" -ip=127.0.0.1 -s3.port=18333 \
-            -volume.max=0 -master.volumePreallocate -master.volumeSizeLimitMB=1024 \
-            -master.raftHashicorp -master.raftBootstrap \
-            > "$RUNNER_TEMP/weed.log" 2>&1 &
+        run: .github/scripts/dispatch-browser-start-store.sh
       - name: Wait for the S3-compatible server
         id: file-store
         # why: .github/ci-notes/dispatch-browser.md#why-the-stores-readiness-wait-writes-reads-and-deletes-an-object
         timeout-minutes: 3 # Port wait 120 s + 24 s after readiness = 144 s < 180 s.
         run: .github/scripts/dispatch-browser-wait-for-store.sh
       - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
+        id: full
         if: inputs.ci-ok-changes != '' && inputs.lane != 'pull-request'
         # why: .github/ci-notes/dispatch-browser.md#shard-browser-budget
         timeout-minutes: 34
@@ -251,7 +247,6 @@ jobs:
           DISPATCH_E2E_FILE_STORE_ENDPOINT: http://127.0.0.1:18333
           DISPATCH_E2E_FILE_STORE_BUCKET: dispatch-e2e-files
         with:
-          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: ${{ inputs.job }}
           changes: ${{ inputs.ci-ok-changes }}
@@ -262,6 +257,7 @@ jobs:
             --test_env=DISPATCH_E2E_FILE_STORE_BUCKET --test_env=GITHUB_WORKSPACE
             --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
       - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
+        id: pull-request
         if: inputs.ci-ok-changes != '' && inputs.lane == 'pull-request'
         # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
         timeout-minutes: 14
@@ -272,7 +268,6 @@ jobs:
           DISPATCH_E2E_FILE_STORE_ENDPOINT: http://127.0.0.1:18333
           DISPATCH_E2E_FILE_STORE_BUCKET: dispatch-e2e-files
         with:
-          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: ${{ inputs.job }}
           changes: ${{ inputs.ci-ok-changes }}
@@ -300,14 +295,6 @@ jobs:
           --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH
           --test_env=LC_ALL --test_env=LANG
           "//packages/dispatch:e2e_${LANE//-/_}_shard_${SHARD}"
-      - name: Report the direct shard's target observations
-        if: ${{ !cancelled() && steps.direct-bazel.outputs.invoked == 'true' }}
-        continue-on-error: true
-        uses: ./.github/actions/dispatch-results
-        with:
-          config: ${{ secrets.dispatch_results }}
-          bazel-results: ${{ steps.direct-bazel.outputs.results }}
-          unit: shard
       # why: .github/ci-notes/dispatch-browser.md#shard-blobs
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
@@ -342,7 +329,6 @@ jobs:
           DISPATCH_E2E_FILE_STORE_ENDPOINT: http://127.0.0.1:18333
           DISPATCH_E2E_FILE_STORE_BUCKET: dispatch-e2e-files-references
         with:
-          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: ${{ inputs.job }}
           changes: ${{ inputs.ci-ok-changes }}
@@ -376,6 +362,29 @@ jobs:
         if: always() && steps.file-store.outcome == 'success'
         timeout-minutes: 2 # Master 10 s + weed shell 60 s = 70 s < 120 s.
         run: packages/envoy/internal/tests3/one-collection.sh check dispatch-e2e-objects "$RUNNER_TEMP/weed.log"
+      # why: .github/ci-notes/dispatch-browser.md#report-steps
+      - name: Report the shard's target observations
+        if: ${{ !cancelled() && (steps.full.outputs.invoked == 'true' || steps.pull-request.outputs.invoked == 'true' || steps.direct-bazel.outputs.invoked == 'true') }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.full.outputs.results && steps.pull-request.outputs.results && 'both full and pull-request ran' || steps.full.outputs.results && steps.direct-bazel.outputs.results && 'both full and direct-bazel ran' || steps.pull-request.outputs.results && steps.direct-bazel.outputs.results && 'both pull-request and direct-bazel ran' || steps.full.outputs.results || steps.pull-request.outputs.results || steps.direct-bazel.outputs.results }}
+          unit: shard
+      - name: Report the reference rows' target observations
+        if: ${{ !cancelled() && steps.references.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.references.outputs.results }}
+          unit: references
 
   alone:
     name: alone-share (${{ matrix.project }})
@@ -463,6 +472,7 @@ jobs:
       - name: Read the lanes' PostgreSQL and time its provider
         run: .github/scripts/dispatch-browser-postgres.sh 1
       - name: Browser-test dispatch dashboard (${{ matrix.project }})
+        id: bazel
         if: inputs.ci-ok-changes != ''
         # why: .github/ci-notes/dispatch-browser.md#alone-browser-budget
         # chromium-alone: 176 x 1.15 = 203 s -> 4 min; the other legs: 141 x 1.15 = 162 s -> 3 min.
@@ -471,7 +481,6 @@ jobs:
         env:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}
         with:
-          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: ${{ inputs.job }}
           changes: ${{ inputs.ci-ok-changes }}
@@ -494,14 +503,6 @@ jobs:
           --config=ci --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=GITHUB_WORKSPACE
           --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
           "//packages/dispatch:e2e_${PROJECT//-/_}"
-      - name: Report the direct alone target observations
-        if: ${{ !cancelled() && steps.direct-bazel.outputs.invoked == 'true' }}
-        continue-on-error: true
-        uses: ./.github/actions/dispatch-results
-        with:
-          config: ${{ secrets.dispatch_results }}
-          bazel-results: ${{ steps.direct-bazel.outputs.results }}
-          unit: alone
       # why: .github/ci-notes/dispatch-browser.md#alone-blobs
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
@@ -524,6 +525,18 @@ jobs:
           name: ${{ inputs.job }}-test-results-alone-${{ matrix.project }}-${{ github.run_attempt }}
           path: packages/dispatch/e2e/test-results
           if-no-files-found: ignore
+      # why: .github/ci-notes/dispatch-browser.md#report-steps
+      - name: Report the alone target observations
+        if: ${{ !cancelled() && (steps.bazel.outputs.invoked == 'true' || steps.direct-bazel.outputs.invoked == 'true') }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.bazel.outputs.results && steps.direct-bazel.outputs.results && 'both bazel and direct-bazel ran' || steps.bazel.outputs.results || steps.direct-bazel.outputs.results }}
+          unit: alone
 
   # why: .github/ci-notes/dispatch-browser.md#multiprocess-rows
   multiprocess:
@@ -605,16 +618,7 @@ jobs:
       - name: Find the retention pair the roll rows need
         id: retention
         timeout-minutes: 3 # 140 s × 1.15 = 161 s -> 3 min.
-        run: |
-          report="$RUNNER_TEMP/retention-pair.txt"
-          set +e
-          bun e2e/tools/retention-pair.ts --a web/dist --b "$RUNNER_TEMP/dispatch-previous/web" \
-            --out "$RUNNER_TEMP/dispatch-retention" | tee "$report"
-          status=${PIPESTATUS[0]}
-          set -e
-          [[ "$status" -eq 0 ]] || exit "$status"
-          echo "build=$(tail -n 1 "$report")" >> "$GITHUB_OUTPUT"
-        working-directory: packages/dispatch
+        run: .github/scripts/dispatch-browser-retention-pair.sh
       - name: Build the Dispatch server
         # why: .github/ci-notes/dispatch-browser.md#multiprocess-server
         run: go build -o ./dispatch-e2e ./cmd/dispatch
@@ -631,11 +635,7 @@ jobs:
         # why: .github/ci-notes/dispatch-browser.md#postgres-connections
         id: connections
         timeout-minutes: 2
-        run: |
-          connections=$(go run ./internal/dispatch/store/cmd/connections)
-          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
-          echo "connections=$connections" >> "$GITHUB_OUTPUT"
-        working-directory: packages/envoy
+        run: .github/scripts/dispatch-browser-connections.sh
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
@@ -646,6 +646,7 @@ jobs:
         run: bazel build --config=ci //packages/dispatch:e2e_data
       # why: .github/ci-notes/dispatch-browser.md#multiprocess-rows
       - name: Browser-test the two-builds rows, dispatch dashboard and a sign-in against two server processes
+        id: bazel
         if: inputs.ci-ok-changes != ''
         timeout-minutes: 10
         uses: ./.github/actions/bazel-test
@@ -655,7 +656,6 @@ jobs:
           DISPATCH_E2E_PG_STALL_DIR: ${{ runner.temp }}/pg-stall
           DISPATCH_E2E_RETENTION_BUILD: ${{ steps.retention.outputs.build }}
         with:
-          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: ${{ inputs.job }}
           changes: ${{ inputs.ci-ok-changes }}
@@ -681,20 +681,24 @@ jobs:
           --test_env=DISPATCH_E2E_RETENTION_BUILD --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
           --test_env=LC_ALL --test_env=LANG
           //packages/dispatch:e2e_multiprocess
-      - name: Report the direct multiprocess target observations
-        if: ${{ !cancelled() && steps.direct-bazel.outputs.invoked == 'true' }}
-        continue-on-error: true
-        uses: ./.github/actions/dispatch-results
-        with:
-          config: ${{ secrets.dispatch_results }}
-          bazel-results: ${{ steps.direct-bazel.outputs.results }}
-          unit: multiprocess
       # why: .github/ci-notes/dispatch-browser.md#multiprocess-traces
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: failure()
         with:
           name: ${{ inputs.job }}-multiprocess-test-results-${{ github.run_attempt }}
           path: packages/dispatch/e2e/test-results
+      # why: .github/ci-notes/dispatch-browser.md#report-steps
+      - name: Report the multiprocess target observations
+        if: ${{ !cancelled() && (steps.bazel.outputs.invoked == 'true' || steps.direct-bazel.outputs.invoked == 'true') }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.bazel.outputs.results && steps.direct-bazel.outputs.results && 'both bazel and direct-bazel ran' || steps.bazel.outputs.results || steps.direct-bazel.outputs.results }}
+          unit: multiprocess
 
   # why: .github/ci-notes/dispatch-browser.md#embedder
   embedder:
@@ -770,11 +774,7 @@ jobs:
         # why: .github/ci-notes/dispatch-browser.md#postgres-connections
         id: connections
         timeout-minutes: 2
-        run: |
-          connections=$(go run ./internal/dispatch/store/cmd/connections)
-          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
-          echo "connections=$connections" >> "$GITHUB_OUTPUT"
-        working-directory: packages/envoy
+        run: .github/scripts/dispatch-browser-connections.sh
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
@@ -785,6 +785,7 @@ jobs:
         run: bazel build --config=ci //packages/dispatch:e2e_data
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Browser-test the bar's two tiers against a counting embedder
+        id: bazel
         if: inputs.ci-ok-changes != ''
         timeout-minutes: 3
         uses: ./.github/actions/bazel-test
@@ -792,7 +793,6 @@ jobs:
           DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
         with:
-          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: ${{ inputs.job }}
           changes: ${{ inputs.ci-ok-changes }}
@@ -813,20 +813,24 @@ jobs:
           --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE
           --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
           --test_env=LC_ALL --test_env=LANG //packages/dispatch:e2e_embedder
-      - name: Report the direct embedder target observations
-        if: ${{ !cancelled() && steps.direct-bazel.outputs.invoked == 'true' }}
-        continue-on-error: true
-        uses: ./.github/actions/dispatch-results
-        with:
-          config: ${{ secrets.dispatch_results }}
-          bazel-results: ${{ steps.direct-bazel.outputs.results }}
-          unit: embedder
       # why: .github/ci-notes/dispatch-browser.md#embedder
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: failure()
         with:
           name: ${{ inputs.job }}-embedder-test-results-${{ github.run_attempt }}
           path: packages/dispatch/e2e/test-results
+      # why: .github/ci-notes/dispatch-browser.md#report-steps
+      - name: Report the embedder target observations
+        if: ${{ !cancelled() && (steps.bazel.outputs.invoked == 'true' || steps.direct-bazel.outputs.invoked == 'true') }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.bazel.outputs.results && steps.direct-bazel.outputs.results && 'both bazel and direct-bazel ran' || steps.bazel.outputs.results || steps.direct-bazel.outputs.results }}
+          unit: embedder
 
   # why: .github/ci-notes/dispatch-browser.md#ask-card
   ask-card:
@@ -892,11 +896,7 @@ jobs:
         # why: .github/ci-notes/dispatch-browser.md#postgres-connections
         id: connections
         timeout-minutes: 2
-        run: |
-          connections=$(go run ./internal/dispatch/store/cmd/connections)
-          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
-          echo "connections=$connections" >> "$GITHUB_OUTPUT"
-        working-directory: packages/envoy
+        run: .github/scripts/dispatch-browser-connections.sh
       - name: Browser-test the ask card against the stand-in model
         # why: .github/ci-notes/dispatch-browser.md#ask-card-rows
         timeout-minutes: 5 # 258 s × 1.15 = 297 s -> 5 min.
@@ -975,11 +975,7 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#postgres-connections
       - name: Read the connections the visual stack's Postgres must allow
         id: connections
-        run: |
-          connections=$(go run ./internal/dispatch/store/cmd/connections)
-          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
-          echo "connections=$connections" >> "$GITHUB_OUTPUT"
-        working-directory: packages/envoy
+        run: .github/scripts/dispatch-browser-connections.sh
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
@@ -990,13 +986,13 @@ jobs:
         run: bazel build --config=ci //packages/dispatch:e2e_data
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Browser-test dispatch dashboard against its baselines
+        id: bazel
         if: inputs.ci-ok-changes != ''
         timeout-minutes: 4 # 183 s × 1.15 = 211 s -> 4 min.
         uses: ./.github/actions/bazel-test
         env:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
         with:
-          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: ${{ inputs.job }}
           changes: ${{ inputs.ci-ok-changes }}
@@ -1016,14 +1012,6 @@ jobs:
           --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_CONNECTIONS
           --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=LC_ALL --test_env=LANG
           //packages/dispatch:e2e_visual
-      - name: Report the direct visual target observations
-        if: ${{ !cancelled() && steps.direct-bazel.outputs.invoked == 'true' }}
-        continue-on-error: true
-        uses: ./.github/actions/dispatch-results
-        with:
-          config: ${{ secrets.dispatch_results }}
-          bazel-results: ${{ steps.direct-bazel.outputs.results }}
-          unit: visual
       # why: .github/ci-notes/dispatch-browser.md#visual-uploads
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
@@ -1035,6 +1023,18 @@ jobs:
             packages/dispatch/e2e/__screenshots__
             ${{ runner.temp }}/dispatch-e2e-run-*/worker-*/log/*.log
           if-no-files-found: ignore
+      # why: .github/ci-notes/dispatch-browser.md#report-steps
+      - name: Report the visual target observations
+        if: ${{ !cancelled() && (steps.bazel.outputs.invoked == 'true' || steps.direct-bazel.outputs.invoked == 'true') }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.bazel.outputs.results && steps.direct-bazel.outputs.results && 'both bazel and direct-bazel ran' || steps.bazel.outputs.results || steps.direct-bazel.outputs.results }}
+          unit: visual
 
   # why: .github/ci-notes/dispatch-browser.md#report-merge
   merge:

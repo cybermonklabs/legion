@@ -124,6 +124,22 @@ The embedder job took 4.00 minutes and the visual job took 4.52 minutes.
 The visual browser step also had a 120 s run; its budget still holds the slower 183 s run.
 The visual suite runs Playwright in the pinned image through the runner's Docker, whose configuration is under `HOME`.
 
+## Report steps
+
+Each job that runs a browser target reports what it ran in report steps of its own at its end, after its uploads, as .github/ci-notes/ci.md#why-each-bazel-test-leg-reports-its-targets-in-a-step-of-its-own says for every Bazel test leg: the report spends none of the browser step's bound, and a slow report delays no blob upload the merge job reads.
+Producers that never both run share one report step, so this file stays within check-workflow-files.sh's 64,000 bytes:
+
+- the shard job's full-lane step `full`, pull-request-lane step `pull-request` and direct step `direct-bazel`: `direct-bazel` runs where `inputs.ci-ok-changes` is empty and the other two where it is not, and `full` and `pull-request` part on `inputs.lane` (`!= 'pull-request'` and `== 'pull-request'`);
+
+- each of the alone, multiprocess, embedder and visual jobs' `bazel` and `direct-bazel` steps, which part on `inputs.ci-ok-changes` (`!= ''` and `== ''`).
+
+The shard job's reference rows, `references`, have a report of their own.
+A shared report's `if:` covers each member's `invoked`, and its `bazel-results` takes the one member's results that exist; where two members produced results, it is instead a text that names both step ids (`both full and pull-request ran`), which the report action's planner refuses with an error that prints it, so no member's results are dropped in silence.
+`TestEveryBazelTestInvocationReportsTargets` holds each producer to exactly one report, each shared report to that guarded expression, and each pair of its members to `if:` conditions that contradict on one expression.
+
+Each report step's `timeout-minutes: 5`, which its `STEP_TIMEOUT_MINUTES` repeats, is a preparation bound, not a measurement: the budget rule above needs the report step's measured maximum, which hosted runs give only once the reporting reaches `main`.
+Until then the table above and each job's head comment leave the report steps out of the job sums; those figures replace the preparation bound, and where one would carry a job further over its ceiling, a step of that job is made faster by at least the difference.
+
 
 ## Bazel units
 
@@ -723,8 +739,8 @@ through the store, as production's does. CI ran it as a `docker run` of this
 repository's copy of the SeaweedFS image; a job inside a container can neither start a
 container nor reach one, so that image's `weed` binary is baked into this job's image
 (.github/docker/browser.Dockerfile) and started here, in the background, on the same
-127.0.0.1:18333. Its data directory and its log go under $RUNNER_TEMP, which the run
-keeps and the checkout never sees.
+127.0.0.1:18333, by .github/scripts/dispatch-browser-start-store.sh. Its data directory and its
+log go under $RUNNER_TEMP, which the run keeps and the checkout never sees.
 
 The three flags after `-dir` are the image's, not weed's own defaults, and they come
 with the binary because its entrypoint does not: that image's /entrypoint.sh adds
@@ -1507,7 +1523,8 @@ Where each holds a lazily loaded file the other does not hold with the same byte
 way, it builds nothing and its last line is empty. Otherwise it builds the release tags newest
 first, below B's own release, with build-dispatch-build.sh into $RUNNER_TEMP/dispatch-retention,
 and takes the first whose web dist holds witnesses both ways with A; its last line is then that
-build's directory. The step prints the tool's report and hands its last line to the two-builds
+build's directory. The step, through .github/scripts/dispatch-browser-retention-pair.sh, prints the
+tool's report and hands its last line to the two-builds
 step as DISPATCH_E2E_RETENTION_BUILD, so that step's retention rows roll over the build this step
 took and build nothing inside the browser step's budget, and where the line is empty they skip
 with the pair's verdict as their reason. A walk the tool cannot finish - a candidate whose build

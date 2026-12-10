@@ -290,10 +290,10 @@ jobs:
       # The steps of .github/actions/dispatch-results run in internal/dispatch/api's
       # TestTheResultsActionWritesTheChecksOfItsCheckRunsJob, in envoy-go-race-api, not here.
       - name: Run the reached envoy-go-build tests with Bazel
+        id: bazel
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-build']['envoy-go-build'] != null
         uses: ./.github/actions/bazel-test
         with:
-          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: envoy-go-build
           changes: ${{ inputs.ci-ok-changes }}
@@ -337,12 +337,12 @@ jobs:
           bin="$(bazel info execution_root)/$(bazel cquery --config=ci --output=files //packages/envoy/internal/pgmigrate/cmd/edited-migrations:edited-migrations)"
           "$bin" --base "$BASE"
       - name: Vet envoy for darwin, its tagged tests included
+        id: vet-darwin
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-build']['vet-darwin'] != null
         env:
           GOCACHE: ${{ runner.temp }}/go-build-darwin
         uses: ./.github/actions/bazel-test
         with:
-          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: envoy-go-build
           changes: ${{ inputs.ci-ok-changes }}
@@ -392,6 +392,29 @@ jobs:
         uses: ./.github/actions/harness-times-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+      # why: .github/ci-notes/ci.md#why-each-bazel-test-leg-reports-its-targets-in-a-step-of-its-own
+      - name: Report the envoy-go-build unit's target observations
+        if: ${{ !cancelled() && steps.bazel.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.bazel.outputs.results }}
+          unit: envoy-go-build
+      - name: Report the vet-darwin unit's target observations
+        if: ${{ !cancelled() && steps.vet-darwin.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.vet-darwin.outputs.results }}
+          unit: vet-darwin
       # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
       - name: Report the results of this job's spec checks
         if: ${{ !cancelled() }}

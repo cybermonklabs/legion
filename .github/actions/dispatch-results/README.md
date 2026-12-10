@@ -21,6 +21,7 @@ Then it installs Bun and the workspace, tries to join the tailnet, and runs `pac
 If the Tailscale join fails, the action prints a notice naming that failure and still reports to the configured `url`, which the runner may already reach.
 It prints one JSON line per spec check or Bazel report, and an error annotation for each refused or failed write.
 Spec-check lines are kept in `$RUNNER_TEMP/dispatch-results.jsonl`, target lines in the invocation's `dispatch-results.jsonl`, and selection lines in `$RUNNER_TEMP/dispatch-selection-results.jsonl`.
+A target report runs after `.github/actions/bazel-test` has uploaded the invocation's evidence, so that upload holds no `dispatch-results.jsonl`: the report step's log holds its lines.
 Once it has masked and read the token, it prints one notice that names the run the token names: its `event_name`, `ref`, `base_ref`, `sha`, `workflow_ref`, `job_workflow_ref`, `job_workflow_sha` and `check_run_id`, and never the token.
 
 The same action and `ci-report` reporter take `bazel-results` for one captured Bazel invocation's target records, or `bazel-selection` for complete selection snapshots, one per declared configuration set.
@@ -98,6 +99,9 @@ A missing or empty field of `config` fails the step with an error that names the
   The association retains the complete Bazel result identity.
   Each case stream has a bounded SHA-256 basename derived from that identity and the invocation, not a truncated label or configuration ID.
   `unit` names its CI unit and is required in this mode.
+  The calling step also sets `STEP_TIMEOUT_MINUTES` to its own `timeout-minutes`, which `.github/scripts/check-workflow-files.sh` holds equal to it: that bound covers the whole step, the Go install, the reporter's build, Bun's install, the tailnet join and the writes.
+  The action gives `ci-report` a total deadline (`--deadline`) that many minutes after its first step, less 15 seconds, so a slow send ends with `ci-report`'s own line naming the deadline, and never with the runner's cut alone.
+  A report the deadline left unsent fails by name, and a write it cut is an unknown outcome, never a stored report.
 
 - `bazel-selection`: the path to a JSON file containing the selector's complete snapshot array, one per declared configuration set, in place of the other input modes.
   Each snapshot names its `universe`, `reached` and `not_selected` targets as arrays, and an empty set is an empty array (`[]`).
@@ -108,7 +112,29 @@ The action takes exactly one of `report`, `outcomes`, `bazel-results` and `bazel
 ## How a job calls it
 
 For spec checks, the reporting step runs after the job's tests, just before its final ci-ok report.
-For Bazel targets, `.github/actions/bazel-test` reports each invocation before uploading its evidence; direct callers report the directory that `.github/scripts/bazel-test-direct.sh` returns.
+For Bazel targets, each step that runs a test leg, `.github/actions/bazel-test` or `.github/scripts/bazel-test-direct.sh`, has an `id` and hands its job `invoked`, set once Bazel starts, and `results`, the invocation's directory.
+The job reports each such step in a step of its own, after the job's evidence uploads and before its spec-check results step and its ci-ok report, so the report spends none of the test step's limit and a slow report delays no upload:
+
+```yaml
+      - name: Report the <unit> unit's target observations
+        if: ${{ !cancelled() && steps.<id>.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: <whole-step bound>
+        env:
+          STEP_TIMEOUT_MINUTES: <whole-step bound>
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.<id>.outputs.results }}
+          unit: <unit>
+```
+
+A producer that never started Bazel, a skipped one among them, reports nothing; one whose tests failed still reports its actual Bazel results.
+A build step and a `list-only` step run no test and have no report.
+`TestEveryBazelTestInvocationReportsTargets` in `packages/envoy/cmd/ci-report` holds each test step to exactly one such report.
+Producers whose `if:` conditions never both hold may share one report, whose `bazel-results` fails by name where two of them produced results; .github/ci-notes/dispatch-browser.md#report-steps gives that form.
+The whole-step bound follows the budget rule of `.github/ci-notes/dispatch-browser.md`, from hosted measurements of the report step; .github/ci-notes/ci.md#why-each-bazel-test-leg-reports-its-targets-in-a-step-of-its-own says which bound stands until those measurements exist.
+
 The shared `.github/scripts/bazel-target-capture.sh` helper converts each Go result's own `test.log` to `go test -json` events for both Bazel entry paths, whether or not the job keeps a CPU record.
 A result Bazel executed in this job goes to `$RUNNER_TEMP/go-test-events/`, the execution stream that the job's upload, the CPU record and the coverage list read.
 A result Bazel reused from its cache goes to `$RUNNER_TEMP/go-test-reused/`, which only this step reads, since a build tool's reuse of an unchanged run counts as a run of its test at the commit.

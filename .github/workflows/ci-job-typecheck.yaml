@@ -81,14 +81,26 @@ jobs:
       # Runs //packages/daemon:go_vet_e2e and :go_vet_darwin through Bazel (each runs `go vet`
       # with its analyzers, GOOS and build tags in the checkout).
       - name: Vet the Go daemon for linux (e2e) and darwin
+        id: bazel
         uses: ./.github/actions/bazel-test
         with:
-          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: typecheck
           changes: ${{ inputs.ci-ok-changes }}
           unit: typecheck
           flags: --test_timeout=1800
+      # why: .github/ci-notes/ci.md#why-each-bazel-test-leg-reports-its-targets-in-a-step-of-its-own
+      - name: Report the typecheck unit's target observations
+        if: ${{ !cancelled() && steps.bazel.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.bazel.outputs.results }}
+          unit: typecheck
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

@@ -249,6 +249,7 @@ jobs:
         with:
           job: worker-image
       - name: Build the image target with Bazel
+        id: bazel
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['worker-image']['worker-image'] != null
         uses: ./.github/actions/bazel-test
         env:
@@ -257,7 +258,6 @@ jobs:
           PI_LEGION_VERSION: ${{ inputs.pi_legion_version }}
           PI_ENVOY_VERSION: ${{ inputs.pi_envoy_version }}
         with:
-          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: worker-image
           changes: ${{ inputs.ci-ok-changes }}
@@ -265,6 +265,19 @@ jobs:
           flags: >-
             --test_env=HOME --test_env=LEGION_REVISION --test_env=LEGION_CONTRACT_ORDER
             --test_env=PI_LEGION_VERSION --test_env=PI_ENVOY_VERSION
+
+      # why: .github/ci-notes/ci.md#why-each-bazel-test-leg-reports-its-targets-in-a-step-of-its-own
+      - name: Report the worker-image unit's target observations
+        if: ${{ !cancelled() && steps.bazel.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.bazel.outputs.results }}
+          unit: worker-image
 
       # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-ends-with-a-ci-ok-report
       - name: Report ci-ok when this job decides a merge-group run

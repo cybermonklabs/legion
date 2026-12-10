@@ -130,15 +130,28 @@ jobs:
           f3=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/infra/gcp)
           echo "filter=$f1,$f2,$f3" >> "$GITHUB_OUTPUT"
       - name: Live tests of envoy-infra against nats-server (natslive)
+        id: bazel
         # why: .github/ci-notes/ci.md#the-envoy-infra-module-its-workspace-and-its-live-tests
         uses: ./.github/actions/bazel-test
         with:
-          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: envoy-infra-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-infra-go
           flags: --config=natslive --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1500 --test_env=TESTCONTAINERS_RYUK_DISABLED
+
+      # why: .github/ci-notes/ci.md#why-each-bazel-test-leg-reports-its-targets-in-a-step-of-its-own
+      - name: Report the envoy-infra-go unit's target observations
+        if: ${{ !cancelled() && steps.bazel.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.bazel.outputs.results }}
+          unit: envoy-infra-go
 
       # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
       - name: Report the results of this job's spec checks
@@ -225,9 +238,9 @@ jobs:
       # (packages/envoy/infra/BUILD.bazel says why). internal/textcheck belongs to text-checks,
       # scripts to envoy-go-checks, and heldport_image to envoy-smoke.
       - name: Vet and race-test envoy-infra
+        id: bazel
         uses: ./.github/actions/bazel-test
         with:
-          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: envoy-infra-build
           changes: ${{ inputs.ci-ok-changes }}
@@ -258,6 +271,19 @@ jobs:
           proof: component-inputs
           changes: ${{ inputs.ci-ok-changes }}
           mode: plan
+
+      # why: .github/ci-notes/ci.md#why-each-bazel-test-leg-reports-its-targets-in-a-step-of-its-own
+      - name: Report the envoy-infra-build unit's target observations
+        if: ${{ !cancelled() && steps.bazel.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.bazel.outputs.results }}
+          unit: envoy-infra-build
 
       # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
       - name: Report the results of this job's spec checks

@@ -972,6 +972,22 @@ pull_request and pull_request_target alone, with a notice that names both, since
 its head merged into code the default branch does not hold and Dispatch takes none of its
 results.
 
+## Why each Bazel test leg reports its targets in a step of its own
+
+Each step that runs a Bazel test leg, `.github/actions/bazel-test` or `.github/scripts/bazel-test-direct.sh`, has an `id`, and its job reports that leg's target observations in a step of its own, after the leg and after the job's evidence uploads, and before its spec-check results step and its ci-ok report.
+The report spends no time of the test step's `timeout-minutes`, which was measured for the tests alone, and a slow report delays no upload that a later job reads.
+The leg hands the report its `invoked`, set once Bazel starts, and `results`, its captured invocation directory; the report's `if:` is `!cancelled()` and that `invoked`, so a leg whose tests failed still reports its actual Bazel results, and a leg that never started Bazel, a skipped one among them, reports nothing.
+A build step and a `list-only` step run no test and have no report.
+`continue-on-error: true` keeps a failed write from failing the job.
+The report runs `.github/actions/dispatch-results` with `bazel-results`, the one action that reports to Dispatch, and its README says how a job calls it.
+`TestEveryBazelTestInvocationReportsTargets` in `packages/envoy/cmd/ci-report` holds each test step to exactly one report that reads its results with its unit.
+
+The report step's `timeout-minutes` bounds the whole step: the Go install, the reporter's build, Bun's install, the tailnet join and the writes, which a deadline inside the reporter cannot stop.
+The step sets `STEP_TIMEOUT_MINUTES` to the same number, which `.github/scripts/check-workflow-files.sh` holds equal, and the action ends `ci-report` 15 seconds before that bound, counted from its first step (`--deadline`), so a slow send ends with the reporter's line naming its deadline rather than the runner's cut.
+Its 5 minutes are a preparation bound, not a measurement: the limit of the changes job's selection report, which runs the same action path, until hosted runs of the reporting path measure it.
+Those runs can happen only once this repository's reporting reaches `main`; the final bound is the measured maximum plus 15 per cent, rounded up to a whole minute, at least two minutes (the rule of .github/ci-notes/dispatch-browser.md#the-suite-its-two-lanes-and-the-budget-rule-every-job-follows).
+No job's `timeout-minutes` rises for it, and each job's head comment and step-budget sum leave the report out until those figures replace the preparation bound; where a measured bound would carry a job's sum past its ceiling, a step of that job is made faster by at least the difference.
+
 ## ci-ok's classes are read off each job's if
 
 ci-ok judges each job by one of four classes, and no list beside the jobs names them: each

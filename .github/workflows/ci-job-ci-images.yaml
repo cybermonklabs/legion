@@ -63,9 +63,9 @@ jobs:
       # check-ci-images.sh package, after the copy above: its reads of the package are anonymous
       # (its header, "CHECKS 9 AND 10 AND THE NETWORK"), with the crane install-crane put on PATH.
       - name: Check the package holds every row of .github/ci-images.yaml
+        id: bazel
         uses: ./.github/actions/bazel-test
         with:
-          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: ci-images
           changes: ${{ inputs.ci-ok-changes }}
@@ -78,6 +78,19 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: .github/scripts/mirror-ci-tools.sh
+
+      # why: .github/ci-notes/ci.md#why-each-bazel-test-leg-reports-its-targets-in-a-step-of-its-own
+      - name: Report the ci-images unit's target observations
+        if: ${{ !cancelled() && steps.bazel.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.bazel.outputs.results }}
+          unit: ci-images
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

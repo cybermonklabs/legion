@@ -258,6 +258,7 @@ jobs:
       # dispatch-two-builds unit itself was reached (or the job runs whole), run it through
       # bazel-test; otherwise build both directly so reached Go/browser tests find them.
       - name: Build the earlier releases with Bazel
+        id: prerequisites
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['dispatch-two-builds'] != null
         env:
           PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
@@ -265,7 +266,6 @@ jobs:
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
         uses: ./.github/actions/bazel-test
         with:
-          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: dispatch-two-builds
           changes: ${{ inputs.ci-ok-changes }}
@@ -279,14 +279,6 @@ jobs:
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
         run: .github/scripts/bazel-test-direct.sh dispatch-two-builds dispatch-two-builds prerequisites --config=ci --test_timeout=1800 --test_env=PREVIOUS_COMMIT --test_env=DISPATCH_PREVIOUS_BUILD --test_env=FIRST_ROLLOUT_COMMIT --test_env=DISPATCH_FIRST_ROLLOUT_BUILD //packages/envoy/scripts:dispatch_previous_build //packages/envoy/scripts:dispatch_first_rollout_build
-      - name: Report the prerequisite target observations
-        if: ${{ !cancelled() && steps.direct-bazel.outputs.invoked == 'true' }}
-        continue-on-error: true
-        uses: ./.github/actions/dispatch-results
-        with:
-          config: ${{ secrets.dispatch_results }}
-          bazel-results: ${{ steps.direct-bazel.outputs.results }}
-          unit: dispatch-two-builds
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -309,13 +301,13 @@ jobs:
           filter=$(.github/scripts/go-tagged-tests.sh twobuild packages/envoy/cmd/dispatch)
           echo "filter=$filter" >> "$GITHUB_OUTPUT"
       - name: Two-build tests of the Dispatch server
+        id: two-builds-go
         if: inputs.dispatch_two_builds_go == 'true'
         env:
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
         uses: ./.github/actions/bazel-test
         with:
-          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: dispatch-two-builds
           changes: ${{ inputs.ci-ok-changes }}
@@ -361,6 +353,7 @@ jobs:
       # --local_test_jobs=1 runs the two browser targets sequentially,
       # avoiding the overlap observed with Chromium's ERR_NETWORK_CHANGED.
       - name: Browser-test each build's page against the other and first-rollout builds' servers
+        id: browser
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['browser'] != null
         env:
           DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
@@ -369,7 +362,6 @@ jobs:
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
         uses: ./.github/actions/bazel-test
         with:
-          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: dispatch-two-builds
           changes: ${{ inputs.ci-ok-changes }}
@@ -380,6 +372,52 @@ jobs:
         with:
           name: dispatch-two-builds-browser-test-results-${{ github.run_attempt }}
           path: packages/dispatch/e2e/test-results
+
+      # why: .github/ci-notes/ci.md#why-each-bazel-test-leg-reports-its-targets-in-a-step-of-its-own
+      - name: Report the dispatch-two-builds unit's target observations
+        if: ${{ !cancelled() && steps.prerequisites.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.prerequisites.outputs.results }}
+          unit: dispatch-two-builds
+      - name: Report the prerequisite target observations
+        if: ${{ !cancelled() && steps.direct-bazel.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.direct-bazel.outputs.results }}
+          unit: dispatch-two-builds
+      - name: Report the dispatch-two-builds-go unit's target observations
+        if: ${{ !cancelled() && steps.two-builds-go.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.two-builds-go.outputs.results }}
+          unit: dispatch-two-builds-go
+      - name: Report the browser unit's target observations
+        if: ${{ !cancelled() && steps.browser.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.browser.outputs.results }}
+          unit: browser
 
       # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
       - name: Report the results of this job's spec checks
@@ -522,14 +560,6 @@ jobs:
           PREVIOUS_COMMIT: HEAD
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-same
         run: .github/scripts/bazel-test-direct.sh dispatch-two-builds same previous-build --config=ci --test_timeout=1200 --test_env=PREVIOUS_COMMIT --test_env=DISPATCH_PREVIOUS_BUILD //packages/envoy/scripts:dispatch_previous_build
-      - name: Report this tree's previous-build target observations
-        if: ${{ !cancelled() && steps.direct-bazel.outputs.invoked == 'true' }}
-        continue-on-error: true
-        uses: ./.github/actions/dispatch-results
-        with:
-          config: ${{ secrets.dispatch_results }}
-          bazel-results: ${{ steps.direct-bazel.outputs.results }}
-          unit: same
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -547,16 +577,40 @@ jobs:
           filter=$(.github/scripts/go-tagged-tests.sh twobuild packages/envoy/cmd/dispatch)
           echo "filter=$filter" >> "$GITHUB_OUTPUT"
       - name: Two-build tests of the Dispatch server against its own build
+        id: bazel
         env:
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-same
         uses: ./.github/actions/bazel-test
         with:
-          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: dispatch-two-builds
           changes: ${{ inputs.ci-ok-changes }}
           unit: same
           flags: --config=twobuild --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1800 --test_env=DISPATCH_PREVIOUS_BUILD
+
+      # why: .github/ci-notes/ci.md#why-each-bazel-test-leg-reports-its-targets-in-a-step-of-its-own
+      - name: Report this tree's previous-build target observations
+        if: ${{ !cancelled() && steps.direct-bazel.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.direct-bazel.outputs.results }}
+          unit: same
+      - name: Report the same unit's target observations
+        if: ${{ !cancelled() && steps.bazel.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.bazel.outputs.results }}
+          unit: same
 
       # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
       - name: Report the results of this job's spec checks

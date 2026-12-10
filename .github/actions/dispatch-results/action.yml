@@ -41,7 +41,12 @@ description: >-
   tailnet. With `bazel-results` or `bazel-selection` it reads no spec file and lists no check:
   it takes only a run of ci.yaml on pull_request, merge_group or schedule, or of
   large-pr-lanes.yaml on pull_request_review, prints the event and workflow of any other run as
-  a notice and stops, and otherwise installs Go and builds ci-report. Each of these stops writes
+  a notice and stops, and otherwise installs Go and builds ci-report. `bazel-results` also needs
+  the calling step's own timeout-minutes in STEP_TIMEOUT_MINUTES, which check-workflow-files.sh
+  holds equal to it: that bound covers the whole step, Go, the build, Bun, the join and the
+  writes, and ci-report's total deadline (--deadline) is that many minutes from this action's
+  first step less 15 s, so a slow send ends with ci-report's line naming the deadline before
+  the runner cuts the step. Each of these stops writes
   nothing and succeeds. Otherwise it installs Bun and the
   workspace and tries to join the tailnet as tag:dispatch-results, with the federated identity of
   the run's event. A failed join prints a notice and still runs ci-report against config's url,
@@ -55,8 +60,12 @@ description: >-
   The job holds `id-token: write` and `checks: read`. The reporting step's `if:` expression
   is `!cancelled()`, written in the expression braces, since YAML reads a bare leading `!` as a
   tag: under a step's default `if: success()`, a test step that failed skips this one, and none of
-  the job's results is written, its passes among them. It runs with `continue-on-error: true`, so
-  a write never fails the job or blocks a merge, and the failed step shows on the run.
+  the job's results is written, its passes among them. A step that reports one Bazel invocation
+  adds `steps.<producer>.outputs.invoked == 'true'`, so a producer that never started Bazel, a
+  skipped one among them, reports nothing, and it runs after that producer and after the job's
+  evidence uploads, never inside the test step, whose limit it would spend. It runs with
+  `continue-on-error: true`, so a write never fails the job or blocks a merge, and the failed
+  step shows on the run.
 
 inputs:
   config:
@@ -128,6 +137,8 @@ runs:
         CONFIG: ${{ inputs.config }}
         GITHUB_TOKEN: ${{ github.token }}
       run: |
+        # This action's start, from which the reporter's total deadline is counted (step report).
+        started=$(date +%s)
         command_text() { local s=$1; s=${s//'%'/%25}; s=${s//$'\r'/%0D}; printf '%s' "${s//$'\n'/%0A}"; }
         stop() { printf '::notice title=No Dispatch results::%s\n' "$(command_text "$1")"; exit 0; }
         fail() { printf '::error title=Dispatch results not written::%s\n' "$(command_text "$1")"; exit 1; }
@@ -154,7 +165,9 @@ runs:
         if [ -n "$BAZEL_RESULTS" ]; then
           [ -n "$UNIT" ] || fail "bazel-results requires unit"
           [ -f "$BAZEL_RESULTS/bep.json" ] && [ -f "$BAZEL_RESULTS/test-results.jsonl" ] ||
-            fail "bazel-results does not hold readable build events and per-result records"
+            fail "bazel-results ($BAZEL_RESULTS) does not hold readable build events and per-result records"
+          [[ ${STEP_TIMEOUT_MINUTES:-} =~ ^[1-9][0-9]*$ ]] ||
+            fail "bazel-results needs the calling step's timeout-minutes in STEP_TIMEOUT_MINUTES, from which the reporter's total deadline is set"
         fi
         [ -z "$BAZEL_SELECTION" ] || [ -f "$BAZEL_SELECTION" ] || fail "bazel-selection names no readable snapshot"
         # A pull request's run tests its head merged into its base, and Dispatch takes the results
@@ -199,6 +212,7 @@ runs:
         work=$RUNNER_TEMP/dispatch-results
         rm -rf "$work"
         mkdir -p "$work/spec-tree"
+        printf '%s' "$started" > "$work/started"
         # Each line of report is a path or a glob pattern, and each regular file it matches is one
         # report, in the order of the lines and, within a pattern, in the order bash sorts its
         # matches. A job that wrote no report has no result to write.
@@ -330,8 +344,9 @@ runs:
     # join can take a good part of that. ci-report gets it in DISPATCH_RESULTS_TOKEN, and each
     # dispatch command it runs presents it as its bearer, at the config's url in DISPATCH_URL; the
     # step plan masked every config value. Spec-check modes pass report files and caller-workflow;
-    # Bazel modes pass their invocation directory or snapshot file. Every line goes to the mode's
-    # log file below. Failed writes become error annotations, and the step keeps ci-report's status.
+    # Bazel modes pass their invocation directory or snapshot file, and `bazel-results` its total
+    # deadline. Every line goes to the mode's log file below. Failed writes, and reports the
+    # deadline left unsent, become error annotations, and the step keeps ci-report's status.
     - id: report
       name: Write one result for each check of the job
       if: steps.plan.outputs.join == 'true'
@@ -362,7 +377,11 @@ runs:
         given=()
         log="$RUNNER_TEMP/dispatch-results.jsonl"
         if [ -n "$BAZEL_RESULTS" ]; then
-          given=(--bazel-results "$BAZEL_RESULTS" --unit "$UNIT")
+          # STEP_TIMEOUT_MINUTES, the calling step's own timeout-minutes, from this action's first
+          # step, less 15 s in which ci-report ends a call it cut (callWaitDelay, 5 s), writes the
+          # line of each report it did not finish, and this step reads them.
+          deadline=$(date -u -d "@$(($(cat "$work/started") + STEP_TIMEOUT_MINUTES * 60 - 15))" +%Y-%m-%dT%H:%M:%SZ)
+          given=(--bazel-results "$BAZEL_RESULTS" --unit "$UNIT" --deadline "$deadline")
           log="$BAZEL_RESULTS/dispatch-results.jsonl"
         elif [ -n "$BAZEL_SELECTION" ]; then
           given=(--bazel-selection "$BAZEL_SELECTION")
@@ -384,7 +403,9 @@ runs:
         DISPATCH_RESULTS_TOKEN=$token "$work/bin/ci-report" --commit "$(cat "$work/commit")" "${given[@]}" --project "$project" \
           --dispatch-cli "bun packages/envoy-client/bin/dispatch.ts" | tee "$log" || status=$?
         refused=$(jq -r 'def text: gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A");
-          select(.exit != null and .exit != 0) | "::error title=Dispatch refused a result::check \(.check | text): \(.why | text)"' \
+          select((.exit != null and .exit != 0) or (.exit == null and .outcome == "failed")) |
+          (if .exit == null then "Dispatch report not sent" else "Dispatch refused a result" end) as $title |
+          "::error title=\($title)::check \(.check | text): \(.why | text)"' \
           "$log")
         if [ -n "$refused" ]; then
           printf '%s\n' "$refused"

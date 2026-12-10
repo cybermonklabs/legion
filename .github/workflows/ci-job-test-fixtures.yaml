@@ -52,12 +52,25 @@ jobs:
           job: test-fixtures
       # The typecheck and the tests of packages/test-fixtures, on Bazel's own Bun and install.
       - name: Run the reached test-fixtures targets with Bazel
+        id: bazel
         uses: ./.github/actions/bazel-test
         with:
-          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: test-fixtures
           changes: ${{ inputs.ci-ok-changes }}
+          unit: test-fixtures
+
+      # why: .github/ci-notes/ci.md#why-each-bazel-test-leg-reports-its-targets-in-a-step-of-its-own
+      - name: Report the test-fixtures unit's target observations
+        if: ${{ !cancelled() && steps.bazel.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.bazel.outputs.results }}
           unit: test-fixtures
 
       - name: Report ci-ok when this job decides a merge-group run

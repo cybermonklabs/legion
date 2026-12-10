@@ -121,10 +121,10 @@ jobs:
       # bazel-test; otherwise build it so the reached downstream tests find the image on this
       # fresh runner.
       - name: Build the listener image the smoke test runs against
+        id: smoke-image
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['smoke-image'] != null
         uses: ./.github/actions/bazel-test
         with:
-          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: envoy-smoke
           changes: ${{ inputs.ci-ok-changes }}
@@ -134,14 +134,6 @@ jobs:
         id: direct-image
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['smoke-image'] == null
         run: .github/scripts/bazel-test-direct.sh envoy-smoke smoke-image prerequisite --config=ci --test_timeout=1200 --test_env=ENVOY_SMOKE_IMAGE //packages/envoy:smoke_image
-      - name: Report the prerequisite image target observations
-        if: ${{ !cancelled() && steps.direct-image.outputs.invoked == 'true' }}
-        continue-on-error: true
-        uses: ./.github/actions/dispatch-results
-        with:
-          config: ${{ secrets.dispatch_results }}
-          bazel-results: ${{ steps.direct-image.outputs.results }}
-          unit: smoke-image
       # The image's notices (packages/envoy/docker/Dockerfile): the build fails when a license cannot
       # be determined, and the listing shows the image ships both files. The grep prints the
       # section of the notices that holds ce-noslop's MIT license, which ships because
@@ -157,10 +149,10 @@ jobs:
       # 5m bounds only what the test does: pull NATS, start both containers behind the test's
       # own 60 s health wait, and assert.
       - name: Container smoke test (testcontainers)
+        id: smoke
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['smoke'] != null
         uses: ./.github/actions/bazel-test
         with:
-          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: envoy-smoke
           changes: ${{ inputs.ci-ok-changes }}
@@ -169,10 +161,10 @@ jobs:
       # Build the held-port image when heldport-image or pulumi-host is reached (it layers on top
       # of ENVOY_SMOKE_IMAGE above).
       - name: Build the held-port listener image the envoy-infra live tests run
+        id: heldport-image
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['heldport-image'] != null
         uses: ./.github/actions/bazel-test
         with:
-          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: envoy-smoke
           changes: ${{ inputs.ci-ok-changes }}
@@ -182,14 +174,6 @@ jobs:
         id: direct-heldport
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['heldport-image'] == null && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['pulumi-host'] != null
         run: .github/scripts/bazel-test-direct.sh envoy-smoke heldport-image prerequisite --config=ci --test_timeout=900 --test_env=ENVOY_SMOKE_IMAGE --test_env=ENVOY_SMOKE_HELD_PORT_IMAGE //packages/envoy/infra/host/heldportwrapper:heldport_image
-      - name: Report the prerequisite held-port target observations
-        if: ${{ !cancelled() && steps.direct-heldport.outputs.invoked == 'true' }}
-        continue-on-error: true
-        uses: ./.github/actions/dispatch-results
-        with:
-          config: ${{ secrets.dispatch_results }}
-          bazel-results: ${{ steps.direct-heldport.outputs.results }}
-          unit: heldport-image
       # YAML programs with the pinned Pulumi CLI (.github/actions/install-pulumi) against this
       # runner's Docker, on the held-port image built above and on the docker provider the plugin's
       # first consumer pins. Each download is checked against its SHA-256 before it is unpacked or
@@ -223,12 +207,12 @@ jobs:
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['pulumi-host'] != null
         run: .github/scripts/disk_watch.py start --path /tmp --state "$RUNNER_TEMP/disk-watch.json"
       - name: Live tests of envoy-infra's host:Listener
+        id: pulumi-host
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['pulumi-host'] != null
         env:
           ENVOY_INFRA_DOCKER_PLUGIN: ${{ steps.docker-plugin.outputs.tarball }}
         uses: ./.github/actions/bazel-test
         with:
-          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: envoy-smoke
           changes: ${{ inputs.ci-ok-changes }}
@@ -248,6 +232,74 @@ jobs:
           # shellcheck disable=SC2016 # ${VERSION} is Pulumi's placeholder, not a shell expansion
           pulumi package get-schema "$RUNNER_TEMP/pr" | jq -e '.version == "1.2.3" and .pluginDownloadURL == "https://github.com/cybermonklabs/legion/releases/download/envoy-infra-v${VERSION}"'
         working-directory: packages/envoy/infra
+
+      # why: .github/ci-notes/ci.md#why-each-bazel-test-leg-reports-its-targets-in-a-step-of-its-own
+      - name: Report the smoke-image unit's target observations
+        if: ${{ !cancelled() && steps.smoke-image.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.smoke-image.outputs.results }}
+          unit: smoke-image
+      - name: Report the prerequisite image target observations
+        if: ${{ !cancelled() && steps.direct-image.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.direct-image.outputs.results }}
+          unit: smoke-image
+      - name: Report the smoke unit's target observations
+        if: ${{ !cancelled() && steps.smoke.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.smoke.outputs.results }}
+          unit: smoke
+      - name: Report the heldport-image unit's target observations
+        if: ${{ !cancelled() && steps.heldport-image.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.heldport-image.outputs.results }}
+          unit: heldport-image
+      - name: Report the prerequisite held-port target observations
+        if: ${{ !cancelled() && steps.direct-heldport.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.direct-heldport.outputs.results }}
+          unit: heldport-image
+      - name: Report the pulumi-host unit's target observations
+        if: ${{ !cancelled() && steps.pulumi-host.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.pulumi-host.outputs.results }}
+          unit: pulumi-host
 
       # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
       - name: Report the results of this job's spec checks
