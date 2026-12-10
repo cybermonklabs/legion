@@ -410,6 +410,7 @@ go_test(
         "stored_attribute_reads_test.go",
         "stored_text_earlier_renderer_test.go",
         "stored_text_read_test.go",
+        "stored_version_blocks_test.go",
         "storedorder_equivalence_test.go",
         "storedorder_format_test.go",
         "storedorder_pending_test.go",
