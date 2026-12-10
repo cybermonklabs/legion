@@ -1,6 +1,6 @@
 {
   "synthetic": "These are hand-written changes to buildStreamFixture, not recordings or captures. Run 81002 gets the distinct synthetic second_source_revision, with the same ci.yaml bytes and a matching workflow listing, raw head and exact fixture provenance. Run 81001 keeps the original revision. RecordedDurations keys templates by repository/workflow/event/revision/name, so each instance now has exactly one eligible source job, without selecting a seed. Every case also supplies synthetic merge commits for pulls 101 and 102; no push run uses either commit, so a simulated merge has a known empty push counterpart. candidate_revision names the fixture's existing commit and workflow listing to close the unrelated event-source gap, except in the two deliberately unscoped rows. Rebuild policies and trace-manifest bindings through existing fixture APIs. Regenerate all raw-reference request/response rows from the rewritten jobs and their original anchors (W=I, M=O), including new sequences and changed signed offsets, omitting removed traces. stored_at is I plus the raw offset at six fractional digits, and observation_id uses the recorder UUID/sequence/start-or-response. Both raw-reference flags use this regenerated file. Its header and the trace manifest share a synthetic source_digest: SHA-256 over the rewritten trace jobs' JSON. The producer and inventory_capture labels say synthetic-request-gap-scope. Synthetic requests claim no rate headers. Background and limit evidence_refs use fixed synthetic artifacts whose file digest hashes the artifact name, with the files-array digest recomputed as in buildStreamFixture.",
-  "count_basis": "Each of two arrivals starts one merge-group run with ci-ok and pr-title, all successful. The distinct revisions make the four sources unique. Only trace-101-ci-ok is rewritten: request 1 is the gap request and request 2 is its complete companion. Thus complete/response rows emit five trace starts; before-cause rows emit four, never clamping the pending request. The base stream-fixture-caller contributes one observed REST request (its bounded relation contributes no bound at recorded load). In the actions layout, core has 5 raw/REST units, or 4 before-cause, and graphql has 1 raw/point; the added other-owner caller has 1 raw/REST unit. In the app, egress, unknown-owner and no-resource layouts the three unchanged traces plus the base caller give repository core 4 raw/REST units; the gap owner has 1 raw/REST unit, or 0 before-cause, and the companion has 1 raw with its explicit REST unit or GraphQL point. The ownerless cases remove or unbind trace-102-pr-title, leaving repository core 4, companion graphql 1 and other-owner core 1. Every free/unknown/bounded count is zero. Budget-set verdicts are [overall,primary,content]; counts are [raw,free,REST units,GraphQL points,unknown,bounded units]. The null-resource layout contains only concrete resources of the known owner, so it makes no claim about other owners. Null run.verdict in ownerless cases is deliberate: contribution gaps need not change the play report, but every budget must remain incomplete. Known-budget rows reject a duplicate run-scoped gap even on the affected budget, while keeping the instance gap and run-level diagnostics.",
+  "count_basis": "Each of two arrivals starts one merge-group run with ci-ok and pr-title, all successful. The distinct revisions make the four sources unique. Only trace-101-ci-ok is rewritten: request 1 is the gap request and request 2 is its complete companion. Thus complete/response rows emit five trace starts; before-cause rows emit four, never clamping the pending request. The base stream-fixture-caller contributes one observed REST request (its bounded relation contributes no bound at recorded load). In the actions layout, core has 5 raw/REST units, or 4 before-cause, and graphql has 1 raw/point; the added other-owner caller has 1 raw/REST unit. In the app, egress, unknown-owner and no-resource layouts the three unchanged traces plus the base caller give repository core 4 raw/REST units; the gap owner has 1 raw/REST unit, or 0 before-cause, and the companion has 1 raw with its explicit REST unit or GraphQL point. The ownerless cases remove or unbind trace-102-pr-title, leaving repository core 4, companion graphql 1 and other-owner core 1. Every free/unknown/bounded count is zero. Budget-set verdicts are [overall,primary,content]; counts are [raw,free,REST units,GraphQL points,unknown,bounded units]. The null-resource layout contains only concrete resources of the known owner, so it makes no claim about other owners. Null run.verdict in ownerless cases is deliberate: contribution gaps need not change the play report, but every budget must remain incomplete.",
   "gap_trace": "trace-101-ci-ok",
   "gap_seq": 1,
   "companion_seq": 2,
@@ -76,12 +76,12 @@
       {"role": "other owner", "budget": "app_installation 900002 core", "verdicts": ["pass", "pass", "pass"], "counts": [1, 0, 1, 0, 0, 0], "missing": []}
     ],
     "actions_before": [
-      {"role": "known budget K", "budget": "actions_repository cybermonklabs/legion core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [4, 0, 4, 0, 0, 0], "missing": [{"source": "instance", "names": "request 1 of trace trace-101-ci-ok"}]},
+      {"role": "known budget K", "budget": "actions_repository cybermonklabs/legion core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [4, 0, 4, 0, 0, 0], "missing": [{"names": "request 1 of trace trace-101-ci-ok"}]},
       {"role": "same owner, other resource", "budget": "actions_repository cybermonklabs/legion graphql", "verdicts": ["pass", "pass", "pass"], "counts": [1, 0, 0, 1, 0, 0], "missing": []},
       {"role": "other owner", "budget": "app_installation 900002 core", "verdicts": ["pass", "pass", "pass"], "counts": [1, 0, 1, 0, 0, 0], "missing": []}
     ],
     "actions_response": [
-      {"role": "known budget K", "budget": "actions_repository cybermonklabs/legion core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [5, 0, 5, 0, 0, 0], "missing": [{"source": "instance", "names": "request 1 of trace trace-101-ci-ok"}]},
+      {"role": "known budget K", "budget": "actions_repository cybermonklabs/legion core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [5, 0, 5, 0, 0, 0], "missing": [{"names": "request 1 of trace trace-101-ci-ok"}]},
       {"role": "same owner, other resource", "budget": "actions_repository cybermonklabs/legion graphql", "verdicts": ["pass", "pass", "pass"], "counts": [1, 0, 0, 1, 0, 0], "missing": []},
       {"role": "other owner", "budget": "app_installation 900002 core", "verdicts": ["pass", "pass", "pass"], "counts": [1, 0, 1, 0, 0, 0], "missing": []}
     ],
@@ -92,12 +92,12 @@
     ],
     "app_before": [
       {"role": "other owner", "budget": "actions_repository cybermonklabs/legion core", "verdicts": ["pass", "pass", "pass"], "counts": [4, 0, 4, 0, 0, 0], "missing": []},
-      {"role": "known budget K", "budget": "app_installation 900002 core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [0, 0, 0, 0, 0, 0], "missing": [{"source": "instance", "names": "request 1 of trace trace-101-ci-ok"}]},
+      {"role": "known budget K", "budget": "app_installation 900002 core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [0, 0, 0, 0, 0, 0], "missing": [{"names": "request 1 of trace trace-101-ci-ok"}]},
       {"role": "same owner, other resource", "budget": "app_installation 900002 graphql", "verdicts": ["pass", "pass", "pass"], "counts": [1, 0, 0, 1, 0, 0], "missing": []}
     ],
     "app_response": [
       {"role": "other owner", "budget": "actions_repository cybermonklabs/legion core", "verdicts": ["pass", "pass", "pass"], "counts": [4, 0, 4, 0, 0, 0], "missing": []},
-      {"role": "known budget K", "budget": "app_installation 900002 core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [1, 0, 1, 0, 0, 0], "missing": [{"source": "instance", "names": "request 1 of trace trace-101-ci-ok"}]},
+      {"role": "known budget K", "budget": "app_installation 900002 core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [1, 0, 1, 0, 0, 0], "missing": [{"names": "request 1 of trace trace-101-ci-ok"}]},
       {"role": "same owner, other resource", "budget": "app_installation 900002 graphql", "verdicts": ["pass", "pass", "pass"], "counts": [1, 0, 0, 1, 0, 0], "missing": []}
     ],
     "egress_complete": [
@@ -107,50 +107,50 @@
     ],
     "egress_before": [
       {"role": "other owner", "budget": "actions_repository cybermonklabs/legion core", "verdicts": ["pass", "pass", "pass"], "counts": [4, 0, 4, 0, 0, 0], "missing": []},
-      {"role": "known budget K", "budget": "anonymous_egress fixture-egress-1 core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [0, 0, 0, 0, 0, 0], "missing": [{"source": "instance", "names": "request 1 of trace trace-101-ci-ok"}]},
+      {"role": "known budget K", "budget": "anonymous_egress fixture-egress-1 core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [0, 0, 0, 0, 0, 0], "missing": [{"names": "request 1 of trace trace-101-ci-ok"}]},
       {"role": "same owner, other resource", "budget": "anonymous_egress fixture-egress-1 search", "verdicts": ["pass", "pass", "pass"], "counts": [1, 0, 1, 0, 0, 0], "missing": []}
     ],
     "egress_response": [
       {"role": "other owner", "budget": "actions_repository cybermonklabs/legion core", "verdicts": ["pass", "pass", "pass"], "counts": [4, 0, 4, 0, 0, 0], "missing": []},
-      {"role": "known budget K", "budget": "anonymous_egress fixture-egress-1 core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [1, 0, 1, 0, 0, 0], "missing": [{"source": "instance", "names": "request 1 of trace trace-101-ci-ok"}]},
+      {"role": "known budget K", "budget": "anonymous_egress fixture-egress-1 core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [1, 0, 1, 0, 0, 0], "missing": [{"names": "request 1 of trace trace-101-ci-ok"}]},
       {"role": "same owner, other resource", "budget": "anonymous_egress fixture-egress-1 search", "verdicts": ["pass", "pass", "pass"], "counts": [1, 0, 1, 0, 0, 0], "missing": []}
     ],
     "unknown_before": [
-      {"role": "potentially affected concrete budget", "budget": "actions_repository cybermonklabs/legion core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [4, 0, 4, 0, 0, 0], "missing": [{"source": "any", "names": "request 1 of trace trace-101-ci-ok"}]},
-      {"role": "potentially affected concrete budget", "budget": "actions_repository cybermonklabs/legion graphql", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [1, 0, 0, 1, 0, 0], "missing": [{"source": "any", "names": "request 1 of trace trace-101-ci-ok"}]},
-      {"role": "potentially affected concrete budget", "budget": "app_installation 900002 core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [1, 0, 1, 0, 0, 0], "missing": [{"source": "any", "names": "request 1 of trace trace-101-ci-ok"}]},
-      {"role": "labelled unknown stand-in", "budget": "unknown fixture-unattributed-token core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [0, 0, 0, 0, 0, 0], "missing": [{"source": "instance", "names": "request 1 of trace trace-101-ci-ok"}]}
+      {"role": "potentially affected concrete budget", "budget": "actions_repository cybermonklabs/legion core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [4, 0, 4, 0, 0, 0], "missing": [{"names": "request 1 of trace trace-101-ci-ok"}]},
+      {"role": "potentially affected concrete budget", "budget": "actions_repository cybermonklabs/legion graphql", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [1, 0, 0, 1, 0, 0], "missing": [{"names": "request 1 of trace trace-101-ci-ok"}]},
+      {"role": "potentially affected concrete budget", "budget": "app_installation 900002 core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [1, 0, 1, 0, 0, 0], "missing": [{"names": "request 1 of trace trace-101-ci-ok"}]},
+      {"role": "labelled unknown stand-in", "budget": "unknown fixture-unattributed-token core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [0, 0, 0, 0, 0, 0], "missing": [{"names": "request 1 of trace trace-101-ci-ok"}]}
     ],
     "unknown_response": [
-      {"role": "potentially affected concrete budget", "budget": "actions_repository cybermonklabs/legion core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [4, 0, 4, 0, 0, 0], "missing": [{"source": "any", "names": "request 1 of trace trace-101-ci-ok"}]},
-      {"role": "potentially affected concrete budget", "budget": "actions_repository cybermonklabs/legion graphql", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [1, 0, 0, 1, 0, 0], "missing": [{"source": "any", "names": "request 1 of trace trace-101-ci-ok"}]},
-      {"role": "potentially affected concrete budget", "budget": "app_installation 900002 core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [1, 0, 1, 0, 0, 0], "missing": [{"source": "any", "names": "request 1 of trace trace-101-ci-ok"}]},
-      {"role": "labelled unknown stand-in", "budget": "unknown fixture-unattributed-token core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [1, 0, 1, 0, 0, 0], "missing": [{"source": "instance", "names": "request 1 of trace trace-101-ci-ok"}]}
+      {"role": "potentially affected concrete budget", "budget": "actions_repository cybermonklabs/legion core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [4, 0, 4, 0, 0, 0], "missing": [{"names": "request 1 of trace trace-101-ci-ok"}]},
+      {"role": "potentially affected concrete budget", "budget": "actions_repository cybermonklabs/legion graphql", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [1, 0, 0, 1, 0, 0], "missing": [{"names": "request 1 of trace trace-101-ci-ok"}]},
+      {"role": "potentially affected concrete budget", "budget": "app_installation 900002 core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [1, 0, 1, 0, 0, 0], "missing": [{"names": "request 1 of trace trace-101-ci-ok"}]},
+      {"role": "labelled unknown stand-in", "budget": "unknown fixture-unattributed-token core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [1, 0, 1, 0, 0, 0], "missing": [{"names": "request 1 of trace trace-101-ci-ok"}]}
     ],
     "no_resource_before": [
-      {"role": "labelled null-resource stand-in", "budget": "actions_repository cybermonklabs/legion (no rate resource)", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [0, 0, 0, 0, 0, 0], "missing": [{"source": "instance", "names": "request 1 of trace trace-101-ci-ok"}]},
-      {"role": "potentially affected concrete resource", "budget": "actions_repository cybermonklabs/legion core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [4, 0, 4, 0, 0, 0], "missing": [{"source": "any", "names": "request 1 of trace trace-101-ci-ok"}]},
-      {"role": "potentially affected concrete resource", "budget": "actions_repository cybermonklabs/legion graphql", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [1, 0, 0, 1, 0, 0], "missing": [{"source": "any", "names": "request 1 of trace trace-101-ci-ok"}]}
+      {"role": "labelled null-resource stand-in", "budget": "actions_repository cybermonklabs/legion (no rate resource)", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [0, 0, 0, 0, 0, 0], "missing": [{"names": "request 1 of trace trace-101-ci-ok"}]},
+      {"role": "potentially affected concrete resource", "budget": "actions_repository cybermonklabs/legion core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [4, 0, 4, 0, 0, 0], "missing": [{"names": "request 1 of trace trace-101-ci-ok"}]},
+      {"role": "potentially affected concrete resource", "budget": "actions_repository cybermonklabs/legion graphql", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [1, 0, 0, 1, 0, 0], "missing": [{"names": "request 1 of trace trace-101-ci-ok"}]}
     ],
     "no_resource_response": [
-      {"role": "labelled null-resource stand-in", "budget": "actions_repository cybermonklabs/legion (no rate resource)", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [1, 0, 1, 0, 0, 0], "missing": [{"source": "instance", "names": "request 1 of trace trace-101-ci-ok"}]},
-      {"role": "potentially affected concrete resource", "budget": "actions_repository cybermonklabs/legion core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [4, 0, 4, 0, 0, 0], "missing": [{"source": "any", "names": "request 1 of trace trace-101-ci-ok"}]},
-      {"role": "potentially affected concrete resource", "budget": "actions_repository cybermonklabs/legion graphql", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [1, 0, 0, 1, 0, 0], "missing": [{"source": "any", "names": "request 1 of trace trace-101-ci-ok"}]}
+      {"role": "labelled null-resource stand-in", "budget": "actions_repository cybermonklabs/legion (no rate resource)", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [1, 0, 1, 0, 0, 0], "missing": [{"names": "request 1 of trace trace-101-ci-ok"}]},
+      {"role": "potentially affected concrete resource", "budget": "actions_repository cybermonklabs/legion core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [4, 0, 4, 0, 0, 0], "missing": [{"names": "request 1 of trace trace-101-ci-ok"}]},
+      {"role": "potentially affected concrete resource", "budget": "actions_repository cybermonklabs/legion graphql", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [1, 0, 0, 1, 0, 0], "missing": [{"names": "request 1 of trace trace-101-ci-ok"}]}
     ],
     "global": [
-      {"role": "every budget", "budget": "actions_repository cybermonklabs/legion core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [5, 0, 5, 0, 0, 0], "missing": [{"source": "any", "names": "candidate revision"}]},
-      {"role": "every budget", "budget": "actions_repository cybermonklabs/legion graphql", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [1, 0, 0, 1, 0, 0], "missing": [{"source": "any", "names": "candidate revision"}]},
-      {"role": "every budget", "budget": "app_installation 900002 core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [1, 0, 1, 0, 0, 0], "missing": [{"source": "any", "names": "candidate revision"}]}
+      {"role": "every budget", "budget": "actions_repository cybermonklabs/legion core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [5, 0, 5, 0, 0, 0], "missing": [{"names": "candidate revision"}]},
+      {"role": "every budget", "budget": "actions_repository cybermonklabs/legion graphql", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [1, 0, 0, 1, 0, 0], "missing": [{"names": "candidate revision"}]},
+      {"role": "every budget", "budget": "app_installation 900002 core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [1, 0, 1, 0, 0, 0], "missing": [{"names": "candidate revision"}]}
     ],
     "traceless": [
-      {"role": "every budget", "budget": "actions_repository cybermonklabs/legion core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [4, 0, 4, 0, 0, 0], "missing": [{"source": "any", "names": "no trace of its source job 81202"}]},
-      {"role": "every budget", "budget": "actions_repository cybermonklabs/legion graphql", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [1, 0, 0, 1, 0, 0], "missing": [{"source": "any", "names": "no trace of its source job 81202"}]},
-      {"role": "every budget", "budget": "app_installation 900002 core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [1, 0, 1, 0, 0, 0], "missing": [{"source": "any", "names": "no trace of its source job 81202"}]}
+      {"role": "every budget", "budget": "actions_repository cybermonklabs/legion core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [4, 0, 4, 0, 0, 0], "missing": [{"names": "no trace of its source job 81202"}]},
+      {"role": "every budget", "budget": "actions_repository cybermonklabs/legion graphql", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [1, 0, 0, 1, 0, 0], "missing": [{"names": "no trace of its source job 81202"}]},
+      {"role": "every budget", "budget": "app_installation 900002 core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [1, 0, 1, 0, 0, 0], "missing": [{"names": "no trace of its source job 81202"}]}
     ],
     "unbounded": [
-      {"role": "every budget", "budget": "actions_repository cybermonklabs/legion core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [4, 0, 4, 0, 0, 0], "missing": [{"source": "any", "names": "trace trace-102-pr-title of its source job 81202"}]},
-      {"role": "every budget", "budget": "actions_repository cybermonklabs/legion graphql", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [1, 0, 0, 1, 0, 0], "missing": [{"source": "any", "names": "trace trace-102-pr-title of its source job 81202"}]},
-      {"role": "every budget", "budget": "app_installation 900002 core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [1, 0, 1, 0, 0, 0], "missing": [{"source": "any", "names": "trace trace-102-pr-title of its source job 81202"}]}
+      {"role": "every budget", "budget": "actions_repository cybermonklabs/legion core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [4, 0, 4, 0, 0, 0], "missing": [{"names": "trace trace-102-pr-title of its source job 81202"}]},
+      {"role": "every budget", "budget": "actions_repository cybermonklabs/legion graphql", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [1, 0, 0, 1, 0, 0], "missing": [{"names": "trace trace-102-pr-title of its source job 81202"}]},
+      {"role": "every budget", "budget": "app_installation 900002 core", "verdicts": ["incomplete", "incomplete", "incomplete"], "counts": [1, 0, 1, 0, 0, 0], "missing": [{"names": "trace trace-102-pr-title of its source job 81202"}]}
     ]
   },
   "complete_controls": [

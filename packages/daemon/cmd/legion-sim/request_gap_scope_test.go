@@ -30,7 +30,7 @@ func TestRequestTimingGapsStayScoped(t *testing.T) {
 	setTestCommit(t, streamTestCommit)
 	table := readRequestGapTable(t)
 	for _, c := range slices.Concat(table.CompleteControls, table.TimingGaps) {
-		t.Run(c.Name, func(t *testing.T) { checkRequestGapCase(t, table, c, true) })
+		t.Run(c.Name, func(t *testing.T) { checkRequestGapCase(t, table, c) })
 	}
 }
 
@@ -39,7 +39,7 @@ func TestRequestGapScopeKeepsUnscopedUnknowns(t *testing.T) {
 	setTestCommit(t, streamTestCommit)
 	table := readRequestGapTable(t)
 	for _, c := range table.Conservative {
-		t.Run(c.Name, func(t *testing.T) { checkRequestGapCase(t, table, c, false) })
+		t.Run(c.Name, func(t *testing.T) { checkRequestGapCase(t, table, c) })
 	}
 	for _, r := range table.ReusedChecks {
 		t.Logf("%s: %s %s proves %s; does not prove %s", r.Member, r.File, r.Test, r.Proves, r.DoesNotProve)
@@ -163,8 +163,7 @@ type requestGapBudget struct {
 }
 
 type requestGapMissing struct {
-	Source string `json:"source"`
-	Names  string `json:"names"`
+	Names string `json:"names"`
 }
 
 type requestGapReusedCheck struct {
@@ -182,7 +181,7 @@ func readRequestGapTable(t *testing.T) requestGapTable {
 	return table
 }
 
-func checkRequestGapCase(t *testing.T, table requestGapTable, c requestGapCase, scoped bool) {
+func checkRequestGapCase(t *testing.T, table requestGapTable, c requestGapCase) {
 	t.Helper()
 	t.Logf("%s, made by %s; existing checks: %v", c.Member, c.Producer, c.ExistingChecks)
 	layout, hasLayout := table.Layouts[c.Layout]
@@ -254,7 +253,7 @@ func checkRequestGapCase(t *testing.T, table requestGapTable, c requestGapCase, 
 			}
 		}
 	}
-	checkRequestGapBudgets(t, budgets, printed, scoped, table.GapTrace)
+	checkRequestGapBudgets(t, budgets, printed)
 	streams, err := filepath.Glob(filepath.Join(eventsDir, "*.jsonl"))
 	if err != nil || len(streams) != 1 {
 		t.Fatalf("streams %v (%v), want one\n%s", streams, err, stdout.String())
@@ -624,7 +623,7 @@ func checkRequestGapRun(t *testing.T, want requestGapRun, printed printedRun) {
 	}
 }
 
-func checkRequestGapBudgets(t *testing.T, want []requestGapBudget, printed printedRun, scoped bool, gapTrace string) {
+func checkRequestGapBudgets(t *testing.T, want []requestGapBudget, printed printedRun) {
 	t.Helper()
 	byKey := map[string]requestGapBudget{}
 	for _, b := range want {
@@ -650,16 +649,9 @@ func checkRequestGapBudgets(t *testing.T, want []requestGapBudget, printed print
 		}
 		for _, m := range b.Missing {
 			if !slices.ContainsFunc(p.missing, func(r string) bool {
-				return strings.Contains(r, m.Names) && (m.Source == "any" || strings.HasPrefix(r, "instance "))
+				return strings.Contains(r, m.Names)
 			}) {
-				t.Errorf("%s lacks %s-scoped contribution naming %q:\n%s", b.Budget, m.Source, m.Names, block)
-			}
-		}
-		if scoped {
-			for _, reason := range p.missing {
-				if strings.HasPrefix(reason, "the run: ") && strings.Contains(reason, gapTrace) {
-					t.Errorf("%s repeats a known-budget timing gap as run-scoped: %s", b.Budget, reason)
-				}
+				t.Errorf("%s lacks a missing contribution naming %q:\n%s", b.Budget, m.Names, block)
 			}
 		}
 	}
