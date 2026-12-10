@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1003,12 +1004,12 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 		}{{deltaEarlierWord, true}, {deltaLaterWord, false}} {
 			target := withAsOf(t, "/api/v1/search/results?"+url.Values{"q": {search.word}, "keywords_only": {"true"}}.Encode(), world.cut)
 			answer := rig.get(t, target, false)
-			var page model.SearchResponse
+			var page displaymodel.SearchResponse
 			if err := json.Unmarshal(answer.body, &page); answer.status != http.StatusOK || err != nil {
 				t.Errorf("GET %s answered %d %s", target, answer.status, abbreviateAnswer(answer.body))
 				continue
 			}
-			hit := slices.IndexFunc(page.Results, func(result model.SearchResult) bool {
+			hit := slices.IndexFunc(page.Results, func(result displaymodel.SearchResult) bool {
 				return result.Kind == "document" && result.ID == world.chain.id
 			})
 			switch {
@@ -1454,11 +1455,11 @@ func TestTurningARowIntoADeltaKeepsItsSearchVector(t *testing.T) {
 	whole := make([]asOfAnswer, len(searches))
 	for index, target := range searches {
 		whole[index] = rig.get(t, target, false)
-		var page model.SearchResponse
+		var page displaymodel.SearchResponse
 		if err := json.Unmarshal(whole[index].body, &page); whole[index].status != http.StatusOK || err != nil {
 			t.Fatalf("GET %s answered %d %s", target, whole[index].status, abbreviateAnswer(whole[index].body))
 		}
-		if !slices.ContainsFunc(page.Results, func(hit model.SearchResult) bool { return hit.Kind == "document" && hit.ID == ledger.ID }) {
+		if !slices.ContainsFunc(page.Results, func(hit displaymodel.SearchResult) bool { return hit.Kind == "document" && hit.ID == ledger.ID }) {
 			t.Fatalf("GET %s misses the ledger, whose version at the cut holds %q in its stored vector alone: %s",
 				target, plantedWord, abbreviateAnswer(whole[index].body))
 		}
