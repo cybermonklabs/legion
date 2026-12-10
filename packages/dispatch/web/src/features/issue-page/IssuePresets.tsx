@@ -1,6 +1,7 @@
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { DisplayMenu } from "../../components/DisplayMenu";
+import { type Kept, useKept, whileShown } from "../../components/kept";
 import {
   pageDecisionText,
   pageFailedText,
@@ -18,7 +19,6 @@ import {
 } from "../../theme/shell-classes";
 import { keepFocusOnPress } from "../conversation/MentionComposer";
 import { buildIssuePath } from "../refs/page-routes";
-import { useKept } from "../refs/picker-dom";
 import { useMediaQuery } from "../shell/useDialog";
 import { FILTER_ROW_ATTRIBUTE, HEADER_SCROLLS_QUERY } from "./identity-block";
 import { presetPath } from "./issue-address";
@@ -118,14 +118,13 @@ export function IssuePresets({
   // What `preset`'s control draws after its name: a filter its signal, in the room it holds from
   // its first draw; Threads its count where it has one; Dashboard and Conversation nothing.
   // Threads' count, once drawn, stays mounted with the last count it drew and is hidden while it
-  // has none (`Signal`'s `kept`): a thread's read mark takes it to 0 while the reader may be
-  // typing in a box of the page, and Chromium ends the run of typing that one undo takes back
-  // when a node leaves the page between two keys (`refs/picker-dom.tsx`).
-  const threadsDrawn = useKept(threads);
+  // has none (`Signal`'s `kept`, `components/kept.tsx`): a thread's read mark takes it to 0 while
+  // the reader may be typing in a box of the page.
+  const threadsKept = useKept(threads);
   const drawnSignal = (preset: Preset): DrawnSignal | undefined => {
     if (isFilter(preset)) return { preset, signal: signals?.[preset] };
-    return preset === "threads" && threadsDrawn !== undefined
-      ? { kept: threadsDrawn, preset, signal: threads }
+    return preset === "threads" && threadsKept !== undefined
+      ? { kept: threadsKept, preset, signal: threads }
       : undefined;
   };
   const activeSignal = drawnSignal(active);
@@ -412,9 +411,9 @@ const SIGNAL_ROOM: Readonly<Record<Filter, string>> = {
 
 /** The signal a control draws after its name (`IssuePresets`'s `drawnSignal`): a filter's, which
  *  is undefined until the counts are read, or Threads' count, which is drawn only where it has
- *  one, and kept, hidden, once it has none (`kept`, the count it drew last). */
+ *  one, and kept, hidden, once it has none (`kept`, with the count it drew last). */
 interface DrawnSignal {
-  readonly kept?: PresetSignal;
+  readonly kept?: Kept<PresetSignal>;
   readonly preset: Filter | "threads";
   readonly signal: PresetSignal | undefined;
 }
@@ -428,9 +427,9 @@ interface DrawnSignal {
  * (`SIGNAL_ROOM`): until the signal is known the room is drawn empty and hidden from assistive
  * technology, so it holds the control's width and no screen reader hears it or find-in-page
  * matches in it. The room carries `data-preset-signal` either way. Threads' signal holds no room,
- * and is drawn only once it is known (`IssuePresets`'s `threads`). A signal handed only `kept`,
- * Threads' count gone to 0, draws that count `hidden`, with no id and no `data-preset-count`, so
- * it takes no room and no check or screen reader reads it.
+ * and is drawn only once it is known (`IssuePresets`'s `threads`). A `kept` signal, Threads'
+ * count, draws the count it drew last, hidden, with no id and no `data-preset-count`, while it has
+ * none, so it takes no room and no check or screen reader reads it (`components/kept.tsx`).
  */
 function Signal({
   id,
@@ -439,24 +438,26 @@ function Signal({
   signal,
 }: {
   id?: string;
-  kept?: PresetSignal;
+  kept?: Kept<PresetSignal>;
   preset: DrawnSignal["preset"];
   signal: PresetSignal | undefined;
 }): ReactNode {
   const room = preset === "threads" ? "" : ` ${SIGNAL_ROOM[preset]}`;
-  const gone = signal === undefined && kept !== undefined;
-  const drawn = signal ?? kept;
+  const drawn = kept === undefined ? signal : kept.value;
+  // A filter's signal is never kept, so it holds its id and its count's mark whatever it says.
+  const named = { count: { "data-preset-count": preset }, id };
+  const shown = kept === undefined ? named : whileShown(kept, named);
   return (
     <span
       aria-hidden={signal === undefined ? true : undefined}
       className={`inline-block${room} text-xs leading-4 font-medium ${pageQuietText}`}
       data-preset-signal={preset}
-      hidden={gone}
-      id={gone ? undefined : id}
+      hidden={kept?.hidden}
+      id={shown?.id}
     >
       {drawn === undefined ? null : (
         <>
-          <span data-preset-count={gone ? undefined : preset} {...authorText}>
+          <span {...shown?.count} {...authorText}>
             {drawn.count}
           </span>
           {drawn.unit === undefined ? null : (
@@ -469,8 +470,7 @@ function Signal({
               {...pageChrome}
             >
               {" · "}
-              <span {...authorText}>{drawn.flag.count}</span>{" "}
-              {FILTER_SIGNAL_WORDS[drawn.flag.word]}
+              <span {...authorText}>{drawn.flag.count}</span> {FILTER_SIGNAL_WORDS[drawn.flag.word]}
             </span>
           )}
         </>

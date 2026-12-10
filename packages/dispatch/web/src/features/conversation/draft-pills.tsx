@@ -1,6 +1,7 @@
 import type { ReferenceReading } from "@legion/contracts";
 import { type ReactNode, useMemo, useState } from "react";
 
+import { PositionalSlots, useKept, whileShown } from "../../components/kept";
 import { useSettled } from "../../hooks/useSettled";
 import {
   badgeMed,
@@ -10,7 +11,6 @@ import {
 } from "../../theme/classes";
 import { draftReading, useLoadedEngine } from "../refs/parsed-references";
 import { inLinkWords } from "../refs/party-references";
-import { PositionalSlots, useKept } from "../refs/picker-dom";
 import { RefLink } from "../refs/RefLink";
 import { issueSummaryQuery, summarySpec, useReferenceQuery } from "../refs/reference-target";
 import { RecordIssue } from "../refs/role-holders";
@@ -161,39 +161,43 @@ export function useDraftPills(draft: string, source: DraftSource): readonly Refe
 function DraftReferencePill({ pill }: { pill: ReferencePill | undefined }): ReactNode {
   const [anchor, setAnchor] = useState<HTMLAnchorElement | null>(null);
   const kept = useKept(pill);
+  // A slot is first drawn for a pill (`PositionalSlots`), so it always keeps one.
+  if (kept === undefined) return null;
   return (
     <a
       className={`rounded-full border px-2 py-1 text-xs font-medium ${referencePillBorder} ${surfaceRecessedBg} ${badgeMed.text} ${controlHoverBorder}`}
-      hidden={pill === undefined}
-      href={kept?.href}
+      hidden={kept.hidden}
+      href={kept.value.href}
       ref={setAnchor}
     >
-      {kept === undefined ? null : (
-        <RecordIssue.Provider value={kept.issue}>
-          <RefLink
-            address={kept.address}
-            anchor={anchor ?? undefined}
-            reads={kept.reads}
-            route={kept.route}
-            text={kept.text}
-          />
-        </RecordIssue.Provider>
-      )}
+      <RecordIssue.Provider value={kept.value.issue}>
+        <RefLink
+          address={kept.value.address}
+          anchor={anchor ?? undefined}
+          reads={kept.value.reads}
+          route={kept.value.route}
+          text={kept.value.text}
+        />
+      </RecordIssue.Provider>
     </a>
   );
 }
 
 /**
  * The draft's pills (`useDraftPills`), each at its place in the draft's order. The list stays on
- * the page while the box does, hidden while the draft names nothing a pill opens, and its pills
- * are slots (`DraftReferencePill`): a key that writes a reference, takes one out or empties the
- * draft, and a target's answer that comes between two keys, change what the slots draw and take
- * no node from the page, which would end the browser's run of typing that one undo takes back
- * (`refs/picker-dom.tsx`).
+ * the page from its first pill while the box does, hidden while the draft names nothing a pill
+ * opens, and its pills are slots (`DraftReferencePill`), so a key that writes a reference, takes
+ * one out or empties the draft, and a target's answer that comes between two keys, change what the
+ * slots draw (`components/kept.tsx`).
  */
 export function DraftPills({ pills }: { pills: readonly ReferencePill[] }): ReactNode {
-  return (
-    <section aria-label="References" className="flex flex-wrap gap-2" hidden={pills.length === 0}>
+  const list = useKept(pills.length === 0 ? undefined : true);
+  return list === undefined ? null : (
+    <section
+      className="flex flex-wrap gap-2"
+      hidden={list.hidden}
+      {...whileShown(list, { "aria-label": "References" })}
+    >
       <PositionalSlots
         count={pills.length}
         slot={(index) => {

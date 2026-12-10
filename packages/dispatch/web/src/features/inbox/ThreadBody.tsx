@@ -33,6 +33,7 @@ import type {
   MyReplyThreadRow,
   OpenAskOwner,
 } from "../../api/types";
+import { useKept } from "../../components/kept";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useSending } from "../../hooks/useSending";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -67,7 +68,6 @@ import { agentsQuery } from "../refs/agent-registry";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildAgentLivePath } from "../refs/page-routes";
-import { useKept } from "../refs/picker-dom";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
@@ -126,10 +126,9 @@ function ThreadQuote({ thread }: { thread: MyReplyRow }): ReactNode {
   );
 }
 
-/** One message of a thread. Its `New` badge, once drawn, stays mounted and is `hidden` once the
- *  message is read: the thread's read mark lands while the reader may be typing in the thread's
- *  box, and Chromium ends the run of typing that one undo takes back when a node leaves the page
- *  between two keys (`refs/picker-dom.tsx`). */
+/** One message of a thread. Its `New` badge, once drawn, stays mounted and is hidden once the
+ *  message is read (`components/kept.tsx`): the thread's read mark lands while the reader may be
+ *  typing in the thread's box. */
 function ThreadTurnView({
   first,
   threadOn,
@@ -143,7 +142,7 @@ function ThreadTurnView({
   turn: ThreadTurn;
   unread: boolean;
 }): ReactNode {
-  const marked = useKept(unread ? true : undefined) === true;
+  const mark = useKept(unread ? true : undefined);
   return (
     <div
       className={`rounded-lg p-2 text-sm ${surfaceMutedBg}`}
@@ -157,14 +156,14 @@ function ThreadTurnView({
           <ThreadOn owner={threadOn} /> · <Timestamp at={turn.created_at} />
           <EditedMark at={turn.edited} deleted={turn.deleted} />
         </span>
-        {marked ? (
+        {mark === undefined ? null : (
           <span
             className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold uppercase ${badgePrimary.bg} ${badgePrimary.text}`}
-            hidden={!unread}
+            hidden={mark.hidden}
           >
             New
           </span>
-        ) : null}
+        )}
       </p>
       <div className={textPrimaryOnSurfaceMuted}>
         <PostBody

@@ -4221,7 +4221,8 @@ test("a handoff's prose field draws a reference as its target's status mark and 
     );
     expect(proof).toHaveAttribute("aria-label", name);
     for (const drawn of [link, proof]) {
-      const mark = drawn?.querySelector("svg[data-status-glyph]");
+      // The shown mark: one kept for another status is hidden by its inline style.
+      const mark = drawn?.querySelector('svg[data-status-glyph]:not([style*="display: none"])');
       expect(mark).toHaveAttribute("aria-label", "In progress");
       expect(mark?.parentElement).toHaveClass("whitespace-nowrap");
       expect(drawn?.textContent?.trim()).toBe("CORE-2");

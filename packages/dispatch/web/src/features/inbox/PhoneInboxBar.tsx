@@ -3,24 +3,24 @@ import { flushSync } from "react-dom";
 
 import { badged } from "../../components/bar-look";
 import type { PhoneRowParts } from "../../components/ControlRow";
-import { useKept } from "../refs/picker-dom";
+import { useKept } from "../../components/kept";
 import { ShellNavigationButton } from "../shell/shell-navigation";
 import { InboxCountBadge } from "./InboxCountBadge";
 import { PhoneShape, phoneControl } from "./phone-controls";
 import { useDrawnInboxCount } from "./useInboxCount";
 
 /** The name's count: a space, then the badge (`InboxCountBadge`). Once drawn, both stay mounted
- *  while the name is shown, the badge `hidden` at 0, so neither leaves the page as a thread's read
- *  mark takes the count to 0 under a reader typing in the thread's box (`refs/picker-dom.tsx`); a
- *  space at the end of the name's line is not drawn. */
+ *  while the name is shown, the badge hidden at 0 (`components/kept.tsx`), as a thread's read mark
+ *  takes the count to 0 under a reader typing in the thread's box; a space at the end of the
+ *  name's line is not drawn. */
 function NameCount({ count }: { count: number }): ReactNode {
-  const drawn = useKept(count === 0 ? undefined : true) === true;
-  return drawn ? (
+  const counted = useKept(count === 0 ? undefined : true);
+  return counted === undefined ? null : (
     <>
       {" "}
       <InboxCountBadge count={count} />
     </>
-  ) : null;
+  );
 }
 
 /**

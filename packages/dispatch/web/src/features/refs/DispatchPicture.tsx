@@ -1,8 +1,8 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { artifactVersionPath } from "../../api/client";
+import { useKept } from "../../components/kept";
 import { borderDefault } from "../../theme/shell-classes";
-import { useKept } from "./picker-dom";
 import { isPlainClick, openPictureLightbox } from "./picture-lightbox";
 import { pictureThumbnailClassName, RefLink } from "./RefLink";
 import { useReferenceTarget } from "./reference-target";
@@ -108,10 +108,9 @@ function BlockPicture({
  * is that version's: a newer latest version draws again.
  *
  * The picture and the reference it reads as in its place each stay on the page once drawn,
- * hidden while the other shows, for a box beside it whose run of typing one undo takes back while
- * no node leaves the page between two keys (`picker-dom.tsx`): the summary that names the latest
- * version, and bytes that fail, change which of the two shows. The picture keeps the last version
- * it drew while its reference shows.
+ * hidden while the other shows (`components/kept.tsx`), for a box beside it whose reader may be
+ * typing: the summary that names the latest version, and bytes that fail, change which of the two
+ * shows. The picture keeps the last version it drew while its reference shows.
  */
 export function DispatchPicture({
   caption,
@@ -135,47 +134,40 @@ export function DispatchPicture({
       : pinned === undefined
         ? latest
         : artifactVersionPath(named.owner, named.slug, pinned);
-  const shown = src === undefined || src === failedSrc ? undefined : src;
-  const drawnSrc = useKept(shown);
-  const referenceDrawn = useKept(shown === undefined || undefined);
+  const picture = useKept(src === undefined || src === failedSrc ? undefined : src);
+  const reference = useKept(picture === undefined || picture.hidden ? true : undefined);
   return (
     <>
-      {referenceDrawn === undefined ? null : (
+      {reference === undefined ? null : (
         // A picture names its artifact and nothing else - its caption is the alt text, not words
         // standing in for the artifact - so what is left when no picture can be drawn reads as
         // the artifact's own name, with the caption standing until that name resolves. A picture
         // names its artifact by its address. While the picture shows, the reference kept beside
         // it draws no words (`wordsKept`), so no selection or text of the body reads them.
-        <span className="contents" hidden={shown !== undefined}>
-          <RefLink
-            address
-            reads="name"
-            route={route}
-            text={caption}
-            wordsKept={shown !== undefined}
-          />
+        <span className="contents" hidden={reference.hidden}>
+          <RefLink address reads="name" route={route} text={caption} wordsKept={reference.hidden} />
         </span>
       )}
-      {drawnSrc === undefined ? null : variant === "inline" ? (
+      {picture === undefined ? null : variant === "inline" ? (
         // Each picture carries `hidden` itself while it is kept, so a rule that asks for a shown
         // picture (`img:not([hidden])`, a node row's picture box) passes over it.
-        <span className="contents" hidden={shown === undefined}>
+        <span className="contents" hidden={picture.hidden}>
           <img
             alt=""
             className={pictureThumbnailClassName}
-            hidden={shown === undefined}
+            hidden={picture.hidden}
             loading="lazy"
-            onError={() => setFailedSrc(drawnSrc)}
-            src={drawnSrc}
+            onError={() => setFailedSrc(picture.value)}
+            src={picture.value}
           />{" "}
           {caption}
         </span>
       ) : (
         <BlockPicture
           caption={caption}
-          hidden={shown === undefined}
-          onError={() => setFailedSrc(drawnSrc)}
-          src={drawnSrc}
+          hidden={picture.hidden}
+          onError={() => setFailedSrc(picture.value)}
+          src={picture.value}
         />
       )}
     </>

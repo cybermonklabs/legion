@@ -2085,11 +2085,10 @@ function OutlineControls({
       </div>
       {/* Why Send refuses, once the reader has pressed it (`pressedReason`), on a line Send names
           as its description: off screen, and holding a space, until that press. The line keeps
-          its one Text node whatever it says, as `RefusableButton`'s own line does, so that only
-          its words change: a node taken out of the page ends the browser's run of typing that one
-          undo takes back, and the first key typed into the box ends the refusal the press drew.
-          React takes an empty text out of the page, hence the space. It is never `hidden`: a
-          status line stays in the accessibility tree, so its words are announced as they come. */}
+          its one Text node whatever it says, as `RefusableButton`'s own line does, so the first
+          key typed into the box, which ends the refusal the press drew, takes no node out of the
+          page (`components/kept.tsx`). It is never `hidden`: a status line stays in the
+          accessibility tree, so its words are announced as they come. */}
       <p
         className={pressedReason === undefined ? "sr-only" : `text-sm ${quietTone}`}
         id={pressedReasonId}
@@ -2192,7 +2191,9 @@ function renderComposerAskOptionRow(
   const { addAskOption, updateAskOption } = askFields;
   return (
     <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2" key={option.id}>
-      <div className="space-y-2">
+      {/* A box's list of targets or picker kept hidden after the last field (`components/kept.tsx`)
+          leaves the field before it no gap, as when neither was on the page. */}
+      <div className="space-y-2 [&>:not(:has(~:not([hidden])))]:mb-0">
         <MentionField
           body={option.label}
           fieldRef={(handle) => {

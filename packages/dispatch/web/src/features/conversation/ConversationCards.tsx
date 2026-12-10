@@ -13,6 +13,7 @@ import type {
   MessageWithTrees,
 } from "../../api/types";
 import { heldPress } from "../../components/held-press";
+import { useKept } from "../../components/kept";
 import { PinButton } from "../../components/PinButton";
 import { useSending } from "../../hooks/useSending";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -41,7 +42,6 @@ import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { sessionOfAddress } from "../refs/party-mention";
-import { useKept } from "../refs/picker-dom";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { documentItemPath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
@@ -117,25 +117,29 @@ const CORNER_MARK = "absolute -top-2 right-2 z-[1]";
  *  and no card moves under a reader's finger. `corner` hangs it over the card's corner
  *  (`CORNER_MARK`).
  *
- *  Once drawn, the mark stays mounted for the card's life and is `hidden` while the conversation
+ *  Once drawn, the mark stays mounted for the card's life and is hidden while the conversation
  *  reads as read, which it also does while the boundary is read again after the read mark moved
- *  it. Chromium ends the run of typing that one undo takes back when a node leaves the page
- *  between two keys (`refs/picker-dom.tsx`), and the read mark clears every mark about a second
- *  after the tab is shown, under a reader who may be typing in one of its boxes. A `hidden` mark
- *  takes no room and no screen reader reads it, as an unmounted one did. */
+ *  it (`components/kept.tsx`): the read mark clears every mark about a second after the tab is
+ *  shown, under a reader who may be typing in one of its boxes. */
 export function UnreadMark({ at, corner = false }: { at: string; corner?: boolean }): ReactNode {
-  const unread = useUnread(at);
-  const drawn = useKept(unread ? true : undefined) === true;
-  if (!drawn) return null;
+  const kept = useKept(useUnread(at) ? true : undefined);
+  if (kept === undefined) return null;
+  // In the corner, the corner's box is what is hidden.
   const mark = (
     <span
       className={`inline-flex h-5 shrink-0 items-center self-center rounded-full px-2 text-xs leading-none font-semibold ${surfaceMutedBg} ${linkText}`}
-      hidden={!corner && !unread}
+      hidden={!corner && kept.hidden}
     >
       New
     </span>
   );
-  return corner ? <div className={CORNER_MARK} hidden={!unread}>{mark}</div> : mark;
+  return corner ? (
+    <div className={CORNER_MARK} hidden={kept.hidden}>
+      {mark}
+    </div>
+  ) : (
+    mark
+  );
 }
 
 /** The delivery a reply into this thread inherits: the root's target, in the mode of the

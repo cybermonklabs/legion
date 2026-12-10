@@ -69,9 +69,10 @@ function words(element: HTMLElement): string {
 const CORE_1_NAME = "CORE-1, In progress, Fix the thing";
 
 /** Expects `element` to draw CORE-1 as its status mark then its key, on one line, and never its
- *  title: the mark names the status, and the key is the only text drawn. */
+ *  title: the mark names the status, and the key is the only text drawn. The mark is the one
+ *  shown: one kept for another status is hidden by its inline style (`StatusGlyph`). */
 function expectMarkAndKey(element: Element | null): void {
-  const mark = element?.querySelector("svg[data-status-glyph]");
+  const mark = element?.querySelector('svg[data-status-glyph]:not([style*="display: none"])');
   expect(mark).toHaveAttribute("aria-label", "In progress");
   expect(mark).toHaveAttribute("data-status-glyph", "◐");
   expect(mark?.parentElement).toHaveClass("whitespace-nowrap");

@@ -59,7 +59,7 @@ The patch covers the development and production client and profiling builds.
 
 The root `@assistant-ui/react@0.15.22` patch adds opt-in `forceMount` to the trigger popover and its item group.
 A closed popover stays mounted and hidden, with no active descendant, and its group renders no current items.
-Dispatch keeps the reference and slash lists' row slots and text nodes while their owning composer is mounted (`features/refs/picker-dom.tsx`).
+Dispatch keeps the reference and slash lists' row slots and text nodes while their owning composer is mounted (`packages/dispatch/web/src/components/kept.tsx`).
 Filtering, reranking, emptying or closing a list then changes attributes and text data instead of removing nodes, which would end Chromium's current typing group.
 Spare slots have no option role, id or pick action.
 The default rendering of an upstream popover without `forceMount` is unchanged.

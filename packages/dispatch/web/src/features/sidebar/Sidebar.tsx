@@ -12,6 +12,7 @@ import {
 import type { AuthenticatedUser } from "../../api/types";
 import { AGENT_WORKSPACE_PATH } from "../../app-route-paths";
 import { ChevronIcon } from "../../components/DisclosureToggle";
+import { useKept, whileShown } from "../../components/kept";
 import { PinButton } from "../../components/PinButton";
 import {
   railAccentText,
@@ -35,7 +36,6 @@ import { useDrawnInboxCount } from "../inbox/useInboxCount";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { PRIORITIES_PATH } from "../priorities/priority-routes";
 import { AgentName, useAgentText } from "../refs/AgentName";
-import { useKept } from "../refs/picker-dom";
 import {
   buildIssuePath,
   buildProjectPath,
@@ -52,8 +52,8 @@ const PINNED_AGENTS_ID = "rail-pinned-agents";
 /**
  * One pinned agent in the rail: its running mark, name, unread replies and unpin control.
  * The name links to the workspace. Opening another agent there replaces the workspace address.
- * The unread count, once drawn, stays mounted and is `hidden` at 0, with no title, as the Agents
- * link's is.
+ * The unread count, once drawn, stays mounted and is hidden at 0, with no title, as the Agents
+ * link's is (`components/kept.tsx`).
  */
 function PinnedAgentRow({
   onNavigate,
@@ -71,7 +71,7 @@ function PinnedAgentRow({
   unread: number;
 }): ReactNode {
   const name = useAgentText().sessionText(sessionId, undefined);
-  const badgeDrawn = useKept(unread === 0 ? undefined : true) === true;
+  const badge = useKept(unread === 0 ? undefined : true);
   return (
     <li
       aria-current={selected ? "page" : undefined}
@@ -84,15 +84,15 @@ function PinnedAgentRow({
         sessionId={sessionId}
         storedTitle={undefined}
       />
-      {badgeDrawn ? (
+      {badge === undefined ? null : (
         <span
           className={`shrink-0 rounded-full px-1.5 py-0.5 text-xs ${railBadgeBg} ${railBadgeText}`}
-          hidden={unread === 0}
-          title={unread === 0 ? undefined : unreadRepliesLabel(unread)}
+          hidden={badge.hidden}
+          {...whileShown(badge, { title: unreadRepliesLabel(unread) })}
         >
           {unread}
         </span>
-      ) : null}
+      )}
       <PinButton label={`Unpin ${name} from the sidebar`} onClick={onUnpin} pinned quiet />
     </li>
   );
@@ -227,11 +227,9 @@ export function Sidebar({
       : prioritySummary.work_under_no_priority.count + prioritySummary.priority_work_parked.count;
   const agentState = useQuery(userAgentStateQuery()).data;
   const unreadReplies = totalUnreadReplies(agentState);
-  // An unread-replies badge, once drawn, stays mounted and is `hidden` at 0: the read mark that
-  // clears it lands while the reader may be typing in a box of the page, and Chromium ends the run
-  // of typing that one undo takes back when a node leaves the page between two keys
-  // (`refs/picker-dom.tsx`).
-  const repliesBadgeDrawn = useKept(unreadReplies === 0 ? undefined : true) === true;
+  // An unread-replies badge, once drawn, stays mounted and is hidden at 0 (`components/kept.tsx`):
+  // the read mark that clears it lands while the reader may be typing in a box of the page.
+  const repliesBadge = useKept(unreadReplies === 0 ? undefined : true);
   const pinnedAgents = usePinnedAgents();
   const writePin = useAgentPinWrite();
   const [agentsOpen, setAgentsOpen] = useState(true);
@@ -315,14 +313,14 @@ export function Sidebar({
               to="/agents"
             >
               <span>Agents</span>
-              {repliesBadgeDrawn ? (
+              {repliesBadge === undefined ? null : (
                 <span
                   className={`rounded-full px-1.5 py-0.5 text-xs ${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}`}
-                  hidden={unreadReplies === 0}
+                  hidden={repliesBadge.hidden}
                 >
                   {unreadRepliesLabel(unreadReplies)}
                 </span>
-              ) : null}
+              )}
             </Link>
             {/* The heading stays the link to the Agents page, so the fold is a control of its
                 own beside it rather than the heading itself. */}

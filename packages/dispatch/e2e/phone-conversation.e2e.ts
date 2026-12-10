@@ -1082,7 +1082,7 @@ test("on a phone, a thread over an older conversation holds the issue's read mar
     });
     await page.goto(`/issues/${issue.key}/conversation`);
     const turns = page.getByRole("list", { name: "Conversation turns" });
-    await drawn(turns.getByText("New", { exact: true }), 2);
+    await drawn(turns.getByText("New", { exact: true }).filter({ visible: true }), 2);
 
     await openThread(page, earlier.id);
     // Several dwells' worth of the page's clock behind the thread, and then two round trips: the

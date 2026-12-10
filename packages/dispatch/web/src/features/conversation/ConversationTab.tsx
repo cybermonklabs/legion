@@ -737,8 +737,8 @@ export function ConversationTab({
             >
               {/* The words are one string, so the count is the data of one Text node: a second
                   part that went empty would take its node off the page as the read mark clears
-                  the count, which ends the docked composer's run of typing that one undo takes
-                  back (`refs/picker-dom.tsx`). */}
+                  the count under a reader typing in the docked composer
+                  (`components/kept.tsx`). */}
               {unreadCount === 0 ? "Jump to latest" : `Jump to latest · ${unreadCount} new`}
             </button>
           ) : null}

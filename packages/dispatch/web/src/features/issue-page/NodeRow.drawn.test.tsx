@@ -3159,7 +3159,10 @@ test("a worded link to an issue in a row's words keeps its words with no status 
     expect(worded, "the row's words draw the worded link as written").toBeDefined();
     expect(worded?.querySelector("svg[data-status-glyph]")).toBeNull();
     expect(worded?.hasAttribute("aria-label")).toBe(false);
-    expect(words()?.querySelectorAll("svg[data-status-glyph]")).toHaveLength(1);
+    // The shown marks: one kept for another status is hidden by its inline style.
+    expect(
+      words()?.querySelectorAll('svg[data-status-glyph]:not([style*="display: none"])')
+    ).toHaveLength(1);
   } finally {
     view.unmount();
     summary.mockRestore();

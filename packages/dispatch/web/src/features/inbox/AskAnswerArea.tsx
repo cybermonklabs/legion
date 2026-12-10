@@ -1,6 +1,7 @@
 import { type ComponentProps, type ReactNode, useId, useState } from "react";
 
 import type { ArtifactOwner } from "../../api/client";
+import { useKept, whileShown } from "../../components/kept";
 import { useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
@@ -41,6 +42,30 @@ type AskAnswerFieldProps = Required<
 const ON_PAGE = {
   reason: pageQuietText,
 } as const;
+
+/** One button's reason on its line under the field: kept from the first time it shows, and hidden
+ *  while it shows none (`components/kept.tsx`). It carries its id only while it shows, so no
+ *  button is described by a hidden line, and while it shows none the button's own hidden reason
+ *  alone holds the words. */
+function ReasonLine({
+  className,
+  id,
+  mark,
+  reason,
+}: {
+  className: string;
+  id: string | undefined;
+  mark: Readonly<Record<string, string>> | undefined;
+  /** The reason while the line shows it. */
+  reason: string | undefined;
+}): ReactNode {
+  const line = useKept(reason);
+  return line === undefined ? null : (
+    <p className={className} hidden={line.hidden} {...whileShown(line, { id })} {...mark}>
+      {line.hidden ? " " : line.value}
+    </p>
+  );
+}
 
 /**
  * The one answer area of an ask: the box every writing box mounts, with its reference picker
@@ -173,26 +198,15 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
         rows: 2,
       })}
       <DraftUploadStatus upload={upload} />
-      {/* Each line stays on the page while the area does, hidden and holding a space while it
-          shows no reason, so that only its words change: a node taken out of the page ends the
-          browser's run of typing that one undo takes back (`RefusableButton`'s own line). It
-          carries its id only while it shows its reason, so no button is described by the space,
-          and while it shows none the button's own hidden reason alone holds the words. */}
-      {names.map((name) => {
-        const reason = refusals[name];
-        const showing = reason !== null && shown.has(name);
-        return (
-          <p
-            className={`text-xs ${tooltips ? textMutedOnSurface : ON_PAGE.reason}`}
-            hidden={!showing}
-            id={reasonId[name]}
-            key={name}
-            {...reasonMark}
-          >
-            {showing ? reason : " "}
-          </p>
-        );
-      })}
+      {names.map((name) => (
+        <ReasonLine
+          className={`text-xs ${tooltips ? textMutedOnSurface : ON_PAGE.reason}`}
+          id={reasonId[name]}
+          key={name}
+          mark={reasonMark}
+          reason={shown.has(name) ? (refusals[name] ?? undefined) : undefined}
+        />
+      ))}
       {actions({ reasonId, refusedPress })}
     </div>
   );

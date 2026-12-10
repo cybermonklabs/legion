@@ -694,7 +694,9 @@ test("Conversation marks unread conversations, sends with Ctrl+Enter, and jumps 
     await expect(jump).toHaveText("Jump to latest · 1 new");
     await createMessage(issue.key, { body: "Another tail arrives" }, bob);
     await expect(jump).toHaveText("Jump to latest · 2 new");
-    await expect(turn(page, "Tail arrives").getByText("New", { exact: true })).toHaveCount(1);
+    await expect(
+      turn(page, "Tail arrives").getByText("New", { exact: true }).filter({ visible: true })
+    ).toHaveCount(1);
     await expect.poll(async () => (await firstTurn.boundingBox())?.y).toBe(before);
     await jump.click();
     const tail = turn(page, "Tail arrives");

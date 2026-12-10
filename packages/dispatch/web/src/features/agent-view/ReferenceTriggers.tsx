@@ -19,12 +19,12 @@ import {
   useState,
 } from "react";
 
+import { PositionalSlots, TextLeaf, useKept, whileShown } from "../../components/kept";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { cardHoverBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
 import { card } from "../../theme/shell-classes";
 import { replaceInTextarea } from "../conversation/textarea-edit";
 import { RefKindIcon } from "../refs/kind-icons";
-import { PositionalSlots, TextLeaf, useKept } from "../refs/picker-dom";
 import { RefPartsControl, RefPickerNotes, RefRowDetail, RefRowLabel } from "../refs/RefPickerList";
 import {
   insertionText,
@@ -49,9 +49,8 @@ import { type RefPicker, useRefPicker } from "../refs/useRefPicker";
  * (`ReferenceKeys`).
  *
  * Each door's list stays mounted with the composer, hidden while the door is closed
- * (`forceMount`), and draws its rows in slots (`features/refs/picker-dom.tsx`): a key that
- * filters, reranks or empties the rows, or closes or opens a door, removes no node from the page,
- * so the browser's undo takes back the whole run the person typed.
+ * (`forceMount`), and draws its rows in slots (`components/kept.tsx`): a key that filters,
+ * reranks or empties the rows, or closes or opens a door, removes no node from the page.
  *
  * The `/` list stays its own (`AgentThread.tsx`'s `SlashCommands`): a slash command is the
  * characters a terminal reads, not a reference, and it is serialized as the person would type
@@ -68,10 +67,10 @@ const refusePress = (event: SyntheticEvent): void => event.preventDefault();
 
 /**
  * What a slot of an assistant-ui trigger list gives its `Unstable_TriggerPopoverItem` while the
- * list holds no item at the slot's place (`features/refs/picker-dom.tsx`): the slot keeps the item
- * it drew last, so it keeps its nodes, and these take away all that item would make of it there -
- * its option role, its id, its highlight and selection, and the click and the pointer move that
- * would pick it or highlight it. The `/` list's slots take it too (`AgentThread.tsx`).
+ * list holds no item at the slot's place (`components/kept.tsx`): the slot keeps the item it drew
+ * last, so it keeps its nodes, and these take away all that item would make of it there - its
+ * option role, its id, its highlight and selection, and the click and the pointer move that would
+ * pick it or highlight it. The `/` list's slots take it too (`AgentThread.tsx`).
  */
 export const SPARE_TRIGGER_ITEM = {
   "aria-selected": undefined,
@@ -150,12 +149,11 @@ function doorMatcher(door: RefPickerDoor, doors: RefObject<Doors>): Unstable_Tri
 }
 
 /**
- * One slot of a door's list (`PositionalSlots`, `features/refs/picker-dom.tsx`), for `item`,
- * assistant-ui's item at the slot's place, drawn as the picker's row for it (`row`): its kind's
- * icon, its words, what it is or where it is under them, and the control that opens its parts
- * where it holds any. While the list holds no drawn row at the slot's place the slot is hidden,
- * and its item is the last one it drew, spare (`SPARE_TRIGGER_ITEM`): no option, no id and no
- * press.
+ * One slot of a door's list (`PositionalSlots`, `components/kept.tsx`), for `item`, assistant-ui's
+ * item at the slot's place, drawn as the picker's row for it (`row`): its kind's icon, its words,
+ * what it is or where it is under them, and the control that opens its parts where it holds any.
+ * While the list holds no drawn row at the slot's place the slot is hidden, and its item is the
+ * last one it drew, spare (`SPARE_TRIGGER_ITEM`): no option, no id and no press.
  */
 function RefSlot({
   index,
@@ -172,8 +170,8 @@ function RefSlot({
   const { highlightedIndex, items } = unstable_useTriggerPopoverScopeContext();
   const kept = useKept(item);
   const shown = item === undefined ? undefined : row;
-  const drawn = shown !== undefined;
-  const highlighted = drawn && highlightedIndex === index;
+  const slot = useKept(shown);
+  const highlighted = shown !== undefined && highlightedIndex === index;
   const highlightedId = items[highlightedIndex]?.id;
   const element = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -186,7 +184,7 @@ function RefSlot({
     }
   }, [highlighted, highlightedId]);
   // A slot is first drawn for an item (`PositionalSlots`), so it always keeps one.
-  if (kept === undefined) return null;
+  if (kept === undefined || slot === undefined) return null;
   return (
     // The item draws as a `div` rather than assistant-ui's own button, for the reason
     // `RefPickerList`'s row is one: a row that holds parts carries the control that lists them,
@@ -197,21 +195,23 @@ function RefSlot({
     <ComposerPrimitive.Unstable_TriggerPopoverItem
       asChild
       index={index}
-      item={kept}
+      item={kept.value}
       // Keeps the caret in the message, so the person types on after picking a row or opening
       // its parts.
       onMouseDown={(event) => event.preventDefault()}
-      {...(drawn ? undefined : SPARE_TRIGGER_ITEM)}
+      {...(slot.hidden ? SPARE_TRIGGER_ITEM : undefined)}
     >
       <div
         className={`flex min-h-11 w-full items-center gap-2 rounded-lg border px-3 py-2 text-left text-sm ${cardHoverBorder} ${
           highlighted ? `${selectedCardBg} ${selectedCardBorder}` : card
         }`}
-        data-ref-kind={shown?.kind}
-        hidden={!drawn}
+        hidden={slot.hidden}
         ref={element}
         tabIndex={-1}
-        title={shown?.kind === "agent" ? shown.agent?.sessionId : undefined}
+        {...whileShown(slot, {
+          "data-ref-kind": slot.value.kind,
+          title: slot.value.kind === "agent" ? slot.value.agent?.sessionId : undefined,
+        })}
       >
         <RefKindIcon kept kind={shown?.kind} />
         <span className="flex min-w-0 flex-1 flex-col">

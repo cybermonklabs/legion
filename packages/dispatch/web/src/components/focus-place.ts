@@ -1871,9 +1871,14 @@ const ROW_CONTROL = [
 
 /** The controls `row` holds, in order, by markup alone (`ROW_CONTROL`): the row itself first
  *  where it is one, then each inside it. Counted by markup and not by what the page draws, so
- *  the same place in two rows names the same control whatever either draws (`controlsLikeRow`). */
+ *  the same place in two rows names the same control whatever either draws (`controlsLikeRow`).
+ *  A control under a `hidden` element inside the row is none of them: a node the page keeps
+ *  mounted and hidden (`components/kept.tsx`) counts for nothing, as it was not on the page. */
 function rowControls(row: Element): Element[] {
-  const inside = [...row.querySelectorAll(ROW_CONTROL)];
+  const inside = [...row.querySelectorAll(ROW_CONTROL)].filter((control) => {
+    const shut = control.closest("[hidden]");
+    return shut === null || shut === row || !row.contains(shut);
+  });
   return row.matches(ROW_CONTROL) ? [row, ...inside] : inside;
 }
 

@@ -1,5 +1,6 @@
 import { type ReactNode, useId, useLayoutEffect, useState } from "react";
 
+import { PositionalSlots, TextLeaf, useKept, useTextLeaf, whileShown } from "../../components/kept";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
 import {
@@ -13,7 +14,6 @@ import { dangerText, textMutedOnSurface } from "../../theme/shell-classes";
 import { placeInView } from "../doc/readers-place";
 import { AgentName } from "./AgentName";
 import { RefKindIcon } from "./kind-icons";
-import { PositionalSlots, TextLeaf, useKept, useTextLeaf } from "./picker-dom";
 import { PlainText } from "./plain-text";
 import {
   REF_PICKER_DEFAULT_WORDS,
@@ -36,9 +36,10 @@ const WRAPPED_LINE = `overflow-hidden text-xs [overflow-wrap:anywhere] ${textOpt
 /** The rows a closed list draws: none. */
 const NO_ROWS: readonly RefPickerRow[] = [];
 
-/** One note of the picker's, kept while its list is mounted (`picker-dom.tsx`): `text` is what it
- *  says, and while it says nothing (`text` undefined) it is hidden, with no words and no test id.
- *  Its role never changes, so a live region stays the one it was. */
+/** One note of the picker's, kept from the first time it says something while its list is mounted
+ *  (`components/kept.tsx`): `text` is what it says, and while it says nothing (`text` undefined)
+ *  it is hidden, with no words and no test id. Its role never changes, so a live region stays the
+ *  one it was. */
 function PickerNote({
   className,
   role,
@@ -50,14 +51,15 @@ function PickerNote({
   testId?: string;
   text: string | undefined;
 }): ReactNode {
+  const note = useKept(text === undefined ? undefined : true);
   const leaf = useTextLeaf<HTMLParagraphElement>(text ?? "");
-  return (
+  return note === undefined ? null : (
     <p
       className={className}
-      data-testid={text === undefined ? undefined : testId}
-      hidden={text === undefined}
+      hidden={note.hidden}
       ref={leaf}
       role={role}
+      {...whileShown(note, { "data-testid": testId })}
     />
   );
 }
@@ -161,8 +163,9 @@ export function RefPickerNotes({
  * documents - which lists them beside the row, in both the hosts that draw the picker's chrome:
  * one control, so the shared field's list and the live composer's popover open a row's parts
  * the same way and by the same words (`words`). Pressing it is not a pick of its row. It is kept
- * on the row's slot, hidden with no words where the row holds no parts or the slot draws no row
- * (`row` undefined); a host that offers no parts on a row hands it none.
+ * on the row's slot from the first row with parts (`components/kept.tsx`), hidden with no words
+ * where the row holds no parts or the slot draws no row (`row` undefined); a host that offers no
+ * parts on a row hands it none.
  */
 export function RefPartsControl({
   picker,
@@ -174,13 +177,14 @@ export function RefPartsControl({
   words?: RefPickerWords;
 }): ReactNode {
   const parts = row?.parts;
+  const control = useKept(parts === undefined ? undefined : true);
   const leaf = useTextLeaf<HTMLButtonElement>(
     parts === undefined ? "" : words.parts[parts.kind].control
   );
-  return (
+  return control === undefined ? null : (
     <button
       className={`shrink-0 rounded px-2 py-1 text-xs font-medium ${textOptionDescription}`}
-      hidden={parts === undefined}
+      hidden={control.hidden}
       onClick={(event) => {
         event.stopPropagation();
         if (row !== undefined && parts !== undefined) picker.openParts(row.id);
@@ -196,9 +200,9 @@ export function RefPartsControl({
  * state and no link, because a row is an option and a listbox owns only options. To assistive
  * technology it is one image named by the row's own words for the agent, whose state mark is no
  * part of it: that mark would otherwise put the state into the row's accessible name, before the
- * agent's name. It is kept on the row's slot (`picker-dom.tsx`): hidden while the slot's row
+ * agent's name. It is kept on the row's slot (`components/kept.tsx`): hidden while the slot's row
  * names no agent here (`agent` undefined), with its `AgentName` mounted for the first agent the
- * slot draws and keeping the last one it drew, spare (`KeptSession`), while it is hidden.
+ * slot draws and keeping the last one it drew, hidden too, while it is hidden.
  */
 function RowAgent({
   agent,
@@ -209,17 +213,18 @@ function RowAgent({
   marks?: AgentStateWords;
 }): ReactNode {
   const kept = useKept(agent);
-  return (
-    <span aria-label={agent?.words} hidden={agent === undefined} role="img">
-      {kept === undefined ? null : (
-        <AgentName
-          kept={agent === undefined ? "spare" : "shown"}
-          kind="static"
-          sessionId={kept.sessionId}
-          stateWords={marks}
-          storedTitle={kept.storedTitle}
-        />
-      )}
+  return kept === undefined ? null : (
+    <span
+      hidden={kept.hidden}
+      {...whileShown(kept, { "aria-label": kept.value.words, role: "img" })}
+    >
+      <AgentName
+        kept={kept}
+        kind="static"
+        sessionId={kept.value.sessionId}
+        stateWords={marks}
+        storedTitle={kept.value.storedTitle}
+      />
     </span>
   );
 }
@@ -254,8 +259,8 @@ function ProseReport({
  * in. Until the reader's engine answers, and for a row the server sent no tree for, it draws
  * `label` (`RefPickerRow.label`), which `headRefs` cut where no reference crosses the cut.
  *
- * The words and the agent are both kept on the row's slot (`picker-dom.tsx`), one shown and the
- * other hidden, and a slot that draws no row (`row` undefined) shows neither. The projection is
+ * The words and the agent are both kept on the row's slot (`components/kept.tsx`), one shown and
+ * the other hidden, and a slot that draws no row (`row` undefined) shows neither. The projection is
  * read for each row anew (`key`), so a slot never draws a line read for the row it drew before;
  * the read draws nothing, and hands its line up (`ProseReport`).
  */
@@ -277,6 +282,8 @@ export function RefRowLabel({
       : prose === undefined
         ? row.label
         : (read ?? row.label);
+  // The words, from the first row worded with them, hidden while the row is an agent's.
+  const worded = useKept(agent === undefined ? true : undefined);
   return (
     <span className={`truncate font-medium ${textPrimaryOnSurface}`}>
       {rowId === undefined || prose === undefined ? null : (
@@ -291,7 +298,7 @@ export function RefRowLabel({
           {(text) => <ProseReport id={rowId} line={text} onLine={setLine} />}
         </PlainText>
       )}
-      <TextLeaf hidden={agent !== undefined} text={words} />
+      {worded === undefined ? null : <TextLeaf hidden={worded.hidden} text={words} />}
       <RowAgent agent={agent} marks={marks} />
     </span>
   );
@@ -304,8 +311,9 @@ export function RefRowLabel({
  * (`issue-page/threads/NewThread.tsx`). `children` draws the detail where it is more than its
  * words, as a role's row draws its holder as an agent; `now` is the clock reading a host's own
  * text of the same time is measured from (`TimestampProps.now`). `kept` draws it for a picker
- * row's slot (`picker-dom.tsx`): the words, the ` · ` and the time stay mounted whatever the row
- * says, the time hidden while there is none (`KeptTimestamp`).
+ * row's slot (`components/kept.tsx`): the words, the ` · ` and the time stay mounted whatever the
+ * row says, from the first time it has a time, the time hidden while there is none
+ * (`KeptTimestamp`).
  */
 export function DetailAndSeen({
   children,
@@ -322,14 +330,17 @@ export function DetailAndSeen({
   /** When the session was last seen, ISO; a line with none draws the detail alone. */
   seen?: string;
 }): ReactNode {
+  const seenLine = useKept(seen === undefined ? undefined : true);
   if (kept) {
     return (
       <>
         {children ?? <TextLeaf text={detail} />}
-        <span hidden={seen === undefined}>
-          <TextLeaf text={seen === undefined || detail === "" ? "" : " · "} />
-          <KeptTimestamp at={seen} now={now} />
-        </span>
+        {seenLine === undefined ? null : (
+          <span hidden={seenLine.hidden}>
+            <TextLeaf text={seenLine.hidden || detail === "" ? "" : " · "} />
+            <KeptTimestamp at={seen} now={now} />
+          </span>
+        )}
       </>
     );
   }
@@ -358,8 +369,8 @@ export function DetailAndSeen({
  * relative words, so the line follows the tick `<Timestamp>` follows (`useRelativeTimeTick`)
  * and hands its `<Timestamp>` the clock reading the line's `title` is measured from: the two say
  * the same thing, on one subscription. A row with no detail draws its time alone, and one with
- * neither draws no line: the line is kept on the row's slot (`picker-dom.tsx`), hidden then, and
- * hidden while the slot draws no row (`row` undefined).
+ * neither draws no line: the line is kept on the row's slot from the first time it draws one
+ * (`components/kept.tsx`), hidden then, and hidden while the slot draws no row (`row` undefined).
  */
 export function RefRowDetail({
   className,
@@ -376,9 +387,12 @@ export function RefRowDetail({
   const seen = row?.seen;
   useRelativeTimeTick(seen !== undefined);
   const detail = row?.detail ?? "";
-  const drawn = row !== undefined && (detail !== "" || seen !== undefined);
+  const drawn = useKept(
+    row !== undefined && (detail !== "" || seen !== undefined) ? true : undefined
+  );
   const holder = row?.kind === "role" ? row.agent : undefined;
   const now = Date.now();
+  if (drawn === undefined) return null;
   const words = (
     <DetailAndSeen detail={detail} kept now={now} seen={seen}>
       <RowAgent agent={holder} marks={marks} />
@@ -389,7 +403,7 @@ export function RefRowDetail({
     return (
       <span
         className={className === undefined ? WRAPPED_LINE : `${className} ${WRAPPED_LINE}`}
-        hidden={!drawn}
+        hidden={drawn.hidden}
       >
         {words}
       </span>
@@ -403,10 +417,10 @@ export function RefRowDetail({
   return (
     // The wrapper only hides the line: `contents` leaves the line itself the column's item, where
     // it is cut to the row's width.
-    <span className="contents" hidden={!drawn}>
+    <span className="contents" hidden={drawn.hidden}>
       <TruncatedText
         className={className === undefined ? look : `${className} ${look}`}
-        title={drawn ? title : undefined}
+        {...whileShown(drawn, { title })}
       >
         {words}
       </TruncatedText>
@@ -417,7 +431,7 @@ export function RefRowDetail({
 /**
  * One slot of the flat list (`PositionalSlots`), which draws `row`, the list's row at the slot's
  * place. While the list has no row there the slot is hidden, with no option role, no id, no
- * selection and no action (`picker-dom.tsx`).
+ * selection and no action (`components/kept.tsx`).
  *
  * The row's groups, in this order: the kind's icon; the row's words - its label, its detail line,
  * and on a surface with no tooltips the session's full id; the control that lists its parts,
@@ -443,6 +457,10 @@ function RefPickerSlot({
   words: RefPickerWords;
 }): ReactNode {
   const session = row?.kind === "agent" ? row.agent?.sessionId : undefined;
+  const slot = useKept(row);
+  const sessionLine = useKept(lineId);
+  // A slot is first drawn for a row (`PositionalSlots`), so it always keeps one.
+  if (slot === undefined) return null;
   return (
     // A row is a `div`, not a `button`: a row that holds parts carries the control that lists
     // them, and a button inside a button is no button at all. A session's row has the session's
@@ -452,17 +470,13 @@ function RefPickerSlot({
     // That holds where the surface draws tooltips. Where it draws none (the issue page), the row
     // carries no title. It draws the full id on screen instead, as a line under its detail
     // (`lineId`), and that line is its description.
-    // biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useAriaPropsSupportedByRole: the slot is an option while it draws a row, and its role, selection and actions follow that row; a slot that draws none is hidden with no role, so nothing reads or picks it.
+    // biome-ignore lint/a11y/noStaticElementInteractions: the slot is an option while it draws a row, and its role, selection and actions follow that row; a slot that draws none is hidden with no role, so nothing reads or picks it.
     <div
       aria-describedby={lineId}
-      aria-disabled={row?.held || undefined}
-      aria-selected={row === undefined ? undefined : active}
       className={`flex min-h-11 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm ${surfaceMutedHoverBg} ${
         active ? selectedCardBg : ""
       }`}
-      data-ref-kind={row?.kind}
-      hidden={row === undefined}
-      id={row?.id}
+      hidden={slot.hidden}
       onClick={() => {
         if (row !== undefined) onTake(row.id);
       }}
@@ -486,24 +500,30 @@ function RefPickerSlot({
             }
           : undefined
       }
-      role={row === undefined ? undefined : "option"}
       tabIndex={-1}
-      title={tooltips ? session : undefined}
+      {...whileShown(slot, {
+        "aria-disabled": slot.value.held || undefined,
+        "aria-selected": active,
+        "data-ref-kind": slot.value.kind,
+        id: slot.value.id,
+        role: "option",
+        title: tooltips ? session : undefined,
+      })}
     >
       <RefKindIcon kept kind={row?.kind} />
       <span className="flex min-w-0 flex-1 flex-col">
         <RefRowLabel marks={words.marks} row={row} />
         <RefRowDetail marks={words.marks} row={row} />
-        {tooltips ? null : (
+        {sessionLine === undefined ? null : (
           // The session's full id, quiet and wrapped whole, hidden from assistive technology so
           // its words are no part of the row's name: the row names it in `aria-describedby`,
           // which reads a line it names even when that line is hidden.
           <TextLeaf
             aria-hidden="true"
             className={WRAPPED_LINE}
-            hidden={lineId === undefined}
-            id={lineId}
-            text={lineId === undefined ? "" : (session ?? "")}
+            hidden={sessionLine.hidden}
+            text={sessionLine.hidden ? "" : (session ?? "")}
+            {...whileShown(sessionLine, { id: sessionLine.value })}
           />
         )}
       </span>
@@ -521,9 +541,9 @@ function RefPickerSlot({
  * The reference picker's flat list. The host owns the field and applies each insertion. Until
  * it first opens the list draws nothing, so a box whose list never opens holds no hidden list.
  * From its first opening it stays mounted with the box, drawn in slots that stay too
- * (`picker-dom.tsx`): a key that filters, reranks or empties the rows, closes the list or opens
- * it again changes what the slots and notes say, and the closed list is hidden, so no node leaves
- * the page while the reader types. The first opening only adds nodes.
+ * (`components/kept.tsx`): a key that filters, reranks or empties the rows, closes the list or
+ * opens it again changes what the slots and notes say, and the closed list is hidden. The first
+ * opening only adds nodes.
  */
 export function RefPickerList({
   id,
@@ -547,23 +567,24 @@ export function RefPickerList({
   // with no tooltips (the issue page) carries no `title` (`useTooltips`), so there the detail is
   // drawn whole (`RefRowDetail`), and a session's row draws its full id as a line (below).
   const tooltips = useTooltips();
-  // Whether the list has opened since it mounted (`useKept`): it is drawn from then on, and is
-  // hidden while it is closed.
-  const opened = useKept(picker.open ? true : undefined) === true;
-  if (!opened) return null;
-  const rows = picker.open ? picker.rows : NO_ROWS;
+  // The list from its first opening, hidden while it is closed.
+  const opened = useKept(picker.open ? true : undefined);
+  if (opened === undefined) return null;
+  const rows = opened.hidden ? NO_ROWS : picker.rows;
   const take = (rowId: string) => {
     const insertion = picker.take(rowId);
     if (insertion !== undefined) onTake(insertion);
   };
   return (
     <div
-      aria-label={words.label}
       className={`max-h-52 overflow-y-auto rounded-lg border p-1 ${surfaceRecessedBg}`}
-      data-testid={picker.open ? "ref-picker" : undefined}
-      hidden={!picker.open}
-      id={id}
-      role="listbox"
+      hidden={opened.hidden}
+      {...whileShown(opened, {
+        "aria-label": words.label,
+        "data-testid": "ref-picker",
+        id,
+        role: "listbox",
+      })}
     >
       {/* The slots' own box, so a slot the list adds is appended after the last one. */}
       <div>
@@ -591,7 +612,7 @@ export function RefPickerList({
           }}
         />
       </div>
-      <RefPickerNotes picker={picker} shown={picker.open} words={words} />
+      <RefPickerNotes picker={picker} shown={!opened.hidden} words={words} />
     </div>
   );
 }

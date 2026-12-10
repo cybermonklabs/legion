@@ -1,12 +1,12 @@
 import type { MouseEvent, ReactNode } from "react";
 
 import type { MyReplyRow } from "../../api/types";
+import { useKept, whileShown } from "../../components/kept";
 import { textMutedOnCanvas, unreadDotBg } from "../../theme/classes";
 import { textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { EditedMark } from "../refs/PostMarks";
-import { useKept } from "../refs/picker-dom";
 import { isPlainClick } from "../refs/picture-lightbox";
 import { PlainText } from "../refs/plain-text";
 import { deletedLineText, postDeletion } from "../refs/post-marks";
@@ -92,11 +92,10 @@ export function ThreadTitle({
   thread: MyReplyRow;
 }): ReactNode {
   const agentText = useAgentText();
-  // The unread dot, once drawn, stays mounted and is `hidden`, with no role and no name, once the
-  // thread is read: its read mark lands while the reader may be typing in a box of the Inbox, and
-  // Chromium ends the run of typing that one undo takes back when a node leaves the page between
-  // two keys (`refs/picker-dom.tsx`).
-  const dotted = useKept(thread.unread ? true : undefined) === true;
+  // The unread dot, once drawn, stays mounted and is hidden, with no role and no name, once the
+  // thread is read (`components/kept.tsx`): its read mark lands while the reader may be typing in
+  // a box of the Inbox.
+  const dot = useKept(thread.unread ? true : undefined);
   const openInPlace =
     onOpen === undefined
       ? undefined
@@ -159,14 +158,13 @@ export function ThreadTitle({
         className={`shrink-0 text-xs ${textMutedOnCanvas}`}
         deleted={deleted}
       />
-      {dotted ? (
+      {dot === undefined ? null : (
         <span
-          aria-label={thread.unread ? "Unread" : undefined}
           className={`size-2 shrink-0 rounded-full ${unreadDotBg}`}
-          hidden={!thread.unread}
-          role={thread.unread ? "img" : undefined}
+          hidden={dot.hidden}
+          {...whileShown(dot, { "aria-label": "Unread", role: "img" })}
         />
-      ) : null}
+      )}
     </>
   );
 }

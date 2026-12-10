@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useState } from "react";
 
+import { useTextLeaf } from "../../components/kept";
 import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
-import { useTextLeaf } from "./picker-dom";
 import { relativeTimeLabel } from "./relative-time";
 
 export const TICK_INTERVAL_MS = 30_000;
@@ -163,8 +163,8 @@ function timeClassName(className: string | undefined, page: PageWords | null): s
 }
 
 /**
- * `Timestamp` for a host that removes no node between two keys, a reference picker row's detail
- * line (`picker-dom.tsx`): the same `<time>`, relative words, `datetime`, `title` and page words,
+ * `Timestamp` for a host that removes no node from the page (`components/kept.tsx`), a reference
+ * picker row's detail line: the same `<time>`, relative words, `datetime`, `title` and page words,
  * with its words one Text node it keeps (`useTextLeaf`), so a new instant, an instant the browser
  * cannot read, or none changes words and attributes alone. With no `at` it draws no words and no
  * instant, for a row that has no time to show, and its host hides it. It draws the long form

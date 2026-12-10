@@ -1743,6 +1743,7 @@ test("the first line's shape holds when the Conversation marks the issue read be
     page
       .getByRole("list", { name: "Conversation turns" })
       .getByText("New", { exact: true })
+      .filter({ visible: true })
       .first(),
     "the seed's turns are unread when the Conversation opens"
   ).toBeVisible();

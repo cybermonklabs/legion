@@ -418,12 +418,16 @@ function askRead(id: string): AskRead {
 
 /** `link`'s accessible name as a reader hears it: the name its element carries, which a bare
  *  issue reference's does (its key, its status's words and its title), or else its content - the
- *  words of the status mark a link to an issue draws before its words, then the words. */
+ *  words of the status mark a link to an issue draws before its words, then the words. The mark
+ *  is the one shown: a mark kept for another status is hidden by its inline style
+ *  (`StatusGlyph`). */
 function linkName(link: Element): string {
   const label = link.getAttribute("aria-label");
   if (label !== null) return label;
   const words = link.textContent ?? "";
-  const mark = link.querySelector("svg[data-status-glyph]")?.getAttribute("aria-label");
+  const mark = link
+    .querySelector('svg[data-status-glyph]:not([style*="display: none"])')
+    ?.getAttribute("aria-label");
   return mark === null || mark === undefined ? words : `${mark}${words}`;
 }
 

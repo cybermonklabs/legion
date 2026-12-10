@@ -29,6 +29,7 @@ import {
 import { AnchoredPanel } from "./AnchoredPanel";
 import { CONTROL } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
+import { useKept, whileShown } from "./kept";
 import { useTooltips } from "./tooltips";
 
 /**
@@ -160,7 +161,11 @@ export function SplitButton({
   const isRefused = actionRefusal !== null;
   const cannotPress = isBusy || isRefused || actionHeld;
   const actionReasonId = isRefused ? (actionRefusalShownBy ?? ownActionReasonId) : undefined;
-  const ownReasonShown = isRefused && actionRefusalShownBy === undefined;
+  // The action's own reason, where no line of the host's says it: kept from the first refusal and
+  // hidden while there is none, as `RefusableButton`'s own line is (`components/kept.tsx`).
+  const ownReason = useKept(
+    actionRefusalShownBy === undefined ? (actionRefusal ?? undefined) : undefined
+  );
   const frameLook = tooltips
     ? cannotPress
       ? splitButtonRefusedFrame
@@ -222,13 +227,16 @@ export function SplitButton({
       >
         {actionBusy ?? action}
       </button>
-      {/* The action's own reason stays on the page while nothing refuses the action or a line of
-          the host's says why, hidden and holding a space, as `RefusableButton`'s own line does: a
-          node taken out of the page ends the browser's run of typing that one undo takes back,
-          and the first key typed into an empty box ends its refusal. */}
-      <span className="sr-only" hidden={!ownReasonShown} id={ownActionReasonId} {...wordsMark}>
-        {ownReasonShown ? actionRefusal : " "}
-      </span>
+      {ownReason === undefined ? null : (
+        <span
+          className="sr-only"
+          hidden={ownReason.hidden}
+          {...whileShown(ownReason, { id: ownActionReasonId })}
+          {...wordsMark}
+        >
+          {ownReason.hidden ? " " : ownReason.value}
+        </span>
+      )}
       <span aria-hidden="true" className={`w-px self-stretch ${ruleLook}`} />
       <button
         aria-expanded={menuOpen}

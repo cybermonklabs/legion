@@ -39,6 +39,7 @@ import {
   type WritePress,
 } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
+import { useKept, whileShown } from "../../components/kept";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { MultiSelect } from "../../components/MultiSelect";
 import { LabelPill } from "../../components/Pill";
@@ -80,7 +81,6 @@ import { AgentName, type AgentPart, AgentUnresponsiveNote, useAgentText } from "
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
-import { useKept } from "../refs/picker-dom";
 import { postDeletion } from "../refs/post-marks";
 import { buildMachinePath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
@@ -619,11 +619,10 @@ function AgentRow({
   const text = useAgentText();
   // The row's attributes name the session as its `AgentName` does: by its current registry title.
   const label = text.sessionText(agent.session_id, agent.title);
-  // The unread pill, once drawn, stays mounted and is `hidden` at 0: opening the row reads the
-  // replies, and that mark lands while the reader may be typing in the row's composer. Chromium
-  // ends the run of typing that one undo takes back when a node leaves the page between two keys
-  // (`refs/picker-dom.tsx`).
-  const unreadDrawn = useKept(unreadReplies === 0 ? undefined : true) === true;
+  // The unread pill, once drawn, stays mounted and is hidden at 0 (`components/kept.tsx`): opening
+  // the row reads the replies, and that mark lands while the reader may be typing in the row's
+  // composer.
+  const pill = useKept(unreadReplies === 0 ? undefined : true);
   const machineAndDir = `${agent.host} · ${agent.dir}`;
   // From `md` the row is one line, so the directory keeps the segment that names the session's
   // work and the whole path is the hover its `title` is. Below `md` it has a line of its own
@@ -762,28 +761,25 @@ function AgentRow({
               <Timestamp at={agent.last_activity} />
             )}
           </span>
-          {unreadDrawn ? (
+          {pill === undefined ? null : (
             // Opening the conversation is what reads it, so the badge opens it. It is held while
             // the row is open, where its press, which only opens the row, does nothing.
             <button
+              className="inline-flex min-h-11 items-center rounded-full md:min-h-8"
+              hidden={pill.hidden}
+              {...heldPress(expanded, () => onExpand(true))}
               // The pill's own words first, so the name contains the visible text and a voice
               // user can press what they read (WCAG 2.5.3, axe's
               // `label-content-name-mismatch`); the session's name says whose replies they are.
-              // Hidden, it carries no name and no title.
-              aria-label={
-                unreadReplies === 0
-                  ? undefined
-                  : `${unreadRepliesLabel(unreadReplies)} from ${label}`
-              }
-              className="inline-flex min-h-11 items-center rounded-full md:min-h-8"
-              hidden={unreadReplies === 0}
-              {...heldPress(expanded, () => onExpand(true))}
-              title={unreadReplies === 0 ? undefined : `Replies from ${label} you have not read`}
+              {...whileShown(pill, {
+                "aria-label": `${unreadRepliesLabel(unreadReplies)} from ${label}`,
+                title: `Replies from ${label} you have not read`,
+              })}
               type="button"
             >
               <LabelPill selected>{unreadRepliesLabel(unreadReplies)}</LabelPill>
             </button>
-          ) : null}
+          )}
           {needsYou === 0 ? null : (
             <AskCountPill
               agent={agent}

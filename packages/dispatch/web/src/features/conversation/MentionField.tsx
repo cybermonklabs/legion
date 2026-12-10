@@ -17,6 +17,7 @@ import {
   useState,
 } from "react";
 
+import { PositionalSlots, useKept, useTextLeaf, whileShown } from "../../components/kept";
 import { useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
@@ -32,7 +33,6 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { draftParties } from "../refs/party-references";
-import { PositionalSlots, useTextLeaf } from "../refs/picker-dom";
 import { RefPickerList } from "../refs/RefPickerList";
 import { applyInsertion, type RefPickerInsertion, type RefPickerWords } from "../refs/ref-picker";
 import { useRefPicker } from "../refs/useRefPicker";
@@ -65,8 +65,8 @@ function fitLookLine(node: HTMLTextAreaElement): void {
 
 /**
  * One entry of the box's list of who its write is delivered to, kept at its place while the box
- * is mounted (`features/refs/picker-dom.tsx`): `target`'s address as code, or the name the host
- * gives it (`nameOf`), and hidden with no words while the list holds no target at this place.
+ * is mounted (`components/kept.tsx`): `target`'s address as code, or the name the host gives it
+ * (`nameOf`), and hidden with no words while the list holds no target at this place.
  */
 function MentionTarget({
   className,
@@ -77,17 +77,16 @@ function MentionTarget({
   nameOf: ((target: string) => string) | undefined;
   target: string | undefined;
 }): ReactNode {
+  const kept = useKept(target);
   const words = target === undefined ? "" : nameOf === undefined ? target : nameOf(target);
   // A host names its targets or does not for as long as the box is mounted, so the entry keeps
   // one of the two leaves for good: the address in a `<code>`, or the name as the entry's own.
   const address = useTextLeaf<HTMLElement>(nameOf === undefined ? words : "");
   const name = useTextLeaf<HTMLLIElement>(nameOf === undefined ? "" : words);
+  // A slot is first drawn for a target (`PositionalSlots`), so it always keeps one.
+  if (kept === undefined) return null;
   return (
-    <li
-      className={className}
-      hidden={target === undefined}
-      ref={nameOf === undefined ? undefined : name}
-    >
+    <li className={className} hidden={kept.hidden} ref={nameOf === undefined ? undefined : name}>
       {nameOf === undefined ? <code ref={address} /> : null}
     </li>
   );
@@ -297,6 +296,11 @@ export function MentionField({
    *  (`draftParties`): a box whose write delivers nothing names nobody, whatever it cites. */
   const parties = useMemo(() => (delivered ? draftParties(body).targets : []), [body, delivered]);
   const { open } = picker;
+  // The list of who the write is delivered to, from the draft's first party, and the picker's own
+  // row in a host's look, from its first opening, stay while the box does, hidden while empty or
+  // closed (`components/kept.tsx`).
+  const targetList = useKept(parties.length === 0 ? undefined : true);
+  const pickerRow = useKept(open ? true : undefined);
   // The key handler and the handle below read the picker as it stands rather than as the render
   // that bound them saw it, so neither is bound again on a keystroke.
   const pickerNow = useRef(picker);
@@ -501,43 +505,42 @@ export function MentionField({
           {...(askAnswer ? { "data-ask-answer": "", "data-asking-back": askingBack } : {})}
         />
       </label>
-      {/* Kept while the box is mounted, and hidden while the draft names nobody, so a key that
-          writes or breaks a mention removes no node from the page. */}
-      <ul
-        aria-label={targets?.label ?? "Mention targets"}
-        className={
-          look === undefined
-            ? `flex flex-wrap gap-2 text-xs ${tooltips ? textPrimaryOnSurface : ""}`
-            : "sr-only"
-        }
-        hidden={parties.length === 0}
-      >
-        <PositionalSlots
-          count={parties.length}
-          slot={(index) => {
-            const target: string | undefined = parties[index];
-            return (
-              <MentionTarget
-                className={`rounded-full border px-2 py-1 ${tooltips ? "" : `max-w-full [overflow-wrap:anywhere] ${ON_PAGE.mentions}`}`}
-                nameOf={targets?.nameOf}
-                target={target}
-              />
-            );
-          }}
-        />
-      </ul>
+      {targetList === undefined ? null : (
+        <ul
+          className={
+            look === undefined
+              ? `flex flex-wrap gap-2 text-xs ${tooltips ? textPrimaryOnSurface : ""}`
+              : "sr-only"
+          }
+          hidden={targetList.hidden}
+          {...whileShown(targetList, { "aria-label": targets?.label ?? "Mention targets" })}
+        >
+          <PositionalSlots
+            count={parties.length}
+            slot={(index) => {
+              const target: string | undefined = parties[index];
+              return (
+                <MentionTarget
+                  className={`rounded-full border px-2 py-1 ${tooltips ? "" : `max-w-full [overflow-wrap:anywhere] ${ON_PAGE.mentions}`}`}
+                  nameOf={targets?.nameOf}
+                  target={target}
+                />
+              );
+            }}
+          />
+        </ul>
+      )}
       {/* The list is drawn from its first opening, then stays mounted with the box and is hidden
-          while it is closed, so a key that closes it removes no node from the page
-          (`RefPickerList`, `features/refs/picker-dom.tsx`). */}
+          while it is closed (`RefPickerList`). */}
       {look === undefined ? (
         <RefPickerList id={listboxId} onTake={takePick} picker={picker} words={pickerWords} />
-      ) : (
+      ) : pickerRow === undefined ? null : (
         // The host's line is one row of its own controls, so the open list takes a row of its own
         // at the line's end, which the host's line wraps to. A flex item is no narrower than its
         // content's min-content width (`min-width: auto`), so the wrapper takes `min-w-0`: a picker
         // row's long label, cut to one line, would otherwise widen the page past a phone's screen.
         // Closed, the wrapper is hidden, so it takes no row of the line.
-        <div className="order-last min-w-0 basis-full" hidden={!open}>
+        <div className="order-last min-w-0 basis-full" hidden={pickerRow.hidden}>
           <RefPickerList id={listboxId} onTake={takePick} picker={picker} words={pickerWords} />
         </div>
       )}

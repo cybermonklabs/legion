@@ -32,6 +32,7 @@ import {
 } from "react";
 
 import { ChevronIcon } from "../../components/DisclosureToggle";
+import { PositionalSlots, useKept, useTextLeaf } from "../../components/kept";
 import { RefusableButton } from "../../components/RefusableButton";
 import { ROW_MARKER } from "../../components/row-marker";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -86,7 +87,6 @@ import { placeInView } from "../doc/readers-place";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
-import { PositionalSlots, useKept, useTextLeaf } from "../refs/picker-dom";
 import type { PostDeletion } from "../refs/post-marks";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
@@ -563,13 +563,13 @@ function matchingCommands(
     }));
 }
 
-/** One slot of the list (`PositionalSlots`, `features/refs/picker-dom.tsx`), for `item`, the
- *  list's item at the slot's place: a mode's label, or a command's name and its description, with
- *  a muted note where the row is a delivery mode or a command only the session's terminal runs.
- *  The highlighted row stays in view as the arrows move through a list taller than the popover.
- *  The label, the note and the description are kept, each hidden while the item has none, and
- *  while the list holds no item at the slot's place the slot is hidden, its item the last one it
- *  drew, spare (`SPARE_TRIGGER_ITEM`). */
+/** One slot of the list (`PositionalSlots`, `components/kept.tsx`), for `item`, the list's item at
+ *  the slot's place: a mode's label, or a command's name and its description, with a muted note
+ *  where the row is a delivery mode or a command only the session's terminal runs. The
+ *  highlighted row stays in view as the arrows move through a list taller than the popover. The
+ *  note and the description are kept from the first item that has one, each hidden while the item
+ *  has none, and while the list holds no item at the slot's place the slot is hidden, its item the
+ *  last one it drew, spare (`SPARE_TRIGGER_ITEM`). */
 function CommandItem({
   index,
   item,
@@ -579,8 +579,7 @@ function CommandItem({
 }): ReactNode {
   const { highlightedIndex, items } = unstable_useTriggerPopoverScopeContext();
   const kept = useKept(item);
-  const drawn = item !== undefined;
-  const highlighted = drawn && highlightedIndex === index;
+  const highlighted = item !== undefined && highlightedIndex === index;
   const highlightedId = items[highlightedIndex]?.id;
   const row = useRef<HTMLButtonElement>(null);
   // It runs whenever this slot comes to draw the highlighted row, a row a rerank moved here
@@ -602,6 +601,8 @@ function CommandItem({
   const label = useTextLeaf<HTMLSpanElement>(item?.label ?? "");
   const noted = useTextLeaf<HTMLSpanElement>(note ?? "");
   const described = useTextLeaf<HTMLSpanElement>(item?.description ?? "");
+  const noteLine = useKept(note === undefined ? undefined : true);
+  const descriptionLine = useKept(item?.description === undefined ? undefined : true);
   // A slot is first drawn for an item (`PositionalSlots`), so it always keeps one.
   if (kept === undefined) return null;
   return (
@@ -612,29 +613,33 @@ function CommandItem({
       className={`flex min-h-11 w-full flex-col rounded-lg border px-3 py-2 text-left text-sm ${cardHoverBorder} ${
         highlighted ? `${selectedCardBg} ${selectedCardBorder}` : card
       }`}
-      hidden={!drawn}
+      hidden={kept.hidden}
       index={index}
-      item={kept}
+      item={kept.value}
       // Keeps the caret in the message, so the person types on after picking.
       onMouseDown={(event) => event.preventDefault()}
       ref={row}
-      {...(drawn ? undefined : SPARE_TRIGGER_ITEM)}
+      {...(kept.hidden ? SPARE_TRIGGER_ITEM : undefined)}
     >
       <span className="flex items-baseline gap-2 self-stretch">
         <span className={`font-medium ${textPrimaryOnSurface}`} ref={label} />
-        <span
-          className={`text-xs ${textOptionDescription}`}
-          hidden={note === undefined}
-          ref={noted}
-        />
+        {noteLine === undefined ? null : (
+          <span
+            className={`text-xs ${textOptionDescription}`}
+            hidden={noteLine.hidden}
+            ref={noted}
+          />
+        )}
       </span>
       {/* Whole, on as many lines as it takes (INFRA-812, R5): a row of this list is read to
           learn what the command does, and an ellipsis there hides the half that says it. */}
-      <span
-        className={`self-stretch text-xs ${textOptionDescription}`}
-        hidden={item?.description === undefined}
-        ref={described}
-      />
+      {descriptionLine === undefined ? null : (
+        <span
+          className={`self-stretch text-xs ${textOptionDescription}`}
+          hidden={descriptionLine.hidden}
+          ref={described}
+        />
+      )}
     </ComposerPrimitive.Unstable_TriggerPopoverItem>
   );
 }
@@ -772,7 +777,7 @@ function SlashCommands({
       char={SLASH}
       className={`absolute right-0 bottom-full left-0 z-10 mb-2 flex max-h-72 flex-col gap-1 overflow-y-auto rounded-lg border p-1 shadow-lg ${card}`}
       // The list stays mounted, hidden, while it is closed, and its rows are slots, so a key that
-      // narrows or closes it removes no node from the page (`features/refs/picker-dom.tsx`).
+      // narrows or closes it removes no node from the page (`components/kept.tsx`).
       forceMount
       matcher={matcher}
     >
@@ -1478,8 +1483,7 @@ export function AgentThread({
             id={hintId}
           >
             {/* A space while it reads nothing, so the first key typed after a refused press takes
-                no text node out of the page, which would end the browser's run of typing that one
-                undo takes back (`RefusableButton`'s own line). */}
+                no text node out of the page (`components/kept.tsx`). */}
             {held ? placeholder : (shownRefusal ?? " ")}
           </p>
           {stop?.outcome === undefined ? null : (

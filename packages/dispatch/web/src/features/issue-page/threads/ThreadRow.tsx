@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
+import { useKept, whileShown } from "../../../components/kept";
 import { pageHairBorder, pageRowHoverBg, pageWaitingChip } from "../../../theme/classes";
 import {
   focusVisibleRing,
@@ -8,7 +9,6 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../../theme/shell-classes";
-import { useKept } from "../../refs/picker-dom";
 import { Timestamp } from "../../refs/Timestamp";
 import { textSourceOf } from "../../refs/text-references";
 import { useNodeLine } from "../node-line";
@@ -69,10 +69,9 @@ function FirstLine({
  * Every word of the row is the page's (`THREADS_WORDS`), and every value - the agent a message
  * targets, the first line, a name, the count - stands inside `data-author-text`.
  *
- * The mark, once drawn, stays mounted with the last count it drew, `hidden` and with no
- * `data-thread-mark`, while the row counts no write: the opened record's read mark clears it while
- * the reader may be typing in the record's box, and Chromium ends the run of typing that one undo
- * takes back when a node leaves the page between two keys (`refs/picker-dom.tsx`).
+ * The mark, once drawn, stays mounted with the last count it drew, hidden and with no
+ * `data-thread-mark`, while the row counts no write (`components/kept.tsx`): the opened record's
+ * read mark clears it while the reader may be typing in the record's box.
  */
 export function ThreadRow({
   href,
@@ -91,7 +90,7 @@ export function ThreadRow({
   /** What the row says of its record (`threadRow`). */
   readonly text: RowText;
 }): ReactNode {
-  const drawnMark = useKept(mark);
+  const kept = useKept(mark);
   return (
     <li className={`border-b ${pageHairBorder}`} data-thread-row={record.id}>
       {/* The link holds one flex item, so its lines stack whether the link is a block or, below
@@ -111,14 +110,14 @@ export function ThreadRow({
             <span className={pageQuietText} data-thread-activity="">
               <Timestamp at={text.activity} />
             </span>
-            {drawnMark === undefined ? null : (
+            {kept === undefined ? null : (
               <span
                 className={`rounded-full border px-1.5 font-semibold tabular-nums ${pageWaitingChip}`}
-                data-thread-mark={mark === undefined ? undefined : ""}
-                hidden={mark === undefined}
+                hidden={kept.hidden}
+                {...whileShown(kept, { "data-thread-mark": "" })}
                 {...authorText}
               >
-                {drawnMark}
+                {kept.value}
               </span>
             )}
           </span>

@@ -313,7 +313,10 @@ test("a comment thread, a message conversation and an Agent thread are drawn ali
       ).toBeVisible();
       await expect(body.locator("[data-inbox-thread-turn]"), kind).toHaveCount(3);
       await expect(body.locator("[data-inbox-thread-unread]"), kind).toHaveCount(2);
-      await expect(body.getByText("New", { exact: true }), kind).toHaveCount(2);
+      await expect(
+        body.getByText("New", { exact: true }).filter({ visible: true }),
+        kind
+      ).toHaveCount(2);
     }
   } finally {
     await alice.close();

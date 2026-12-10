@@ -341,7 +341,9 @@ async function verifyGapDetection(
       window.dispatchEvent(new Event("focus"));
     });
 
-    await expect(lowerCard.getByText("New", { exact: true })).toHaveCount(1);
+    await expect(lowerCard.getByText("New", { exact: true }).filter({ visible: true })).toHaveCount(
+      1
+    );
     await expect.poll(async () => (await lowerCard.boundingBox())?.y).toBe(before);
   } finally {
     await context.close();

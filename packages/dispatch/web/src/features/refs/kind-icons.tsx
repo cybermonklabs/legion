@@ -1,7 +1,7 @@
 import type { ComponentRef, ReactNode } from "react";
 
+import { useTextLeaf } from "../../components/kept";
 import { useTooltips } from "../../components/tooltips";
-import { useTextLeaf } from "./picker-dom";
 import { REF_PICKER_KIND_NAMES, type RefPickerKind } from "./ref-picker";
 
 /** A kind's glyph: the circle or the rect it draws, where it draws one, then its one or two
@@ -97,9 +97,9 @@ function KeptTitle({ text }: { text: string }): ReactNode {
  * spreading it, because that is what the accessibility rule reads of an `svg` that may draw no
  * `<title>` (`lint/a11y/noSvgWithoutTitle`).
  *
- * `kept` draws the icon of a picker row's slot (`picker-dom.tsx`): the same glyph, in shapes and
- * a `<title>` that stay mounted whatever kind the slot's row is, and none while the slot draws no
- * row (`kind` undefined).
+ * `kept` draws the icon of a picker row's slot (`components/kept.tsx`): the same glyph, in shapes
+ * and a `<title>` that stay mounted whatever kind the slot's row is, and none while the slot draws
+ * no row (`kind` undefined).
  */
 export function RefKindIcon(
   props:

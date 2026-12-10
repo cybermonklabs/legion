@@ -7,6 +7,7 @@ import {
 import type { MouseEventHandler, ReactNode } from "react";
 
 import type { Actor } from "../../api/types";
+import { type Kept, TextLeaf, whileShown } from "../../components/kept";
 import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
 import {
   focusVisibleRing,
@@ -21,7 +22,6 @@ import {
 } from "../../theme/shell-classes";
 import { type AgentRegistry, type AgentState, useAgentRegistry } from "./agent-registry";
 import { buildAgentLivePath } from "./page-routes";
-import { TextLeaf } from "./picker-dom";
 import { relativeTimeLabel } from "./relative-time";
 import { WorkspaceLink } from "./WorkspaceLink";
 
@@ -196,15 +196,6 @@ export interface AgentStateWords {
 /** The state mark's own words, on every surface whose host gives none. */
 const STATE_WORDS: AgentStateWords = { labels: STATE_LABEL, notes: STATE_NOTE, seen: " · seen " };
 
-/**
- * How a host that removes no node between two keys keeps a session's drawing: a reference picker
- * row (`picker-dom.tsx`). `shown` draws the session, its name always one element whose words are
- * one Text node it keeps, so a registry title that comes or goes changes words and attributes
- * alone. `spare` keeps those elements, hidden, with no words and no session marks, for a slot
- * whose row names no session now. Absent, the session is drawn as everywhere else.
- */
-export type KeptSession = "shown" | "spare";
-
 function AgentStateMark({
   lastSeen,
   spare = false,
@@ -212,7 +203,7 @@ function AgentStateMark({
   words = STATE_WORDS,
 }: {
   lastSeen: number | undefined;
-  /** A kept drawing's spare mark (`KeptSession`), which says nothing. */
+  /** A kept drawing's mark while it is hidden (`SessionAgentName`'s `kept`), which says nothing. */
   spare?: boolean;
   state: AgentState;
   words?: AgentStateWords;
@@ -247,8 +238,12 @@ export function SessionAgentName({
 }: {
   className: string | undefined;
   inline: boolean | undefined;
-  /** Keeps the drawing for a host that removes no node between two keys (`KeptSession`). */
-  kept?: KeptSession;
+  /** Keeps the drawing for a host that removes no node from the page (`components/kept.tsx`), a
+   *  reference picker row: its name always one element whose words are one Text node it keeps, so
+   *  a registry title that comes or goes changes words and attributes alone, and while `kept` is
+   *  hidden its elements stay, hidden, with no words and no session marks. Absent, the session is
+   *  drawn as everywhere else. */
+  kept?: Kept<unknown>;
   stateWords?: AgentStateWords;
   subject: SessionRef;
   variant: AgentVariant;
@@ -264,7 +259,7 @@ export function SessionAgentName({
   // The page's word for an agent nothing names is the page's own, so inside `NoTooltips` it
   // carries that mark and stands outside the mark of a name somebody was given.
   const fallbackMark = unnamed ? page?.pageChrome : undefined;
-  const spare = kept === "spare";
+  const spare = kept?.hidden === true;
   const shownName =
     kept !== undefined ? (
       <TextLeaf {...fallbackMark} text={spare ? "" : name} />
@@ -329,14 +324,17 @@ export function SessionAgentName({
   // issue page declares, so the span carries that mark; where the page's word stands for an
   // agent nothing names, only what follows it carries the mark. A spare kept drawing is hidden and
   // says nothing of the session it last drew.
+  const marks = {
+    "data-agent-name": sessionId,
+    "data-agent-state": state,
+    title: tooltips && name === shortSessionId(sessionId) ? sessionId : undefined,
+    ...(fallbackMark === undefined ? page?.authorText : undefined),
+  };
   return (
     <span
       className={className === undefined ? AGENT_SPAN_CLASS : `${AGENT_SPAN_CLASS} ${className}`}
-      data-agent-name={spare ? undefined : sessionId}
-      data-agent-state={spare ? undefined : state}
-      hidden={spare}
-      title={!spare && tooltips && name === shortSessionId(sessionId) ? sessionId : undefined}
-      {...(spare || fallbackMark !== undefined ? undefined : page?.authorText)}
+      hidden={kept?.hidden}
+      {...(kept === undefined ? marks : whileShown(kept, marks))}
     >
       <AgentStateMark
         lastSeen={registry.lastSeen(sessionId)}

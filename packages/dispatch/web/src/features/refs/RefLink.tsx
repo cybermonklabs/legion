@@ -10,12 +10,12 @@ import {
 import { createContext, type ReactNode, useContext, useLayoutEffect, useState } from "react";
 
 import { dispatchOrigins, hereHref } from "../../api/origins";
+import { PositionalSlots, TextLeaf, useKept } from "../../components/kept";
 import { StatusGlyph } from "../../components/StatusGlyph";
 import { type StatusGlyphText, statusGlyph } from "../../components/status-glyph";
 import { borderDefault } from "../../theme/shell-classes";
 import { issueReferenceName } from "./issue-reference-name";
 import { isPartyRoute } from "./party-references";
-import { PositionalSlots, TextLeaf, useKept } from "./picker-dom";
 import { useReferenceHref, useReferenceLabel, useReferenceTarget } from "./reference-target";
 import {
   buildDispatchReference,
@@ -133,13 +133,13 @@ export interface ReferenceLinking {
  * link, its href follows `useReferenceHref`, which a pinned block of a spec resolves only once
  * its issue's summary is read.
  *
- * Each part it draws stays on the page once it is drawn, hidden or emptied while it shows
- * nothing, for a box beside it whose run of typing one undo takes back while no node leaves the
- * page between two keys (`picker-dom.tsx`): the thumbnail, the mark of each of a status's three
- * shapes and the space after it (`MarkAndWords`), the span that holds a bare issue reference's
- * mark and key on one line, and each run of the words (`wordRuns`). So a target's answer, a
- * status that changes, a thumbnail the browser cannot draw, a target found missing and another
- * reference at a draft's pill (`conversation/draft-pills.tsx`) change what the parts show. */
+ * Each part it draws stays on the page once it is drawn, hidden or emptied while it shows nothing
+ * (`components/kept.tsx`): the thumbnail, the mark of each of a status's three shapes and the
+ * space after it (`MarkAndWords`), the span that holds a bare issue reference's mark and key on
+ * one line, and each run of the words (`wordRuns`). So a target's answer, a status that changes, a
+ * thumbnail the browser cannot draw, a target found missing and another reference at a draft's
+ * pill (`conversation/draft-pills.tsx`) change what the parts show, for a box beside it whose
+ * reader may be typing. */
 export function RefLink({
   address,
   anchor,
@@ -227,40 +227,39 @@ export function RefLink({
     anchor.setAttribute("aria-label", issueLabel);
     return () => anchor.removeAttribute("aria-label");
   }, [anchor, issueLabel]);
-  const thumbnail = picture === failedPicture ? undefined : picture;
-  const drawnThumbnail = useKept(thumbnail);
+  const thumbnail = useKept(picture === failedPicture ? undefined : picture);
   // A bare reference to an issue holds its mark and its key on one line, in a span of their own;
   // a worded link's mark goes before its words, which break as words do. A draft's pill draws one
   // reference after another, so it can come to need the other (`held` and `loose`).
   const held = issueKey !== undefined && reads !== "words";
-  const heldDrawn = useKept(held || undefined);
-  const looseDrawn = useKept(!held || undefined);
+  const heldSpan = useKept(held ? true : undefined);
+  const loose = useKept(held ? undefined : true);
   const runs = wordsKept ? NO_RUNS : wordRuns(text, marked, name, deleted);
   return (
     <>
-      {drawnThumbnail === undefined ? null : (
+      {thumbnail === undefined ? null : (
         // The picture carries `hidden` itself as well as its space's span, so a rule that asks for
         // a shown picture (`img:not([hidden])`, a node row's picture box) passes over a kept one.
-        <span className="contents" hidden={thumbnail === undefined}>
+        <span className="contents" hidden={thumbnail.hidden}>
           <img
             alt=""
             className={pictureThumbnailClassName}
-            hidden={thumbnail === undefined}
+            hidden={thumbnail.hidden}
             loading="lazy"
-            onError={() => setFailedPicture(drawnThumbnail)}
-            src={drawnThumbnail}
+            onError={() => setFailedPicture(thumbnail.value)}
+            src={thumbnail.value}
           />{" "}
         </span>
       )}
-      {heldDrawn === undefined ? null : (
+      {heldSpan === undefined ? null : (
         <span
           className={held && issue !== undefined ? "whitespace-nowrap" : undefined}
-          hidden={!held}
+          hidden={heldSpan.hidden}
         >
           <MarkAndWords runs={held ? runs : NO_RUNS} status={held ? issue?.status : undefined} />
         </span>
       )}
-      {looseDrawn === undefined ? null : (
+      {loose === undefined ? null : (
         <MarkAndWords runs={held ? NO_RUNS : runs} status={held ? undefined : issue?.status} />
       )}
     </>
@@ -301,7 +300,7 @@ function MarkAndWords({
       {STATUS_SHAPES.map((glyph) => (
         <KeptStatusGlyph key={glyph} status={glyph === shape ? status : undefined} />
       ))}
-      {spaced === undefined ? null : <TextLeaf text={status === undefined ? "" : " "} />}
+      {spaced === undefined ? null : <TextLeaf text={spaced.hidden ? "" : " "} />}
       <PositionalSlots
         count={runs.length}
         slot={(index) => {
@@ -319,7 +318,7 @@ function MarkAndWords({
  *  alone (`StatusGlyph`), so a status of the same shape changes only its name and its colour. */
 function KeptStatusGlyph({ status }: { status: string | undefined }): ReactNode {
   const kept = useKept(status);
-  return kept === undefined ? null : <StatusGlyph hidden={status === undefined} status={kept} />;
+  return kept === undefined ? null : <StatusGlyph hidden={kept.hidden} status={kept.value} />;
 }
 
 /** One run of a reference's words as `RefLink` draws them (`wordRuns`). */
@@ -395,7 +394,7 @@ function KeptWordRun({ run }: { run: WordRun | undefined }): ReactNode {
       text={text}
     />
   );
-  return marked ? <SearchMark holds={text !== ""}>{words}</SearchMark> : words;
+  return marked.value ? <SearchMark holds={text !== ""}>{words}</SearchMark> : words;
 }
 
 /** A search mark React draws: the element the serializer draws over a run the server marked

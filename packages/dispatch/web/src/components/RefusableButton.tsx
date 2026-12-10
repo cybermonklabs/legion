@@ -8,6 +8,7 @@ import {
   secondaryButton,
   secondaryButtonCompact,
 } from "../theme/shell-classes";
+import { useKept, whileShown } from "./kept";
 import { useTooltips } from "./tooltips";
 
 /** Each look whole, refused or not: the `refused:` variant (`styles.css`) paints `disabled` and
@@ -93,6 +94,10 @@ export function RefusableButton({
   const ownReasonId = useId();
   const reasonId = refusal === null ? undefined : (refusalShownBy ?? ownReasonId);
   const description = [reasonId, describedBy].filter((id) => id !== undefined).join(" ");
+  // The button's own line, where no line on screen says the reason: kept from the first refusal
+  // and hidden while there is none (`components/kept.tsx`), as a box whose emptiness refuses the
+  // button ends its refusal at the first key typed into it.
+  const ownReason = useKept(refusalShownBy === undefined ? (refusal ?? undefined) : undefined);
   return (
     <>
       <button
@@ -122,16 +127,15 @@ export function RefusableButton({
       >
         {busy ?? children}
       </button>
-      {/* The button's own line stays on the page while the button is not refused, hidden and
-          holding a space, so that only its words change: a node taken out of the page ends the
-          browser's run of typing that one undo takes back, and a box whose emptiness refuses the
-          button ends its refusal at the first key typed into it. React takes an empty text out
-          of the page, hence the space. */}
-      {refusalShownBy === undefined ? (
-        <span className="sr-only" hidden={refusal === null} id={ownReasonId}>
-          {refusal ?? " "}
+      {ownReason === undefined ? null : (
+        <span
+          className="sr-only"
+          hidden={ownReason.hidden}
+          {...whileShown(ownReason, { id: ownReasonId })}
+        >
+          {ownReason.hidden ? " " : ownReason.value}
         </span>
-      ) : null}
+      )}
     </>
   );
 }

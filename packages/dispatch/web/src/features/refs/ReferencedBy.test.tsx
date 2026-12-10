@@ -167,7 +167,12 @@ test("two blocks of one document version citing the node are two rows under that
       ["And hold the rest for CORE-1.", "/issues/OPS-1/artifacts/notes-md#b-p2"],
     ])
   );
-  expect(sources[0]?.querySelectorAll(`${CORE_1_DRAWN} svg[data-status-glyph]`)).toHaveLength(2);
+  // The shown marks: one kept for another status is hidden by its inline style.
+  expect(
+    sources[0]?.querySelectorAll(
+      `${CORE_1_DRAWN} svg[data-status-glyph]:not([style*="display: none"])`
+    )
+  ).toHaveLength(2);
   // Rows written in one version share their time, and still have keys of their own.
   expect(consoleError.mock.calls.some((call) => String(call[0]).includes("same key"))).toBeFalse();
 });

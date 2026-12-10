@@ -16,6 +16,7 @@ import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 
 import { userAgentStateQuery } from "../../api/queries";
+import { useKept, whileShown } from "../../components/kept";
 import {
   backdrop50,
   focusVisibleRing,
@@ -34,7 +35,6 @@ import {
 } from "../../theme/shell-classes";
 import { unreadRepliesLabel } from "../agents/unread";
 import { AgentName, useAgentText } from "../refs/AgentName";
-import { useKept } from "../refs/picker-dom";
 import { isPlainClick, opensInThisTab } from "../refs/picture-lightbox";
 import { DIALOG_SCOPE, type KeyBinding, useKeymap } from "../shell/keymap";
 import { useDialog } from "../shell/useDialog";
@@ -113,10 +113,9 @@ function OpenAgentDragOverlay(): ReactNode {
 }
 
 /** Groups: agent and unread count, controls, then view state and pane on a second line. The
- *  unread count, once drawn, stays mounted and is `hidden`, with no title, at 0: the read mark
- *  that clears it lands while the reader may be typing in the live view's composer, and Chromium
- *  ends the run of typing that one undo takes back when a node leaves the page between two keys
- *  (`refs/picker-dom.tsx`). */
+ *  unread count, once drawn, stays mounted and is hidden, with no title, at 0
+ *  (`components/kept.tsx`): the read mark that clears it lands while the reader may be typing in
+ *  the live view's composer. */
 function OpenAgentRow({
   compact,
   onClose,
@@ -135,7 +134,7 @@ function OpenAgentRow({
   workspace: AgentWorkspace;
 }): ReactNode {
   const name = useAgentText().sessionText(sessionId, undefined);
-  const unreadDrawn = useKept(unread > 0 ? true : undefined) === true;
+  const badge = useKept(unread > 0 ? true : undefined);
   const state = useLiveViewState(sessionId);
   const pane = workspace.paneOf(sessionId);
   const active = workspace.activeSession === sessionId;
@@ -184,15 +183,15 @@ function OpenAgentRow({
               storedTitle={undefined}
             />
           </span>
-          {unreadDrawn ? (
+          {badge === undefined ? null : (
             <span
               className={`shrink-0 rounded-full px-1.5 text-xs ${railBadgeBg} ${railBadgeText}`}
-              hidden={unread === 0}
-              title={unread === 0 ? undefined : unreadRepliesLabel(unread)}
+              hidden={badge.hidden}
+              {...whileShown(badge, { title: unreadRepliesLabel(unread) })}
             >
               {unread}
             </span>
-          ) : null}
+          )}
         </div>
         <div className="ml-auto flex shrink-0 items-center">
           <button

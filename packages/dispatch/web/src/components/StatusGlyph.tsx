@@ -35,10 +35,10 @@ const HIDDEN_MARK = { display: "none" } as const;
  *  an issue draws: its group's shape in its group's colour, an image named by the status's words,
  *  the same markup, attribute for attribute, as `statusGlyphElement` builds. `hidden` takes that
  *  mark off the page and out of the accessibility tree, naming nothing, and keeps its shapes, for
- *  a host that keeps each shape's mark while its issue's status takes another (`RefLink`). Given
- *  a `glyph` alone, the shape it names in its slot's colour, hidden from assistive technology, for
- *  a place whose words beside it say the status already: the issue page's status pill, and the
- *  icon of its Status row. */
+ *  a host that keeps each shape's mark while its issue's status takes another (`RefLink`,
+ *  `components/kept.tsx`). Given a `glyph` alone, the shape it names in its slot's colour, hidden
+ *  from assistive technology, for a place whose words beside it say the status already: the issue
+ *  page's status pill, and the icon of its Status row. */
 export function StatusGlyph(
   props:
     | { readonly status: string; readonly hidden?: boolean }
