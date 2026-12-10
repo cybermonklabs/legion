@@ -85,11 +85,15 @@ func CanonicalLogin(login string) string {
 	return fold.Login(login)
 }
 
+// humanPrefix opens the audit actor of a change a person made. HumanActor writes it and
+// HumanLogin reads it.
+const humanPrefix = "human:"
+
 // HumanActor is the audit actor of a change a person made: "human:" and their canonical login,
 // the person signed in to the broker's own approval page, or, for a machine login's decision or a
 // revoke, the person Dispatch's server vouches for from its own signed-in session.
 func HumanActor(login string) string {
-	return "human:" + CanonicalLogin(login)
+	return humanPrefix + CanonicalLogin(login)
 }
 
 // LauncherActor is the audit actor of a change a machine login's own launcher proof made:
@@ -117,6 +121,14 @@ func JudgeActor(modelID string) string {
 func JudgeLogin(actor string) (modelID string, ok bool) {
 	modelID, ok = strings.CutPrefix(actor, judgePrefix)
 	return modelID, ok && modelID != ""
+}
+
+// HumanLogin reads a person's actor back: the login HumanActor made it from, and whether actor is
+// one at all. An actor with no "human:" prefix is no person's, and neither is the bare prefix,
+// which names no login.
+func HumanLogin(actor string) (login string, ok bool) {
+	login, ok = strings.CutPrefix(actor, humanPrefix)
+	return login, ok && login != ""
 }
 
 // AnyoneApprover is the approver of a record anyone signed in to Dispatch may decide: a request

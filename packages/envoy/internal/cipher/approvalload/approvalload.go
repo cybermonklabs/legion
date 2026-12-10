@@ -195,9 +195,6 @@ const (
 // not.
 var countedKinds = []string{kindCreated, kindGranted, kindDenied, kindKeyDecided, kindCancelled, kindExpired, kindRevoked}
 
-// humanActor opens a person's actor (record.HumanActor), a request.key-decided line's.
-const humanActor = "human:"
-
 // sessionActor opens the actor of what a session did itself (session:<enrollment id>).
 const sessionActor = "session:"
 
@@ -305,7 +302,7 @@ func Count(input io.Reader, from, until time.Time) (Report, error) {
 			}
 			report.personDecision(r)
 		case kindKeyDecided:
-			if login, person := strings.CutPrefix(ev.Actor, humanActor); person && personDecider(login) {
+			if login, person := record.HumanLogin(ev.Actor); person && personDecider(login) {
 				report.personDecision(requests[ev.RequestID])
 			}
 		case kindCancelled:

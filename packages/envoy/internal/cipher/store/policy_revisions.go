@@ -207,7 +207,7 @@ func writePolicyChanges(ctx context.Context, tx pgx.Tx, previous json.RawMessage
 	for _, name := range slices.Sorted(maps.Keys(names)) {
 		old, had := before.Audited[name]
 		now, has := after.Audited[name]
-		changes := make(map[string]policyFieldChange, 5)
+		var changes map[string]policyFieldChange
 		add := func(field string, was, is any) {
 			if had && has && was == is {
 				return
@@ -217,6 +217,9 @@ func writePolicyChanges(ctx context.Context, tx pgx.Tx, previous json.RawMessage
 			}
 			if !has {
 				is = nil
+			}
+			if changes == nil {
+				changes = make(map[string]policyFieldChange, 5)
 			}
 			changes[field] = policyFieldChange{Old: was, New: is}
 		}

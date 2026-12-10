@@ -21,8 +21,10 @@ const (
 // (judge.finalSchema); the judge's reading of an answer (judge.Model.Ask), its handover cause
 // (judge.Runner.finish) and this package's reading of a result (normalKeyResult) read it through
 // Known and IsReserved. So a purpose added here reaches all four, and is reserved unless it is
-// ordinary. The migration's CHECK on request_secrets.judge_purpose names the same three, so a new
-// purpose needs a migration too.
+// ordinary. Two places name the same three by hand, and a new purpose must be written into each:
+// the migration's CHECK on request_secrets.judge_purpose, and the judge's system prompt
+// (judge.systemPrompt in judge/model.go), in its definition of each purpose and in its list "one
+// of ordinary, seed-approval and root-pr-approval".
 var Purposes = []Purpose{PurposeOrdinary, PurposeSeedApproval, PurposeRootPRApproval}
 
 // Known reports whether p is one of Purposes. A missing or unknown purpose is no answer of the
