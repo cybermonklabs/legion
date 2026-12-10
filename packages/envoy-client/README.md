@@ -565,8 +565,9 @@ once, and the caller decides whether to wait `retryAfterSeconds` and send the me
 `isBusUnanswered` tells the listener's bus-outage answer apart: an `EnvoyApiError` with status
 503 whose `error` begins with `BUS_UNANSWERED_PREFIX` (`@legion/contracts`), `envoy: the message
 bus did not answer`. Part of the request can have landed before it: an unsubscribe gets it after
-the record was written, when only the update of the consumer's filter met a NATS reconnect. A
-`subscribe` or an `unsubscribe` an attempt of which got that answer fails with it, also where its
+the record was written, when only the update of the consumer's filter met a NATS reconnect or
+lost its request with its NATS connection.
+A `subscribe` or an `unsubscribe` an attempt of which got that answer fails with it, also where its
 retry got no answer or a 5xx that names no reason: a registration is told as one that is not
 recorded for certain, and a removal is warned as one that may already have landed. A refusal on
 the retry is still the refusal: a 4xx, and a 5xx that names a reason, such as a registration's
@@ -2286,6 +2287,7 @@ Child environments carry fixture credentials and no inherited Dispatch, Envoy or
 `body_base64` preserves the whole body, including binary bytes.
 The headers include `Dispatch-As-Of` and `Dispatch-As-Of-Absent` exactly as returned.
 `reads` indexes the named before-conversion, present and historical route answers.
+The issue route is read both as it is and with `referenced_by_count=none`, the form `DispatchClient.getIssue` sends.
 `runs` holds the base build's actual `dispatch.js` invocations, exit statuses, signal, both streams as base64 and HTTP exchanges.
 Its `picture_lines` are extracted from actual CLI stdout.
 The picture calls come from versioned artifact addresses in an ask's question, not from `readPictures`.
