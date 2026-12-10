@@ -299,7 +299,7 @@ The unverified 18.7 bookworm package and the later snapshot remain excluded.
 Every unknown build, location, outcome or strategy remains a labelled gap.
 
 The source-bound no-server table is `.github/scripts/database_cost_no_server.json`, reviewed with the refusal table.
-It gives three more exact readings, each only at a pin its entry names and only where every hash it binds holds there.
+It gives four more exact readings, each only at a pin its entry names and only where every hash it binds holds there.
 First, a binary with no request evidence reads 0 requests when its entry shows three things at the run's pin: its test binary links no `testdbcost`; its test files hold no connection call (no `Connect`, `sql.Open`, pgx or pool call, and no call into a linked package beyond constants and types); and no `init` in a module package it links opens a connection.
 The entry binds each of its test files by SHA-256 and gives the reason in words.
 Those files must be the package's every `_test.go` file, so an added test file gives nothing too.
@@ -325,6 +325,19 @@ It looks for a `Setenv(` or `Unsetenv(` on a line that names the variable or its
 The third is that the row's environment names the variable: exactly one of its `postgres` entries lists it in its `vars`, on an established instance (`.github/scripts/database_cost.py#variable_service`).
 The entry names the test binaries it reads, and each span of its keys then reads that entry's server, `service:<instance>`, as a span of a row with one service entry does (`.github/scripts/database_cost.py#variable_servers`).
 A span that names its server or lies in an own-server window keeps that server, and every other case stays ambiguous.
+Fourth, a Go target of a listed package that a job runs with no test database and no wrapper, in a job that keeps no go test events, reads its package's row of that job from its Bazel result's `test.xml` ("unset job"), when an `unset_jobs` entry naming the job and the target shows three things at the run's pin.
+The job's workflow sets none of the variables of the pinned wrapper's list (`.github/scripts/go-cpu-exec.py#PG_VARS`), the binary's database helpers skip without them, and the binary starts no PostgreSQL of its own.
+The entry names the job as the jobs API names it, the Bazel target and the package directory, gives each reading in words, and binds by SHA-256, for each pin, the job's workflow file and each test file (`files`) and helper body (`bodies`) a reading cites (`.github/scripts/database_cost.py#unset_differs`).
+The reader checks the first reading itself too, from the job's plan at the run's pin: a job whose workflow's env, job or step (its env, `run` or `with`, a Bazel step's flags among them) names one of those variables, or that has a Postgres service, refuses the entry, and a lack names the variable or the service (`.github/scripts/database_cost.py#unset_refusal`).
+Where the entry holds, each Bazel result of the target that is no cache hit gives the row its figures from its `test.xml` (`.github/scripts/database_cost.py#xml_figures`).
+Its tests passed, failed and skipped are the top-level cases by outcome, a `<failure>` or `<error>` child a failure and a `<skipped>` child a skip, and its subtests are the cases whose name holds a `/`, each name counted once.
+Its elapsed s is the BEP result's own attempt duration, or, only where the result gives none, the span of the suites of its `test.xml`, from the earliest suite's timestamp to the latest suite's end.
+Every clone, template, seed, migration, drop and checkpoint figure, the servers, the database wall seconds, the other binaries and their requests and the counter read windows are 0, and the server deltas are what a binary with no server gives.
+A cache hit, and a `test.xml` that is missing, does not parse, holds a suite whose counts are not its cases, or whose failed cases disagree with the result's status, read `not read: <reason>`, never 0.
+The row is given only where an entry names a target of the package in that job (`.github/scripts/database_cost.py#unset_reads`).
+Each other target of the package there reads `not read`, naming why: no entry names the job and target, its plan refuses the entry, the entry names no pin of the run, or the hash of a path it binds differs.
+A job's missing go-test-events artifact is no lack where every result of every Go target of a listed package it ran is read so, since R2 needs no events of a target of an unlisted package (`.github/scripts/database_cost_bazel.py#job_gaps`).
+The method names each job whose rows come from a `test.xml`, and whether its missing artifact stays a lack.
 An entry names each pin it holds at with the hashes derived from that pin's own Git objects, and a run, by its jobs' `head_sha`, is checked only against its own pin's.
 Its bound files, and the search, are read at that pin alone (`.github/scripts/database_cost.py#pin_source`): the pin's Git objects where the git repository at `--repo` holds that commit, else the plain tree at `--repo` only where every run the invocation reads (`--into`, `--second`, each `--before` and `--after`) has that one `head_sha`.
 So a caller passes as `--repo` a git repository that holds each pin's commit, or, for an invocation whose runs are all of one pin, that pin's own tree.
@@ -337,6 +350,7 @@ Every body the `storetest` entry binds in them is the same at both pins but `cre
 At both pins the search finds the same four setters, each in a `_test.go` file of another package: `os.Clearenv` twice in the daemon's `launcher`, a `Setenv` in `tools/models/internal/runner`, and a child's environment in `storetest`'s own tests.
 `api.test` links `storetest`, but a `_test.go` file is compiled only into its own package's test binary, so `api.test` links none of these four files.
 No entry names the head of #7215, which holds neither fake.
+The table holds no `unset_jobs` entry.
 
 Other binaries' logical requests use finite L–U bounds on each server and union window.
 An operation wholly inside contributes to both bounds; one that straddles an edge contributes only to U.

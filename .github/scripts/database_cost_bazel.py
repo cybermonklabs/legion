@@ -653,7 +653,11 @@ class Evidence:
             if package in users.dir_of and not any(ex.package == package for ex in executions):
                 gaps.append(f'{job.name}: not read: missing native planned package execution {package}')
         legs = [leg for leg in self.legs if leg.job is job]
-        if job.artifact is None and (expected or any(leg.go_targets or leg.targets is None for leg in legs)):
+        # A job whose every Go target of a listed package is read from its BEP test.xml (the reader's
+        # unset_reads, run.test_xml_jobs) lost no evidence its rows need: a target of an unlisted package
+        # needs no go test events there.
+        if (job.artifact is None and (expected or any(leg.go_targets or leg.targets is None for leg in legs))
+                and (expected or job.id not in self.run.test_xml_jobs)):
             gaps.append(f'{job.name}: not read: missing go-test-events-{job.id} upload evidence ({job.events_status})')
         if (any(ex.package in users.dir_of for ex in executions) or any(leg.go_targets for leg in legs)) and job.plan.postgres_service():
             for server, value in self.api.service_wal(job):

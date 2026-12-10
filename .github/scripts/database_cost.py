@@ -167,7 +167,7 @@ or explicitly mapped pinned image, SQLSTATE, file, routine and ereport START lin
 database_cost_pg_sites.json. Missing outcomes, unknown strategies, builds or locations are gaps.
 Historical successful envelopes remain readable; historical failed envelopes establish no zero.
 
-A source-bound table beside it, database_cost_no_server.json, reviewed with it, gives three more
+A source-bound table beside it, database_cost_no_server.json, reviewed with it, gives four more
 exact readings. First, a binary with no request evidence reads 0 requests when its entry shows
 three things at the run's pin: its test binary links no testdbcost; its test files hold no
 connection call (no Connect, sql.Open, pgx or pool call, and no call into a linked package beyond
@@ -208,15 +208,42 @@ environment names the variable: exactly one of its postgres entries lists it in 
 established instance. The entry names the test binaries it reads, and the span then reads that
 entry's server, `service:<instance>`, as a span of a row with one service entry does. A span that
 names its server or lies in an own-server window keeps that server, and every other case stays
-ambiguous. An entry names each pin it holds at with the hashes of that pin's own source, and a run
-is checked only against its own pin's: its jobs' head_sha. Its bound files, and the search, are
-read at that pin alone, never at another: the pin's Git objects where the git repository at --repo
-holds its commit, else the plain tree at --repo only where every run the invocation reads (--into,
---second, each --before and --after) has that one head_sha. So a caller passes as --repo a git
-repository holding each pin's commit; one plain tree serves only an invocation whose runs are all
-of that tree's pin, and an invocation that reads runs of two pins (a cut's two sides) with a plain
-tree gets no reading from the table. An entry whose bound hash differs at the run's pin gives
-nothing, and every case it does not name stays a gap.
+ambiguous. Fourth, "unset job": a Go target of a package of users.txt that a job runs with no test
+database and no wrapper, in a job that keeps no go test events, reads its package's row of that job
+from the Bazel result's test.xml, when an `unset_jobs` entry naming the job (its jobs API name) and
+the target shows three things at the run's pin: the job's workflow sets none of the variables of the
+pinned wrapper's PG_VARS, the binary's database helpers skip without them, and the binary starts no
+PostgreSQL of its own. The entry binds by SHA-256 the job's workflow file and each test file and
+helper body a reading cites (`files` and `bodies`), and gives the readings in words. The reader
+checks the first itself too, from the job's plan at the run's pin: a job whose workflow env, job or
+step (its env, run or with, a Bazel step's flags among them) names one of those variables, or that
+has a Postgres service, refuses the entry, a lack that names the variable or the service. Where the
+entry holds, each Bazel result of the target that is no cache hit gives its tests passed, failed
+and skipped, the top-level cases of its test.xml by outcome (a <failure> or <error> child a
+failure, a <skipped> child a skip, else a pass), its subtests, the cases whose name holds a `/`,
+each name counted once, and its elapsed s, the BEP result's own attempt duration, or, where it
+gives none, the span of the test.xml's suites from the earliest suite's timestamp to the latest
+suite's end; its span, checkpoint and server figures, servers, database wall s, other binaries and
+their requests and counter read windows are 0, and its server deltas are what a binary with no
+server gives. A test.xml that is missing, does not parse, holds a suite whose counts are not its
+cases, or whose failed cases disagree with the result's status (PASSED with a failure, FAILED with
+none, or any other status) gives `not read: <reason>`, never 0, as a cache hit does. Such a row is
+given only where an entry names a target of the package in the job, and each other target of the
+package there reads `not read`, naming why: no entry for the job and target, an entry its plan
+refuses, one that names no pin of the run, one whose bound hash differs (with its path), a cache
+hit, or its test.xml. A job's missing go-test-events artifact is no lack where every result of
+every Go target of a listed package it ran is read so, and the method names each job whose rows
+come from a test.xml.
+
+An entry names each pin it holds at with the hashes of that pin's own source, and a run is checked
+only against its own pin's: its jobs' head_sha. Its bound files, and the search, are read at that
+pin alone, never at another: the pin's Git objects where the git repository at --repo holds its
+commit, else the plain tree at --repo only where every run the invocation reads (--into, --second,
+each --before and --after) has that one head_sha. So a caller passes as --repo a git repository
+holding each pin's commit; one plain tree serves only an invocation whose runs are all of that
+tree's pin, and an invocation that reads runs of two pins (a cut's two sides) with a plain tree gets
+no reading from the table. An entry whose bound hash differs at the run's pin gives nothing, and
+every case it does not name stays a gap.
 
 Explicit span servers, unique own-server windows, a single established service, or the third
 reading's variable identify the server. Ambiguity never selects the first service or a lifetime on
@@ -2110,6 +2137,9 @@ class Run:
         self.users = users or {}
         # What loading and joining each job's artifact found it lacks, by job id (job_evidence).
         self.lacks: dict[int, list[str]] = defaultdict(list)
+        # The jobs with no go test events whose every Go target of a listed package is read from its Bazel
+        # test.xml (unset_reads), whose missing artifact is so no lack (database_cost_bazel's job_gaps).
+        self.test_xml_jobs: set[int] = set()
         self.collected = read_json(self.into / "collected.json") if (self.into / "collected.json").is_file() else None
         metadata = read_json(self.into / "run.json") if (self.into / "run.json").is_file() else {}
         repo = repo.pinned(metadata.get("head_sha"))
@@ -2614,9 +2644,10 @@ def operation_gap(operation: dict, reason: str) -> str:
 
 # ---------------------------------------------------------------- the source-bound no-server table
 
-# database_cost_no_server.json, reviewed with database_cost_pg_sites.json, gives three exact readings (K3
-# of the plan): two of work that reached no server, and the server, by a named environment variable, of
-# a span that names none in a row of two or more service entries. Each entry names the pins it holds at
+# database_cost_no_server.json, reviewed with database_cost_pg_sites.json, gives four exact readings: two
+# of work that reached no server (K3 of the plan), the server, by a named environment variable, of a span
+# that names none in a row of two or more service entries, and the row, read from a Bazel test.xml, of a
+# package a job with no test database and no go test events ran. Each entry names the pins it holds at
 # and binds its source by SHA-256, read at the run's pin through --repo (pin_source). An entry whose pin
 # the run is not, or whose bound hash differs there, gives nothing, and every case no entry names stays a
 # gap.
@@ -3101,6 +3132,224 @@ def variable_servers(execution: Execution) -> dict[str, str]:
             for key in entry["keys"]:
                 given[key].add(service)
     return {key: services.pop() for key, services in given.items() if len(services) == 1}
+
+
+def unset_refusal(plan: JobPlan) -> str | None:
+    """Why the reader refuses an `unset_jobs` entry of the job, whatever the entry binds, from the job's
+    plan at the run's pin: its workflow's env, its job (env, services, container) or a step of it (its env,
+    run or with, a Bazel step's flags among them) names a variable of the pinned wrapper's PG_VARS
+    (Repo.db_vars), each named with where, or the job has a Postgres service (JobPlan.postgres_service).
+    A job that does not resolve at the pin is refused too. None where none of these holds."""
+    if not plan.resolved:
+        return "its workflow job does not resolve at the run's pin"
+    places = [(f"the env of {plan.workflow}", plan.repo.workflow(plan.workflow).get("env")),
+              (f"job {plan.job_id}", {key: value for key, value in plan.job.items() if key != "steps"})]
+    places += [(f"step {step.get('name') or step.get('uses') or number} of job {plan.job_id}", step)
+               for number, step in enumerate(plan.steps(), 1)]
+    named = [f"{variable} in {where}" for where, value in places for variable in plan.repo.db_vars
+             if re.search(rf"\b{re.escape(variable)}\b", json.dumps(value))]
+    reasons = [f"its plan names {', '.join(named)}"] if named else []
+    if plan.postgres_service():
+        reasons.append(f"job {plan.job_id} of {plan.workflow} has a Postgres service")
+    return "; ".join(reasons) or None
+
+
+def unset_differs(repo: Repo, head: str, binding: dict, entry: dict) -> str | None:
+    """Why an `unset_jobs` entry does not hold at the pin by what it binds for this pin, naming the path, or
+    None where it holds: each file it binds (`files`: the job's workflow file, and each test file a reading
+    cites) has its SHA-256 there, and so does each body (`bodies`: each helper body a reading cites, as
+    bound_bodies reads a declaration)."""
+    for rel, digest in (binding.get("files") or {}).items():
+        data = pin_source(repo, head, rel)
+        if data is None:
+            return f"{rel} is not there"
+        if hashlib.sha256(data).hexdigest() != digest:
+            return f"the SHA-256 of {rel} differs"
+    bodies = binding.get("bodies") or {}
+    if bound_bodies(repo, head, bodies) is None:
+        return next((f"the SHA-256 of {name} in {rel} differs, or it is not there" for rel, names in bodies.items()
+                     for name, digest in names.items() if bound_bodies(repo, head, {rel: {name: digest}}) is None),
+                    f"a file of {', '.join(bodies)} is no UTF-8 text there")
+    return None
+
+
+def unset_holds(repo: Repo, head: str, binding: dict, entry: dict) -> bool:
+    """Whether an `unset_jobs` entry holds at the pin, for bound: unset_differs finds no hash that differs."""
+    return unset_differs(repo, head, binding, entry) is None
+
+
+def test_xml_cases(path: Path, rel: str) -> tuple[dict[str, str], float | None] | str:
+    """Each case of a test.xml as rules_go's test wrapper writes it (a <testsuites> root, a <testsuite> of
+    each top-level test with its cases, a test's and each of its subtests'), by name, the last where a name
+    repeats: `fail` for a case with a <failure> or <error> child, `skip` for one with a <skipped> child,
+    else `pass`; and the span of its suites, from the earliest suite's timestamp to the latest end of one
+    (its timestamp and its time), None where a suite gives no timestamp or time. Why it is not read, where
+    the file does not parse, its root is no <testsuites>, or a suite's tests, failures, errors or skipped
+    are not what its own cases hold."""
+    try:
+        root = ElementTree.parse(path).getroot()
+    except (ElementTree.ParseError, OSError, ValueError, LookupError) as error:
+        return f"{rel} does not parse: {error}"
+    if root.tag != "testsuites":
+        return f"{rel} has the root <{root.tag}>, not <testsuites>"
+    cases: dict[str, str] = {}
+    starts, ends = [], []
+    timed = True
+    for suite in root.findall("testsuite"):
+        held = suite.findall("testcase")
+        for attribute, tag in (("tests", None), ("failures", "failure"), ("errors", "error"), ("skipped", "skipped")):
+            count = sum(1 for case in held if tag is None or case.find(tag) is not None)
+            if suite.get(attribute) != str(count):
+                return f"{rel}: its suite {suite.get('name')} says {attribute}={suite.get(attribute)!r} and holds {count}"
+        for case in held:
+            if not case.get("name"):
+                return f"{rel}: a case of its suite {suite.get('name')} has no name"
+            failed = case.find("failure") is not None or case.find("error") is not None
+            cases[case.get("name")] = "fail" if failed else "skip" if case.find("skipped") is not None else "pass"
+        start = parse_time(suite.get("timestamp"))
+        try:
+            seconds = float(suite.get("time"))
+        except (TypeError, ValueError):
+            seconds = None
+        if start is None or seconds is None or not math.isfinite(seconds) or seconds < 0:
+            timed = False
+        else:
+            starts.append(start)
+            ends.append(start + seconds)
+    return cases, (max(ends) - min(starts) if timed and starts else None)
+
+
+def xml_figures(run: Run, leg: "database_cost_bazel.Leg", key: tuple, result: dict) -> dict | str:
+    """A Bazel result's figures, as COLUMNS names them, from its test.xml (test_xml_cases): its tests passed,
+    failed and skipped, its top-level cases by outcome; its subtests, the cases whose name holds a `/`; its
+    elapsed s, the BEP result's own attempt duration (bazel_events.attempt_seconds), or the test.xml's span
+    where the result gives none; and every other figure 0, a binary that reached no server. `not read:
+    <why>` where its one test.xml is not in the artifact or not read, or where its failed cases disagree
+    with the result's status: PASSED with a failed case, FAILED with none, or any other status."""
+    label = key[0]
+    outputs = [entry.get("uri", "") for entry in result.get("testActionOutput") or [] if entry.get("name") == "test.xml"]
+    if len(outputs) != 1:
+        return f"not read: {label}: its BEP result names {len(outputs)} test.xml outputs"
+    path = leg.output_path(outputs[0])
+    rel = path.relative_to(run.into).as_posix()
+    if not path.is_file():
+        return f"not read: {label}: {rel} is not in the artifact"
+    read = test_xml_cases(path, rel)
+    if isinstance(read, str):
+        return f"not read: {label}: {read}"
+    cases, span = read
+    status = result.get("status")
+    failed = sum(1 for outcome in cases.values() if outcome == "fail")
+    if status not in ("PASSED", "FAILED"):
+        return f"not read: {label}: its BEP result's status {status!r} is neither PASSED nor FAILED"
+    if (status == "PASSED") == bool(failed):
+        return f"not read: {label}: {rel} holds {failed} failed cases, and its BEP result is {status}"
+    figures: dict = {column: 0 for column in COLUMNS}
+    tops = [outcome for name, outcome in cases.items() if "/" not in name]
+    for column, outcome in (("tests passed", "pass"), ("tests failed", "fail"), ("tests skipped", "skip")):
+        figures[column] = tops.count(outcome)
+    figures["subtests"] = sum(1 for name in cases if "/" in name)
+    identity = {"label": label, "run": key[2], "shard": key[3], "attempt": key[4]}
+    try:
+        figures["elapsed s"] = go_cpu_record.bazel_events.attempt_seconds(identity, result)
+    except ValueError:
+        figures["elapsed s"] = span if span is not None else f"not read: {label}: neither its BEP result nor {rel} gives a time"
+    return figures
+
+
+class XmlRead:
+    """One Bazel result of a listed package's Go target in a job that keeps no go test events, as the
+    fourth reading gives it (unset_reads): its figures (xml_figures), or each figure the one reason it is
+    not read; the entries that name its job and target; and its servers, those server_figures gives a
+    binary with no server, or one not read, so that summed adds it to its package's row as it adds an
+    Execution."""
+
+    case = None
+
+    def __init__(self, job: Job, package: str, entries: list[dict], figures: dict | str):
+        self.job, self.package, self.entries = job, package, entries
+        self.read = isinstance(figures, dict) and not any(isinstance(value, str) for value in figures.values())
+        if isinstance(figures, str):
+            self.figures = {column: figures for column in COLUMNS}
+            self.servers = [{"server": figures, "missing": True, "why": figures,
+                             "deltas": {key: figures for key in ("done", "requested", "write", "sync")}}]
+        else:
+            self.figures = figures
+            self.servers = [{"server": "observed, no server", "none": True, "missing": False}]
+
+
+def xml_read(run: Run, leg: "database_cost_bazel.Leg", key: tuple, result: dict, entries: list[dict],
+             refused: dict[str, str]) -> XmlRead:
+    """One Bazel result of a listed package's Go target in a job with no go test events, read from its
+    test.xml (xml_figures) where the one `unset_jobs` entry that names its job and target holds: its plan
+    is not refused (unset_refusal), it names the target's package, it binds the job's workflow file at the
+    run's pin (its jobs' head_sha), and every hash it binds holds there (bound). Else, as for a cache hit
+    (cache_served), each figure is `not read`, naming why."""
+    job, label = leg.job, key[0]
+    package, repo, head = leg.go_targets[label], job.plan.repo, job.head_sha
+    why = None
+    if not entries:
+        why = f"no {NO_SERVER_FILE} unset_jobs entry names {job.name} and {label}"
+    elif len(entries) > 1:
+        why = f"{NO_SERVER_FILE} unset_jobs {', '.join(entry['id'] for entry in entries)} each name {job.name} and {label}"
+    else:
+        entry = entries[0]
+        name = f"{NO_SERVER_FILE} unset_jobs {entry['id']}"
+        binding = entry["pins"].get(head) if isinstance(head, str) else None
+        if entry["id"] in refused:
+            why = f"{name} is refused: {refused[entry['id']]}"
+        elif repo.import_path(entry["package"]) != package:
+            why = f"{name} names the package {entry['package']}, and {label} is of {package}"
+        elif binding is None:
+            why = f"{name} names no pin {head}"
+        elif job.plan.workflow not in (binding.get("files") or {}):
+            why = f"{name} binds no SHA-256 of the job's workflow file {job.plan.workflow} at the run's pin {head}"
+        elif not bound(repo, head, entry, unset_holds):
+            why = f"{name}: {unset_differs(repo, head, binding, entry)} at the run's pin {head}"
+    if why is None and database_cost_bazel.cache_served(result, leg.summaries.get(key[:2]) or {}):
+        why = f"{key}: cache-served result is not a fresh database measurement"
+    return XmlRead(job, package, entries, f"not read: {why}" if why else xml_figures(run, leg, key, result))
+
+
+def unset_reads(run: Run, users: Users) -> tuple[list[XmlRead], list[str]]:
+    """The fourth reading ("unset job"), for a Bazel run: each Bazel result of a listed package's Go target
+    in a job that ran and keeps no go test events (xml_read), for each package and suite where an
+    `unset_jobs` entry names one of the package's targets in such a job; a package and suite no entry
+    names keeps its row as it was. And a lack for each entry, of a job the run ran, that unset_refusal
+    refuses. It records in run.test_xml_jobs each such job, every leg of which has its saved targets, that
+    has a Go target of a listed package and whose every Go target of a listed package has results, each of
+    them read."""
+    if run.bazel is None:
+        return [], []
+    entries = NO_SERVER["unset_jobs"]
+    jobs = {job.name: job for job in run.jobs if job.ran}
+    refused: dict[str, str] = {}
+    lacks = []
+    for entry in entries:
+        job = jobs.get(entry["job"])
+        why = unset_refusal(job.plan) if job is not None else None
+        if why:
+            refused[entry["id"]] = why
+            lacks.append(f"{job.name}: {NO_SERVER_FILE} unset_jobs {entry['id']} is refused: {why}")
+    groups: dict[tuple[str, str], list[XmlRead]] = defaultdict(list)
+    by_job: dict[int, list[XmlRead]] = defaultdict(list)
+    complete: dict[int, bool] = {}
+    for leg in run.bazel.legs:
+        job = leg.job
+        if job.artifact is not None or not job.ran or leg.call["command"] != "test":
+            continue
+        listed = {label for label, package in leg.go_targets.items() if package in users.dir_of}
+        complete[job.id] = complete.get(job.id, True) and leg.targets is not None and listed <= set(leg.results_by_label)
+        for key, result in leg.results.items():
+            if key[0] in listed:
+                named = [entry for entry in entries if entry["job"] == job.name and entry["target"] == key[0]]
+                read = xml_read(run, leg, key, result, named, refused)
+                groups[(users.dir_of[read.package], job.suite)].append(read)
+                by_job[job.id].append(read)
+    for job_id, reads in by_job.items():
+        if complete[job_id] and all(read.read for read in reads):
+            run.test_xml_jobs.add(job_id)
+    return [read for reads in groups.values() if any(read.entries for read in reads) for read in reads], lacks
 
 
 # Why a request figure is a finite L–U and no point, in the order its label names them. dropdb's one
@@ -4120,6 +4369,10 @@ class Model:
         self.problems: list[str] = []
         prepare_figures(run, users)
         self.user_executions = [ex for ex in run.executions if ex.package in users.dir_of and ex.end is not None]
+        # The rows read from a Bazel test.xml (unset_reads), read before evidence, whose job_gaps reads the
+        # jobs whose missing go test events these rows cover.
+        self.xml_reads, refused = unset_reads(run, users)
+        self.problems.extend(refused)
         self.evidence()
         self.bar()
 
@@ -4606,7 +4859,7 @@ class Document:
             "later error. Failed attempts are zero only at an exact source-bound build and ereport start site in "
             "`database_cost_pg_sites.json`. Its source binding is separate from the three runtime refusal observations.",
             "",
-            "Beside those zeros, `database_cost_no_server.json`, reviewed with it, gives three source-bound readings, "
+            "Beside those zeros, `database_cost_no_server.json`, reviewed with it, gives four source-bound readings, "
             "each only at a pin its entry names and where every hash it binds holds at that pin. A binary with no "
             "request evidence reads 0 requests when its entry shows three things at the run's pin: its test binary "
             "links no testdbcost; its test files hold no connection call (no Connect, sql.Open, pgx or pool call, and "
@@ -4628,6 +4881,23 @@ class Document:
             "variable. A span that names its server or lies in an own-server window keeps that server. An entry whose "
             "bound hash differs at the run's pin gives nothing, and every case it does not name stays a gap.",
             "",
+            "Its fourth reading: a Go target of a listed package that a job runs with no test database and no "
+            "wrapper, in a job that keeps no go test events, reads its package's row of that job from the Bazel "
+            "result's test.xml, when an `unset_jobs` entry naming the job and the target shows three things at the "
+            "run's pin: the job's workflow sets none of the variables of the pinned wrapper's PG_VARS, the binary's "
+            "database helpers skip without them, and the binary starts no PostgreSQL of its own. The entry binds by "
+            "hash the job's workflow file and each test file and helper body a reading cites. The reader checks the "
+            "first itself too, from the job's plan at the run's pin: a job whose workflow env, job or step names one "
+            "of those variables, or that has a Postgres service, refuses the entry, a lack that names it. Tests "
+            "passed, failed and skipped are the test.xml's top-level cases by outcome, subtests its cases whose name "
+            "holds a `/`, and elapsed s the BEP result's own attempt duration, or the span of the test.xml's suites "
+            "only where the result gives none; every other figure is 0, a binary that reached no server. A cache hit, "
+            "and a test.xml that is missing, does not parse, or whose failed cases disagree with the result's status, "
+            "read `not read`. Each other target of the package in that job reads `not read`, naming why no entry holds "
+            "there: none names the job and target, the plan refuses it, it names no pin of the run, or the hash of a "
+            "path it binds differs.",
+            "",
+            *self.xml_jobs_text(),
             "Other binaries' requests are L–U over each server's union window: wholly inside contributes to both "
             "bounds, edge-straddling only to U, once per statement. Equal bounds are exact. PostgreSQL records no "
             "internal request instant. Unknown relevant work is a gap, never zero.",
@@ -4704,12 +4974,30 @@ class Document:
             "",
         ]
 
-    def package_rows(self) -> tuple[list[list[str]], dict[tuple[str, str], list[Execution]]]:
-        groups: dict[tuple[str, str], list[Execution]] = defaultdict(list)
+    def xml_jobs_text(self) -> list[str]:
+        """The method's paragraph that names each job whose rows come from a Bazel test.xml (unset_reads),
+        with its packages read so and whether its missing go test events stay a lack; none where no job's do."""
+        jobs = sorted({read.job for read in self.model.xml_reads if read.read}, key=lambda job: job.name)
+        parts = []
+        for job in jobs:
+            directories = ", ".join(sorted({self.users.dir_of[read.package] for read in self.model.xml_reads
+                                            if read.job is job and read.read}))
+            why = ("its missing go test events are no lack, since every Go target of a listed package it ran is read "
+                   "from its test.xml" if job.id in self.run.test_xml_jobs else
+                   "its missing go test events stay a lack, since a Go target of a listed package it ran is not read "
+                   "from its test.xml")
+            parts.append(f"`{job.name}` ({directories}): {why}")
+        return ["The jobs whose rows come from a Bazel test.xml, with no go test events: " + "; ".join(parts) + ".", ""] if parts else []
+
+    def package_rows(self) -> tuple[list[list[str]], dict[tuple[str, str], list[Execution | XmlRead]]]:
+        groups: dict[tuple[str, str], list[Execution | XmlRead]] = defaultdict(list)
         for ex in self.model.user_executions:
             if ex.case is not None:
                 continue
             groups[(self.users.dir_of[ex.package], ex.job.suite)].append(ex)
+        # A listed package's row of a job with no go test events, read from its Bazel test.xml (unset_reads).
+        for read in self.model.xml_reads:
+            groups[(self.users.dir_of[read.package], read.job.suite)].append(read)
         rows = []
         for directory in self.users.dirs:
             suites = sorted(suite for (d, suite) in groups if d == directory)
@@ -5936,6 +6224,7 @@ def check_command(args: argparse.Namespace) -> int:
     table_rows = found.get("Database cost by package and job", ([], []))[1]
     named = {row[0] for row in table_rows}
     ran = {model.users.dir_of[ex.package] for ex in model.user_executions if ex.case is None}
+    ran |= {model.users.dir_of[read.package] for read in model.xml_reads if read.read}
     for directory in model.users.dirs:
         if directory not in named:
             failures.append(f"package {directory} of {args.users} has no row in the table")
