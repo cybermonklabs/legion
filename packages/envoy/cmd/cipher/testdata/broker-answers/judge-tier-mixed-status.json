@@ -1,26 +1,26 @@
 {
-  "approver": "broker:per-key",
-  "decided_at": "2026-12-09T06:09:05.156365Z",
+  "approver": null,
+  "decided_at": "2026-12-10T14:09:55.953959Z",
   "decision": {
-    "at": "2026-12-09T06:09:05.156365Z",
+    "at": "2026-12-10T14:09:55.953959Z",
     "by": "broker:aggregate"
   },
   "decision_mode": "per-key",
   "detail": null,
-  "grant_id": "52206308-45b1-4feb-bcc8-672409aa84ca",
+  "grant_id": "e8623903-3d7b-4546-95ed-a5f7837f0fac",
   "keys": [
     {
       "actionable": false,
       "actor": "judge:claude-opus-4-6",
       "approver": "ada@example.com",
       "controller": "judge",
-      "decided_at": "2026-12-09T06:09:05.068577Z",
+      "decided_at": "2026-12-10T14:09:55.866531Z",
       "lifetime_seconds": 900,
       "model": "claude-opus-4-6",
       "name": "EXAMPLE_OWNER_A",
       "purpose": "ordinary",
       "reason": "The example release job meets this key's guidance.",
-      "record_id": "18b8004216a1c70a10d6f8858c98884eab29dbfc0cdd335565e09946e7c4cf68",
+      "record_id": "12998c0314030dfc25ce4d8d373dbb7a6765233e6519b1cd9343e4f7ff4cf2a5",
       "result": "granted",
       "verdict": "grant"
     },
@@ -29,19 +29,19 @@
       "actor": "human:bob@example.com",
       "approver": "bob@example.com",
       "controller": "person",
-      "decided_at": "2026-12-09T06:09:05.160289Z",
+      "decided_at": "2026-12-10T14:09:55.956885Z",
       "error": "the model run ended in malformed: aisdk: no object generated: aisdk: invalid output text: schema: unmarshaling data for validation: invalid character 'm' looking for beginning of value: \"malformed model text for the example handover\"",
-      "handed_over_at": "2026-12-09T06:09:05.084539Z",
+      "handed_over_at": "2026-12-10T14:09:55.877509Z",
       "handover_reason": "EXAMPLE_OWNER_B: the model run ended in malformed: aisdk: no object generated: aisdk: invalid output text: schema: unmarshaling data for validation: invalid character 'm' looking for beginning of value: \"malformed model text for the example handover\"",
       "lifetime_seconds": 900,
       "model": "claude-opus-4-6",
       "name": "EXAMPLE_OWNER_B",
-      "record_id": "544af9f2e753dd456f46bb53043efcbbeec3c29c310408d94bb4590489227183",
+      "record_id": "6a6b4bef9477a48cf576346d8f8fe3a6cd5cebccc009a1e85fe4e7a021a62c76",
       "result": "granted",
       "verdict": "none"
     }
   ],
   "lifetime_seconds": 900,
-  "record_id": "67e3ba7dcef1573aca9dbac40b587f3c5e4762d139f03ac127288c96c16e94ab",
+  "record_id": "39914a82041667970ab44eb9cf6b0107a62e048518d79462dbb80404030397ba",
   "state": "granted"
 }

@@ -1,8 +1,8 @@
 {
-  "approver": "broker:per-key",
-  "decided_at": "2026-12-09T06:09:05.285677Z",
+  "approver": null,
+  "decided_at": "2026-12-10T14:09:56.057409Z",
   "decision": {
-    "at": "2026-12-09T06:09:05.285677Z",
+    "at": "2026-12-10T14:09:56.057409Z",
     "by": "judge:claude-opus-4-6"
   },
   "decision_mode": "per-key",
@@ -14,18 +14,18 @@
       "actor": "judge:claude-opus-4-6",
       "approver": "ada@example.com",
       "controller": "judge",
-      "decided_at": "2026-12-09T06:09:05.29097Z",
+      "decided_at": "2026-12-10T14:09:56.061726Z",
       "lifetime_seconds": 900,
       "model": "claude-opus-4-6",
       "name": "EXAMPLE_REFUSED",
       "purpose": "ordinary",
       "reason": "The example job is refused by this key's guidance.",
-      "record_id": "8c30159e7db53396e3d644ccf6e7abef316495d6bab50c998b8044bd639a1700",
+      "record_id": "961a1258d745d749f566f035561ef318d4768b3fe5832db7f3f1e4df4fd8d692",
       "result": "denied",
       "verdict": "deny"
     }
   ],
   "lifetime_seconds": 900,
-  "record_id": "6adb85ac8b183904f8b236d11c674da5ff7c6fe86c57e9308710eaf63289d743",
+  "record_id": "fa133964ee74f50a99843918d8b3c09fe7bd5801e29f7e73275661cc4b67aabb",
   "state": "denied"
 }
