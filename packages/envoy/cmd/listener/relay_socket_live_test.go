@@ -51,6 +51,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -564,11 +565,10 @@ func TestARelaySocketRefusesAnotherSessionsSubjects(t *testing.T) {
 	if err := rig.dispatch.Connection().PublishMsg(stray); err != nil {
 		t.Fatalf("publish a frame of %s: %v", other, err)
 	}
-	select {
-	case frame := <-client.frames:
-		t.Fatalf("B subscribed %s for this socket: the other session's frame reached it as %s", bus.DeliverSubject(other), frame.raw)
-	case <-time.After(2 * time.Second):
+	if err := rig.dispatch.Connection().FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the frame for %s: %v", other, err)
 	}
+	client.none(2*time.Second, "B subscribed "+bus.DeliverSubject(other)+" for this socket: the other session's frame reached it")
 
 	client.pub(bus.RelayReplyPrefix+"never.forwarded", relayReplyDone)
 	if frame := client.next(testwait.UntilGiveUp(t)); frame.Op != "err" || frame.Code != relayErrPublishNotGranted {

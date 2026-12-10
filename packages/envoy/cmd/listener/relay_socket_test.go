@@ -147,11 +147,10 @@ func TestARelaySocketRefusesASubjectAndAReplyItWasNotGranted(t *testing.T) {
 	if err := publisher.PublishMsg(stray); err != nil {
 		t.Fatalf("publish a frame for %s: %v", other, err)
 	}
-	select {
-	case frame := <-client.frames:
-		t.Fatalf("the replica subscribed %s for this socket: the other session's frame reached it as %s", bus.DeliverSubject(other), frame.raw)
-	case <-time.After(time.Second):
+	if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the frame for %s: %v", other, err)
 	}
+	client.none(time.Second, "the replica subscribed "+bus.DeliverSubject(other)+" for this socket: the other session's frame reached it")
 	if t.Failed() {
 		return
 	}
@@ -1312,7 +1311,11 @@ func TestANonEdgeListenerServesNoRelaySocket(t *testing.T) {
 		t.Fatalf("GET %s on a listener that is not an edge = %d, want 404", relaySocketPath(session), plain.StatusCode)
 	}
 	dialer := websocket.Dialer{Subprotocols: []string{relaySubprotocol}, HandshakeTimeout: testwait.UntilGiveUp(t)}
-	if _, response, err := dialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+relaySocketPath(session), nil); err == nil || response == nil || response.StatusCode != http.StatusNotFound {
+	conn, response, err := dialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+relaySocketPath(session), nil)
+	if conn != nil {
+		t.Cleanup(func() { _ = conn.Close() })
+	}
+	if err == nil || response == nil || response.StatusCode != http.StatusNotFound {
 		t.Fatalf("an upgrade of %s on a listener that is not an edge = %v (%s), want 404", relaySocketPath(session), err, describeUpgrade(response))
 	}
 
