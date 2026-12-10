@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The section reader of an issue's decisions document, which the decisions step's third phase
@@ -214,7 +215,7 @@ type sectionTies struct {
 // its block_refs rows to a block that specID holds, and its mentions of an ask.
 //
 // kept for one release: decisions-step
-func readSectionTies(ctx context.Context, q graphstore.Queryer, decisionsID, specID string) (sectionTies, error) {
+func readSectionTies(ctx context.Context, q store.Queryer, decisionsID, specID string) (sectionTies, error) {
 	ties := sectionTies{spec: map[string][]string{}, asks: map[string][]string{}}
 	rows, err := q.Query(ctx, `
 		select distinct r.block_id, t.block_id
@@ -289,7 +290,7 @@ func tiesOf(section decisionSection, ties map[string][]string) []string {
 // outside the Proof schema is counted as one unconverted section, since the step cannot read it.
 //
 // kept for one release: decisions-documents-fn
-func ReadDecisionsCensus(ctx context.Context, q graphstore.Queryer) (graphcensus.DecisionsCensus, error) {
+func ReadDecisionsCensus(ctx context.Context, q store.Queryer) (graphcensus.DecisionsCensus, error) {
 	var census graphcensus.DecisionsCensus
 	rows, err := q.Query(ctx, `
 		select coalesce((

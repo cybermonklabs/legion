@@ -1,0 +1,33 @@
+{
+  "properties": {
+    "author": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "ends_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "project": {
+      "type": "string"
+    },
+    "words": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "author",
+    "project",
+    "words",
+    "created_at",
+    "ends_at"
+  ],
+  "type": "object"
+}

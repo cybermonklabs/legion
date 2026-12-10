@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -423,7 +424,7 @@ func committedDocument(t *testing.T, root string, version apiVersion) committedO
 	t.Helper()
 	documentPath := openAPIDocumentPathOf(version)
 	rendered := renderOpenAPI(t, version)
-	committed, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(documentPath)))
+	committed, err := openapifiles.Read(filepath.Join(root, filepath.FromSlash(documentPath)))
 	if err != nil {
 		t.Fatalf("read the committed /api/v%d OpenAPI document: %v", version, err)
 	}
