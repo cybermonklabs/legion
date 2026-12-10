@@ -137,7 +137,7 @@ func (e *Engine) Reread(ctx context.Context, o RereadOptions) (Batch, *RereadRes
 	if err != nil {
 		return batch, nil, err
 	}
-	ev := replayParts(o.Collection.Dir, state, ReadingWindow{From: start, To: end}, discovery, false, map[string]bool{})
+	ev := replayParts(o.Collection.Dir, state, ReadingWindow{From: start, To: end}, discovery, false, subjectSet{})
 	result := &RereadResult{Schema: "ci-reread-v1", Day: start, Counts: []RereadCounts{}, Causes: []string{}, Basis: fmt.Sprintf("Each record count of the day, read again by the collector's own discovery, attempt, approval and counting rules, against the inventory's count of that day; a count agrees when it is within %.0f%% of the inventory's, so a zero agrees only with zero. The other-App check-run estimate is a sample of all retained history and is not read again.", RereadTolerance*100)}
 	result.Causes = append(result.Causes, ev.problems...)
 	if !ev.done {

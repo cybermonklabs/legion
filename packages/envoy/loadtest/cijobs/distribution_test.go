@@ -125,9 +125,10 @@ func TestInputEvidenceKeepsOneSourceIdentityAtControlledScale(t *testing.T) {
 	for i := range sources {
 		sources[i] = InputSource{Part: "controlled-source.tar.gz", SHA256: hash, Seq: uint64(i + 1), Record: fmt.Sprintf("record:%d", i+1)}
 	}
+	var table sourceTable
 	replay := replayUses{}
 	for i := range logicalUses {
-		replay.add(fmt.Sprint("controlled-", i), "controlled record use", Model, "Derived scale fixture, including a used zero population.", true, false, false, sources)
+		replay.add(&table, fmt.Sprint("controlled-", i), "controlled record use", Model, "Derived scale fixture, including a used zero population.", true, false, false, sources)
 	}
 	ids, err := newOpaqueIDs(make([]byte, 32))
 	if err != nil {
@@ -135,7 +136,7 @@ func TestInputEvidenceKeepsOneSourceIdentityAtControlledScale(t *testing.T) {
 	}
 	s := &Summary{ids: ids, Inventory: Inventory{Axes: map[string]Axis{}, StoredSizeDistributions: map[string]StoredSizeDistribution{}}}
 	for i := range 100 {
-		s.Inventory.Axes[fmt.Sprint(i)] = Axis{UsedInputs: mergeUsedInputs(replay.public(ids, "owner-a/repo-0001"))}
+		s.Inventory.Axes[fmt.Sprint(i)] = Axis{UsedInputs: mergeUsedInputs(replay.public(&table, ids, "owner-a/repo-0001"))}
 	}
 	if len(ids.names) != logicalUses+1 {
 		t.Fatalf("the private map repeats per-record names: %d entries", len(ids.names))

@@ -69,7 +69,7 @@ func (r *engineRig) evidence(s State) *installationEvidence {
 	if s.OpenPart != nil || len(s.Parts) == 0 {
 		r.t.Fatalf("the finished collection left no closed part: open %+v parts %+v", s.OpenPart, s.Parts)
 	}
-	ev := replayParts(r.dir, s, ReadingWindow{From: s.WindowStart, To: s.WindowEnd}, s.DiscoveryStart, false, map[string]bool{})
+	ev := replayParts(r.dir, s, ReadingWindow{From: s.WindowStart, To: s.WindowEnd}, s.DiscoveryStart, false, subjectSet{})
 	if len(ev.problems) != 0 || !ev.done {
 		r.t.Fatalf("replay problems %v done=%v", ev.problems, ev.done)
 	}

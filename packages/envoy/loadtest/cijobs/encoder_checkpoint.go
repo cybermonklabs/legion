@@ -166,7 +166,7 @@ func restoreReplayer(cp *replayCheckpoint, saved State, w ReadingWindow) (*repla
 	for range saved.Repositories {
 		ev.repos = append(ev.repos, newRepoCounts())
 	}
-	r := &replayer{w: w, ev: ev, subjects: map[string]bool{}, repo: cp.Repo, phase: cp.Phase, run: cp.Run, at: cp.At}
+	r := &replayer{w: w, ev: ev, subjects: subjectSet{}, repo: cp.Repo, phase: cp.Phase, run: cp.Run, at: cp.At}
 	if c := cp.Evidence; c != nil {
 		e := newRepoEvidence(c.Name)
 		e.repository, e.source, e.inputs, e.envSources, e.joinSources = c.Repository, c.Source, c.Inputs, c.EnvSources, c.JoinSources

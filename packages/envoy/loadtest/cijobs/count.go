@@ -2,9 +2,11 @@ package cijobs
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"net/url"
 	"slices"
 	"strconv"
@@ -92,26 +94,59 @@ var componentRules = func() map[countKey]componentRule {
 	return rules
 }()
 
+// subjectSet holds the distinct full topics of counted messages, each by its SHA-256. A large
+// installation counts millions of topics and only their number is reported, so the set keeps a
+// 32-byte digest rather than the topic string.
+type subjectSet map[[sha256.Size]byte]struct{}
+
+func (s subjectSet) add(subject string) { s[sha256.Sum256([]byte(subject))] = struct{}{} }
+
+// sourceTable interns the InputSources one repository's replay holds in its sets. The replay of
+// a large installation holds tens of millions of set members over far fewer distinct sources,
+// so each set keeps a 4-byte index into this table rather than the 56-byte source.
+type sourceTable struct {
+	index   map[InputSource]uint32
+	sources []InputSource
+}
+
+// intern is source's index in the table, which takes source on its first use.
+func (t *sourceTable) intern(source InputSource) uint32 {
+	if i, ok := t.index[source]; ok {
+		return i
+	}
+	if uint64(len(t.sources)) > math.MaxUint32 {
+		panic("one repository's replay holds more distinct input sources than a uint32 indexes")
+	}
+	if t.index == nil {
+		t.index = map[InputSource]uint32{}
+	}
+	i := uint32(len(t.sources))
+	t.index[source] = i
+	t.sources = append(t.sources, source)
+	return i
+}
+
 type replayUse struct {
 	UsedInput
-	sources   map[InputSource]struct{}
+	// sources indexes the repository's sourceTable.
+	sources   map[uint32]struct{}
 	published *UsedInput
 }
 
 type replayUses map[string]*replayUse
 
-func (uses replayUses) add(id, purpose, mark, reason string, count, timing, size bool, sources []InputSource) {
+func (uses replayUses) add(table *sourceTable, id, purpose, mark, reason string, count, timing, size bool, sources []InputSource) {
 	use := uses[id]
 	if use == nil {
-		use = &replayUse{UsedInput: UsedInput{ID: id, Purpose: purpose, Mark: mark, Reason: reason, CountUse: count, TimingUse: timing, SizeOrWeightUse: size}, sources: map[InputSource]struct{}{}}
+		use = &replayUse{UsedInput: UsedInput{ID: id, Purpose: purpose, Mark: mark, Reason: reason, CountUse: count, TimingUse: timing, SizeOrWeightUse: size}, sources: map[uint32]struct{}{}}
 		uses[id] = use
 	}
 	for _, source := range sources {
-		use.sources[source] = struct{}{}
+		use.sources[table.intern(source)] = struct{}{}
 	}
 }
 
-func (uses replayUses) public(ids *opaqueIDs, repository string) []UsedInput {
+func (uses replayUses) public(table *sourceTable, ids *opaqueIDs, repository string) []UsedInput {
 	out := make([]UsedInput, 0, len(uses))
 	for _, saved := range uses {
 		if saved.published != nil {
@@ -121,8 +156,8 @@ func (uses replayUses) public(ids *opaqueIDs, repository string) []UsedInput {
 		use := saved.UsedInput
 		use.ID = ids.id("input", repository+"#"+use.ID)
 		use.Sources = make([]InputSource, 0, len(saved.sources))
-		for source := range saved.sources {
-			use.Sources = append(use.Sources, ids.publicSource(repository, source))
+		for i := range saved.sources {
+			use.Sources = append(use.Sources, ids.publicSource(repository, table.sources[i]))
 		}
 		slices.SortFunc(use.Sources, compareInputSource)
 		saved.published = &use
@@ -175,7 +210,9 @@ type repoCounts struct {
 	active          countKey
 	weight          float64
 	sizeRecord      InputSource
-	subjects        map[string]bool
+	subjects        subjectSet
+	// table interns the sources that uses, sizeUses, subjectUses and weighted hold.
+	table sourceTable
 	// stream receives each counted message's retained record for the private encoder input; it
 	// is nil outside that pass, which alone keeps record bytes (sizeRaw, raw) past their answer.
 	stream  *repoStream
@@ -184,7 +221,7 @@ type repoCounts struct {
 }
 
 func newRepoCounts() *repoCounts {
-	return &repoCounts{parts: map[countKey]*tally{}, records: map[countKey]int{}, sizes: map[string]*sizeSample{}, byCreated: map[string]float64{}, uses: map[countKey]replayUses{}, sizeUses: map[countKey]replayUses{}, weighted: map[countKey]*weightedSample{}, representatives: map[string][]sizeRepresentative{}, subjects: map[string]bool{}, subjectUses: replayUses{}}
+	return &repoCounts{parts: map[countKey]*tally{}, records: map[countKey]int{}, sizes: map[string]*sizeSample{}, byCreated: map[string]float64{}, uses: map[countKey]replayUses{}, sizeUses: map[countKey]replayUses{}, weighted: map[countKey]*weightedSample{}, representatives: map[string][]sizeRepresentative{}, subjects: subjectSet{}, subjectUses: replayUses{}}
 }
 
 func (c *repoCounts) useRule(axis, component string) {
@@ -193,8 +230,8 @@ func (c *repoCounts) useRule(axis, component string) {
 		c.uses[key] = replayUses{}
 	}
 	spec := componentRules[key]
-	c.uses[key].add(spec.countID, "count", spec.CountMark, spec.Basis, true, false, false, c.sources)
-	c.uses[key].add(spec.timingID, "timing", spec.TimingMark, spec.Basis, false, true, false, c.sources)
+	c.uses[key].add(&c.table, spec.countID, "count", spec.CountMark, spec.Basis, true, false, false, c.sources)
+	c.uses[key].add(&c.table, spec.timingID, "timing", spec.TimingMark, spec.Basis, false, true, false, c.sources)
 }
 func (c *repoCounts) add(w ReadingWindow, axis, component string, at time.Time, n float64) bool {
 	// Selection and window placement use their inputs even if no tally entry survives.
@@ -231,15 +268,15 @@ func (c *repoCounts) bodySize(template, axis string, body int, subject string) {
 	uses := c.sizeUses[c.active]
 	id := axis + "#" + c.active.Component + "#payload-template#" + template
 	if uses[id] == nil {
-		uses.add(id, "payload-template", Model, "Rebuild the payload with octokit/webhooks@"+OctokitCommit+" template "+template+" and the collected record and repository.", false, false, true, nil)
+		uses.add(&c.table, id, "payload-template", Model, "Rebuild the payload with octokit/webhooks@"+OctokitCommit+" template "+template+" and the collected record and repository.", false, false, true, nil)
 	}
 	for _, source := range c.sources {
-		uses[id].sources[source] = struct{}{}
+		uses[id].sources[c.table.intern(source)] = struct{}{}
 	}
 	if c.repositorySource.Seq != 0 {
-		uses[id].sources[c.repositorySource] = struct{}{}
+		uses[id].sources[c.table.intern(c.repositorySource)] = struct{}{}
 	}
-	uses.add(axis+"#"+c.active.Component+"#stored-framing", "stored-framing", Model, StoredBasis, false, false, true, c.sources)
+	uses.add(&c.table, axis+"#"+c.active.Component+"#stored-framing", "stored-framing", Model, StoredBasis, false, false, true, c.sources)
 	s := c.sizes[axis]
 	if s == nil {
 		s = &sizeSample{}
@@ -250,10 +287,10 @@ func (c *repoCounts) bodySize(template, axis string, body int, subject string) {
 		// A message whose record is collected has its own exact topic; the others are counted as
 		// MODEL topics by their represented mass.
 		if c.active.Component != otherApps && c.active.Component != waitingUnjoined {
-			c.subjects[subject] = true
+			c.subjects.add(subject)
 		}
 		if c.weighted[c.active] == nil {
-			c.weighted[c.active] = &weightedSample{}
+			c.weighted[c.active] = &weightedSample{table: &c.table}
 		}
 		c.weighted[c.active].add(body+len(subject)+StoredHeaderBytes(subject), c.weight, c.sizeRecord)
 		if c.stream != nil {
@@ -600,7 +637,7 @@ func jobURL(raw, repo string) (run, job int64, ok bool) {
 // flushRun counts one run's job and attempt records once the cursor has left it. state is the
 // collection's record of the run, or nil once the cursor retired it as fully read. An omitted
 // run contributes nothing, including the pages read before its failed read.
-func (r *repoEvidence) flushRun(w ReadingWindow, id int64, state *RunState, keep bool, c *repoCounts, subjects map[string]bool) {
+func (r *repoEvidence) flushRun(w ReadingWindow, id int64, state *RunState, keep bool, c *repoCounts, subjects subjectSet) {
 	run := r.runs[id]
 	if run == nil {
 		return
@@ -713,7 +750,7 @@ func (r *repoEvidence) flushRun(w ReadingWindow, id int64, state *RunState, keep
 
 // finishWaiting is P10 for one repository once its Phase A reads ended: waiting comes only
 // from a non-empty approval entry that names a reviewer environment of the repository.
-func (r *repoEvidence) finishWaiting(w ReadingWindow, environments []string, c *repoCounts, subjects map[string]bool) {
+func (r *repoEvidence) finishWaiting(w ReadingWindow, environments []string, c *repoCounts, subjects subjectSet) {
 	reviewer := map[string]bool{}
 	for _, env := range environments {
 		reviewer[env] = true
@@ -784,7 +821,7 @@ func (r *repoEvidence) finishWaiting(w ReadingWindow, environments []string, c *
 				c.sources = append([]InputSource{entry.source, run.source, run.jobs[j.job].source, d.source, j.source}, r.envSources...)
 				if c.add(w, "workflow_job.waiting", waitingJoined, d.created, 1) {
 					subject, _ := StoredTopic(r.name, "workflow_job", j.job, "waiting")
-					subjects[subject] = true
+					subjects.add(subject)
 					c.record(run.jobs[j.job].source, run.jobs[j.job].raw)
 					c.size("workflow_job.waiting", "workflow_job.waiting", run.jobs[j.job].sizes.withoutSteps, r.repository, subject)
 				}
@@ -816,7 +853,7 @@ func (r *repoEvidence) finishWaiting(w ReadingWindow, environments []string, c *
 			if c.uses[key] == nil {
 				c.uses[key] = replayUses{}
 			}
-			c.uses[key].add(key.Axis+"#"+key.Component+"#"+model.Field, "timing: "+model.Field, Model, "An unjoined approval entry uses "+model.Field+" as its waiting-time proxy; the repository's waiting_models retain the join failure.", false, true, false, c.sources)
+			c.uses[key].add(&c.table, key.Axis+"#"+key.Component+"#"+model.Field, "timing: "+model.Field, Model, "An unjoined approval entry uses "+model.Field+" as its waiting-time proxy; the repository's waiting_models retain the join failure.", false, true, false, c.sources)
 			if model.InWindow = c.add(w, "workflow_job.waiting", waitingUnjoined, model.At, 1); model.InWindow {
 				if len(run.jobs) > 0 {
 					first := slices.Min(slices.Collect(maps.Keys(run.jobs)))
@@ -851,7 +888,7 @@ func (r *repoEvidence) finishWaiting(w ReadingWindow, environments []string, c *
 		if c.uses[key] == nil {
 			c.uses[key] = replayUses{}
 		}
-		c.uses[key].add(spec.Axis+"#"+spec.Name+"#enumeration", "record-enumeration", Measured, "Successful retained record lists decide which records and absent actions contribute.", true, true, false, refs)
+		c.uses[key].add(&c.table, spec.Axis+"#"+spec.Name+"#enumeration", "record-enumeration", Measured, "Successful retained record lists decide which records and absent actions contribute.", true, true, false, refs)
 	}
 	approvalSources := slices.Concat(r.envSources, r.enumerations["approvals"])
 	if len(approvalSources) > 0 {
@@ -859,14 +896,14 @@ func (r *repoEvidence) finishWaiting(w ReadingWindow, environments []string, c *
 		if c.uses[key] == nil {
 			c.uses[key] = replayUses{}
 		}
-		c.uses[key].add(key.Axis+"#approval-enumeration", "approval-enumeration", Measured, "Environment and approval-history answers decide whether a positive approval entry exists; an empty history provides no waiting evidence.", true, true, false, approvalSources)
+		c.uses[key].add(&c.table, key.Axis+"#approval-enumeration", "approval-enumeration", Measured, "Environment and approval-history answers decide whether a positive approval entry exists; an empty history provides no waiting evidence.", true, true, false, approvalSources)
 	}
 	c.frameSources = slices.Clone(r.enumerations["runs"])
 	r.runs, r.statuses, r.deployments = map[int64]*runEvidence{}, nil, map[int64]deploymentEvidence{}
 }
 
 // finishChecks is P11's other-App model for one repository: H frame heads, S sampled heads read.
-func (r *repoEvidence) finishChecks(w ReadingWindow, state *RepoState, c *repoCounts, subjects map[string]bool) {
+func (r *repoEvidence) finishChecks(w ReadingWindow, state *RepoState, c *repoCounts, subjects subjectSet) {
 	frame, sampled, losses := len(state.Heads), 0, 0
 	for _, h := range state.Sample {
 		if h.Done && !h.Omitted {
@@ -957,7 +994,7 @@ func (r *repoEvidence) finishChecks(w ReadingWindow, state *RepoState, c *repoCo
 			if c.uses[key] == nil {
 				c.uses[key] = replayUses{}
 			}
-			c.uses[key].add(axis+"#"+otherApps+"#weight", "H/S weight", Model, c.copies.Model, true, false, true, slices.Concat(c.frameSources, r.inputs))
+			c.uses[key].add(&c.table, axis+"#"+otherApps+"#weight", "H/S weight", Model, c.copies.Model, true, false, true, slices.Concat(c.frameSources, r.inputs))
 		}
 	}
 	if c.stream != nil {
@@ -972,9 +1009,9 @@ func (r *repoEvidence) useCheckAbsence(c *repoCounts, purpose, reason string) {
 		if c.uses[key] == nil {
 			c.uses[key] = replayUses{}
 		}
-		c.uses[key].add(axis+"#"+otherApps+"#"+purpose, purpose, Model, reason, true, false, true, slices.Concat(c.frameSources, r.inputs))
+		c.uses[key].add(&c.table, axis+"#"+otherApps+"#"+purpose, purpose, Model, reason, true, false, true, slices.Concat(c.frameSources, r.inputs))
 		if axis == "check_run.created" {
-			c.uses[key].add(axis+"#"+otherApps+"#"+purpose+"#timing", purpose+" timing", Model, reason, false, true, false, slices.Concat(c.frameSources, r.inputs))
+			c.uses[key].add(&c.table, axis+"#"+otherApps+"#"+purpose+"#timing", purpose+" timing", Model, reason, false, true, false, slices.Concat(c.frameSources, r.inputs))
 		}
 	}
 }
@@ -1004,10 +1041,10 @@ func checkRunID(raw json.RawMessage) int64 {
 func (c *repoCounts) actionsCopy(repo string, job jobEvidence, action string) {
 	if job.checkRun > 0 {
 		subject, _ := StoredTopic(repo, "check_run", job.checkRun, action)
-		c.subjects[subject] = true
-		c.subjectUses.add("distinct-subjects#check-run-url", "check_run id from the job's check_run_url", Model, "An Actions check-run copy's topic carries the id its own job record's check_run_url ends in, the check run GitHub made for the job; the job id is never used.", false, false, true, []InputSource{job.source})
+		c.subjects.add(subject)
+		c.subjectUses.add(&c.table, "distinct-subjects#check-run-url", "check_run id from the job's check_run_url", Model, "An Actions check-run copy's topic carries the id its own job record's check_run_url ends in, the check run GitHub made for the job; the job id is never used.", false, false, true, []InputSource{job.source})
 		return
 	}
 	c.modelTopics++
-	c.subjectUses.add("distinct-subjects#modelled-check-run", "modelled check_run topic: the job names no parseable check_run_url", Model, "A job record with no parseable check_run_url gives its Actions check-run copy a MODEL topic, one distinct topic for each such copy.", false, false, true, []InputSource{job.source})
+	c.subjectUses.add(&c.table, "distinct-subjects#modelled-check-run", "modelled check_run topic: the job names no parseable check_run_url", Model, "A job record with no parseable check_run_url gives its Actions check-run copy a MODEL topic, one distinct topic for each such copy.", false, false, true, []InputSource{job.source})
 }

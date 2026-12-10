@@ -113,11 +113,18 @@ func (s *Summary) normalizeInputEvidence() {
 	// not a second copy of the per-record provenance vectors.
 	for _, ev := range s.evidence {
 		for _, c := range ev.repos {
-			c.uses, c.sizeUses, c.subjectUses = nil, nil, nil
-			c.weighted, c.representatives = nil, nil
-			c.sources, c.frameSources = nil, nil
+			c.releaseProvenance()
 		}
 	}
+}
+
+// releaseProvenance drops the per-record provenance sets once their published uses and
+// distributions are built, keeping the counts and tallies.
+func (c *repoCounts) releaseProvenance() {
+	c.uses, c.sizeUses, c.subjectUses = nil, nil, nil
+	c.weighted, c.representatives = nil, nil
+	c.sources, c.frameSources = nil, nil
+	c.table = sourceTable{}
 }
 
 // ResolveInputs resolves metric references against the one authoritative table.

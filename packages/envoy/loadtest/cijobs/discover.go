@@ -12,7 +12,17 @@ import (
 	"time"
 )
 
-func (s *State) prepend(requests ...Request) { s.Pending = append(requests, s.Pending...) }
+// prepend puts requests ahead of the pending reads. It shifts the list in place when its array
+// has room, since a large installation's list holds millions of reads and a new array on each
+// call churns the whole list; a State copy read after a later call must clone Pending. An empty
+// list becomes the requests slice itself, so the saved cursor writes null or [] as that slice is.
+func (s *State) prepend(requests ...Request) {
+	if len(s.Pending) == 0 {
+		s.Pending = requests
+		return
+	}
+	s.Pending = slices.Insert(s.Pending, 0, requests...)
+}
 func (r *RepoState) run(id int64) *RunState {
 	if r.runIndex == nil {
 		r.runIndex = make(map[int64]int, len(r.Runs))

@@ -23,7 +23,7 @@ type installationEvidence struct {
 type replayer struct {
 	w        ReadingWindow
 	ev       *installationEvidence
-	subjects map[string]bool
+	subjects subjectSet
 	repo     int
 	phase    string
 	evidence *repoEvidence
@@ -100,14 +100,14 @@ func (r *replayer) leave() {
 // replayParts reads the saved state's parts in order and stops at the first one that is not
 // uploaded (where required), does not match its recorded size and hash, or does not continue
 // the cursor. A part past that point contributes nothing.
-func replayParts(dir string, saved State, w ReadingWindow, discovery time.Time, uploadedOnly bool, subjects map[string]bool) *installationEvidence {
+func replayParts(dir string, saved State, w ReadingWindow, discovery time.Time, uploadedOnly bool, subjects subjectSet) *installationEvidence {
 	r := newReplayer(saved, w, discovery, subjects)
 	r.replay(dir, uploadedOnly, replayFrom{}, nil)
 	r.finish()
 	return r.ev
 }
 
-func newReplayer(saved State, w ReadingWindow, discovery time.Time, subjects map[string]bool) *replayer {
+func newReplayer(saved State, w ReadingWindow, discovery time.Time, subjects subjectSet) *replayer {
 	ev := &installationEvidence{saved: saved}
 	ev.derived = State{Version: 1, Installation: saved.Installation, Owner: saved.Owner, WindowStart: w.From, WindowEnd: w.To, DiscoveryStart: discovery, Phase: "A", Reread: saved.Reread}
 	for _, repo := range saved.Repositories {

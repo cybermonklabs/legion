@@ -613,7 +613,7 @@ func WriteEncoderStream(o EncoderStreamOptions) (*EncoderStreamManifest, bool, e
 			}
 			from = progress.Replay.At
 		} else {
-			r = newReplayer(st.saved, pinned.window, pinned.discovery, map[string]bool{})
+			r = newReplayer(st.saved, pinned.window, pinned.discovery, subjectSet{})
 		}
 		handles := make([]*repoStream, len(r.ev.repos))
 		for i := range r.ev.repos {

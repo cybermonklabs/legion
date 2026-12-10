@@ -50,12 +50,19 @@ type StoredSizeDistribution struct {
 	Omissions     []string          `json:"omissions"`
 	Parts         []DataPart        `json:"parts"`
 	bins          []WeightedSizeBin
-	records       map[InputSource]struct{}
+	// records counts the axis's distinct collected records. A record belongs to the one
+	// repository whose read answered it, so each repository's distinct records add up without a
+	// set that spans repositories.
+	records int
 }
 
+// weightedSample is the represented mass at each stored size. A repository's sample also keeps
+// the records it rests on, as indices into that repository's sourceTable; a sample with no table
+// only merges bins and keeps no records.
 type weightedSample struct {
 	bins    map[int]float64
-	records map[InputSource]struct{}
+	table   *sourceTable
+	records map[uint32]struct{}
 }
 
 func (s *weightedSample) add(size int, weight float64, source InputSource) {
@@ -66,12 +73,19 @@ func (s *weightedSample) add(size int, weight float64, source InputSource) {
 		s.bins = map[int]float64{}
 	}
 	s.bins[size] += weight
-	if source.Seq != 0 {
-		if s.records == nil {
-			s.records = map[InputSource]struct{}{}
-		}
-		s.records[source] = struct{}{}
+	s.record(source)
+}
+
+// record keeps source among the records the sample rests on; a source with no answer sequence
+// is no record.
+func (s *weightedSample) record(source InputSource) {
+	if source.Seq == 0 || s.table == nil {
+		return
 	}
+	if s.records == nil {
+		s.records = map[uint32]struct{}{}
+	}
+	s.records[s.table.intern(source)] = struct{}{}
 }
 func (s *weightedSample) rows() []WeightedSizeBin {
 	if s == nil {
@@ -187,12 +201,18 @@ func WalkStoredSizeDistribution(dir string, d StoredSizeDistribution, visit func
 
 func (s *Summary) addRepositoryDistributions(repo string, c *repoCounts) error {
 	inv := &s.Inventory
+	if s.kindRecords == nil {
+		s.kindRecords = map[string]int{}
+	}
+	// The repository's distinct records of each kind, across that kind's actions.
+	kindRecords := map[string]map[uint32]struct{}{}
 	for _, axis := range CIAxes {
 		kind, action, _ := strings.Cut(axis, ".")
 		d := inv.StoredSizeDistributions[axis]
 		d.Kind, d.Action = kind, action
-		if d.records == nil {
-			d.records = map[InputSource]struct{}{}
+		axisRecords := map[uint32]struct{}{}
+		if kindRecords[kind] == nil {
+			kindRecords[kind] = map[uint32]struct{}{}
 		}
 		for _, spec := range componentSpecs {
 			if spec.Axis != axis {
@@ -214,17 +234,12 @@ func (s *Summary) addRepositoryDistributions(repo string, c *repoCounts) error {
 					basis = "An unjoined approval uses its run's lowest-numbered job as a MODEL size representative, at weight 1 for each counted approval."
 				}
 			}
-			uses := mergeUsedInputs(c.uses[key].public(s.ids, repo), c.sizeUses[key].public(s.ids, repo))
+			uses := mergeUsedInputs(c.uses[key].public(&c.table, s.ids, repo), c.sizeUses[key].public(&c.table, s.ids, repo))
 			if kind == "check_run" && spec.Name == actionsJobs {
-				sample = &weightedSample{}
+				sample = &weightedSample{table: &c.table}
 				reps := c.representatives[axis]
 				for _, rep := range reps {
-					if rep.source.Seq != 0 {
-						if sample.records == nil {
-							sample.records = make(map[InputSource]struct{}, len(reps))
-						}
-						sample.records[rep.source] = struct{}{}
-					}
+					sample.record(rep.source)
 					if total > 0 {
 						sample.add(rep.stored, total/float64(len(reps)), rep.source)
 					}
@@ -266,9 +281,10 @@ func (s *Summary) addRepositoryDistributions(repo string, c *repoCounts) error {
 			}
 			basis += " Raw payload templates are octokit/webhooks@" + OctokitCommit + " " + axis + ". " + StoredBasis
 			model := UsedInput{ID: s.ids.id("input", repo+"#"+axis+"#"+spec.Name+"#size-population"), Purpose: "raw size population", SizeOrWeightUse: true, Mark: Model, Reason: basis, Inputs: inputIDs(uses)}
-			for source := range sampleRecords(sample) {
-				d.records[source] = struct{}{}
-				model.Sources = append(model.Sources, s.ids.publicSource(repo, source))
+			for i := range sampleRecords(sample) {
+				axisRecords[i] = struct{}{}
+				kindRecords[kind][i] = struct{}{}
+				model.Sources = append(model.Sources, s.ids.publicSource(repo, c.table.sources[i]))
 			}
 			slices.SortFunc(model.Sources, compareInputSource)
 			uses = mergeUsedInputs(uses, []UsedInput{model})
@@ -290,11 +306,15 @@ func (s *Summary) addRepositoryDistributions(repo string, c *repoCounts) error {
 			d.UsedInputs = mergeUsedInputs(d.UsedInputs, uses)
 			d.bins = append(d.bins, rows...)
 		}
+		d.records += len(axisRecords)
 		inv.StoredSizeDistributions[axis] = d
+	}
+	for kind, records := range kindRecords {
+		s.kindRecords[kind] += len(records)
 	}
 	return nil
 }
-func sampleRecords(s *weightedSample) map[InputSource]struct{} {
+func sampleRecords(s *weightedSample) map[uint32]struct{} {
 	if s == nil {
 		return nil
 	}
@@ -326,7 +346,7 @@ func (s *Summary) finishDistributions() error {
 		if !massAgrees(d.Messages, inv.Axes[axis].Total) {
 			return fmt.Errorf("%s distribution weight differs from axis count", axis)
 		}
-		d.SourceRecords = len(d.records)
+		d.SourceRecords = d.records
 		d.Mark = inputMark(d.UsedInputs, true, true, true)
 		d.Basis = "Count-weighted raw stored sizes. p50 is the smallest size reaching half the positive mass; mean is sum(size*mass)/mass. " + StoredBasis
 		d.Parts = []DataPart{}
@@ -342,7 +362,7 @@ func (s *Summary) finishDistributions() error {
 		inv.StoredSizeDistributions[axis] = d
 	}
 	for _, kind := range []string{"workflow_job", "check_run", "workflow_run"} {
-		d := StoredSizeDistribution{Kind: kind, records: map[InputSource]struct{}{}, UsedInputs: []UsedInput{}, Populations: []SizePopulation{}, Parts: []DataPart{}, Omissions: []string{}}
+		d := StoredSizeDistribution{Kind: kind, UsedInputs: []UsedInput{}, Populations: []SizePopulation{}, Parts: []DataPart{}, Omissions: []string{}}
 		merged := &weightedSample{}
 		for _, axis := range CIAxes {
 			if !strings.HasPrefix(axis, kind+".") {
@@ -351,9 +371,6 @@ func (s *Summary) finishDistributions() error {
 			a := inv.StoredSizeDistributions[axis]
 			for _, b := range a.bins {
 				merged.add(b.SizeBytes, b.Messages, InputSource{})
-			}
-			for source := range a.records {
-				d.records[source] = struct{}{}
 			}
 			d.UsedInputs = mergeUsedInputs(d.UsedInputs, a.UsedInputs)
 			d.Populations = append(d.Populations, a.Populations...)
@@ -365,15 +382,11 @@ func (s *Summary) finishDistributions() error {
 			return err
 		}
 		d.bins, d.Stats, d.Messages = stats.bins, stats.Stats, stats.Messages
-		d.SourceRecords = len(d.records)
+		d.SourceRecords = s.kindRecords[kind]
 		d.Mark = inputMark(d.UsedInputs, true, true, true)
 		slices.Sort(d.Omissions)
 		d.Omissions = slices.Compact(d.Omissions)
 		inv.StoredSizeDistributions[kind] = d
-	}
-	for key, d := range inv.StoredSizeDistributions {
-		d.records = nil
-		inv.StoredSizeDistributions[key] = d
 	}
 	return nil
 }

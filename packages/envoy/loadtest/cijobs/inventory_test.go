@@ -1136,7 +1136,7 @@ func TestWaitingComesOnlyFromMatchingApprovalHistory(t *testing.T) {
 			r.deployments[7] = deploymentEvidence{environment: "env-r", created: at.Add(time.Minute)}
 			r.statuses = []statusEvidence{{deployment: 7, urls: [2]string{row.url, ""}}}
 			c := newRepoCounts()
-			r.finishWaiting(w, row.reviewers, c, map[string]bool{})
+			r.finishWaiting(w, row.reviewers, c, subjectSet{})
 			joined, unjoined := c.parts[countKey{"workflow_job.waiting", waitingJoined}], c.parts[countKey{"workflow_job.waiting", waitingUnjoined}]
 			got := [2]float64{}
 			if joined != nil {
@@ -1173,7 +1173,7 @@ func TestTheOtherAppsCheckRunsAreCountedForEachSampledHead(t *testing.T) {
 		}
 		r.checks[999999] = checkEvidence{app: "github-actions", started: at, completed: at}
 		c := newRepoCounts()
-		r.finishChecks(w, state, c, map[string]bool{})
+		r.finishChecks(w, state, c, subjectSet{})
 		return c, state
 	}
 	total := func(c *repoCounts, axis string) float64 {
@@ -1247,7 +1247,7 @@ func TestTheCopyModelGivesOneCopyPerDelivery(t *testing.T) {
 	r.checks[2] = checkEvidence{app: "app-other", started: done}
 	r.checks[3] = checkEvidence{app: "app-other"}
 	c := newRepoCounts()
-	r.finishChecks(w, &RepoState{Heads: []string{"sha"}, Sample: []HeadState{{SHA: "sha", Done: true}}}, c, map[string]bool{})
+	r.finishChecks(w, &RepoState{Heads: []string{"sha"}, Sample: []HeadState{{SHA: "sha", Done: true}}}, c, subjectSet{})
 	created, completed := c.parts[countKey{"check_run.created", otherApps}], c.parts[countKey{"check_run.completed", otherApps}]
 	if created.total() != 2 || completed.total() != 1 {
 		t.Fatalf("created %g (one by the completed_at model), completed %g (none without completed_at)", created.total(), completed.total())

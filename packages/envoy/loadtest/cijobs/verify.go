@@ -582,7 +582,7 @@ func (v *verifier) distributions(dir string, built *Summary, got Inventory) {
 		}
 		d.Parts, want.Parts = nil, nil
 		d.bins, want.bins = nil, nil
-		d.records, want.records = nil, nil
+		d.records, want.records = 0, 0
 		if !v.useEvidence {
 			d.UsedInputs, want.UsedInputs = nil, nil
 			for i := range want.Populations {
