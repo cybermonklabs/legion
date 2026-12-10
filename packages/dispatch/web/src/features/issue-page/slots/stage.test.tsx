@@ -4,6 +4,7 @@ import { act, type RenderResult, render, waitFor } from "@testing-library/react"
 import { type ReactNode, useEffect, useLayoutEffect, useState } from "react";
 import { BrowserRouter, MemoryRouter, useLocation } from "react-router-dom";
 
+import { onFakeClock, tick } from "../../../__tests__/fake-clock";
 import {
   elementPaint,
   elementTimingObserver,
@@ -684,69 +685,77 @@ function TimedView(): ReactNode {
 // in the task after the press and drops it, Plan's visit times nothing, and the case fails at its
 // mark.
 test("a press of a view control the stage takes times its view's first screen from the press, though the address moves a frame and a task later", async () => {
-  const restoreReads = stubViewRowReads();
-  const rumSpies = spyOnRum("changed");
-  const elementTiming = elementTimingObserver();
-  const originalURL = location.href;
-  elementTiming.install();
-  history.replaceState(null, "", presetPath(KEY, "spec"));
-  // No visit or press of another case's: the page starts here, as `main.tsx` starts it, with the
-  // timings' window listeners, the press's among them.
-  identifyBrowserUser(undefined);
-  const removeListeners = observeWithListeners(observeBrowserTimings);
-  const frames = framesByHand();
-  const view = render(
-    <BrowserRouter>
-      <AppProviders client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-        <IssueVisits />
-        <main id="main-content">
-          <ViewRowAndStage
-            issue={issueDetails()}
-            located={[]}
-            views={{ ...raceViews([]), plan: TimedView }}
-          />
-        </main>
-      </AppProviders>
-    </BrowserRouter>
-  );
-  try {
+  await onFakeClock(async () => {
     const pressedAt = 2_000;
-    const click = new MouseEvent("click", { bubbles: true, button: 0, cancelable: true });
-    Object.defineProperty(click, "isTrusted", { value: true });
-    Object.defineProperty(click, "timeStamp", { value: pressedAt });
-    act(() => {
-      view.getByRole("button", { name: PRESET_NAMES.plan, pressed: false }).dispatchEvent(click);
-    });
-    expect(location.pathname, "the press moved the address in its own task").toBe(
-      presetPath(KEY, "spec")
-    );
-    await waitInAct(0, frames.runNow);
-    expect(location.pathname, "the mount's task left the address at Spec's").toBe(
-      presetPath(KEY, "plan")
-    );
-    // The entry arrives after its paint.
-    const now = spyOn(performance, "now").mockReturnValue(pressedAt + 130);
+    const now = spyOn(performance, "now").mockReturnValue(pressedAt);
     try {
-      elementTiming.emit([elementPaint(view.getByRole("treeitem"), pressedAt + 120)]);
+      const restoreReads = stubViewRowReads();
+      const rumSpies = spyOnRum("changed");
+      const elementTiming = elementTimingObserver();
+      const originalURL = location.href;
+      elementTiming.install();
+      history.replaceState(null, "", presetPath(KEY, "spec"));
+      // No visit or press of another case's: the page starts here, as `main.tsx` starts it, with the
+      // timings' window listeners, the press's among them, and no first visit on Spec.
+      const removeListeners = observeWithListeners(observeBrowserTimings);
+      identifyBrowserUser(undefined);
+      const frames = framesByHand();
+      const view = render(
+        <BrowserRouter>
+          <AppProviders client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+            <IssueVisits />
+            <main id="main-content">
+              <ViewRowAndStage
+                issue={issueDetails()}
+                located={[]}
+                views={{ ...raceViews([]), plan: TimedView }}
+              />
+            </main>
+          </AppProviders>
+        </BrowserRouter>
+      );
+      try {
+        const click = new MouseEvent("click", { bubbles: true, button: 0, cancelable: true });
+        Object.defineProperty(click, "isTrusted", { value: true });
+        Object.defineProperty(click, "timeStamp", { value: pressedAt });
+        act(() => {
+          view
+            .getByRole("button", { name: PRESET_NAMES.plan, pressed: false })
+            .dispatchEvent(click);
+        });
+        expect(location.pathname, "the press moved the address in its own task").toBe(
+          presetPath(KEY, "spec")
+        );
+        // The timings' next-task check runs before the stage's frame and mount task.
+        await tick(0);
+        act(() => frames.runNow());
+        await tick(0);
+        expect(location.pathname, "the mount's task left the address at Spec's").toBe(
+          presetPath(KEY, "plan")
+        );
+        // The entry arrives after its paint.
+        now.mockReturnValue(pressedAt + 130);
+        elementTiming.emit([elementPaint(view.getByRole("treeitem"), pressedAt + 120)]);
+        const firstScreens = rumSpies.mark.mock.calls.filter(
+          ([name]) => name === TIMING_MARK.firstScreen
+        );
+        expect(firstScreens, "Plan's visit was not timed from the press").toEqual([
+          [TIMING_MARK.firstScreen, { duration_ms: 120, issue_key: KEY, render_source: "element" }],
+        ]);
+      } finally {
+        view.unmount();
+        identifyBrowserUser(undefined);
+        removeListeners();
+        frames.restore();
+        rumSpies.mockRestore();
+        elementTiming.restore();
+        history.replaceState(null, "", originalURL);
+        restoreReads();
+      }
     } finally {
       now.mockRestore();
     }
-    const firstScreens = rumSpies.mark.mock.calls.filter(
-      ([name]) => name === TIMING_MARK.firstScreen
-    );
-    expect(firstScreens, "Plan's visit was not timed from the press").toEqual([
-      [TIMING_MARK.firstScreen, { duration_ms: 120, issue_key: KEY, render_source: "element" }],
-    ]);
-  } finally {
-    view.unmount();
-    identifyBrowserUser(undefined);
-    removeListeners();
-    frames.restore();
-    rumSpies.mockRestore();
-    elementTiming.restore();
-    history.replaceState(null, "", originalURL);
-    restoreReads();
-  }
+  });
 });
 
 test("a reader who moves focus or presses blank space before the destination mounts keeps that place", async () => {

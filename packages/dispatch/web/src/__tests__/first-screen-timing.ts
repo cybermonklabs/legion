@@ -51,14 +51,18 @@ export function observeWithListeners(observeBrowserTimings: () => void): () => v
       addListener(...args);
     }
   );
+  const remove = () => {
+    for (const args of listeners) window.removeEventListener(...args);
+  };
   try {
     observeBrowserTimings();
+  } catch (error) {
+    remove();
+    throw error;
   } finally {
     listen.mockRestore();
   }
-  return () => {
-    for (const args of listeners) window.removeEventListener(...args);
-  };
+  return remove;
 }
 
 /** A stand-in for Chromium's Element Timing observer on a shown page. It keeps the page's own
