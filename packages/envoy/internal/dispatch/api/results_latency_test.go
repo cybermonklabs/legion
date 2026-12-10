@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -139,7 +140,7 @@ func TestColdDefaultBranchHTTPFinishesInsideTheDaemonDeadline(t *testing.T) {
 func deadlineResults(t *testing.T, handler http.Handler, issue, path string) issueResults {
 	t.Helper()
 	upstream := httptest.NewServer(handler)
-	t.Cleanup(upstream.Close)
+	testcleanup.Add(t, upstream.Close)
 	request := newDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
 	request.URL.Scheme, request.URL.Host = "http", upstream.Listener.Addr().String()
 	request.RequestURI = ""
@@ -200,7 +201,7 @@ func heldFetches(t *testing.T) (hold func(), arrived chan struct{}, free func())
 	arrived = make(chan struct{}, 32)
 	release := make(chan struct{})
 	free = sync.OnceFunc(func() { close(release) })
-	t.Cleanup(free)
+	testcleanup.Add(t, free)
 	hold = func() {
 		arrived <- struct{}{}
 		select {
