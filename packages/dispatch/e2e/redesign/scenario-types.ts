@@ -19,6 +19,11 @@ export type RedesignFixtureName =
   | "lenses"
   | "chain"
   | "criteria"
+  | "children"
+  | "node-states"
+  | "decision-nodes"
+  | "decision-paging"
+  | "outline"
   | "native";
 
 export interface Readback {
@@ -112,6 +117,39 @@ export interface ExpectedNode {
   variant?: string;
   actions?: readonly string[];
 }
+
+/** The wire read, not the client's outline model. Context members retain their source facts. */
+export interface OutlineNode {
+  id: string;
+  kind: string;
+  supertag: string;
+  role: "tree" | "query" | "context";
+  parent: { id: string; kind: string } | null;
+  author: readonly { id: string; kind: string }[];
+  state: string;
+  visibility: string;
+  text: string;
+  made_at: string | null;
+  attributes: Readonly<Record<string, unknown>>;
+  memo?: boolean;
+  issue?: string;
+  status?: string;
+  decision?: { text_sha256: string; waiting_review: boolean };
+}
+
+export interface OutlineRead {
+  issue: string;
+  view: string;
+  nodes: readonly OutlineNode[];
+  tuples: readonly {
+    kind: string;
+    from: { id: string; kind: string };
+    to: { id: string; kind: string };
+  }[];
+  counts?: Readonly<Record<string, number | null>>;
+  cursor: string | null;
+  remaining: number | null;
+}
 export interface ExpectedAsk extends ExpectedNode {
   answer?: string;
   selected?: readonly string[];
@@ -173,6 +211,26 @@ export interface ScenarioFixture {
   folderUse?: FolderUse;
   detailsBaseline?: readonly { label: string; x: number; width: number }[];
   readings?: readonly ExpectedNode[];
+  children?: {
+    direct: readonly { key: string; title: string; status: string }[];
+    otherKey: string;
+    progress: { directDone: number; directTotal: number; subtreeDone: number; subtreeTotal: number };
+  };
+  nodeStates?: {
+    proposed: readonly ExpectedNode[];
+    overtaken: readonly ExpectedNode[];
+    reserved: ExpectedNode;
+    visibleChild: ExpectedNode;
+    visibleAncestor: string;
+  };
+  decisionNodes?: {
+    person: ExpectedNode;
+    restating: ExpectedNode & { ask: string; comment: ExpectedNode };
+    additional: ExpectedNode;
+    loose: ExpectedNode;
+    paged: readonly ExpectedNode[];
+  };
+  outlineTotals?: { spec: number; verification: number; decisions: number };
 }
 
 /** A probe names a real product read and the independent ready-path evidence for this build. */

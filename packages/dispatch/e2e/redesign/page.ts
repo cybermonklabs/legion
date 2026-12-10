@@ -1,6 +1,7 @@
 import { expect, type Locator, type Page, type Request, type Route } from "@playwright/test";
 import {
   type CanonicalFixture,
+  type OutlineRead,
   PendingCapability,
   type Readback,
   type ScenarioFixture,
@@ -123,11 +124,12 @@ export async function expectInboxAsk(page: Page, fixture: ScenarioFixture, askId
   expect(asks.ok()).toBe(true);
 }
 
-/** Hold a real request, then forward it without replacing its status, body or headers. */
+/** Hold a real request. An optional negative-path driver may abort or obtain a real refusal. */
 export async function holdRequest(
   page: Page,
   path: string | RegExp,
-  method = "GET"
+  method = "GET",
+  refuse?: (route: Route) => Promise<void>
 ): Promise<{
   arrived: Promise<Request>;
   release(): void;
@@ -146,7 +148,8 @@ export async function holdRequest(
     requests.push(request);
     first.resolve(request);
     await gate.promise;
-    await route.continue();
+    if (refuse === undefined) await route.continue();
+    else await refuse(route);
   };
   await page.route(path, handler);
   return {
@@ -190,4 +193,92 @@ export async function onScreen(page: Page, target: Locator): Promise<void> {
   expect(box, "focused node has a rendered box").not.toBeNull();
   if (box === null) throw new Error("focused node has no box");
   expect(box.y).toBeLessThan(page.viewportSize()?.height ?? 0);
+}
+
+export function outlinePattern(key: string, later = false): RegExp {
+  const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`/api/v[12]/issues/${escaped}/tree\\?${later ? "(?=[^#]*cursor=)" : ""}`);
+}
+
+export function watchRequests(
+  page: Page,
+  accepts: (request: Request, url: URL) => boolean
+): Request[] {
+  const requests: Request[] = [];
+  page.on("request", (request) => {
+    if (accepts(request, new URL(request.url()))) requests.push(request);
+  });
+  return requests;
+}
+
+export async function readOutline(
+  source: ScenarioSource,
+  key: string,
+  view: View,
+  query: Readonly<Record<string, string>> = {}
+): Promise<OutlineRead> {
+  const parameters = new URLSearchParams({ view, ...query });
+  const answer = await source.request<OutlineRead>(
+    "GET",
+    `/api/v2/issues/${encodeURIComponent(key)}/tree?${parameters}`
+  );
+  expect(answer.view, "canonical answer echoes the requested scope").toBe(view);
+  return answer;
+}
+
+export async function readOutlineWalk(
+  source: ScenarioSource,
+  key: string,
+  view: View
+): Promise<OutlineRead[]> {
+  const pages: OutlineRead[] = [];
+  const cursors = new Set<string>();
+  let cursor: string | null = null;
+  do {
+    const answer = await readOutline(source, key, view, cursor === null ? {} : { cursor });
+    pages.push(answer);
+    cursor = answer.cursor;
+    if (cursor !== null) {
+      expect(cursors.has(cursor), "canonical page walk makes progress").toBe(false);
+      cursors.add(cursor);
+    }
+  } while (cursor !== null);
+  return pages;
+}
+
+export async function drawnIds(page: Page): Promise<(string | null)[]> {
+  return rows(page).evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-node-id")));
+}
+
+export async function rowPlaces(page: Page): Promise<readonly { id: string; top: number }[]> {
+  return rows(page).evaluateAll((nodes) =>
+    nodes.filter((node) => {
+      const rect = node.getBoundingClientRect();
+      return rect.height > 0 && rect.bottom > 0 && rect.top < innerHeight;
+    }).map((node) => ({
+      id: node.getAttribute("data-node-id") ?? "",
+      top: node.getBoundingClientRect().top + window.scrollY,
+    }))
+  );
+}
+
+export async function keepPlaces(
+  page: Page,
+  before: readonly { id: string; top: number }[]
+): Promise<void> {
+  const after = await rowPlaces(page);
+  for (const item of before) {
+    const next = after.find((candidate) => candidate.id === item.id);
+    expect(next, `loaded row ${item.id} stays drawn`).toBeDefined();
+    expect(
+      Math.abs((next?.top ?? Infinity) - item.top), `${item.id} keeps its place`
+    ).toBeLessThanOrEqual(1);
+  }
+}
+
+export function decisionReadPattern(key: string): RegExp {
+  const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(
+    `/api/v[12]/issues/${escaped}/(?:decisions(?:\\?|$)|tree\\?(?=[^#]*view=decisions))`
+  );
 }
