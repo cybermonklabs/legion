@@ -27,11 +27,13 @@ import (
 // sources themselves rather than a cut of the store's log: a comment page by the positions of its
 // comments (treeCommentPosition), a node page by the node it starts at.
 
-// treeQuery is what one tree read reads, as parseIssueTreeQuery reads it off the request: the
-// digest of its reader (treeReaderDigest), the position its comment page starts after, nil for
-// the first comment page, its cursor, nil for the first page of a comment page, and its
-// selection: the view it names, or the kinds it filters by, sorted and each once, both empty for
-// the whole walk.
+// treeQuery is what one tree read reads, as parseIssueTreeQuery reads it off the request of GET
+// /api/v1/issues/{key}/tree or of its /api/v2 successor: the digest of its reader
+// (treeReaderDigest), the position its comment page starts after, nil for the first comment page,
+// its cursor, nil for the first page of a comment page, and its selection: the view it names, or
+// the kinds it filters by, sorted and each once, both empty for the whole walk; and frame, whether
+// a filter view asked frame=1 for its filter counts and marked memo, which a fixed scope always
+// answers and so never records.
 type treeQuery struct {
 	reader string
 	before *treeCommentPosition
@@ -41,13 +43,15 @@ type treeQuery struct {
 	frame  bool
 }
 
-// parseIssueTreeQuery reads GET /api/v1/issues/{key}/tree's query for who, refusing 400
-// INVALID_QUERY a view, v, version, cursor, comments_before or session given twice; any version;
-// a kind beside view or v, an empty or unknown kind, and the generic block; an empty or unknown
-// view, plan among them; v without view, a v that is no version number, and every other v, since
-// the route serves no historical content (selectQuery); a comments_before of another shape; and a
-// cursor of another shape, one answered to another reader, for another view or kind filter, or
-// beside another comments_before.
+// parseIssueTreeQuery reads the query of GET /api/v1/issues/{key}/tree, or the one
+// getIssueTreeV2 rebuilds from GET /api/v2/issues/{key}/tree's decoded query, for who, refusing
+// 400 INVALID_QUERY a view, v, version, cursor, comments_before, session or frame given twice; any
+// version; a kind beside view or v, an empty or unknown kind, and the generic block; an empty or
+// unknown view, plan among them; a frame without view, beside kind, or other than 1, 0, true or
+// false; v without view, a v that is no version number, and every other v, since the route serves
+// no historical content (selectQuery); a comments_before of another shape; and a cursor of another
+// shape, one answered to another reader, for another view, kind filter or frame, or beside another
+// comments_before.
 func parseIssueTreeQuery(values url.Values, who model.Actor) (treeQuery, error) {
 	asked := treeQuery{reader: treeReaderDigest(who)}
 	for _, name := range []string{"view", "v", "version", "cursor", "comments_before", "session", "frame"} {
@@ -194,13 +198,14 @@ func treeCommentWindowOf(key string, comments []model.Comment, asked treeQuery) 
 	return window, nil
 }
 
-// treeCursor is what a cursor names: its reader (treeReaderDigest), the comments_before its pages
-// are read beside, "" for the first comment page, the floor and the ceiling of that comment page
-// (treeCommentWindow), both "" for a page of no comments, the node its page starts at, the
-// context nodes owed to the pages after it - each one the node a 413 refused would have brought,
-// which the first later page whose node names it answers - and the view or the sorted kinds its
-// pages were selected by, which a request that sends it back must name again. It is written as
-// JSON in URL base64 with no padding.
+// treeCursor is what a cursor of either version's tree route names: its reader (treeReaderDigest),
+// the comments_before its pages are read beside, "" for the first comment page, the floor and the
+// ceiling of that comment page (treeCommentWindow), both "" for a page of no comments, the node its
+// page starts at, the context nodes owed to the pages after it - each one the node a 413 refused
+// would have brought, which the first later page whose node names it answers - and the view or the
+// sorted kinds its pages were selected by, with whether a filter view's pages were framed
+// (frame=1), which a request that sends it back must name again. It is written as JSON in URL
+// base64 with no padding.
 type treeCursor struct {
 	Issue   string      `json:"p"`
 	Source  string      `json:"s"`

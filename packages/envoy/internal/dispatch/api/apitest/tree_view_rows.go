@@ -157,15 +157,15 @@ func TreeQueryErrors() []TreeQueryError {
 	}
 }
 
-func CheckTreeQueryError(t testing.TB, send TreeSend, issue string, row TreeQueryError) {
+func CheckTreeQueryError(t testing.TB, send TreeSend, version, issue string, row TreeQueryError) {
 	t.Helper()
-	answer := send(http.MethodGet, "/api/v1/issues/"+issue+"/tree?"+row.Query, nil, "")
+	answer := send(http.MethodGet, version+"/issues/"+issue+"/tree?"+row.Query, nil, "")
 	var refusal struct{ Code, Error string }
 	if err := json.Unmarshal(answer.Body, &refusal); err != nil {
-		t.Fatalf("T07 %s refusal JSON: %v: %s", row.Name, err, answer.Body)
+		t.Fatalf("T07 %s %s refusal JSON: %v: %s", version, row.Name, err, answer.Body)
 	}
 	if answer.Status != 400 || refusal.Code != "INVALID_QUERY" || !treeRefusalNames(refusal.Error, row.Parameter) {
-		t.Errorf("T07 %s: got %d %s, want INVALID_QUERY naming %s", row.Name, answer.Status, answer.Body, row.Parameter)
+		t.Errorf("T07 %s %s: got %d %s, want INVALID_QUERY naming %s", version, row.Name, answer.Status, answer.Body, row.Parameter)
 	}
 }
 
@@ -246,7 +246,7 @@ func CheckTreeKindCursor(t testing.TB, cursor string) {
 func CheckTreeChangedSourceCursor(t testing.TB, f TreeViewFixture, send TreeSend, cursor string) {
 	t.Helper()
 	TreeRequire(t, send, http.MethodPost, "/api/v1/artifacts/"+f.Verification+"/edits", map[string]any{"ops": []map[string]string{{"op": "replace", "find": "Own check.", "with": "Own check changed."}}}, "", 200)
-	CheckTreeQueryError(t, send, f.Issue, TreeKindCursorError("changed-source", cursor))
+	CheckTreeQueryError(t, send, "/api/v1", f.Issue, TreeKindCursorError("changed-source", cursor))
 }
 
 // CheckTreeEquivalentKindCursors reads f's issue through send under kind=check&kind=result at a

@@ -301,12 +301,12 @@ func TestTreeQueryKeysAreValidated(t *testing.T) {
 	send := treeTestSender(t, handler)
 	f := apitest.SeedTreeViewFixture(t, database.Pool, send, "QUERYKEYS")
 	for _, row := range apitest.TreeQueryErrors() {
-		t.Run(row.Name, func(t *testing.T) { apitest.CheckTreeQueryError(t, send, f.Issue, row) })
+		t.Run(row.Name, func(t *testing.T) { apitest.CheckTreeQueryError(t, send, "/api/v1", f.Issue, row) })
 	}
 	served.deps.TreePageNodes = 5
 	cursor := apitest.TreeKindCursor(t, f, send)
 	for _, row := range apitest.TreeCursorQueryErrors(f, cursor) {
-		t.Run(row.Name, func(t *testing.T) { apitest.CheckTreeQueryError(t, send, f.Issue, row) })
+		t.Run(row.Name, func(t *testing.T) { apitest.CheckTreeQueryError(t, send, "/api/v1", f.Issue, row) })
 	}
 	t.Run("wrong-reader", func(t *testing.T) {
 		query := url.Values{"kind": {"check", "result"}, "cursor": {cursor}}
@@ -316,7 +316,7 @@ func TestTreeQueryKeysAreValidated(t *testing.T) {
 		}
 	})
 	t.Run("wrong-issue", func(t *testing.T) {
-		apitest.CheckTreeQueryError(t, send, f.Zero, apitest.TreeKindCursorError("wrong-issue", cursor))
+		apitest.CheckTreeQueryError(t, send, "/api/v1", f.Zero, apitest.TreeKindCursorError("wrong-issue", cursor))
 	})
 	t.Run("cursor-node-kind-is-not-filter", func(t *testing.T) {
 		apitest.CheckTreeKindCursor(t, cursor)
@@ -339,10 +339,7 @@ func TestTreeQueryKeysAreValidated(t *testing.T) {
 				{Name: "historical-conversation", Query: "view=conversation&v=1", Parameter: "v"},
 				{Name: "historical-graph", Query: "view=graph&v=1", Parameter: "v"},
 			} {
-				answer := send(http.MethodGet, version+"/issues/"+f.Issue+"/tree?"+row.Query, nil, "")
-				if answer.Status != http.StatusBadRequest || !bytes.Contains(answer.Body, []byte(`"INVALID_QUERY"`)) || !bytes.Contains(answer.Body, []byte(row.Parameter)) {
-					t.Errorf("%s %s: got %d %s, want 400 INVALID_QUERY naming %s", version, row.Name, answer.Status, answer.Body, row.Parameter)
-				}
+				apitest.CheckTreeQueryError(t, send, version, f.Issue, row)
 			}
 		}
 		for _, query := range []string{"version=1", "view=graph&undeclared=1"} {

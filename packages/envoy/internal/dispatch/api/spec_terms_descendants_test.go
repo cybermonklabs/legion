@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
 func TestSpecTermsKeepsHiddenSubtreesExcludedAfterDescendantWalkRepair(t *testing.T) {
@@ -20,9 +22,7 @@ func TestSpecTermsKeepsHiddenSubtreesExcludedAfterDescendantWalkRepair(t *testin
 	if len(before.definitions) != 1 {
 		t.Fatalf("fixture must supply one approved descendant definition, got %d", len(before.definitions))
 	}
-	if _, err := tree.database.Pool.Exec(context.Background(), `update graph_nodes set visibility = 'author', made_by = '{"kind":"user","id":"bob"}' where kind = 'issue' and id = $1`, child.Key); err != nil {
-		t.Fatal(err)
-	}
+	apitest.TreeHideNode(t, tree.database.Pool, "issue", child.Key)
 	after, err := form.approvedSpecTexts(context.Background(), tree.database.Pool, tree.root)
 	if err != nil {
 		t.Fatal(err)

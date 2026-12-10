@@ -1,14 +1,12 @@
 package api
 
 import (
-	"cmp"
 	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -35,10 +33,9 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 			values.Set(key, *value)
 		}
 	}
-	values["kind"] = query.Kind
 	// A nil slice is absent, not an explicitly empty kind filter.
-	if query.Kind == nil {
-		delete(values, "kind")
+	if query.Kind != nil {
+		values["kind"] = query.Kind
 	}
 	if query.Frame != nil {
 		values.Set("frame", strconv.FormatBool(*query.Frame))
@@ -56,6 +53,5 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	planner := newTreePagePlanner(s, r.Context(), wantsDisplayTrees(r), walk, asked, min(cmp.Or(s.deps.TreePageNodes, contracts.TreePageMaxNodes), contracts.TreePageMaxNodes))
-	s.writeIssueTreePage(w, r, planner)
+	s.answerIssueTree(w, r, walk, asked)
 }

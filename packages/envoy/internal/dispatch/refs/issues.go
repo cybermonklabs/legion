@@ -82,11 +82,7 @@ func IssueDescendants(ctx context.Context, q store.Queryer, who model.Actor, key
 	if err != nil {
 		return nil, err
 	}
-	descendants := make([]string, len(nodes))
-	for index, node := range nodes {
-		descendants[index] = node.Key
-	}
-	return descendants, nil
+	return IssueDescendantKeys(nodes), nil
 }
 
 // IssueDescendantNode is one visible issue below a root on `child_of` (IssueDescendantTree): its
@@ -96,6 +92,15 @@ type IssueDescendantNode struct {
 	Key           string
 	VisibleParent string
 	Lifted        bool
+}
+
+// IssueDescendantKeys is the key of each of nodes, in their order.
+func IssueDescendantKeys(nodes []IssueDescendantNode) []string {
+	keys := make([]string, len(nodes))
+	for index, node := range nodes {
+		keys[index] = node.Key
+	}
+	return keys
 }
 
 // IssueDescendantTree is every visible issue below key on `child_of`, ordered by key, with each
@@ -115,7 +120,7 @@ func IssueDescendantTree(ctx context.Context, q store.Queryer, who model.Actor, 
 			from issues c join walk w on c.parent_key = w.key
 			where c.key <> $1
 		)
-		select w.key, coalesce(w.parent_key, ''), (`+VisibleKind("issue", "w.key", "$2")+`) as visible
+		select w.key, w.parent_key, (`+VisibleKind("issue", "w.key", "$2")+`) as visible
 		from walk w
 		order by w.key
 	`, key, VisibilityArg(who))
@@ -134,42 +139,38 @@ func IssueDescendantTree(ctx context.Context, q store.Queryer, who model.Actor, 
 	if err != nil {
 		return nil, fmt.Errorf("read the descendants of %s: %w", key, err)
 	}
-	parentOf := make(map[string]string, len(all))
-	visible := make(map[string]bool, len(all))
+	byKey := make(map[string]walked, len(all))
 	for _, one := range all {
-		parentOf[one.key] = one.parent
-		visible[one.key] = one.visible
+		byKey[one.key] = one
 	}
 	type placement struct {
 		nearest string
 		hidden  bool
 	}
-	known := map[string]placement{key: {nearest: key}, "": {nearest: key}}
-	visited := make(map[string]bool, len(all))
-	// Resolve each parent link once. Hidden paths shared by siblings are not climbed again.
+	// Every walked issue's parent is key or an issue the walk reached before it, so each climb
+	// ends at key's placement or at one an earlier climb resolved: a hidden path siblings share
+	// is climbed once.
+	known := make(map[string]placement, len(all)+1)
+	known[key] = placement{nearest: key}
+	var path []string
 	for _, one := range all {
-		var path []string
+		path = path[:0]
 		current := one.key
 		for {
 			if _, held := known[current]; held {
 				break
 			}
-			if visited[current] {
-				known[current] = placement{nearest: key, hidden: true}
-				break
-			}
-			visited[current] = true
 			path = append(path, current)
-			current = parentOf[current]
+			current = byKey[current].parent
 		}
 		for index := len(path) - 1; index >= 0; index-- {
-			current = path[index]
-			above := known[parentOf[current]]
-			here := placement{nearest: above.nearest, hidden: above.hidden || !visible[current]}
-			if visible[current] {
-				here.nearest = current
+			here := byKey[path[index]]
+			above := known[here.parent]
+			placed := placement{nearest: above.nearest, hidden: above.hidden || !here.visible}
+			if here.visible {
+				placed.nearest = here.key
 			}
-			known[current] = here
+			known[here.key] = placed
 		}
 	}
 	for _, one := range all {

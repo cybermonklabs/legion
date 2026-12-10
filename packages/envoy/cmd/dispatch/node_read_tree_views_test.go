@@ -70,20 +70,20 @@ func nodeReadTreeQueryErrors(t *testing.T, builds *namedBuildRun, conn *pgx.Conn
 	f := apitest.SeedTreeViewFixture(t, conn, send, "NQUERY")
 	keepTreeFixture(t, builds, "legacy-query-errors-fixture", f)
 	for _, row := range apitest.TreeQueryErrors() {
-		t.Run(row.Name, func(t *testing.T) { apitest.CheckTreeQueryError(t, send, f.Issue, row) })
+		t.Run(row.Name, func(t *testing.T) { apitest.CheckTreeQueryError(t, send, "/api/v1", f.Issue, row) })
 	}
 	builds.start(t, headBuild, databaseURL, dispatchOptions{SettleDelay: time.Hour, Env: map[string]string{"DISPATCH_TEST_TREE_PAGE_NODES": "5"}})
 	narrow := treeBuildSender(t, builds, headBuild, false)
 	otherReader := treeBuildSenderAs(t, builds, headBuild, false, "bob")
 	cursor := apitest.TreeKindCursor(t, f, narrow)
 	for _, row := range apitest.TreeCursorQueryErrors(f, cursor) {
-		t.Run(row.Name, func(t *testing.T) { apitest.CheckTreeQueryError(t, narrow, f.Issue, row) })
+		t.Run(row.Name, func(t *testing.T) { apitest.CheckTreeQueryError(t, narrow, "/api/v1", f.Issue, row) })
 	}
 	t.Run("wrong-reader", func(t *testing.T) {
-		apitest.CheckTreeQueryError(t, otherReader, f.Issue, apitest.TreeKindCursorError("wrong-reader", cursor))
+		apitest.CheckTreeQueryError(t, otherReader, "/api/v1", f.Issue, apitest.TreeKindCursorError("wrong-reader", cursor))
 	})
 	t.Run("wrong-issue", func(t *testing.T) {
-		apitest.CheckTreeQueryError(t, narrow, f.Zero, apitest.TreeKindCursorError("wrong-issue", cursor))
+		apitest.CheckTreeQueryError(t, narrow, "/api/v1", f.Zero, apitest.TreeKindCursorError("wrong-issue", cursor))
 	})
 	t.Run("cursor-node-kind-separate", func(t *testing.T) {
 		apitest.CheckTreeKindCursor(t, cursor)

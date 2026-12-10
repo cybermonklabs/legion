@@ -1249,7 +1249,7 @@ func (e *openAPIEmitter) queryParameters(params any) ([]openapi31.ParameterOrRef
 			Schema: schema,
 		}
 		if field.Tag.Get("bool") == "numeric" {
-			parameter.WithDescription(numericBooleanDescription(true))
+			parameter.WithDescription(openAPINumericBooleanDescription)
 		}
 		parameters = append(parameters, openapi31.ParameterOrReference{Parameter: parameter})
 	}
@@ -1280,7 +1280,7 @@ func v2QueryParameters(route apiRoute) ([]openapi31.ParameterOrReference, error)
 			Schema: openAPIQueryFieldSchema(field, route.List),
 		}
 		if field.numericBool {
-			parameter.WithDescription(numericBooleanDescription(true))
+			parameter.WithDescription(openAPINumericBooleanDescription)
 		}
 		if field.required {
 			parameter.WithRequired(true)
@@ -1299,12 +1299,9 @@ func v2QueryParameters(route apiRoute) ([]openapi31.ParameterOrReference, error)
 	return parameters, nil
 }
 
-func numericBooleanDescription(numeric bool) string {
-	if numeric {
-		return "A boolean; also accepts 1 for true and 0 for false."
-	}
-	return ""
-}
+// openAPINumericBooleanDescription describes a bool:"numeric" query parameter, which takes 1 and
+// 0 beside true and false.
+const openAPINumericBooleanDescription = "A boolean; also accepts 1 for true and 0 for false."
 
 // openAPIQueryFieldSchema is the schema of one key of a query the decoder reads, as it reads it
 // (queryField.decode).

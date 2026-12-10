@@ -99,6 +99,20 @@ func TreeScopeCounts(t testing.TB, answer TreeAnswer) map[string]int {
 	return body.Counts
 }
 
+// expectedScopeCounts are the visible filter totals of SeedTreeScopeFixture's issue, written from
+// its seed rather than read from a tree: what each fixed scope and each filter view asked with
+// frame=1 carries, with no plan total before view=plan is served.
+var expectedScopeCounts = map[string]int{"spec": 3, "verification": 3, "decisions": 6}
+
+// TreeHideNode reserves the stored node kind/id for its author bob, a visibility no legacy route
+// writes, so every other reader loses the node.
+func TreeHideNode(t testing.TB, database Database, kind, id string) {
+	t.Helper()
+	if _, err := database.Exec(context.Background(), `update graph_nodes set visibility = 'author', made_by = '{"kind":"user","id":"bob"}' where kind = $1 and id = $2`, kind, id); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func CheckTreeScopeMembers(t testing.TB, f TreeScopeFixture, send TreeSend, version, view string) {
 	t.Helper()
 	answer := TreeRequire(t, send, http.MethodGet, version+"/issues/"+f.Issue+"/tree?view="+view, nil, "", http.StatusOK)
@@ -170,22 +184,6 @@ func CheckTreeScopeMembers(t testing.TB, f TreeScopeFixture, send TreeSend, vers
 	if root := byID["issue:"+f.Issue]; len(root.Author) == 0 || root.Status != "" {
 		t.Errorf("requested root keeps author and omits child status: %+v", root)
 	}
-	check := byID["block:"+f.ChildVerificationKey+"#cx"]
-	if check.Parent == nil || check.Parent.ID != f.Child || check.Parent.Issue != f.Child || check.Issue != f.Child || !check.ReadOnly || check.Check == nil {
-		t.Errorf("serving-check-under-two-statements: canonical owner/parent %+v", check)
-	}
-	var serves []string
-	for _, tie := range read.Tuples {
-		if tie.Kind == "serves" && tie.From.ID == check.ID {
-			serves = append(serves, tie.To.ID)
-		}
-	}
-	slices.Sort(serves)
-	want := []string{f.SpecKey + "#r1", f.SpecKey + "#r2"}
-	slices.Sort(want)
-	if !slices.Equal(serves, want) {
-		t.Errorf("serving-check-under-two-statements: %v, want %v", serves, want)
-	}
 	var marked []string
 	for _, node := range read.Nodes {
 		if node.Memo {
@@ -205,51 +203,138 @@ func CheckTreeScopeMembers(t testing.TB, f TreeScopeFixture, send TreeSend, vers
 	if !slices.Equal(statements, []string{f.SpecKey + "#r1", f.SpecKey + "#r2", f.SpecKey + "#unserved"}) {
 		t.Errorf("source statement order: %v", statements)
 	}
-	wantCounts := map[string]int{"spec": 3, "verification": 3, "decisions": 6}
-	if got := TreeScopeCounts(t, answer); !reflect.DeepEqual(got, wantCounts) {
-		t.Errorf("filter-counts-across-pages independent totals: got %v, want %v and no plan", got, wantCounts)
+	if got := TreeScopeCounts(t, answer); !reflect.DeepEqual(got, expectedScopeCounts) {
+		t.Errorf("filter-counts-across-pages independent totals: got %v, want %v and no plan", got, expectedScopeCounts)
 	}
 }
 
-func CheckTreeColdFilter(t testing.TB, f TreeScopeFixture, send TreeSend, version, view string, capNodes int) {
+// CheckTreeServingCheckUnderTwoStatements reads f's issue under each fixed scope through version
+// and fails unless the child's check that serves two of the issue's statements stands once, under
+// its own issue, read-only with its check payload, and the answer's serves tuples name both
+// statements.
+func CheckTreeServingCheckUnderTwoStatements(t testing.TB, f TreeScopeFixture, send TreeSend, version string) {
 	t.Helper()
-	query := url.Values{"view": {view}, "frame": {"1"}}
-	pages := 0
-	for {
-		answer := TreeRequire(t, send, http.MethodGet, version+"/issues/"+f.Issue+"/tree?"+query.Encode(), nil, "", http.StatusOK)
-		if got := TreeScopeCounts(t, answer); !reflect.DeepEqual(got, map[string]int{"spec": 3, "verification": 3, "decisions": 6}) {
-			t.Errorf("filter-counts-on-a-cold-filter %s/%s: %v", version, view, got)
-		}
-		read := TreeJSON(t, answer)
-		if len(read.Nodes) > capNodes {
-			t.Errorf("page node bound: %d > %d", len(read.Nodes), capNodes)
-		}
-		marked := 0
+	id := f.ChildVerificationKey + "#cx"
+	want := []string{f.SpecKey + "#r1", f.SpecKey + "#r2"}
+	slices.Sort(want)
+	for _, view := range []string{"conversation", "graph"} {
+		read := TreeJSON(t, TreeRequire(t, send, http.MethodGet, version+"/issues/"+f.Issue+"/tree?view="+view, nil, "", http.StatusOK))
+		var held []model.IssueTreeNode
 		for _, node := range read.Nodes {
-			if node.Memo {
-				marked++
-				if node.ID != f.SpecKey+"#memo" || view != "spec" && node.Role != "context" || view == "spec" && node.Role != "query" {
-					t.Errorf("memo-on-a-cold-filter %s/%s: %+v", version, view, node)
-				}
+			if node.Kind == "block" && node.ID == id {
+				held = append(held, node)
 			}
 		}
-		want := 0
-		if pages == 0 {
-			want = 1
+		if len(held) != 1 {
+			t.Errorf("serving-check-under-two-statements %s: %d nodes of %s, want 1", view, len(held), id)
+			continue
 		}
-		if marked != want {
-			t.Errorf("memo-on-a-cold-filter %s/%s page %d: %d, want %d", version, view, pages, marked, want)
+		check := held[0]
+		if check.Parent == nil || check.Parent.ID != f.Child || check.Parent.Issue != f.Child || check.Issue != f.Child || !check.ReadOnly || check.Check == nil {
+			t.Errorf("serving-check-under-two-statements %s: canonical owner/parent %+v", view, check)
 		}
-		pages++
-		if read.Cursor == nil {
-			break
+		var serves []string
+		for _, tie := range read.Tuples {
+			if tie.Kind == "serves" && tie.From.ID == id {
+				serves = append(serves, tie.To.ID)
+			}
 		}
-		query.Set("cursor", *read.Cursor)
+		slices.Sort(serves)
+		if !slices.Equal(serves, want) {
+			t.Errorf("serving-check-under-two-statements %s: %v, want %v", view, serves, want)
+		}
 	}
-	plain := TreeRequire(t, send, http.MethodGet, version+"/issues/"+f.Issue+"/tree?view="+view, nil, "", http.StatusOK)
-	if strings.Contains(string(plain.Body), `"memo":`) || TreeScopeCounts(t, plain) != nil {
-		t.Errorf("frame-byte-compatibility %s/%s: unframed filter gains frame fields", version, view)
+}
+
+// treeFramedPage is one page of a filter view asked with frame=1, as sent and as decoded.
+type treeFramedPage struct {
+	answer TreeAnswer
+	read   model.IssueTreeRead
+}
+
+// treeFramedPages is every page of f's issue under view asked with frame=1, read through version.
+func treeFramedPages(t testing.TB, f TreeScopeFixture, send TreeSend, version, view string) []treeFramedPage {
+	t.Helper()
+	query := url.Values{"view": {view}, "frame": {"1"}}
+	var pages []treeFramedPage
+	for {
+		answer := TreeRequire(t, send, http.MethodGet, version+"/issues/"+f.Issue+"/tree?"+query.Encode(), nil, "", http.StatusOK)
+		page := treeFramedPage{answer: answer, read: TreeJSON(t, answer)}
+		pages = append(pages, page)
+		if page.read.Cursor == nil {
+			return pages
+		}
+		query.Set("cursor", *page.read.Cursor)
 	}
+}
+
+// eachColdFilter calls check for each filter view served before Plan, through both versions.
+func eachColdFilter(check func(version, view string)) {
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		for _, view := range []string{"spec", "verification", "decisions"} {
+			check(version, view)
+		}
+	}
+}
+
+// CheckTreeColdFilterCounts walks every page of each served filter view of f's issue asked with
+// frame=1, through both versions at a page cap of capNodes, and fails unless every page carries
+// expectedScopeCounts.
+func CheckTreeColdFilterCounts(t testing.TB, f TreeScopeFixture, send TreeSend, capNodes int) {
+	t.Helper()
+	eachColdFilter(func(version, view string) {
+		for index, page := range treeFramedPages(t, f, send, version, view) {
+			if got := TreeScopeCounts(t, page.answer); !reflect.DeepEqual(got, expectedScopeCounts) {
+				t.Errorf("filter-counts-on-a-cold-filter %s/%s page %d: %v, want %v", version, view, index, got, expectedScopeCounts)
+			}
+			if len(page.read.Nodes) > capNodes {
+				t.Errorf("filter-counts-on-a-cold-filter %s/%s page %d node bound: %d > %d", version, view, index, len(page.read.Nodes), capNodes)
+			}
+		}
+	})
+}
+
+// CheckTreeColdFilterMemo walks the same pages and fails unless the first holds exactly one
+// memo: true, on f's memo, a member in spec and context in the other filters, and no later page
+// holds one.
+func CheckTreeColdFilterMemo(t testing.TB, f TreeScopeFixture, send TreeSend) {
+	t.Helper()
+	eachColdFilter(func(version, view string) {
+		role := "context"
+		if view == "spec" {
+			role = "query"
+		}
+		for index, page := range treeFramedPages(t, f, send, version, view) {
+			marked := 0
+			for _, node := range page.read.Nodes {
+				if node.Memo {
+					marked++
+					if node.ID != f.SpecKey+"#memo" || node.Role != role {
+						t.Errorf("memo-on-a-cold-filter %s/%s: %+v", version, view, node)
+					}
+				}
+			}
+			want := 0
+			if index == 0 {
+				want = 1
+			}
+			if marked != want {
+				t.Errorf("memo-on-a-cold-filter %s/%s page %d: %d, want %d", version, view, index, marked, want)
+			}
+		}
+	})
+}
+
+// CheckTreeUnframedFilters fails unless each served filter view of f's issue, asked through either
+// version without frame, carries neither a memo mark nor counts.
+func CheckTreeUnframedFilters(t testing.TB, f TreeScopeFixture, send TreeSend) {
+	t.Helper()
+	eachColdFilter(func(version, view string) {
+		plain := TreeRequire(t, send, http.MethodGet, version+"/issues/"+f.Issue+"/tree?view="+view, nil, "", http.StatusOK)
+		if strings.Contains(string(plain.Body), `"memo":`) || TreeScopeCounts(t, plain) != nil {
+			t.Errorf("frame-byte-compatibility %s/%s: unframed filter gains frame fields", version, view)
+		}
+	})
 }
 
 // CheckTreeMemoMarkedByPlace exercises opening memo, top-level non-memo callout, nested callout,
@@ -487,10 +572,7 @@ func CheckTreeFilterCountsSeed(t testing.TB, database Database, send TreeSend, p
 	setState(issue, verKey+"#c-prop", "proposed")
 	setState(child, childVerKey+"#cx-prop", "proposed")
 	for _, hiddenID := range []string{specKey + "#r-hidden", verKey + "#c-hidden"} {
-		if _, err := database.Exec(context.Background(),
-			`update graph_nodes set visibility = 'author', made_by = '{"kind":"user","id":"bob"}' where kind = 'block' and id = $1`, hiddenID); err != nil {
-			t.Fatal(err)
-		}
+		TreeHideNode(t, database, "block", hiddenID)
 	}
 
 	// Two question asks + one approval ask + two decisions (+ one reading) => decisions count = 4.

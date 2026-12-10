@@ -39,9 +39,10 @@ type treeEvidence struct {
 	ancestors     []string
 }
 
-// placed reports whether target is a compulsory walk entry: an own requirement, a foreign check or
-// a result. One kept as context keeps its visible parents in the selection (selectTree) and names
-// its parent where the walk holds it (walk); other context stands detached.
+// placed reports whether target is a compulsory walk entry: an own requirement, a foreign check, a
+// foreign serving task, a result, or the memo a framed read keeps as context. One kept as context
+// keeps its visible parents in the selection (selectTree) and names its parent where the walk
+// holds it (walk); other context stands detached.
 func (e *treeEvidence) placed(target refs.Target) bool {
 	return e.requirements[target] || e.foreignChecks[target] || e.foreignTasks[target] || e.results[target] || e.memo[target]
 }
@@ -84,7 +85,8 @@ func (b *issueTreeBuilder) readTreeEvidence() error {
 		return err
 	}
 	// Every node descendant evidence adds names its owner (Issue), so it is never an own member:
-	// only the Verification view, as context, and a kind read keep one.
+	// only the Verification view, as context, the fixed scopes and a filter view asked with frame=1,
+	// whose Verification total counts descendant checks, and a kind read keep one.
 	if b.selection.view == treeViewVerification || b.selection.wantsFrame() || len(b.selection.kinds) != 0 {
 		if err := b.readTreeDescendants(requirements); err != nil {
 			return err
@@ -131,11 +133,8 @@ func (b *issueTreeBuilder) readTreeDescendants(requirements []string) error {
 	if err != nil {
 		return err
 	}
-	descendants := make([]string, len(tree))
-	for index, node := range tree {
-		descendants[index] = node.Key
-	}
-	if err := b.readTreeChildren(tree); err != nil {
+	descendants := refs.IssueDescendantKeys(tree)
+	if err := b.readTreeChildren(tree, descendants); err != nil {
 		return err
 	}
 	if len(requirements) == 0 || len(descendants) == 0 {
@@ -143,6 +142,11 @@ func (b *issueTreeBuilder) readTreeDescendants(requirements []string) error {
 	}
 	// Start from the same live requirements and block_refs relation as issueCoverage. This
 	// finds relevant owners once, rather than probing a database for each requirement/check.
+	// A serving plan task is a member of Graph and of a plan_task kind read alone.
+	types := []string{"check"}
+	if b.selection.view == treeViewGraph || slices.Contains(b.selection.kinds, "plan_task") {
+		types = append(types, "plan_task")
+	}
 	rows, err := b.s.deps.Store.Pool.Query(b.ctx, `
 			select distinct a.issue_key, s.node_id, s.type
 			from document_blocks t
@@ -150,9 +154,9 @@ func (b *issueTreeBuilder) readTreeDescendants(requirements []string) error {
 			join document_blocks s on s.artifact_id = r.artifact_id and s.block_id = r.block_id
 			join artifacts a on a.id = s.artifact_id
 			where t.node_id = any($1) and t.type = 'requirement'
-			  and s.type in ('check', 'plan_task') and a.issue_key = any($2)
+			  and s.type = any($4::text[]) and a.issue_key = any($2)
 			  and `+servingBlockVisibleSQL("$3")+`
-			order by a.issue_key, s.node_id`, requirements, descendants, refs.VisibilityArg(b.who))
+			order by a.issue_key, s.node_id`, requirements, descendants, refs.VisibilityArg(b.who), types)
 	if err != nil {
 		return err
 	}
@@ -172,18 +176,15 @@ func (b *issueTreeBuilder) readTreeDescendants(requirements []string) error {
 	byIssue := map[string]map[refs.Target]bool{}
 	blocks := make([]refs.Target, 0, len(servings))
 	for _, one := range servings {
-		if one.kind == "plan_task" {
-			if b.selection.view == treeViewGraph || slices.Contains(b.selection.kinds, "plan_task") {
-				b.evidence.foreignTasks[one.target] = true
-				blocks = append(blocks, one.target)
-			}
-			continue
-		}
-		if byIssue[one.owner] == nil {
-			byIssue[one.owner] = map[refs.Target]bool{}
-		}
-		byIssue[one.owner][one.target] = true
 		blocks = append(blocks, one.target)
+		if one.kind == "plan_task" {
+			b.evidence.foreignTasks[one.target] = true
+		} else {
+			if byIssue[one.owner] == nil {
+				byIssue[one.owner] = map[refs.Target]bool{}
+			}
+			byIssue[one.owner][one.target] = true
+		}
 	}
 	if err := b.loadTreeBlocks(blocks); err != nil {
 		return err
@@ -236,8 +237,8 @@ func (b *issueTreeBuilder) fillTreeRequirementCounts() error {
 	return nil
 }
 
-// fillTreeFilterCounts counts visible candidates before selection removes non-members.
-// Foreign checks are Verification's compulsory context entries, retained as such for RU2 clients.
+// fillTreeFilterCounts counts visible candidates before selection removes non-members. Foreign
+// checks are Verification's compulsory context entries, retained as such for existing clients.
 // This pass reads no source and starts no traversal or page read.
 func (b *issueTreeBuilder) fillTreeFilterCounts() {
 	if !b.first || !b.selection.wantsFrame() {
@@ -245,7 +246,7 @@ func (b *issueTreeBuilder) fillTreeFilterCounts() {
 	}
 	counts := &model.IssueTreeCounts{}
 	for target, candidate := range b.nodes {
-		if b.treeViewSelects(treeViewSpec, target, candidate) && candidate.sibling.class != treeClassMemo {
+		if b.treeViewSelects(treeViewSpec, target, candidate) && !isOpeningMemo(target, candidate) {
 			counts.Spec++
 		}
 		if b.evidence.checks[target] && (b.treeViewSelects(treeViewVerification, target, candidate) || b.evidence.foreignChecks[target]) {
@@ -448,23 +449,24 @@ func (b *issueTreeBuilder) loadTreeBlocks(targets []refs.Target) error {
 	return nil
 }
 
-func (b *issueTreeBuilder) readTreeChildren(descendants []refs.IssueDescendantNode) error {
+// readTreeChildren enters each of descendants, whose keys are keys, as a read-only issue row under
+// its nearest visible ancestor.
+func (b *issueTreeBuilder) readTreeChildren(descendants []refs.IssueDescendantNode, keys []string) error {
 	if len(descendants) == 0 {
 		return nil
 	}
-	keys := make([]string, len(descendants))
 	parents := make(map[string]string, len(descendants))
-	for index, node := range descendants {
-		keys[index], parents[node.Key] = node.Key, node.VisibleParent
+	for _, node := range descendants {
+		parents[node.Key] = node.VisibleParent
 	}
-	rows, err := b.s.deps.Store.Pool.Query(b.ctx, `select key, title, parent_key, status from issues where key = any($1) order by key`, keys)
+	rows, err := b.s.deps.Store.Pool.Query(b.ctx, `select key, title, status from issues where key = any($1) order by key`, keys)
 	if err != nil {
 		return err
 	}
-	type child struct{ key, title, parent, status string }
+	type child struct{ key, title, status string }
 	children, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (child, error) {
 		var one child
-		err := row.Scan(&one.key, &one.title, &one.parent, &one.status)
+		err := row.Scan(&one.key, &one.title, &one.status)
 		return one, err
 	})
 	if err != nil {
@@ -473,9 +475,6 @@ func (b *issueTreeBuilder) readTreeChildren(descendants []refs.IssueDescendantNo
 	targets := make([]refs.Target, 0, len(children))
 	for _, one := range children {
 		target := refs.Target{Kind: graphstore.KindIssue, ID: one.key}
-		if target == b.issue {
-			continue
-		}
 		b.nodes[target] = &issueTreeCandidate{node: model.IssueTreeNode{Kind: target.Kind, ID: one.key, Supertag: target.Kind,
 			Text: one.title, Status: one.status, Issue: one.key, ReadOnly: true, Attributes: map[string]string{}}, parent: refs.Target{Kind: graphstore.KindIssue, ID: parents[one.key]},
 			sibling: treeSibling{class: treeClassBlock, band: treeNoBand}}

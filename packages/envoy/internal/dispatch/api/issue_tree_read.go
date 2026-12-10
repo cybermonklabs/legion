@@ -78,6 +78,12 @@ func (s *server) getIssueTree(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	s.answerIssueTree(w, r, walk, asked)
+}
+
+// answerIssueTree writes the page of walk that asked names, within the server's page size of
+// nodes: the answer GET /api/v1/issues/{key}/tree and its /api/v2 successor share.
+func (s *server) answerIssueTree(w http.ResponseWriter, r *http.Request, walk *issueTreeWalk, asked treeQuery) {
 	planner := newTreePagePlanner(s, r.Context(), wantsDisplayTrees(r), walk, asked, min(cmp.Or(s.deps.TreePageNodes, contracts.TreePageMaxNodes), contracts.TreePageMaxNodes))
 	s.writeIssueTreePage(w, r, planner)
 }
@@ -412,13 +418,15 @@ func (b *issueTreeBuilder) readAsks(artifacts []model.Artifact, asks []treeAsk) 
 	if err != nil {
 		return nil, err
 	}
-	// Entries were already read to load Decisions' named document blocks. Retain their membership
-	// for each filter's total even when this request selects another view.
-	b.evidence.decisions = make(map[refs.Target]bool, len(entries))
-	for _, entry := range entries {
-		b.evidence.decisions[refs.Target{Kind: entry.Node.Kind, ID: entry.Node.ID}] = true
-		for _, reading := range entry.Readings {
-			b.evidence.decisions[refs.Target{Kind: reading.Node.Kind, ID: reading.Node.ID}] = true
+	// Entries were already read to load Decisions' named document blocks; only the Decisions view
+	// and a framed read's totals ask which nodes they name.
+	if b.selection.view == treeViewDecisions || b.selection.wantsFrame() {
+		b.evidence.decisions = make(map[refs.Target]bool, len(entries))
+		for _, entry := range entries {
+			b.evidence.decisions[refs.Target{Kind: entry.Node.Kind, ID: entry.Node.ID}] = true
+			for _, reading := range entry.Readings {
+				b.evidence.decisions[refs.Target{Kind: reading.Node.Kind, ID: reading.Node.ID}] = true
+			}
 		}
 	}
 	blockAsks := make(map[[2]string]string, len(asks))
@@ -1124,9 +1132,8 @@ func (b *issueTreeBuilder) resolveReplyBlocks() error {
 // it or the reader may see it as context, else the nearest node above it that is (lift), so
 // nothing of a node the reader may not see is answered.
 func (b *issueTreeBuilder) standing(parent refs.Target) refs.Target {
-	visited := map[refs.Target]bool{}
+	var visited map[refs.Target]bool
 	for !visited[parent] {
-		visited[parent] = true
 		if _, held := b.nodes[parent]; held {
 			return parent
 		}
@@ -1136,6 +1143,11 @@ func (b *issueTreeBuilder) standing(parent refs.Target) refs.Target {
 		if parent == b.issue {
 			break
 		}
+		// Only a lift past a parent the read holds no node of needs the cycle guard.
+		if visited == nil {
+			visited = map[refs.Target]bool{}
+		}
+		visited[parent] = true
 		parent = b.lift(parent)
 	}
 	return b.issue

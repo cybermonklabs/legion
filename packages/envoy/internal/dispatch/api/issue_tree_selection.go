@@ -85,13 +85,12 @@ func (q *treeQuery) selectQuery(values url.Values) error {
 		if q.view == "" || len(values["kind"]) != 0 {
 			return errorf(apicode.InvalidQuery, "frame requires view and no kind")
 		}
-		switch values.Get("frame") {
-		case "1", "true":
-			q.frame = !treeScope(q.view)
-		case "0", "false":
-		default:
+		frame, ok := parseNumericBool(values.Get("frame"))
+		if !ok {
 			return errorf(apicode.InvalidQuery, "frame takes 1 or 0 (true or false)")
 		}
+		// A fixed scope always answers its frame, so only a filter view records one.
+		q.frame = frame && !treeScope(q.view)
 	}
 	if values.Has("v") {
 		if !values.Has("view") {
@@ -131,11 +130,17 @@ func (b *issueTreeBuilder) selectsKind(target refs.Target, candidate *issueTreeC
 	}
 	switch kind {
 	case treeMemoType:
-		return candidate.sibling.class == treeClassMemo && candidate.node.Issue == ""
+		return isOpeningMemo(target, candidate)
 	case graphstore.KindIssue:
 		return target != b.issue
 	}
 	return true
+}
+
+// isOpeningMemo reports whether candidate, standing for target, is the requested issue's memo: the
+// callout its spec opens with (treeClassMemo), never a descendant's.
+func isOpeningMemo(target refs.Target, candidate *issueTreeCandidate) bool {
+	return target.Kind == refs.BlockNodeKind && candidate.sibling.class == treeClassMemo && candidate.node.Issue == ""
 }
 
 // treeViewSelects is the membership rule shared by selection and visible main-kind totals.
@@ -144,7 +149,7 @@ func (b *issueTreeBuilder) treeViewSelects(view string, target refs.Target, cand
 	own := candidate.node.Issue == ""
 	switch view {
 	case treeViewSpec:
-		return own && (target.Kind == refs.BlockNodeKind && candidate.sibling.class == treeClassMemo || b.evidence.requirements[target])
+		return isOpeningMemo(target, candidate) || own && b.evidence.requirements[target]
 	case treeViewVerification:
 		return own && (b.evidence.checks[target] || b.evidence.results[target])
 	case treeViewDecisions:
@@ -178,14 +183,12 @@ func (b *issueTreeBuilder) selectTree() error {
 				kept[target] = treeRoleContext
 			}
 		case treeViewVerification:
-			// Descendant checks remain context for compatibility with RU2's Verification view.
+			// Descendant checks remain context, the Verification view's existing answer.
 			if b.evidence.requirements[target] || b.evidence.served[target] || b.evidence.foreignChecks[target] || !own && b.evidence.results[target] {
 				kept[target] = treeRoleContext
 			}
-		case treeViewDecisions:
 		}
-		memo := target.Kind == refs.BlockNodeKind && candidate.sibling.class == treeClassMemo && own
-		if memo && q.wantsFrame() {
+		if q.wantsFrame() && isOpeningMemo(target, candidate) {
 			candidate.node.Memo = true
 			if !selected {
 				b.evidence.memo[target] = true
@@ -202,12 +205,13 @@ func (b *issueTreeBuilder) selectTree() error {
 	}
 	// Unselected visible ancestors retain their positions in the same preorder. A context
 	// imported by a relation does not import its own parent or relation context.
+	visited := map[refs.Target]bool{}
 	for target, role := range kept {
 		if role == treeRoleContext && !b.evidence.placed(target) {
 			continue
 		}
 		parent := b.nodes[target].parent
-		visited := map[refs.Target]bool{}
+		clear(visited)
 		for !visited[parent] {
 			visited[parent] = true
 			candidate := b.nodes[parent]

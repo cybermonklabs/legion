@@ -25,13 +25,14 @@ func TestTreeScopesHoldEveryRequiredMember(t *testing.T) {
 	testcleanup.Add(t, restore)
 	f := apitest.SeedTreeScopeFixture(t, database.Pool, send, "SCOPES")
 	restore() // All scope reads use the ordinary reader-first schema.
-	for _, view := range []string{"conversation", "graph"} {
-		t.Run(view+"-scope", func(t *testing.T) {
-			apitest.CheckTreeScopeMembers(t, f, send, "/api/v1", view)
-		})
-	}
+	t.Run("conversation-scope", func(t *testing.T) {
+		apitest.CheckTreeScopeMembers(t, f, send, "/api/v1", "conversation")
+	})
 	t.Run("graph-scope-holds-every-member", func(t *testing.T) {
 		apitest.CheckTreeScopeMembers(t, f, send, "/api/v1", "graph")
+	})
+	t.Run("serving-check-under-two-statements", func(t *testing.T) {
+		apitest.CheckTreeServingCheckUnderTwoStatements(t, f, send, "/api/v1")
 	})
 	t.Run("v2-answers-as-v1", func(t *testing.T) {
 		for _, view := range []string{"conversation", "graph", "spec", "verification", "decisions"} {
@@ -52,11 +53,14 @@ func TestTreeScopesHoldEveryRequiredMember(t *testing.T) {
 	})
 	t.Run("filter-counts-on-a-cold-filter", func(t *testing.T) {
 		setTreePageNodes(t, served, 3)
-		for _, version := range []string{"/api/v1", "/api/v2"} {
-			for _, view := range []string{"spec", "verification", "decisions"} {
-				apitest.CheckTreeColdFilter(t, f, send, version, view, 3)
-			}
-		}
+		apitest.CheckTreeColdFilterCounts(t, f, send, 3)
+	})
+	t.Run("memo-on-a-cold-filter", func(t *testing.T) {
+		setTreePageNodes(t, served, 3)
+		apitest.CheckTreeColdFilterMemo(t, f, send)
+	})
+	t.Run("frame-byte-compatibility", func(t *testing.T) {
+		apitest.CheckTreeUnframedFilters(t, f, send)
 	})
 	t.Run("memo-marked-by-place", func(t *testing.T) {
 		setTreePageNodes(t, served, 3)
@@ -94,9 +98,7 @@ func TestTreeScopesHoldEveryRequiredMember(t *testing.T) {
 	})
 	t.Run("hidden-intermediate", func(t *testing.T) {
 		setTreePageNodes(t, served, 0)
-		if _, err := database.Pool.Exec(context.Background(), `update graph_nodes set visibility = 'author', made_by = '{"kind":"user","id":"bob"}' where kind = 'issue' and id = $1`, f.Child); err != nil {
-			t.Fatal(err)
-		}
+		apitest.TreeHideNode(t, database.Pool, "issue", f.Child)
 		answer := apitest.TreeRequire(t, send, http.MethodGet, "/api/v1/issues/"+f.Issue+"/tree?view=graph", nil, "", http.StatusOK)
 		read := apitest.TreeJSON(t, answer)
 		found := false
@@ -228,9 +230,7 @@ func TestTreeRequirementCountsEqualVisibleServingChecks(t *testing.T) {
 	outside := apitest.TreeUploadedDocument(t, send, f.Child, "other.md", checkServing("outside", "dispatch://"+f.Issue+"/spec#b-r1"))
 	outsideKey := apitest.TreeRefKey(t, database.Pool, outside)
 	for _, id := range []string{f.VerificationKey + "#c1", f.ChildVerificationKey + "#cx", f.SpecKey + "#unserved"} {
-		if _, err := database.Pool.Exec(context.Background(), `update graph_nodes set visibility = 'author', made_by = '{"kind":"user","id":"bob"}' where kind = 'block' and id = $1`, id); err != nil {
-			t.Fatal(err)
-		}
+		apitest.TreeHideNode(t, database.Pool, "block", id)
 	}
 	if _, err := database.Pool.Exec(context.Background(), `update issues set status = 'done' where key = $1`, f.Child); err != nil {
 		t.Fatal(err)

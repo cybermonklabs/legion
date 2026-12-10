@@ -10230,7 +10230,7 @@ Each item below names a path with its method and identity, then its purpose.
 
   This is not `GET /api/v1/search/coverage`, which reports how much of what meaning search ranks carries a vector.
 
-- `/api/v1/issues/{key}/tree?view=&kind=&cursor=&comments_before=` (GET; cookie, trusted header, or bearer)
+- `/api/v1/issues/{key}/tree?view=&kind=&v=&frame=&cursor=&comments_before=` (GET; cookie, trusted header, or bearer)
 
   Read an unswitched issue from its existing sources without changing any existing endpoint: `{issue, converted, documents, nodes, document_nodes, tuples, cursor, remaining, comments_before}`.
   `converted` is always `false`; `documents` holds the spec, Verification and plan artifact ids, with `null` for a missing role.
@@ -11167,7 +11167,9 @@ Verification selects own checks and their results, every own requirement as cont
 Unserved requirements are ordinary pageable walk entries with `role: context`, including on an issue with zero checks.
 They count toward both page bounds and `remaining`.
 Foreign evidence carries its owning `issue` and `read_only: true`, and descendant issue rows carry `author: []` and lifecycle `status` (never node `state`).
-Visible descendants below a hidden intermediate issue lift under their nearest visible ancestor with no marker, count or position of the hidden issue, and the shared descendant walk and ancestor climbs terminate on cycles and past 32 links.
+Visible descendants below a hidden intermediate issue lift under their nearest visible ancestor with no marker, count or position of the hidden issue.
+The shared descendant walk (`refs.IssueDescendantTree`) and the builder's parent climbs (`standing`, `resolveContexts` and `selectTree`) terminate on cycles without a read-depth cap, including beyond 32 links.
+This does not change `readTreeAncestors`: it calls `refs.IssueAncestors`, which is still capped at `refs.IssueDepthCap` (32), and retains only the visible prefix before the first hidden ancestor.
 `memo: true` marks the requested issue's opening memo in `view=conversation`, `view=graph`, and on the first page of a filter view asked with `frame=1` (or `frame=true`), as `query` in `spec` and `context` in the other filters.
 `counts` carries each served filter's visible main-kind total (`spec`, `verification`, `decisions`; `plan` once served) on every page of the first comment page for both fixed scopes and for any filter view asked with `frame=1`, and is encoded in the cursor source digest so a change moving a count refuses old cursors with `400 INVALID_QUERY`.
 Unframed filter answers, kind answers, default answers and `comments_before` pages omit `memo` and `counts`.
@@ -11793,6 +11795,19 @@ It checks the baseline's named `404 NOT_FOUND` answer for the new route rather t
 It compares the default tree, with and without display trees, on one owned database containing the original fixture plus real own/descendant results, a child issue and a standing constraint.
 Membership, order, tuples and all retained fields must match; only the explicitly added optional node, decision and ask fields may be absent from the baseline.
 It also checks `kind=result` keeps each result under its check and `kind=constraint` selects the standing node.
+`TestNodeReadTreeScopes` (`node_read_tree_scopes_test.go`) uses the same RU1 baseline as the default comparison and requires `EVIDENCE_DIR`.
+It checks both fixed scopes, descendant placement and results, cold-filter frames, counts, memo marks and bounded pages through the real server.
+`TestNodeReadTreeScopesKeepRU2Answers`, in the same file, requires the RU2 baseline `3c97ce0624a3c3fb2cbbc164b173aa3fcb5f4b63` and `EVIDENCE_DIR`.
+It compares each existing unframed view and kind selector on one database, allowing only the descendant issue's empty author and lifecycle status to differ on its fixture.
+Run these as separate `BASELINE_SHA` invocations, rebuilding `$TMPDIR/base-dispatch` from each run's stated baseline as the named-build procedure requires:
+
+```sh
+BASELINE_SHA=47c4815299d1bc7a5828dbde03ce914e2ce0fe32 DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" EVIDENCE_DIR="$TMPDIR/evidence-scopes" \
+  go test -tags basebuild -timeout 45m ./cmd/dispatch -run '^(TestNodeReadTreeScopes|TestNodeReadTreeDefaultMatchesRU1)$' -count=1 -v
+BASELINE_SHA=3c97ce0624a3c3fb2cbbc164b173aa3fcb5f4b63 DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" EVIDENCE_DIR="$TMPDIR/evidence-ru2" \
+  go test -tags basebuild -timeout 45m ./cmd/dispatch -run '^TestNodeReadTreeScopesKeepRU2Answers$' -count=1 -v
+```
+
 The ordinary tree and rollout tests keep their main baseline.
 The evidence directory holds each fixture manifest and request/response bytes, including failures.
 

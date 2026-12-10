@@ -23,9 +23,8 @@ import (
 // database. The ordinary tree and rollout tests keep their independently supplied main baseline.
 func TestNodeReadTreeDefaultMatchesRU1(t *testing.T) {
 	builds := prepareNamedBuilds(t)
-	const ru1 = "47c4815299d1bc7a5828dbde03ce914e2ce0fe32"
-	if baseline := builds.build(t, baselineBuild).Commit; baseline != ru1 {
-		couldNotRun(t, "BASELINE_SHA must name RU1 "+ru1+", got "+baseline)
+	if baseline := builds.build(t, baselineBuild).Commit; baseline != treeScopesRU1 {
+		couldNotRun(t, "BASELINE_SHA must name RU1 "+treeScopesRU1+", got "+baseline)
 	}
 	if builds.evidence == "" {
 		couldNotRun(t, "EVIDENCE_DIR is required")

@@ -899,18 +899,17 @@ func (field queryField) parse(raw string, into reflect.Value) error {
 			return errorf(apicode.InvalidQuery, "%s takes %s; %q is none of them", field.key, strings.Join(field.enum, ", "), raw)
 		}
 		into.SetString(raw)
-	case into.Kind() == reflect.Bool:
-		if field.numericBool && (raw == "1" || raw == "0") {
-			into.SetBool(raw == "1")
-			return nil
+	case into.Kind() == reflect.Bool && field.numericBool:
+		value, ok := parseNumericBool(raw)
+		if !ok {
+			return errorf(apicode.InvalidQuery, "%s takes 1, 0, true or false", field.key)
 		}
+		into.SetBool(value)
+	case into.Kind() == reflect.Bool:
 		switch raw {
 		case "true", "false":
 			into.SetBool(raw == "true")
 		default:
-			if field.numericBool {
-				return errorf(apicode.InvalidQuery, "%s takes 1, 0, true or false", field.key)
-			}
 			return errorf(apicode.InvalidQuery, "%s takes true or false", field.key)
 		}
 	default:
@@ -921,6 +920,18 @@ func (field queryField) parse(raw string, into reflect.Value) error {
 		into.SetInt(number)
 	}
 	return nil
+}
+
+// parseNumericBool reads a boolean written 1 or true, 0 or false, and answers false for any other
+// text: what a bool:"numeric" query field and the tree read's frame take.
+func parseNumericBool(raw string) (value, ok bool) {
+	switch raw {
+	case "1", "true":
+		return true, true
+	case "0", "false":
+		return false, true
+	}
+	return false, false
 }
 
 // integerRange words the integers a field takes, for its refusal.

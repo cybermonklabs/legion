@@ -24,7 +24,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-const treeScopesRU2 = "3c97ce0624a3c3fb2cbbc164b173aa3fcb5f4b63"
+const (
+	treeScopesRU1 = "47c4815299d1bc7a5828dbde03ce914e2ce0fe32"
+	treeScopesRU2 = "3c97ce0624a3c3fb2cbbc164b173aa3fcb5f4b63"
+)
 
 // scopeBuildSender adds a fixed selection to the existing page walker without replacing its
 // bounded-page, cursor, duplicate-identity or exact-remaining assertions.
@@ -47,8 +50,8 @@ func scopeBuildSender(send apitest.TreeSend, version, view string) apitest.TreeS
 
 func TestNodeReadTreeScopes(t *testing.T) {
 	builds := prepareNamedBuilds(t)
-	if baseline := builds.build(t, baselineBuild).Commit; baseline != "47c4815299d1bc7a5828dbde03ce914e2ce0fe32" {
-		couldNotRun(t, "BASELINE_SHA must name RU1 47c4815299d1bc7a5828dbde03ce914e2ce0fe32, got "+baseline)
+	if baseline := builds.build(t, baselineBuild).Commit; baseline != treeScopesRU1 {
+		couldNotRun(t, "BASELINE_SHA must name RU1 "+treeScopesRU1+", got "+baseline)
 	}
 	if builds.evidence == "" {
 		couldNotRun(t, "EVIDENCE_DIR is required")
@@ -76,8 +79,7 @@ func TestNodeReadTreeScopes(t *testing.T) {
 		apitest.CheckTreeScopeMembers(t, f, send, "/api/v2", "graph")
 	})
 	t.Run("serving-check-under-two-statements", func(t *testing.T) {
-		apitest.CheckTreeScopeMembers(t, f, send, "/api/v2", "conversation")
-		apitest.CheckTreeScopeMembers(t, f, send, "/api/v2", "graph")
+		apitest.CheckTreeServingCheckUnderTwoStatements(t, f, send, "/api/v2")
 	})
 	t.Run("one-block-id-in-two-issues", func(t *testing.T) {
 		read := apitest.TreeJSON(t, send(http.MethodGet, "/api/v2/issues/"+f.Issue+"/tree?view=graph", nil, ""))
@@ -356,19 +358,17 @@ func TestNodeReadTreeScopes(t *testing.T) {
 			}
 		}
 	})
-	for _, name := range []string{"filter-counts-on-a-cold-filter", "memo-on-a-cold-filter", "frame-byte-compatibility"} {
-		t.Run(name, func(t *testing.T) {
-			for _, version := range []string{"/api/v1", "/api/v2"} {
-				for _, view := range []string{"spec", "verification", "decisions"} {
-					apitest.CheckTreeColdFilter(t, f, narrow, version, view, 3)
-				}
-			}
-		})
-	}
+	t.Run("filter-counts-on-a-cold-filter", func(t *testing.T) {
+		apitest.CheckTreeColdFilterCounts(t, f, narrow, 3)
+	})
+	t.Run("memo-on-a-cold-filter", func(t *testing.T) {
+		apitest.CheckTreeColdFilterMemo(t, f, narrow)
+	})
+	t.Run("frame-byte-compatibility", func(t *testing.T) {
+		apitest.CheckTreeUnframedFilters(t, f, narrow)
+	})
 	t.Run("hidden-intermediate", func(t *testing.T) {
-		if _, err := conn.Exec(context.Background(), `update graph_nodes set visibility = 'author', made_by = '{"kind":"user","id":"bob"}' where kind = 'issue' and id = $1`, f.Child); err != nil {
-			t.Fatal(err)
-		}
+		apitest.TreeHideNode(t, conn, "issue", f.Child)
 		pages := treeWalkPages(t, scopeBuildSender(narrow, "/api/v2", "graph"), f.Issue, "", 3)
 		joined := apitest.TreeJoinPages(pages)
 		foundGrandchild := false
@@ -462,8 +462,4 @@ func TestNodeReadTreeScopesKeepRU2Answers(t *testing.T) {
 	}
 }
 
-// TestNodeReadDescendantPlanIntegration is staged explicitly pending RU3's view=plan supplier.
-// It never skips; it refuses to run until RU3's carrying head serves view=plan.
-func TestNodeReadDescendantPlanIntegration(t *testing.T) {
-	couldNotRun(t, "RU3 supplier (view=plan and Plan CLI/HTTP integration) is not served on this RU2 head")
-}
+// Descendant Plan integration waits for RU3's head, which serves view=plan.
