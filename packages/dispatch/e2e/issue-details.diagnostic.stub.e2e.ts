@@ -2,6 +2,8 @@
  *  Exercises the Details helper's click diagnosis in a browser. Each row writes its own control
  *  with `page.setContent`, so it needs no recording, server response or seed; it tests normal
  *  opening, an unresponsive renderer, and delayed or completed clicks that leave Details shut. */
+import { setTimeout as sleep } from "node:timers/promises";
+
 import { errors, expect, type Page } from "@playwright/test";
 
 import { expectTimeout } from "./expect-timeout";
@@ -471,7 +473,7 @@ test("a held control with slow answering probes keeps the generic helper's post-
   await expect(button).toHaveAttribute("data-clicks", "0");
 });
 
-// SLOW(>=2s): A held control opens on its retry 39.1 s after its trial, under 1 s before the 40 s post-trial deadline.
+// SLOW(>=2s): The retry enables its held control 39.1 s after the trial and clicks it, under 1 s before the 40 s post-trial deadline.
 test("clickExpandedControl passes a held control that its retry opens in the last second before the post-trial deadline @pr", async ({
   page,
 }) => {
@@ -479,14 +481,24 @@ test("clickExpandedControl passes a held control that its retry opens in the las
   const button = page.getByRole("button", { exact: true, name: "Details" });
   const click = button.click.bind(button);
   let trialPassedAt: number | undefined;
+  let realClicks = 0;
   button.click = async (options) => {
+    if (options?.trial) {
+      await click(options);
+      trialPassedAt = Date.now();
+      await button.evaluate((element) => element.setAttribute("disabled", ""));
+      return;
+    }
+    realClicks += 1;
+    if (realClicks === 2) {
+      if (trialPassedAt === undefined) throw new Error("the retry came before the trial");
+      // Enabled here, not on a page timer, the control passes the retry's first actionability
+      // check, so its click lands about 900 ms before the deadline rather than where
+      // Playwright's 500 ms re-check of a disabled control falls.
+      await sleep(trialPassedAt + 39_100 - Date.now());
+      await button.evaluate((element) => element.removeAttribute("disabled"));
+    }
     await click(options);
-    if (!options?.trial) return;
-    trialPassedAt = Date.now();
-    await button.evaluate((element) => {
-      element.setAttribute("disabled", "");
-      setTimeout(() => element.removeAttribute("disabled"), 39_100);
-    });
   };
 
   const originalEvaluate = page.evaluate;
@@ -496,7 +508,8 @@ test("clickExpandedControl passes a held control that its retry opens in the las
     if (trialPassedAt !== undefined && !queued) {
       queued = true;
       // 9 s of real renderer work ahead of the first probe after the trial starts the retry late
-      // enough that the deadline caps it, so the retry's click lands in the last second.
+      // enough that the deadline, not the 15 s click bound, ends its budget, so the retry can
+      // wait for the last second inside it.
       void evaluate(() => {
         const until = performance.now() + 9_000;
         while (performance.now() < until) {
