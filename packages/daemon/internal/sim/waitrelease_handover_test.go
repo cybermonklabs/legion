@@ -1003,12 +1003,15 @@ func TestNativeCarriedPhaseObservationDoesNotReplaySendBacks(t *testing.T) {
 }
 
 // The commits a record names for the slot the reader reads in unknownSlotWindow: 9542c6fb keeps the
-// slot through implementing and testing, and 9689e2c5 and e9be5bb3 read two slot rules that disagree.
+// slot through implementing and testing; 9689e2c5 and e9be5bb3 read two slot rules that agree on
+// some answers and not on others; and 8298fc71 has no frozen slot rule, so where it is a candidate
+// the reader reads no answer.
 const (
-	keepsTheSlot  = "9542c6fbbecd184ccee73523ab3defa39d6cf23a"
-	untagged9689  = "9689e2c547a23abe6d5794ef46c7630a639e5db8"
-	tagged19491   = "e9be5bb3107353332a0e10aa504a1638e8be8448"
-	disputedSlots = "candidate builds disagree on the slot rule in force at 2001-03-05T09:00:00Z"
+	keepsTheSlot     = "9542c6fbbecd184ccee73523ab3defa39d6cf23a"
+	untagged9689     = "9689e2c547a23abe6d5794ef46c7630a639e5db8"
+	tagged19491      = "e9be5bb3107353332a0e10aa504a1638e8be8448"
+	noFrozenSlotRule = "8298fc7103233dade49e90a1a2ecc1ac920be64f"
+	unreadSlots      = "no frozen slot rule reads build " + noFrozenSlotRule + " in force at 2001-03-05T09:00:00Z"
 )
 
 // unknownSlotWindow is a window from 10:00 to 12:00 whose reach opens at 09:00 and whose first part
@@ -1057,7 +1060,7 @@ func TestARunEntersSlotlessAnIssueWhoseUnknownSlotARuleGaveBack(t *testing.T) {
 	w := slotRecordWindow(t, "legion-v20.42.5", "09:40", []string{
 		`{"time":"2001-03-05T09:20:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"implementing","to":"reviewing","trigger":"implementation_ready","status":"in_progress"}`,
 		`{"time":"2001-03-05T09:45:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"reviewing","to":"accepting","trigger":"review_approved","status":"in_progress"}`,
-	}, untagged9689, tagged19491)
+	}, untagged9689, noFrozenSlotRule)
 	got, err := Run(w, Options{Admission: "legion-v20.42.5", Merge: "recorded", Priority: "rank", Seed: 1})
 	if err != nil {
 		t.Fatalf("Run: %v; want ACME-1 entered slotless (slots %+v)", err, w.Issues["ACME-1"].Timeline.Slots)
@@ -1067,8 +1070,226 @@ func TestARunEntersSlotlessAnIssueWhoseUnknownSlotARuleGaveBack(t *testing.T) {
 	}
 }
 
-// A slot the reader cannot establish is neither a held slot nor a missing one. Where the record's
-// candidate builds disagree on the slot rule, every measure that reads slot holdings is withheld
+// ACME-1's slot is taken back for a link wait at 09:15, a slot no rule the reader reads decides
+// stands from there until its move into accepting at 10:35, which the first part's legion-v20.42.5
+// gives back, and a slot line takes one again at 10:40, after the window's start. Whether the release
+// and that take are one wait in the line, a sample its cards count, depends on that unknown slot, so
+// the record withholds the line-wait measure over its time rather than drop the sample.
+func TestTheRecordWithholdsTheLineWaitAnUnknownSlotBreaks(t *testing.T) {
+	t.Parallel()
+	w := slotRecordWindow(t, "legion-v20.42.5", "10:30", []string{
+		`{"time":"2001-03-05T09:05:00Z","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`,
+		`{"time":"2001-03-05T09:15:00Z","msg":"admission: a pass moved slots","slots":0,"cap":4,"given":null,"taken":[{"issue":"ACME-1","reason":"link_wait"}],"passed":null}`,
+		`{"time":"2001-03-05T09:20:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"planning","to":"implementing","trigger":"planner_completed","status":"in_progress"}`,
+		`{"time":"2001-03-05T09:30:00Z","msg":"supervise: a turn started","claim":"legion-acme-acme-1-implementer","generation":1}`,
+		`{"time":"2001-03-05T10:35:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"implementing","to":"accepting","trigger":"implementation_ready","status":"in_progress"}`,
+		`{"time":"2001-03-05T10:40:00Z","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`,
+	}, untagged9689, noFrozenSlotRule)
+	card := Score(w)
+	if !slices.ContainsFunc(card.Incomplete, func(gap ProjectionGap) bool {
+		return gap.Input.Kind == "unplaced-slot" && gap.Input.Subject == "ACME-1" && slices.Contains(gap.Measures, "lineWait")
+	}) {
+		t.Fatalf("incomplete = %+v, slots = %+v; want the line wait withheld over ACME-1's unknown slot", card.Incomplete, w.Issues["ACME-1"].Timeline.Slots)
+	}
+	encoded, err := json.Marshal(card)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), `"lineWait":null`) {
+		t.Fatalf("scorecard = %s; want lineWait null", encoded)
+	}
+}
+
+// ACME-1's slot is taken back for a link wait at 09:15, and the slot inferred at the window's start
+// stands from there: a slot held again, taken at an instant the record does not show. That take ends
+// the return to the line, and it falls before the implementer's turn at 09:30, so before the window's
+// start and every card. So the line wait stays measured, whether 958173da's legion-v20.42.5 decides
+// the slot or a candidate build with no frozen slot rule leaves it unknown with no slot line taken
+// after it.
+func TestTheRecordMeasuresTheLineWaitPastASlotInferredAfterARelease(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		commits []string
+		unknown bool
+	}{
+		{name: "a known inferred slot", commits: []string{"958173da0ea4cd03290a1964edf9eb92e6685200"}},
+		{name: "an unknown slot with no slot line after it", commits: []string{untagged9689, noFrozenSlotRule}, unknown: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := slotRecordWindow(t, "legion-v20.42.5", "10:30", []string{
+				`{"time":"2001-03-05T09:05:00Z","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`,
+				`{"time":"2001-03-05T09:15:00Z","msg":"admission: a pass moved slots","slots":0,"cap":4,"given":null,"taken":[{"issue":"ACME-1","reason":"link_wait"}],"passed":null}`,
+				`{"time":"2001-03-05T09:20:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"planning","to":"implementing","trigger":"planner_completed","status":"in_progress"}`,
+				`{"time":"2001-03-05T09:30:00Z","msg":"supervise: a turn started","claim":"legion-acme-acme-1-implementer","generation":1}`,
+			}, row.commits...)
+			slots := w.Issues["ACME-1"].Timeline.Slots
+			if len(slots) != 2 || !slots[1].Inferred || slots[1].Unknown != row.unknown {
+				t.Fatalf("slots = %+v; want the release and an inferred slot, unknown %t", slots, row.unknown)
+			}
+			card := Score(w)
+			if slices.ContainsFunc(card.Incomplete, func(gap ProjectionGap) bool { return slices.Contains(gap.Measures, "lineWait") }) {
+				t.Fatalf("incomplete = %+v; want the line wait measured", card.Incomplete)
+			}
+			encoded, err := json.Marshal(card)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(encoded), `"lineWait":null`) {
+				t.Fatalf("scorecard = %s; want lineWait measured", encoded)
+			}
+		})
+	}
+}
+
+// ACME-1 stands in implementing at the reach by a carried phase, a link wait begins at 10:01 under
+// 958173da's legion-v20.42.5, which gives the slot back for it, and the move into testing at 10:10
+// falls where a candidate build has no frozen slot rule. The slot from the reach goes back at the
+// wait before that rule is needed, so it is known, and a run enters ACME-1 holding it.
+func TestARunEntersAnIssueHoldingASlotWhoseGiveBackPrecedesAnUnreadRule(t *testing.T) {
+	t.Parallel()
+	manifest := raw.RawManifest{
+		Format: raw.RawFormat, Project: "ACME", From: at(t, "10:00"), To: at(t, "12:00"),
+		Before: window.Duration(time.Hour), TickInterval: window.Duration(5 * time.Minute),
+		Parts: []raw.RawPart{{Start: at(t, "10:30"), Release: "legion-v20.42.5", Rule: "legion-v20.42.5", Commit: "958173da0ea4cd03290a1964edf9eb92e6685200"}},
+		Files: map[string]string{},
+	}
+	record := []raw.ReleaseSpan{
+		{From: at(t, "06:00"), To: at(t, "10:05"), Daemon: "running", Builds: []raw.ReleaseBuild{{Commit: "958173da0ea4cd03290a1964edf9eb92e6685200"}},
+			Evidence: []string{"synthetic deployment record"}},
+		{From: at(t, "10:05"), To: at(t, "10:30"), Daemon: "running", Builds: []raw.ReleaseBuild{{Commit: untagged9689}, {Commit: noFrozenSlotRule}},
+			Evidence: []string{"synthetic deployment record"}},
+	}
+	event := func(key string, seq int, clock, status, blockedBy string) string {
+		return fmt.Sprintf(`{"id":%d,"seq":%d,"issue_key":%q,"project":"ACME","type":"issue.updated","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T%s:00Z","payload":{"key":%q,"project":"ACME","status":%q,"rank":"a0","priority":1,"labels":["legion"],"parent":"","blocked_by":%s,"changed":["status"]}}`,
+			seq, seq, key, clock, key, status, blockedBy) + "\n"
+	}
+	w := buildNativeHandoverFixtureWith(t, manifest, map[string]string{
+		raw.RawLogFile: strings.Join([]string{
+			`{"time":"2001-03-05T10:30:00Z","level":"INFO","msg":"legion daemon started","project":"ACME","admissionCap":4}`,
+			`{"time":"2001-03-05T10:10:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"implementing","to":"testing","trigger":"implementation_ready","status":"in_progress"}`,
+			"",
+		}, "\n"),
+		raw.RawCarriedPhasesFile: fmt.Sprintf(`{"sourceSha256":"%s","line":{"time":"2001-03-05T08:50:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"planning","to":"implementing","trigger":"planner_completed","status":"in_progress"}}`+"\n",
+			strings.Repeat("a", 64)),
+		raw.RawEventsDir + "/ACME-1.jsonl": event("ACME-1", 1, "08:00", "todo", "[]") + event("ACME-1", 2, "10:01", "in_progress", `["ACME-2"]`),
+		raw.RawEventsDir + "/ACME-2.jsonl": event("ACME-2", 3, "07:00", "todo", "[]"),
+	}, raw.BuildOptions{ReleaseRecord: record})
+	if slots := w.Issues["ACME-1"].Timeline.Slots; len(slots) != 1 || slots[0].Unknown || !slots[0].End.Equal(at(t, "10:01")) {
+		t.Fatalf("slots = %+v; want a known slot from the reach to 10:01", slots)
+	}
+	got, err := Run(w, Options{Admission: "legion-v20.42.5", Merge: "recorded", Priority: "rank", Seed: 1})
+	if err != nil {
+		t.Fatalf("Run: %v; want ACME-1 entered holding its known slot", err)
+	}
+	if slots := got.Issues["ACME-1"].Slots; len(slots) == 0 || !slots[0].Taken.Equal(at(t, "10:00")) {
+		t.Fatalf("slots = %+v; want ACME-1 holding its slot from the window's start", slots)
+	}
+}
+
+// ACME-1 stands in planning at the reach and holds the slot inferred from there under 958173da's
+// legion-v20.42.5, moves into implementing at 09:20, and waits on its open children from 10:30,
+// where the candidate builds are 9689e2c5 and e9be5bb3. Neither build's code has awaiting_children,
+// so neither answers whether a slot stays there: the move puts the record's build in doubt, the
+// reading stays unread, the slot from the reach is unknown, and a run refuses ACME-1.
+func TestARunRefusesAnIssueWhoseSlotMovesIntoAPhaseItsBuildsDoNotHave(t *testing.T) {
+	t.Parallel()
+	const v20 = "958173da0ea4cd03290a1964edf9eb92e6685200"
+	manifest := raw.RawManifest{
+		Format: raw.RawFormat, Project: "ACME", From: at(t, "10:00"), To: at(t, "12:00"),
+		Before: window.Duration(time.Hour), TickInterval: window.Duration(5 * time.Minute),
+		Parts: []raw.RawPart{{Start: at(t, "10:40"), Release: "legion-v20.42.5", Rule: "legion-v20.42.5", Commit: v20}},
+		Files: map[string]string{},
+	}
+	record := []raw.ReleaseSpan{
+		{From: at(t, "06:00"), To: at(t, "10:20"), Daemon: "running", Builds: []raw.ReleaseBuild{{Commit: v20}},
+			Evidence: []string{"synthetic deployment record"}},
+		{From: at(t, "10:20"), To: at(t, "10:40"), Daemon: "running", Builds: []raw.ReleaseBuild{{Commit: untagged9689}, {Commit: tagged19491}},
+			Evidence: []string{"synthetic deployment record"}},
+	}
+	w := buildNativeHandoverFixtureWith(t, manifest, map[string]string{
+		raw.RawLogFile: strings.Join([]string{
+			`{"time":"2001-03-05T10:40:00Z","level":"INFO","msg":"legion daemon started","project":"ACME","admissionCap":4}`,
+			`{"time":"2001-03-05T09:20:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"planning","to":"implementing","trigger":"planner_completed","status":"in_progress"}`,
+			`{"time":"2001-03-05T10:30:00Z","msg":"workflow: a parent waits on its open children","issue":"ACME-1","tree":"ACME-1","from":"implementing","holds":"implementing","children":"ACME-2"}`,
+			"",
+		}, "\n"),
+		raw.RawEventsDir + "/ACME-1.jsonl": `{"id":1,"seq":1,"issue_key":"ACME-1","project":"ACME","type":"issue.created","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T08:00:00Z","payload":{"status":"todo","parent":"","labels":["legion"],"changed":["status","labels"]}}` + "\n",
+	}, raw.BuildOptions{ReleaseRecord: record})
+	const unread = "build " + untagged9689 + " in force at 2001-03-05T10:30:00Z has no awaiting_children phase to answer whether a slot stays in awaiting_children"
+	if slots := w.Issues["ACME-1"].Timeline.Slots; len(slots) != 1 || !slots[0].Unknown || !strings.Contains(slots[0].Reason, unread) || !slots[0].End.Equal(at(t, "10:30")) {
+		t.Fatalf("slots = %+v; want an unknown slot from the reach to 10:30 for the phase neither build has", slots)
+	}
+	_, err := Run(w, Options{Admission: "legion-v20.42.5", Merge: "recorded", Priority: "rank", Seed: 1})
+	if err == nil || !strings.Contains(err.Error(), "incomplete input unplaced-slot ACME-1") || !strings.Contains(err.Error(), unread) {
+		t.Fatalf("Run: %v; want a refusal naming ACME-1's unknown slot and why", err)
+	}
+}
+
+// ACME-1's slot goes back at 09:00, it works in implementing from 09:05, its implementer's turn at
+// 09:10 shows a slot taken again, and from 09:15 it waits on the open ACME-2, a wait that stands at
+// the window's start. At 10:00 the record's candidate builds, 9542c6fb, which gives no slot back for
+// that wait, and 52b3cf5c, which does, answer differently whether the slot goes back for it, so
+// whether ACME-1 holds the slot it took again rests on an answer the reader cannot read: the slot is
+// unknown, the slot measures are withheld over it, and a run refuses ACME-1.
+func TestASlotWhoseWaitAtTheWindowsStartMeetsAnUnreadRuleIsUnknown(t *testing.T) {
+	t.Parallel()
+	const (
+		keepsThroughWaits = "9542c6fbbecd184ccee73523ab3defa39d6cf23a"
+		givesBackForWaits = "52b3cf5c002a2ac004ba7563b5004edba05c846e"
+	)
+	manifest := raw.RawManifest{
+		Format: raw.RawFormat, Project: "ACME", From: at(t, "10:00"), To: at(t, "12:00"),
+		Before: window.Duration(time.Hour), TickInterval: window.Duration(5 * time.Minute),
+		Parts: []raw.RawPart{{Start: at(t, "10:30"), Release: "legion-v20.42.5", Rule: "legion-v20.42.5", Commit: "958173da0ea4cd03290a1964edf9eb92e6685200"}},
+		Files: map[string]string{},
+	}
+	record := []raw.ReleaseSpan{
+		{From: at(t, "06:00"), To: at(t, "09:30"), Daemon: "running", Builds: []raw.ReleaseBuild{{Commit: keepsThroughWaits}},
+			Evidence: []string{"synthetic deployment record"}},
+		{From: at(t, "09:30"), To: at(t, "10:30"), Daemon: "running", Builds: []raw.ReleaseBuild{{Commit: keepsThroughWaits}, {Commit: givesBackForWaits}},
+			Evidence: []string{"synthetic deployment record"}},
+	}
+	event := func(key string, seq int, clock, status, blockedBy string) string {
+		return fmt.Sprintf(`{"id":%d,"seq":%d,"issue_key":%q,"project":"ACME","type":"issue.updated","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T%s:00Z","payload":{"key":%q,"project":"ACME","status":%q,"rank":"a0","priority":1,"labels":["legion"],"parent":"","blocked_by":%s,"changed":["status"]}}`,
+			seq, seq, key, clock, key, status, blockedBy) + "\n"
+	}
+	w := buildNativeHandoverFixtureWith(t, manifest, map[string]string{
+		raw.RawLogFile: strings.Join([]string{
+			`{"time":"2001-03-05T10:30:00Z","level":"INFO","msg":"legion daemon started","project":"ACME","admissionCap":4}`,
+			`{"time":"2001-03-05T08:30:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"admitted","to":"planning","trigger":"gate_opened","status":"in_progress"}`,
+			`{"time":"2001-03-05T08:40:00Z","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`,
+			`{"time":"2001-03-05T09:00:00Z","msg":"admission: slot released","issue":"ACME-1","slots":0,"cap":4}`,
+			`{"time":"2001-03-05T09:05:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"planning","to":"implementing","trigger":"planner_completed","status":"in_progress"}`,
+			`{"time":"2001-03-05T09:10:00Z","msg":"supervise: a turn started","claim":"legion-acme-acme-1-implementer","generation":1}`,
+			"",
+		}, "\n"),
+		raw.RawEventsDir + "/ACME-1.jsonl": event("ACME-1", 1, "08:00", "todo", "[]") + event("ACME-1", 2, "09:15", "in_progress", `["ACME-2"]`),
+		raw.RawEventsDir + "/ACME-2.jsonl": event("ACME-2", 3, "07:00", "todo", "[]"),
+	}, raw.BuildOptions{ReleaseRecord: record})
+	const unread = "candidate builds in force at 2001-03-05T10:00:00Z disagree on whether the slot goes back for a link wait"
+	if slots := w.Issues["ACME-1"].Timeline.Slots; !slices.ContainsFunc(slots, func(s window.SlotSpan) bool {
+		return s.Inferred && s.Unknown && strings.Contains(s.Reason, unread) && !s.Start.After(at(t, "10:00")) && (s.End.IsZero() || s.End.After(at(t, "10:00")))
+	}) {
+		t.Fatalf("slots = %+v; want an unknown slot standing at 10:00 for the rule unread there", slots)
+	}
+	card := Score(w)
+	slotMeasures := []string{"waitOnlyForSlot", "startedWithoutSlot", "pastReview", "priorityTaken", "waitingPods", "slotHours"}
+	if !slices.ContainsFunc(card.Incomplete, func(gap ProjectionGap) bool {
+		return gap.Input.Kind == window.UnplacedSlotInput && gap.Input.Subject == "ACME-1" && strings.Contains(gap.Input.Reason, unread) &&
+			gap.From.Equal(at(t, "10:00")) && slices.Equal(gap.Measures, slotMeasures)
+	}) {
+		t.Fatalf("incomplete = %+v; want the slot measures withheld from 10:00 for ACME-1's unknown slot", card.Incomplete)
+	}
+	_, err := Run(w, Options{Admission: "legion-v20.42.5", Merge: "recorded", Priority: "rank", Seed: 1})
+	if err == nil || !strings.Contains(err.Error(), "incomplete input unplaced-slot ACME-1") || !strings.Contains(err.Error(), unread) {
+		t.Fatalf("Run: %v; want a refusal naming ACME-1's unknown slot and why", err)
+	}
+}
+
+// A slot the reader cannot establish is neither a held slot nor a missing one. Where a candidate
+// build of the record has no frozen slot rule, every measure that reads slot holdings is withheld
 // over the time that slot covers, naming the reader's reason, and none of them is given as a number;
 // the flight is still measured. Under a record whose build keeps the slot, the same window gives
 // the slot-hours of the slot held from the reach and no slotless work.
@@ -1079,10 +1300,10 @@ func TestTheRecordWithholdsTheSlotMeasuresOfASlotTheReaderCannotEstablish(t *tes
 		t.Fatalf("known slot: slot-hours %v, slotless %v and %v, incomplete %+v; want 2, 0, 0 and none",
 			known.SlotHoursNoTurn, known.StartedWithoutSlot.Hours, known.WaitOnlyForSlot.Hours, known.Incomplete)
 	}
-	disputed := Score(unknownSlotWindow(t, untagged9689, tagged19491))
+	disputed := Score(unknownSlotWindow(t, untagged9689, noFrozenSlotRule))
 	slotMeasures := []string{"waitOnlyForSlot", "startedWithoutSlot", "pastReview", "priorityTaken", "waitingPods", "slotHours"}
 	if !slices.ContainsFunc(disputed.Incomplete, func(gap ProjectionGap) bool {
-		return gap.Input.Kind == "unplaced-slot" && gap.Input.Subject == "ACME-1" && strings.Contains(gap.Input.Reason, disputedSlots) &&
+		return gap.Input.Kind == "unplaced-slot" && gap.Input.Subject == "ACME-1" && strings.Contains(gap.Input.Reason, unreadSlots) &&
 			gap.From.Equal(at(t, "10:00")) && gap.To.Equal(at(t, "12:00")) && slices.Equal(gap.Measures, slotMeasures)
 	}) {
 		t.Fatalf("incomplete = %+v; want the slot measures withheld from 10:00 to 12:00 for ACME-1's unknown slot", disputed.Incomplete)
@@ -1123,8 +1344,8 @@ func TestARunRefusesAnIssueInFlightWhoseSlotTheReaderCannotEstablish(t *testing.
 	if slots := got.Issues["ACME-1"].Slots; len(slots) == 0 || !slots[0].Taken.Equal(at(t, "10:00")) {
 		t.Fatalf("slots = %+v; want ACME-1 holding its slot from the window's start", slots)
 	}
-	_, err = Run(unknownSlotWindow(t, untagged9689, tagged19491), opts)
-	if err == nil || !strings.Contains(err.Error(), "incomplete input unplaced-slot ACME-1") || !strings.Contains(err.Error(), disputedSlots) {
-		t.Fatalf("Run under the disputed slot: %v; want a refusal naming ACME-1's unknown slot and why", err)
+	_, err = Run(unknownSlotWindow(t, untagged9689, noFrozenSlotRule), opts)
+	if err == nil || !strings.Contains(err.Error(), "incomplete input unplaced-slot ACME-1") || !strings.Contains(err.Error(), unreadSlots) {
+		t.Fatalf("Run under the unread slot: %v; want a refusal naming ACME-1's unknown slot and why", err)
 	}
 }

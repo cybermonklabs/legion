@@ -233,7 +233,19 @@ body: |-
     Later physical work cannot replace an unestablished first-run anchor in filing or
     fresh-admission projections. Unknown flight denominators also withhold fitted load rates
     and dependent forecast signal readings, rather than fitting or comparing a fabricated zero.
-    A reach-inferred slot ends at a later merger-ready mark when the rule returns it there.
+    An inferred slot ends where the rule in force first gives it back, read in time order, before
+    the window's start as after it: at a move into a phase it keeps no slot in, at a merger's ready
+    mark the rule returns it at, or at a link, children or person wait the rule gives it back for.
+    Every frozen slot rule gives the slot back at a move into done. A build answers no question
+    about a phase its code does not have, so before the first part a move into or out of such a
+    phase, awaiting_children among them, leaves the slot reading or the start unread. A slot
+    inferred at the window's start that a ready mark or wait gave back before it stands again from
+    that visit's or wait's end where a worker's turn after it shows a take; the rule at that start
+    is read only where a wait some rule gives the slot back for stands there, a rule the checks of
+    whether and from when the slot stands cannot read makes it unknown, and a rule read only before
+    an earlier give-back, before a give-back at the reach, or to find where a slot that does not
+    stand would start, is no unreadable input. A slot inferred after a release for a wait was taken
+    again before that turn, so before the window's start, and the line wait stays measured.
     Observed turns belong only to the run containing their original start, even across a reopen.
     Reading git wants still validates each gathered daemon source and its manifest digest.
     Before the log reach, `build` reads Dispatch leaves and re-entries under the source commits
@@ -291,17 +303,25 @@ body: |-
     whose writer defines them as the issue's run, adoption among them; hand-over and orphan lines
     number nothing. No line's absence proves anything, and a line also in the gate or phase carry
     is read once. Every instant before the window's first part reads its build from the release
-    record, never from the first part extended back: the slot rule, check role, stored-tree path
-    and start rule all read it, a record build's slot rule is the frozen rule that reads its
-    admission code (untagged 9689e2c5 its own), and where no build can be read each such reading
-    is an unreadable input, a work start keeping its segment with its start unread. A slot some
+    record, never from the first part extended back: each question there, the slot rule, check
+    role, stored-tree path and start, goes to every candidate build the record names, and is read
+    only where the reader holds each build's rule, each build's code has the phase asked about, and
+    all give the same answer, whatever their whole rules; the window's `agreedReadings` counts the
+    readings two or more builds decided so. A record build's slot rule is the frozen rule that
+    reads its admission code: untagged 9689e2c5 its own, which eleven untagged builds with its slot
+    code share; four untagged builds, e614c109 among them, keep the slot in every phase they have
+    but done; 356d642d and 8298fc71 have none. A question whose input is a reading the reader could
+    not read stays unread, and where no build can be read each such reading is an unreadable
+    input, a work start keeping its segment with its start unread. A slot some
     rule would infer there stays an `unknown` slot span with an `unplaced-slot` input until a rule
-    the reader reads gives it back or a slot line, leave or move into done ends it, and none is
-    kept where a later slot line grants one before that give-back. It is no held slot and no
-    missing one, so the score withholds every measure that reads slot holdings over its time, a
-    run that enters its issue with it standing refuses, and the work it would start
-    keeps its segment, its start unread. The collector's work reader reads no release record, so
-    it keeps every stretch end `build` reads and may merge a head no run reads.
+    the reader reads gives it back or a slot line, leave or move into done ends it, a rule needed
+    only after that give-back being no input, and none is kept where a later slot line grants one
+    before that give-back. It is no held slot and no missing one, so the score withholds every
+    measure that reads slot holdings over its time, and the line wait where it stands between a
+    release for a wait and a slot line at or after the window's start that takes one again; a run
+    that enters its issue with it standing refuses, and the work it would start keeps its segment,
+    its start unread. The collector's work reader reads no release record, so it keeps every
+    stretch end `build` reads and may merge a head no run reads.
 time: 2026-12-02T12:18:18.246887294Z
 custom:
     Issue: pr6735

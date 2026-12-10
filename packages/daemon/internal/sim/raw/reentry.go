@@ -109,7 +109,9 @@ func validateReleaseRecord(spans []ReleaseSpan) error {
 // the phases its run stands in only after its start, and opens those its move
 // out of admitted starts its run in, planning where none are named (startRule).
 // slot: the frozen slot rule that reads its admission code, nil where none is
-// established (ruleAt).
+// established (slotCandidatesAt). phases: the phase list of its code, about
+// each of which alone its slot and start rules answer a question
+// (slotReading.ask, provesStartAt).
 type historicalRule struct {
 	slotLiveness   bool
 	snapshotUnread bool
@@ -118,6 +120,7 @@ type historicalRule struct {
 	started        []Phase
 	opens          []Phase
 	slot           *ruleSpec
+	phases         []Phase
 }
 
 // startRule is what a build's own moves say of its run's start: its run stands in each phase of
@@ -144,14 +147,6 @@ func (rule historicalRule) startRule() startRule {
 		return startRule{started: rule.started, opens: historicalOpens}
 	}
 	return startRule{started: rule.started, opens: rule.opens}
-}
-
-// and is what r and o both say: a move proves the start only where every candidate build says so.
-func (r startRule) and(o startRule) startRule {
-	both := func(a, b []Phase) []Phase {
-		return slices.DeleteFunc(slices.Clone(a), func(p Phase) bool { return !slices.Contains(b, p) })
-	}
-	return startRule{started: both(r.started, o.started), opens: both(r.opens, o.opens)}
 }
 
 // or is what r or o says: a move proves the start where some build says so.
@@ -187,6 +182,31 @@ var (
 	startedWithMergeWait       = append(slices.Clone(phaseOrder), PhaseAwaitingMerge)
 	startedWithProductionCheck = []Phase{PhasePlanning, PhaseImplementing, PhaseTesting, PhaseReviewing, PhaseRetro, PhaseMerging,
 		PhaseAwaitingMerge, "production_check"}
+)
+
+// The phase list of each read build's code (the const block of phase/phase.go at the commit). A
+// build answers no question about a phase its code does not have, neither its frozen slot rule
+// (slotReading.ask) nor its start rule (provesStartAt), so a reading of one stays unread: a recorded
+// move into or out of such a phase puts the record's build in doubt. No read build has
+// awaiting_children or step, which only HEAD names.
+//   - phasesWithMergeWait: admitted, awaiting_person, planning through merging, awaiting_merge, done
+//     and held, at e9be5bb3 (:11-30), 9542c6fb (:16-35), 9689e2c5, a4afc224, e54a89b1, 99675809 and
+//     d44d3a69 (:11-28), and d9aee5bf, 39b51494, b0cc910f, d86f8de8, 8109a38d, 571f729b and
+//     cc5dd886 (:9-26);
+//   - phasesWithoutMergeWait: the same but awaiting_merge, at 52b3cf5c, 958173da, bafd3618 and
+//     2d3d7333 (:16-34);
+//   - phasesWithoutPerson: phasesWithMergeWait but awaiting_person, at 59214edf, 7d025708,
+//     3bab1a8a, 356d642d and 8298fc71 (:9-21);
+//   - phasesWithProductionCheck: admitted, planning, implementing, testing, reviewing, retro,
+//     merging, awaiting_merge, production_check, done and held, at e614c109 (:9-21), which has no
+//     awaiting_person and no accepting.
+var (
+	phasesWithMergeWait = []Phase{PhaseAdmitted, PhaseAwaitingPerson, PhasePlanning, PhaseImplementing, PhaseTesting,
+		PhaseReviewing, PhaseAccepting, PhaseRetro, PhaseMerging, PhaseAwaitingMerge, PhaseDone, PhaseHeld}
+	phasesWithoutMergeWait    = slices.DeleteFunc(slices.Clone(phasesWithMergeWait), func(p Phase) bool { return p == PhaseAwaitingMerge })
+	phasesWithoutPerson       = slices.DeleteFunc(slices.Clone(phasesWithMergeWait), func(p Phase) bool { return p == PhaseAwaitingPerson })
+	phasesWithProductionCheck = []Phase{PhaseAdmitted, PhasePlanning, PhaseImplementing, PhaseTesting, PhaseReviewing, PhaseRetro,
+		PhaseMerging, PhaseAwaitingMerge, "production_check", PhaseDone, PhaseHeld}
 )
 
 // headStarted is main's: HEAD marks a run started at arrive's move out of admitted
@@ -250,36 +270,58 @@ var releaseCommits = map[string]string{
 // :1606 at bafd3618, over blockers/blockers.go:329 waitsOf), a root awaiting a
 // person keeping it; PhaseKeepsSlot, KeepsSlot, NeedsSlot, releaseSlots,
 // releaseSlotsForWaits and waitsOf are byte-identical across the four. 9689e2c5
-// keeps its own (keptUntilDone).
+// keeps its own (keptUntilDone), and so do the eleven untagged builds a4afc224,
+// e54a89b1, 99675809, d44d3a69, d9aee5bf, 39b51494, b0cc910f, d86f8de8,
+// 8109a38d, 571f729b and cc5dd886, whose slot code is 9689e2c5's. Apply's first
+// statement releases the returned slots (admit/admit.go:104 at a4afc224, :103 at
+// d9aee5bf); releaseReturnedSlots, releaseInactiveSlots (releasesSlot or
+// record.OutOfWorkflow), releasesSlot (Phase == phase.Done or AwaitingPerson())
+// and releaseSlots are admit/admit.go:1006-1008,1010-1014,1016-1018,1030-1049 at
+// a4afc224, 99675809 and d44d3a69; :1035-1037,1039-1043,1045-1047,1059-1078 at
+// e54a89b1 and 9689e2c5; :955-957,959-963,965-967,979-998 at d9aee5bf,
+// 39b51494, b0cc910f and d86f8de8; :953-955,957-961,963-965,977-996 at 8109a38d,
+// 571f729b and cc5dd886, with equal bodies at all twelve. AwaitingPerson is a
+// root in awaiting_person with an Awaiting record (record/record.go:227 at
+// a4afc224, the same body at the others). releaseSlots is the one caller of
+// ReleaseSlot (admit/admit.go:1041 at a4afc224), and none of the twelve has
+// releaseSlotsForWaits, waitsOf, KeepsSlot, NeedsSlot or PhaseKeepsSlot, so no
+// link wait, children wait or ready mark gives a slot back. e614c109, 59214edf,
+// 7d025708 and 3bab1a8a keep theirs (keptToDone): Apply's first statement
+// releases the done slots (admit/admit.go:86), and releaseDoneSlots (Phase ==
+// phase.Done) and releaseInactiveSlots (that or record.OutOfWorkflow) call
+// releaseSlots, admit/admit.go:692-694,696-700,705-737 at e614c109, 59214edf and
+// 7d025708 and :695-697,699-703,708-740 at 3bab1a8a, equal bodies at all four;
+// none of the four names awaiting_person, awaiting_children or a wait release.
+// Each rule answers only about the phases of its own build (phases).
 var historicalReleases = map[string]historicalRule{
 	// dispatchIssue/sessionStatusWrite/ReenterChild: workflow/engine.go:247-272,
 	// 287-327,448-482; leave: workflow/linger.go:51-95; applyObservation,
 	// readmittable,readmit: admit/admit.go:753-796,897-899,925-975;
 	// Adopt: workflow/adopt.go:115-164.
-	"e9be5bb3107353332a0e10aa504a1638e8be8448": {checkRole: "tester", started: startedWithMergeWait, slot: &keptToReadyMark},
+	"e9be5bb3107353332a0e10aa504a1638e8be8448": {checkRole: "tester", started: startedWithMergeWait, slot: &keptToReadyMark, phases: phasesWithMergeWait},
 	// Same admission/leave rules; dispatchIssue/sessionStatusWrite/ReenterChild:
 	// workflow/engine.go:273-298,313-353,474-508; Adopt: workflow/adopt.go:115-164.
-	"9542c6fbbecd184ccee73523ab3defa39d6cf23a": {checkRole: "tester", started: startedWithMergeWait, slot: &keptToReadyMark},
+	"9542c6fbbecd184ccee73523ab3defa39d6cf23a": {checkRole: "tester", started: startedWithMergeWait, slot: &keptToReadyMark, phases: phasesWithMergeWait},
 	// dispatchIssue/sessionStatusWrite/ReenterChild: workflow/engine.go:404-438,
 	// 498-538,678-707; leave: workflow/linger.go:63-105; applyObservation,
 	// orphan,readmit: admit/admit.go:1107-1150,1186-1201,1273-1322;
 	// Readmittable: record/record.go:2077-2079; moveIntoTree: workflow/adopt.go:254-275.
-	"52b3cf5c002a2ac004ba7563b5004edba05c846e": {checkRole: "tester", started: startedInOrder, slot: &keptThroughReview},
+	"52b3cf5c002a2ac004ba7563b5004edba05c846e": {checkRole: "tester", started: startedInOrder, slot: &keptThroughReview, phases: phasesWithoutMergeWait},
 	// dispatchIssue/sessionStatusWrite/ReenterChild: workflow/engine.go:411-445,
 	// 505-545,700-734; leave: workflow/linger.go:65-99; applyObservation,
 	// orphan,readmit: admit/admit.go:1139-1182,1218-1233,1305-1354;
 	// Readmittable: record/record.go:2235-2237; moveIntoTree: workflow/adopt.go:255-276.
-	"958173da0ea4cd03290a1964edf9eb92e6685200": {checkRole: "tester", started: startedInOrder, slot: &keptThroughReview},
+	"958173da0ea4cd03290a1964edf9eb92e6685200": {checkRole: "tester", started: startedInOrder, slot: &keptThroughReview, phases: phasesWithoutMergeWait},
 	// dispatchIssue/sessionStatusWrite/ReenterChild: workflow/engine.go:433-467,
 	// 527-567,722-755; leave: workflow/linger.go:70-107; applyObservation,
 	// orphan,readmit: admit/admit.go:1147-1190,1226-1241,1313-1362;
 	// Readmittable: record/record.go:2537-2539; moveIntoTree: workflow/adopt.go:255-276.
-	"bafd3618eb58722419c77f34174c1b77525c891b": {checkRole: "tester", started: startedInOrder, slot: &keptThroughReview},
+	"bafd3618eb58722419c77f34174c1b77525c891b": {checkRole: "tester", started: startedInOrder, slot: &keptThroughReview, phases: phasesWithoutMergeWait},
 	// dispatchIssue/sessionStatusWrite/ReenterChild: workflow/engine.go:438-472,
 	// 532-572,727-760; leave: workflow/linger.go:70-107; applyObservation,
 	// orphan,readmit: admit/admit.go:1155-1198,1234-1249,1321-1370;
 	// Readmittable: record/record.go:2554-2556; moveIntoTree: workflow/adopt.go:255-276.
-	"2d3d73331b16e133ba445a8d79097122fce38cec": {checkRole: "tester", started: startedInOrder, slot: &keptThroughReview},
+	"2d3d73331b16e133ba445a8d79097122fce38cec": {checkRole: "tester", started: startedInOrder, slot: &keptThroughReview, phases: phasesWithoutMergeWait},
 	// Untagged a4afc224: dispatchIssue: workflow/engine.go:202-255,
 	// applyObservation: admit/admit.go:726-770, readmittable :870-872,
 	// recordChild: workflow/engine.go:384-393 and putNewRoot: admit/admit.go:548-593
@@ -288,39 +330,39 @@ var historicalReleases = map[string]historicalRule{
 	// workflow/linger.go:45-124; Adopt: workflow/adopt.go:115-152;
 	// orphan/readmit/applySummary: admit/admit.go:805-821,898-1002,605-720;
 	// TreeLive: record/project.go:113-128 uses slots, unlike e9be5bb :979-991.
-	"a4afc2242b0c126fe578487d9f277bc9fdf4b7cf": {slotLiveness: true, checkRole: "implementer", started: startedWithMergeWait},
+	"a4afc2242b0c126fe578487d9f277bc9fdf4b7cf": {slotLiveness: true, checkRole: "implementer", started: startedWithMergeWait, slot: &keptUntilDone, phases: phasesWithMergeWait},
 	// e54a89b1 and 9689e2c5 have the same dispatchIssue, applyObservation,
 	// readmittable, recordChild and putNewRoot bodies as e9be5bb. Their own
 	// workflow/engine.go sessionStatusWrite:265-292, ReenterChild:425-460,
 	// enterChild:475-500; linger.go leave:45-124; admit/admit.go
 	// orphan:805-821, readmit:898-1005, applySummary:605-720; record/project.go
 	// TreeLive:113-128 were read at each commit. Adopt: workflow/adopt.go:115-166.
-	"e54a89b1463084ef27492ced2b7266734d94b5df": {slotLiveness: true, checkRole: "implementer", started: startedWithMergeWait},
-	"9689e2c547a23abe6d5794ef46c7630a639e5db8": {slotLiveness: true, checkRole: "implementer", started: startedWithMergeWait, slot: &keptUntilDone},
+	"e54a89b1463084ef27492ced2b7266734d94b5df": {slotLiveness: true, checkRole: "implementer", started: startedWithMergeWait, slot: &keptUntilDone, phases: phasesWithMergeWait},
+	"9689e2c547a23abe6d5794ef46c7630a639e5db8": {slotLiveness: true, checkRole: "implementer", started: startedWithMergeWait, slot: &keptUntilDone, phases: phasesWithMergeWait},
 	// 99675809 and d44d3a69: dispatchIssue, sessionStatusWrite, ReenterChild,
 	// recordChild, recordChildUnderLiveTree, admittedRoot (workflow/engine.go),
 	// leave (linger.go), Adopt (adopt.go), applyObservation, readmit, orphan,
 	// readmittable, putNewRoot, applySummary (admit/admit.go) and TreeLive
 	// (record/project.go) are byte-identical to a4afc224 at each commit.
-	"9967580954fccdda71ede037f543f3faf3c32b9f": {slotLiveness: true, checkRole: "implementer", started: startedWithMergeWait},
-	"d44d3a691f2d19782a20360e38b06b7a5ebdee1e": {slotLiveness: true, checkRole: "implementer", started: startedWithMergeWait},
+	"9967580954fccdda71ede037f543f3faf3c32b9f": {slotLiveness: true, checkRole: "implementer", started: startedWithMergeWait, slot: &keptUntilDone, phases: phasesWithMergeWait},
+	"d44d3a691f2d19782a20360e38b06b7a5ebdee1e": {slotLiveness: true, checkRole: "implementer", started: startedWithMergeWait, slot: &keptUntilDone, phases: phasesWithMergeWait},
 	// d9aee5bf, 39b51494, b0cc910f, d86f8de8: every function above but
 	// applySummary is byte-identical to a4afc224 (engine.go dispatchIssue at
 	// :190, ReenterChild :415; admit.go applyObservation :675, readmit :847;
 	// project.go TreeLive :113). Their applySummary (:564) was not read.
-	"d9aee5bf6fcf3cbfebe1addac95b285604203880": {slotLiveness: true, snapshotUnread: true, checkRole: "implementer", started: startedWithMergeWait},
-	"39b51494224f905493bf1c20e50be8b6f8fc024e": {slotLiveness: true, snapshotUnread: true, checkRole: "implementer", started: startedWithMergeWait},
-	"b0cc910f5489a58db3ccab7f644fa8572a6fc2d4": {slotLiveness: true, snapshotUnread: true, checkRole: "implementer", started: startedWithMergeWait},
-	"d86f8de845637d2edaecb730b45210274bacfd8f": {slotLiveness: true, snapshotUnread: true, checkRole: "implementer", started: startedWithMergeWait},
+	"d9aee5bf6fcf3cbfebe1addac95b285604203880": {slotLiveness: true, snapshotUnread: true, checkRole: "implementer", started: startedWithMergeWait, slot: &keptUntilDone, phases: phasesWithMergeWait},
+	"39b51494224f905493bf1c20e50be8b6f8fc024e": {slotLiveness: true, snapshotUnread: true, checkRole: "implementer", started: startedWithMergeWait, slot: &keptUntilDone, phases: phasesWithMergeWait},
+	"b0cc910f5489a58db3ccab7f644fa8572a6fc2d4": {slotLiveness: true, snapshotUnread: true, checkRole: "implementer", started: startedWithMergeWait, slot: &keptUntilDone, phases: phasesWithMergeWait},
+	"d86f8de845637d2edaecb730b45210274bacfd8f": {slotLiveness: true, snapshotUnread: true, checkRole: "implementer", started: startedWithMergeWait, slot: &keptUntilDone, phases: phasesWithMergeWait},
 	// 8109a38d: as d9aee5bf, except TreeLive (record/project.go:111-131),
 	// read here: a slot, LiveRoots' line (:87-105, :144-161), a person wait,
 	// never a lingering root; the same rule as a4afc224's :113-128.
-	"8109a38d3250996bc4e883c37ddd5a76f421360d": {slotLiveness: true, snapshotUnread: true, checkRole: "implementer", started: startedWithMergeWait},
+	"8109a38d3250996bc4e883c37ddd5a76f421360d": {slotLiveness: true, snapshotUnread: true, checkRole: "implementer", started: startedWithMergeWait, slot: &keptUntilDone, phases: phasesWithMergeWait},
 	// 571f729b and cc5dd886: as 8109a38d, except ReenterChild
 	// (workflow/engine.go:415-467), read here: the same TreeLive check and
 	// next := child.Generation + 1 through enterChild; it adds claim suspends.
-	"571f729be5e11f625281fa8a9e076f29adfb855c": {slotLiveness: true, snapshotUnread: true, checkRole: "implementer", started: startedWithMergeWait},
-	"cc5dd886504705c6f6fc0d32b515187bd945fecd": {slotLiveness: true, snapshotUnread: true, checkRole: "implementer", started: startedWithMergeWait},
+	"571f729be5e11f625281fa8a9e076f29adfb855c": {slotLiveness: true, snapshotUnread: true, checkRole: "implementer", started: startedWithMergeWait, slot: &keptUntilDone, phases: phasesWithMergeWait},
+	"cc5dd886504705c6f6fc0d32b515187bd945fecd": {slotLiveness: true, snapshotUnread: true, checkRole: "implementer", started: startedWithMergeWait, slot: &keptUntilDone, phases: phasesWithMergeWait},
 	// e614c109 (v13.17.0): recordChild, recordChildUnderLiveTree, admittedRoot
 	// (workflow/engine.go:308-317,286-303,273-282), orphan and readmittable
 	// (admit/admit.go:541-557,595-597) are byte-identical to a4afc224's. Read
@@ -337,7 +379,7 @@ var historicalReleases = map[string]historicalRule{
 	// and records no tree it left: record/record.go has no HandedOverFrom, which
 	// every later read build's readmit writes (a4afc224 admit/admit.go:926,
 	// v20.42.5 :1333, v22.14.1 :1341).
-	"e614c109000b3bf0239611d341fa3a0d5175ced7": {slotLiveness: true, snapshotUnread: true, noFormerTree: true, started: startedWithProductionCheck},
+	"e614c109000b3bf0239611d341fa3a0d5175ced7": {slotLiveness: true, snapshotUnread: true, noFormerTree: true, started: startedWithProductionCheck, slot: &keptToDone, phases: phasesWithProductionCheck},
 	// 59214edf and 7d025708: dispatchIssue, sessionStatusWrite, recordChild,
 	// recordChildUnderLiveTree, admittedRoot, enterChild (workflow/engine.go:
 	// 160-210,221-247,332-341,310-327,297-306,413-429), putNewRoot,
@@ -351,8 +393,8 @@ var historicalReleases = map[string]historicalRule{
 	// releaseUnslotted :885-909, whose LeaveUnslotted, linger.go:153-158,
 	// lingers an unslotted root). Their readmit and record/record.go hold no
 	// HandedOverFrom, as e614c109's.
-	"59214edf47fc9d450657d7247736e856c4c2b0c5": {slotLiveness: true, snapshotUnread: true, noFormerTree: true, checkRole: "implementer", started: startedWithMergeWait},
-	"7d025708ed70fbd9727c8be898de46878a6e267a": {slotLiveness: true, snapshotUnread: true, noFormerTree: true, checkRole: "implementer", started: startedWithMergeWait},
+	"59214edf47fc9d450657d7247736e856c4c2b0c5": {slotLiveness: true, snapshotUnread: true, noFormerTree: true, checkRole: "implementer", started: startedWithMergeWait, slot: &keptToDone, phases: phasesWithoutPerson},
+	"7d025708ed70fbd9727c8be898de46878a6e267a": {slotLiveness: true, snapshotUnread: true, noFormerTree: true, checkRole: "implementer", started: startedWithMergeWait, slot: &keptToDone, phases: phasesWithoutPerson},
 	// 3bab1a8a: as 7d025708 at the same workflow/engine.go and linger.go lines;
 	// its admit/admit.go functions are 7d025708's three lines down (putNewRoot
 	// :337-379, applySummary :389-467 with the note's branch at :395-404,
@@ -366,9 +408,9 @@ var historicalReleases = map[string]historicalRule{
 	// 7d025708's; 8298fc71's drops IssueSuspend's Release, and a4afc224's
 	// :45-124 only adds untellUnresumedChanges before it. Their readmit (:620-693)
 	// and record/record.go hold no HandedOverFrom, as e614c109's.
-	"3bab1a8a7381af585e5a0a54f2fbe0a9851d564e": {slotLiveness: true, snapshotUnread: true, noFormerTree: true, checkRole: "implementer", started: startedWithMergeWait},
-	"356d642dfea1e65c556633e8d7ce95d927739820": {slotLiveness: true, snapshotUnread: true, noFormerTree: true, checkRole: "implementer", started: startedWithMergeWait},
-	"8298fc7103233dade49e90a1a2ecc1ac920be64f": {slotLiveness: true, snapshotUnread: true, noFormerTree: true, checkRole: "implementer", started: startedWithMergeWait},
+	"3bab1a8a7381af585e5a0a54f2fbe0a9851d564e": {slotLiveness: true, snapshotUnread: true, noFormerTree: true, checkRole: "implementer", started: startedWithMergeWait, slot: &keptToDone, phases: phasesWithoutPerson},
+	"356d642dfea1e65c556633e8d7ce95d927739820": {slotLiveness: true, snapshotUnread: true, noFormerTree: true, checkRole: "implementer", started: startedWithMergeWait, phases: phasesWithoutPerson},
+	"8298fc7103233dade49e90a1a2ecc1ac920be64f": {slotLiveness: true, snapshotUnread: true, noFormerTree: true, checkRole: "implementer", started: startedWithMergeWait, phases: phasesWithoutPerson},
 }
 
 type historicalEvent struct {
@@ -435,6 +477,8 @@ type reentryHistory struct {
 	settled        map[historicalEvent]bool
 	unsettled      map[historicalEvent]string
 	unappliedLeave map[leaveRef]bool
+	// agreed is each reading two or more candidate builds decided by agreeing on its answer (agree).
+	agreed map[agreedReading]bool
 }
 
 func newReentryHistory(m RawManifest, parts []window.Part, events map[string][]readEvent, lines, carried []LogLine, slots []carriedSlot, phases []PhaseChanged, carry historyCarry, spans []ReleaseSpan) *reentryHistory {
@@ -444,7 +488,8 @@ func newReentryHistory(m RawManifest, parts []window.Part, events map[string][]r
 		activity: make(map[string][]nativeActivity), carriedPhases: make(map[string][]time.Time),
 		leaves: make(map[string][]LeftWorkflow), closed: make(map[string]bool), uncertain: make(map[string][]time.Time),
 		numbers: make(map[entryRef]nativeRunNumber), edges: make(map[moveRef]bool), scoped: make(map[string]bool),
-		settled: make(map[historicalEvent]bool), unsettled: make(map[historicalEvent]string), unappliedLeave: make(map[leaveRef]bool)}
+		settled: make(map[historicalEvent]bool), unsettled: make(map[historicalEvent]string), unappliedLeave: make(map[leaveRef]bool),
+		agreed: make(map[agreedReading]bool)}
 	for key := range carry.scoped {
 		if len(events[key]) > 0 {
 			h.scoped[key] = true
@@ -1113,8 +1158,9 @@ type buildInForce struct {
 // reach or inside it, is read from the release record's candidate builds (recordedBuildsAt): the
 // first part is never extended back. From the first part on, the part in force names the build:
 // its commit where the table reads it, else its release's tag (releaseCommits), else HEAD
-// (mainRule) where its rule is `main`, with or without `+` parameters. checkRoleAt, startRuleAt,
-// membershipRuleAt and ruleAt all read the build in force here.
+// (mainRule) where its rule is `main`, with or without `+` parameters. checkRoleAt, provesStartAt,
+// membershipRuleAt and slotCandidatesAt all read the build in force here, each posing its own
+// question to every candidate build.
 func (h *reentryHistory) inForceAt(at time.Time) ([]buildInForce, *window.Part, string) {
 	if at.Before(h.parts[0].From) {
 		builds, reason := h.recordedBuildsAt(at)
@@ -1175,22 +1221,66 @@ func (h *reentryHistory) checkRoleAt(at time.Time) (Role, string) {
 			return "", "candidate builds disagree on the production check's role: " + inForceNames(builds)
 		}
 	}
+	h.agree("", at, "the production check's role", len(builds))
 	return builds[0].rule.checkRole, ""
 }
 
-// startRuleAt is the startRule of the build in force at at (inForceAt), what every candidate
-// build says, and why none can be read, "" where it can. A rule that cannot be read is empty and
-// proves nothing.
-func (h *reentryHistory) startRuleAt(at time.Time) (startRule, string) {
-	builds, _, reason := h.inForceAt(at)
+// provesStartAt says whether a native move from from to to at at proves that its run had started,
+// under every build in force there (inForceAt), and why that cannot be read, "" where it can: no
+// release recorded in force, an unread build, or the builds' own answers (startAnswer). An answer
+// two or more builds agreed on is a reading decided by agreement.
+func (h *reentryHistory) provesStartAt(at time.Time, from, to Phase) (bool, string) {
+	builds, part, reason := h.inForceAt(at)
 	if reason != "" {
-		return startRule{}, reason
+		return false, reason
 	}
-	rule := builds[0].rule.startRule()
+	proves, what, reason := startAnswer(builds, part == nil, at, from, to)
+	if reason == "" {
+		h.agree("", at, what, len(builds))
+	}
+	return proves, reason
+}
+
+// startAnswer is what builds, in force at at, answer to whether a move from from to to proves its
+// run had started (startRule.provesStart), the question asked, and why the answer cannot be read, ""
+// where it can: before the first part (candidates), a build whose code has no phase the question
+// asks about (historicalRule.phases: to for a move out of admitted that names it, else from), or
+// builds whose start rules give different answers to that question. Their whole start rules need not
+// agree. A part's boot line names its build, as for a slot reading (slotCandidatesAt), so its phase
+// list is not asked.
+func startAnswer(builds []buildInForce, candidates bool, at time.Time, from, to Phase) (bool, string, string) {
+	what, asked := "whether leaving "+string(from)+" shows its run started", from
+	if from == PhaseAdmitted && to != "" {
+		what, asked = "whether a move from admitted to "+string(to)+" starts its run", to
+	}
+	for _, build := range builds {
+		if candidates && !slices.Contains(build.rule.phases, asked) {
+			return false, what, "build " + build.name + " in force at " + at.Format(time.RFC3339Nano) + " has no " + string(asked) + " phase to answer " + what
+		}
+	}
+	proves := builds[0].rule.startRule().provesStart(from, to)
 	for _, build := range builds[1:] {
-		rule = rule.and(build.rule.startRule())
+		if build.rule.startRule().provesStart(from, to) != proves {
+			return false, what, "candidate builds in force at " + at.Format(time.RFC3339Nano) + " disagree on " + what + ": " + inForceNames(builds)
+		}
 	}
-	return rule, ""
+	return proves, what, ""
+}
+
+// agreedReading is one reading two or more candidate builds decided by agreeing on its answer: the
+// issue it reads, "" for one of no issue, its instant, and what it asks.
+type agreedReading struct {
+	issue string
+	at    time.Time
+	what  string
+}
+
+// agree records a reading of issue at at that asks what, where candidates builds, two or more,
+// gave it the same answer (window.Window.AgreedReadings counts each once).
+func (h *reentryHistory) agree(issue string, at time.Time, what string, candidates int) {
+	if candidates > 1 {
+		h.agreed[agreedReading{issue: issue, at: at, what: what}] = true
+	}
 }
 
 func (b *traceBuilder) historicalTreeLive(key string, at time.Time, rule historicalRule) (bool, bool) {
@@ -2070,5 +2160,6 @@ func (b *traceBuilder) membershipRuleAt(at time.Time) (historicalRule, string) {
 			return historicalRule{}, "candidate builds disagree on the stored-tree record path: " + inForceNames(builds)
 		}
 	}
+	b.history.agree("", at, "the stored-tree record path", len(builds))
 	return rule, ""
 }

@@ -764,7 +764,8 @@ Fields inside a span and its builds are checked strictly.
 Spans are half-open, ordered and non-overlapping.
 Only a full source commit selects a read transition table; a tag or image is descriptive.
 A running span with no builds, an uncovered instant or an unread build leaves the release unknown.
-All candidate builds must agree on the transition.
+Where the record names more than one candidate build, a reading is read only where the reader holds each build's rule, each build's code has the phase the question asks about, and all give the same answer to that question; their whole rules need not match.
+The window's `agreedReadings` counts the readings two or more candidate builds decided this way, each once.
 A stopped span instead sets `"daemon": "stopped"` and `"catchUp": "replay"`, `"snapshot"` or `"unknown"`.
 Replay applies its events in order at the next running span's start, under that span's builds; a snapshot applies only the final issue observation there.
 An unknown catch-up path remains incomplete, and so does a snapshot under a build whose boot-listing path was not read or is not modelled.
@@ -774,13 +775,25 @@ The record changes no window part, manifest or saved event.
 Without the record, historical releases remain unknown; the first window part is never extended backward to fill them.
 
 Every instant before the window's first part, before the reach or inside it, reads its build from the record, and every instant from the first part on reads the part in force: its commit where the reader reads it, else its release's tag, else HEAD where its rule is `main`, with or without parameters.
-The production check's role, the stored-tree record path and the start rule read that one build.
-From the first part on, the slot rule is the part's own rule; before it, it is the frozen rule that reads the record build's admission code: 9542c6fb and e9be5bb3 under `legion-v19.57.3`, 52b3cf5c and 958173da under `legion-v20.42.5`, and bafd3618 and 2d3d7333 under `legion-v22.14.1`.
+Before the first part, each question the reader asks, the production check's role, the stored-tree record path, whether a move shows that a run had started, and each slot question, goes to every build the record names in force there, with the same inputs.
+From the first part on, the slot rule is the part's own rule; before it, each build's frozen rule reads its admission code: 9542c6fb and e9be5bb3 under `legion-v19.57.3`, 52b3cf5c and 958173da under `legion-v20.42.5`, and bafd3618 and 2d3d7333 under `legion-v22.14.1`.
 Untagged 9689e2c5 keeps its own rule: the slot stays in every phase but `done`, the merger's ready mark and a link or children wait give nothing back, and a root gives its slot back while it waits on a person.
-Where no build can be read, from a missing span, an unknown or stopped daemon, an unread build, a build no frozen slot rule reads, or candidate builds that disagree, each reading that needs it is an unreadable input naming the instant and why.
-A slot the reader would infer there under some rule is kept as a slot span marked `unknown`, with that reason and an `unplaced-slot` input, from where the slot would start until a rule the reader reads, or every rule, gives it back, or the issue's next slot line, leave or move into `done`, whichever comes first.
+The untagged a4afc224, e54a89b1, 99675809, d44d3a69, d9aee5bf, 39b51494, b0cc910f, d86f8de8, 8109a38d, 571f729b and cc5dd886 have 9689e2c5's slot code, so they keep the same rule.
+The untagged e614c109, 59214edf, 7d025708 and 3bab1a8a keep the slot in every phase they have but `done`, and give it back only at `done` or at a leave.
+The untagged 356d642d and 8298fc71 have no frozen slot rule.
+A build answers no question about a phase its code does not have.
+No read build has `awaiting_children` or `step`; 52b3cf5c, 958173da, bafd3618 and 2d3d7333 have no `awaiting_merge`; e614c109 has no `accepting`; and e614c109, 59214edf, 7d025708, 3bab1a8a, 356d642d and 8298fc71 have no `awaiting_person`.
+So before the first part, a move into or out of such a phase under such a build leaves the slot reading or the start unread, naming the phase and the build: the record's build there is in doubt.
+A slot the reader infers where no slot line names one ends where the rule in force first gives it back, read in time order, before the window's start as after it: at a move into a phase the rule keeps no slot in, at a merger's ready mark the rule gives it back at, or at a link, children or person wait the rule gives it back for.
+Every frozen slot rule gives the slot back at a move into `done`, and from the first part on every rule also gives it back at a move into `awaiting_children`.
+A reading whose input is a reading the reader could not read stays unread too: a link wait in a stretch of flight whose start the reader could not read gives no answer whether the slot goes back for it.
+A slot inferred at the window's start that a ready mark or wait gave back before it stands again from the end of that visit to merging or that wait, where a worker's turn after it shows the slot taken again.
+For a slot inferred at the window's start, the rule at that start is read only where a wait that some rule gives the slot back for stands there; a rule the reader cannot read in the checks of whether the slot stands at that start and where it starts makes the slot unknown where it stands, and is no unreadable input where no slot stands.
+A slot inferred after a slot taken back for a wait was taken again at an instant the record does not show, before the worker's turn that shows it and so before the window's start: the return to the line it ended falls outside every measured span, so the line wait stays measured.
+Where no build can be read, from a missing span, an unknown or stopped daemon, an unread build, a build no frozen slot rule reads, a build whose code has no phase the question asks about, or candidate builds that answer the question differently, each reading that needs it is an unreadable input naming the instant and why.
+A slot the reader would infer there under some rule is kept as a slot span marked `unknown`, with that reason and an `unplaced-slot` input, from where the slot would start until a rule the reader reads, or every rule, gives it back, or the issue's next slot line, leave or move into `done`, whichever comes first; a rule the slot would need only after that give-back is not read, so it makes no slot unknown and is no unreadable input, nor is a rule read only before a give-back at the reach, or only before an earlier give-back for a slot inferred at the window's start.
 A slot line that grants the issue a slot before that give-back shows it held none, so no slot is kept there, known or unknown.
-It is no held slot and no missing one: the record's measures that read slot holdings, `waitOnlyForSlot`, `startedWithoutSlot`, `pastReview`, `priorityTaken`, `waitingPods` and `slotHours`, are withheld over its time, a run that enters the issue with it standing at the window's start refuses, and work such a slot would start keeps its segment with its start unread.
+It is no held slot and no missing one: the record's measures that read slot holdings, `waitOnlyForSlot`, `startedWithoutSlot`, `pastReview`, `priorityTaken`, `waitingPods` and `slotHours`, are withheld over its time, and `lineWait` too where it stands between a slot taken back for a wait and a slot line at or after the window's start that takes one again; a run that enters the issue with it standing at the window's start refuses, and work such a slot would start keeps its segment with its start unread.
 A production check's open turns are marked `endUnknown`, an orphan's former tree stays incomplete, and a work start keeps its segment with its start unread, as above.
 
 Missing labels, tree liveness, actors, session claims, historical releases or catch-up paths remain unreadable inputs, as do candidate-build disagreements.

@@ -215,6 +215,11 @@ func recordTimeline(w window.Window) Timeline {
 // A slot the reader cannot establish (window.SlotSpan.Unknown) is no held slot: every
 // measure that reads slot holdings is withheld over the time it covers, flight or not,
 // since a held slot counts its slot-hours and stands in the line's pairs outside flight too.
+// One that stands between a slot taken back for a wait and a logged take at or after the window's
+// start that pairs with it (returnPair) breaks the return to the line recordLineWaits reads there,
+// a sample the window's cards count, so the line wait is withheld over it too. A slot inferred after
+// such a release withholds nothing more: inferStartSlots infers one only from a worker's turn before
+// the window's start, so the take that ended that return falls before every card.
 func recordCourse(w window.Window, in *window.Issue, end time.Time, recorded map[string]slotRule) (*Course, []ProjectionGap) {
 	course := &Course{Todo: arrivalOf(in)}
 	stages := stagesOf(in, course.Todo, end, nil)
@@ -226,13 +231,19 @@ func recordCourse(w window.Window, in *window.Issue, end time.Time, recorded map
 	var unknown []ProjectionGap
 	if slices.ContainsFunc(slots, func(s window.SlotSpan) bool { return s.Unknown }) {
 		slots = slices.DeleteFunc(slices.Clone(slots), func(s window.SlotSpan) bool { return s.Unknown })
-		for at := range in.Timeline.Slots {
-			slot := &in.Timeline.Slots[at]
+		ordered := slotsByStart(in.Timeline.Slots)
+		for at := range ordered {
+			slot := &ordered[at]
 			from, to := maxTime(slot.Start, w.From), minTime(orEnd(slot.End, end), end)
-			if slot.Unknown && to.After(from) {
-				unknown = append(unknown, ProjectionGap{Input: unknownSlotInput(in.Key, slot, "every measure that reads slot holdings"), From: from, To: to,
-					Measures: []string{"waitOnlyForSlot", "startedWithoutSlot", "pastReview", "priorityTaken", "waitingPods", "slotHours"}})
+			if !slot.Unknown || !to.After(from) {
+				continue
 			}
+			measures := []string{"waitOnlyForSlot", "startedWithoutSlot", "pastReview", "priorityTaken", "waitingPods", "slotHours"}
+			if at > 0 && at+1 < len(ordered) && returnPair(ordered[at-1], ordered[at+1]) && !ordered[at+1].Start.Before(w.From) {
+				measures = append(measures, "lineWait")
+			}
+			unknown = append(unknown, ProjectionGap{Input: unknownSlotInput(in.Key, slot, "every measure that reads slot holdings"),
+				From: from, To: to, Measures: measures})
 		}
 	}
 	for _, slot := range slots {
@@ -677,16 +688,10 @@ func recordLineWaits(in *window.Issue, todo time.Time, stages []*stage, flights 
 		}
 		waits = append(waits, LineWaited{At: segment.Start, Waited: segment.Start.Sub(from), First: first})
 	}
-	slots := in.Timeline.Slots
-	byStart := func(a, b window.SlotSpan) int { return a.Start.Compare(b.Start) }
-	if !slices.IsSortedFunc(slots, byStart) {
-		slots = slices.Clone(slots)
-		slices.SortStableFunc(slots, byStart)
-	}
+	slots := slotsByStart(in.Timeline.Slots)
 	for at := 1; at < len(slots); at++ {
 		given, taken := slots[at-1], slots[at]
-		if !given.ForWait || given.Inferred || given.End.IsZero() || given.End.After(taken.Start) ||
-			taken.Before || taken.Inferred {
+		if !returnPair(given, taken) {
 			continue
 		}
 		next, started := slices.BinarySearchFunc(segments, taken.Start, func(segment window.WorkSegment, at time.Time) int {
@@ -708,6 +713,27 @@ func recordLineWaits(in *window.Issue, todo time.Time, stages []*stage, flights 
 		slices.SortStableFunc(waits, func(a, b LineWaited) int { return a.At.Compare(b.At) })
 	}
 	return waits
+}
+
+// slotsByStart is slots in the order they start, the same slice where they already are.
+func slotsByStart(slots []window.SlotSpan) []window.SlotSpan {
+	byStart := func(a, b window.SlotSpan) int { return a.Start.Compare(b.Start) }
+	if !slices.IsSortedFunc(slots, byStart) {
+		slots = slices.Clone(slots)
+		slices.SortStableFunc(slots, byStart)
+	}
+	return slots
+}
+
+// returnPair says whether given and taken, a slot and the next one to start, are the release for a
+// wait and the take a return to the line runs between (recordLineWaits): the record shows given,
+// not inferred, taken back for a wait by taken's start, and taken taken, not inferred. A slot
+// inferred between them is a take the record does not time, so the two make no one wait; where it
+// is unknown and the take comes at or after the window's start, recordCourse withholds the line
+// wait over it.
+func returnPair(given, taken window.SlotSpan) bool {
+	return given.ForWait && !given.Inferred && !given.End.IsZero() && !given.End.After(taken.Start) &&
+		!taken.Before && !taken.Inferred
 }
 
 // recordQueue is one repository's merge queue as its record shows it: each stay of a pull

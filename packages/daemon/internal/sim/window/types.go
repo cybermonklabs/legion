@@ -73,6 +73,13 @@ type Window struct {
 	Signals          SignalSeries      `json:"signals,omitempty"`
 	Unreadable       []UnreadableInput `json:"unreadable,omitempty"`
 	MissingAncestors []string          `json:"missingAncestors,omitempty"`
+	// AgreedReadings is how many readings before the window's first part two or more candidate
+	// builds of the release record decided by agreeing on the answer to the question asked there:
+	// whether a slot stays in a phase, goes back at a merger's ready mark or goes back for a wait,
+	// whether a move proves its run started, the production check's role, and the stored-tree record
+	// path, each issue, instant and question once. Their whole rules need not agree. It is 0 where no
+	// such reading was made, and in a window built before the field.
+	AgreedReadings int `json:"agreedReadings,omitempty"`
 	// RawFiles is the sha256 of every input the window was built from: each file of the raw
 	// directory by its slash-separated path in it, and each input beside it by the name of the
 	// flag that gave it (raw.RemovalReasonsInput).

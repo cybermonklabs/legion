@@ -109,7 +109,7 @@ func (b *traceBuilder) readHistoryLine(line LogLine) {
 			return
 		}
 		iss.observePhase(l)
-		if rule, _ := b.history.startRuleAt(at); rule.provesStart(l.From, l.To) {
+		if proves, _ := b.history.provesStartAt(at, l.From, l.To); proves {
 			iss.carriedWork = append(iss.carriedWork, at)
 		}
 	case PassMovedSlots:
