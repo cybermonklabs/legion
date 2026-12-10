@@ -653,57 +653,6 @@ it presents `--service-token-file`, and `--no-credential` presents nothing.
 `CALLOUT_CHECK_GRANT_ALL=1`, a service granting every session's channel, fails line 2, and
 a hub that never drops the killed broker's connection fails line 6.
 
-## topology-surface.sh
-
-Runs the surface proof of `envoy-infra topology apply` and `envoy-infra topology check` on the
-upstream nats-server binary it is given, which must report 2.15.3: testnats can start neither that
-release's image where no container runtime runs (a build cluster's Job) nor its code, since this
-module links nats-server 2.15.1.
-
-```bash
-packages/envoy/scripts/topology-surface.sh pins
-packages/envoy/scripts/topology-surface.sh <nats-server binary> <work dir> [--control <word>]
-```
-
-`pins` prints `<name> <version> <URL> <SHA-256>` for the natscli release the script downloads and
-the nats-server tarball a caller downloads, so the caller checks the server against the value the
-script pins. A run builds `envoy-infra` (`infra/cmd/envoy-infra`), `calloutd` and `hubconf`
-(`internal/testnats/cmd`) at the checkout with the host's `go`, downloads natscli v0.5.2 into
-`<work dir>/downloads` and refuses it unless its SHA-256 is the pinned one, and keeps everything
-else in a `<work dir>/run.*` directory of its own: the binaries, each cluster's configuration,
-stores and logs, and each command's output. For each cluster a step needs, `hubconf` writes the
-callout keys, the static users' seeds and three members' configurations (on one loopback address,
-each with a 1 TiB file store limit and `testnats.CalloutConfig`'s authorization), and the script
-starts the three members and calloutd. The static users are `admin` (every subject), `revisions`
-(publishes `envoy.ci.revisions.>`, pulls and acknowledges on `dispatch-ci-revisions`, subscribes
-`_INBOX_envoy.rig.>` alone) and `topology` (`natsgrant.Topology()`); calloutd lists one entry of
-each of the kinds topology, jsread, listener, webhook-listener, dispatch and daemon, each an
-account of its own whose token `-service-tokens` holds, and the token of an account no entry
-lists sits beside them. A cluster is used once every member is ready, one JetStream meta leader
-counts every member current, a JetStream request through each member is answered and each
-member's routes hold the others' reply wildcards; calloutd once its ready line is printed and its
-subscription is on every member. A member that could not bind a port `hubconf` chose starts again
-on a configuration written anew. The hub is reached with natscli (`--user service` and the
-account's token for a service, `--nkey <seed file>` for a static user, and the identity's own
-`--inbox-prefix`) and with `envoy-infra topology` (`--token-file` or `--seed-file`).
-
-With no `--control` it runs steps (1) to (11) in order: 1 to 7 on one cluster, 8 to 10 on a new
-one, and 11 on a third with `ENVOY_CONSUMER_NAMES=fresh`. Step 10 needs a calloutd that takes
-`-streams-operator-made`, and runs only where the head's calloutd takes it; elsewhere it prints
-`step 10: skipped: the head's calloutd has no -streams-operator-made` and is not counted as a
-pass. `--control <word>` runs one negative control of the check on a cluster of its own instead:
-`no-topology-entry`, `admin-reads`, `direct-get`, `no-consumer`, `admin-delete`,
-`seed-without-consumer-create`, `no-operator-made` (step 10's, skipped as step 10 is) or
-`fixed-mode`; `--control all` runs each in turn. Before each command the script prints the
-command, and after it the whole stdout, stderr and exit status; steps 6 and 7 print the seconds
-they took. Each step or control ends with `step <n>: pass`, `step <n>: FAIL: <what differed>` or
-`skipped: <why>`, and a summary repeats every verdict. It exits 0 when everything it ran passed,
-1 when anything failed or the run stopped early, 2 on a usage error, and 3 when a tool (`curl`,
-`go`, `jq`, `sha256sum`, `unzip`), a pin or the server's version is not what it needs; the pinned
-natscli is the linux-amd64 build. It stops every process it started on any exit and deletes
-nothing. A run of the steps took under three minutes on two CPUs, two of them the waits of steps 6
-and 7 and of step 5's refused requests, each of which waits out natscli's 2-second timeout.
-
 ## backend-count.sh
 
 Counts, for each test it names, the runs that passed on each store the registry holds: the

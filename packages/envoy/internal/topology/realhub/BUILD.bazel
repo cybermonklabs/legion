@@ -1,0 +1,53 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+# keep
+alias(
+    name = "nats_server",
+    actual = select({
+        "@rules_go//go/platform:linux_amd64": "@nats_server_linux_amd64//:nats-server",
+        "@rules_go//go/platform:linux_arm64": "@nats_server_linux_arm64//:nats-server",
+    }),
+)
+
+go_test(
+    name = "realhub_test",
+    # The timed admission cases need more than the medium timeout's five minutes in a slow run.
+    timeout = "long",  # keep
+    srcs = [
+        "commands_test.go",
+        "fixture_test.go",
+    ],
+    args = [
+        "-nats-server=$(rootpath :nats_server)",
+        "-envoy-infra=$(rootpath //packages/envoy/infra/cmd/envoy-infra)",
+        "-calloutd=$(rootpath //packages/envoy/internal/testnats/cmd/calloutd)",
+        "-test.v",
+        # Leave cleanup time before the CI step's 600-second bound.
+        "-test.timeout=570s",
+    ],  # keep
+    data = [
+        ":nats_server",
+        "//packages/envoy/infra/cmd/envoy-infra",
+        "//packages/envoy/internal/testnats/cmd/calloutd",
+    ],  # keep
+    # Three servers and calloutd need loopback ports outside the sandbox. Admission timing is
+    # measured alone on the envoy-go-alone runner, with no other test target running beside it.
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/testcheckout",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_stretchr_testify//require",
+    ],
+)

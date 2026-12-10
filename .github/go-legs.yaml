@@ -315,7 +315,6 @@ packages/envoy:
       - internal/smoke/systemroots
       - internal/testbaseline
       - internal/testnats/cmd/calloutd
-      - internal/testnats/cmd/hubconf
       - internal/testnats/cmd/refillrig
       - internal/testnats/hooktest
       - internal/testpg
@@ -428,6 +427,7 @@ packages/envoy:
   # Packages of the module no leg runs, each with the job that does.
   elsewhere:
     internal/integration: envoy-go-natslive
+    internal/topology/realhub: envoy-go-alone
     internal/textcheck: text-checks
     internal/dispatch/architecture/notes: envoy-go-build
     internal/runnerlog: envoy-go-build

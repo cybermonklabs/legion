@@ -5,6 +5,25 @@ bazel_dep(name = "rules_shell", version = "0.10.0")
 bazel_dep(name = "rules_go", version = "0.65.0")
 bazel_dep(name = "gazelle", version = "0.54.0")
 
+# The real-hub topology test runs the upstream server, not the version linked into Go tests.
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+http_archive(
+    name = "nats_server_linux_amd64",
+    build_file_content = 'exports_files(["nats-server"])',
+    sha256 = "32e18c1e78d7ef4f86e483070eef3abb2647c3d4d67e29668077c7ad81da0797",
+    strip_prefix = "nats-server-v2.15.3-linux-amd64",
+    urls = ["https://github.com/nats-io/nats-server/releases/download/v2.15.3/nats-server-v2.15.3-linux-amd64.tar.gz"],
+)
+
+http_archive(
+    name = "nats_server_linux_arm64",
+    build_file_content = 'exports_files(["nats-server"])',
+    sha256 = "4a2088b3ec7103bf79d6484f55e80ab5d10204811d9ae6f7a33e8544d98dd45d",
+    strip_prefix = "nats-server-v2.15.3-linux-arm64",
+    urls = ["https://github.com/nats-io/nats-server/releases/download/v2.15.3/nats-server-v2.15.3-linux-arm64.tar.gz"],
+)
+
 # Go: the SDK of go.work's go line, and one version of each Go module for the four modules of the
 # root workspace (packages/daemon, packages/envoy, packages/envoy/infra and tools).
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
