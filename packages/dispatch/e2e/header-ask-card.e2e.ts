@@ -1283,6 +1283,7 @@ test("row 7: priority and urgency carry the colour he chose @phone", async ({ pa
     title: "High urgency question at P1 for priority and urgency colour",
     urgency: "high",
   });
+  // The widths of this run: the project's own name decides them, never the page.
   for (const width of widths()) {
     await at(page, width);
     // Blocking and P0 in the ask card head (UrgencyWord card place and PriorityControl design).
@@ -1361,6 +1362,7 @@ test("row 8: the status icons are the set he chose @phone", async ({ page }) => 
     seeded.map(({ status }) => status),
     "seedEachStatus covers every real issue status"
   ).toEqual([...issueStatuses]);
+  // The widths of this run: the project's own name decides them, never the page.
   for (const width of widths()) {
     await at(page, width);
     const shapes = new Map<string, string>();
