@@ -20,6 +20,7 @@ import { DeletedBody, EditedMark } from "./PostMarks";
 import { ReferenceHostIs } from "./reference-host";
 import { useReferenceHref, useReferenceTarget } from "./reference-target";
 import { buildDispatchReference, type DispatchReferenceRoute, referenceHref } from "./routes";
+import { referenceTargetKind } from "./target-id";
 import {
   readTextReferences,
   type TextReading,
@@ -112,6 +113,8 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
               <EditedMark at={edited} className={`font-normal ${textMutedOnSurfaceMuted}`} />
             </span>
             {description === undefined ? null : (
+              // A block's text is a piece cut from its document or its post, whose leading
+              // U+FEFF is its first character; every other target's text is a whole stored text.
               <MarkdownPreview
                 className={CARD_BODY_CLASS}
                 lines={2}
@@ -119,6 +122,7 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
                 source={cardRecord(card.route)}
                 surface="dispatch-reference-card"
                 tree={descriptionTree}
+                wholeText={referenceTargetKind(card.route) !== "block"}
               />
             )}
           </>
@@ -158,6 +162,7 @@ function GitHubUnfurl({ href, path }: { href: string; path: string }): ReactNode
             lines={2}
             markdown={issue.data.body}
             surface="github-reference-card"
+            wholeText
           />
         )}
       </a>
@@ -365,15 +370,19 @@ export function UnfurlRead({
  * from the text alone, and the queries behind the key, the `#id` or the id prefix
  * (`useTextReferences`) are started only for a body that passed it. Almost every body is prose
  * and starts none. The rendered body mounts `UnfurlRead` with its own readings instead
- * (`MarkdownBody`), having started those queries for the links in the text itself.
+ * (`MarkdownBody`), having started those queries for the links in the text itself. `body` is a
+ * whole stored text, so both readings read it as one (`TextExtent.wholeText`).
  */
 export function Unfurl({ body, source, surface }: UnfurlProps): ReactNode {
   const origins = dispatchOrigins();
-  const written = useMemo(() => readTextReferences(body, { origins }), [body, origins]);
+  const written = useMemo(
+    () => readTextReferences(body, { origins }, { wholeText: true }),
+    [body, origins]
+  );
   const shaped = useMemo(
     () => soleReference(body, referenceWords(body, written.references)) !== undefined,
     [body, written]
   );
-  const { reading } = useTextReferences(shaped ? body : "", source);
+  const { reading } = useTextReferences(shaped ? body : "", source, { wholeText: true });
   return <UnfurlRead body={body} reading={reading} surface={surface} written={written} />;
 }

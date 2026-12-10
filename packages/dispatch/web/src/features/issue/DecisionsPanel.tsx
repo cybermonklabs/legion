@@ -138,7 +138,10 @@ function Section({
  *  in full, and drawing an `Unsure:` doubt paragraph in the unsure accent. An ask answered by its
  *  chosen options alone holds plain labels with no stored text, so it is drawn from a single
  *  plain-text reading rather than parsed. The blocks are read once per answer of the decisions
- *  read, so a repaint of the tab repaints no body it already drew. */
+ *  read, so a repaint of the tab repaints no body it already drew. Each block's references are
+ *  read as a whole text (`MarkdownBody`'s `wholeText`): where the answer carried a reading they
+ *  are the whole decision's markdown, and where it carried none the block's own markdown, which
+ *  `blocksBelowHeading` trimmed of any U+FEFF it started with. */
 function DecisionBlocks({
   markdown,
   name,
@@ -184,6 +187,7 @@ function DecisionBlocks({
           source={source}
           surface="issue-decision"
           tree={block.tree}
+          wholeText
         />
       </div>
     ) : (
@@ -195,6 +199,7 @@ function DecisionBlocks({
         source={source}
         surface="issue-decision"
         tree={block.tree}
+        wholeText
       />
     );
   });

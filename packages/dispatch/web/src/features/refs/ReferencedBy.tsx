@@ -287,6 +287,18 @@ function excerptIsBody(edge: GraphEdge): boolean {
   return edge.excerpt?.block_id !== undefined || BODY_NODE_KINDS.includes(edge.node.kind);
 }
 
+/** Whether `edge`'s excerpt is a whole text read from its start, as the server reads it
+ *  (`registerGraphText` in `packages/envoy/internal/dispatch/api/display_trees.go`): the opening
+ *  of an ask's, a comment's or a message's own text, a part of an ask, or a name. An excerpt cut
+ *  at a document's block, and the text of a block of a document, a comment or a message, is a
+ *  piece cut from inside its holder's text, whose leading U+FEFF is its first character. */
+function excerptIsWholeText(edge: GraphEdge): boolean {
+  const { kind, parent } = edge.node;
+  if (kind === "artifact") return (edge.excerpt?.block_id ?? "") === "";
+  if (kind !== "block") return true;
+  return parent?.kind !== "artifact" && parent?.kind !== "comment" && parent?.kind !== "message";
+}
+
 /** The record a body excerpt is the head of, where the citing node is one a `TextSource` names:
  *  an ask, a comment or a message, or a document. A citing block is a block of its holder - a
  *  comment, an ask, a message or a document - which the node carries as its `parent`
@@ -306,6 +318,7 @@ function Excerpt({
   tokens,
   tree,
   whole = false,
+  wholeText,
 }: {
   /** Whether the text is the head of a stored body, which the renderer draws (`excerptIsBody`). */
   rendered: boolean;
@@ -318,12 +331,21 @@ function Excerpt({
    *  no clamp and no Show more, a long word broken where it must be rather than run past its row.
    *  Every other page passes nothing, and the excerpt clamps as it always has. */
   whole?: boolean;
+  /** Whether the text is a whole text read from its start (`excerptIsWholeText`), whose leading
+   *  U+FEFF the renderer's reading drops, rather than a piece cut from inside its holder's text. */
+  wholeText: boolean;
 }): ReactNode {
   const [expanded, setExpanded] = useState(false);
   if (whole) {
     return rendered ? (
       <div className={`mt-1 text-sm [overflow-wrap:anywhere] ${tokens.excerpt}`} data-node-words="">
-        <MarkdownBody markdown={text} source={source} surface="referenced-by-excerpt" tree={tree} />
+        <MarkdownBody
+          markdown={text}
+          source={source}
+          surface="referenced-by-excerpt"
+          tree={tree}
+          wholeText={wholeText}
+        />
       </div>
     ) : (
       <p className={`mt-1 whitespace-pre-wrap text-sm [overflow-wrap:anywhere] ${tokens.excerpt}`}>
@@ -350,6 +372,7 @@ function Excerpt({
               source={source}
               surface="referenced-by-excerpt"
               tree={tree}
+              wholeText={wholeText}
             />
           </div>
         ) : (
@@ -359,6 +382,7 @@ function Excerpt({
               source={source}
               surface="referenced-by-excerpt"
               tree={tree}
+              wholeText={wholeText}
             />
           </div>
         )
@@ -637,6 +661,7 @@ export function ReferencedBy({
                           tokens={tokens}
                           tree={edge.excerpt.text_tree}
                           whole={page}
+                          wholeText={excerptIsWholeText(edge)}
                         />
                       )}
                     </li>

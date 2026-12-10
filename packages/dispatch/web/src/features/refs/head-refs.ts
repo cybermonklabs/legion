@@ -85,12 +85,13 @@ const LONGEST_WHOLE_REFERENCE = 1024;
  * that runs to that edge, or that the window opens and does not close in the paragraph it ends in,
  * may close past it, so it counts as crossing the cut (`windowSpans`).
  *
- * `text` is read from the start of the text it opens: a byte order mark it starts with is dropped
- * before its links, its code and its bare candidates are read (`inlineLinks`, `codeRanges`,
- * `readTextReferences`), as the browser's reader drops it, so the cut keeps whole what that reader
- * draws. The head is still a cut of `text`, the mark included, and a head of the mark alone is a
- * head of nothing, which the cut by length stands in for as it does at the start of a text without
- * the mark.
+ * `text` is a whole text read from its start, as the server's cut reads it: a byte order mark it
+ * starts with is dropped before its links, its code and its bare candidates are read
+ * (`inlineLinks`, and `codeRanges` and `readTextReferences` with `TextExtent.wholeText`), as the
+ * browser's reader drops it, so the cut keeps whole what that reader draws. Each text those read
+ * here is a window of `text` from its start, so it is read as a whole text too. The head is still
+ * a cut of `text`, the mark included, and a head of the mark alone is a head of nothing, which the
+ * cut by length stands in for as it does at the start of a text without the mark.
  */
 export function headRefs(
   text: string,
@@ -269,7 +270,9 @@ function closeSpan(windowed: string, span: CodeRange, cut: number): string {
 function windowSpans(windowed: string, truncated: boolean): CodeRange[] {
   if (!windowed.includes("`")) return [];
   const read = truncated ? `${windowed}${closingLine(windowed)}` : windowed;
-  return codeRanges(read).filter((range) => !range.block && range.start < windowed.length);
+  return codeRanges(read, { wholeText: true }).filter(
+    (range) => !range.block && range.start < windowed.length
+  );
 }
 
 /** A line to read after `windowed` that continues the paragraph it ends in, if one is open there,
@@ -327,7 +330,7 @@ function referenceExtents(text: string, origins: readonly string[]): Extent[] {
       add(span.start, span.start + span.value.length, buildDispatchReference(route));
     }
   }
-  for (const reference of readTextReferences(text, { origins }).references) {
+  for (const reference of readTextReferences(text, { origins }, { wholeText: true }).references) {
     if (reference.form === "key") {
       add(reference.start, reference.end, `dispatch://${reference.text}`);
     }

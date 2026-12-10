@@ -122,6 +122,17 @@ export interface CodeRange {
   readonly block: boolean;
 }
 
+/** How much of a text a reader is handed, as the server's readers tell a whole text from a piece
+ *  of one (`BlockReading.wholeText` in `@legion/contracts`'s `dispatch-block-reader.ts`). */
+export interface TextExtent {
+  /** Whether the text is a whole stored text read from its start - a document's markdown, a
+   *  comment's or a message's body, a draft, a stored field - whose one leading U+FEFF the
+   *  server's reader drops as a byte order mark. Absent or false, the text is a piece - a block of
+   *  the editor, a run of rendered text nodes, a line - in which a leading U+FEFF is its first
+   *  character, as the server reads it where the piece stands inside its whole text. */
+  readonly wholeText?: boolean;
+}
+
 /** One container open at the line being read - a block quote, a list item or a footnote
  *  definition - which is what the line carries before its own content. A block quote is held
  *  by its `>` marker; the other two by the column their own content starts at, which the lines
@@ -1286,14 +1297,16 @@ function appendCodeSpans(
  *  pass that reading already makes (`readTextReferences`), and every reference is marked from it
  *  with `isInCode`.
  *
- *  `text` is read from its start, as the browser's reader reads a whole text and as the server's
- *  `codeRanges` reads every text it is given: the one U+FEFF, a byte order mark, it may start with
- *  is dropped before its first line is read, so a fence, an indented line or a container's marker
- *  on the line behind the mark opens what it opens at the text's start. Each range is still an
- *  offset into `text` as given, the mark's one code unit past where it stands in the text without
- *  it. A second mark after it, and one anywhere else, is text. */
-export function codeRanges(text: string): CodeRange[] {
-  const mark = leadingMarkLength(text);
+ *  A whole text (`TextExtent.wholeText`) is read from its start, as the browser's reader and the
+ *  server's `codeRanges` read one: the one U+FEFF, a byte order mark, it may start with is dropped
+ *  before its first line is read, so a fence, an indented line or a container's marker on the line
+ *  behind the mark opens what it opens at the text's start. Each range is still an offset into
+ *  `text` as given, the mark's one code unit past where it stands in the text without it. A second
+ *  mark after it, and one anywhere else, is text. A piece of a text keeps a U+FEFF it starts with
+ *  as its first character, so a fence, an indented line or a container's marker behind it opens
+ *  nothing there. */
+export function codeRanges(text: string, { wholeText = false }: TextExtent = {}): CodeRange[] {
+  const mark = wholeText ? leadingMarkLength(text) : 0;
   if (mark === 0) {
     return readCodeRanges(text);
   }
@@ -1311,8 +1324,8 @@ export function leadingMarkLength(text: string): number {
   return text.charCodeAt(0) === BYTE_ORDER_MARK ? 1 : 0;
 }
 
-/** `codeRanges` of `text`, a text that starts with no byte order mark, each range an offset into
- *  `text`. */
+/** `codeRanges` of `text` with no byte order mark dropped: a U+FEFF it starts with is its first
+ *  character. Each range is an offset into `text`. */
 function readCodeRanges(text: string): CodeRange[] {
   const { blocks, breaks, quoted } = codeBlocks(text);
   const html: HTMLReader = {

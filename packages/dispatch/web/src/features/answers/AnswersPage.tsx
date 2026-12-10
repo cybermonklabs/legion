@@ -123,6 +123,7 @@ function AnswerRow({
         source={source}
         surface="answers-subject"
         tree={row.question_tree}
+        wholeText
       />
       {row.kind === "answer" && row.answer !== undefined ? (
         <div className={`mt-2 text-sm ${textPrimaryOnCanvas}`}>
@@ -144,6 +145,7 @@ function AnswerRow({
                       surface="answers-chosen-options"
                       tree={row.answer?.selected_trees?.[index]}
                       variant="inline"
+                      wholeText
                     />
                   </span>
                 </Pill>
@@ -157,6 +159,7 @@ function AnswerRow({
                 source={source}
                 surface="answers-answer"
                 tree={row.answer.text_tree}
+                wholeText
               />
             </div>
           )}
@@ -176,6 +179,7 @@ function AnswerRow({
             source={source}
             surface="answers-reply"
             tree={row.reply.body_tree}
+            wholeText
           />
         </div>
       ) : null}

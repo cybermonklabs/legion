@@ -647,6 +647,7 @@ function AskShortRow({
       source={textSourceOf("ask", ask.id, ask.issue_key)}
       surface="inbox-ask-row"
       tree={ask.question_tree}
+      wholeText
     />
   );
   return (

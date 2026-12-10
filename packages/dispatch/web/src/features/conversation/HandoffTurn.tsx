@@ -62,6 +62,7 @@ function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): Re
           markdown={handoff.data.body}
           surface="conversation-handoff-body"
           tree={trees !== undefined && Object.hasOwn(trees, "") ? trees[""] : undefined}
+          wholeText
         />
       </div>
     );
@@ -77,6 +78,7 @@ function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): Re
                 markdown={text}
                 surface="conversation-handoff-body"
                 tree={trees !== undefined && Object.hasOwn(trees, path) ? trees[path] : undefined}
+                wholeText
               />
             ) : shape === "json" ? (
               // The session's data, as the JSON it is: the reading list's

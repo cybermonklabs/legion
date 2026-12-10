@@ -121,6 +121,7 @@ export function SentenceParts({
               source={part.source}
               surface="event-line"
               tree={part.tree}
+              wholeText
             />
           ) : (
             <MarkdownBody
@@ -129,6 +130,7 @@ export function SentenceParts({
               surface="event-line"
               tree={part.tree}
               variant="inline"
+              wholeText
             />
           )}
         </Fragment>

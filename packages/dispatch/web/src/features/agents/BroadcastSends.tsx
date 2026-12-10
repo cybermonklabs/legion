@@ -223,6 +223,7 @@ export function BroadcastSends({
                   surface="broadcast-send-row"
                   tree={row.created.body_tree}
                   fullTitle
+                  wholeText
                 />
               ) : (
                 // A send not made yet - queued, on the wire, late or failed - has no stored text,
@@ -234,6 +235,7 @@ export function BroadcastSends({
                   markdown={row.send.input.body}
                   surface="broadcast-send-row"
                   fullTitle
+                  wholeText
                 />
               )}
               {row.status === "late" && !row.signingOutElsewhere ? (
