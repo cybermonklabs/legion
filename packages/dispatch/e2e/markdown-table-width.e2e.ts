@@ -919,9 +919,9 @@ async function readPlaceTable(
   await expect(table.locator("tr"), `${place}: row count`).toHaveCount(6);
   await expect(table.locator("th"), `${place}: column headers`).toHaveText(PLACE_HEADERS);
   await table.page().evaluate(() => document.fonts.ready.then(() => undefined));
-  // A host can draw its Markdown again just after its first draw, each time with a new table:
-  // the margin decision passage does, up to five times in 50 ms. A table read after such a draw
-  // has left the page, so the read answers nothing and the table is found again.
+  // A host can draw its Markdown again just after its first draw, each time with a new table. A
+  // table read after such a draw has left the page, so the read answers nothing and the table is
+  // found again.
   const measured = await standingValue(`${place}: the table`, () =>
     table.evaluate((element, place) => {
       if (!element.isConnected) return null;
