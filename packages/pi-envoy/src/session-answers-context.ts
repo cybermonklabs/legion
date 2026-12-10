@@ -14,6 +14,7 @@ import { leadingText, userTextMessage } from "./context-message";
 import { customEntries } from "./custom-entries";
 import {
   COMMAND_RECEIPT_ENTRY,
+  type CommandOutcome,
   type CommandReceipt,
   commandAddressKey,
   parseCommandReceipt,
@@ -502,23 +503,20 @@ function receiptsReached(entries: readonly unknown[]): Map<string, Map<number, b
     const taken = state === "written" || state === "confirmed" || state === "accepted";
     attemptsOf(record.message_id).set(record.attempt, taken);
   }
-  /** The latest command receipt of each attempt (`last`), and the latest of them that saved an
-   *  outcome (`decided`, `savedCommandOutcome`): a receipt that saved none carries the outcome
-   *  before it forward. */
+  /** The latest command receipt of each attempt (`last`), and the latest outcome its receipts
+   *  saved (`outcome`, `savedCommandOutcome`), which a receipt that saved none carries forward. */
   const commands = new Map<
     string,
-    { readonly last: CommandReceipt; readonly decided: CommandReceipt | undefined }
+    { readonly last: CommandReceipt; readonly outcome: CommandOutcome | undefined }
   >();
   for (const data of customEntries(entries, COMMAND_RECEIPT_ENTRY)) {
     const command = parseCommandReceipt(data);
     if (command === undefined) continue;
     const key = commandAddressKey(command);
-    const decided =
-      savedCommandOutcome(command) === undefined ? commands.get(key)?.decided : command;
-    commands.set(key, { last: command, decided });
+    const outcome = savedCommandOutcome(command) ?? commands.get(key)?.outcome;
+    commands.set(key, { last: command, outcome });
   }
-  for (const { last, decided } of commands.values()) {
-    const outcome = decided === undefined ? undefined : savedCommandOutcome(decided);
+  for (const { last, outcome } of commands.values()) {
     if (outcome === "not_sent") {
       attemptsOf(last.message_id).set(last.attempt, false);
     } else if (last.state === "answered" && (outcome === "ran" || outcome === "refused")) {

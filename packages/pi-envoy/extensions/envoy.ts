@@ -1471,23 +1471,42 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     for (const address of addresses) shown.add(address);
   };
 
-  // Appends `held`, a command receipt Pi holds in memory or private state for the session whose
-  // transcript is open, to that transcript, unless the transcript's latest receipt of the command
-  // (`saved`) already equals it. Automatic reference context reads the branch alone
-  // (`receiptsReached` in `../src/session-answers-context`), and a receipt saved while another
-  // transcript was open, or whose append failed, and a refusal (`rememberCommand`) are held in
-  // memory or private state first. Once appended, the transcript's latest receipt equals it, so a
-  // later caller appends it no more. A failed append is logged and changes nothing else.
-  const keepOnBranch = (saved: CommandReceipt | undefined, held: CommandReceipt): void => {
-    if (isDeepStrictEqual(saved, held)) return;
-    try {
-      pi.appendEntry(COMMAND_RECEIPT_ENTRY, held);
-    } catch (error) {
-      logger.warn("envoy: could not append a privately held command receipt to the transcript", {
-        attempt: held.attempt,
-        error: messageFor(error),
-        messageID: held.message_id,
-      });
+  // Puts on the active branch of the session open here what this process knows of the outcome of
+  // each of its commands, where that branch says otherwise: automatic reference context reads the
+  // branch alone (`receiptsReached` in `../src/session-answers-context`). It can lack a receipt
+  // saved while another transcript was open, a receipt whose append failed, a refusal
+  // (`rememberCommand`), and one another branch of the session file holds. What this process
+  // knows of a command is its best receipt (`dispatchCommands`: memory, else private state for a
+  // command the file leaves unfinished, else the file's latest), or a saved outcome in memory.
+  // A receipt goes on the branch where it carries an outcome (`commandOutcomeKnown`,
+  // `savedCommandOutcome`) and differs from the branch's latest receipt of its command, unless
+  // the file names that command on other branches alone, which it belongs to. An outcome whose
+  // save failed is left to the retry that saves it (`flushReceipts`). A failed append is logged
+  // and changes nothing else. `manager` is the open session's.
+  const keepOutcomesOnBranch = (
+    manager: SessionContext["sessionManager"] | undefined = activeSessionContext?.sessionManager
+  ): void => {
+    if (manager === undefined) return;
+    const entries = manager.getEntries();
+    const named = commandReceipts(entries, sessionID);
+    const onBranch = commandReceipts(manager.getBranch?.() ?? entries, sessionID);
+    const known = new Map(dispatchCommands);
+    for (const outcome of commandOutcomes.savedOf(sessionID))
+      known.set(handledAttemptKey(outcome.message_id, outcome.attempt), outcome);
+    for (const [key, held] of known) {
+      if (!commandOutcomeKnown(held) && savedCommandOutcome(held) === undefined) continue;
+      if (!commandOutcomes.saved(held)) continue;
+      if (!onBranch.has(key) && named.has(key)) continue;
+      if (isDeepStrictEqual(onBranch.get(key), held)) continue;
+      try {
+        pi.appendEntry(COMMAND_RECEIPT_ENTRY, held);
+      } catch (error) {
+        logger.warn("envoy: could not append a privately held command receipt to the transcript", {
+          attempt: held.attempt,
+          error: messageFor(error),
+          messageID: held.message_id,
+        });
+      }
     }
   };
 
@@ -1535,14 +1554,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const live = liveContext(branch);
     nativeWrites.restore(sessionID, entries, live);
     dispatchCommands = commandReceipts(entries, sessionID);
-    // A completion can outlive its original transcript or a failed persistence call. Restore
-    // appends the receipt it takes from memory or private state to the branch (`keepOnBranch`).
+    // A completion can outlive its original transcript or a failed persistence call.
     for (const [key, command] of dispatchCommands) {
       const memory = commandOutcomes.get(command);
       if (memory !== undefined) {
         dispatchCommands.set(key, memory);
-        // An outcome whose save failed is appended by the retry below (`flushReceipts`).
-        if (commandOutcomes.saved(memory)) keepOnBranch(command, memory);
         continue;
       }
       if (commandFinished(command)) continue;
@@ -1553,7 +1569,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           (command.state !== "reply-pending" || commandOutcomeKnown(late))
         ) {
           dispatchCommands.set(key, late);
-          keepOnBranch(command, late);
         }
       } catch (error) {
         logger.warn("envoy: could not restore a command's private outcome", {
@@ -1561,13 +1576,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         });
       }
     }
-    // An outcome this process saved for an attempt of this session that the file names no command
-    // receipt of, as when the relay closed during the command's accept while another session was
-    // open: the loop above never reaches it.
-    for (const outcome of commandOutcomes.savedOf(sessionID)) {
-      if (!dispatchCommands.has(handledAttemptKey(outcome.message_id, outcome.attempt)))
-        keepOnBranch(undefined, outcome);
-    }
+    keepOutcomesOnBranch(context.sessionManager);
     for (const command of dispatchCommands.values()) {
       if (command.state === "succeeded") nativeWrites.seen(command);
     }
@@ -2540,7 +2549,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       if (launch === undefined) return false;
       if (launch.kind === "refused") {
         await postTypedInputReply(delivery, session, commandReply(launch.refusal, launch.outcome));
-        return;
+        // The answer saves the refusal's outcome itself, so a branch that holds the answer
+        // without the `shell-refused` receipt before it still reads that outcome.
+        const { session_id, message_id, attempt } = receipt;
+        return { session_id, message_id, attempt, command_outcome: launch.outcome };
       }
       const { claim, finished } = launch;
       let report: string;
@@ -2878,8 +2890,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     // A relay can close before the host changes transcripts. Moved refusals and their answers stay
     // together in private state, whichever transcript is open. While the open transcript is the
-    // refused command's session's, the refusal goes on its branch too (`keepOnBranch`): automatic
-    // reference context reads the branch alone, and the refusal's reply can fail to post.
+    // refused command's session's, the refusal goes on its active branch too
+    // (`keepOutcomesOnBranch`): automatic reference context reads that branch alone, and the
+    // refusal's reply can fail to post.
     if (
       mark.state === "refuse" ||
       mark.state === "shell-too-late" ||
@@ -2894,8 +2907,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         ...(command_outcome === undefined ? {} : { command_outcome }),
       });
       if (transcriptOpen) {
-        keepOnBranch(dispatchCommands.get(key), mark);
         dispatchCommands.set(key, mark);
+        keepOutcomesOnBranch();
       }
     } else if (transcriptOpen) {
       // A failed pending write must not expose the command as a card on retry.
@@ -3347,12 +3360,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           resumedCommand = currentCommand(address, returnedShells.get(scoped)?.receipt);
           if (!commandOutcomeKnown(resumedCommand) && resumedCommand?.state !== "spent") {
             // A refusal or answer recorded after a switch may not be in the transcript, which the
-            // open relay says is this session's: it goes there too (`keepOnBranch`).
+            // open relay says is this session's: it goes on its active branch too
+            // (`keepOutcomesOnBranch`).
             const late = readLateCommandReceipt(process.env, address);
             if (late !== undefined) {
-              keepOnBranch(resumedCommand, late);
               dispatchCommands.set(key, late);
               resumedCommand = late;
+              keepOutcomesOnBranch();
             }
           }
           if (
@@ -7612,7 +7626,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   pi.on("session_tree", (_event, context) => {
     if (!shuttingDown) {
       const session = context.sessionManager.getSessionId();
-      if (sessionOpen(session)) refreshAgentStreamBranch(session, context, undefined, true);
+      if (sessionOpen(session)) {
+        refreshAgentStreamBranch(session, context, undefined, true);
+        // A navigation keeps the id, so no restore runs for the branch it opens.
+        keepOutcomesOnBranch(context.sessionManager);
+      }
     }
     return rebind(undefined, context);
   });

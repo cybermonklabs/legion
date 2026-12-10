@@ -454,11 +454,14 @@ A command Pi never sent keeps no message in that context once a command receipt 
 branch says so.
 While the session's transcript is open, Pi appends that receipt as it refuses the command, before
 it posts the refusal's reply, so a reply that fails to post leaves the message out as well.
-A receipt Pi saved while another session was open is appended when the session is restored: on a
-return to it, the one Pi holds for the attempt, and after a restart, the one in Pi's private state
-where the branch names the command in an earlier receipt.
-One exception remains: after a restart, an attempt whose command the branch names in no receipt,
-as when the relay closed during its accept, gets its private receipt appended only once a frame of
+When the session is restored, on a return to it or a restart, and when a tree navigation opens
+another of its branches, Pi appends to the active branch each command receipt it knows that
+carries an outcome and differs from that branch's latest receipt of the command: the one Pi holds
+in memory, else the one in its private state for a command the session file leaves unfinished,
+else the file's latest, which another branch may hold.
+A command the file names on other branches alone gets nothing on this one.
+One exception remains: after a restart, an attempt whose command the file names in no receipt, as
+when the relay closed during its accept, gets its private receipt appended only once a frame of
 that attempt reaches the session again.
 Until then, a saved write receipt of that attempt on the branch keeps the message in that context.
 An entry an earlier build wrote names no attempt, and keeps its message out until a tagged user

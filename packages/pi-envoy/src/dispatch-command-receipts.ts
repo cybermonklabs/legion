@@ -146,8 +146,11 @@ export function recoveredCommandReply(
   }
 }
 
+/** An outcome a command receipt saved for its command's reply (`savedCommandOutcome`). */
+export type CommandOutcome = NonNullable<z.infer<typeof answeredReceipt>["command_outcome"]>;
+
 /** The outcome the receipt saved for its command's reply, if it saved one. */
-export function savedCommandOutcome(command: CommandReceipt) {
+export function savedCommandOutcome(command: CommandReceipt): CommandOutcome | undefined {
   return "command_outcome" in command ? command.command_outcome : undefined;
 }
 

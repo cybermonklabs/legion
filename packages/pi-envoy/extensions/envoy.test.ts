@@ -444,11 +444,12 @@ function acceptResponse(
  * Boots ses_delivery against a Dispatch whose accept answers `accept` for the nth accept
  * (Dispatch's own once-only rule by default), recording every accept and every other Dispatch
  * message call. `entries` are what the session's file already holds, as a restarted session reads
- * them, and `branch` its active branch (the entries by default); every entry the session appends
- * is read back with them. `delivered(n)` resolves once the session has taken `n` deliveries, cards
- * and user turns together, `recordedWhenDelivered` says how many handled-attempt entries the
- * session had appended when each went out, and `sends` holds each of them, in the order the host
- * was handed them. `idle` is the host's `ctx.isIdle()`, which a context without it lacks.
+ * them, and `branch` its active branch (the entries by default), or a function of the entries the
+ * session appended that gives it; every entry the session appends is read back with them.
+ * `delivered(n)` resolves once the session has taken `n` deliveries, cards and user turns
+ * together, `recordedWhenDelivered` says how many handled-attempt entries the session had appended
+ * when each went out, and `sends` holds each of them, in the order the host was handed them.
+ * `idle` is the host's `ctx.isIdle()`, which a context without it lacks.
  */
 async function bootDirectSession(
   query: string,
@@ -459,7 +460,7 @@ async function bootDirectSession(
       body: unknown
     ) => Response | undefined | Promise<Response | undefined>;
     readonly entries?: readonly unknown[];
-    readonly branch?: readonly unknown[];
+    readonly branch?: readonly unknown[] | ((appended: readonly unknown[]) => readonly unknown[]);
     /** Answers a Dispatch request the fixture has no answer of its own for: the pictures a
      *  delivery reads, or the read of a message the event carried in part (`wholeCarriedBody`),
      *  which the fixture otherwise refuses. A row whose host moves inside such a read answers it
@@ -655,7 +656,10 @@ async function bootDirectSession(
       }),
       sessionManager: {
         ...base.sessionManager,
-        getBranch: () => options.branch ?? [...prior, ...fixture.entries],
+        getBranch: () =>
+          typeof options.branch === "function"
+            ? options.branch(fixture.entries)
+            : (options.branch ?? [...prior, ...fixture.entries]),
         getEntries: () => [...prior, ...fixture.entries],
         ...(options.ensureOnDisk !== undefined && { ensureOnDisk: options.ensureOnDisk }),
         ...(options.hostSessionID !== undefined && { getSessionId: options.hostSessionID }),
@@ -1005,11 +1009,43 @@ describe("the live view's stop", () => {
     },
   });
 
-  /** Boots `name`, with `options`, on the session file a restart reads where a Stop withdrew
-   *  attempt 1 of the Send and Dispatch has its answer, followed by `attemptTwo`, the receipts of
-   *  attempt 2 that reached the file. `appended` reads the command receipts the session appends,
-   *  and `leavesOut` checks that automatic reference context leaves the Send out and keeps another
-   *  person's message (`expectReferencesLeaveOut`). */
+  /** The receipts of attempt 1 of the Send, accepted and then withdrawn by a Stop whose answer
+   *  Dispatch has, and that Stop's own entry. */
+  const firstAttemptWithdrawn = [
+    sendReceipt(1, "accepted"),
+    sendReceipt(1, "withdrawn", true),
+    {
+      type: "custom",
+      customType: STOP_WITHDRAWN_ENTRY,
+      data: {
+        turnId: "stop-before-restart",
+        messageIds: [DIRECT_MESSAGE_ID],
+        attempts: [1],
+        at: Date.now(),
+      },
+    },
+  ];
+
+  /** Attempt 2's command receipt that saved its slash command pending. */
+  const pendingCommandEntry = {
+    type: "custom",
+    customType: COMMAND_RECEIPT_ENTRY,
+    data: {
+      session_id: session,
+      message_id: DIRECT_MESSAGE_ID,
+      attempt: 2,
+      state: "pending",
+      body: "/compact",
+      mode: "steer",
+      confirmed_at_ms: Date.now(),
+    },
+  };
+
+  /** Boots `name`, with `options`, on the session file a restart reads that holds
+   *  `firstAttemptWithdrawn`, followed by `attemptTwo`, the receipts of attempt 2 that reached
+   *  the file. `appended` reads the command receipts the session appends, and `leavesOut` checks
+   *  that automatic reference context leaves the Send out and keeps another person's message
+   *  (`expectReferencesLeaveOut`). */
   async function bootUnsentRetry(
     name: string,
     attemptTwo: readonly unknown[],
@@ -1021,27 +1057,13 @@ describe("the live view's stop", () => {
     let failing = false;
     const booted = await bootStop(name, {
       ...options,
-      entries: [
-        sendReceipt(1, "accepted"),
-        sendReceipt(1, "withdrawn", true),
-        {
-          type: "custom",
-          customType: STOP_WITHDRAWN_ENTRY,
-          data: {
-            turnId: "stop-before-restart",
-            messageIds: [DIRECT_MESSAGE_ID],
-            attempts: [1],
-            at: Date.now(),
-          },
-        },
-        ...attemptTwo,
-      ],
-      dispatch: (url) =>
+      entries: [...firstAttemptWithdrawn, ...attemptTwo],
+      dispatch: (url, init) =>
         url.pathname === "/api/v1/agents/ses_delivery/answers"
           ? Response.json(
               failing ? {} : { session_id: session, total: 2, items: [withdrawnSend, keep] }
             )
-          : undefined,
+          : options.dispatch?.(url, init),
     });
     return {
       ...booted,
@@ -1079,24 +1101,135 @@ describe("the live view's stop", () => {
     recordLateCommandReceipt(process.env, unsentRefusal);
     const { appended, emit, leavesOut } = await bootUnsentRetry("restored-unsent-command", [
       sendReceipt(2, "accepted"),
-      {
-        type: "custom",
-        customType: COMMAND_RECEIPT_ENTRY,
-        data: {
-          session_id: session,
-          message_id: DIRECT_MESSAGE_ID,
-          attempt: 2,
-          state: "pending",
-          body: "/compact",
-          mode: "steer",
-          confirmed_at_ms: Date.now(),
-        },
-      },
+      pendingCommandEntry,
     ]);
     expect(appended()).toEqual([unsentRefusalEntry]);
     await leavesOut();
     await emit("session_start", {});
     expect(appended()).toHaveLength(1);
+  });
+
+  // Branch A of the session's tree saved attempt 2's refusal after the point branch B left it at:
+  // the file holds the refusal, and branch B only attempt 2's accepted and pending receipts.
+  const branchB = [...firstAttemptWithdrawn, sendReceipt(2, "accepted"), pendingCommandEntry];
+  const attemptTwoOnA = [sendReceipt(2, "accepted"), pendingCommandEntry, unsentRefusalEntry];
+
+  test("a restart on a branch that left out the unsent command's outcome another branch saved appends it to the active branch once, so an earlier attempt a Stop withdrew keeps its message out of automatic reference context", async () => {
+    const { appended, emit, leavesOut } = await bootUnsentRetry(
+      "restored-other-branch-refusal",
+      attemptTwoOnA,
+      { branch: (written) => [...branchB, ...written] }
+    );
+    expect(appended()).toEqual([unsentRefusalEntry]);
+    await leavesOut();
+    await emit("session_start", {});
+    expect(appended()).toEqual([unsentRefusalEntry]);
+  });
+
+  test("a tree navigation to a branch that left out the unsent command's outcome another branch saved appends it to the branch it opens once, so an earlier attempt a Stop withdrew keeps its message out of automatic reference context", async () => {
+    // The session opens on branch A, and the entries it appends follow the branch open then.
+    let leaf: { readonly branch: readonly unknown[]; readonly from: number } = {
+      branch: [...firstAttemptWithdrawn, ...attemptTwoOnA],
+      from: 0,
+    };
+    const { appended, emit, fixture, leavesOut } = await bootUnsentRetry(
+      "navigated-other-branch-refusal",
+      attemptTwoOnA,
+      { branch: (written) => [...leaf.branch, ...written.slice(leaf.from)] }
+    );
+    expect(appended()).toEqual([]);
+    leaf = { branch: branchB, from: fixture.entries.length };
+    await emit("session_tree", {});
+    expect(appended()).toEqual([unsentRefusalEntry]);
+    await leavesOut();
+    await emit("session_tree", {});
+    expect(appended()).toEqual([unsentRefusalEntry]);
+  });
+
+  test("a shell command Pi refused to launch after a move saves the refusal's outcome on its answer, so a tree navigation to a branch that holds that answer alone keeps an earlier attempt a Stop withdrew out of automatic reference context", async () => {
+    const slug = "shell-refusal-other-branch";
+    const readingAsks = Promise.withResolvers<void>();
+    const releaseAsks = Promise.withResolvers<void>();
+    const launch = Promise.withResolvers<void>();
+    let leaf: { readonly branch: readonly unknown[]; readonly from: number } = {
+      branch: firstAttemptWithdrawn,
+      from: 0,
+    };
+    const retry = await bootUnsentRetry(slug, [], {
+      accept: () => ({ accepted: true, body: "!printf hi", writeReceipt: "pending" }),
+      branch: (written) => [...leaf.branch, ...written.slice(leaf.from)],
+      cwd: makeStopCommandDirectory(),
+      dispatch: async (url) => {
+        if (url.pathname !== "/api/v1/asks/open") return undefined;
+        readingAsks.resolve();
+        await releaseAsks.promise;
+        return response({
+          session_id: session,
+          as_of: "2026-11-10T00:00:00Z",
+          opened_since: false,
+          count: 0,
+          waiting_on_human: 0,
+          waiting_on_agent: 0,
+          asks: [],
+        });
+      },
+      idle: () => true,
+      sideTurn: () => "PROCEEDING",
+      sendUserInput: async () => {
+        throw new Error("the host was handed a shell command");
+      },
+    });
+    const { agent, delivered, emit, fixture, leavesOut, replied } = retry;
+    const receiptAt = (state: string) =>
+      fixture.entries.findIndex(
+        ({ customType, data }) =>
+          customType === COMMAND_RECEIPT_ENTRY &&
+          typeof data === "object" &&
+          data !== null &&
+          "state" in data &&
+          data.state === state
+      );
+    let holding: Promise<void> | undefined;
+    try {
+      // A card ahead of the command holds the ordered handoff until its Open Asks read answers,
+      // so attempt 2 is saved pending first, and its launch then waits behind another action on
+      // the attempt.
+      agent.push(targetedCommentEnvelope("aside", `${slug}-card`));
+      await settled("the card's Open Asks read", readingAsks.promise);
+      agent.push(
+        directDispatchEnvelope("steer", slug, { attempt: 2, body: "!printf hi" }),
+        `${slug}-claim`
+      );
+      await until("attempt 2's pending receipt", () => receiptAt("pending") >= 0);
+      holding = actOnAttempt(handledAttemptKey(DIRECT_MESSAGE_ID, 2), () => launch.promise);
+      releaseAsks.resolve();
+      await settled("the card ahead of the command", delivered(1));
+      await settle();
+      // The relay that took the frame closes, and the session opens again on another relay, so
+      // the launch refuses the command while the session's transcript is open.
+      await emit("session_switch", { reason: "new" }, sessionContext("ses_after_shell_refusal"));
+      await emit("session_switch", { reason: "resume" });
+      launch.resolve();
+      await settled("the refusal's reply", replied(1));
+      await until("the refusal's answer", () => receiptAt("answered") >= 0);
+      // Branch B leaves the session right after attempt 2's pending receipt, before the
+      // `shell-refused` receipt and the answer.
+      leaf = {
+        branch: [...firstAttemptWithdrawn, ...fixture.entries.slice(0, receiptAt("pending") + 1)],
+        from: fixture.entries.length,
+      };
+      await emit("session_tree", {});
+      expect(
+        fixture.entries
+          .slice(leaf.from)
+          .filter((entry) => entry.customType === COMMAND_RECEIPT_ENTRY)
+      ).toEqual([unsentRefusalEntry]);
+      await leavesOut();
+    } finally {
+      releaseAsks.resolve();
+      launch.resolve();
+      await holding;
+    }
   });
 
   test("a returned frame of a retried command appends to its branch once the unsent command's outcome saved only in private state, so an earlier attempt a Stop withdrew keeps its message out of automatic reference context", async () => {
