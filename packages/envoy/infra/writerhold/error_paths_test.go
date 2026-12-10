@@ -151,22 +151,40 @@ func TestHoldStopsWhenAServerRestartIsSkipped(t *testing.T) {
 // The bucket is full with discard-new, so the server refuses the barrier publish.
 // ReadBucket returns that publish error without running the deletion callback or changing
 // protected data.
+//
+// The full bucket is made under a setup hold of its own, released before the hold under test is
+// prepared, as TestHoldStopsOnAnAllowedServerOriginatedWrite makes its republish. The session
+// consumers' records are no copied bucket, so no phase of natsgrant.Operator holds a
+// STREAM.UPDATE of their stream; the held grant's STREAM.DELETE.* and STREAM.CREATE of it remake it
+// with a one-message limit, and its $KV. keys take the sentinel that fills it.
 func TestHoldStopsWhenAStreamBarrierIsSkipped(t *testing.T) {
 	h := newErrorPathStack(t)
 	ctx := rowContext(t)
+	stream := kvStreamPrefix + bus.SessionConsumersBucket
+	setup := h.prepared(holdrecord.WorkflowStreamsUpdate)
+	h.heldWithoutTheSteps(setup)
+	seed, err := h.s.ConnectOperator(ctx)
+	require.NoError(t, err)
+	seedJS, err := jetstream.New(seed)
+	require.NoError(t, err)
+	current, err := seedJS.Stream(ctx, stream)
+	require.NoError(t, err, "read %s", stream)
+	full := current.CachedInfo().Config
+	full.MaxMsgs = 1
+	full.Discard = jetstream.DiscardNew
+	require.NoError(t, seedJS.DeleteStream(ctx, stream), "setup: delete %s to remake it", stream)
+	_, err = seedJS.CreateStream(ctx, full)
+	require.NoError(t, err, "setup: make %s with one message", stream)
+	_, err = seedJS.Publish(ctx, "$KV."+bus.SessionConsumersBucket+".error-path-sentinel", []byte("keep this value"))
+	require.NoError(t, err)
+	seed.Close()
+	h.s.Release(t, setup)
 	id := h.prepared(holdrecord.WorkflowBucketsCreate)
 	h.heldWithoutTheSteps(id)
 	nc, err := h.s.ConnectOperator(ctx)
 	require.NoError(t, err)
 	defer nc.Close()
 	js, err := jetstream.New(nc)
-	require.NoError(t, err)
-	stream := kvStreamPrefix + bus.SessionConsumersBucket
-	updateStream(t, js, stream, func(cfg *jetstream.StreamConfig) {
-		cfg.MaxMsgs = 1
-		cfg.Discard = jetstream.DiscardNew
-	})
-	_, err = js.Publish(ctx, "$KV."+bus.SessionConsumersBucket+".error-path-sentinel", []byte("keep this value"))
 	require.NoError(t, err)
 	before := errorPathData(t, h)
 	called := false

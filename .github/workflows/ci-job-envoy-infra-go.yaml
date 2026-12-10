@@ -179,8 +179,10 @@ jobs:
           unit: writer-hold
           flags: --config=race --nocache_test_results --test_timeout=2400
       # ALWAYS_RUN_STEPS in ci-bazel-jobs.test.sh accounts for this target outside every unit.
-      # Run it directly, even when bazel-reached narrows writer-hold.
+      # Run it directly, even when bazel-reached narrows writer-hold, and after an earlier step
+      # failed: each proof step from here on reports in every round that is not cancelled.
       - name: Runtime exclusion on both deployed nats-server releases
+        if: ${{ !cancelled() }}
         run: |
           out="$RUNNER_TEMP/bazel-test/envoy-infra-go-runtime-exclusion-1"
           evidence="$RUNNER_TEMP/go-test-events/bazel/envoy-infra-go-runtime-exclusion-1"
@@ -245,7 +247,7 @@ jobs:
               jq -nc --argjson id "$id" --arg events "$file" '{id: $id, events: $events}' >> "$evidence/executed.jsonl"
             done
       - name: Upload runtime exclusion BEP and test outputs
-        if: always()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: bazel-bep-envoy-infra-go-runtime-exclusion-1
@@ -254,15 +256,19 @@ jobs:
           if-no-files-found: error
           overwrite: true
       - name: Ensure patch and jq are installed
+        if: ${{ !cancelled() }}
         run: command -v patch >/dev/null && command -v jq >/dev/null || { sudo apt-get update && sudo apt-get install -y --no-install-recommends patch jq; }
       # Keep the hold and census-barrier forced orders on every hooked server version.
       - name: Forced-order tests of the writer hold on the hooked nats-server the module links
+        if: ${{ !cancelled() }}
         run: ../scripts/forced-order.sh -C . ./writerhold/ ./streams/
         working-directory: packages/envoy/infra
       - name: Forced-order tests of the writer hold on the hooked nats-server v2.15.3
+        if: ${{ !cancelled() }}
         run: ../scripts/forced-order.sh -C . -server 2.15.3 ./writerhold/ ./streams/
         working-directory: packages/envoy/infra
       - name: Forced-order tests of the writer hold on the hooked nats-server v2.10.29
+        if: ${{ !cancelled() }}
         run: ../scripts/forced-order.sh -C . -server 2.10.29 ./writerhold/ ./streams/
         working-directory: packages/envoy/infra
       - name: Upload the go test events

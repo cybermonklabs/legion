@@ -19,7 +19,9 @@ if [[ "$linked" != 'github.com/nats-io/nats-server/v2 v2.15.3' ]]; then
 fi
 
 status=0
-GOWORK=off GOFLAGS="-modfile=$m/go.mod" go test -race -count=1 -v -timeout 40m ./writerhold/ ./buckets/ 2>&1 | tee "$m/tests.log" || status=$?
+# -mod=mod beside -modfile, as forced-order.sh builds its copy: the replace above names a module
+# version whose sum the temporary go.sum lacks, and go may add it only to the temporary file.
+GOWORK=off GOFLAGS="-modfile=$m/go.mod -mod=mod" go test -race -count=1 -v -timeout 40m ./writerhold/ ./buckets/ 2>&1 | tee "$m/tests.log" || status=$?
 if grep -q -- '--- SKIP:' "$m/tests.log"; then
   echo 'run_2153_race.sh: a test skipped; every writerhold and buckets test must run on 2.15.3' >&2
   exit 1
