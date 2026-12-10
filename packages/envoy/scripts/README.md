@@ -28,6 +28,22 @@ outcome and HTTP status in `listener.log`. Each record carries a generated
 None carries a message, payload, payload summary, or payload reference.
 The response and bus-envelope checks still verify the message contents.
 
+Before any other sends or the core capture, the stored-wake section checks five
+steps against the fresh listener and NATS: the retained `listener_ready` is on
+the shared subject alone and the unknown-project agent counter starts at zero;
+an unheld `legion-acme-acme-1-reviewer` publish with `keep: false` stores a role
+wake on the shared and `acme` subjects; a send to an unregistered session whose
+Legion registry entry names `acme`, with no answering project record, stores
+both agent-wake copies; a send to a never-seen session with no registry entry
+stores a shared-only wake and raises `agent_message`/`no_entry` from zero to
+one; and a publish to `notifications.legion.acme.wake` answers 400 naming that
+subject and stores nothing new.
+Both pairs must be the same envelope except for their topic.
+The Bun helper reads subject counts with JetStream `STREAM.INFO`
+(`subjects_filter: notifications.legion.>`) and stored envelopes with
+`STREAM.MSG.GET` (`last_by_subj`), polling for each asynchronous wake inside a
+15-second bound rather than reading core-subscription lines or listener logs.
+
 When NATS stops, the listener refuses a send with `503`,
 `{"error":"envoy: the message bus did not answer: …"}` and `Retry-After: 1`.
 The script checks the refusal over curl and through `createEnvoyClient` within
@@ -47,6 +63,12 @@ The run writes its reusable evidence to `packages/envoy/out/e2e/`:
 - `rendered-ts.txt` — `renderInbound` output for every envelope
 - `listener.log` — the listener's own log, including one record per send and publish
 - `absent-session-response.json` — the 404 body naming the session nothing registered
+- `wake-stream.jsonl` — each stored-wake poll, with the stream info, subject
+  counts, raw stored-message replies and decoded envelopes, labelled by step
+- `wake-http.jsonl` — the stored-wake section requests and their HTTP statuses
+  and response bodies
+- `wake-metrics-start.txt`, `wake-metrics-unknown.txt` — `/metrics` at the
+  start and after the unknown-project wake
 - `bus-down-send-response.json`, `bus-down-send-headers.txt`,
   `bus-down-send-result.txt` — the bus-down 503 body, its headers, and its
   status and `time_total`
