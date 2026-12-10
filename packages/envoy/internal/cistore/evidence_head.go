@@ -794,10 +794,18 @@ func (s *Store) changeEvidence(ctx context.Context, head cievidence.Head, apply 
 	return value, changed, nil
 }
 
+// askUnknownHead is the read a new series asks where no expiry receipt of its head precedes it
+// (sourceTransition): the store held no record of the head, so nothing says what the head's CI did
+// before the change that made the record.
+const askUnknownHead = "a record made for an unknown head"
+
 // sourceTransition is one source change of snap's head (D3): the change's next sequence, a new
-// series where the head has none, and apply's change at that sequence. A new series that follows
-// its head's expiry receipt names that receipt's series (headLedger.After) and asks a whole read,
-// whatever its first change (askAfterExpiry): the old series' history is gone. Where the change goes
+// series where the head has none, and apply's change at that sequence. A new series asks a whole
+// read, whatever its first change: the head had no record (askUnknownHead), or only the receipt of
+// its expired series, which the new series names (headLedger.After) and whose history is gone
+// (askAfterExpiry). Only a read answer clears that reason (recordAnswer, RecordUnreadable): every
+// record an observation makes asks a read, and a record an answer makes asks only for what the
+// answer leaves held or unresolved (askForHeldRuns). Where the change goes
 // depends on the head's slots (headSnapshot.slot): it starts the current revision, joins it, or
 // keeps the current revision's text in the kept slot first; with both slots owed it waits
 // (errSlotWait). The kept slot takes the text the current revision's first send stored, as it is,
@@ -811,7 +819,7 @@ func (s *Store) sourceTransition(snap *headSnapshot, op string, apply func(*evid
 	value := snap.source
 	next := snap.nextSeq(s.clock.Now())
 	if value.Seq == 0 {
-		value = evidenceValue{Kind: evidenceKind, Series: id.New(), Record: cievidence.Record{Head: snap.head}}
+		value = evidenceValue{Kind: evidenceKind, Series: id.New(), Record: cievidence.Record{Head: snap.head}, AskReason: askUnknownHead}
 		if snap.receipt != nil {
 			value.AskReason = askAfterExpiry
 		}

@@ -1214,6 +1214,16 @@ func TestTheAccountingStateTable(t *testing.T) {
 		t.Run("a late input: "+input.name, func(t *testing.T) {
 			r, _ := newStateRig(t, evidenceBucketConfig(), 2*time.Second)
 			observeEvidence(t, r.store, o)
+			// The head's first observation made its first series, which asked a read. That request
+			// is deleted at the revision the writer lists it at, as its answer deletes it, so a
+			// request the bucket holds after the late input is the late input's own.
+			asks, err := r.writer.Asks(t.Context())
+			if err != nil || len(asks) != 1 || asks[0].Head != head {
+				t.Fatalf("the head's first observation left the read requests %+v (%v), want its one", asks, err)
+			}
+			if err := r.writer.DoneAsking(t.Context(), head, asks[0].Revision); err != nil {
+				t.Fatal(err)
+			}
 			old := r.awaitPast(t, r.store, head)
 			if err := input.give(t, r); err != nil {
 				t.Fatal(err)
@@ -1227,7 +1237,7 @@ func TestTheAccountingStateTable(t *testing.T) {
 				t.Fatalf("the late input made %+v (complete %t, asking %q, unreadable %q), want a new series complete %t, asking %t, with cause %q",
 					snap.source.Ledger, snap.source.Complete, snap.source.AskReason, snap.source.Unreadable, input.complete, input.asks, input.cause)
 			}
-			_, err := r.store.kv().Legacy().Get(cievidence.AskKey(head))
+			_, err = r.store.kv().Legacy().Get(cievidence.AskKey(head))
 			if asked := err == nil; asked != input.asks {
 				t.Fatalf("the late input asked a read: %t (%v), want %t", asked, err, input.asks)
 			}

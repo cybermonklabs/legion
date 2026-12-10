@@ -854,7 +854,8 @@ func TestAReadAnswerMatchesTheRevisionWhoseRangeContainsItsCommit(t *testing.T) 
 // a new series whose one change is the answer's, at a sequence above every earlier one, carrying
 // GitHub's state now. Its revision covers that change alone, and its ledger counts one change, no
 // join and no expiry: no intermediate change is recovered, and no expiry is inferred from the
-// record's absence or the current answer.
+// record's absence or the current answer. The read is the one the head's first observation asked:
+// its request still waits once the evidence record has expired.
 func TestAReadReconstructsCurrentStateNotExpiredHistory(t *testing.T) {
 	t.Parallel()
 	bucket := evidenceBucket()
@@ -880,7 +881,11 @@ func TestAReadReconstructsCurrentStateNotExpiredHistory(t *testing.T) {
 	h.github.setCheckRuns(gitHubRepository, headSHA,
 		fullRun(gitHubRepository, headSHA, 1, "build", "completed", "success", "2026-11-05T02:30:00Z"),
 		fullRun(gitHubRepository, headSHA, 2, "test", "completed", "failure", "2026-11-05T02:31:00Z"))
-	h.askRead(head)
+	// No separate ask: the head's first observation asked this read, and its request still waits,
+	// so a backfill's kvask.Ask would find it waiting and put none.
+	if !h.asked(head) {
+		t.Fatal("the read request the head's first observation asked is missing from the CI bucket")
+	}
 
 	h.verifyPass()
 

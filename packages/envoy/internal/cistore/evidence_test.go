@@ -636,13 +636,27 @@ func TestTheEvidenceHeadFenceUsesTheWholeHeadFilter(t *testing.T) {
 	}
 }
 
-func TestAFirstQueuedObservationAsksNoRead(t *testing.T) {
+// Every record an observation makes for a head the store holds no record of is not complete and
+// asks a whole read, whatever the observation: a run at its first state, queued; a suite at its
+// first, requested; a commit status, pending or success, though it carries its whole state; and a
+// workflow run's event of a suite, which names no pull request. No row's record holds a run or a
+// status for a read, which asks by itself (askForHeldRuns), and the last row's write makes no pull
+// request's record for the bridge to hold, so in each row the record's own making asks the read.
+func TestEveryObservationCreatedHeadAsksARead(t *testing.T) {
+	asksARead := func(t *testing.T, s *Store, o contracts.CIObservation) {
+		t.Helper()
+		v := evidenceOf(t, s, o)
+		if v.Complete || v.holdsForRead() {
+			t.Fatalf("the head's first record is complete %v and holds for a read %v, want it not complete with nothing held", v.Complete, v.holdsForRead())
+		}
+		assertEvidenceAsk(t, s, o, true)
+	}
 	t.Run("queued run", func(t *testing.T) {
 		s, _, _ := evidenceRig(t)
 		o := capturedEvidenceRun(t)
 		o.Status, o.Conclusion = "queued", ""
 		observeEvidence(t, s, o)
-		assertEvidenceAsk(t, s, o, false)
+		asksARead(t, s, o)
 	})
 	t.Run("requested suite", func(t *testing.T) {
 		s, _, _ := evidenceRig(t)
@@ -653,15 +667,14 @@ func TestAFirstQueuedObservationAsksNoRead(t *testing.T) {
 		if err := s.RecordSuite(t.Context(), suite); err != nil {
 			t.Fatal(err)
 		}
-		evidenceOf(t, s, o)
-		assertEvidenceAsk(t, s, o, false)
+		asksARead(t, s, o)
 	})
 	for _, state := range []string{"pending", "success"} {
 		t.Run(state+" status", func(t *testing.T) {
 			s, w, _ := evidenceRig(t)
 			o := capturedEvidenceRun(t)
 			// Start from the success in contracts/testdata/github/175d7a859059de58dca3d18822fd5e9d42adcdbf/statuses.json;
-			// only its state changes. A status carries its whole state, so a first one asks nothing.
+			// only its state changes.
 			data, err := os.ReadFile("../contracts/testdata/github/175d7a859059de58dca3d18822fd5e9d42adcdbf/statuses.json")
 			if err != nil {
 				t.Fatal(err)
@@ -678,10 +691,27 @@ func TestAFirstQueuedObservationAsksNoRead(t *testing.T) {
 			if _, err := w.RecordStatus(t.Context(), st); err != nil {
 				t.Fatal(err)
 			}
-			evidenceOf(t, s, o)
-			assertEvidenceAsk(t, s, o, false)
+			asksARead(t, s, o)
 		})
 	}
+	t.Run("workflow event of no pull request", func(t *testing.T) {
+		s, _, _ := evidenceRig(t)
+		o := capturedEvidenceRun(t)
+		// The event of the workflow run of the captured run's own suite, as the webhook records it:
+		// it names no pull request.
+		suite := contracts.CIObservation{Owner: o.Owner, Repo: o.Repo, SHA: o.SHA, SuiteID: o.CheckSuiteID, WorkflowEvent: "pull_request"}
+		if err := s.RecordSuite(t.Context(), suite); err != nil {
+			t.Fatal(err)
+		}
+		records, err := s.headRecords(t.Context(), evidenceHead(o))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(records) != 0 {
+			t.Fatalf("the write made %d pull request records of the head, want none for the bridge to fold", len(records))
+		}
+		asksARead(t, s, o)
+	})
 }
 
 func TestASuitesWorkflowEventJoinsInEitherOrder(t *testing.T) {
@@ -723,9 +753,13 @@ func TestAnEmptyReadAnswerIsCompleteAndAlwaysCommits(t *testing.T) {
 	s, w, _ := evidenceRig(t)
 	o := capturedEvidenceRun(t)
 	answer := cievidence.ReadAnswer{Head: evidenceHead(o), Read: cievidence.ReadPoint{ReadAt: evidenceReadTime()}}
-	first, _, err := w.RecordAnswer(t.Context(), answer)
+	// The first answer makes the head's record, with no observation before it.
+	first, complete, err := w.RecordAnswer(t.Context(), answer)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !complete {
+		t.Fatal("the answer that made the head's record left it not complete")
 	}
 	answer.Read.Boundary = first
 	answer.Read.ReadAt = answer.Read.ReadAt.Add(time.Second)
@@ -737,6 +771,9 @@ func TestAnEmptyReadAnswerIsCompleteAndAlwaysCommits(t *testing.T) {
 	if !v.Complete || next <= first || v.Read.Boundary != first || !v.Read.ReadAt.Equal(answer.Read.ReadAt) {
 		t.Fatalf("value=%+v first=%d next=%d", v, first, next)
 	}
+	// A whole answer is GitHub's state of the head: neither answer asks a read, the first for
+	// having made the record no more than the second.
+	assertEvidenceAsk(t, s, o, false)
 }
 
 type evidenceRaceJS struct {

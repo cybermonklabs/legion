@@ -23,18 +23,13 @@ func evidenceRun(o contracts.CIObservation) cievidence.CheckRun {
 }
 
 // foldRuns is the fold of check-run observations, all of one head, into its evidence record
-// (writeHead applies it after the bridge). A record it starts for a head the store held no record
-// of asks a read unless each run is at its first state, queued.
+// (writeHead applies it after the bridge).
 func foldRuns(observations []contracts.CIObservation) func(*evidenceValue, uint64) bool {
 	return func(value *evidenceValue, seq uint64) bool {
-		fresh := value.Seq == 0
 		changed := false
 		for _, o := range observations {
 			if value.takeRun(evidenceRun(o), seq) {
 				changed = true
-			}
-			if fresh && o.Status != string(cievidence.RunQueued) {
-				value.AskReason = "late observation of an unknown head"
 			}
 		}
 		value.askForHeldRuns()
@@ -211,8 +206,8 @@ func statusNeedsRead(status cievidence.Status) bool {
 }
 
 // foldStatus is the fold of one commit status observation into its head's evidence record. A
-// status carries its whole state, so a first one shows no missed history and asks nothing, unless
-// it lacks a field a revision's status carries (takeStatus): then it asks a read.
+// status that lacks a field a revision's status carries is held (takeStatus), and the record asks
+// a read for it.
 func foldStatus(o contracts.StatusObservation) func(*evidenceValue, uint64) bool {
 	return func(value *evidenceValue, _ uint64) bool {
 		status := evidenceStatus(o)
@@ -255,21 +250,8 @@ func foldSuite(o contracts.CIObservation) func(*evidenceValue, uint64) bool {
 				value.Record.CheckRuns[i].WorkflowEvent = next.WorkflowEvent
 			}
 		}
-		// Like a run's first queued observation, a suite before its start (or a workflow event
-		// alone, which carries no suite state) is how a new head begins and asks nothing.
-		if value.Seq == 0 && suitePastStart(o.Status) {
-			value.AskReason = "late observation of an unknown head"
-		}
 		return true
 	}
-}
-
-// suitePastStart reports whether a check suite's status is past every status a new head's suite
-// holds before it completes: completed, which every status GitHub documents for a suite before it
-// (requested, queued, pending, waiting, in_progress) is not, so a head first seen through it missed
-// earlier observations. An empty status is a workflow event alone.
-func suitePastStart(status string) bool {
-	return status == string(cievidence.RunCompleted)
 }
 
 // evidenceCheck is the settlement projection of one run. An unresolved check is
