@@ -471,7 +471,8 @@ func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 // free-slot wake for the slots the pass released (wakeForFreeSlot); and, for the controller tick,
 // the tick's own wake (tickWake). The judgement is taken after every write of the pass that any
 // judgement reads, and the rows these four write are none of those (finalJudgement says why), so
-// each reads the transaction's final state.
+// each reads the transaction's final state. After them, a pass that admitted an issue asks for the
+// next rank read where the judgement a reader took finds the decision not current (askRank).
 func (a *Admission) endPass(ctx context.Context, tx pgx.Tx, released []string, tick, block bool) error {
 	var judged *passJudgement
 	final := func() (*passJudgement, error) {
@@ -493,10 +494,29 @@ func (a *Admission) endPass(ctx context.Context, tx pgx.Tx, released []string, t
 	if err := a.wakeForFreeSlot(ctx, tx, released, final); err != nil {
 		return err
 	}
-	if !tick {
-		return nil
+	if tick {
+		if err := a.tickWake(ctx, tx, final); err != nil {
+			return err
+		}
 	}
-	return a.tickWake(ctx, tx, final)
+	// A pass's own promotions change the slot holders, and often the line, after the judgement
+	// they were made from, so the decision that judgement read no longer covers them. No later
+	// fact is sure to run a pass that asks for the next read: a fact that ran a pass owes none for
+	// its own writes, and a fact that writes no record owes none at all (the pass rule, Apply). So
+	// the pass asks here, where it admitted an issue and the judgement a reader above took finds
+	// the decision not current. The ask comes after the readers, so it lists the line and the
+	// holders they read. It writes no rank state: the block was taken from this judgement, and a
+	// rank write after it would change what a judgement reads (putRankState). It takes no
+	// judgement of its own either: with the state events on, the block's reader took one after
+	// every pass that admitted, and with them off the pass asks only where a wake took one. The
+	// ask's serial is above that of every ask the pass made before it, and above the one a rank
+	// read's answer reserved (applyRankRead), so it is the ask that stands once the fact commits
+	// (askRank). A pass the project's pause stops admits nothing, so it asks nothing here either
+	// (promoteHolds).
+	if run := a.fact.pass; run != nil && run.admitted > 0 && judged != nil && !judged.judgedFacts.RankCurrent {
+		a.askRank(ctx, rankAskOf(a.project, judged))
+	}
+	return nil
 }
 
 // queueAdmissionBlock is the first reader of the pass's end (endPass), which calls it only where
@@ -3394,7 +3414,6 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		// The rank read holds this line; it has not ended the candidates' waits.
 		waits.stop(judgement.line)
 	}
-	granted := false
 	for {
 		// The holders as the cap and the P0 bound count them (record.HoldersOf), which grow with
 		// each grant below: the holders below P0 and the P0 holders, which the pass's rule reads
@@ -3548,7 +3567,6 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					return admitted, released, err
 				}
 				slots = append(slots, slot)
-				granted = true
 				held.Add(issue)
 				a.logSlot(ctx, "taken", issue.Key, held.Total())
 				moves.give(issue.Key, candidate.Kind, held.Total())
@@ -3719,27 +3737,12 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			return admitted, released, err
 		}
 		judgement = a.judged(read, rows, facts, line, dropped)
-		granted = false
 		if !facts.RankCurrent {
 			if err := a.needRank(ctx, tx, judgement); err != nil {
 				return admitted, released, err
 			}
 			if !facts.RankFallback {
 				break
-			}
-		}
-	}
-	// This pass's own grant changed the slot holders since it last judged the line. Ask for
-	// the new rank here: later facts owe a pass only when they write records, so no later
-	// fact's pass is guaranteed to ask. Share the final judgement with the pass's end.
-	if granted {
-		judgement, err := a.finalJudgement(ctx, tx)
-		if err != nil {
-			return admitted, released, err
-		}
-		if !judgement.judgedFacts.RankCurrent {
-			if err := a.needRank(ctx, tx, judgement); err != nil {
-				return admitted, released, err
 			}
 		}
 	}
