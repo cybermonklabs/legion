@@ -8,7 +8,7 @@
 -- of any project, so it shows nothing of a hidden one. main's
 -- search_coverage_counts, search_coverage_deltas and search_coverage_filled, and
 -- search_coverage_project_filled, the fill's one row with no project, have no policy: the request
--- role holds no privilege on main's three (20261210105148_dispatch_app_role revokes them).
+-- role holds no privilege on main's three (20261210181340_dispatch_app_role revokes them).
 --
 -- search_coverage_project_counts gets row security, not forced, and one policy named viewer, for
 -- all commands and to public, whose USING and WITH CHECK are the same three arms: the statement
@@ -18,7 +18,7 @@
 -- the counting functions that run as their owner and the release before this one, which runs as
 -- the owner, read and write every row as before, and every other role (the read login) passes the
 -- first arm. The first two arms each read only the settings and are read once per statement. A
--- policy names no role, so it is made before dispatch_app exists (20261210105148_dispatch_app_role,
+-- policy names no role, so it is made before dispatch_app exists (20261210181340_dispatch_app_role,
 -- the last migration of this release, makes it). store.RowSecurityClasses names the table's class
 -- and reason, and store.TestEveryTableIsClassedForRowSecurity holds it to the catalog.
 --

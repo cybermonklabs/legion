@@ -30,9 +30,10 @@ func (m anchoredMark) markRef() pmdoc.MarkRef {
 
 // openAnchoredMarksQuery is the statement openAnchoredMarks runs over target's table: every row
 // anchored on the document bound to $1 whose mark is still open, oldest first. The open filter
-// is the target's own (anchorTarget.open), so a table added to anchorTargets brings the
-// predicate that holds its rows open with it. It takes no row lock: the caller holds the
-// document owner's lock, which every writer of an anchored row takes first.
+// is the target's own (anchorTarget.open). The refresh runs the two statements built from it at
+// package load, OpenAnchoredAsksStatement and OpenAnchoredCommentsStatement, each named beside its
+// target's table in openAnchoredMarks' loop. It takes no row lock: the caller holds the document
+// owner's lock, which every writer of an anchored row takes first.
 func openAnchoredMarksQuery(target anchorTarget) string {
 	return fmt.Sprintf(`
 			select id::text, anchor, %s
@@ -41,6 +42,13 @@ func openAnchoredMarksQuery(target anchorTarget) string {
 			order by created_at, id
 		`, commentMarkType(target.table), target.table, target.anchoredOn(), target.open)
 }
+
+// OpenAnchoredAsksStatement and OpenAnchoredCommentsStatement are the two refresh reads,
+// cached once rather than rebuilt for every version write.
+var (
+	OpenAnchoredAsksStatement     = openAnchoredMarksQuery(asksAnchorTarget)
+	OpenAnchoredCommentsStatement = openAnchoredMarksQuery(commentsAnchorTarget)
+)
 
 // openAnchoredMarks lists artifactID's open anchors - the open anchored asks, then the unresolved
 // anchored comments, each by creation time and id, so a refresh announces its rows, and an upload
@@ -52,8 +60,11 @@ func openAnchoredMarksQuery(target anchorTarget) string {
 func (s *Service) openAnchoredMarks(ctx context.Context, source store.Queryer, artifactID string) ([]anchoredMark, error) {
 	pending := pendingAnchorsOf(ctx, artifactID)
 	var marks []anchoredMark
-	for _, target := range anchorTargets {
-		rows, err := source.Query(ctx, openAnchoredMarksQuery(target), artifactID)
+	for _, target := range []struct{ table, statement string }{
+		{asksAnchorTarget.table, OpenAnchoredAsksStatement},
+		{commentsAnchorTarget.table, OpenAnchoredCommentsStatement},
+	} {
+		rows, err := source.Query(ctx, target.statement, artifactID)
 		if err != nil {
 			return nil, fmt.Errorf("list %s anchors: %w", target.table, err)
 		}

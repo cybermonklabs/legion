@@ -173,14 +173,11 @@ func documentBlockHolds(alias string) string {
 // heldBlockLink is the alias of documentBlockHolds' lookup.
 const heldBlockLink = "held_block_link"
 
-// uuidParam is the text expr, a column of an enclosing row, read as a canonical uuid in a
-// sub-select of its own, which the planner runs as an InitPlan for each enclosing row: a probe
-// that compares a table's uuid column with it compares the column with a parameter, which
-// PostgreSQL holds leakproof, so the column's index serves the comparison under row security.
-// Measured as dispatch_app: the cast written in the probe's own condition is held leaky, so the
-// column is tested in a filter after the policy, and the uuid joined to the table as a column of
-// a sub-select leaves the planner free to read the table by its other columns and test the uuid
-// in the join, which read every link to a target once for each probe.
+// uuidParam reads text expr, a column of an enclosing row, as a canonical uuid in a scalar
+// sub-select of its own, so a probe compares its column with the value that sub-select supplies.
+// The guarded cast answers null for a noncanonical id rather than failing the read.
+// Each caller's plan must still retain its indexed access under row security; the parameter
+// boundary alone is not evidence of a particular plan.
 func uuidParam(expr string) string {
 	return `(select ` + store.CanonicalUUID(expr) + `)`
 }

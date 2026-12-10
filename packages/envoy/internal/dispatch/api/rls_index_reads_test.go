@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -116,6 +117,9 @@ type indexExplain struct {
 	// keeps whichever of them the plan takes (requireReadKeyedBy), in place of the index its row
 	// names.
 	keyedBy map[string][]string
+	// rereads names the original table reads of a decomposed docs read. Each must use its own
+	// primary key with an Index Cond; another node's use of that index cannot satisfy it.
+	rereads []planRead
 	// options overrides FORMAT JSON where a check also needs output expressions and actual loops.
 	options string
 	// within and outside narrow the plan that requireIndexKept searches for a row's index to the
@@ -629,6 +633,75 @@ var sessionWritesKeyedBy = map[string][]string{
 	"events_issue_session_writes": {"issue_key", "actor"},
 }
 
+// Docs uses these production statements on joined request transactions. The fixture gives each
+// anchor a different document, so losing its expression index means reading the whole table.
+var docsAnchorFixture = append(slices.Clone(groupCFixture),
+	groupCRowsOf(`update asks set anchor = jsonb_build_object('artifact_id', ('00000000-0000-4000-b000-' || lpad(n::text, 12, '0')), 'mark_id', 'm', 'version', 1, 'quote', 'row')
+		from generate_series(1, %[3]d) n where id = %[2]s`, "a"),
+	groupCRowsOf(`update comments set anchor = jsonb_build_object('artifact_id', ('00000000-0000-4000-b000-' || lpad(n::text, 12, '0')), 'mark_id', 'm', 'version', 1, 'quote', 'row')
+		from generate_series(1, %[3]d) n where id = %[2]s`, "c"),
+	`analyze asks, comments`)
+
+func docsAnchorReaders(table string) []indexReader {
+	function, index := "dispatch_document_anchor_target_asks", "asks_anchor_artifact_id"
+	validation, refresh := docs.TableAskAnchorsStatement, docs.OpenAnchoredAsksStatement
+	if table == "comments" {
+		function, index = "dispatch_document_anchored_comments", "comments_anchor_artifact"
+		validation, refresh = docs.TableCommentAnchorsStatement, docs.OpenAnchoredCommentsStatement
+	}
+	var readers []indexReader
+	for _, read := range []struct{ at, statement string }{
+		{"docs/mutation.go checkTableAnchorRows " + table, validation},
+		{"docs/edits.go rejectUnindexedTableMarks " + table, docs.TableAnchorRecordsStatement},
+		{"docs/edits.go rejectLiveTableAnchors " + table, docs.ActiveTableAnchorsStatement},
+		{"docs/anchor_refresh.go openAnchoredMarks " + table, refresh},
+	} {
+		arguments := []any{groupCArtifact}
+		if strings.Contains(read.statement, "$2") {
+			arguments = append(arguments, []string{"m"})
+		}
+		readers = append(readers, indexReader{at: read.at, form: indexFormOwnerLookup,
+			explain: &indexExplain{fixture: docsAnchorFixture, viewer: groupCViewer,
+				statement: read.statement, arguments: arguments,
+				candidates: function, candidateArguments: []any{groupCArtifact},
+				keyedBy: map[string][]string{index: {"anchor"}},
+				rereads: []planRead{{what: read.at, relation: table, alias: table}}}})
+	}
+	// The sweep runs only on the system store, but shares the same lookup and exact-answer tests.
+	return append(readers, indexReader{at: "docs/marks.go recordedMarkRefs " + table, form: indexFormSystem})
+}
+
+// Record the production approval read, including its queued-restoration path, without exposing a
+// second SQL getter. A same-version move runs that path but queues no approval rewrite.
+func docsApprovalRead(restored bool) *indexExplain {
+	explain := &indexExplain{viewer: groupAViewer, holding: "order by a.created_at desc, a.id desc",
+		fixture: groupAFixture(append(slices.Clone(groupADocumentRows), groupAApprovalAskRows,
+			groupAPendingListMoved("asks_open_approval_documents"))...),
+		candidates: "dispatch_open_approval_asks", candidateArguments: []any{[]string{groupADocument}},
+		keyedBy: map[string][]string{"asks_open_approval_documents": {"jsonb_path_query_array"}},
+		rereads: []planRead{{what: "docs' approval candidate re-read", relation: "asks", alias: "a"}}}
+	if restored {
+		explain.fixture = append(slices.Clone(explain.fixture),
+			`insert into asks (id, artifact_id, author, question, kind, approval, state, resolution, created_at)
+			 select '`+groupCAsk+`', artifact_id, author, question, kind, approval, 'resolved',
+			        '{"kind":"withdrawn","reason":"closed","actor":{"kind":"user","id":"alice"},"at":"2026-01-01T00:00:00Z"}',
+			        created_at + interval '1 hour' from asks where artifact_id = '`+groupADocument+`'`)
+	}
+	explain.record = func(ctx context.Context, q store.Queryer) error {
+		tx := q.(pgx.Tx)
+		if !restored {
+			_, err := docs.OpenApprovalAskForDocuments(ctx, tx, []string{groupADocument})
+			return err
+		}
+		ctx, _ = new(docs.Service).Join(ctx, tx)
+		if err := docs.WriteRestoredAsks(ctx, tx, []model.Ask{{ID: groupCAsk}}, groupCActor, groupACut, make([]graphstore.Uncaused, 1)); err != nil {
+			return err
+		}
+		return docs.MoveApprovalAsk(ctx, tx, nil, groupADocument, model.Version{Number: 1}, "", groupCActor, false, text.Origins{})
+	}
+	return explain
+}
+
 // indexDisposition is the reviewed map of every index the catalog of a freshly migrated database
 // holds on a table of the classes P to R-repo (store.RowSecurityClasses) whose key expressions,
 // predicate or operator-class operators call a function with proleakproof false, read from the
@@ -664,9 +737,8 @@ var indexDisposition = map[string]indexUse{
 		explain: &indexExplain{fixture: groupAFixture(groupATextVersionRows), statement: groupASearchAtACut, arguments: groupASearchArguments, viewer: groupAViewer,
 			candidates: "dispatch_text_version_matches", candidateArguments: []any{groupAQuery, groupACut}}}}},
 	"asks_open_approval_documents": {group: "A", readers: []indexReader{
-		// The docs package's own read (docs/approval_ask.go openApprovalAskAmong) runs on the
-		// transaction its caller passes: the system store's for the docs service's own work, and
-		// the request's for api/reviews.go's (docs.OpenApprovalAsk, docs.OpenApprovalAskForDocuments).
+		{at: "docs/approval_ask.go openApprovalAskAmong", form: indexFormOwnerCandidates, explain: docsApprovalRead(false)},
+		{at: "docs/approval_ask.go openApprovalAskAmong with queued restores", form: indexFormOwnerCandidates, explain: docsApprovalRead(true)},
 		{at: "api/reviews.go const openApprovalAsksStatement", form: indexFormOwnerCandidates,
 			explain: &indexExplain{fixture: groupAFixture(append(slices.Clone(groupADocumentRows), groupAApprovalAskRows, groupAPendingListMoved("asks_open_approval_documents"))...),
 				statement: openApprovalAsksStatement, arguments: []any{[]string{groupADocument}}, viewer: groupAViewer,
@@ -1001,11 +1073,8 @@ var indexDisposition = map[string]indexUse{
 			explain: withLookup(groupDCountDocument, "dispatch_document_anchored_asks", groupCArtifact)},
 		{at: "refs/scope.go const scopeSourcesQuery, read by the docs package's block index", form: indexFormSystem},
 	}},
-	"asks_anchor_artifact_id": {group: "E", readers: []indexReader{
-		{at: "docs/marks.go var asksAnchorTarget", form: indexFormSystem},
-		// The removal's reads of what points at a document.
-		{at: "api/artifact_removal.go artifactIsUntouched", form: indexFormOwnerRead},
-	}},
+	"asks_anchor_artifact_id": {group: "E", readers: withReaders(docsAnchorReaders("asks"),
+		indexReader{at: "api/artifact_removal.go artifactIsUntouched", form: indexFormOwnerRead})},
 	"asks_open_approvals": {group: "E", systemOnly: "no read of this release keys it: asks_open_approval_documents serves the open request on a document (migration 20261102110100), and this index stays for the release before, which reads it"},
 	"asks_session_author_created_at_id_idx": {group: "E", readers: []indexReader{
 		{at: "api/agents.go const agentOpenAskCountsQuery", form: indexFormOwnerLookup,
@@ -1015,14 +1084,13 @@ var indexDisposition = map[string]indexUse{
 		{at: "api/v2_asks.go askAuthorSessionCondition (listAsksV2)", form: indexFormOwnerLookup,
 			explain: withLookup(groupDAskList(), "dispatch_session_asks", []string{groupDSession})},
 	}},
-	"comments_anchor_artifact": {group: "E", readers: []indexReader{
-		{at: "the graph_edges view's anchored_to arm from a comment, read by refs/graph.go readEdgeRows", form: indexFormOwnerLookup,
+	"comments_anchor_artifact": {group: "E", readers: withReaders(docsAnchorReaders("comments"),
+		indexReader{at: "the graph_edges view's anchored_to arm from a comment, read by refs/graph.go readEdgeRows", form: indexFormOwnerLookup,
 			explain: withLookup(groupDInDocument, "dispatch_document_anchored_comments", groupCArtifact)},
-		{at: "refs/backlink_counts.go backlinkArms, a document's anchored comments", form: indexFormOwnerLookup,
+		indexReader{at: "refs/backlink_counts.go backlinkArms, a document's anchored comments", form: indexFormOwnerLookup,
 			explain: withLookup(groupDCountDocument, "dispatch_document_anchored_comments", groupCArtifact)},
-		{at: "refs/scope.go const scopeSourcesQuery, read by the docs package's block index", form: indexFormSystem},
-		{at: "api/artifact_removal.go artifactIsUntouched", form: indexFormOwnerRead},
-	}},
+		indexReader{at: "refs/scope.go const scopeSourcesQuery, read by the docs package's block index", form: indexFormSystem},
+		indexReader{at: "api/artifact_removal.go artifactIsUntouched", form: indexFormOwnerRead})},
 	"comments_ask_replies_by_user": {group: "E", readers: []indexReader{
 		// A person's reads of their own words.
 		{at: "api/answers.go func myAnswersStatement (readMyAnswers)", form: indexFormOwnerCandidates,
@@ -1183,7 +1251,7 @@ var indexDisposition = map[string]indexUse{
 	"pull_request_texts_messages_not_read": {group: "H", systemOnly: "no statement of this release reads or writes pull_request_texts"},
 	// The writing check's partial index of the outcomes it does not count (migration
 	// 20261119050001): its predicate calls cardinality, which is not leakproof.
-	"writing_check_events_uncounted_idx": {group: "H", systemOnly: "no request read keys it: writing_check_events is of class X (store.RowSecurityClasses), on which the role migration 20261210105148_dispatch_app_role revokes every privilege of dispatch_app, and no statement of this release reads it; its one writer, store.InsertWritingCheckEvent (api's recordWritingCheck, for a Rewrite request's rewrite_requested row), inserts in a transaction of its own under the server's lifetime context, which the request store runs on the system pool (store.WithSystemWork)"},
+	"writing_check_events_uncounted_idx": {group: "H", systemOnly: "no request read keys it: writing_check_events is of class X (store.RowSecurityClasses), on which the role migration 20261210181340_dispatch_app_role revokes every privilege of dispatch_app, and no statement of this release reads it; its one writer, store.InsertWritingCheckEvent (api's recordWritingCheck, for a Rewrite request's rewrite_requested row), inserts in a transaction of its own under the server's lifetime context, which the request store runs on the system pool (store.WithSystemWork)"},
 }
 
 // The fixture of group G: groupCRows stored pull request heads, each of a repository of its own
@@ -1992,34 +2060,43 @@ var groupISearchAtACutDeletedFixture = append(slices.Clone(groupISearchAtACutFix
 // group D).
 //
 // F1 moves the function off the indexed column, but that alone does not keep the index: a key
-// compared with a leaky function of another relation's column - `a.ref_key = split_part(x.id,
-// '#', 1)`, as a correlated sub-select's condition or a join's - is held leaky as a whole under row
-// security, so the planner tests it in a filter after the table's policy, over a sequential scan
-// or a hash join of every row (measured as dispatch_app on 5,000 documents). The
-// function stands behind `offset 0` instead, in a sub-select of its own that the read joins by
-// two columns - `(select split_part(x.id, '#', 1) as ref_key offset 0) addressed join artifacts a
-// on a.ref_key = addressed.ref_key`, correlated or as a join's left side - which plans as an Index
-// Cond on the key; so does a function of parameters alone, which reads no row's column. A cast of
-// another relation's column (`a.id = x.id::uuid`, `t.from_id = (x.id)::text`), and a `case ...
-// then x.id::uuid end` of one, are held leaky the same way and keep the key only behind `offset 0`
-// too: `left join lateral (select case ... end as id offset 0) addressed on true left join
-// artifacts a on a.id = addressed.id` plans an Index Cond on artifacts_pkey, where the case in the
-// join's own condition plans no index path at all (castOfAnotherRelationsColumn).
+// compared in a join's condition with a leaky function of another relation's column -
+// `a.ref_key = split_part(x.id, '#', 1)` - is held leaky as a whole under row security, so the
+// planner tests it in a filter after the table's policy, over a sequential scan or a hash join of
+// every row. The function stands behind `offset 0` instead, in a sub-select of its own that the
+// read joins by two columns - `(select split_part(x.id, '#', 1) as ref_key offset 0) addressed
+// join artifacts a on a.ref_key = addressed.ref_key`, correlated or as a join's left side - which
+// plans as an Index Cond on the key; so does a function of parameters alone, which reads no row's
+// column. A cast of another relation's column (`a.id = x.id::uuid`, `t.from_id = (x.id)::text`),
+// and a `case ... then x.id::uuid end` of one, are held leaky the same way in a join and keep the
+// key behind `offset 0`: `left join lateral (select case ... end as id offset 0) addressed on true
+// left join artifacts a on a.id = addressed.id` plans an Index Cond on artifacts_pkey, where the
+// case in the join's own condition plans no index path at all (castOfAnotherRelationsColumn).
+// CI's plans show both for a cast and a case of another relation's column in computedKeyReads'
+// join rows - api/ask_rows.go askRowFrom, asof/shadows_asks.go AsksWordingUnknownStatement and the
+// anchor refresh's two reads, docs/anchor_refresh.go: each read keeps its Index Cond behind
+// `offset 0`, and its control, the same comparison in the join's own condition, reads its table by
+// a Seq Scan.
 //
-// A key compared with any other expression of another relation's column that applies a leaky
-// function - ->> or a cast of its jsonb, store.CastableUUID or store.CanonicalUUID built by a Go
-// call next to the literal, a guarded cast in parentheses, coalesce
-// (expressionOfAnotherRelationsColumn, builtComparison) - is held leaky the same way, inside a
-// correlated or a lateral sub-select as in a join, and so is each such expression written on the
-// left of the key (expressionOnTheLeft, builtComparisonOnTheLeft). Each such read on the request
-// store computes the expression apart from the compared table's condition: in a column of a
-// sub-select behind `offset 0`, joined on that column (api/ask_rows.go askRowFrom,
-// asof/shadows_asks.go AsksWordingUnknownStatement and the anchor refresh's reads,
-// docs/anchor_refresh.go), or in a scalar sub-select of its own, `(select <expr>)`, which
-// PostgreSQL answers as a parameter of the read (api/search_as_of.go searchAsOfShown's lateral
-// probes of an ask hit and a comment hit, and store/text_versions.go TextVersions.SQL's reads of a
-// post's delete mark, in package store, outside the request packages this search reads).
-// requireComputedKeysKeepTheirIndexes holds each to its key. searchAsOfPosts' joins compare
+// A key compared in a join with any other expression of another relation's column that applies a
+// leaky function - ->> or a cast of its jsonb, store.CastableUUID or store.CanonicalUUID built by
+// a Go call next to the literal, a guarded cast in parentheses, coalesce
+// (expressionOfAnotherRelationsColumn, builtComparison) - is held leaky the same way, and so is
+// each such expression written on the left of the key (expressionOnTheLeft,
+// builtComparisonOnTheLeft). The search finds such a comparison in a correlated or a lateral
+// sub-select's own condition as well (witnesses A and H), and states no plan of it there: no rule
+// here says whether that form keeps its index or loses it. Each such read on the request store is
+// fixed or kept. A fixed read computes the expression apart from the compared table's condition,
+// in a column of a sub-select behind `offset 0`, joined on that column (computedKeyReads' join
+// rows), or in a scalar sub-select of its own, `(select <expr>)`, which PostgreSQL answers as a
+// parameter of the read. A kept read compares the key with the expression as it stands: CI's plan
+// of that statement reads the table by the key with that comparison as its Index Cond, a row of
+// computedKeyReads holds it there, and that row's control, the same comparison in a join of the
+// table at the expression's own level, must fail the row. The kept reads are api/search_as_of.go
+// searchAsOfShown's lateral probes of an ask hit and a comment hit, whose entries below name their
+// measurement, and store/text_versions.go TextVersions.SQL's correlated reads of a comment's and a
+// message's delete mark, in package store, outside the request packages this search reads, which
+// CI job 149335203952 measured too (textVersionsDeletedAtRead). searchAsOfPosts' joins compare
 // text_matched's uid, the cast that CTE computes. A statement on the request store whose such
 // comparison probes no table's key - a full join, which PostgreSQL runs as no probe of an index,
 // or an anti-join over an expression of its inner relation's own column that no index keys - keeps
@@ -2071,6 +2148,10 @@ var plainIndexConditions = map[string]plainIndexCondition{
 		why: "pinned.session_id = coalesce(direct_marks.session_id, unread.session_id) is the condition of a full join of three of the statement's own relations, pinned, direct_marks and unread, which PostgreSQL runs as a hash or a merge join, never as a probe of an index by the other side's value, so the comparison keeps or loses no index; each read of a base table under the statement's CTEs (groupIUserAgentStatesReads) takes under dispatch_app the index it takes as the owner"},
 	"api/subscribers.go server.pendingSubscriptionRemoval #1": {form: indexFormKept, explain: groupIPendingSubscriptionRemoval,
 		why: "(completed.payload ->> 'request_event_id')::bigint = e.id is the not exists' condition over completed's own column, and no index keys (payload ->> 'request_event_id')::bigint: no migration names request_event_id, so the owner, as on main, reads completed by no index on that expression, and row security takes none from it; completed's read under dispatch_app is held to the owner's, the same node and index or the same full read, and e, the pending subscription.remove_requested event, which the statement reads by its owner (e.issue_key or e.artifact_id = $1), keeps under dispatch_app the index it takes as the owner"},
+	"api/search_as_of.go var searchAsOfShown #1": {form: indexFormKept, explain: groupISearchAtACut,
+		why: "kept by its measurement, not by its form: k.id = store.CanonicalUUID(r.id) is the condition of the page's lateral probe of an ask hit (shown_ask), and CI job 149335203952, on PostgreSQL 18.6, explained search's meaning statement at a cut with that comparison as dispatch_app and read the probe's asks by asks_pkey with it as the Index Cond (id = CASE WHEN (l.id ~ <the uuid pattern>) THEN (l.id)::uuid ELSE NULL::uuid END), in the statement's own plan; computedKeyReads' row \"api/search_as_of.go var searchAsOfShown, its lateral probe of an ask hit (shown_ask)\" holds the probe there, and its control, asks joined at the page's own level on the same comparison, must fail that row"},
+	"api/search_as_of.go var searchAsOfShown #2": {form: indexFormKept, explain: groupISearchAtACut,
+		why: "kept by its measurement, not by its form: c.id = store.CanonicalUUID(r.id) is the condition of the page's lateral probe of a comment hit (shown_comment), and CI job 149335203952, on PostgreSQL 18.6, explained search's meaning statement at a cut with that comparison as dispatch_app and read the probe's comments by comments_pkey with it as the Index Cond (id = CASE WHEN (l.id ~ <the uuid pattern>) THEN (l.id)::uuid ELSE NULL::uuid END), in the statement's own plan; computedKeyReads' row \"api/search_as_of.go var searchAsOfShown, its lateral probe of a comment hit (shown_comment)\" holds the probe there, and its control, comments joined at the page's own level on the same comparison, must fail that row"},
 	"asks/invalid.go PlanInvalidReasons #1": {form: indexFormSystem,
 		why: "the settlement's plan of its asks' invalid reasons (docs/settlement_ask_facts.go, asks.PlanInvalidReasons on st.tx), its only caller, in the settlement's transaction, which docs.Service begins on its own store (settlement.go, s.store.Pool), the system store cmd/dispatch builds the document service on (newDocumentService's docs.Deps{Store: database}); no request reads through it"},
 	"delivery/window_reconcile.go const parkableLinkReads #1": {form: indexFormSystem,
@@ -2234,9 +2315,10 @@ type sensitiveIndex struct {
 // (requireSearchAtACutPostsKeyed), one holds the anti-join of a search at a cut that ranks first
 // to probing the deleted posts by their key, and that check to refusing a control that compares
 // their key with the guarded cast of the matched version's id (requireSearchAtACutDeletedPostsKeyed),
-// one holds each read that compares a table's key with an expression of another relation's column
-// computed apart to reading the table by that key, and that check to refusing a control that
-// compares the key with the expression itself (requireComputedKeysKeepTheirIndexes), one holds
+// one holds each read that compares a table's key with an expression of another relation's
+// column, computed apart or kept by its measurement, to reading the table by that key, and that
+// check to refusing a control that compares the key with the expression itself in a join
+// (requireComputedKeysKeepTheirIndexes), one holds
 // the check of a read of a person's words under its keys to refusing two plans that read them
 // without their keys (requirePersonWordsControlsFail), and one holds the check of the walk of a
 // session write's advice count under its keys to refusing that walk run without its lookup under
@@ -2355,6 +2437,9 @@ func TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 	})
 	t.Run("a_count_of_a_sessions_writes_walked_without_its_lookup_fails_its_check", func(t *testing.T) {
 		requireSessionWritesControlsFail(t, database)
+	})
+	t.Run("docs_index_reads_without_their_owner_lookup_fail_their_checks", func(t *testing.T) {
+		requireDocsIndexControlsFail(t, database)
 	})
 }
 
@@ -2836,15 +2921,16 @@ func deletedPostReadProblems(t *testing.T, catalog *planIndexCatalog, plan json.
 }
 
 // computedKeyRead is one request read that compares a table's key with an expression of another
-// relation's column computed apart from the table's condition (form F1): in a column of a
-// sub-select behind `offset 0`, which the read joins on, or in a scalar sub-select of its own,
-// `(select <expr>)`, which PostgreSQL runs as an InitPlan and answers as a parameter of the read.
-// The key compared with the expression itself is what group I's search finds
-// (expressionOfAnotherRelationsColumn, builtComparison). explain is the read over a fixture that
-// holds groupCRows rows of table, aliases the read's aliases of table that compare the computed
-// key, index the table's index of that key, and fixed the text of the read's statement that
-// computes the key apart, which the control replaces with old, the key compared with the
-// expression itself.
+// relation's column, the comparison group I's search finds where the key is compared with the
+// expression itself (expressionOfAnotherRelationsColumn, builtComparison), or the coalesce
+// witness. A fixed read computes the expression apart from the table's condition (form F1), in a
+// column of a sub-select behind `offset 0`, which the read joins on. A kept read compares the key
+// with the expression of an outer row's column in its own lateral or correlated sub-select, and
+// keeps it by its measurement alone (shownRead, textVersionsDeletedAtRead). explain is the read
+// over a fixture that holds groupCRows rows of table, aliases the read's aliases of table that
+// compare the key, index the table's index of that key, and fixed the text of the read's statement
+// that its control replaces with old: one change that compares the key with the expression itself
+// in a join of the table at the expression's own query level.
 //
 // topLevel, set in place of aliases, judges each read of table that the statement's own plan
 // makes, under no subplan - no CTE's, InitPlan's or SubPlan's (underASubplan) - for a read at a cut
@@ -2881,40 +2967,67 @@ func anchorRefreshRead(at, statement, row, kind string) computedKeyRead {
 }
 
 // shownRead is the computedKeyRead of searchAsOfShown's lateral probe of a hit of kind, at, in
-// search's meaning statement at a cut (groupISearchAtACut): its read of table, which the probe
-// aliases alias, by table's primary key with an Index Cond, the probe comparing the key with the
-// hit's id in a scalar sub-select of its own; and its control, the key compared with
-// store.CanonicalUUID of the id itself in the probe's condition, as the probe compared it before.
-// The page is no subplan of its own: page and ranked_page are each read once, so PostgreSQL plans
-// them inside the statement's own plan, where each probe is the only read of its table. The
-// statement's other reads of asks and comments each run in a subplan: text_posts' and the meaning
-// arms' in their CTEs, and searchAsOfTexts' read of an ask hit's text in a SubPlan. So each row
-// judges the reads of its table in no subplan (topLevel).
-func shownRead(at, kind, table, alias string) computedKeyRead {
-	condition := "r.kind = '" + kind + "' and " + alias + ".id = "
+// search's meaning statement at a cut (groupISearchAtACut), a kept read: its read of table, which
+// the probe aliases alias, by table's primary key with an Index Cond, the probe comparing the key
+// with store.CanonicalUUID of the hit's id, r.id, in its own condition. columns is the probe's
+// select list and joins what it joins after table, as searchAsOfShown writes them. Its control
+// takes the probe out of its lateral sub-select and joins table at the page's own level on the
+// same condition, `left join <table> <alias> on r.kind = '<kind>' and <alias>.id = <the cast of
+// r.id>`, then joins and selects as the probe did, so the key is compared with an expression of
+// r's column in a join at r's level: the form whose controls in computedKeyReads' join rows read
+// their tables with no Index Cond. The page is no subplan of its own: page and ranked_page are
+// each read once, so PostgreSQL plans them inside the statement's own plan, where each probe, and
+// its control's join, is the only read of its table. The statement's other reads of asks and
+// comments each run in a subplan: text_posts' and the meaning arms' in their CTEs, and
+// searchAsOfTexts' read of an ask hit's text in a SubPlan. So each row judges the reads of its
+// table in no subplan (topLevel).
+func shownRead(at, kind, table, alias, columns, joins string) computedKeyRead {
+	condition := "r.kind = '" + kind + "' and " + alias + ".id = " + store.CanonicalUUID("r.id")
+	lateral, shown := "\n    left join lateral (\n      "+columns, "\n    ) shown_"+kind+" on true"
 	return computedKeyRead{at: at, explain: groupISearchAtACut, table: table, index: table + "_pkey", topLevel: true,
-		fixed: condition + "(select " + store.CanonicalUUID("r.id") + ")",
-		old:   condition + store.CanonicalUUID("r.id")}
+		fixed: lateral + "\n        from " + table + " " + alias + joins + "\n       where " + condition + "\n      offset 0" + shown,
+		old:   "\n    left join " + table + " " + alias + " on " + condition + joins + lateral + shown}
 }
+
+// shownAskColumns and shownAskJoins are the select list of searchAsOfShown's probe of an ask hit
+// and the joins after its asks, as searchAsOfShown writes them, for shownRead.
+var shownAskColumns = `select case when k.issue_key is null then coalesce(k.artifact_id, k.block_artifact_id) end as owner_artifact_id,
+             coalesce(k.artifact_id, k.block_artifact_id, ` + store.CastableUUID(`k.anchor->>'artifact_id'`) + `) as artifact_id,
+             ` + askBlockNodeSQL + ` as block_id,
+             p.key as owner_project, a.slug as owner_slug, a.name as owner_name`
+
+const shownAskJoins = "\n        " + searchAsOfAskDocument + "\n        left join artifacts a on a.id = k_document.id\n        left join projects p on p.key = a.project_key"
 
 // textVersionsDeletedAtRead is the computedKeyRead of the keyword relation's read of the delete
 // mark of a version of kind (store.TextVersions.SQL's deleted_at) from table, aliased alias there,
-// by its primary key with an Index Cond, the read comparing the key with the version's guarded
-// cast in a scalar sub-select of its own; and its control, the key compared with the guarded cast
-// itself in the read's condition. It explains a read of the relation at groupACut for the
-// deleted_at of the version of kind whose id is id, over groupISearchAtACutFixture, which holds a
-// version at the cut of each fixture comment and message and groupCRows rows of each table. api's
-// search at a cut reads the relation (searchAsOfVersions) and none of its statements reads
-// deleted_at, so no plan of theirs holds this read; this one reads the column of the relation's
-// contract, as a reader of the relation may.
+// a kept read: by its primary key with an Index Cond, the read comparing the key with the
+// version's guarded cast in its own correlated sub-select, which CI job 149335203952, on
+// PostgreSQL 18.6, planned under dispatch_app as an Index Cond on table's primary key. Its control
+// reads the delete mark from table left joined at the version's own level on the same comparison,
+// `left join public.<table> <alias> on v.kind = '<kind>' and <alias>.id = <the guarded cast of
+// v.id>`, in place of the sub-select: so fixed runs from the sub-select to the relation's from
+// clause, and old keeps the text between them, the other kind's read among it. It explains a read
+// of the relation at groupACut for the deleted_at of the version of kind whose id is id, over
+// groupISearchAtACutFixture, which holds a version at the cut of each fixture comment and message
+// and groupCRows rows of each table. api's search at a cut reads the relation
+// (searchAsOfVersions) and none of its statements reads deleted_at, so no plan of theirs holds
+// this read; this one reads the column of the relation's contract, as a reader of the relation
+// may.
 func textVersionsDeletedAtRead(kind, table, alias, id string) computedKeyRead {
 	guarded := "case when pg_input_is_valid(v.id, 'uuid') then v.id::uuid end"
+	versions := store.TextVersions{Cut: groupACut}.SQL()
+	read := "(select " + alias + ".deleted_at from public." + table + " " + alias + "\n                                where " + alias + ".id = " + guarded + ")"
+	const from = "\n   from public.search_text_versions v"
+	fixed := read
+	if start, end := strings.Index(versions, read), strings.Index(versions, from); start >= 0 && end > start {
+		fixed = versions[start : end+len(from)]
+	}
 	return computedKeyRead{at: "store/text_versions.go TextVersions.SQL, its read of a " + kind + "'s delete mark, read by api/search_as_of.go searchAsOfVersions",
 		explain: &indexExplain{viewer: groupCViewer, fixture: groupISearchAtACutFixture, arguments: []any{id},
-			statement: `select v.deleted_at from ` + store.TextVersions{Cut: groupACut}.SQL() + ` v where v.kind = '` + kind + `' and v.id = $1`},
+			statement: `select v.deleted_at from ` + versions + ` v where v.kind = '` + kind + `' and v.id = $1`},
 		table: table, index: table + "_pkey", aliases: []string{alias},
-		fixed: alias + ".id = (select " + guarded + ")",
-		old:   alias + ".id = " + guarded}
+		fixed: fixed,
+		old:   alias + ".deleted_at" + fixed[len(read):] + "\n   left join public." + table + " " + alias + " on v.kind = '" + kind + "' and " + alias + ".id = " + guarded}
 }
 
 // coalesceWitnessJoin is the coalesce witness's join of an ask's document, its own or its block's,
@@ -2929,8 +3042,8 @@ const coalesceWitnessJoin = "\n\tcross join lateral (select coalesce(k.artifact_
 // Cond; its control joins on coalesce itself, which must not: contain_leaked_vars_walker
 // (src/backend/optimizer/util/clauses.c) lists no CoalesceExpr among the nodes it passes, so its
 // default holds the comparison leaky, and under row security the comparison waits behind
-// artifacts' policy, as witnesses A and H measured a function and a case of another relation's
-// column wait.
+// artifacts' policy, as a cast and a case of another relation's column in a join wait in the
+// controls of computedKeyReads' join rows.
 var coalesceWitness = computedKeyRead{at: "the coalesce witness, a planted read of an ask's document on coalesce(k.artifact_id, k.block_artifact_id)",
 	explain: groupCStatement("select k.id, a.ref_key from asks k"+coalesceWitnessJoin+"\n\twhere k.id = any($1::uuid[])", []string{groupCAsk}),
 	table:   "artifacts", index: "artifacts_pkey", aliases: []string{"a"},
@@ -2938,9 +3051,12 @@ var coalesceWitness = computedKeyRead{at: "the coalesce witness, a planted read 
 	old:   "\n\tleft join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)"}
 
 // computedKeyReads are the request reads that compare a table's key with an expression of another
-// relation's column computed apart, and the coalesce witness. askRowFrom's row explains a
-// document's ask list (listArtifactAsksQueryAll) of groupCArtifact, which no fixture ask is on, so
-// the read is of few asks and each join a probe of artifacts' 2,000 rows.
+// relation's column - the fixed reads, which compute it apart, and the kept reads of shownRead and
+// textVersionsDeletedAtRead - and the coalesce witness. askRowFrom's row explains a document's ask
+// list (listArtifactAsksQueryAll) of groupCArtifact, which no fixture ask is on, so the read is of
+// few asks and each join a probe of artifacts' 2,000 rows. askRowFrom's,
+// AsksWordingUnknownStatement's and the anchor refresh's rows are computedKeyReads' join rows:
+// fixed reads whose controls CI's plans show reading their tables by a Seq Scan.
 var computedKeyReads = []computedKeyRead{
 	{at: "api/ask_rows.go var askRowFrom, read by api/asks.go var listArtifactAsksQueryAll", explain: groupCStatement(listArtifactAsksQueryAll, groupCArtifact),
 		table: "artifacts", index: "artifacts_pkey", aliases: []string{"aa", "pa"}, fixed: askRowFrom, old: askRowFromJoiningTheExpressions},
@@ -2950,25 +3066,28 @@ var computedKeyReads = []computedKeyRead{
 		old:   "\n\tjoin public.asks r on r.id = (case when pg_input_is_valid(a.id, 'uuid') then a.id::uuid end)"},
 	anchorRefreshRead("docs/anchor_refresh.go var AnchorRefreshedAsksStatement", docs.AnchorRefreshedAsksStatement, "a", "a"),
 	anchorRefreshRead("docs/anchor_refresh.go var AnchorRefreshedCommentsStatement", docs.AnchorRefreshedCommentsStatement, "c", "c"),
-	shownRead("api/search_as_of.go var searchAsOfShown, its lateral probe of an ask hit (shown_ask)", "ask", "asks", "k"),
-	shownRead("api/search_as_of.go var searchAsOfShown, its lateral probe of a comment hit (shown_comment)", "comment", "comments", "c"),
+	shownRead("api/search_as_of.go var searchAsOfShown, its lateral probe of an ask hit (shown_ask)", "ask", "asks", "k", shownAskColumns, shownAskJoins),
+	shownRead("api/search_as_of.go var searchAsOfShown, its lateral probe of a comment hit (shown_comment)", "comment", "comments", "c",
+		"select coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid) as artifact_id", ""),
 	textVersionsDeletedAtRead("comment", "comments", "c", groupCComment),
 	textVersionsDeletedAtRead("message", "messages", "m", groupCMessage),
 	coalesceWitness,
 }
 
 // requireComputedKeysKeepTheirIndexes holds each read of computedKeyReads to reading its table, as
-// each alias that compares the computed key, or in the statement's own plan for a read of topLevel,
-// by the key's index with an Index Cond (computedKeyReadProblems), under dispatch_app with the
-// read's viewer, over its fixture. A control of each puts the read's old comparison back (fixed
-// replaced by old), and the check must fail it: the expression's functions, and coalesce, are not
-// leakproof, so under row security the key compared with them applied to another relation's
-// column keeps no index, in a correlated or a lateral sub-select as in a join (witness A of
-// TestTheGroupISearchFindsAKeyComparedWithAFunctionOfAnotherRelationsColumn, witness H of
-// TestTheGroupISearchFindsAKeyComparedWithACastOfAnotherRelationsColumn, the coalesce witness),
-// and the plan reads the table another way, with a Seq Scan where the planner is free to choose.
-// Each read's plan and its control's are explained in one transaction of the request store under
-// the read's viewer, after one write of its fixture, and the transaction is rolled back.
+// each alias that compares the key, or in the statement's own plan for a read of topLevel, by the
+// key's index with an Index Cond (computedKeyReadProblems), under dispatch_app with the read's
+// viewer, over its fixture. A control of each makes one change to the read's statement (fixed
+// replaced by old) that compares the key with the expression itself in a join of the table at the
+// expression's own query level, and the check must fail it. Under row security PostgreSQL tests
+// such a join's condition after the table's policy, since the expression's functions, and
+// coalesce, are not leakproof, and the plan reads the table another way, with a Seq Scan where the
+// planner is free to choose: CI's plans of the controls of computedKeyReads' join rows read their
+// tables so. That measures those joins and no other form: a kept read's own row is all that holds
+// its comparison, in its lateral or correlated sub-select, to the key, and its plan says nothing
+// of another such comparison. Each read's plan and its control's are explained in one transaction
+// of the request store under the read's viewer, after one write of its fixture, and the
+// transaction is rolled back.
 func requireComputedKeysKeepTheirIndexes(t *testing.T, database *store.Store) {
 	t.Helper()
 	catalog := newPlanIndexCatalog(database)
@@ -2976,7 +3095,7 @@ func requireComputedKeysKeepTheirIndexes(t *testing.T, database *store.Store) {
 		t.Run(read.at, func(t *testing.T) {
 			explain := read.explain
 			if held := strings.Count(explain.statement, read.fixed); held != 1 {
-				t.Fatalf("%s holds %d of its join on the computed key, want 1: the control plants on it", read.at, held)
+				t.Fatalf("%s holds %d of the text its control replaces, want 1: the control plants on it", read.at, held)
 			}
 			ctx := context.Background()
 			tx, err := storetest.Request(t, database).Pool.Begin(store.WithViewer(ctx, explain.viewer))
@@ -2995,16 +3114,16 @@ func requireComputedKeysKeepTheirIndexes(t *testing.T, database *store.Store) {
 			plan := explaintest.OnePlan(t, []byte(planJSON))
 			keyed, problems := computedKeyReadProblems(t, catalog, plan, read, read.at)
 			if len(problems) > 0 {
-				t.Errorf("under dispatch_app the read joins %s on its computed key with no key on the row:\n  %s\n%s",
+				t.Errorf("under dispatch_app the read takes %s by no Index Cond on its key:\n  %s\n%s",
 					read.table, strings.Join(problems, "\n  "), explaintest.Outline(t, plan))
 			} else {
 				t.Logf("%s reads %s by its key:\n  %s", read.at, read.table, strings.Join(keyed, "\n  "))
 			}
-			subject := read.at + ", with " + read.table + "' key compared with the expression itself"
+			subject := read.at + ", with " + read.table + "' key compared with the expression itself in a join"
 			_, controlJSON := explainedPlan(t, tx, strings.Replace(explain.statement, read.fixed, read.old, 1), explain.arguments, "")
 			controlPlan := explaintest.OnePlan(t, []byte(controlJSON))
 			_, refused := computedKeyReadProblems(t, catalog, controlPlan, read, subject)
-			explaintest.RequireControlFails(t, subject, "the control", "a join on "+read.index+" from a read of "+read.table+" that no key serves",
+			explaintest.RequireControlFails(t, subject, "the control", "a read of "+read.table+" by "+read.index+" from one that no key serves",
 				controlPlan, func(tb testing.TB) {
 					for _, problem := range refused {
 						tb.Errorf("%s", problem)
@@ -3196,7 +3315,7 @@ func (r namedRead) String() string {
 // namedReadIn is read as plan, whose nodes are nodes (explaintest.Nodes), makes it, and a problem
 // where nodes hold no scan of read's relation under read's alias, more than one, or the one in
 // another part of the plan than the CTE read names (cteOf).
-func namedReadIn(t *testing.T, plan json.RawMessage, nodes []explaintest.Node, read planRead) (namedRead, string) {
+func namedReadIn(t testing.TB, plan json.RawMessage, nodes []explaintest.Node, read planRead) (namedRead, string) {
 	t.Helper()
 	var scans []int
 	for at, node := range nodes {
@@ -3446,6 +3565,10 @@ func requireIndexKept(t *testing.T, database *store.Store, name string, index se
 	}
 	explained := explainUnderRequestRole(t, database, index.table, explain)
 	plan, planJSON := explained.plan, explained.planJSON
+	if explain.rereads != nil {
+		requireDocsIndexPlan(t, explained, explain)
+		return
+	}
 	if name == "" {
 		var provider, collation, locale string
 		if err := database.Pool.QueryRow(t.Context(), `
@@ -3764,12 +3887,15 @@ func plainIndexColumns(t *testing.T, database *store.Store) map[string]bool {
 // opens its operand, and is followed, in its concatenation, by store.CanonicalUUID or
 // store.CastableUUID of a string literal (builtComparison), which is read as the SQL that call
 // builds, inside that opening and the parenthesis that closes it where the literal opens one
-// (`aa.id = ` + store.CastableUUID(`a.anchor->>'artifact_id'`)). Under row security PostgreSQL
-// tests such a condition after the table's policy, since the function leaks the other relation's
-// column, so the compared key keeps no index, inside a correlated or a lateral sub-select as in a
-// join (witnesses A and H). An expression of parameters alone names no column, one computed behind
-// `offset 0` or in its own column is compared as that column, and a case over null tests of plain
-// columns calls nothing, so none matches. A parenthesised sub-select is no such operand: a key
+// (`aa.id = ` + store.CastableUUID(`a.anchor->>'artifact_id'`)). In a join's condition under row
+// security PostgreSQL tests such a comparison after the table's policy, since the function leaks
+// the other relation's column, so the compared key keeps no index (CI's plans of the controls of
+// computedKeyReads' join rows). The search finds the same comparison in a correlated or a lateral
+// sub-select's condition too (witnesses A and H) and holds no rule for how it plans there: each
+// statement it finds there is fixed, or kept by its own row's measurement (plainIndexConditions).
+// An expression of parameters alone names no column, one computed behind `offset 0` or in its own
+// column is compared as that column, and a case over null tests of plain columns calls nothing, so
+// none matches. A parenthesised sub-select is no such operand: a key
 // compared with an expression in a scalar sub-select of its own, `(select <expr>)`, written in the
 // literal or opened there around a Go call, is compared with the parameter PostgreSQL answers the
 // sub-select with, which keeps the key's index (uuidParam, windowItemKey), and the sub-select's own
@@ -3881,11 +4007,11 @@ func functionOfAnotherRelationsColumn(text string) [][]string {
 }
 
 // TestTheGroupISearchFindsAKeyComparedWithAFunctionOfAnotherRelationsColumn holds the shape
-// functionOfAnotherRelationsColumn finds to the forms measured as dispatch_app: a
-// correlated sub-select (A) and a join (B) that compare artifacts.ref_key with split_part of
-// another relation's column read artifacts with no Index Cond and are found; the same key compared
-// with the function behind `offset 0` (C, correlated; E, a join) and with a function of parameters
-// alone plan an Index Cond on artifacts_ref_key_key and are not.
+// functionOfAnotherRelationsColumn finds to its planted forms: artifacts.ref_key compared with
+// split_part of another relation's column in a correlated sub-select (A) or a join (B) is found,
+// and the same key compared with the function behind `offset 0` (C, correlated; E, a join) or with
+// a function of parameters alone is not. It proves what the search matches and no plan: CI
+// explains none of these planted reads.
 func TestTheGroupISearchFindsAKeyComparedWithAFunctionOfAnotherRelationsColumn(t *testing.T) {
 	t.Parallel()
 	for _, planted := range []struct {
@@ -3919,11 +4045,15 @@ func castOfAnotherRelationsColumn(text string) [][]string {
 }
 
 // TestTheGroupISearchFindsAKeyComparedWithACastOfAnotherRelationsColumn holds the cast and case
-// shapes castOfAnotherRelationsColumn finds to the forms measured as dispatch_app: a
-// key compared with a cast (F) or a case (G, a join; H, a correlated sub-select) of another
-// relation's column reads artifacts with no Index Cond and is found; the case behind `offset 0`
-// (K), a cast of a parameter alone and a case of parameters alone plan an Index Cond on
-// artifacts_pkey and are not.
+// shapes castOfAnotherRelationsColumn finds to its planted forms: a key compared with a cast (F) or
+// a case (G, a join; H, a correlated sub-select) of another relation's column is found, and the
+// case behind `offset 0` (K), a cast of a parameter alone and a case of parameters alone are not.
+// It proves what the search matches and no plan: CI explains none of these planted reads. Of the
+// forms, CI's plans show a cast and a case in a join losing the key's Index Cond and keeping it
+// behind `offset 0` (computedKeyReads' join rows), and four production reads that compare a key
+// with a case of an outer row's column in their own lateral or correlated sub-select, as H does,
+// keeping it (shownRead's and textVersionsDeletedAtRead's rows). Those four plans are their
+// statements' alone and say nothing of another statement of H's form.
 func TestTheGroupISearchFindsAKeyComparedWithACastOfAnotherRelationsColumn(t *testing.T) {
 	t.Parallel()
 	const uuidForm = `'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'`
@@ -4282,9 +4412,9 @@ func openingParenthesis(s string, closing int) int {
 // statement or another literal follows it, with a guarded cast in parentheses, with a jsonb field,
 // or with a cast inside an `exists`, which PostgreSQL pulls up into a semi-join, is found, naming
 // the key. So is a key compared with store.CanonicalUUID or a guarded cast of the outer row's
-// column in the condition of a lateral sub-select, as searchAsOfShown's probes compared it
-// (witnesses A and H measured that form in a correlated sub-select with no Index Cond), and with
-// the built SQL in parentheses the literal opens. So is a key compared with coalesce of another
+// column in the condition of a lateral sub-select, as searchAsOfShown's probes compare it, whatever
+// the form plans (plainIndexConditions keeps those two probes by their rows), and with the built
+// SQL in parentheses the literal opens. So is a key compared with coalesce of another
 // relation's columns, in a join or in a correlated sub-select (the coalesce witness of
 // computedKeyReads measures the join), and each of a cast of a jsonb field, a function, a case, a
 // cast and coalesce of another relation's column, and the SQL store.CastableUUID builds in a Go
@@ -4295,9 +4425,9 @@ func openingParenthesis(s string, closing int) int {
 // built by store.CanonicalUUID, on the right of the key or on its left, a case over null tests of
 // plain columns, which calls no function, and coalesce of the compared column's own relation, a
 // filter of that row, are not; nor is the outer row's column cast, or read by store.CanonicalUUID
-// or a guarded cast, in a scalar sub-select of its own (the forms of searchPresentTexts,
-// searchAsOfShown and uuidParam), whether the literal holds the sub-select or opens it around the
-// Go call, on the right of the key or on its left.
+// or a guarded cast, in a scalar sub-select of its own (the forms of searchPresentTexts and
+// uuidParam), whether the literal holds the sub-select or opens it around the Go call, on the right
+// of the key or on its left.
 func TestTheGroupISearchFindsAKeyComparedWithAnExpressionOfAnotherRelationsColumn(t *testing.T) {
 	t.Parallel()
 	for _, planted := range []struct {
@@ -4534,4 +4664,98 @@ func declarationUnits(decl ast.Decl) []declarationUnit {
 		return units
 	}
 	return nil
+}
+
+// requireDocsIndexPlan judges both sides of one docs decomposition. Function bodies contain
+// only one indexed table read; the caller's re-read is identified by relation, alias and CTE,
+// so neither a policy lookup nor the other UNION arm can satisfy its primary-key requirement.
+func requireDocsIndexPlan(t testing.TB, read explainedRead, explain *indexExplain) {
+	t.Helper()
+	if read.plan.find(func(node indexPlanNode) bool { return node.FunctionName == explain.candidates }) == nil {
+		t.Errorf("docs read calls no %s:\n%s", explain.candidates, read.planJSON)
+	}
+	requireReadKeyedBy(t, read.candidates, explain.keyedBy, explain.candidates+"'s own indexed read", read.candidatesJSON)
+	plan := explaintest.OnePlan(t, []byte(read.planJSON))
+	nodes := explaintest.Nodes(t, plan)
+	for _, wanted := range explain.rereads {
+		made, problem := namedReadIn(t, plan, nodes, wanted)
+		if problem != "" {
+			t.Errorf("%s: %s:\n%s", wanted.what, problem, read.planJSON)
+			continue
+		}
+		index := wanted.relation + "_pkey"
+		if !slices.Contains(made.keyed(), index) {
+			t.Errorf("%s does not re-read %s as %s through %s with an Index Cond: %s:\n%s",
+				wanted.what, wanted.relation, wanted.alias, index, made, read.planJSON)
+		}
+	}
+}
+
+// Each repaired request reader has its own bypass control. It replaces that reader's candidate
+// predicate in the production statement (recorded for approvals) with its old direct expression
+// filter under RLS. The same lookup body run inline under RLS must separately
+// fail the exact expression-index check, not merely the check that the function was called.
+func requireDocsIndexControlsFail(t *testing.T, database *store.Store) {
+	t.Helper()
+	readers := append(docsAnchorReaders("asks"), docsAnchorReaders("comments")...)
+	readers = append(readers,
+		indexReader{at: "docs open approval", explain: docsApprovalRead(false)},
+		indexReader{at: "docs open approval with queued restores", explain: docsApprovalRead(true)})
+	for _, reader := range readers {
+		if reader.explain == nil {
+			continue
+		}
+		t.Run(reader.at, func(t *testing.T) {
+			explain := reader.explain
+			ctx := context.Background()
+			tx, err := storetest.Request(t, database).Pool.Begin(store.WithViewer(ctx, explain.viewer))
+			if err != nil {
+				t.Fatalf("begin the docs control's request transaction: %v", err)
+			}
+			defer tx.Rollback(ctx)
+			setLocalRole(t, tx, "none")
+			for _, statement := range append(slices.Clone(explain.fixture), "analyze asks, comments") {
+				if _, err := tx.Exec(ctx, statement); err != nil {
+					t.Fatalf("write the docs control's fixture (%s): %v", statement, err)
+				}
+			}
+			var body string
+			if err := tx.QueryRow(ctx, `select prosrc from pg_proc where pronamespace = 'public'::regnamespace and proname = $1`,
+				explain.candidates).Scan(&body); err != nil {
+				t.Fatalf("read the lookup's body: %v", err)
+			}
+			setLocalRole(t, tx, store.RequestRole)
+			statement, arguments := explain.statement, explain.arguments
+			if explain.record != nil {
+				recorded := &explaintest.RecordedTx{Tx: tx}
+				if err := explain.record(ctx, recorded); err != nil {
+					t.Fatalf("record the docs control's production read: %v", err)
+				}
+				sent := recorded.Holding(t, explain.holding)
+				statement, arguments = sent.SQL, sent.Args
+			}
+			predicate := regexp.MustCompile(`(?:a\.)?id in \(select found.id from public\.` + regexp.QuoteMeta(explain.candidates) +
+				`\(\$1::(?:uuid|text\[\])\) found(?: union all select unnest\(\$2::uuid\[\]\))?\)`)
+			direct := "true"
+			switch explain.candidates {
+			case "dispatch_document_anchor_target_asks":
+				direct = store.CanonicalUUID(`anchor->>'artifact_id'`) + ` = $1::uuid`
+			case "dispatch_document_anchored_comments":
+				direct = `(anchor->>'artifact_id')::uuid = $1::uuid`
+			}
+			control := predicate.ReplaceAllStringFunc(statement, func(string) string { return direct })
+			if control == statement {
+				t.Fatalf("the bypass control found no %s predicate in the production statement", explain.candidates)
+			}
+			plan, planJSON := explainedPlan(t, tx, control, arguments, "")
+			bodyPlan, bodyJSON := explainedPlan(t, tx, body, explain.candidateArguments, "")
+			bypassed := explainedRead{plan: plan, planJSON: planJSON, candidates: bodyPlan, candidatesJSON: bodyJSON}
+			explaintest.RequireControlFails(t, reader.at, "the direct-read control", "the lookup and keyed RLS re-read from the old direct read",
+				json.RawMessage(planJSON), func(tb testing.TB) { requireDocsIndexPlan(tb, bypassed, explain) })
+			explaintest.RequireControlFails(t, reader.at, "the inline-body control", "the exact expression index with an Index Cond from its RLS filter",
+				json.RawMessage(bodyJSON), func(tb testing.TB) {
+					requireReadKeyedBy(tb, bodyPlan, explain.keyedBy, reader.at+" without its lookup", bodyJSON)
+				})
+		})
+	}
 }

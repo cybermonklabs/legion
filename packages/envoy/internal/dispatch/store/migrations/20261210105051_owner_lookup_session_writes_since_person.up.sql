@@ -43,7 +43,7 @@
 --
 -- This adds a function, reads or rewrites no existing row, and its census answers 0. It takes no
 -- lock above ACCESS SHARE on a table that exists. It sorts after 20261210003352 and before
--- 20261210105148_dispatch_app_role, which stays last. The release before this one names no such
+-- 20261210181340_dispatch_app_role, which stays last. The release before this one names no such
 -- function, so rollback is an image rollback alone.
 
 create function public.dispatch_session_writes_since_person(issue text, session text)

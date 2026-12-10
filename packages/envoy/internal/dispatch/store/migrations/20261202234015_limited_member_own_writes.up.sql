@@ -65,7 +65,7 @@
 -- and api's TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCaller makes each group
 -- route, the settings and a project's create as a limited member.
 --
--- It names no role, so it comes before 20261210105148_dispatch_app_role.
+-- It names no role, so it comes before 20261210181340_dispatch_app_role.
 
 -- The smallest whole second at which one attempt at this lock was granted in at least 90% of the
 -- times of each sample of the production database's locks (96.4% and 93.9%); the lock test's

@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // MarkKind identifies the Proof or Dispatch mark type written into a document tree.
@@ -584,60 +583,42 @@ func toPlain(record MarkRecord) (map[string]any, error) {
 	return plain, nil
 }
 
-// anchorTarget is one table a document's anchored rows live in: its name, the SQL expression
-// that reads an anchor's artifact_id as a uuid there, the anchor index that carries exactly
-// that expression, and the predicate that holds one of its rows open. The expression differs
-// per table because the index does: an ask's is store.CanonicalUUID's guarded cast, written out
-// in migration 0148, a comment's the plain cast of comments_anchor_artifact (0032). The open
-// predicate differs because the state does: an ask carries a state column, a comment a resolved
-// flag.
+// anchorTarget is one table a document's anchored rows live in, the owner lookup that finds
+// their ids through its anchor index, and the predicate that holds one of its rows open.
+// The lookup answers ids alone; each reader fetches the original rows under its caller's RLS.
 type anchorTarget struct {
-	table      string
-	artifactID string
-	index      string
-	open       string
+	table  string
+	lookup string
+	open   string
 }
 
-// asksAnchorTarget and commentsAnchorTarget are the two tables every anchor read of this package
-// finds a document's rows in. Each table's facts are written once, here: the uuid expression,
-// which must stay byte-identical to the one its index is built on, that index's name, which the
-// plan tests hold each read to, and the predicate that holds a row of the table open. A read
-// names its target instead of spelling any of them again.
+// Each target's lookup uses its anchor's document alone, whatever an ask's block_artifact_id
+// holds. An ask carries a state column; a comment carries a resolved flag.
 var (
-	asksAnchorTarget     = anchorTarget{table: "asks", artifactID: store.CanonicalUUID(`anchor->>'artifact_id'`), index: "asks_anchor_artifact_id", open: "state = 'open'"}
-	commentsAnchorTarget = anchorTarget{table: "comments", artifactID: `(anchor->>'artifact_id')::uuid`, index: "comments_anchor_artifact", open: "not resolved"}
+	asksAnchorTarget     = anchorTarget{table: "asks", lookup: "dispatch_document_anchor_target_asks", open: "state = 'open'"}
+	commentsAnchorTarget = anchorTarget{table: "comments", lookup: "dispatch_document_anchored_comments", open: "not resolved"}
 
 	// anchorTargets are both, in the order the reads that read both tables read them.
 	anchorTargets = []anchorTarget{asksAnchorTarget, commentsAnchorTarget}
 )
 
-// anchoredOn is the predicate that finds the rows of the target's table anchored on the document
-// bound to $1: `anchor is not null`, the text comparison the anchor reads of the release before
-// migration 20261101182419 ran, and the uuid comparison this table's anchor index is built on,
-// in that order.
+// anchoredOn finds ids through the target's owner lookup, then reads the table by primary key
+// under the caller's row security. The lookup keeps the expression index's Index Cond: jsonb
+// extraction and uuid casts on a policy table's own column are not leakproof under RLS.
 //
-// `anchor is not null` is the partial predicate of asks_anchor_artifact_id (0148), which Postgres
-// cannot prove from a clause on anchor->>'artifact_id' alone, so without it that index is not
-// eligible at all; ->> is strict, so a row either comparison matches carries a non-null anchor
-// already and no read loses a row to it.
+// The original text comparison stays beside the keyed read. It excludes noncanonical spellings
+// of a document uuid, including uppercase anchors, and keeps the refresh counter's predicate
+// (write_hold_test.go). The asks lookup uses migration 0148's guarded cast, so an uncastable
+// anchor whose block names another document still raises no error. The comments lookup uses
+// comments_anchor_artifact's plain cast, which that index already enforces on every stored row.
+// $1 is a canonical document id the server holds, never unchecked caller text.
 //
-// The text comparison keeps the row set exactly the one that release returned, and it is what
-// docs/write_hold_test.go's counter sees a refresh pass by, so a read that drops it both widens
-// its answer and goes uncounted. A row whose artifact_id is not a lower-case document id - an
-// upper-case spelling of a real id, or, on asks, a value that is no uuid at all - is left out of
-// asks_anchor_artifact_id by migration 0148's guard and was never matched by the text comparison
-// either, while the uuid comparison alone would return the upper-case one. On comments the uuid
-// side is comments_anchor_artifact's plain (anchor->>'artifact_id')::uuid (0032), which raises
-// 22P02 on an artifact_id that is no uuid where the text comparison returns no row; only that
-// index's own cast keeps such a row out of comments today, and the text comparison is what holds
-// the read to that release's answer whatever the table carries.
-//
-// The uuid comparison is written out as its index's expression, byte for byte, so the read is an
-// index scan rather than a scan of a table holding every ask or comment of the instance. Every
-// read that binds $1 is passed a document id the server holds, never a caller's text, so the cast
-// of the parameter raises on no input.
+// The text comparison comes first: PostgreSQL types an unspecified parameter where the statement
+// first uses it, so `anchor->>'artifact_id' = $1` makes $1 text and the lookup's `$1::uuid` casts
+// that text. With the lookup first, $1 would be uuid, and text = uuid has no operator.
 func (t anchorTarget) anchoredOn() string {
-	return `anchor is not null and anchor->>'artifact_id' = $1 and ` + t.artifactID + ` = $1::uuid`
+	return `anchor is not null and anchor->>'artifact_id' = $1
+		and id in (select found.id from public.` + t.lookup + `($1::uuid) found)`
 }
 
 // recordedMarksQuery is the statement that lists the anchor and mark type of every row of

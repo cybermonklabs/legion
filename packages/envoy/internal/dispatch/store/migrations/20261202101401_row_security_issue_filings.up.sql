@@ -22,7 +22,7 @@
 -- Only dispatch_app meets the third arm. The table's owner bypasses row security, which is not
 -- forced, so the migrations, the system pool, legionfacts.Run and the release before this one read
 -- and write every row as before, and every other role (the read login) passes the first arm. The
--- policy names no role, so it is made before dispatch_app exists (20261210105148_dispatch_app_role
+-- policy names no role, so it is made before dispatch_app exists (20261210181340_dispatch_app_role
 -- makes it, and its grant covers the table, made earlier). store.RowSecurityClasses names the
 -- table's class and reason, and store.TestEveryTableIsClassedForRowSecurity holds it to the
 -- catalog.

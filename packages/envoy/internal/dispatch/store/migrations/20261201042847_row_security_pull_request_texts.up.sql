@@ -16,7 +16,7 @@
 -- before, and every other role (the read login) passes the first arm. No other statement of this
 -- release reads or writes it under the request role: the boot's repository-rename pass writes it on
 -- the system pool, as the owner. A policy names no role, so it is made before dispatch_app exists
--- (20261210105148_dispatch_app_role, the last migration of this release, makes it).
+-- (20261210181340_dispatch_app_role, the last migration of this release, makes it).
 -- store.RowSecurityClasses names the table's class and reason, and
 -- store.TestEveryTableIsClassedForRowSecurity holds it to the catalog.
 --

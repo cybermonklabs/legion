@@ -1,4 +1,4 @@
--- 20261210105148_dispatch_app_role.up.sql — the request role, dispatch_app, and its grants.
+-- 20261210181340_dispatch_app_role.up.sql — the request role, dispatch_app, and its grants.
 --
 -- The request pool runs every statement as dispatch_app (set role), which meets the policies the
 -- row-security migrations before this one made. The role is NOLOGIN (only the migrating login
@@ -47,8 +47,8 @@
 -- 20261210003351_events_issue_person_events and 20261210003352_events_issue_session_writes, after
 -- 20261206095646_row_security_priority_field_writers, which restates main's
 -- 20261206095642 recompute as security definer, after
--- 20261210105051_owner_lookup_session_writes_since_person, and after every policy and
--- source-metadata migration.
+-- 20261210105051_owner_lookup_session_writes_since_person,
+-- 20261210180438_owner_lookup_document_anchor_target_asks, and every policy and source-metadata migration.
 --
 -- Postgres gives PUBLIC EXECUTE on each function it makes, so every role may call one. Ten
 -- functions run as their owner (security definer) and write a table: user_threads_record,
@@ -89,7 +89,9 @@
 -- arm. dispatch_project_rank_order loses the grant above because its own migration chose to have
 -- it reviewed in reviewedFunctionSecurity rather than admitted on reviewedPublicCalls, not by a
 -- rule this lookup breaks. dispatch_app is granted EXECUTE on dispatch_session_writes_since_person
--- here. No other function privilege changes.
+-- here. No other existing function privilege changes.
+-- The anchor-target asks lookup (20261210180438) likewise answers ids alone and keeps PUBLIC's
+-- EXECUTE; dispatch_app receives an explicit grant alongside the other direct lookup calls.
 --
 -- The question map's four revision tables (20261203165018) take the grant on every table, as every
 -- other table does: a request reads them under their policies (20261206023400 to 20261206023403),
@@ -158,3 +160,4 @@ revoke execute on function public.dispatch_project_rank_order(text) from public;
 grant execute on function public.dispatch_project_rank_order(text) to dispatch_app;
 
 grant execute on function public.dispatch_session_writes_since_person(text, text) to dispatch_app;
+grant execute on function public.dispatch_document_anchor_target_asks(uuid) to dispatch_app;

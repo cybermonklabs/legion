@@ -26,7 +26,7 @@
 -- migrations, the system pool, the functions below and the release before this one, which run as
 -- the owner, read and write every row as before, and every other role (the read login) passes the
 -- first arm. A policy names no role, so it is made before dispatch_app exists
--- (20261210105148_dispatch_app_role, the last migration of this release, makes it, and its grant
+-- (20261210181340_dispatch_app_role, the last migration of this release, makes it, and its grant
 -- covers this table). store.RowSecurityClasses names the table's class and reason,
 -- store.TestEveryTableIsClassedForRowSecurity holds it to the catalog, and store's
 -- TestARestrictedViewerReadsNoQuestionMapRevisionItDoesNotSee reads it as a viewer who does not
@@ -74,7 +74,7 @@
 -- policy, and its writes fire the triggers, for which the functions write the rows they wrote
 -- before.
 --
--- It names no role, so it comes before 20261210105148_dispatch_app_role.
+-- It names no role, so it comes before 20261210181340_dispatch_app_role.
 
 alter table public.question_version_revisions enable row level security;
 create policy viewer on public.question_version_revisions for all to public

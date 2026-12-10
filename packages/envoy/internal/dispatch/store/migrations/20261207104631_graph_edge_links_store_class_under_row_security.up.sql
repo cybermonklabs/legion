@@ -34,7 +34,7 @@
 -- read's lock. Nothing here reads, refuses or rewrites a row, and the census answers 0. Rollback is
 -- an image rollback: the release before this one does not read graph_edge_links.
 --
--- It names no role, so it comes before 20261210105148_dispatch_app_role.
+-- It names no role, so it comes before 20261210181340_dispatch_app_role.
 
 create or replace view graph_edge_links (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq)
 with (security_invoker = on) as

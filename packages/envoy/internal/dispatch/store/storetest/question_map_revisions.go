@@ -35,9 +35,9 @@ const (
 //     20261206023403_row_security_question_version_revisions each enable row security on one of
 //     the four revision tables 20261203165018 creates and make its policy, and the last replaces
 //     the four bumps and the trigger functions that version creates;
-//   - 20261210105148_dispatch_app_role takes PUBLIC's EXECUTE from the four bumps and grants
+//   - 20261210181340_dispatch_app_role takes PUBLIC's EXECUTE from the four bumps and grants
 //     dispatch_app EXECUTE on question_owner_bump, all of which 20261203165018 creates.
-var questionMapRevisionsDependents = []string{"20261206023400", "20261206023401", "20261206023402", "20261206023403", "20261210105148"}
+var questionMapRevisionsDependents = []string{"20261206023400", "20261206023401", "20261206023402", "20261206023403", "20261210181340"}
 
 // questionMapRevisionsFirstText is the exact forward migration main shipped at e46dcf5c. The
 // runner accepts its recorded row only while the embedded migration names these bytes' checksum

@@ -34,7 +34,7 @@
 -- before this one runs as the owner and sets no viewer, for which the function writes the row it
 -- wrote before, so rollback is an image rollback alone.
 --
--- It names no role, so it comes before 20261210105148_dispatch_app_role.
+-- It names no role, so it comes before 20261210181340_dispatch_app_role.
 
 create or replace function public.events_session_title() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public as $$

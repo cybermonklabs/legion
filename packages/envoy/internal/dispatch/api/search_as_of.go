@@ -655,18 +655,14 @@ const searchAsOfRankedPage = "ranked_page"
 // joined on its column of a lateral subquery (searchAsOfAskDocument), so artifacts keeps its
 // primary key under row security; so does the meaning ask arm at a cut (searchAsOfMeaningBody).
 //
-// Each lateral probe compares its post's primary key with the hit's id read as a canonical uuid
-// in a scalar sub-select of its own, `(select store.CanonicalUUID(r.id))`, as windowItemKey does.
-// The sub-select reads no column of the probed table, so PostgreSQL runs it as an InitPlan of the
-// probe for each row of the page and compares the key with the parameter it answers: uuid_eq over
-// a value already computed, which is leakproof, so the post's primary key serves the probe under
-// row security. The guarded cast's ~ and its cast to uuid are not leakproof: a key compared with
-// them applied to another relation's column in the probe's own condition, inside a correlated or a
-// lateral sub-select as in a join, is tested after the table's policy and keeps no index of the
-// key, as measured as dispatch_app
-// (TestTheGroupISearchFindsAKeyComparedWithACastOfAnotherRelationsColumn). The sub-select answers
-// what the cast answers, null for an id that spells no uuid, so each probe reads the same row or
-// none. requireComputedKeysKeepTheirIndexes holds each probe to its key.
+// Each lateral probe compares its post's primary key with the hit's id read as a canonical uuid,
+// store.CanonicalUUID of r.id, a column of the ranked page outside the probe. Under dispatch_app
+// the plan of search's meaning statement at a cut reads each post by its primary key with that
+// comparison as its Index Cond: requireComputedKeysKeepTheirIndexes's row of each probe measures
+// it, and that row's control, the post joined at the page's own level on the same comparison, must
+// read the post with no such Index Cond. The measurement is of these two probes, and it is why
+// they compare the key so: group I's search finds each comparison, and plainIndexConditions keeps
+// each by its row. It says nothing of any other comparison in a correlated or a lateral sub-select.
 var searchAsOfShown = `,
 page as (
   select r.kind, r.issue_key,
@@ -688,13 +684,13 @@ page as (
         ` + searchAsOfAskDocument + `
         left join artifacts a on a.id = k_document.id
         left join projects p on p.key = a.project_key
-       where r.kind = 'ask' and k.id = (select ` + store.CanonicalUUID(`r.id`) + `)
+       where r.kind = 'ask' and k.id = ` + store.CanonicalUUID(`r.id`) + `
       offset 0
     ) shown_ask on true
     left join lateral (
       select coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid) as artifact_id
         from comments c
-       where r.kind = 'comment' and c.id = (select ` + store.CanonicalUUID(`r.id`) + `)
+       where r.kind = 'comment' and c.id = ` + store.CanonicalUUID(`r.id`) + `
       offset 0
     ) shown_comment on true
 )`

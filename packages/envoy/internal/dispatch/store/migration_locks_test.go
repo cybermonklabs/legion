@@ -335,6 +335,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		// no lock above ACCESS SHARE on a table that existed before, and the inventory counts no
 		// lock of SHARE or stronger.
 		"20261210105051_owner_lookup_session_writes_since_person": {},
+		// The anchor-target lookup likewise creates only a read-only SQL function.
+		"20261210180438_owner_lookup_document_anchor_target_asks": {},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

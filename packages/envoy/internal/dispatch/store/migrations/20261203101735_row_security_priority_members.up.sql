@@ -50,7 +50,7 @@
 -- policy, and its writes fire the triggers, for which the function writes the rows it wrote
 -- before.
 --
--- It names no role, so it comes before 20261210105148_dispatch_app_role.
+-- It names no role, so it comes before 20261210181340_dispatch_app_role.
 
 alter table public.priority_members enable row level security;
 create policy viewer on public.priority_members for all to public

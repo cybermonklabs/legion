@@ -49,15 +49,20 @@ func OpenApprovalAskForDocuments(ctx context.Context, tx pgx.Tx, artifactIDs []s
 // leaves it: open, with no answer and no resolution.
 func openApprovalAskAmong(ctx context.Context, tx pgx.Tx, artifactIDs, restored []string) (*model.Ask, error) {
 	state := `a.state = 'open'`
+	candidates := `select found.id from public.dispatch_open_approval_asks($1::text[]) found`
 	args := []any{artifactIDs}
 	if len(restored) > 0 {
 		state = `(a.state = 'open' or a.id = any($2::uuid[]))`
+		// Restores are queued, so these closed rows are not in the ordinary open candidates yet.
+		// The membership test needs no duplicate removal, so the two sets are appended.
+		candidates += ` union all select unnest($2::uuid[])`
 		args = append(args, restored)
 	}
 	row := tx.QueryRow(ctx, `
 		select `+AskColumns+`
 		from asks a
-		where a.kind = 'approval' and `+state+` and `+ApprovalDocumentsJSONPath+` ?| $1::text[]
+		where a.id in (`+candidates+`)
+		  and a.kind = 'approval' and `+state+` and `+ApprovalDocumentsJSONPath+` ?| $1::text[]
 		order by a.created_at desc, a.id desc
 		limit 1
 	`, args...)

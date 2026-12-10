@@ -2104,19 +2104,16 @@ func (s *Service) prevalidationTree(ctx context.Context, artifactID string) (*pm
 	return s.storedTree(ctx, artifactID)
 }
 
-// tableAskAnchorsQuery and tableCommentAnchorsQuery read each row of their table that is
-// anchored on the document bound to $1 and records one of the marks bound to $2. Each finds its
-// rows through its table's anchor index (anchorTarget.anchoredOn), so the read goes by the
-// document's anchors rather than by the table; the text of each is built once, as the edit
-// validation's statements are. Their caller's doc says why they take no row lock
-// (checkTableAnchorRows).
+// TableAskAnchorsStatement and TableCommentAnchorsStatement read rows anchored on $1 that record
+// a mark in $2. Each owner lookup finds ids through the anchor index; the table is read by primary
+// key under the caller's RLS. checkTableAnchorRows explains why neither takes a row lock.
 var (
-	tableAskAnchorsQuery = `
+	TableAskAnchorsStatement = `
 		select id::text, anchor->>'mark_id', state
 		from asks
 		where ` + asksAnchorTarget.anchoredOn() + ` and anchor->>'mark_id' = any($2::text[])
 	`
-	tableCommentAnchorsQuery = `
+	TableCommentAnchorsStatement = `
 		select id::text, anchor->>'mark_id', resolved
 		from comments
 		where ` + commentsAnchorTarget.anchoredOn() + ` and anchor->>'mark_id' = any($2::text[])
@@ -2145,7 +2142,7 @@ func checkTableAnchorRows(ctx context.Context, tx pgx.Tx, artifactID string, sna
 	sort.Strings(markIDs)
 	seen := make(map[string]struct{}, len(markIDs))
 	var active []string
-	rows, err := tx.Query(ctx, tableAskAnchorsQuery, artifactID, markIDs)
+	rows, err := tx.Query(ctx, TableAskAnchorsStatement, artifactID, markIDs)
 	if err != nil {
 		return fmt.Errorf("read table ask anchors: %w", err)
 	}
@@ -2166,7 +2163,7 @@ func checkTableAnchorRows(ctx context.Context, tx pgx.Tx, artifactID string, sna
 	}
 	rows.Close()
 
-	rows, err = tx.Query(ctx, tableCommentAnchorsQuery, artifactID, markIDs)
+	rows, err = tx.Query(ctx, TableCommentAnchorsStatement, artifactID, markIDs)
 	if err != nil {
 		return fmt.Errorf("read table comment anchors: %w", err)
 	}

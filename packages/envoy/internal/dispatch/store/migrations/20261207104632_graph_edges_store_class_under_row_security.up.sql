@@ -59,7 +59,7 @@
 -- rollback: the release before this one reads graph_edges as its owner, which answers what
 -- 20261126050007 answered, and calls neither graph_edge_links nor dispatch_node_visible.
 --
--- It names no role, so it comes before 20261210105148_dispatch_app_role.
+-- It names no role, so it comes before 20261210181340_dispatch_app_role.
 
 create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq)
 with (security_invoker = on) as

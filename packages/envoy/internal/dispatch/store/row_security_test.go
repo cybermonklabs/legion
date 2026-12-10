@@ -304,7 +304,10 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_ask_edit_events":            definer("an ask node's last editor (refs.loadAskNodes): the payload id's ->> is not leakproof, so only the owner reads events_ask_payload_id; it is given the id of an ask the caller read under row security, and answers the ids of that ask's ask.edited events, which the statement reads by key under row security"),
 	"dispatch_block_refs_by_source":       definer("heldByABlock's probe of block_refs: the document's uuid cast to text, which block_refs_to_source keys, calls uuid_out, which is not leakproof, so only the owner reads that index by all three columns; it is given the target and the from_id of a mention edge the caller read under row security, and answers the primary keys of that document's links to the target, which the probe reads by block_refs_pkey under row security"),
 	"dispatch_document_anchored_asks":     definer("graph_edges' anchored_to arm from an ask and the count of a document's anchored asks (refs' backlinkArms): the anchor's ->> and its cast are not leakproof, so only the owner reads asks_anchor_artifact; it is given the id of a document the caller read under row security, and answers the ids of the asks anchored to it, which the arm reads by key under row security"),
-	"dispatch_document_anchored_comments": definer("graph_edges' anchored_to arm from a comment and the count of a document's anchored comments (refs' backlinkArms): the anchor's ->> and its cast are not leakproof, so only the owner reads comments_anchor_artifact; it is given the id of a document the caller read under row security, and answers the ids of the comments anchored to it, which the arm reads by key under row security"),
+	"dispatch_document_anchored_comments": definer("graph_edges' anchored_to arm, refs' backlinkArms and docs' anchor reads: the anchor's ->> and cast are not leakproof, so only the owner reads comments_anchor_artifact; it is given a document id the caller read under row security, and answers ids alone, which each statement re-reads by primary key under row security"),
+
+	// Docs keys an ask by its anchor target, not its optional block document.
+	"dispatch_document_anchor_target_asks": definer("docs' anchor reads: the anchor's extraction, regex and cast are not leakproof, so only the owner reads asks_anchor_artifact_id; it is given a document id the caller holds under its owner's lock, applies no new visibility rule, and answers only ids of asks whose anchor names it, which each statement re-reads by primary key under row security with its original text and mark filters"),
 
 	// The asks' opening events at the present (form F2, 20261203222830): it is given only the ids of
 	// asks the caller read under row security, applies no rule, and answers an id of each such ask's
@@ -561,7 +564,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"issues_search_items_queue":   invoker,
 	// main's 20261203165018 gives this function the owner bump of a message as well: it calls
 	// question_owner_bump with its own row's issue keys alone, which dispatch_app may call
-	// (20261210105148_dispatch_app_role) and which runs as its owner.
+	// (20261210181340_dispatch_app_role) and which runs as its owner.
 	"messages_search_items_queue": invoker,
 	"search_items_queue_by_id":    invoker,
 
@@ -762,7 +765,7 @@ func readsOnly(answers string) string {
 //
 // The rules that the policies call are here, since the read login runs every policy, and so are
 // the owner's lookups that dispatch_app calls. A function that runs as its owner and writes a
-// table loses PUBLIC's EXECUTE in 20261210105148_dispatch_app_role instead (ownerRunWriters in
+// table loses PUBLIC's EXECUTE in 20261210181340_dispatch_app_role instead (ownerRunWriters in
 // request_pool_test.go calls each), and dispatch_app is granted EXECUTE on it only where a
 // function that runs as its invoker calls it under the request role.
 var reviewedPublicCalls = map[string]string{
@@ -829,6 +832,9 @@ var reviewedPublicCalls = map[string]string{
 	"dispatch_block_refs_by_source":       readsOnly("the primary key and kind of each block_refs row from a document to a target"),
 	"dispatch_document_anchored_asks":     readsOnly("the ids of the asks anchored to a document"),
 	"dispatch_document_anchored_comments": readsOnly("the ids of the comments anchored to a document"),
+
+	"dispatch_document_anchor_target_asks": readsOnly("the ids of asks whose anchor targets a document, regardless of their block document"),
+
 	"dispatch_pull_request_heads_in_repo": readsOnly("primary keys of open heads of a repository, each passing its head's issue-or-repository rule"),
 	"dispatch_document_version_event":     readsOnly("the id of the event of a visible document version, with its document's policy checked"),
 	"dispatch_decision_actor_relations":   readsOnly("opaque actor relation ids of a visible source node, never a session's title or other detail"),

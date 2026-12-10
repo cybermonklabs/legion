@@ -3,12 +3,10 @@ package docs
 import (
 	"context"
 	"maps"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -105,53 +103,14 @@ func TestRecordedMarkRefsSkipsAnAnchorArtifactIDThatDoesNotCast(t *testing.T) {
 	}
 }
 
-// recordedMarkRefs sends the artifact as a bind parameter, so its prepared read can run a generic
-// plan, which this test forces. With sequential scans disabled the planner still falls back to a
-// Seq Scan when no index matches the predicate's expression, or, for asks, to a scan of all of
-// asks_anchor_artifact_id, whose partial predicate the read's anchor is not null implies; so the
-// test requires the index's node to carry an Index Cond, and fails exactly when an edit to a
-// target's uuid expression breaks its exact-expression match with that table's anchor index.
+// The background sweep keeps its exact answer while sharing the owner lookup boundary with
+// request reads. Hold both halves to their indexes under generic plans too.
 func TestRecordedMarkRefsReadsThroughTheAnchorIndexes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	for _, target := range anchorTargets {
 		t.Run(target.table, func(t *testing.T) {
-			ctx := context.Background()
-			tx, err := database.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin explain transaction: %v", err)
-			}
-			defer tx.Rollback(ctx)
-			if _, err := tx.Exec(ctx, "set local enable_seqscan = off"); err != nil {
-				t.Fatalf("disable sequential scans: %v", err)
-			}
-			if _, err := tx.Exec(ctx, "set local plan_cache_mode = force_generic_plan"); err != nil {
-				t.Fatalf("force generic plan mode: %v", err)
-			}
-			if _, err := tx.Exec(ctx, "prepare recorded_marks(text) as "+recordedMarksQuery(target)); err != nil {
-				t.Fatalf("prepare recorded %s marks query: %v", target.table, err)
-			}
-			rows, err := tx.Query(ctx, "explain (costs off) execute recorded_marks('00000000-0000-4000-8000-00000000000a')")
-			if err != nil {
-				t.Fatalf("explain recorded %s marks query: %v", target.table, err)
-			}
-			lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
-			if err != nil {
-				t.Fatalf("read recorded %s marks plan: %v", target.table, err)
-			}
-			if _, err := tx.Exec(ctx, "deallocate recorded_marks"); err != nil {
-				t.Fatalf("deallocate recorded %s marks query: %v", target.table, err)
-			}
-			plan := strings.Join(lines, "\n")
-			searched := false
-			for i := 1; i < len(lines); i++ {
-				if slices.Contains(strings.Fields(lines[i-1]), target.index) && strings.HasPrefix(strings.TrimSpace(lines[i]), "Index Cond: ") {
-					searched = true
-				}
-			}
-			if !searched || strings.Contains(plan, "Seq Scan") {
-				t.Fatalf("recorded %s marks plan does not search %s:\n%s", target.table, target.index, plan)
-			}
+			requireAnchorReadIndexes(t, database, "recorded_marks_"+target.table, recordedMarksQuery(target), []anchorTarget{target})
 		})
 	}
 }

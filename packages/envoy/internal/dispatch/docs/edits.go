@@ -2106,12 +2106,10 @@ func (s *Service) prevalidateOperations(ctx context.Context, artifactID string, 
 	return snapshots, nil
 }
 
-// tableAnchorRecordsQuery lists the mark ids that the asks and comments anchored on the document
-// bound to $1 record, among the marks bound to $2. Each arm finds its table's rows through that
-// table's anchor index (anchorTarget.anchoredOn), so neither arm scans a table that holds every
-// ask or comment of the instance. The text is built once, at start: it carries no value of its
-// own, and pgx caches a prepared plan per statement text.
-var tableAnchorRecordsQuery = `
+// TableAnchorRecordsStatement lists mark ids recorded by asks and comments anchored on $1,
+// among the marks in $2. Each arm finds candidate ids through its owner lookup, then reads the
+// original table by primary key under the caller's RLS. Its text is built once for pgx's cache.
+var TableAnchorRecordsStatement = `
 		select anchor->>'mark_id' from asks
 		where ` + asksAnchorTarget.anchoredOn() + ` and anchor->>'mark_id' = any($2::text[])
 		union
@@ -2138,7 +2136,7 @@ func (s *Service) rejectUnindexedTableMarks(ctx context.Context, artifactID, axi
 	if len(markIDs) == 0 {
 		return nil
 	}
-	rows, err := s.queryFrom(ctx).Query(ctx, tableAnchorRecordsQuery, artifactID, markIDs)
+	rows, err := s.queryFrom(ctx).Query(ctx, TableAnchorRecordsStatement, artifactID, markIDs)
 	if err != nil {
 		return fmt.Errorf("list table anchor records: %w", err)
 	}
@@ -2230,12 +2228,10 @@ func (s *Service) validateTableEditAnchors(ctx context.Context, artifactID strin
 	return s.rejectLiveTableAnchors(ctx, artifactID, axis, index, marks)
 }
 
-// activeTableAnchorsQuery names every open ask and unresolved comment that is anchored on the
-// document bound to $1 and records one of the marks bound to $2 - the anchors an edit would
-// take with the table row it removes. Each arm finds its table's rows through that table's
-// anchor index (anchorTarget.anchoredOn) and holds the row open by that table's own predicate
-// (anchorTarget.open), and the text is built once, as tableAnchorRecordsQuery's is.
-var activeTableAnchorsQuery = `
+// ActiveTableAnchorsStatement names every open ask and unresolved comment that is anchored on the
+// document bound to $1 and records one of the marks bound to $2. Each arm uses its owner lookup
+// and keyed RLS read (anchorTarget.anchoredOn), keeping the target's open predicate.
+var ActiveTableAnchorsStatement = `
 		select 'ask', id::text, anchor->>'mark_id'
 		from asks
 		where ` + asksAnchorTarget.anchoredOn() + ` and ` + asksAnchorTarget.open + ` and anchor->>'mark_id' = any($2::text[])
@@ -2251,7 +2247,7 @@ func (s *Service) rejectLiveTableAnchors(ctx context.Context, artifactID, axis s
 	if len(markIDs) == 0 {
 		return nil
 	}
-	rows, err := s.queryFrom(ctx).Query(ctx, activeTableAnchorsQuery, artifactID, markIDs)
+	rows, err := s.queryFrom(ctx).Query(ctx, ActiveTableAnchorsStatement, artifactID, markIDs)
 	if err != nil {
 		return fmt.Errorf("list active table anchors: %w", err)
 	}

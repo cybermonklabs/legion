@@ -56,7 +56,7 @@ var deploymentWideCoverageSequences = []string{"search_coverage_deltas_id_seq", 
 // recomputes are given no issue, or an issue and a session no row holds;
 // search_coverage_issue_refresh is given a key no issue holds, so it deletes the state row it
 // made; and the question map's four bumps are given no key, so each returns before it reads a row.
-// 20261210105148_dispatch_app_role takes PUBLIC's EXECUTE from each.
+// 20261210181340_dispatch_app_role takes PUBLIC's EXECUTE from each.
 var ownerRunWriters = []string{
 	"select 1 from public.user_threads_record(null::uuid, null::text, null::text, null::text, null::timestamptz, null::uuid, false, null::text, null::uuid)",
 	"select 1 from public.delivery_change_log('settings', null::text, null::text, null::text, null::timestamptz, null::timestamptz)",

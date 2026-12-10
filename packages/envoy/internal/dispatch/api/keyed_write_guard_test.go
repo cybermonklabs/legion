@@ -186,15 +186,18 @@ var keyedWriteGuardReads = map[string]keyedWriteRead{
 			"holds an insert, an update, a delete or a merge"},
 	// Reached from ReplaceText with s.queryFrom(ctx) (docs/mutation.go), which answers the pool where
 	// the context carries no ledger's transaction.
-	"docs.Service.openAnchoredMarks": {"internal/dispatch/docs/anchor_refresh.go:56",
-		"openAnchoredMarksQuery(target) formats one select of id, anchor and a mark type from the table of one of " +
-			"the two anchorTargets, asks or comments, under anchoredOn's anchor test and that target's open test " +
-			"(state = 'open', not resolved); each piece it formats in is a fixed fragment of those targets"},
+	"docs.Service.openAnchoredMarks": {"internal/dispatch/docs/anchor_refresh.go:67",
+		"target.statement is one of the two texts openAnchoredMarksQuery builds once, when the package loads: " +
+			"OpenAnchoredAsksStatement and OpenAnchoredCommentsStatement, each one select of id, anchor and a mark type " +
+			"from asks or comments under anchoredOn's anchor test, whose id test reads the ids that target's stable owner " +
+			"lookup answers (dispatch_document_anchor_target_asks, dispatch_document_anchored_comments), and that target's " +
+			"open test (state = 'open', not resolved); each piece it formats in is a fixed fragment of those targets"},
 	// Reached through s.queryFrom(ctx) under context.Background() (sweepUnrecordedMarks,
 	// docs/marks.go), which answers the pool.
-	"docs.Service.recordedMarkRefs": {"internal/dispatch/docs/marks.go:660",
+	"docs.Service.recordedMarkRefs": {"internal/dispatch/docs/marks.go:641",
 		"recordedMarksQuery(target) formats one select of anchor and a mark type from asks or comments, one of the " +
-			"two anchorTargets, under anchoredOn's anchor test; each piece it formats in is a fixed fragment of those targets"},
+			"two anchorTargets, under anchoredOn's anchor test, whose id test reads the ids that target's stable owner " +
+			"lookup answers; each piece it formats in is a fixed fragment of those targets"},
 }
 
 // keyedWriteOffence is one statement a keyed route's handler can reach that commits a write outside

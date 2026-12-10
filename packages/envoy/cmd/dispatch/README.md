@@ -3675,7 +3675,7 @@ So a statement sent past the settings, on a bare connection of the request pool,
 The two builds of a release share these names ("Two builds at once", above).
 
 **The role, `dispatch_app`.**
-Migration `20261210105148_dispatch_app_role` makes it `NOLOGIN NOBYPASSRLS NOINHERIT`, where no database of the cluster has made it yet, and grants it to the migrating login `with set true, inherit false`.
+Migration `20261210181340_dispatch_app_role` makes it `NOLOGIN NOBYPASSRLS NOINHERIT`, where no database of the cluster has made it yet, and grants it to the migrating login `with set true, inherit false`.
 So the login may `set role dispatch_app`, and never holds the role's privileges as its own.
 The role reads and writes every table and uses every sequence of schema `public`, and default privileges give it the same on each table and sequence a later migration makes.
 It holds no privilege on `search_coverage_counts`, `search_coverage_deltas` and `search_coverage_filled`, nor on the deltas' sequence — they count every project, and only the release before this one uses them (`20261128230939`, below) — nor on `search_items`, which holds searchable text of every project, is written only on the system pool, and is read by nothing in this release (`20261201082431`), nor on `pull_request_closes` or its identity sequence, which hold the close pass's attempts on the pull requests of every project's issues and are read and written only on the system pool, by the closer (`prclose`) and the boot's repository rename pass (`20261202061244`).
@@ -3943,7 +3943,7 @@ each census answers `0` but the two of `issues_repo_lower`, which count the issu
   It returns a read failure explicitly, so the claim can commit while its sender sends nothing and takes the existing frame-read retry.
   The function writes no table, answers only facts the read login may read itself, and joins both function-security censuses with no new `PUBLIC` exception.
   Its exception block needs `parallel unsafe`; `stable` keeps its reads in the caller's statement snapshot and forbids writes.
-  The migration writes only the catalog, so its census answers `0`; it expands the schema and sorts before `20261210105148_dispatch_app_role`, which remains last.
+  The migration writes only the catalog, so its census answers `0`; it expands the schema and sorts before `20261210181340_dispatch_app_role`, which remains last.
 
 - `20261206095646_row_security_priority_field_writers` makes the five `priority_members` writers run as the owner with `search_path` pinned.
   It preserves the membership, seven issue fields and the rank and creation time when a request's viewer cannot read the stored rows.
@@ -4012,8 +4012,8 @@ each census answers `0` but the two of `issues_repo_lower`, which count the issu
   Ownerless message events still form no outbox chain and publish no issue or project card.
   This function-only migration changes no stored row and takes no counted strong relation lock.
 
-- `20261210105148_dispatch_app_role`, the role above, last: it sorts after `main`'s `20261207134734_event_write_ids`, `20261209083726_primary_version_issue_lock_order`, `20261210003351_events_issue_person_events` and `20261210003352_events_issue_session_writes`, the owner lookups, every policy, the source metadata and the restatements above, so its grants and revokes see every table and function the set makes.
-  It grants `dispatch_app` `EXECUTE` on `question_owner_bump`, which `messages_search_items_queue` calls as its invoker under the request role since `main`'s `20261203165018` gave it the bumps of a message's owner, and on `dispatch_session_writes_since_person`, which the advice's count calls, and `main`'s `refs_store_forms_owed` (class N) takes the grant on every table.
+- `20261210181340_dispatch_app_role`, the role above, last: it sorts after `main`'s `20261207134734_event_write_ids`, `20261209083726_primary_version_issue_lock_order`, `20261210003351_events_issue_person_events` and `20261210003352_events_issue_session_writes`, the owner lookups, every policy, the source metadata and the restatements above, so its grants and revokes see every table and function the set makes.
+  It grants `dispatch_app` `EXECUTE` on `question_owner_bump`, which `messages_search_items_queue` calls as its invoker under the request role since `main`'s `20261203165018` gave it the bumps of a message's owner, on `dispatch_session_writes_since_person`, which the advice's count calls, and on `dispatch_document_anchor_target_asks`, the read-only owner lookup of `20261210180438` through which the docs' anchor reads find a document's anchored asks, and `main`'s `refs_store_forms_owed` (class N) takes the grant on every table.
 
 A migration added from now on is named `<UTC timestamp>_<name>.up.sql`, the timestamp the moment its author created it, `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`), with its census as `<same timestamp>_<name>.census.sql`.
 The numbered versions are the sequence the set grew up with;

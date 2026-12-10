@@ -25,7 +25,7 @@
 -- meets the predicate. The table's owner bypasses row security, which is not forced, so the
 -- migrations, the system pool, the bump and the release before this one, which run as the owner,
 -- read and write every row as before, and every other role (the read login) passes the first arm.
--- A policy names no role, so it is made before dispatch_app exists (20261210105148_dispatch_app_role,
+-- A policy names no role, so it is made before dispatch_app exists (20261210181340_dispatch_app_role,
 -- the last migration of this release, makes it, and its grant covers this table).
 -- store.RowSecurityClasses names the table's class and reason,
 -- store.TestEveryTableIsClassedForRowSecurity holds it to the catalog, and store's
