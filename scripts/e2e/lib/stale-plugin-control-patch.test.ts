@@ -1,8 +1,9 @@
 import { expect } from "bun:test";
-import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { hostGate } from "@legion/test-fixtures/host-tools";
+import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 
 // lib/stale-plugin-control-patch.sh's control_patch_paths, the rule both
 // stale-plugin-background.sh's --control-patch and stale-plugin-background-controls.sh's inputs
@@ -10,15 +11,40 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 // renaming and copying none. The rows drive the real function over each committed control patch
 // and over patches that break the rule one way each, through the real git.
 
-const { test } = hostGate({ programs: ["bash", "git"] });
+// The programs the rows' children run: bash, git, and what control_patch_paths runs beside git.
+// `found` is the run's own walk, whose real binaries each child's PATH is built from.
+const programs = ["bash", "git", "realpath", "cut", "grep", "paste", "sed"];
+const found = new Map(programs.map((name) => [name, hostTool(name)] as const));
+const { test } = hostGate({ programs });
 const lib = join(import.meta.dir, "stale-plugin-control-patch.sh");
 const scratch = temporaryDirectories("stale-plugin-control-patch-test");
 
+/**
+ * Runs the host's own PROGRAM with ARGS in the directory CWD, in an environment of its own that
+ * holds nothing of the caller's: a PATH of links to the host's real programs alone, and the scratch
+ * home of versionControlEnvironment, with no git configuration. So no GIT_DIR or GIT_WORK_TREE of
+ * the caller's names the repository git reads, no gitconfig changes how it reads one, and no mise
+ * shim runs under the home it replaces.
+ */
+function isolated(program: string, args: readonly string[], cwd: string) {
+  const dir = scratch("child");
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  for (const [name, path] of found) {
+    if (path !== null) symlinkSync(path, join(bin, name));
+  }
+  return Bun.spawnSync([join(bin, program), ...args], {
+    cwd,
+    env: { PATH: bin, ...versionControlEnvironment(join(dir, "home")) },
+  });
+}
+
 /** Runs control_patch_paths PATCH in the directory CWD, as a caller sources it. */
 function paths(patch: string, cwd: string = import.meta.dir) {
-  const run = Bun.spawnSync(
-    ["bash", "-c", 'set -euo pipefail; . "$1"; control_patch_paths "$2"', "bash", lib, patch],
-    { cwd }
+  const run = isolated(
+    "bash",
+    ["-c", 'set -euo pipefail; . "$1"; control_patch_paths "$2"', "bash", lib, patch],
+    cwd
   );
   return { code: run.exitCode, out: run.stdout.toString(), err: run.stderr.toString() };
 }
@@ -146,7 +172,7 @@ test("reads the same paths from a subdirectory of a repository that holds none o
   const repository = scratch();
   const inner = join(repository, "scripts", "e2e");
   mkdirSync(inner, { recursive: true });
-  expect(Bun.spawnSync(["git", "init", "-q", repository]).exitCode).toBe(0);
+  expect(isolated("git", ["init", "-q", repository], repository).exitCode).toBe(0);
   const daemon = patch("daemon.patch", added("packages/daemon/internal/api/b.go"));
   expect(paths(daemon, inner)).toEqual({
     code: 0,

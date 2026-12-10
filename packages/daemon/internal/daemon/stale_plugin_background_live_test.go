@@ -175,8 +175,10 @@ type staleWorkerSpec struct{ name, child string }
 // for "N more pass lines" after the last other stale claim has refreshed would wait for a line no
 // sweep writes; the beacon makes every sweep a fact the waits can count.
 //
-// M is launched last, so the phase reminder its start turn earns, five minutes later, comes well
-// after missing-report's two passes: the report that reminder's turn ends with is what ends M's
+// M is launched last, so the phase reminder timer its start turn arms fires five minutes later,
+// well after missing-report's two passes. It starts no turn: the fixed daemon refuses its owed
+// check (claims/owed) of M's stale claim, so the timer sends no reminder, clears M's wake and has
+// the pane report that wake's change, and that activity report between turns is what ends M's
 // unreported hold.
 var (
 	staleMainWorkers  = []staleWorkerSpec{{"B", "B0"}, {"W", "W"}, {"R", "R0"}, {"D", "D0"}, {"H", "H1"}, {"I", ""}, {"M", ""}}

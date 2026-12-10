@@ -55,7 +55,9 @@ The driver seeds each worker through the store as a claim mid-launch holding its
 The main run's workers launch in the order B, W, R, D, H, I, M, and the failed-read run's in the order B, F.
 B is the sweep's beacon in both runs: its child B0 never ends, so B is held background at every pass of the fixed daemon and posted with no credit, and every pass writes its pass line.
 A pass writes that line only where it posts a claim, so without B a wait for more pass lines after the last other stale claim has refreshed would wait for a line no sweep writes.
-M launches last, so the phase reminder its start turn earns five minutes later, whose turn's report ends M's unreported hold, comes well after `missing-report`'s two passes; the driver waits for M's start turn to end on its own report before the swap clears M's report.
+M launches last, so the phase reminder timer its start turn arms fires five minutes later, well after `missing-report`'s two passes.
+That timer starts no turn: the fixed daemon refuses its owed check (`claims/owed`) of M's stale claim, so it sends no reminder, clears M's wake and has the pane report that wake's change, and that activity report between turns is what ends M's unreported hold.
+The driver waits for M's start turn to end on its own report before the swap clears M's report.
 It stops the old daemon with `legion stop` under the same `XDG_STATE_HOME`; the stop keeps every pane, and the fixed daemon then boots on the same socket.
 Each daemon gets its own `LEGION_OMP_PATH`, a wrapper that runs the real Oh My Pi under that side's profile, because the tmux server the old daemon forks keeps the old daemon's environment, `OMP_PROFILE` among it, for every later pane.
 The old side's wrapper also holds the Oh My Pi start of worker I until the driver creates I's flag.
