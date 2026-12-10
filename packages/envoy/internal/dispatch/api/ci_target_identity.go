@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/checkrunjob"
 	"github.com/sjawhar/envoy/internal/dispatch/citarget"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
@@ -84,24 +83,22 @@ func (verified *verifiedRun) header(job string) citarget.Header {
 // The two jobs of ci.yaml a selection snapshot passes through
 // (.github/ci-notes/ci.md#the-selection-report-relay): changes writes the snapshot and uploads
 // it, and references no secret, since GitHub skips every output of a job that holds a value a
-// referenced secret masks; selection-report downloads that snapshot in the same run and attempt
-// and sends it unchanged. Each is the job itself, or `<caller> / <job>` (ciJobIs).
+// referenced secret masks; selection-report downloads the snapshot changes uploaded in its run
+// and sends it unchanged. verifiedJob's mapping (jobOfCheckRunNamed) maps the check run of each
+// to its name here, and verifyCISelectionBase and verifyCISelectionProducer compare the mapped
+// job with that name exactly: on a pull_request_review run of large-pr-lanes.yaml, whose check
+// runs of ci.yaml's jobs start with the name of the job that calls ci.yaml, the mapping removes
+// that prefix first (checkrunjob.CalledName), so that call's two jobs map to these same names.
 const (
 	selectionRelayJob    = "selection-report"
 	selectionProducerJob = "changes"
 )
 
-// ciJobIs reports whether job, the job verifiedJob maps a check run of ci.yaml to, is ci.yaml's
-// job want, itself or under the `<caller> / <want>` form.
-func ciJobIs(job, want string) bool {
-	return job == want || strings.HasSuffix(job, checkrunjob.CalledJobSeparator+want)
-}
-
 // verifyCISelectionBase checks that the report's verified job is ci.yaml's selection-report job,
 // and the comparison the existing selector recorded.
 // It makes no claim about the default branch's tip at an unrecorded instant.
 func (s *server) verifyCISelectionBase(ctx context.Context, header citarget.Header, base, comparisonHead string) error {
-	if header.JobWorkflow != actionsResultWorkflow || !ciJobIs(header.Job, selectionRelayJob) {
+	if header.JobWorkflow != actionsResultWorkflow || header.Job != selectionRelayJob {
 		return errorf(apicode.CheckNotThisJobs, "this token's job is %q of %s, and only ci.yaml's verified %s job sends a selection snapshot: the one ci.yaml's %s job uploaded in the same run and attempt; nothing was stored",
 			header.Job, header.JobWorkflow, selectionRelayJob, selectionProducerJob)
 	}
@@ -157,13 +154,13 @@ func (s *server) verifyCISelectionBase(ctx context.Context, header citarget.Head
 // records that job and never as the snapshot says: the job of the check run named by id
 // (specresults.Reads.ActionsJob, which refuses a job whose check_run_url names another check
 // run) is of verified's own run and attempt, ran at the verified check run's head, and maps by
-// verifiedJob's mapping (jobOfCheckRunNamed) to ci.yaml's changes job, itself or as `<caller> /
-// changes`. It reads that one record of GitHub, with no fallback, and the snapshot's own words
-// of its job, run and attempt are never read. Each refusal names its cause and stores nothing:
-// 403 CHECK_RUN_NOT_SHOWN or 503 CHECK_RUN_UNREADABLE for the read, 403 CHECK_RUN_NOT_THE_RUNS
-// for a job of another check run, run, attempt or head, and 409 CHECK_NOT_THIS_JOBS, or the
-// mapping's own refusal, for a check run of another job. On success it returns the mapped job;
-// the relay's verified run and attempt are also the producer's.
+// verifiedJob's mapping (jobOfCheckRunNamed) to ci.yaml's changes job. It reads that one record
+// of GitHub, with no fallback, and the snapshot's own words of its job, run and attempt are
+// never read. Each refusal names its cause and stores nothing: 403 CHECK_RUN_NOT_SHOWN or 503
+// CHECK_RUN_UNREADABLE for the read, 403 CHECK_RUN_NOT_THE_RUNS for a job of another check run,
+// run, attempt or head, and 409 CHECK_NOT_THIS_JOBS, or the mapping's own refusal, for a check
+// run of another job. On success it returns the mapped job; the relay's verified run and attempt
+// are also the producer's.
 func (s *server) verifyCISelectionProducer(ctx context.Context, verified *verifiedRun, id int64) (string, error) {
 	run := &verified.run
 	named := func() string {
@@ -191,7 +188,7 @@ func (s *server) verifyCISelectionProducer(ctx context.Context, verified *verifi
 	if err != nil {
 		return "", err
 	}
-	if !ciJobIs(mapped, selectionProducerJob) {
+	if mapped != selectionProducerJob {
 		return "", errorf(apicode.CheckNotThisJobs, "%s, which GitHub records as %q, a run of the job %q of %s at %s: only ci.yaml's %s job writes the snapshot its %s job sends; nothing was stored",
 			named(), job.Name, mapped, run.Workflow, run.JobWorkflowSHA, selectionProducerJob, selectionRelayJob)
 	}

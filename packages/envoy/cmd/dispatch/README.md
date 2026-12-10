@@ -6649,18 +6649,20 @@ So its release follows `legion-envoy-v35.152.0`, and `TestATypeMigrationAfterThe
 `POST /api/v1/projects/{key}/ci-targets` and `POST /api/v1/projects/{key}/ci-selections` are dedicated results-only routes beside the YAML-check route.
 They take a GitHub Actions run's verified identity and check-run head, map its real job through its committed workflow, and preserve the tested tree.
 Target batches contain the unit, Bazel configuration and invocation, every raw `(label, configuration, run, shard, attempt)` record, its Bazel status, execution kind, tags and exact cases, and completed Bazel summaries.
-Selection batches name the tested tree, compared base, target universe with graph tags, reached targets, their complete explicit complement, and the producing check run in `producer.check_run_id`.
-Only ci.yaml's verified `selection-report` relay may send them, including `<caller> / selection-report` from large-pr-lanes.yaml; `changes` itself may not send one.
-The relay sends unchanged the snapshot `changes` uploaded, so that job references no secret that could mask the router's JSON outputs.
+Selection batches name the tested tree, compared base, target universe with graph tags, reached targets and their complete explicit complement, and must name the producing check run in `producer.check_run_id`.
+Only ci.yaml's verified `selection-report` relay may send them; `changes` itself may not send one.
+The relay sends unchanged the snapshot `changes` uploaded; `.github/ci-notes/ci.md#the-selection-report-relay` says why, and how CI runs both jobs, their artifact and their re-runs.
+Dispatch compares the job the sender's check run maps to with `selection-report`, and the job the producer's maps to with `changes`, exactly.
+On a `pull_request_review` run of large-pr-lanes.yaml, whose check runs of ci.yaml's jobs start with the name of the job that calls ci.yaml and ` / `, the job mapper removes that prefix before it maps the name (`checkrunjob.CalledName`), so that call's relay and producer map to the same two jobs.
 Dispatch reads GitHub's `GET /repos/{owner}/{repo}/actions/jobs/{id}` using the producer's check-run id.
 Addressing a job by its check-run id relies on an equality GitHub does not document: the answer's `check_run_url` must name exactly the requested check run, or Dispatch refuses with no fallback.
-That job record must name the relay's verified run and attempt at its check-run head, and map through the same job mapper to ci.yaml's `changes` job or `<caller> / changes`.
+That job record must name the relay's verified run and attempt at its check-run head, and its name must map through the same job mapper as the relay's check run to ci.yaml's `changes` job.
 The snapshot's own words for its producer's job, run and attempt are never authority.
 The selection report's `ci_selection_reports.header` stores the verified mapped job as `producer_job` and its check-run id as `producer_check_run_id`.
 Its `job`, `job_name` and `check_run_id` still identify the relay; `run_id` and `run_attempt` are shared by relay and producer after verification.
 The two producer fields are optional, so existing headers without them still read and older binaries ignore them.
 Another sender, a missing job, a mismatched check-run URL, and another run, attempt, head or mapped job are each refused with a reason naming the cause and store nothing.
-The event and default-branch guards are unchanged.
+The token, event, tested-tree, default-branch and comparison-base guards still apply.
 Overlapping, incomplete and oversized batches are refused without partial writes.
 
 A report, a selection report and an overflow mark keep the repository GitHub named their verified run by, compared without case, and nothing renames it: GitHub names a renamed repository's runs by its new name, so a run under a former name is a run of another repository (`specresults.IsProjectsDefaultRepository`).

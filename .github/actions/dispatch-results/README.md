@@ -27,14 +27,9 @@ Once it has masked and read the token, it prints one notice that names the run t
 The same action and `ci-report` reporter take `bazel-results` for one captured Bazel invocation's target records, or `bazel-selection` for complete selection snapshots, one per declared configuration set.
 Target/selection mode admits `ci.yaml` on `pull_request`, `merge_group` and `schedule`, and `large-pr-lanes.yaml` on `pull_request_review`.
 An unadmitted producer prints its event and workflow and sends nothing.
-Selection reports come only from the `selection-report` relay in ci.yaml, never from `changes` itself.
-`changes` references no secret, captures and uploads `bazel-selection`, and the relay downloads that exact upload by artifact ID and sends its `selection.json` unchanged.
-Each snapshot names the producing check run in `producer.check_run_id`, beside the producer's own words for its job, run and attempt.
-Dispatch reads GitHub's job record for that check run and requires `changes` of the relay's verified run and attempt at its check-run head.
-The answer's `check_run_url` must name the requested check run; addressing a job by its check-run id relies on an equality GitHub does not document, so a mismatch refuses with no fallback.
-The job name is mapped from GitHub's record through the workflow file, never taken from the snapshot's words.
-Reports from another job, including `changes`, or snapshots of another run, attempt, head or job are refused and store nothing.
-The `<caller> / selection-report` and `<caller> / changes` names of large-pr-lanes.yaml's call follow the same checks.
+Selection mode runs in ci.yaml's relay job, `selection-report`, which sends unchanged the snapshots that the `changes` job uploaded.
+How CI runs that relay, its jobs, artifact, re-runs, limits and secrets, is in .github/ci-notes/ci.md#the-selection-report-relay.
+What Dispatch verifies of a selection report, and what it stores of one, is in packages/envoy/cmd/dispatch/README.md#target-observations.
 The reporter calls `POST /api/v1/projects/{key}/ci-targets` or `POST /api/v1/projects/{key}/ci-selections` through the authenticated result transport.
 Only that POST's own router refusal, `404 NOT_FOUND` with `no route for …`, continues as a compatibility skip.
 Its notice names the method, actual route with the real project key and status, but not the server's private URL.
