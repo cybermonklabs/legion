@@ -4992,9 +4992,10 @@ def judge_job(model: Model, job: Job, dispositions: dict, measured_after: dict[s
     no_second = ("not read: no second attempt given" if model.second is None
                  else f"not read: {model.second.no_time(job.name)}")
     no_line = no_this if this is None else no_second
+    no_events = "not read: the run holds no go test events of this job"
     unread: dict[str, str] = {}
     if job.artifact is None:
-        unread["not read: the run holds no go test events of this job"] = ""
+        unread[no_events] = ""
     summed: dict[tuple[str, str, str], list[float]] = {}
     for ex in model.user_executions:
         if ex.job is not job or ex.case is not None:
@@ -5051,7 +5052,8 @@ def judge_job(model: Model, job: Job, dispositions: dict, measured_after: dict[s
             taken_since += c["wall"]
     rows = [[c["directory"], c["kind"], c["part"], shown(c["seconds"]), shown(c["wall"]), c["outcome"], c["disposition"]]
             for c in costs]
-    rows += [[directory, why, "", "", "", "not read", "TBD"] for directory, why in sorted(unread.items())]
+    rows += [[directory, why, "", "", "", no_events if directory == no_events else "not read", "TBD"]
+             for directory, why in sorted(unread.items())]
     row = [job.name, shown(this) if this is not None else no_this, shown(other) if other is not None else no_second,
            shown(time_), shown(db) if without is not None else kind, shown(without) if without is not None else kind, kind,
            ("" if kind != OTHER_KIND else shown(line) if line is not None else no_line)]

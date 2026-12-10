@@ -388,6 +388,8 @@ Package and S6 cost shares retain serial work plus parallel work scaled by `min(
 They include attributed setup and cleanup outside a test's elapsed interval, rather than clipping that work a second time.
 
 `report` keeps historical incomplete records readable and labels their gaps.
+In a `Database costs on <job>` table, the row of a job whose run holds no go test events reads `not read: the run holds no go test events of this job` in both its package and its S6 outcome.
+The row of a package whose figures in that job are not read gives the reason in its cost cell and keeps the bare S6 outcome `not read`.
 `check`, and any comparison that claims measured figures, refuse missing required request, counter or phase evidence.
 The cut and whole-suite tables report diagnostic before/after numbers and exact population/source evidence.
 They contain no keep/not-kept saving verdict, positive-saving gate or new-crossing gate.
