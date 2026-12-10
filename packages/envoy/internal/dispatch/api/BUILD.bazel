@@ -1281,6 +1281,7 @@ go_test(
         "live_events_horizon_test.go",
         "live_events_test.go",
         "live_socket_build_test.go",
+        "live_socket_cutover_test.go",
         "live_socket_deadline_test.go",
         "live_socket_shutdown_test.go",
         "live_socket_test.go",
