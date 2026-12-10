@@ -1224,15 +1224,18 @@ median 428 s over the legs its budget was read from.
 ## Alone binaries
 
 What the binaries job built, in place of this job's own actions/setup-go
-and go-envoy cache restore, which are gone: the shard job's step of this name says why,
-and this job runs the same two scripts from the same directory.
+and go-envoy cache restore, which are gone: the shard job's step of this name says why.
+This job runs the server out of the same directory as the shard job, through run-server.sh, and
+`chromium-bus`'s natsd out of it, through packages/dispatch/e2e/harness-bus.ts; its projects
+select no row of packages/dispatch/e2e/broker-approval.e2e.ts, so it starts no run-broker.sh
+(packages/dispatch/e2e/harness-real-broker.ts).
 The shard job's steps of these names say why each attempt carries its own budget and
 directory and why there is a second; the four steps are the same here.
 
 ## Alone executable bits
 
 actions/upload-artifact keeps no executable bit, so all five arrive at mode 0644.
-`packages/dispatch/e2e/run-server.sh#server_bin` and run-broker.sh refuse a path that is not executable,
+`packages/dispatch/e2e/run-server.sh#server_bin` refuses a server that is not executable,
 and `packages/dispatch/e2e/harness-bus.ts#natsdBinary` refuses a natsd that is not, and that
 refusal would otherwise surface in a stack's own log, far from this cause.
 
