@@ -143,6 +143,36 @@ func modeledCaller(t *testing.T, rate string) object {
 	c["arrival_mapping"] = object{"unit": "open_copy_per_hour", "window_seconds": 600, "per_unit": rate, "content_creating_per_unit": "0.000000", "observed_units": 1, "observed_resource_units": 100, "basis": modelEnvelope, "evidence_ref": c["evidence_ref"]}
 	return c
 }
+
+// unnamedCancellationCaller is an arrival-driven caller of the fixture's actions repository budget
+// whose arrival_mapping unit is cancellation_policy, a caller the supplied policy does not name:
+// its contribution is missing, never placed.
+func unnamedCancellationCaller(t *testing.T) object {
+	c := modeledCaller(t, "0.000000")
+	m := asObject(c["arrival_mapping"], "mapping")
+	m["unit"] = "cancellation_policy"
+	for _, k := range []string{"window_seconds", "per_unit", "content_creating_per_unit", "observed_units", "observed_resource_units"} {
+		m[k] = nil
+	}
+	return c
+}
+
+// concludes runs the built reader on f and answers its metrics. It fails f's test unless the
+// reader exits with exit, the code of the run status status (3 incomplete, 4 fail), and its metrics
+// state that status. A valid stream's run writes its metrics whatever its status, so a mismatch is
+// an error and the caller's checks of the metrics still run; any other exit is fatal.
+func (f *fixture) concludes(status string, exit int) object {
+	f.t.Helper()
+	out, code := f.run()
+	if code != 0 && code != 3 && code != 4 {
+		f.t.Fatalf("want run status %s (exit %d), exit %d\n%s", status, exit, code, out)
+	}
+	r := asObject(parseJSON([]byte(out), "reader metrics"), "reader metrics")
+	if code != exit || r["status"] != status {
+		f.t.Errorf("run status %v, exit %d; want %s, exit %d", r["status"], code, status, exit)
+	}
+	return r
+}
 func budgetMetric(t *testing.T, r object) object {
 	t.Helper()
 	for _, x := range list(r["budgets"], "budgets") {
@@ -166,7 +196,14 @@ func testIndependentAccountingArithmetic(t *testing.T) {
 				asObject(c["bound"], "bound")["value"] = 100
 			}
 			f := targetControl(t, c)
-			b := budgetMetric(t, f.accepts())
+			var r object
+			if row.verdict == "fail" {
+				// A known content failure fails the run, whatever its accounting integration lacks.
+				r = f.concludes("fail", 4)
+			} else {
+				r = f.accepts()
+			}
+			b := budgetMetric(t, r)
 			if b["verdict"] != row.verdict || asObject(b["content_minute_peak"], "content peak")["units_or_bound"] != row.content {
 				t.Fatalf("content metric/verdict %v", b)
 			}
@@ -191,12 +228,7 @@ func testIndependentAccountingArithmetic(t *testing.T) {
 		})
 	}
 	t.Run("unknown cancellation caller never placed", func(t *testing.T) {
-		c := modeledCaller(t, "0.000000")
-		m := asObject(c["arrival_mapping"], "mapping")
-		m["unit"] = "cancellation_policy"
-		for _, k := range []string{"window_seconds", "per_unit", "content_creating_per_unit", "observed_units", "observed_resource_units"} {
-			m[k] = nil
-		}
+		c := unnamedCancellationCaller(t)
 		f := targetControl(t, c)
 		b := budgetMetric(t, f.accepts())
 		if b["verdict"] != "incomplete" || !strings.Contains(fmt.Sprint(b["missing_contributions"]), "not named") {
@@ -218,7 +250,7 @@ func testIndependentAccountingArithmetic(t *testing.T) {
 			b["value"] = 50
 			b["interval"] = object{"start": c.lo, "end": c.hi}
 		}
-		b := budgetMetric(t, targetControl(t, early, late).accepts())
+		b := budgetMetric(t, targetControl(t, early, late).concludes("fail", 4))
 		minute := asObject(b["content_minute_peak"], "content minute")
 		start := stamp(minute["interval_start"], "content minute start")
 		if minute["units_or_bound"] != "100" || b["content_verdict"] != "fail" || start < stamp("2026-12-06T10:28:00.000000001Z", "lo") || start > stamp("2026-12-06T10:29:59.999999999Z", "hi") {
@@ -226,4 +258,66 @@ func testIndependentAccountingArithmetic(t *testing.T) {
 		}
 		t.Logf("independent content minute %s at %s holds both bounds' 50 units (limit 80): fail", minute["units_or_bound"], minute["interval_start"])
 	})
+}
+
+// TestIndependentAccountingKnownFailureSurvivesMissing holds the built reader to the lower-bound
+// rule of API-record contract v42: a missing contribution leaves each peak a lower bound, which
+// fails where it already exceeds 80% of its known limit and is incomplete otherwise, never a pass.
+// One budget, its known primary limit 1000, holds a known bounded caller of no content-creating
+// units and a distinct caller whose contribution is missing (unnamedCancellationCaller). The run's
+// status and exit follow the budget's verdict: incomplete (3) at 750 and fail (4) at 850.
+func TestIndependentAccountingKnownFailureSurvivesMissing(t *testing.T) {
+	for _, row := range []struct {
+		units   int
+		verdict string // the budget's primary verdict, its own verdict and the run's status
+		exit    int
+	}{{750, "incomplete", 3}, {850, "fail", 4}} {
+		t.Run(fmt.Sprintf("lower bound %d of limit 1000", row.units), func(t *testing.T) {
+			known := boundedCaller(t, 0)
+			asObject(known["bound"], "bound")["value"] = row.units
+			f := targetControl(t, known, unnamedCancellationCaller(t))
+			limits := f.doc("inputs/limits.json")
+			for _, x := range list(limits["budgets"], "budgets") {
+				if l := asObject(x, "limit"); l["budget_owner_kind"] == "actions_repository" {
+					l["primary_hourly_limit"] = 1000
+					for _, reset := range list(l["reset_observations"], "resets") {
+						asObject(reset, "reset")["limit"] = 1000
+					}
+				}
+			}
+			f.header["resource_limit_manifest_digest"] = f.put("inputs/limits.json", limits)
+			r := f.concludes(row.verdict, row.exit)
+			b := budgetMetric(t, r)
+			units := strconv.Itoa(row.units)
+			if id := asObject(b["budget"], "budget identity"); id["budget_owner_id"] != "cybermonklabs/legion" || id["rate_resource"] != "core" ||
+				fmt.Sprint(b["bounded_units"]) != units || asObject(b["rolling_peak"], "primary peak")["units_or_bound"] != units ||
+				len(stringsOf(b["modeled_callers"], "modeled callers")) != 0 {
+				t.Fatalf("the known bounded caller's %s units moved or changed: %v", units, b)
+			}
+			for _, x := range list(b["reset_window_peaks"], "reset peaks") {
+				if asObject(x, "reset peak")["units_or_bound"] != units {
+					t.Fatalf("reset window lower bound %v, want %s", x, units)
+				}
+			}
+			if asObject(b["content_minute_peak"], "content peak")["units_or_bound"] != "0" {
+				t.Fatalf("the known zero content contribution changed: %v", b)
+			}
+			missing := stringsOf(b["missing_contributions"], "missing contributions")
+			if len(missing) != 1 || !strings.Contains(missing[0], "controlled-open-copy") || strings.Contains(missing[0], "stream-fixture-caller") {
+				t.Fatalf("missing contributions %q, want the unnamed cancellation caller alone", missing)
+			}
+			if b["primary_verdict"] != row.verdict || b["verdict"] != row.verdict || b["content_verdict"] != "incomplete" {
+				t.Fatalf("lower bound %s of known limit 1000 with a missing caller: primary %v, content %v, budget %v; want %s, incomplete, %s",
+					units, b["primary_verdict"], b["content_verdict"], b["verdict"], row.verdict, row.verdict)
+			}
+			for _, x := range list(r["budgets"], "budgets") {
+				o := asObject(x, "budget")
+				if asObject(o["budget"], "budget identity")["budget_owner_kind"] != "actions_repository" &&
+					(fmt.Sprint(o["bounded_units"]) != "0" || strings.Contains(fmt.Sprint(o["missing_contributions"]), "controlled-open-copy")) {
+					t.Fatalf("another budget took the known units or the missing caller: %v", o)
+				}
+			}
+			t.Logf("known lower bound %s of limit 1000 beside missing %q: primary and budget %s, content incomplete", units, missing[0], row.verdict)
+		})
+	}
 }
