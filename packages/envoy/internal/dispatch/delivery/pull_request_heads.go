@@ -2607,12 +2607,9 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 			return nil, markHeadNotStored(err)
 		}
 	}
-	// The envelope is itself a fresh read of the head, so the row is stamped read and the
-	// reconcile does not spend three GitHub calls re-reading what the event just delivered —
-	// unless the read was incomplete, because the commit messages were wanted and could not be
-	// had, the envelope named no head repository, or its body was cut and its head is this
-	// repository's, which leaves the row unread for the next pass to settle, or the envelope does
-	// not say the state (envelopeHeadState), which leaves the row unread for the next pass too.
+	// A complete envelope supplies the head information a reconcile read would fetch. Its stamp
+	// avoids that redundant read; headLaidRules decides whether this event's copy can replace the
+	// stored stamp.
 	state, stated := envelopeHeadState(payload)
 	var checkedAt *time.Time
 	if attributed.complete && stated {
