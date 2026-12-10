@@ -312,6 +312,27 @@ describe("Codex dispatch tool subcommand classification", () => {
       "send-to-agent": ["--session", "--session-file"],
       // A project's proven-sessions setting, which Dispatch authorizes for the calling session.
       "project-update": ["--proven-sessions", "--proven-sessions-file"],
+      // Each names the session a route reads or acts on, in its path or its body, never the
+      // caller: the call still acts as the calling thread, and Dispatch decides whether that
+      // session may read or change the other one's records.
+      broadcast: ["--session-id", "--clear-session-ids"],
+      "list-agent-documents": ["--session", "--session-file"],
+      "list-agent-messages": ["--session", "--session-file"],
+      "read-agent-document": ["--session", "--session-file"],
+      "read-agent-history": ["--session", "--session-file"],
+      "set-agent-state": ["--session", "--session-file"],
+      "stop-agent-turn": ["--session", "--session-file"],
+      "unsubscribe-document": ["--session", "--session-file"],
+      "unsubscribe-issue": ["--session", "--session-file"],
+      // Names the caller's own session for a direct message; Dispatch answers 403 THREAD_FORBIDDEN
+      // for any session the message did not reach.
+      "read-message-blocks": ["--session", "--session-file"],
+      // Settings that list sessions or GitHub logins as their value, which Dispatch authorizes for
+      // the calling session: a Delivery session group, the project's controller (only the
+      // project's Legion daemon publishes a non-null one) and the authors the measures count.
+      "create-session-group": ["--session", "--clear-sessions"],
+      "set-project-controller": ["--session", "--session-file", "--clear-session"],
+      "set-delivery-settings": ["--population-author", "--clear-population-authors"],
     }
     for (const [name, entry] of Object.entries(DISPATCH_TOOL_COMMANDS)) {
       if (!dispatchCommandAllowed(entry)) continue
