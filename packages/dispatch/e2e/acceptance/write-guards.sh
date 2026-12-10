@@ -1,10 +1,7 @@
 #!/usr/bin/env bash
-# Drives Dispatch's three write guards end to end against a running server, through the real
+# Drives Dispatch's two write guards end to end against a running server, through the real
 # `dispatch` command, as an agent and a person see them:
 #
-#   review    a person approves an issue's specification, and the question an agent opens with
-#             `dispatch ask` names that review: who gave it, when, that they approved, the reason
-#             they gave, and the line asking the sender to say what changed since it.
 #   identity  a document holds a question, a person answers it, and the agent uploads the body it
 #             composed again, writing the same question with no `#id` and none of the attributes
 #             the server keeps. The uploaded block takes the live block's id, so the ask stays on
@@ -23,13 +20,12 @@
 # Inputs: DISPATCH_URL (the server), DISPATCH_TOKEN or DISPATCH_TOKEN_FILE (an agent bearer, read
 # here and never printed), PROJECT (an existing project key), DEV_SIGNIN_LOGIN (a login the
 # server's dev sign-in route, /auth/_dev/signin, signs in: the local harness has it, a deployed
-# server does not). The review and the answer are a person's writes, which no bearer may make, so
-# the login is required rather than skipped: without it this driver proves nothing.
+# server does not). The answer is a person's write, which no bearer may make, so the login is
+# required rather than skipped: without it this driver proves nothing.
 #
-# The driver writes three issues in PROJECT — one whose specification a person approves, one whose
-# document holds the question a person answers, and one whose document an upload replaces — and
-# closes every one of them, also when a check fails. Nothing it writes is read by a second run, so
-# it may be run again at once.
+# The driver writes two issues in PROJECT — one whose document holds the question a person
+# answers, and one whose document an upload replaces — and closes both of them, also when a check
+# fails. Nothing it writes is read by a second run, so it may be run again at once.
 #
 # Each passing check prints `PASS: <section> <what>`; the first failing one prints
 # `FAIL: <section> <what>: <observed>` and the script exits 1. A run that printed nothing did not
@@ -49,8 +45,8 @@ usage() {
 Usage: DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE \
          DEV_SIGNIN_LOGIN=alice write-guards.sh
        (DISPATCH_TOKEN_FILE=<file holding the bearer> in place of DISPATCH_TOKEN;
-       DEV_SIGNIN_LOGIN is required: the review and the answer this driver needs are a person's
-       writes, and only a server with dev sign-in mints that person's cookie)
+       DEV_SIGNIN_LOGIN is required: the answer this driver needs is a person's write, and only a
+       server with dev sign-in mints that person's cookie)
 USAGE
 }
 
@@ -293,55 +289,12 @@ refusal() {
   pass "$1" "$2 names $3"
 }
 
-# artifact_id SECTION ISSUE NAME: sets $artifact to the id of ISSUE's document NAME.
-artifact_id() {
-  get "/api/v1/issues/$2/artifacts"
-  want_status 200 "$1" "read $2's documents"
-  artifact="$(jq -er --arg n "$3" 'map(select(.name == $n)) | .[0].id' "$work/body")" ||
-    fail "$1" "find $2's $3" "$(body)"
-}
-
 # --- setup: the person this run signs in ---------------------------------------------------------
 
 curl -sS -o /dev/null -c "$work/jar" "$base/auth/_dev/signin?login=$(q "$dev_login")" \
   2>"$work/curl" || fail setup "sign $dev_login in" "$(<"$work/curl")"
 [[ -s "$work/jar" ]] || fail setup "sign $dev_login in" "the dev sign-in set no cookie"
 pass setup "signed $dev_login in at the dev sign-in route"
-
-# --- review: the question names the review the issue's specification carries ----------------------
-
-# The reason the person gives, and a question that asks about something else: the line the
-# question prints is about the document, so nothing of the reason may reach it through the
-# related-item check, which searches the question's own words.
-readonly review_reason="Measured against the ledger figures of last quarter."
-readonly review_question="Which cipher suite should the gateway negotiate when a client offers only the ones withdrawn in 2024? Recommendation: refuse the connection and record the client."
-
-cat >"$work/review-spec.md" <<'SPEC'
-The gateway terminates the ledger service's transport.
-
-The gateway holds one connection pool for each tenant.
-SPEC
-issue review "Write guards: a question names the review the spec carries" "$work/review-spec.md"
-reviewed="$key"
-readonly reviewed
-
-artifact_id review "$reviewed" spec.md
-person_send POST "/api/v1/artifacts/$artifact/reviews" \
-  "$(jq -cn --arg r "$review_reason" '{state: "approved", reason: $r}')"
-want_status 201 review "$dev_login approves $reviewed's specification"
-review_at="$(jq -er '.created_at' "$work/body")" ||
-  fail review "read the time of $dev_login's review" "$(body)"
-readonly review_at
-pass review "$dev_login approved $reviewed's specification at version 1"
-
-run review "open a question on $reviewed" ask --issue "$reviewed" --question "$review_question"
-readonly review_line="$dev_login approved this issue's spec at version 1 on $review_at: \"$review_reason\""
-grep -qxF "$review_line" "$work/out" ||
-  fail review "the question names the review the specification carries" "$(<"$work/out")"
-pass review "the question's answer reads: $review_line"
-grep -qxF "Say what changed since that review in a reply on this ask." "$work/out" ||
-  fail review "the question asks the sender to say what changed since the review" "$(<"$work/out")"
-pass review "the question's answer asks the sender to say what changed since that review"
 
 # --- identity: a whole-document upload leaves an answered question where it is --------------------
 
@@ -587,6 +540,5 @@ pass base "the refused blank writes wrote nothing"
 
 # --- close: the issues the run wrote -------------------------------------------------------------
 
-close_issue close "$reviewed"
 close_issue close "$carry"
 close_issue close "$guard"

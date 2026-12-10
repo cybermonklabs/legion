@@ -74,19 +74,45 @@ func missingFields(fields map[string]string) string {
 // constraintRead is one constraint of an issue: its address, `dispatch://constraint/<uuid>`, the
 // fields of its shape (each null where it holds none), the person or session its authored_by
 // tuple names (the session its body names for one written on the shared bearer, and none where
-// the write named only a workload), when it was written, and its state and visibility.
+// the write named only a workload), when it was written, and its state and visibility. Each field
+// of its shape is markdown, and each one it holds carries its display tree beside it for a caller
+// that sent `Dispatch-Trees: 1` (constraintRead.shape), and none otherwise: every tree field is
+// omitempty, so an answer without the header keeps its bytes.
 type constraintRead struct {
-	Address     string           `json:"address"`
-	ID          string           `json:"id"`
-	Standard    *string          `json:"standard"`
-	Reference   *string          `json:"reference"`
-	Measurement *string          `json:"measurement"`
-	Value       *string          `json:"value"`
-	TakenWhere  *string          `json:"taken_where"`
-	Author      *reasoningAuthor `json:"author"`
-	CreatedAt   time.Time        `json:"created_at"`
-	State       string           `json:"state" enum:"live,gone,proposed,settled,overtaken"`
-	Visibility  string           `json:"visibility" enum:"project,author"`
+	Address         string            `json:"address"`
+	ID              string            `json:"id"`
+	Standard        *string           `json:"standard"`
+	StandardTree    model.DisplayTree `json:"standard_tree,omitempty"`
+	Reference       *string           `json:"reference"`
+	ReferenceTree   model.DisplayTree `json:"reference_tree,omitempty"`
+	Measurement     *string           `json:"measurement"`
+	MeasurementTree model.DisplayTree `json:"measurement_tree,omitempty"`
+	Value           *string           `json:"value"`
+	ValueTree       model.DisplayTree `json:"value_tree,omitempty"`
+	TakenWhere      *string           `json:"taken_where"`
+	TakenWhereTree  model.DisplayTree `json:"taken_where_tree,omitempty"`
+	Author          *reasoningAuthor  `json:"author"`
+	CreatedAt       time.Time         `json:"created_at"`
+	State           string            `json:"state" enum:"live,gone,proposed,settled,overtaken"`
+	Visibility      string            `json:"visibility" enum:"project,author"`
+}
+
+// texts walks each field of its shape the constraint holds, each beside its tree field, in the
+// order the shape names them (textVisit): the one list its shape registers and its write stores.
+// A field it holds none of, null, is visited nowhere and carries no tree.
+func (constraint *constraintRead) texts(visit textVisit) {
+	visitTreeTextOf(visit, &constraint.StandardTree, constraint.Standard)
+	visitTreeTextOf(visit, &constraint.ReferenceTree, constraint.Reference)
+	visitTreeTextOf(visit, &constraint.MeasurementTree, constraint.Measurement)
+	visitTreeTextOf(visit, &constraint.ValueTree, constraint.Value)
+	visitTreeTextOf(visit, &constraint.TakenWhereTree, constraint.TakenWhere)
+}
+
+// shape registers each text the constraint holds (texts) with reader - the request's own for the
+// list, one that reads each text where it stands for the write's answer (shapeBuilt) - in the
+// latest mode a stored text that is no body is read in.
+func (constraint *constraintRead) shape(reader *displayTreeReader) {
+	constraint.texts(reader.text)
 }
 
 // issueConstraints is the constraints under one issue, in the order they were written there.
@@ -96,19 +122,18 @@ type issueConstraints struct {
 }
 
 // constraintAttributes are a constraint's fields as its row carries them: each one the body
-// names, by its attribute's name.
-func (input constraintInput) constraintAttributes() map[string]any {
-	attributes := map[string]any{}
-	for name, value := range map[string]string{
-		graphstore.AttributeStandard: input.Standard, graphstore.AttributeReference: input.Reference,
-		graphstore.AttributeMeasurement: input.Measurement, graphstore.AttributeValue: input.Value,
-		graphstore.AttributeTakenWhere: input.TakenWhere,
-	} {
-		if !blankText(value) {
-			attributes[name] = value
+// names, by its attribute's name; a blank field is one the row does not carry.
+func (input constraintInput) constraintAttributes() graphstore.ConstraintAttributes {
+	carried := func(value string) string {
+		if blankText(value) {
+			return ""
 		}
+		return value
 	}
-	return attributes
+	return graphstore.ConstraintAttributes{
+		Standard: carried(input.Standard), Reference: carried(input.Reference),
+		Measurement: carried(input.Measurement), Value: carried(input.Value), TakenWhere: carried(input.TakenWhere),
+	}
 }
 
 // namedOrNull is text where it holds something, and null where it is blank.
@@ -176,13 +201,19 @@ func (s *server) writeConstraint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	node := written[0]
-	WriteJSON(w, http.StatusCreated, constraintRead{
+	answer := constraintRead{
 		Address: refs.StoreRef(graphstore.KindConstraint, id), ID: id,
 		Standard: namedOrNull(input.Standard), Reference: namedOrNull(input.Reference),
 		Measurement: namedOrNull(input.Measurement), Value: namedOrNull(input.Value),
 		TakenWhere: namedOrNull(input.TakenWhere), Author: writtenAuthor(node),
 		CreatedAt: node.MadeAt, State: node.State, Visibility: node.Visibility,
-	})
+	}
+	// The answer reads its texts where they stand, as a write's own answer does, before the write
+	// stores their trees behind its commit, so for a caller that asked for the trees the store
+	// finds those readings in the process's cache (priorityAnswer).
+	shapeBuilt(wantsDisplayTrees(r), answer.shape)
+	s.storeDisplayTrees(ctx, id, walkedTexts(answer.texts)...)
+	WriteJSON(w, http.StatusCreated, answer)
 }
 
 // issueConstraintsQuery reads the constraints under one issue ($1) for a reader ($3): each
@@ -259,5 +290,12 @@ func (s *server) listIssueConstraints(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// The list is whole, so each constraint's texts are registered where they stand when the
+	// request's reader resolves, which fills their trees before the answer is written.
+	trees := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
+	for index := range read.Constraints {
+		read.Constraints[index].shape(trees)
+	}
+	trees.resolve()
 	WriteJSON(w, http.StatusOK, read)
 }
