@@ -615,7 +615,7 @@ func TestABootWaitingForTheFixPollsOnThePollClockUntilItsRecordExists(t *testing
 	}()
 	// Cleanups run last first, so a test that fails while the pass is held lets it go, and waits
 	// for it, before its database closes.
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		letGo()
 		testwait.Receive(t, "the second process's pass of the fix to return", passed)
 	})

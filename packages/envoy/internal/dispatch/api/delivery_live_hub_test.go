@@ -2579,7 +2579,7 @@ func holdRelay(t *testing.T, relay *eventStreamRelay) (letGo func()) {
 	t.Helper()
 	relay.mu.Lock()
 	letGo = sync.OnceFunc(relay.mu.Unlock)
-	t.Cleanup(letGo)
+	testcleanup.Add(t, letGo)
 	return letGo
 }
 

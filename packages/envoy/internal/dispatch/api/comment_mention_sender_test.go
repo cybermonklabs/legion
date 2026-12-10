@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -33,7 +34,7 @@ func newMentionSenderOnStandIn(t *testing.T) (*mentionSender, *mentionSendStandI
 	sender := newMentionSender(t.Context(), nil, time.Hour, stand.send,
 		func(context.Context, []mentionClaim) ([]mentionClaim, error) { return nil, nil },
 		rereadNone, stand.release)
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		stand.letGo()
 		sender.wait()
 	})
