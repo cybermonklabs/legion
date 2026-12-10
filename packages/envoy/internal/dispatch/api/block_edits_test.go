@@ -148,7 +148,7 @@ func TestDocumentEditsBesideAnUnstampedBrowserBlockAreAccepted(t *testing.T) {
 					return true
 				})
 				peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
-				t.Cleanup(peer.close)
+				testcleanup.Add(t, peer.close)
 				peer.edit(t, func(tree *pmdoc.Node) error {
 					tree.Children = append(tree.Children, added.Children...)
 					return nil
@@ -271,7 +271,7 @@ func TestDocumentEditsBesideARefusedCodeLanguageStillJudgeTheTask(t *testing.T) 
 				documentService, handler, _ := browserDocumentService(t)
 				issue := createInteractionIssue(t, handler, "TEST", "Refused code language", "Intro.\n\n- [ ] Done\n- Code:\n\n  ```go\n  value\n  ```\n")
 				peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
-				t.Cleanup(peer.close)
+				testcleanup.Add(t, peer.close)
 				peer.edit(t, func(tree *pmdoc.Node) error {
 					found := false
 					pmdoc.Walk(tree, func(node *pmdoc.Node) bool {

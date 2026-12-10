@@ -254,7 +254,7 @@ func (p *syncedPeer) appendToFirstParagraph(t *testing.T, text string) {
 func replaceTextAsABrowserDoes(t *testing.T, documentService *docs.Service, artifactID, find, with string) {
 	t.Helper()
 	peer := connectBrowserPeer(t, documentService, artifactID)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		if !replaceInTextRun(tree, find, with) {
 			return fmt.Errorf("no text run of the browser peer's document holds %q", find)
