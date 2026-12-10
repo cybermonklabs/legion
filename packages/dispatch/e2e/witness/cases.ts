@@ -24,8 +24,7 @@
 
 import type { BoxExpectation, Deletion, FixtureExpectation, MarkExpectation } from "./judge";
 
-/** The class a case belongs to, which names the document of `witness-records` it is reported in
- *  (`report.ts`). */
+/** The class a case belongs to; `report.ts` groups records by class and process count. */
 export type WitnessClass =
   | "list-items"
   | "api-delete"
@@ -172,7 +171,7 @@ export interface WitnessCase {
   readonly uses: readonly string[];
   /** For a control: the case it controls and its own id, `witness control:<of>:<id>`. */
   readonly control?: { readonly of: string; readonly id: string };
-  /** The list block of an item case, which a record document over 1 MiB is split by. */
+  /** The first block left in the item after the two paragraphs are deleted. */
   readonly block?: ListBlock;
   readonly fixture: FixtureExpectation;
   readonly steps: readonly WitnessStep[];

@@ -483,8 +483,9 @@ The row also names each word, mark and box state of the class's fixture that the
 Then `witness-<class>-one-process.md` and `witness-<class>-two-processes.md` hold each class's records on each process count, and `witness-cross-build.md` holds the runs whose two processes served two commits or two dashboard builds.
 Every document opens with the source, harness and serving commits, the Job, the command and the `--whole-records` text, which names where the whole records are kept: the Jobs' `results.tgz`.
 A record document then has a table of each case, topology and order with its verdict and what it lost or duplicated, and then each record as one line of compact JSON under its heading, with every field but `logs.frames`, every frame of every page's wire, which is replaced by its count, `logs.frameCount`.
-A record document past 1 MiB, its final newline counted, is split by its records' first child type, then by case, then into numbered parts of whole records; a record whose document of its own would pass 1 MiB is refused, naming its case, order and topology, and no document is written.
-A name that an earlier document took, or whose slug an earlier document's slug is, takes a numeric suffix before its document is made, so each document's title is its final name and no link reaches another document.
+A record document holds its records by case, then topology, then order.
+One past 1 MiB, its final newline counted, is packed into numbered parts, `-1`, `-2` and on, each holding as many whole records as fit after the part before it, so the records take as few documents as hold them in that order; a record whose document of its own would pass 1 MiB is refused, naming its case, order and topology, and no document is written.
+A name whose slug an earlier document's slug is, as two class names read from disk can make it, takes a numeric suffix before its document is made, so each document's title is its final name and no link reaches another document.
 A summary past 1 MiB is split by class, `witness-summary-<class>.md`, and a class whose summary of its own would pass 1 MiB is refused in the same way.
 It exits 1 when any record holds an error.
 

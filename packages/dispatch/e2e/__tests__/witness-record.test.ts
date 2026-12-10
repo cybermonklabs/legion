@@ -33,9 +33,9 @@ import {
 // error; and no credential value a run names reaches the file. The report (e2e/witness/report.ts)
 // writes its summary first, linking each record's document by the slug Dispatch gives it, then
 // each class's records on each process count and the runs across two builds, each document with
-// its table and each record compact JSON with its frames counted; it writes no document past its
-// bound, cuts no record, titles each document by its final name, and refuses a record that no
-// document can hold.
+// its table and each record compact JSON with its frames counted, in as few numbered parts as hold
+// them where one document does not; it writes no document past its bound, cuts no record, titles
+// each document by its final name, and refuses a record that no document can hold.
 
 const FIELDS = [
   "case",
@@ -215,15 +215,22 @@ test("a report document holds a record up to the bound, its final newline counte
     { bytes: DOCUMENT_LIMIT, name: empty.name },
   ]);
   expect(full[0]?.text.endsWith("```\n\n")).toBe(true);
-  // One byte more fits no document: the case parts nothing, so its one numbered part is named
-  // `-1`, two bytes more again.
+  // One byte more fits no document: its one numbered part is named `-1`, two bytes more again.
   expect(() => witnessDocuments([padded("the-case", null, room + 1, "a-first")], header)).toThrow(
     `the record of the-case a-first, 1 process(es): A on a, is ${DOCUMENT_LIMIT + 3} bytes in a ` +
       `document of its own, past the ${DOCUMENT_LIMIT}-byte bound`
   );
 });
 
-test("a record document past its bound splits by first child type, then by case, then into numbered parts of whole records, each titled by its final name", () => {
+test("a record document holds its records whole in their order, in one document where they fit and else in as few numbered parts as hold them, each titled by its name", () => {
+  const [single] = recordDocuments([padded("c0", null, 0, "a-first")]);
+  const name = single?.name.replace(/\.md$/u, "");
+  // Records of other first child types and cases share a document while they fit.
+  const apart = [padded("c1", "b1", 0, "a-first"), padded("c2", "b2", 0, "a-first")];
+  expect(recordDocuments(apart).map(({ name: part, text }) => [part, headingsOf(text)])).toEqual([
+    [`${name}.md`, apart.map(recordHeading)],
+  ]);
+
   // Each record takes about two fifths of a document, so two fit one and three do not.
   const pad = Math.floor(DOCUMENT_LIMIT * 0.4);
   const records = [
@@ -235,8 +242,6 @@ test("a record document past its bound splits by first child type, then by case,
     padded("c4", "b3", pad, "both-local"),
     padded("c4", "b3", pad, "page-before-api"),
   ];
-  const [single] = recordDocuments([padded("c0", null, 0, "a-first")]);
-  const name = single?.name.replace(/\.md$/u, "");
   const documents = recordDocuments(records);
   const headings = records.map(recordHeading);
   const laidOut = documents.map(({ name: part, text }) => [
@@ -244,14 +249,12 @@ test("a record document past its bound splits by first child type, then by case,
     text.split("\n", 1)[0],
     headingsOf(text),
   ]);
-  // The part of b3-1 takes a suffix, since b3's first numbered part took its name, and its title
-  // is the name it takes.
+  // Each part takes the next records in order, across first child types and cases, while they fit.
   expect(laidOut).toEqual([
-    [`${name}-b1-c1.md`, `# ${name}-b1-c1`, [headings[0], headings[1]]],
-    [`${name}-b1-c2.md`, `# ${name}-b1-c2`, [headings[2]]],
-    [`${name}-b3-1.md`, `# ${name}-b3-1`, [headings[4], headings[5]]],
-    [`${name}-b3-2.md`, `# ${name}-b3-2`, [headings[6]]],
-    [`${name}-b3-1-2.md`, `# ${name}-b3-1-2`, [headings[3]]],
+    [`${name}-1.md`, `# ${name}-1`, [headings[0], headings[1]]],
+    [`${name}-2.md`, `# ${name}-2`, [headings[2], headings[3]]],
+    [`${name}-3.md`, `# ${name}-3`, [headings[4], headings[5]]],
+    [`${name}-4.md`, `# ${name}-4`, [headings[6]]],
   ]);
   for (const { name: part, text } of documents) {
     expect({ part, within: Buffer.byteLength(text) <= DOCUMENT_LIMIT }).toEqual({
@@ -271,22 +274,27 @@ test("a record document past its bound splits by first child type, then by case,
 });
 
 test("a document whose name Dispatch would slug as an earlier document's takes a suffix, and is titled and linked by the name it takes", () => {
-  // Each record takes three fifths of a document, so the two split by case, and `c1:` reads as
-  // `c1` once slugged.
-  const pad = Math.floor(DOCUMENT_LIMIT * 0.6);
-  const records = [padded("c1", "b", pad, "a-first"), padded("c1:", "b", pad, "a-first")];
+  // No case of the table has the class `list.items`, but a record read from disk can, and its
+  // document's name reads as the list-items one's once slugged.
+  const className = "list.items" as string as WitnessRecord["case"]["className"];
+  const other = padded("c2", null, 0, "a-first");
+  const records = [
+    padded("c1", null, 0, "a-first"),
+    { ...other, case: { ...other.case, className } },
+  ];
   const [summary, ...documents] = witnessDocuments(records, header);
-  const name = "witness-list-items-one-process";
   expect(documents.map(({ name: part, text }) => [part, text.split("\n", 1)[0]])).toEqual([
-    [`${name}-c1.md`, `# ${name}-c1`],
-    [`${name}-c1:-2.md`, `# ${name}-c1:-2`],
+    ["witness-list-items-one-process.md", "# witness-list-items-one-process"],
+    ["witness-list.items-one-process-2.md", "# witness-list.items-one-process-2"],
   ]);
   const links = summary?.text.split("\n").map((line) => line.split(" | ").at(-1));
   expect(links).toContain(
-    `[${name}-c1.md](dispatch://LINUX-3300/artifact/${name}-c1-md): c1 a-first, 1 process(es) |`
+    "[witness-list-items-one-process.md](dispatch://LINUX-3300/artifact/" +
+      "witness-list-items-one-process-md): c1 a-first, 1 process(es) |"
   );
   expect(links).toContain(
-    `[${name}-c1:-2.md](dispatch://LINUX-3300/artifact/${name}-c1-2-md): c1: a-first, 1 process(es) |`
+    "[witness-list.items-one-process-2.md](dispatch://LINUX-3300/artifact/" +
+      "witness-list-items-one-process-2-md): c2 a-first, 1 process(es) |"
   );
 });
 

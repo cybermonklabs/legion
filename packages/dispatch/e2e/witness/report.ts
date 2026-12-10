@@ -20,15 +20,15 @@
  *  `logs.frames`, every frame of every page's wire and most of a record's bytes, which reads as
  *  its count, `logs.frameCount`; the records on disk stay whole.
  *
- *  A record document that would pass 1 MiB is split by its records' first child type, the block
- *  an item case leaves first in its item; a part still past it by case; and a case still past it
- *  into numbered parts of whole records, in the documents' order. A name that a document before it
- *  took, or whose slug one did, takes a numeric suffix before its document is made, so a title is
- *  its document's final name and no link reaches another document. A summary that would pass the
- *  bound is split by class. A record whose document of its own would pass it, or a class whose
- *  summary of its own would, is refused, naming it, and no document is written. A record that met
- *  an error reads `error`, never a verdict, and the tool exits 1 when any record did. It prints
- *  each document it wrote, one path a line. */
+ *  A record document holds its records by case, then topology, then order, then start. One that
+ *  would pass 1 MiB is packed into numbered parts `-1`, `-2` and on, each holding as many whole
+ *  records as fit after the part before it, so its records take as few documents as hold them in
+ *  that order. A name whose slug an earlier document's is takes a numeric suffix before its
+ *  document is made, so a title is its document's final name and no link reaches another document.
+ *  A summary that would pass the bound is split by class. A record whose document of its own would
+ *  pass it, or a class whose summary of its own would, is refused, naming it, and no document is
+ *  written. A record that met an error reads `error`, never a verdict, and the tool exits 1 when
+ *  any record did. It prints each document it wrote, one path a line. */
 
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -61,9 +61,17 @@ export interface WitnessDocument {
   readonly text: string;
 }
 
-/** A document of records, with the records it holds, in its order. */
+/** A record with its row of its document's table and its block there, each made once however
+ *  many parts the record is tried in. */
+interface Entry {
+  readonly record: WitnessRecord;
+  readonly row: string;
+  readonly block: string;
+}
+
+/** A document of records, with the entries it holds, in its order. */
 interface RecordDocument extends WitnessDocument {
-  readonly records: readonly WitnessRecord[];
+  readonly entries: readonly Entry[];
 }
 
 /** A record, with the name of the document that holds it. */
@@ -200,11 +208,16 @@ export function recordHeading(record: WitnessRecord): string {
   return `## ${headingText(record)}`;
 }
 
-/** `record` as its document holds it: compact JSON of every field but `logs.frames`, which reads
- *  as its count, `logs.frameCount`. */
-function recordText(record: WitnessRecord): string {
+/** `record`'s entry: its row of its document's table, and its block there, its heading over its
+ *  compact JSON, every field but `logs.frames`, which reads as its count, `logs.frameCount`. */
+function entryOf(record: WitnessRecord): Entry {
   const { frames, ...logs } = record.logs;
-  return JSON.stringify({ ...record, logs: { ...logs, frameCount: frames.length } });
+  const json = JSON.stringify({ ...record, logs: { ...logs, frameCount: frames.length } });
+  const block = [recordHeading(record), "", "```json", json, "```", ""].join("\n");
+  const row =
+    `| ${cell(record.case.id)} | ${cell(topologyText(record))} | ${record.order.id} | ` +
+    `${verdictOf(record)} | ${resultDetails(record)} |`;
+  return { block, record, row };
 }
 
 /** The order of a document's records: by case, then topology, then order, then start. */
@@ -217,34 +230,22 @@ function recordOrder(a: WitnessRecord, b: WitnessRecord): number {
   );
 }
 
-/** One document of `records`, titled `name`, its text ending in the newline it is written with:
- *  its header, a table of its records, then each record under its heading. */
-function documentOf(
-  name: string,
-  records: readonly WitnessRecord[],
-  header: ReportHeader
-): RecordDocument {
-  const ordered = [...records].sort(recordOrder);
+/** One document of `held`, in its order, titled `name`, its text ending in the newline it is
+ *  written with: its header, a table of its records, then each record under its heading. */
+function documentOf(name: string, held: readonly Entry[], header: ReportHeader): RecordDocument {
   const lines = [
-    ...headerLines(name, ordered, header),
+    ...headerLines(
+      name,
+      held.map(({ record }) => record),
+      header
+    ),
     "| Case | Topology | Order | Verdict | Lost, duplicated or schema result |",
     "| --- | --- | --- | --- | --- |",
-    ...ordered.map(
-      (record) =>
-        `| ${cell(record.case.id)} | ${cell(topologyText(record))} | ${record.order.id} | ` +
-        `${verdictOf(record)} | ${resultDetails(record)} |`
-    ),
+    ...held.map(({ row }) => row),
     "",
-    ...ordered.flatMap((record) => [
-      recordHeading(record),
-      "",
-      "```json",
-      recordText(record),
-      "```",
-      "",
-    ]),
+    ...held.map(({ block }) => block),
   ];
-  return { name: `${name}.md`, records: ordered, text: `${lines.join("\n")}\n` };
+  return { entries: held, name: `${name}.md`, text: `${lines.join("\n")}\n` };
 }
 
 /** Whether `document`, as written, is within `DOCUMENT_LIMIT`. */
@@ -253,8 +254,8 @@ function fits(document: WitnessDocument): boolean {
 }
 
 /** `name`, or where a document already took the slug its file name would have (`taken`), `name`
- *  with the first numeric suffix whose slug none took: a split's part can be named as another's
- *  numbered part is, and two names can differ only in what the slug reads as one dash. */
+ *  with the first numeric suffix whose slug none took. Two documents can be slugged alike only
+ *  where two class names are, as records read from disk can hold. */
 function untaken(name: string, taken: ReadonlySet<string>): string {
   let free = name;
   for (let suffix = 2; taken.has(artifactSlug(`${free}.md`)); suffix += 1) {
@@ -268,69 +269,51 @@ function groupedBy<T>(items: readonly T[], key: (item: T) => string): [string, T
   const groups = new Map<string, T[]>();
   for (const item of items) {
     const name = key(item);
-    groups.set(name, [...(groups.get(name) ?? []), item]);
+    const group = groups.get(name);
+    if (group === undefined) groups.set(name, [item]);
+    else group.push(item);
   }
   return [...groups].sort(([a], [b]) => a.localeCompare(b));
 }
 
-/** The document a record goes in before any split: its class's on its process count, or the one
- *  of the runs across two builds. */
+/** The document a record goes in: its class's on its process count, or the one of the runs across
+ *  two builds, in numbered parts where it passes `DOCUMENT_LIMIT`. */
 function documentGroup(record: WitnessRecord): string {
   if (acrossBuilds(record)) return CROSS_BUILD;
   const processes = record.topology.processes === 1 ? "one-process" : "two-processes";
   return `witness-${record.case.className}-${processes}`;
 }
 
-/** What a part past `DOCUMENT_LIMIT` is split by, in turn: its records' first child type, the
- *  block an item case leaves first in its item (the case itself for a case that names none), then
- *  its records' case. */
-const SPLITS: readonly ((record: WitnessRecord) => string)[] = [
-  (record) => record.case.block ?? record.case.id,
-  (record) => record.case.id,
-];
-
-/** The documents of `records` under `name`: one where it fits, else the parts of the first of
- *  `splits` that parts them, each named after its key and split in turn by the rest, and past the
- *  last numbered parts of whole records (`numberedParts`). Each document's name is untaken when it
- *  is made, and its slug is added to `taken`. */
+/** The documents of `held` under `name`: one where it fits, else as few numbered parts as hold it
+ *  (`numberedParts`). Each name is untaken when its document is made, and its slug is added to
+ *  `taken`. */
 function fittedDocuments(
   name: string,
-  records: readonly WitnessRecord[],
+  held: readonly Entry[],
   header: ReportHeader,
-  splits: readonly ((record: WitnessRecord) => string)[],
   taken: Set<string>
 ): RecordDocument[] {
-  const whole = documentOf(untaken(name, taken), records, header);
-  if (fits(whole)) {
-    taken.add(artifactSlug(whole.name));
-    return [whole];
-  }
-  for (const [index, split] of splits.entries()) {
-    const parts = groupedBy(records, split);
-    if (parts.length === 1) continue;
-    const rest = splits.slice(index + 1);
-    return parts.flatMap(([part, held]) =>
-      fittedDocuments(`${name}-${part}`, held, header, rest, taken)
-    );
-  }
-  return numberedParts(name, records, header, taken);
+  const whole = documentOf(untaken(name, taken), held, header);
+  if (!fits(whole)) return numberedParts(name, held, header, taken);
+  taken.add(artifactSlug(whole.name));
+  return [whole];
 }
 
-/** `records` in parts `<name>-1`, `<name>-2` and on, each name untaken, in their order, each
- *  holding as many whole records as fit. A record is never cut: one whose part of its own would
- *  pass `DOCUMENT_LIMIT` is refused. Each part's slug is added to `taken`. */
+/** `held` in parts `<name>-1`, `<name>-2` and on, each name untaken, in its order, each part
+ *  holding as many whole records as fit after the part before it. A record is never cut: one
+ *  whose part of its own would pass `DOCUMENT_LIMIT` is refused. Each part's slug is added to
+ *  `taken`. */
 function numberedParts(
   name: string,
-  records: readonly WitnessRecord[],
+  held: readonly Entry[],
   header: ReportHeader,
   taken: Set<string>
 ): RecordDocument[] {
   const documents: RecordDocument[] = [];
   let part: RecordDocument | undefined;
-  for (const record of [...records].sort(recordOrder)) {
-    const held = [...(part?.records ?? []), record];
+  for (const entry of held) {
     const partName = untaken(`${name}-${documents.length + 1}`, taken);
-    const grown = documentOf(partName, held, header);
+    const grown = documentOf(partName, [...(part?.entries ?? []), entry], header);
     if (fits(grown)) {
       part = grown;
       continue;
@@ -339,8 +322,9 @@ function numberedParts(
     const alone =
       part === undefined
         ? grown
-        : documentOf(untaken(`${name}-${documents.length + 1}`, taken), [record], header);
+        : documentOf(untaken(`${name}-${documents.length + 1}`, taken), [entry], header);
     if (!fits(alone)) {
+      const { record } = entry;
       throw new Error(
         `the record of ${record.case.id} ${record.order.id}, ${topologyText(record)}, is ` +
           `${Buffer.byteLength(alone.text)} bytes in a document of its own, past the ` +
@@ -368,7 +352,11 @@ function summaryOf(
   header: ReportHeader
 ): WitnessDocument {
   const ordered = [...held].sort((a, b) => recordOrder(a.record, b.record));
-  const lines = headerLines(name, ordered.map(({ record }) => record), header);
+  const lines = headerLines(
+    name,
+    ordered.map(({ record }) => record),
+    header
+  );
   for (const [className, ofClass] of groupedBy(ordered, ({ record }) => record.case.className)) {
     for (const [topology, rows] of groupedBy(ofClass, ({ record }) => topologyName(record))) {
       lines.push(
@@ -407,21 +395,21 @@ function summaryDocuments(held: readonly HeldRecord[], header: ReportHeader): Wi
 }
 
 /** The documents of `records`: the summary first, then one for each class and process count and
- *  one for the runs across two builds, a document past `DOCUMENT_LIMIT` split by first child type,
- *  then by case, then into numbered parts, and a summary past it by class. Throws where a record
- *  cannot fit a document of its own, or a class's summary a document of its own. A name that
- *  coincides with an earlier document's, or whose slug does, takes a numeric suffix
- *  (`untaken`), so no document is written over another or linked in its place. */
+ *  one for the runs across two builds, each holding its records in their order, a document past
+ *  `DOCUMENT_LIMIT` packed into as few numbered parts of whole records as hold them, and a summary
+ *  past it split by class. Throws where a record cannot fit a document of its own, or a class's
+ *  summary a document of its own. A name whose slug an earlier document's is takes a numeric
+ *  suffix (`untaken`), so no document is written over another or linked in its place. */
 export function witnessDocuments(
   records: readonly WitnessRecord[],
   header: ReportHeader
 ): WitnessDocument[] {
   const taken = new Set<string>();
-  const parts = groupedBy(records, documentGroup).flatMap(([name, group]) =>
-    fittedDocuments(name, group, header, SPLITS, taken)
-  );
+  const entries = [...records].sort(recordOrder).map(entryOf);
+  const groups = groupedBy(entries, ({ record }) => documentGroup(record));
+  const parts = groups.flatMap(([name, group]) => fittedDocuments(name, group, header, taken));
   const held = parts.flatMap((part) =>
-    part.records.map((record) => ({ document: part.name, record }))
+    part.entries.map(({ record }) => ({ document: part.name, record }))
   );
   return [...summaryDocuments(held, header), ...parts.map(({ name, text }) => ({ name, text }))];
 }
