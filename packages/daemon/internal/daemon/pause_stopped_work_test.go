@@ -563,50 +563,16 @@ func TestASweepOpensTheRoundOverALaunchsSilentKeepOfAStoppedPodWhileALaunchWaits
 // architect's, the round's keep tells the controller a second time.
 func TestALaunchsSilentKeepOfTheWorkTheControllerWasToldOfTellsTheControllerNothingMore(t *testing.T) {
 	t.Parallel()
-	const tester, architect = claim.RoleTester, claim.RoleArchitect
-	floor := floorDrift(t)
-	rig, disk := newStoppedPodRig(t, podUpdateRigOptions{}, floor,
-		suspendedRole(claim.RoleImplementer, supervise.SuspendedByReleased), readyWorker(tester), readyWorker(architect))
-	rig.stoppedInPod(claim.RoleImplementer, podUpdatePod)
-	disk.holdUnbookmarked(podUpdatePod, stoppedPodCommit)
-	rig.refuseUntilReplaced(tester)
-	rig.diesRefused(tester)
-
-	rig.answeredRoundEnds(architect, podUpdateRound)
-	rig.wantStoppedPodKept("found work", "launcher, every head")
-	if notices := rig.notices(); len(notices) != 1 {
-		t.Fatalf("the controller was told %d times after the round's keep, want once: %+v", len(notices), notices)
-	}
-
-	rig.clock.advance(time.Minute)
-	rig.envoyTurn(architect)
-	rig.awaitSwept(architect, "the round over P to open again while the architect's turn runs", func(c supervise.Claim) bool {
-		return c.UpdateRound == podUpdateRound
-	})
-	rig.handle(architect, supervise.StreamTurnEnd{Claim: rig.tokens[architect]})
-
-	rig.clock.advance(podRoundRetry)
-	answer, err := rig.s.pauseStopCovers(rig.ctx, rig.tokens[tester], podUpdateIssue, podUpdatePod)
-	if err != nil {
-		t.Fatalf("the daemon's reading of the stops at the tester's next try: %v", err)
-	}
-	if answer.Outcome != runtime.PauseStopReadEveryHead {
-		t.Fatalf("the daemon answered the tester's next try %+v, want a read of every head of P's disk: the architect's turn has ended the decline", answer)
-	}
+	const architect = claim.RoleArchitect
+	rig := roundOpenAgainOverTheToldWork(t)
 	// The work the round's read of every head found: the fake's unscripted read, with the commit
 	// no bookmark names counted (podDisk.counted).
-	rig.s.recordPauseStopKept(rig.ctx, runtime.KeptPod{Claim: rig.tokens[tester], Issue: podUpdateIssue, PodUID: podUpdatePod,
-		At: rig.clock.Now(), Work: runtime.WorkspaceWork{Commits: []string{stoppedPodCommit}, Count: 1}})
+	rig.silentKeepAtTheTestersNextTry(runtime.WorkspaceWork{Commits: []string{stoppedPodCommit}, Count: 1}, nil)
 
 	rig.awaitAsked(architect, podUpdateRound)
 	rig.signal(architect, "a1b2c3d")
 	rig.awaitSwept(architect, "the round to read every head of P's disk again and keep P", func(c supervise.Claim) bool { return c.UpdateRound == "" })
-	if made := rig.podDeletions(); len(made) != 0 {
-		t.Fatalf("the runtime deleted the pod by %q, want P kept again: the commit is still there", made)
-	}
-	if kept := loggedMessages(t, rig.logs.String(), stoppedPodKeptLine); len(kept) != 2 {
-		t.Fatalf("the keep of P was logged %d times, want once for each round", len(kept))
-	}
+	rig.wantPKeptByBothRounds()
 	if notices := rig.notices(); len(notices) != 1 {
 		t.Fatalf("the controller was told %d times, want once: the second round's keep found the pod and the work it was told of: %+v", len(notices), notices)
 	}
@@ -629,62 +595,22 @@ func TestALaunchsSilentKeepOfTheWorkTheControllerWasToldOfTellsTheControllerNoth
 func TestALaunchsSilentKeepOverTheControllersRowOfAFailedReadTakesTheRowBack(t *testing.T) {
 	t.Parallel()
 	const tester, architect = claim.RoleTester, claim.RoleArchitect
-	floor := floorDrift(t)
-	rig, disk := newStoppedPodRig(t, podUpdateRigOptions{}, floor,
-		suspendedRole(claim.RoleImplementer, supervise.SuspendedByReleased), readyWorker(tester), readyWorker(architect))
-	rig.stoppedInPod(claim.RoleImplementer, podUpdatePod)
-	disk.holdUnbookmarked(podUpdatePod, stoppedPodCommit)
-	rig.refuseUntilReplaced(tester)
-	rig.diesRefused(tester)
-	// turnOpensRound is a turn of the architect, which runs in P and ends the decline whose last
-	// read came before it: the sweep opens the round over P while the turn runs, and the turn ends.
-	turnOpensRound := func(what string) {
-		t.Helper()
-		rig.clock.advance(time.Minute)
-		rig.envoyTurn(architect)
-		rig.awaitSwept(architect, what, func(c supervise.Claim) bool { return c.UpdateRound == podUpdateRound })
-		rig.handle(architect, supervise.StreamTurnEnd{Claim: rig.tokens[architect]})
-	}
-	declined := func(what string) pods.IdleDecline {
-		t.Helper()
-		decline, err := rig.st.IdleDeclineOf(rig.ctx, podUpdateProject, podUpdateIssue)
-		if err != nil {
-			t.Fatalf("read the issue's decline %s: %v", what, err)
-		}
-		return decline
-	}
-
-	rig.answeredRoundEnds(architect, podUpdateRound)
-	rig.wantStoppedPodKept("found work", "launcher, every head")
-	if notices := rig.notices(); len(notices) != 1 {
-		t.Fatalf("the controller was told %d times after the round's keep, want once: %+v", len(notices), notices)
-	}
-
-	turnOpensRound("the round over P to open again while the architect's turn runs")
+	rig := roundOpenAgainOverTheToldWork(t)
 	rig.rt.FailWorkspaceWork(podUpdateIssue, errNotAffirmed)
 	rig.answeredRoundEnds(architect, podUpdateRound)
 	if notices := rig.notices(); len(notices) != 2 || !strings.Contains(notices[1].Reason, "could not be made") {
 		t.Fatalf("the controller was told %+v after the second round's keep, want of the work and then of the read that could not be made", notices)
 	}
-	if decline := declined("after the failed read"); decline.Reason != pods.DeclineWorkspaceUnread || !decline.Work || !decline.ControllerTold ||
+	if decline := rig.issueDecline("after the failed read"); decline.Reason != pods.DeclineWorkspaceUnread || !decline.Work || !decline.ControllerTold ||
 		decline.PodUID != podUpdatePod {
 		t.Fatalf("the issue's decline after the failed read is %+v, want the controller's row of P's failed read, which keeps the work the read before it found", decline)
 	}
 
 	rig.rt.FailWorkspaceWork(podUpdateIssue, nil)
-	turnOpensRound("the round over P to open a third time while the architect's turn runs")
-	rig.clock.advance(podRoundRetry)
-	answer, err := rig.s.pauseStopCovers(rig.ctx, rig.tokens[tester], podUpdateIssue, podUpdatePod)
-	if err != nil {
-		t.Fatalf("the daemon's reading of the stops at the tester's next try: %v", err)
-	}
-	if answer.Outcome != runtime.PauseStopReadEveryHead {
-		t.Fatalf("the daemon answered the tester's next try %+v, want a read of every head of P's disk: the architect's turn has ended the decline", answer)
-	}
+	rig.turnOpensRound("the round over P to open a third time while the architect's turn runs")
 	// The work the first round's read of every head found, which the failed read's row keeps.
-	rig.s.recordPauseStopKept(rig.ctx, runtime.KeptPod{Claim: rig.tokens[tester], Issue: podUpdateIssue, PodUID: podUpdatePod,
-		At: rig.clock.Now(), Work: runtime.WorkspaceWork{Commits: []string{stoppedPodCommit}, Count: 1}})
-	if decline := declined("after the tester's silent keep"); decline.Reason != pods.DeclineUnpushedWork || decline.ControllerTold {
+	rig.silentKeepAtTheTestersNextTry(runtime.WorkspaceWork{Commits: []string{stoppedPodCommit}, Count: 1}, nil)
+	if decline := rig.issueDecline("after the tester's silent keep"); decline.Reason != pods.DeclineUnpushedWork || decline.ControllerTold {
 		t.Errorf("the issue's decline after the tester's silent keep is %+v, want the keep's own row of the work, which told the controller nothing", decline)
 	}
 
@@ -708,16 +634,14 @@ func TestALaunchsSilentKeepOverTheControllersRowOfAFailedReadTakesTheRowBack(t *
 	}
 }
 
-// silentFailedReadOverTheControllersRow is the start of the three cases after it. The tester's
-// launch waits for P's update round, whose read of every head of P's disk finds the commit no
-// bookmark names, so the round's keep writes the controller's decline of P and tells the
-// controller of that work (recordPodKept), one notice. A turn of the architect, which runs in P,
-// then ends that decline, so the sweep opens the round over P again while the turn runs, and the
-// turn ends. At the tester's next try that read of every head could not be made: the launch's
-// silent keep (recordPauseStopKept) moves the row's reason to the failed read, tells nobody and
-// leaves the row the controller's, told of the work. It answers the rig with the round over P open
-// and its ask not yet answered.
-func silentFailedReadOverTheControllersRow(t *testing.T) *podUpdateRig {
+// roundOpenAgainOverTheToldWork is the start of the two cases before it and, through
+// silentFailedReadOverTheControllersRow, of the three after it. The tester's launch waits for P's
+// update round, whose read of every head of P's disk finds the commit no bookmark names, so the
+// round's keep writes the controller's decline of P and tells the controller of that work
+// (recordPodKept), one notice. A turn of the architect, which runs in P, then ends that decline,
+// so the sweep opens the round over P again while the turn runs, and the turn ends
+// (turnOpensRound). It answers the rig with the round over P open and its ask not yet answered.
+func roundOpenAgainOverTheToldWork(t *testing.T) *podUpdateRig {
 	t.Helper()
 	const tester, architect = claim.RoleTester, claim.RoleArchitect
 	floor := floorDrift(t)
@@ -734,12 +658,30 @@ func silentFailedReadOverTheControllersRow(t *testing.T) *podUpdateRig {
 		t.Fatalf("the controller was told %d times after the round's keep, want once: %+v", len(notices), notices)
 	}
 
-	rig.clock.advance(time.Minute)
-	rig.envoyTurn(architect)
-	rig.awaitSwept(architect, "the round over P to open again while the architect's turn runs", func(c supervise.Claim) bool {
-		return c.UpdateRound == podUpdateRound
-	})
-	rig.handle(architect, supervise.StreamTurnEnd{Claim: rig.tokens[architect]})
+	rig.turnOpensRound("the round over P to open again while the architect's turn runs")
+	return rig
+}
+
+// turnOpensRound is a turn of the architect, which runs in P and ends the decline whose last read
+// came before it: the sweep opens the round over P while the turn runs, and the turn ends.
+func (r *podUpdateRig) turnOpensRound(what string) {
+	r.t.Helper()
+	const architect = claim.RoleArchitect
+	r.clock.advance(time.Minute)
+	r.envoyTurn(architect)
+	r.awaitSwept(architect, what, func(c supervise.Claim) bool { return c.UpdateRound == podUpdateRound })
+	r.handle(architect, supervise.StreamTurnEnd{Claim: r.tokens[architect]})
+}
+
+// silentFailedReadOverTheControllersRow is the start of the three cases after it. After
+// roundOpenAgainOverTheToldWork, which tells the controller of the work in P, the read of every
+// head of P's disk at the tester's next try could not be made: the launch's silent keep
+// (recordPauseStopKept) moves the row's reason to the failed read, tells nobody and leaves the row
+// the controller's, told of the work. It answers the rig with the round over P open and its ask
+// not yet answered.
+func silentFailedReadOverTheControllersRow(t *testing.T) *podUpdateRig {
+	t.Helper()
+	rig := roundOpenAgainOverTheToldWork(t)
 	rig.silentKeepAtTheTestersNextTry(runtime.WorkspaceWork{}, errNotAffirmed)
 	if decline := rig.issueDecline("after the tester's silent keep of a failed read"); decline.Reason != pods.DeclineWorkspaceUnread ||
 		!decline.ControllerTold || decline.PodUID != podUpdatePod {

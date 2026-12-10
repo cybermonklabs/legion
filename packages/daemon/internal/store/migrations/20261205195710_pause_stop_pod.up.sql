@@ -24,10 +24,10 @@
 -- role is the controller and that tells writes it, and NULL is a row that queued the controller no
 -- such notice. The controller's told check compares it, not the row's reason, which is the result
 -- of the last read: a launch's silent keep, or the idle release's, of a read that could not be made
--- moves that reason and tells nobody. Before this release a row whose role is the controller was
--- told of its reason, so the upgrade sets told_reason to the reason of each such row that names a
--- told pod (told_pod), and a row whose reason a silent failed read moved takes that failed read.
--- Every other row the upgrade finds reads NULL.
+-- moves that reason and tells nobody. Before this release the told check read a row whose role is
+-- the controller as told of its reason, so the upgrade sets told_reason to the reason of each such
+-- row that names a told pod (told_pod), and a row whose reason a silent failed read moved takes
+-- that failed read. Every other row the upgrade finds reads NULL.
 --
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
