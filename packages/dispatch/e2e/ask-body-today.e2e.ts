@@ -43,10 +43,13 @@ import { openFilterPanel } from "./filters";
 import { focusLabel } from "./focus";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import {
+  answerEntries,
   backToList,
+  DONE,
   inboxPane,
   inboxRow,
   paneScroller,
+  pressChangeAnswer,
   readingView,
   selectedRow,
   selectRow,
@@ -111,15 +114,10 @@ function block(page: Page | Locator): Locator {
   return page.locator(`[data-dispatch-ask-block="${ASK_TODAY.blockId}"]`);
 }
 
-function answerRow(page: Page, id: string): Locator {
-  return page.locator(`[data-answer-row="${id}"]`).filter({
-    has: page.getByRole("button", { exact: true, name: "Change answer" }),
-  });
-}
-
+/** Presses Change answer on the answered ask `id`'s row of Done, which the page shows, and
+ *  answers the ask's card that opens in its change form. */
 async function openChangeAnswer(page: Page, id: string): Promise<Locator> {
-  await button(answerRow(page, id), "Change answer").click();
-  return ask(page.locator(`[data-answer-card="${id}"]`), id);
+  return ask(await pressChangeAnswer(page, id), id);
 }
 
 async function wide(page: Page): Promise<void> {
@@ -223,11 +221,11 @@ const SURFACES: readonly Surface[] = [
   {
     changing: true,
     id: (seed) => seed.records.changed,
-    name: "Answers page in change mode",
+    name: "Done in change mode",
     question: "Which batch should run first?",
     async open(page, seed) {
       await wide(page);
-      await page.goto("/answers");
+      await page.goto(DONE);
       return openChangeAnswer(page, seed.records.changed);
     },
   },
@@ -660,14 +658,14 @@ test("the first line stands above the question on every surface @phone", async (
   }
 });
 
-// SLOW(>=2s): seed the real records and open the Answers page in change mode.
+// SLOW(>=2s): seed the real records and open Done's change form.
 test("the first line of an answered ask stands above it in change mode @phone", async ({
   page,
 }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
   const data = await seed();
   if (!isPhone(page)) await wide(page);
-  await page.goto("/answers");
+  await page.goto(DONE);
   const card = await openChangeAnswer(page, data.records.changed);
   const body = card.locator(BODY);
   await expect(body).toHaveCount(1);
@@ -935,7 +933,7 @@ test("a question-shaped answer offers Ask back instead, and a settled ask draws 
   ).toBeVisible();
 });
 
-// SLOW(>=2s): answer in Conversation, then open the document and Answers on cold loads.
+// SLOW(>=2s): answer in Conversation, then open the document and Done on cold loads.
 test("an answer from today's Conversation is drawn the same in the block and Change answer opens the body", async ({
   page,
 }) => {
@@ -969,7 +967,7 @@ test("an answer from today's Conversation is drawn the same in the block and Cha
   await expect(settled.locator(ANSWER)).toHaveCount(0);
   await expect(settled.locator(BODY)).toHaveCount(1);
 
-  await page.goto("/answers");
+  await page.goto(DONE);
   const edit = (await openChangeAnswer(page, id)).locator(BODY);
   await expect(edit.locator(ANSWER)).toHaveValue(answer);
   const save = button(edit, "Save answer");
@@ -1308,16 +1306,152 @@ test("today's Decisions tab and Spec margin draw every statement's first line fr
   }
 });
 
-/** Each surface batches its statement reads and loads the ask or Decisions records it draws. */
+/** Main's shell reads and the issue, Inbox, Conversation, answer and document reads its surfaces
+ *  already use, the one read R21 adds and the two a decision block's card adds (its question
+ *  read where its card is drawn outside its block, and the picture it holds). In
+ *  particular a document read here must be for the document actually drawn, never another
+ *  document on a surface that shows only a decision card. */
 function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string): void {
   const paths = getPaths(traffic);
   const issue = `/api/v1/issues/${data.key}`;
   const api = "/api/v1";
+  const specArtifact = `${api}/artifacts/${data.specArtifactId}`;
+  const picture = `${issue}/artifacts/${data.pictureSlug}/versions/1`;
   const askRead = (id: string) => `${api}/asks/${id}`;
-  const answers = surface.startsWith("Answers");
+  const shell = new Set([
+    `${api}/agents`,
+    `${api}/credential-requests`,
+    `${api}/inbox`,
+    `${api}/issues`,
+    `${api}/me/agents/state`,
+    `${api}/priorities`,
+    `${api}/projects`,
+    `${issue}/subscribers`,
+  ]);
+  // These are present even with the Spec tab hidden: today's page keeps its margin mounted.
+  const project = data.key.split("-")[0];
+  const issuePage = new Set([
+    issue,
+    `${issue}/asks?state=all`,
+    `${issue}/comments`,
+    `${api}/me/state`,
+    `${api}/projects/${project}/architecture-sources`,
+  ]);
+  const document = new Set([
+    picture,
+    specArtifact,
+    `${specArtifact}/text`,
+    `${specArtifact}/blocks`,
+    `${issue}/coverage`,
+    `${api}/me/documents/${data.specArtifactId}/read`,
+  ]);
+  const askReads = new Set(
+    [
+      ...Object.values(data.records),
+      ...Object.values(data.asks).filter((id): id is string => typeof id === "string"),
+      data.asks.byOption.id,
+      data.asks.approval.id,
+    ].map(askRead)
+  );
+  const replyPaneReads = new Set([
+    askRead(data.records.thread),
+    issue,
+    `${issue}/comments`,
+    `${issue}/messages`,
+  ]);
+  const inbox =
+    surface.startsWith("Inbox") || surface.startsWith("reading pane") || surface === "ThreadBody";
+  const done = surface.startsWith("Done");
+  const conversationTab = surface === "Conversation tab";
   const specSurface =
     surface === "document ask block" || surface === "comments margin" || surface === "spec";
   const decisionsTab = surface === "decisions";
+  // The person's decision is an answered ask block of the spec (the seed's `person` case), which
+  // the Conversation and the reader's Answers draw with its answer. That answer cites the ask it
+  // settles and the statement it shaped, so each link reads its target as main's `RefLink` does
+  // for any answer that cites them.
+  const citedByPersonAnswer = (sent: URL, path: string) =>
+    path === askRead(data.asks.answered) ||
+    (sent.pathname === `${api}/references` &&
+      sent.searchParams.get("to") === specBlockRef(data.key, "r2") &&
+      !sent.searchParams.has("kind"));
+  const allowed = (path: string) => {
+    const sent = new URL(path, "http://ask-body.test");
+    if (shell.has(sent.pathname)) return true;
+    // A decision block's card drawn outside its block - a row of the drawer, a turn of the
+    // Conversation, the Decisions tab - reads the block's question with its writer's marks from
+    // the block's document (`useBlockQuestion`), and draws the picture that question holds.
+    if (path === `${specArtifact}/text?blocks=true` || path === picture) return true;
+    if (sent.pathname === `${api}/me/replies`) {
+      return (
+        sent.searchParams.get("kind") === "reply,agent" ||
+        sent.searchParams.get("issue") === data.key
+      );
+    }
+    if (inbox) {
+      if (surface === "ThreadBody") return replyPaneReads.has(path);
+      // The reading view draws the one row it opened, as the column beside the list does: the
+      // pane's read of that row's own ask, and nothing for the rows it hides with the list.
+      if (surface === "Inbox reading view at 1279 px") {
+        return path === askRead(data.asks.byOption.id);
+      }
+      // Every row of the drawer holds its own card.
+      if (surface === "Inbox drawer") {
+        return replyPaneReads.has(path) || askReads.has(path) || path === picture;
+      }
+      return false;
+    }
+    // Done reads the reader's answers, a page of them, and their Agree marks, one read per page
+    // (`myAgreementsQuery`). The column beside its list reads the ask of the row it opens on, and
+    // the ask whose answer Change answer opens. A person's answer drawn there cites the ask it
+    // settles and the statement it shaped, so each link reads its target (citedByPersonAnswer).
+    if (done) {
+      return (
+        sent.pathname === `${api}/me/answers` ||
+        sent.pathname === `${api}/me/agreements` ||
+        askReads.has(path) ||
+        citedByPersonAnswer(sent, path)
+      );
+    }
+    if (issuePage.has(path) || (data.holds.treeRead && path === `${issue}/tree`)) return true;
+    if (askReads.has(path)) return true;
+    if (specSurface && document.has(path)) return true;
+    // The person's decision is an ask block of the spec's `## Decisions` part, so the spec reads
+    // that ask as it reads each ask block it draws.
+    if (specSurface && path === askRead(data.decisions.person)) return true;
+    if (specSurface || decisionsTab) {
+      if (path === `${issue}/decisions`) return true;
+      // R21's one new read, which the count below holds to one batch of every statement.
+      if (sent.pathname === `${api}/reference-targets`) return true;
+      // A decision's text reads each reference it cites by its own link (`RefLink`), as main's
+      // does, and the seed's texts cite the very statements their decisions shaped, so such a
+      // read is the request a statement line would send if it read its own words. The card
+      // reads none (`withStatementTexts`), but a request cannot say which of the two sent it.
+      const target = sent.searchParams.get("to");
+      if (
+        sent.pathname === `${api}/references` &&
+        target !== null &&
+        (target.startsWith(`dispatch://${data.key}/spec#b-`) ||
+          (specSurface &&
+            target === `dispatch://${data.key}/spec` &&
+            sent.searchParams.get("kind") === "part_of"))
+      ) {
+        return true;
+      }
+    }
+    if (conversationTab && citedByPersonAnswer(sent, path)) return true;
+    return (
+      conversationTab &&
+      (path === `${issue}/asks?state=all&thread=1` ||
+        path === `${issue}/comments?limit=100&order=activity` ||
+        [`${issue}/messages`, `${issue}/handoffs`, picture].includes(path) ||
+        (sent.pathname === `${issue}/events` && sent.searchParams.get("limit") === "1"))
+    );
+  };
+  expect(
+    paths.filter((path) => !allowed(path)),
+    `${surface} sent reads absent on main`
+  ).toEqual([]);
   // R21: a list of decision cards reads the first lines of the statements its decisions shaped
   // in one batch, so a surface that draws one sends that read at most once on its load, naming
   // them all and never one alone, and a surface that draws no decision card sends none. Every
@@ -1332,7 +1466,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     expect(batch, `${surface} read some statements' lines apart from the rest`).toEqual(statements);
   }
   if (surface === "ThreadBody") expect(paths).toContain(askRead(data.records.thread));
-  if (answers) expect(paths).toContain(askRead(data.records.changed));
+  if (done) expect(paths).toContain(askRead(data.records.changed));
   if (decisionsTab || specSurface) expect(paths).toContain(`${issue}/decisions`);
 }
 
@@ -1529,17 +1663,21 @@ async function collectInventory(page: Page, data: AskTodaySeed): Promise<Invento
   await button(dialog, "Cancel").click();
   await measure("Conversation");
 
-  await page.goto("/answers");
+  // Done: each answered ask's row, then the record its opened pane holds, one entry per answer
+  // and reply of the reader's, newest first, and the change form its row's Change answer opens.
+  await page.goto(DONE);
   const answers = (await listMyAnswers()).rows ?? [];
   for (const [part, id] of all) {
-    const rows = page.locator(`[data-answer-row="${id}"]`);
     const count = answers.filter((answer) => answer.ask_id === id).length;
+    if (count === 0) continue;
+    await capture(`Done/${part}/row`, inboxRow(page, id));
+    await selectRow(page, id);
     for (let index = 0; index < count; index += 1) {
-      await capture(`Answers/${part}/${index + 1}`, rows.nth(index));
+      await capture(`Done/${part}/${index + 1}`, answerEntries(page, id).nth(index));
     }
   }
-  await capture("Answers/changed/edit", await openChangeAnswer(page, seeded.changed), true);
-  await measure("Answers");
+  await capture("Done/changed/edit", await openChangeAnswer(page, seeded.changed), true);
+  await measure("Done");
 
   await page.goto(data.blockPath);
   const frame = block(documentEditor(page));

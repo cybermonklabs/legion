@@ -34,6 +34,9 @@ export interface LayoutSeed extends ReviewSeed {
   readonly agentSession: string;
   /** The picture uploaded to that session's conversation. */
   readonly agentArtifactSlug: string;
+  /** The answered ask whose three options run to 160 characters, which Done's `answered-opened`
+   *  state opens: its ask, which is its row's id in Done. */
+  readonly doneAnswered: string;
   /** The open approval request over a spec and its Verification document that the Inbox's
    *  `approval-opened` state opens: its ask, which is its Inbox row's id. */
   readonly inboxApproval: string;
@@ -324,6 +327,22 @@ const inboxApprovalOpened: LayoutState = {
   name: "approval-opened",
 };
 
+/** The stress layer's answered ask whose three options run to 160 characters, opened in Done by
+ *  its own row: the reading column, or below the wide layout the reading view, draws the ask's
+ *  card and the record of the reader's answer, whose chosen option is a pill of those 160
+ *  characters in a list of R3 (`DonePane.tsx`). The page is read once that record is drawn. */
+const doneAnsweredOpened: LayoutState = {
+  act: async (page, seed) => {
+    await openInboxRow(page, seed.doneAnswered);
+    await page
+      .locator(`[data-done-record] li[data-answer-row="${seed.doneAnswered}"]`)
+      .first()
+      .waitFor();
+  },
+  name: "answered-opened",
+  requiredGroups: ["options"],
+};
+
 /** That row opened and left again by the reading view's own Inbox control, which brings the
  *  list back at the row: below the wide layout alone, where the list gave way to the view; from
  *  it up the list never left, so this reads the opened row beside it. */
@@ -437,13 +456,16 @@ const additions: Readonly<
     requiredGroups: ["roles"],
     states: [peekDrawer, allAgentsSelected, groupsExpanded],
   },
-  answers: { minElements: shortPage(32) },
   broadcast: { minElements: shortPage(48) },
   broadcasts: { minElements: shortPage(14) },
   "credentials-machine": { minElements: shortPage(24) },
   // The editor that holds the session-group chips draws only once "Edit groups" opens it, so
   // the group is required of those states and not of the plain page.
   delivery: { states: [sessionGroupsEdited, sessionGroupsOpened] },
+  // Done's answered ask opened, whose record draws the chosen option of 160 characters. Its own
+  // region drew 111 elements at 360 px on the stress seed, and 108 at 900 px, close to
+  // MIN_ELEMENTS (measured: builds Job infra-8121-done-e2e-measure-done-floor-979vk).
+  done: { minElements: shortPage(111), states: [doneAnsweredOpened] },
   // Each child's links are a capped group of their own, in every state: a state's groups replace
   // the route's.
   "issue-children": {
@@ -488,8 +510,12 @@ const reviewed: readonly LayoutRoute[] = reviewRoutes
  *  Every other excluded route is read below; `e2e/__tests__/layout-routes.test.ts` holds the two
  *  lists to the table. */
 export const layoutUnread: Readonly<Record<string, string>> = {
+  "answers-redirect":
+    "It sends its reader on to Done (`/?show=done`, ROUTES, web/src/route-data.ts), which the done route reads.",
   credentials:
     "It draws InboxPage, the same component as / (the inbox entry of ROUTES, web/src/route-data.ts), which the inbox route reads.",
+  "replies-redirect":
+    "It sends its reader on to the Inbox's Reply rows (ROUTES, web/src/route-data.ts), InboxPage, which the inbox route reads.",
 };
 
 export const layoutRoutes: readonly LayoutRoute[] = [

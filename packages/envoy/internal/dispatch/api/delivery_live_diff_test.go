@@ -24,9 +24,10 @@ import (
 // updateFixtures is this package's one -update flag: a test binary takes one flag of a name, and
 // these tests write files the repository commits: packages/contracts/fixtures/live,
 // packages/contracts/fixtures/ask-reply-recipients.json, packages/contracts/fixtures/
-// dispatch-version-blocks, packages/contracts/fixtures/dispatch-openapi-v2-cli-members.json
-// and testdata/status-change.
-var updateFixtures = flag.Bool("update", false, "rewrite the fixtures the tests of this package commit: packages/contracts/fixtures/live, packages/contracts/fixtures/ask-reply-recipients.json, packages/contracts/fixtures/dispatch-version-blocks, packages/contracts/fixtures/dispatch-openapi-v2-cli-members.json and testdata/status-change")
+// dispatch-version-blocks, packages/contracts/fixtures/dispatch-openapi-v2-cli-members.json,
+// packages/contracts/fixtures/dispatch-api/my-answers-head.json with my-answers-head-v2.json
+// beside it, and testdata/status-change.
+var updateFixtures = flag.Bool("update", false, "rewrite the fixtures the tests of this package commit: packages/contracts/fixtures/live, packages/contracts/fixtures/ask-reply-recipients.json, packages/contracts/fixtures/dispatch-version-blocks, packages/contracts/fixtures/dispatch-openapi-v2-cli-members.json, packages/contracts/fixtures/dispatch-api/my-answers-head.json and my-answers-head-v2.json, and testdata/status-change")
 
 // liveJSONField is one JSON field of a struct as encoding/json writes it: its name and type.
 type liveJSONField struct {

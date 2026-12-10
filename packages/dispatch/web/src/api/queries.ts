@@ -29,6 +29,8 @@ import type {
   InboxRow,
   IssueDetails,
   LegionIssueResponse,
+  MyAgreementRow,
+  MyAgreementsResponse,
   MyRepliesResponse,
   ReferenceTarget,
 } from "./types";
@@ -299,9 +301,9 @@ export const inboxThreadsQuery = () =>
     queryFn: () => api.listMyReplies({ kind: INBOX_THREAD_KINDS, state: "inbox" }),
   });
 
-/** What the reader has dismissed out of their Inbox, newest dismissal first, which the View
- *  menu's **Dismissed** draws: `INBOX_DISMISSED_PAGE` rows a page, each next page read from the
- *  last one's `next_cursor` by the list's own **Show more**. */
+/** What the reader has dismissed out of their Inbox, newest dismissal first, Done's first read:
+ *  `INBOX_DISMISSED_PAGE` rows a page, each next page read from the last one's `next_cursor` by
+ *  Done's own **Show more**. */
 export const dismissedThreadsQuery = () =>
   infiniteQueryOptions({
     queryKey: [...inboxThreadsKey, "dismissed"],
@@ -683,6 +685,51 @@ export const nextOffsetPage = (last: {
   const read = last.offset + (last.rows ?? []).length;
   return read < last.total ? read : undefined;
 };
+
+/** The pages of the answers read (`GET /api/v1/me/answers`), newest first, 50 a page: Done's
+ *  second set, every ask the reader answered or replied to, and the record of each. The answer
+ *  and reply events refresh it (`api/event-refresh.ts`), and so does a change of answer
+ *  (`useAskAnswerForm`). */
+export const MY_ANSWERS_PAGE = 50;
+export const myAnswersQuery = () =>
+  infiniteQueryOptions({
+    getNextPageParam: nextOffsetPage,
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) => api.listMyAnswers({ limit: MY_ANSWERS_PAGE, offset: pageParam }),
+    queryKey: ["me", "answers"],
+  });
+
+/** The prefix of every read of the reader's own Agree marks, which an Agree press refreshes. */
+export const myAgreementsKey = ["me", "agreements"] as const;
+
+/** The reader's Agree marks on the asks `askIds` names (`GET /api/v1/me/agreements`), newest
+ *  first, as one answer holding every one of them. Done reads the marks of the asks one page of
+ *  the answers read holds, 50 at most, and the route takes 200 ids. It pages the marks, not the
+ *  asks: an ask holds every mark the reader set on each answer it took, the ones on replaced
+ *  answers included, so one page of the route's largest (`MY_AGREEMENTS_PAGE`) can stop short of
+ *  a mark the rows draw. The read follows the offset until it has every mark the route counts
+ *  (`total`), and answers them as one page from offset 0. */
+export const MY_AGREEMENTS_PAGE = 200;
+export const myAgreementsQuery = (askIds: readonly string[]) =>
+  queryOptions({
+    queryKey: [...myAgreementsKey, askIds],
+    queryFn: async (): Promise<MyAgreementsResponse> => {
+      const ask = askIds.join(",");
+      const rows: MyAgreementRow[] = [];
+      let page = await api.listMyAgreements({ ask, limit: MY_AGREEMENTS_PAGE, offset: 0 });
+      for (;;) {
+        const pageRows = page.rows ?? [];
+        rows.push(...pageRows);
+        const next = nextOffsetPage(page);
+        // A page that answers no row moves the offset nowhere: the marks it counted went while
+        // the read walked them, and what it holds is every mark there is.
+        if (next === undefined || pageRows.length === 0) {
+          return { limit: MY_AGREEMENTS_PAGE, offset: 0, rows, total: rows.length };
+        }
+        page = await api.listMyAgreements({ ask, limit: MY_AGREEMENTS_PAGE, offset: next });
+      }
+    },
+  });
 
 /** One project's Legion daemon, or `null` for a project that names none — not a failure. Each
  *  project is its own entry: the Settings page's Legion section reads one entry per project

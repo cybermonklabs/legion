@@ -52,6 +52,10 @@ import {
   type TextMarks,
 } from "./ask-text";
 
+/** The marker of the settled record's own Change answer, by which a host that draws the card
+ *  presses it from a key of its own (Done's `r`, `inbox/DoneControls.tsx`). */
+export const ASK_CHANGE_ANSWER_SELECTOR = "[data-ask-change-answer]";
+
 /**
  * The colours of the settled record, and of an ask's earlier wordings and answers, by the
  * palette the ask body's host hands (`AskPalette`), as `issue-page/DecisionActions.tsx` keeps
@@ -426,6 +430,7 @@ function AnsweredAsk({
         {onChangeAnswer === undefined ? null : (
           <button
             className={`mt-2 min-h-11 text-sm font-semibold underline ${tones.answeredInk}`}
+            data-ask-change-answer=""
             onClick={onChangeAnswer}
             type="button"
           >

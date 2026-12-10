@@ -928,4 +928,15 @@ var (
 	RiskInput            = v1Only("RISK_INPUT", http.StatusBadRequest)
 	SettleNotPermitted   = v1Only("SETTLE_NOT_PERMITTED", http.StatusForbidden)
 	StateNotPermitted    = v1Only("STATE_NOT_PERMITTED", http.StatusForbidden)
+
+	// The refusals of PUT /api/v1/asks/{id}/agreement, a person's agree mark on one answer
+	// (answer_agreements.go): a route a merge on main added after /api/v2's freeze, which awaits
+	// its /api/v2 route (testdata/v1-awaiting-v2-routes.txt), so only /api/v1 answers them until
+	// that route lands.
+	//
+	// AnswerNotFound refuses an answer_event_id that names none of the ask's answers.
+	AnswerNotFound = v1Only("ANSWER_NOT_FOUND", http.StatusConflict)
+	// AnswerNotCurrent refuses a mark on an answer the ask no longer holds: a person agrees with
+	// the answer that stands, and a changed answer is the mark of their disagreement.
+	AnswerNotCurrent = v1Only("ANSWER_NOT_CURRENT", http.StatusConflict)
 )

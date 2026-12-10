@@ -97,7 +97,7 @@ test("below 1280 px the page lists short rows, and a row the reader opens is rea
     expect(address()).toBe("/?item=ask-b");
     expect(within(view).getByTestId("ask-ask-b")).toBeTruthy();
     // In place of the list and the header line's search box, which stay mounted, hidden; the
-    // title and Answered by you stay drawn.
+    // title and the Done control stay drawn.
     expect(list.closest("[hidden]")).not.toBeNull();
     expect(
       screen.getByRole("searchbox", { hidden: true, name: "Search asks" }).closest("[hidden]")
@@ -106,7 +106,7 @@ test("below 1280 px the page lists short rows, and a row the reader opens is rea
       screen.getByRole("heading", { hidden: true, level: 1, name: "Inbox" }).closest("[hidden]")
     ).toBeNull();
     expect(
-      screen.getByRole("link", { hidden: true, name: "Answered by you" }).closest("[hidden]")
+      screen.getByRole("button", { hidden: true, name: "Done" }).closest("[hidden]")
     ).toBeNull();
     // The row the reader picked went with the list, so the view takes the focus.
     expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();

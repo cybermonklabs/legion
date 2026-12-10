@@ -166,7 +166,7 @@ function handOnWrite(
 
 /**
  * The hand-on of a card drawn outside an Inbox - the issue page's Conversation, a document's
- * margin and its ask block, the Answers page - as the card's own write (`handOnWrite`), which
+ * margin and its ask block - as the card's own write (`handOnWrite`), which
  * lives as long as the card. Nothing on those surfaces takes the ask out from under the card, so
  * nothing has to outlive it. Inside an Inbox the card shows the Inbox's write instead
  * (`useAskHandOnWrites`, `useInboxAskHandOn`). `drawn` is whether the card shows this write's
@@ -330,6 +330,6 @@ export function useCardAskHandOn(ask: Ask, drawn: boolean): AskHandOnWrite {
  *
  * Each Inbox provides its own - the page's and the drawer's are separate. With no provider a card
  * makes its own write and holds nothing (`useAskHandOn`), which is what a card drawn outside a
- * list does: the issue page's Conversation, a document's margin, its ask block, the Answers page.
+ * list does: the issue page's Conversation, a document's margin and its ask block.
  */
 export const AskHandOnWritesContext = createContext<AskHandOnWrites | undefined>(undefined);

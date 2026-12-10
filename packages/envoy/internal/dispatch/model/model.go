@@ -2940,6 +2940,61 @@ type OpenAskDocument struct {
 	Name    string `json:"name"`
 }
 
+// MyAnswerToken is the personal token an answer was made through, as the act of its event
+// recorded it: the session that presented it, the token's name, and the scopes it held. Scopes
+// are the act's own snapshot (ActorAct.Scopes); where the act recorded none, they are the token's
+// scopes as its row holds them now, and empty where neither holds any. ScopeApprove is among them
+// only where the token held it.
+type MyAnswerToken struct {
+	Session   string   `json:"session,omitempty"`
+	TokenName string   `json:"token_name,omitempty"`
+	Scopes    []string `json:"scopes"`
+}
+
+// MyAgreementRow is one of the caller's agree marks: the answer it endorses, named by the id of
+// that answer's ask.answered event and its `at`, when its maker marked it, whether that answer is
+// still its ask's current one, the first answer the ask took after it, absent while it took none,
+// and the agent's act the mark was made through (a personal token or a signed-in session), absent
+// on a mark the person made in the browser.
+type MyAgreementRow struct {
+	AskID         string             `json:"ask_id"`
+	AnswerEventID int64              `json:"answer_event_id"`
+	AnswerAt      time.Time          `json:"answer_at"`
+	AgreedAt      time.Time          `json:"agreed_at"`
+	Current       bool               `json:"current"`
+	Change        *MyAgreementChange `json:"change,omitempty"`
+	// ThroughToken names the agent's act that made the mark - a personal token, or a session the
+	// person signed in - so a mark the person's agent made for them (the owner proxy of
+	// dispatch://INFRA-2897) is not read as the person's own word: only a mark without it, made in
+	// the browser, is the person's agreement.
+	ThroughToken *MyAgreementToken `json:"through_token,omitempty"`
+}
+
+// MyAgreementToken is the agent's act an agree mark was made through: the session the act of the
+// mark's write named, and the name of the personal token it presented as its row of agent_tokens
+// holds it now, each absent where there is none (a signed-in session presents no personal token).
+type MyAgreementToken struct {
+	Session   string `json:"session,omitempty"`
+	TokenName string `json:"token_name,omitempty"`
+}
+
+// MyAgreementChange is the first answer an ask took after a marked one: the id of its
+// ask.answered event, its `at`, and the actor that event records, with the act of the agent that
+// gave it for the person where one did.
+type MyAgreementChange struct {
+	AnswerEventID int64     `json:"answer_event_id"`
+	At            time.Time `json:"at"`
+	By            Actor     `json:"by"`
+}
+
+// MyAgreementsResponse is a page of the caller's agree marks, newest mark first.
+type MyAgreementsResponse struct {
+	Rows   []MyAgreementRow `json:"rows"`
+	Total  int              `json:"total"`
+	Limit  int              `json:"limit"`
+	Offset int              `json:"offset"`
+}
+
 // MyReviewDocument identifies the document a direct review was given on.
 type MyReviewDocument struct {
 	ID      string `json:"id"`

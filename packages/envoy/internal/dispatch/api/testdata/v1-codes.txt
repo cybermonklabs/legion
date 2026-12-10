@@ -280,6 +280,8 @@ WAIT_INPUT 400
 
 # Added on main after c8a44f97.
 ANSWERED_ASK_KEPT 409 # #4173, an answered ask's block stays in its document, and only a person's own write takes it out
+ANSWER_NOT_CURRENT 409 # INFRA-8121, a person marks the answer they agree with, and only the answer the ask holds now
+ANSWER_NOT_FOUND 409 # INFRA-8121, a person marks the answer they agree with, and only the answer the ask holds now
 APPROVE_ONLY_TOKEN 403 # #5239, an approve-only token calls only the routes the approve list names, and answers only an approval request
 ARTIFACT_EXPIRED 409 # Dispatch reads a CI-results run with its own App, and records why it refused one; no route answers it
 ARTIFACT_MISSING 409 # Dispatch reads a CI-results run with its own App, and records why it refused one; no route answers it

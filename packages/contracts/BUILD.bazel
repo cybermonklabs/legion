@@ -123,6 +123,7 @@ filegroup(
         "fixtures/decision-blocks/**",
         "fixtures/live/**",
     ]) + [
+        ":files_fixtures_dispatch_api_all",
         # The sign-ins' key label table the web app and the CLI share (signins.test.ts).
         "fixtures/short-thumbprint.json",
         # The stop control's stream fixture that web/src/features/agent-view/conversation.test.ts
@@ -502,6 +503,18 @@ filegroup(
     srcs = glob(["fixtures/decision-blocks/*"]),
     visibility = [
         "//packages/envoy/internal/dispatch/docs:__pkg__",
+    ],
+)
+
+# The answers-read fixtures are shared by the API recorder and the deployed-client
+# compatibility tests in the web app.
+# keep
+filegroup(
+    name = "files_fixtures_dispatch_api_all",
+    srcs = glob(["fixtures/dispatch-api/**"]),
+    visibility = [
+        "//packages/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
 )
 

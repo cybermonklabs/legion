@@ -1,0 +1,30 @@
+{
+  "properties": {
+    "agreed": {
+      "type": "boolean"
+    },
+    "agreed_at": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "answer_event_id": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "ask_id": {
+      "type": "string"
+    },
+    "through_token": {
+      "$ref": "#/components/schemas/MyAgreementToken"
+    }
+  },
+  "required": [
+    "ask_id",
+    "answer_event_id",
+    "agreed",
+    "agreed_at"
+  ],
+  "type": "object"
+}

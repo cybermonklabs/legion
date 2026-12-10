@@ -15,6 +15,8 @@ import {
 } from "./api";
 import { seedDecisionBody } from "./decision-bodies";
 import { connectedDot, documentEditor, openSpec } from "./editor";
+import { DONE, inboxList } from "./inbox-pane";
+import { loadedDoneIds } from "./inbox-window";
 import {
   ANCHOR,
   answeredQuestionPreview,
@@ -43,9 +45,9 @@ import { asUser } from "./users";
  * The browser's half of the shared text table (`@legion/contracts`'s DISPATCH_TEXT_REFERENCES,
  * which the Go reader and the dashboard's reader are both held to): every row written into a
  * real Dispatch, read on the three surfaces a person reads text on — the rendered markdown of a
- * Conversation turn, the one-line preview of an Answers row, and the live document editor —
- * each linking exactly the references its row names and nothing else, inside code included,
- * against a server that resolves them for real.
+ * Conversation turn, the one-line preview of an answered ask's row in Done, and the live document
+ * editor — each linking exactly the references its row names and nothing else, inside code
+ * included, against a server that resolves them for real.
  *
  * The table is written against `https://dispatch.test` and against ids of its own; this world
  * is a real one, so each row is rewritten into it (`casesFor`): the origin becomes this run's,
@@ -493,7 +495,7 @@ test("a margin thread's replies link each reference the shared table links and n
 });
 
 // SLOW(>=2s): the reference world, one answered ask per row of the shared table, and every row's
-// preview read on the Answers page.
+// preview read in Done.
 test("the one-line preview shows each reference the shared table links as its target's name, an issue as its status mark and its key", async ({
   browser,
 }) => {
@@ -501,10 +503,10 @@ test("the one-line preview shows each reference the shared table links as its ta
   const world = await seedReferenceWorld();
   // The Replies page carried this one-line preview until INFRA-450 deleted that page, and the
   // Inbox that took its rows draws a thread whole with live links rather than a preview of it.
-  // The one-line preview a reader still meets is an answered ask's question on the
-  // Answers page, so each row of the table is written as one question there. A preview is one
-  // line of a list, so the table's longer and multi-line bodies are read on the rendered and
-  // editor surfaces alone.
+  // The one-line preview a reader still meets is an answered ask's question on its row of Done,
+  // so each row of the table is written as one question there. A preview is one line of a list,
+  // so the table's longer and multi-line bodies are read on the rendered and editor surfaces
+  // alone.
   const cases = casesFor(world, world.questions).filter(
     (item) =>
       !writesAnAmbiguousPrefix(item.row) &&
@@ -514,7 +516,7 @@ test("the one-line preview shows each reference the shared table links as its ta
   await expectWorldHolds(world, cases);
   const titles = madeTitles(world, world.questions, "spec");
   // One ask per row, asked by the agent session and answered by alice: that is what puts a row
-  // on her Answers page, and the row's preview is the question the session wrote.
+  // in her Done, and the row's preview is the question the session wrote.
   const asks = new Map<Case, string>();
   for (const item of cases) {
     const ask = await createAsk(
@@ -545,28 +547,34 @@ test("the one-line preview shows each reference the shared table links as its ta
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await page.goto("/answers");
-    const rows = page.locator("[data-answer-row]");
-    const more = page.getByRole("button", { name: "Show more" });
+    await page.goto(DONE);
+    const rows = inboxList(page).locator("[data-inbox-row]");
+    const more = page.locator('[data-inbox-show-more="done"]');
     await expect(async () => {
       if (await more.isVisible()) {
-        await more.click();
+        await more.evaluate((button: HTMLElement) => button.focus({ preventScroll: true }));
+        await page.keyboard.press("Enter");
       }
-      expect(await rows.count()).toBe(asks.size);
+      expect(Number(await rows.first().getAttribute("aria-setsize"))).toBe(asks.size);
     }).toPass();
-    for (const [item, ask] of asks) {
+    await expect(more).toHaveCount(0);
+    const byAsk = new Map([...asks].map(([item, ask]) => [ask, item]));
+    const drawn = await loadedDoneIds(page, asks.size, async (ask) => {
+      const item = byAsk.get(ask);
+      if (item === undefined) throw new Error(`Done drew an unseeded answered ask: ${ask}`);
       const preview = answeredQuestionPreview(page, ask);
       await expect
         .poll(() => referenceTargetsIn(preview, FOUND_REFERENCE), { message: rowName(item) })
         .toEqual([...item.links]);
       await expectMadeTitles(preview, (link) => `[data-dispatch-ref="${link}"]`, titles, item);
-      // The Answers row is a record a reader reads (`DISPATCH_READING_SURFACES`'s
+      // The answered ask's row is a record a reader reads (`DISPATCH_READING_SURFACES`'s
       // `answers-subject`), so each reference it draws is a link into its target; a preview
       // inside a control draws the same text with no link in it.
       await expect(preview.locator("[data-dispatch-ref]:not(a[href])"), rowName(item)).toHaveCount(
         0
       );
-    }
+    });
+    expect(new Set(drawn)).toEqual(new Set(byAsk.keys()));
   } finally {
     await context.close();
   }

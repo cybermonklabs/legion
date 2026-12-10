@@ -728,7 +728,10 @@ export async function expectPhoneInboxBar(page: Page, scene: PhoneBarScene): Pro
   const options = bar.getByRole("button", { name: "Inbox options" });
   const panel = page.getByRole("dialog", { name: "Inbox options" });
   await options.click();
-  await expect(panel.getByRole("link", { name: "Answered by you" })).toBeVisible();
+  await expect(panel.getByRole("button", { exact: true, name: "Done" })).toHaveAttribute(
+    "aria-pressed",
+    "false"
+  );
   await expect(panel.getByRole("button", { exact: true, name: "All" })).toHaveAttribute(
     "aria-pressed",
     "true"

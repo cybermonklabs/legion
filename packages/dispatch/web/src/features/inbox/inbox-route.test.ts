@@ -106,11 +106,11 @@ test("the inbox's view and filters round-trip and leave their defaults out of th
     filters: { priority: ["P0", "none"], type: ["reply", "agent"] },
     group: "waiting-on",
     sort: "urgency",
-    show: "dismissed",
+    show: "done",
   } as const;
   const path = buildInboxPath(route);
   expect(path).toBe(
-    "/?show=dismissed&sort=urgency&group=waiting-on&priority=P0%2Cnone&type=reply%2Cagent"
+    "/?show=done&sort=urgency&group=waiting-on&priority=P0%2Cnone&type=reply%2Cagent"
   );
   expect(parseInboxSearch(path.slice(1))).toEqual(route);
 
@@ -133,6 +133,48 @@ test("the inbox drops filter values, sorts and groupings it does not know", () =
   expect(parseInboxSearch("?priority=P0,,P0,P1")).toEqual({ filters: { priority: ["P0", "P1"] } });
   // A project key is the workspace's own word, so only an empty one is dropped.
   expect(parseInboxSearch("?project=+,CORE")).toEqual({ filters: { project: ["CORE"] } });
+});
+
+// The View menu's Dismissed of before is Done now: an older link to it opens Done.
+test("an older `?show=dismissed` reads as Done", () => {
+  expect(parseInboxSearch("?show=dismissed")).toEqual({ show: "done" });
+  expect(parseInboxSearch("?show=dismissed&q=ship")).toEqual({ q: "ship", show: "done" });
+  expect(buildInboxPath(parseInboxSearch("?show=dismissed"))).toBe("/?show=done");
+});
+
+// Done's own narrowing, Answered by: a comma list of its two words, read and written in Done
+// alone, where it narrows; outside Done the address carries none of it.
+test("`answered_by` is read and written in Done alone, its two words in the order chosen", () => {
+  expect(parseInboxSearch("?show=done&answered_by=agent")).toEqual({
+    answeredBy: ["agent"],
+    show: "done",
+  });
+  expect(parseInboxSearch("?show=done&answered_by=you,agent")).toEqual({
+    answeredBy: ["you", "agent"],
+    show: "done",
+  });
+  // Repeated, spaced, doubled and unknown words: each known word once, the rest dropped.
+  expect(parseInboxSearch("?show=done&answered_by=+agent+,robot&answered_by=agent,you")).toEqual({
+    answeredBy: ["agent", "you"],
+    show: "done",
+  });
+  expect(parseInboxSearch("?show=done&answered_by=robot")).toEqual({ show: "done" });
+  // Under the older word for Done it narrows as under the new one.
+  expect(parseInboxSearch("?show=dismissed&answered_by=you")).toEqual({
+    answeredBy: ["you"],
+    show: "done",
+  });
+  // Outside Done it is not read.
+  expect(parseInboxSearch("?answered_by=agent")).toEqual({});
+
+  expect(buildInboxPath({ answeredBy: ["agent", "you"], show: "done" })).toBe(
+    "/?show=done&answered_by=agent%2Cyou"
+  );
+  expect(buildInboxPath({ answeredBy: [], show: "done" })).toBe("/?show=done");
+  // Outside Done it is not written.
+  expect(buildInboxPath({ answeredBy: ["agent"] })).toBe("/");
+  const route: InboxRoute = { answeredBy: ["you"], q: "ship", show: "done" };
+  expect(parseInboxSearch(buildInboxPath(route).slice(1))).toEqual(route);
 });
 
 // The Inbox's search text rides in the address like its other filters: `usePaneSelection`
@@ -174,7 +216,7 @@ test("the inbox's route is read from the address and written back, replacing the
 
 test.each([
   { expected: { agent: "planner", q: "ship" }, search: "agent=planner&q=ship" },
-  { expected: { q: "ship", show: "dismissed" }, search: "q=ship&show=dismissed" },
+  { expected: { q: "ship", show: "done" }, search: "q=ship&show=done" },
 ])("the Inbox replaces a legacy section beside $search", async ({ expected, search }) => {
   const hook = renderAddress(useInboxRoute, ["/agents", `/?${search}&section=needs-you`]);
   try {
@@ -186,3 +228,20 @@ test.each([
     hook.unmount();
   }
 });
+
+// An older bookmark of the Dismissed view is written back as Done, replacing its entry, so no
+// history entry holds a word the Inbox no longer writes.
+test.each(["q=ship&show=dismissed", "q=ship&show=dismissed&section=needs-you"])(
+  "the Inbox writes `%s` back as Done, replacing the entry",
+  async (search) => {
+    const hook = renderAddress(useInboxRoute, ["/agents", `/?${search}`]);
+    try {
+      expect(hook.result.current.value[0]).toEqual({ q: "ship", show: "done" });
+      await waitFor(() => expect(hook.result.current.location.search).toBe("?q=ship&show=done"));
+      act(() => hook.result.current.back(-1));
+      expect(hook.result.current.location.pathname).toBe("/agents");
+    } finally {
+      hook.unmount();
+    }
+  }
+);

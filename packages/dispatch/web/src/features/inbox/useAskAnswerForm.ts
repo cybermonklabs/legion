@@ -85,6 +85,10 @@ interface UseAskAnswerFormOptions {
   initiallyChanging?: boolean;
   /** Whether the press that opened this card still gives its focus to the initial change. */
   takeInitialChangeFocus?: () => boolean;
+  /** Told each time a change of the answer is over: the change form closed - saved, cancelled,
+   *  or shut by a refusal - or, under `initiallyChanging`, the form never opened, because the
+   *  answer was no longer the viewer's to change by the time the card knew it. */
+  onChangeEnd?: () => void;
   /** Whether the form reads the ask's thread (`GET /api/v1/asks/{id}`), which the card's thread,
    *  its recipients and its edit history draw, and which tells the form the ask changed or
    *  closed under the reader. Default `true`. `AskCard` turns it on only while the card stands on
@@ -355,6 +359,7 @@ export function useAskAnswerForm({
   initialThreadUpdatedAt,
   initiallyChanging = false,
   onAnswered,
+  onChangeEnd,
   readThread = true,
   takeInitialChangeFocus,
 }: UseAskAnswerFormOptions): AskAnswerForm {
@@ -719,12 +724,25 @@ export function useAskAnswerForm({
   };
   // No dependency list on purpose: it runs after every render until the viewer and the recorded
   // answer have both resolved, then once (the ref is the guard), so `mode="change"` opens the form
-  // as soon as the card knows the viewer may change the answer.
+  // as soon as the card knows the viewer may change the answer, and tells its host the change is
+  // over where it may not.
   useEffect(() => {
     if (!initiallyChanging || initialChangeConsumed.current) return;
     if (viewer === undefined || recordedAsk === null) return;
     initialChangeConsumed.current = true;
     if (canChangeAnswer) startChanging(takeInitialChangeFocus);
+    else onChangeEnd?.();
+  });
+  // A change is over once the form it opened closes, however it closed. No dependency list on
+  // purpose, as above: the ref holds whether a change was open at the last commit.
+  const changeWasOpen = useRef(false);
+  useEffect(() => {
+    if (changing) {
+      changeWasOpen.current = true;
+    } else if (changeWasOpen.current) {
+      changeWasOpen.current = false;
+      onChangeEnd?.();
+    }
   });
   const hasOptions = (displayedAsk.options ?? []).length > 0;
   const isApproval = displayedAsk.kind === "approval";

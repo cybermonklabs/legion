@@ -305,6 +305,7 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "legion-issue":
     "an issue's Legion state: its phase, its roles' claims and the daemon's last read",
   "machine-logins": "the reader's machine logins",
+  "me agreements": "the reader's Agree marks: ask ids, answer event ids and times",
   "new-issue-settings": "the label and session a new issue from the bar takes",
   priorities: "the priorities and the work under them",
   "priorities full": "the priorities and the work under them",

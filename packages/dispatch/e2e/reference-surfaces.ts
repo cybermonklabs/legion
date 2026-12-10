@@ -18,6 +18,7 @@ import {
 } from "./api";
 import { blockId, openedThreadCard, setSheet } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { answerEntries, inboxRow } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
 import { sessionIds } from "./session-ids";
 import { clickWithRendererDiagnosis } from "./settled";
@@ -28,7 +29,7 @@ import { clickWithRendererDiagnosis } from "./settled";
  * One fixture rather than four: the forms a reference is written in (a `dispatch://` reference, a
  * dashboard address, an issue key on its own, a `#` and a question block's id, and any of their
  * ids written short) all resolve against the same records, so the margin, the Conversation, the
- * Inbox's thread rows, the Answers page, the live editor and a past version are read against
+ * Inbox's thread rows, Done's answered asks, the live editor and a past version are read against
  * one seeding.
  * `seedReferenceWorld` makes it; the helpers below are how each surface is reached.
  */
@@ -505,10 +506,11 @@ export async function closeMarginThread(page: Page, project: string): Promise<vo
 }
 
 /**
- * The one-line preview a reader still meets: an answered ask's question on the Answers page
- * (`web/src/features/answers/AnswersPage.tsx`, a `MarkdownPreview`). Its host is a record a
- * reader reads (`DISPATCH_READING_SURFACES`'s `answers-subject`), so its references are live
- * links (`ReferenceHostIs`).
+ * The one-line preview a reader still meets: an answered ask's question on its row of Done, the
+ * Inbox's view of what the reader answered (`AnsweredShortRow` in `web/src/features/inbox/
+ * Inbox.tsx`, a `MarkdownPreview`): line one from 768 px, the row's text under it on a phone.
+ * Its host is a record a reader reads (`DISPATCH_READING_SURFACES`'s `answers-subject`), so its
+ * references are live links (`ReferenceHostIs`).
  *
  * The Replies page's own row carried this before INFRA-450, and that page is gone: `/replies`
  * lands on the Inbox, and the Inbox draws a thread row's thread whole with `MarkdownBody` and
@@ -516,12 +518,17 @@ export async function closeMarginThread(page: Page, project: string): Promise<vo
  * read.
  */
 export function answeredQuestionPreview(page: Page, askId: string): Locator {
-  return page.locator(`[data-answer-row="${askId}"]`).locator("[data-markdown-preview]").first();
+  return inboxRow(page, askId)
+    .locator(
+      "[data-inbox-row-head] [data-markdown-preview], [data-inbox-row-text] [data-markdown-preview]"
+    )
+    .first();
 }
 
-/** The reply preview follows the question preview in the same Answers row. */
-export function answeredReplyPreview(row: Locator): Locator {
-  return row.locator("[data-markdown-preview]").nth(1);
+/** A reply's preview, in the record of the answered ask `askId` that its opened pane holds
+ *  (`answerEntries`): three lines of the reply, its surface `answers-reply`. */
+export function answeredReplyPreview(page: Page, askId: string): Locator {
+  return answerEntries(page, askId, "reply").locator("[data-markdown-preview]").first();
 }
 
 /** Opens the Inbox drawer, whose every row is the card that draws its own thread rather than a

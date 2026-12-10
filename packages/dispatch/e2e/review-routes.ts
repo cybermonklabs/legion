@@ -182,10 +182,29 @@ export const reviewRoutes: readonly ReviewRoute[] = [
   {
     kind: "reviewed",
     layers: bothLayers,
-    name: "answers",
-    path: () => "/answers",
-    pattern: "/answers",
-    ready: (page) => [page.getByRole("heading", { name: "Answered by you" })],
+    name: "done",
+    path: () => "/?show=done",
+    // Done is the Inbox page's own view (`?show=done`), so it stands for the Inbox's route. The
+    // Done control pressed, or a phone's bar named Done, says the address opened Done and not the
+    // Inbox; the answered ask's act line, which only a row of Done draws, says its answers read
+    // has answered, so the list is drawn rather than the skeleton before it. A row the reader
+    // opened below the wide layout hides the list and its bar under the reading view, whose Back
+    // and answered ask's body stand for them then, as the `inbox` row's Back does. Each locator
+    // keeps the visible match alone: a hidden bar's title or row comes first in the page.
+    pattern: "/",
+    ready: (page) => [
+      page
+        .locator('[data-done-control][aria-pressed="true"]')
+        .or(page.locator("[data-inbox-phone-bar] h1").filter({ hasText: /^Done$/ }))
+        .or(page.getByRole("button", { exact: true, name: "Back to the Inbox list" }))
+        .filter({ visible: true })
+        .first(),
+      page
+        .locator("[data-inbox-row] [data-done-act-line]")
+        .or(page.locator('[data-inbox-pane-body="answered"]'))
+        .filter({ visible: true })
+        .first(),
+    ],
   },
   {
     kind: "reviewed",
@@ -632,6 +651,20 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     pattern: "/credentials/*",
     reason:
       "It draws InboxPage, the same component as / (the inbox entry of ROUTES, web/src/route-data.ts).",
+  },
+  {
+    kind: "excluded",
+    name: "answers-redirect",
+    pattern: "/answers",
+    reason:
+      "It sends its reader on to Done (`/?show=done`, ROUTES in web/src/route-data.ts), which the `done` entry reviews.",
+  },
+  {
+    kind: "excluded",
+    name: "replies-redirect",
+    pattern: "/replies",
+    reason:
+      "It sends its reader on to the Inbox's Reply rows (ROUTES in web/src/route-data.ts), InboxPage, which the `inbox` entry reviews.",
   },
   {
     kind: "reviewed",

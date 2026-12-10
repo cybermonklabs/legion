@@ -168,3 +168,36 @@ export async function centreRow(row: Locator): Promise<void> {
     window.scrollBy(0, rect.top + rect.height / 2 - window.innerHeight / 2);
   });
 }
+
+/** Done, the Inbox's one view of the asks the reader answered and the threads they dismissed
+ *  (dispatch://INFRA-8121/spec): `?show=done` (`features/inbox/inbox-route.ts`). */
+export const DONE = "/?show=done";
+
+/** Opens Done and the answered ask `askId`'s row in it, the way the pointer opens a row
+ *  (`selectRow`): its reading column from `READING_PANE_WIDTH`, else its reading view. The row's
+ *  id is the ask's while the reader has not dismissed its thread. */
+export async function openAnswered(page: Page, askId: string): Promise<void> {
+  await page.goto(DONE);
+  await selectRow(page, askId);
+}
+
+/** The ask's own card in the opened answered ask's pane (`DonePane.tsx`): the Inbox's ask card,
+ *  which Change answer turns into its change form. */
+export function answerCard(page: Page, askId: string): Locator {
+  return inboxPane(page).locator(`[data-answer-card="${askId}"]`);
+}
+
+/** The record of the reader's answers and replies on the answered ask `askId` in its opened
+ *  pane, newest first, one item each (`DoneRecord`); `kind` keeps the answers or the replies. */
+export function answerEntries(page: Page, askId: string, kind?: "answer" | "reply"): Locator {
+  const of = kind === undefined ? "" : `[data-done-entry="${kind}"]`;
+  return inboxPane(page).locator(`[data-done-record] li[data-answer-row="${askId}"]${of}`);
+}
+
+/** Presses Change answer on the answered ask `askId`'s row of Done, which the list draws: the
+ *  ask's card opens in its change form in the reading column from `READING_PANE_WIDTH`, else in
+ *  the row's reading view. Answers that card (`answerCard`). */
+export async function pressChangeAnswer(page: Page, askId: string): Promise<Locator> {
+  await inboxRow(page, askId).locator(`[data-done-change="${askId}"]`).click();
+  return answerCard(page, askId);
+}

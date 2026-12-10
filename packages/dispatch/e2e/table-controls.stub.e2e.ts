@@ -151,11 +151,13 @@ async function expectOneHeaderLine(
   ).toBeLessThanOrEqual(line.room);
 }
 
-/** The page's header line: its `h1`, the search box, and the link to the answers page. */
-const PAGE_HEADER_LINE = ['h1 "Inbox"', "search box", 'link "Answered by you"'] as const;
+/** The page's header line: its `h1`, the search box, and the Done control, whose glyph is a part
+ *  of its words. */
+const PAGE_HEADER_LINE = ['h1 "Inbox"', "search box", 'button "☑Done"'] as const;
 
-/** The drawer's header line: its title, the search box, and its close button. */
-const DRAWER_HEADER_LINE = ['h2 "Inbox"', "search box", 'button "Close"'] as const;
+/** The drawer's header line: its title, the search box, and the Done control and its close button
+ *  together in one part. */
+const DRAWER_HEADER_LINE = ['h2 "Inbox"', "search box", 'span "☑DoneClose"'] as const;
 
 /** The height each size draws a control at from `md` up and at 1280 px and over, where
  *  `web/src/styles.css` stops raising every button to 44 px (`@media (max-width: 1279px)`): the
@@ -699,7 +701,7 @@ test("k-one-row: each page on the bar's slots draws one bar of one line above it
   });
 
   if (phone) return;
-  await test.step("the Inbox's header line is one line, its search box after the h1 and before Answered by you", async () => {
+  await test.step("the Inbox's header line is one line, its search box after the h1 and before Done", async () => {
     for (const size of widthsOf(page, testInfo)) {
       await page.setViewportSize(size);
       const surface = await openSurface(page, "Inbox", scene);

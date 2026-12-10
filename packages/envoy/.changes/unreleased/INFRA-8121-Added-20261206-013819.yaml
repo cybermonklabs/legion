@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  A person can mark an answer as one they agree with, and take the mark off:
+  `PUT /api/v1/asks/{id}/agreement` marks the answer an ask holds now, and `GET /api/v1/me/agreements`
+  lists the person's own marks, each with the first answer its ask took after the marked one.
+  A mark records who made it: one made through a personal token or a signed-in session names that
+  agent (`through_token`: its session, and the token's name for a personal token) in both routes'
+  answers, and one made in the browser names none, so only a mark without it is the person's own
+  agreement. An agent's mark or unmark never replaces or takes off the person's own browser mark.
+  Each row of `GET /api/v1/me/answers` now names the person its ask waits on, and an answer row
+  names its event and, for an answer made through a personal token, the session and the token's
+  scopes. `GET /api/v2/me/answers` answers as before.
+time: 2026-12-06T01:38:19Z
+custom:
+  Issue: INFRA-8121

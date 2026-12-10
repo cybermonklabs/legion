@@ -43,8 +43,8 @@ var schemaNames = map[reflect.Type]string{
 	// what the TypeScript OpenAskOwner says. This one carries the issue's assignee besides, so the
 	// two are not one schema.
 	reflect.TypeOf(openAskOwner{}): "OpenAskItemOwner",
-	// Both API versions keep their published answer type names. The v1 row embeds
-	// the frozen item and adds context, while v2 reflects only that item.
+	// Both documents keep the published names. The v1 row adds optional history context and
+	// answer marks; the closed v2 item and page reflect only the frozen shared fields.
 	reflect.TypeOf(displaymodel.MyAnswerItem{}):       "MyAnswerRow",
 	reflect.TypeOf(page[displaymodel.MyAnswerItem]{}): "PageOfMyAnswerRow",
 

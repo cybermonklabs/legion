@@ -490,6 +490,7 @@ function noVersionChange(): void {}
  * skeleton opens, and whose slot the document carries, the ask's answer or the thread.
  */
 export function DocumentPane({
+  after,
   anchoredThread,
   artifactId,
   blockId,
@@ -502,6 +503,9 @@ export function DocumentPane({
   onAskAnswered,
   paneBody,
 }: {
+  /** What the column draws under the document, or under what it falls back to: Done's record
+   *  of the reader's answers and replies on the ask the document holds (`DonePane.tsx`). */
+  after?: ReactNode;
   /** The thread drawn under its own block, for a comment thread anchored in the document; a
    *  decision block's ask needs none, because the block draws its own question and thread. A
    *  host that passes one falls back where the document holds no such block: an anchor the
@@ -567,6 +571,7 @@ export function DocumentPane({
       sectionBar={document.sectionBar}
     >
       {body()}
+      {after}
     </PaneFrame>
   );
 }

@@ -16,6 +16,7 @@ import { answerInboxDismisses } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type { InboxDismissResponse } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import type { InboxShow } from "../refs/routes";
 import { replyRow } from "../threads/replies-fixture";
 import { SendInterruptedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
@@ -247,9 +248,9 @@ test("nothing went out: a Move to Inbox under the narrowing a reload interrupted
   );
 });
 
-/** `useInboxDismiss` of the Inbox over `client`, as the list draws it. */
-function renderDismissOver(client: QueryClient) {
-  return renderHook(() => useInboxDismiss({ show: "inbox" }), {
+/** `useInboxDismiss` of `show` over `client`, as the list draws it. */
+function renderDismissOver(client: QueryClient, show: InboxShow = "inbox") {
+  return renderHook(() => useInboxDismiss({ show }), {
     wrapper: ({ children }: { children: ReactNode }) => (
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
     ),
@@ -321,6 +322,50 @@ test("a Dismiss of another thread while a kept dismissal is out waits behind it 
     expect(writes.rows()).toEqual([]);
   } finally {
     hook.unmount();
+    writes.clear();
+  }
+});
+
+test("Done takes up a reload-kept move back under its stored subject and retries its own key", async () => {
+  const dismissed = answerInboxDismisses();
+  const before = seededPage(signedInClient());
+  const beforeWrites = writesOf(before);
+  beforeWrites.holdFor("alice");
+  const first = renderDismissOver(before, "done");
+  let key = "";
+  let kept: Record<string, unknown> = {};
+  try {
+    await act(async () =>
+      first.result.current.submit({ restore: true, rows: [dismissThreadRow(replyRow("c1"))] })
+    );
+    await waitFor(() => expect(beforeWrites.rows()).toHaveLength(1));
+    expect(dismissed).not.toHaveBeenCalled();
+    key = beforeWrites.rows()[0]?.key ?? "";
+    kept = keptWriteOf(key);
+    expect(kept.carried).toBeNull();
+    expect(kept.subject).toBe("dismiss:dismissed");
+  } finally {
+    first.unmount();
+    beforeWrites.clear();
+  }
+
+  const { client, writes } = reloadWith(key, kept);
+  seededPage(client);
+  const second = renderDismissOver(client, "done");
+  try {
+    await waitFor(() => expect(second.result.current.kept).toBeDefined());
+    expect(second.result.current.kept?.note).toContain("the move of 1 thread back to the Inbox");
+    const landed = Promise.withResolvers<InboxDismissResponse>();
+    dismissed.mockImplementation(() => landed.promise);
+    await act(async () => second.result.current.kept?.retry());
+    await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
+    expect(dismissed.mock.calls[0]?.[0]).toEqual({ restore: true, threads: ["reply:c1"] });
+    expect(dismissed.mock.calls[0]?.[1].key).toBe(key);
+    await act(async () => landed.resolve({ dismissed: 1 } as InboxDismissResponse));
+    await waitFor(() => expect(second.result.current.kept).toBeUndefined());
+    expect(writes.rows()).toEqual([]);
+  } finally {
+    second.unmount();
     writes.clear();
   }
 });

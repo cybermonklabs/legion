@@ -89,15 +89,16 @@ end`
 // (store/migrations/20261111210103_projects_default_assignee_not_null.up.sql), so every question
 // reaches a person.
 //
-// Six reads share it. One is askReadColumns below, the column list every ask read selects: the
+// Seven reads share it. One is askReadColumns below, the column list every ask read selects: the
 // Inbox's rows (api/inbox.go), one ask, an issue's ask list, a document's ask list (api/asks.go)
-// and the decisions read (api/decisions.go). The other five write it into a statement of their
+// and the decisions read (api/decisions.go). The other six write it into a statement of their
 // own: the Inbox read's person filter (?assignee=, listInbox in api/inbox.go), the author's read
 // behind `dispatch open-asks` (the active CTE of listOpenAsks in api/asks.go), the open ask the
 // Replies list leaves out, since the Inbox already lists it (myRepliesOwner in api/replies.go),
 // the read the hand-on route takes before it writes, which is whom the question waited on
-// until then (putAskAskedOf in api/ask_asked_of.go), and the person a write that opens a
-// question answers with (askWaitingOnPerson below).
+// until then (putAskAskedOf in api/ask_asked_of.go), the person a write that opens a
+// question answers with (askWaitingOnPerson below), and the person each of a person's answers
+// and replies waits on now (readMyAnswers in api/answers.go).
 //
 // It names the ask a, its issue i and its project p, so every query reading it joins all three
 // the way askReadFrom does, the ask's own document among them: a question owned by an issue has
@@ -124,14 +125,14 @@ const ownerProjectJoin = `
 
 // askedOfPersonJoins are the three tables askedOfPersonExpression reads beside the ask aliased
 // a: its issue as i, its own document as ar, and the project of whichever of the two owns it as
-// p. Six FROM clauses carry them - askReadFrom and askWaitingOnPerson below, the active CTE of
+// p. Seven FROM clauses carry them - askReadFrom and askWaitingOnPerson below, the active CTE of
 // listOpenAsks (api/asks.go), the not-exists subquery of myRepliesOwner (api/replies.go), the
-// read putAskAskedOf takes before it writes (api/ask_asked_of.go) and projectOfAsk
-// (api/project_scope.go) - and each builds them from this one text, so the rule and the tables
-// it names move together. The six clauses serve seven reads: askReadFrom serves two of them,
-// askReadColumns and the Inbox's person filter, which share one statement, and each other clause
-// serves one. TestOneExpressionDecidesWhoWaits holds them to this one spelling as it holds the
-// expression to its own.
+// read putAskAskedOf takes before it writes (api/ask_asked_of.go), projectOfAsk
+// (api/project_scope.go) and readMyAnswers (api/answers.go) - and each builds them from this one
+// text, so the rule and the tables it names move together. The seven clauses serve eight reads:
+// askReadFrom serves two of them, askReadColumns and the Inbox's person filter, which share one
+// statement, and each other clause serves one. TestOneExpressionDecidesWhoWaits holds them to
+// this one spelling as it holds the expression to its own.
 //
 // Each is an outer join: a question owned by an issue has no document row and one owned by a
 // document has no issue row, and the constraint asks_one_owner (migration 0009) guarantees

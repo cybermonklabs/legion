@@ -19,7 +19,7 @@ import {
   row,
   WIDE,
 } from "./dismissed-view";
-import { chooseShow } from "./filters";
+import { pressDone } from "./inbox-filter";
 import { inboxList } from "./inbox-pane";
 import { THREAD_SESSION } from "./inbox-threads";
 import { median } from "./shard-split";
@@ -134,14 +134,14 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
 
     // Focusing Show more brings the end of the list into view, loading another page. Enter on
     // that same button then reads from the cursor the last page answered.
-    const more = box.locator('[data-inbox-show-more="dismissed"]');
+    const more = box.locator('[data-inbox-show-more="done"]');
     const third = page.waitForResponse((response) =>
       isDismissedPage(response, secondAnswer.next_cursor ?? undefined)
     );
     await more.focus();
     const thirdAnswer = (await (await third).json()) as MyRepliesResponse;
     await expect.poll(async () => (await readWindow(box)).loaded).toBe(600);
-    await expect(more).toHaveText("Show 200 more");
+    await expect(more).toHaveText("Show more");
     const fourth = page.waitForResponse((response) =>
       isDismissedPage(response, thirdAnswer.next_cursor ?? undefined)
     );
@@ -181,7 +181,7 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
     await row(page, back).locator(`[data-inbox-dismiss="${back}"]`).click();
     await page.mouse.move(0, 0);
     await expect(row(page, back)).toHaveCount(0);
-    await chooseShow(page, "Inbox");
+    await pressDone(page, "inbox");
     await expect(row(page, back)).toBeVisible();
   } finally {
     await bob.close();

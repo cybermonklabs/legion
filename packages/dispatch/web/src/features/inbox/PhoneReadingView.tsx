@@ -17,7 +17,7 @@ import { usePanelDismiss } from "../../components/usePanelDismiss";
 import { canvasText, card } from "../../theme/shell-classes";
 import { placeInView, putTheBoxAt } from "../doc/readers-place";
 import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
-import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
+import { AskOwnerLink, InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { type InboxListRow, rowId } from "./list-row";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
@@ -47,11 +47,17 @@ export interface PhoneMore {
 function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
   return (
     <div
-      className={`flex items-center text-sm ${row.kind === "ask" ? "flex-auto" : "flex-1 min-w-0"}`}
+      className={`flex items-center text-sm ${row.kind === "thread" ? "flex-1 min-w-0" : "flex-auto"}`}
       data-inbox-reading-title=""
     >
       {row.kind === "ask" ? (
         <InboxOwnerLink ask={row.ask} elementTiming="inbox-content" fitStrip rowOwner={false} />
+      ) : row.kind === "answered" ? (
+        <AskOwnerLink
+          elementTiming="inbox-content"
+          fitStrip
+          owner={row.answered.entries[0].owner}
+        />
       ) : (
         <ThreadOwnerLine
           className="min-w-0 truncate text-sm font-semibold"

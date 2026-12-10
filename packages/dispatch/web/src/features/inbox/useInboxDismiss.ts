@@ -4,7 +4,7 @@
  * server refuses it.
  *
  * Reading a thread, including **Mark all read**, leaves it where it is. **Dismiss** takes it out
- * explicitly; an own answer or reply can dismiss it as part of that write. In the Dismissed view
+ * explicitly; an own answer or reply can dismiss it as part of that write. In Done
  * the same **Dismiss** write with `restore` puts it back.
  *
  * One press is one `POST /api/v1/me/inbox/dismiss` (`inboxDismissRequest`), naming either the row
@@ -82,17 +82,20 @@ export function dismissThreadRow(thread: MyReplyRow): InboxDismissRow {
  *  an Ask row has no Dismiss at all, and naming `ask:<id>` is refused. A thread row's own `rowId`
  *  is already that id - a Reply row is `reply:<thread id>` and an Agent row
  *  `agent:<root message id>` - and this is the one place the list's two spellings are held to the
- *  contract's (`INBOX_DISMISS_ROW_PREFIXES`). */
+ *  contract's (`INBOX_DISMISS_ROW_PREFIXES`). An answered ask of Done is named by its dismissed
+ *  thread while it carries one, which its `rowId` is then too, and by nothing otherwise. */
 export function dismissRow(row: InboxListRow): InboxDismissRow | undefined {
-  if (row.kind !== "thread") return undefined;
-  const named = dismissThreadRow(row.thread);
+  const thread =
+    row.kind === "thread" ? row.thread : row.kind === "answered" ? row.answered.thread : undefined;
+  if (thread === undefined) return undefined;
+  const named = dismissThreadRow(thread);
   const prefixes = Object.values(INBOX_DISMISS_ROW_PREFIXES);
   return prefixes.some((prefix) => named.id.startsWith(prefix)) ? named : undefined;
 }
 
 /** What one press changes: the rows it names, each with what the page drew in it - a
  *  row's own Dismiss, a picked selection, and a **Select all** of a list the reader has whole -
- *  or the whole group under the list's own narrowing, which only the paged Dismissed view needs:
+ *  or the whole group under the list's own narrowing, which only Done's paged list needs:
  *  there the ids behind **Show more** are not loaded, so the request names the narrowing and the
  *  list's read mark instead, and the server draws the rows itself. `restore` puts the
  *  threads back in the Inbox rather than taking them out. */
@@ -199,10 +202,10 @@ export function dismissKeptText(
   return keptNote(kept, dismissalOf(body?.threads?.length, body?.restore === true), DISMISS_MADE);
 }
 
-/** The subject a press of the view `show` is of (`WriteSpec.subject`): a dismissal the Inbox's,
- *  a move back the Dismissed view's, which the list drawn for that view takes a kept one up by. */
-function dismissSubject(show: InboxShow): string {
-  return `dismiss:${show}`;
+/** The stored subject names the action, not the view's label: a dismissal is the Inbox's,
+ *  and a move of dismissed threads back is `dismiss:dismissed`, which Done takes up. */
+function dismissSubject(restore: boolean): string {
+  return restore ? "dismiss:dismissed" : "dismiss:inbox";
 }
 
 /** One row a press took out of a cached read, and where it stood in it, so a refusal puts it back
@@ -251,7 +254,7 @@ function withRows(answer: MyRepliesResponse, dropped: readonly DroppedRow[]): My
 
 /** What a press rolls back to: the unread count as it stood, and the rows it took out of the view
  *  it was made in, with the place each held. Only one of the two views is written: a dismiss is
- *  made in the Inbox, a restore in the Dismissed view. */
+ *  made in the Inbox, a restore in Done. */
 interface DismissRollback {
   readonly count: number | undefined;
   /** What left the Inbox's own read. */
@@ -334,7 +337,7 @@ export function useInboxDismiss({
   };
 
   const write = useKeyedWrite<InboxDismissResponse, InboxDismissInput, DismissRollback>({
-    drawnFor: show === undefined ? undefined : dismissSubject(show),
+    drawnFor: show === undefined ? undefined : dismissSubject(show === "done"),
     // A read of either view or the count asked while the press is out waits until Dispatch has
     // taken it (its answer or its thread-state event): Dispatch can answer it before, with the
     // rows it took out still in.
@@ -442,7 +445,7 @@ export function useInboxDismiss({
       );
     },
     request: (input) => inboxDismissRequest(inboxDismissBody(input)),
-    subject: (input) => dismissSubject(input.restore === true ? "dismissed" : "inbox"),
+    subject: (input) => dismissSubject(input.restore === true),
     target: () => "inbox:dismiss",
   });
   const { kept } = write;

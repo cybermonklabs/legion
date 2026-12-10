@@ -443,6 +443,18 @@ type myAnswersQuery struct {
 	Offset int `query:"offset"`
 }
 
+// myAgreementsQuery is GET /api/v1/me/agreements's query: the asks it narrows the caller's marks
+// to, and the page (answers.go's parseMyAnswersPage, as GET /api/v1/me/answers reads it).
+type myAgreementsQuery struct {
+	// Ask is one comma list of at most 200 ask ids; an absent one reads every ask, and a list
+	// given twice, past 200 ids or holding an item that is no ask id is 400 INVALID_QUERY.
+	Ask string `query:"ask"`
+	// Limit is the page size, 1 to 200, default 50.
+	Limit int `query:"limit"`
+	// Offset is where the page starts.
+	Offset int `query:"offset"`
+}
+
 // myRepliesQuery is GET /api/v1/me/replies's query: the kinds of row and the state it reads
 // them in, the page that state takes, and the one thread owner it may be narrowed to.
 type myRepliesQuery struct {

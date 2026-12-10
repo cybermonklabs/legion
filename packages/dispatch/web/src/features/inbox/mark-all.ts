@@ -127,8 +127,8 @@ export interface MarkAllRead {
  * The Agents page's **New replies** badge is the server's own count of unread agent replies, so
  * it drops when the answer lands and the viewer's agent state is read again.
  *
- * The Dismissed view has no press of its own: it holds what the reader has already dealt with, so
- * the Inbox passes no read mark there and nothing is offered (`asOf`).
+ * Done has no press of its own: it holds what the reader has already dealt with, so the Inbox
+ * passes no read mark there and nothing is offered (`asOf`).
  */
 export function useMarkAllRead({
   asOf,

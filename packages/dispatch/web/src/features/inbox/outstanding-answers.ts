@@ -355,7 +355,7 @@ export const AskReplyWritesContext = createContext<OutstandingAnswerWrites | und
 
 /**
  * A surface's own answer, decline or question back, made outside an Inbox - the issue page's
- * Conversation, a document's margin and its ask block, the Answers page: an answer or a decline
+ * Conversation, a document's margin and its ask block: an answer or a decline
  * takes the ask's row out of the Inbox's read the moment it goes and puts it back where the
  * server refuses it (`outstandingAnswerWrite`). It lives as long as the surface: nothing there
  * takes the row out from under it. It reads the writes of the subject it is drawn for

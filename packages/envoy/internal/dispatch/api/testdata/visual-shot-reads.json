@@ -32,6 +32,7 @@
     "/api/v1/issues/{key}/summary",
     "/api/v1/me/agent-tokens",
     "/api/v1/me/agents/state",
+    "/api/v1/me/agreements",
     "/api/v1/me/answers",
     "/api/v1/me/documents/{id}/read",
     "/api/v1/me/replies",

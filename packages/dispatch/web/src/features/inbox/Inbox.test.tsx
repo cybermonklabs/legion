@@ -59,7 +59,12 @@ import {
   RequestTimeoutError,
 } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
-import { dismissedThreadsQuery, inboxThreadsQuery, projectsQuery } from "../../api/queries";
+import {
+  dismissedThreadsQuery,
+  inboxThreadsQuery,
+  myAnswersQuery,
+  projectsQuery,
+} from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import type {
   ApprovalGateLine,
@@ -95,6 +100,7 @@ import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { answerAskInput } from "./answer-ask";
 import { askCommentRequest } from "./ask-comment";
 import { SnoozeWrites } from "./ask-snooze-fixture";
+import { answerEntry, answersPage } from "./done-fixture";
 import { Inbox } from "./Inbox";
 import {
   FIXTURE_PROJECT_DEFAULT,
@@ -123,6 +129,12 @@ import {
   widenToReadingPane,
 } from "./inbox-page-fixture";
 import type { InboxRoute } from "./inbox-route";
+import {
+  DISMISSED_BOX_PX,
+  DISMISSED_GAP_PX,
+  DISMISSED_STRIDE_PX,
+  layDismissedRows,
+} from "./inbox-window-fixture";
 import { MARK_ALL_STOPPED_TEXT } from "./mark-all";
 import { SnoozeControl } from "./SnoozeControl";
 
@@ -4085,21 +4097,27 @@ test("the Type list draws no count for the thread kinds while the thread read is
 });
 
 // A count beside a value is drawn only once the read the listed rows come from has answered,
-// never as a 0 that stands for "not read yet". The Dismissed view's bar does not wait for its
-// thread read: while that read is out, and once it is refused, the Type list offers each thread
-// kind with no count; once it answers, it counts the threads it lists. The Dismissed view lists
-// no ask, whatever that read says, and the asks' own read answered before the bar was drawn,
-// so each ask kind keeps its count of 0 throughout.
-test.each(["out", "refused", "answered"] as const)(
-  "the Dismissed view drops Blocked on you and counts the types with known counts when its read is %s",
-  async (how) => {
+// never as a 0 that stands for "not read yet". Done lists the threads of its Dismissed read and
+// the answered asks of its answers read, and no open ask, so in Done a thread kind's count rests
+// on the Dismissed read, an ask kind's on the answers read, and Done waits for both before it
+// draws a row. A refused read leaves the other's rows standing, says which read failed, and
+// counts nothing of its own.
+test.each([
+  { answers: "answered", dismissed: "out" },
+  { answers: "out", dismissed: "answered" },
+  { answers: "answered", dismissed: "refused" },
+  { answers: "refused", dismissed: "answered" },
+  { answers: "answered", dismissed: "answered" },
+] as const)(
+  "Done drops Blocked on you and counts only the types whose read answered: answers $answers, dismissed $dismissed",
+  async ({ answers, dismissed }) => {
     const user = userEvent.setup();
     const rows = [issueAsk()];
     const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
     const getAsk = mockAskReads(rows);
     const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () => {
-      if (how === "refused") throw new ApiError(500, { code: "TEST_REFUSED" });
-      if (how === "out") return new Promise<never>(() => {});
+      if (dismissed === "refused") throw new ApiError(500, { code: "TEST_REFUSED" });
+      if (dismissed === "out") return new Promise<never>(() => {});
       return {
         as_of: "2026-10-12T00:00:00Z",
         limit: 50,
@@ -4108,29 +4126,63 @@ test.each(["out", "refused", "answered"] as const)(
         total: 2,
       };
     });
+    const listMyAnswers = spyOn(api, "listMyAnswers").mockImplementation(async () => {
+      if (answers === "refused") throw new ApiError(500, { code: "TEST_REFUSED" });
+      if (answers === "out") return new Promise<never>(() => {});
+      return answersPage([answerEntry({ ask_id: "ask-done", event_id: undefined })]);
+    });
     const { queryClient, unmount } = renderInbox("/?section=needs-you&group=none");
     try {
       await screen.findByText("Which approach?");
-      await user.click(screen.getByRole("button", { name: "View" }));
-      await user.click(screen.getByRole("radio", { name: "Dismissed" }));
-      expect(address()).toBe("/?show=dismissed&group=none");
+      const doneControl = screen.getByRole("button", { name: "Done" });
+      expect(doneControl).toHaveAttribute("aria-pressed", "false");
+      await user.click(doneControl);
+      expect(address()).toBe("/?show=done&group=none");
+      expect(screen.getByRole("button", { name: "Done" })).toHaveAttribute("aria-pressed", "true");
       expect(screen.queryByRole("group", { name: "Inbox section" })).not.toBeInTheDocument();
-      const status = how === "out" ? "pending" : how === "refused" ? "error" : "success";
+      const status = (how: "out" | "refused" | "answered") =>
+        how === "out" ? "pending" : how === "refused" ? "error" : "success";
       await waitFor(() =>
-        expect(queryClient.getQueryState(dismissedThreadsQuery().queryKey)?.status).toBe(status)
+        expect(queryClient.getQueryState(dismissedThreadsQuery().queryKey)?.status).toBe(
+          status(dismissed)
+        )
       );
-      if (how === "answered") {
-        await waitFor(() => expect(rowIds()).toHaveLength(2));
-      }
+      await waitFor(() =>
+        expect(queryClient.getQueryState(myAnswersQuery().queryKey)?.status).toBe(status(answers))
+      );
+      // Done draws a row only once both reads have answered or one was refused, and the rows of
+      // a refused read are the ones it leaves out.
+      const drawn =
+        dismissed === "out" || answers === "out"
+          ? []
+          : [
+              ...(answers === "answered" ? ["ask-done"] : []),
+              ...(dismissed === "answered" ? ["reply:d1", "reply:d2"] : []),
+            ];
+      await waitFor(() => expect(rowIds().sort()).toEqual(drawn.sort()));
+      // Each refused read says so, and nothing else does.
+      const failed = (marker: string) => document.querySelector(marker)?.textContent ?? null;
+      expect(failed("[data-done-dismissed-failed]")).toEqual(
+        dismissed === "refused"
+          ? expect.stringContaining("Could not load your dismissed threads")
+          : null
+      );
+      expect(failed("[data-done-answers-failed]")).toEqual(
+        answers === "refused" ? expect.stringContaining("Could not load your answers") : null
+      );
+      const read = dismissed !== "out" && answers !== "out";
+      const threadsCounted = read && dismissed === "answered";
+      const answersCounted = read && answers === "answered";
       expect(await fieldOptionNames(user, "Type")).toEqual([
-        "Question, 0 rows",
-        "Decision, 0 rows",
-        "Approval, 0 rows",
-        how === "answered" ? "Reply, 2 rows" : "Reply",
-        how === "answered" ? "Agent message, 0 rows" : "Agent message",
+        answersCounted ? "Question, 1 rows" : "Question",
+        answersCounted ? "Decision, 0 rows" : "Decision",
+        answersCounted ? "Approval, 0 rows" : "Approval",
+        threadsCounted ? "Reply, 2 rows" : "Reply",
+        threadsCounted ? "Agent message, 0 rows" : "Agent message",
       ]);
     } finally {
       unmount();
+      listMyAnswers.mockRestore();
       listMyReplies.mockRestore();
       getAsk.mockRestore();
       getInbox.mockRestore();
@@ -13263,10 +13315,9 @@ test("a row the reader defers hands the selection to the next one, and the last 
   }
 });
 
-// The header line holds the page's title, the search box and the link to the answers page, in
-// that order, and the control bar holds no search box. The box shows `f`, the key that puts the
-// reader in it, inside its own wrapper and as its shortcut, and keeps its `data-control` on the
-// field itself.
+// The header line holds the page's title, the search box and the Done control, in that order,
+// and the control bar holds no search box. The box shows `f`, the key that puts the reader in it,
+// inside its own wrapper and as its shortcut, and keeps its `data-control` on the field itself.
 test("the header line's search box shows its f hint, and f focuses it", async () => {
   const user = userEvent.setup();
   const rows = [inboxIssue("ask-a", "CORE-1", "Ship it?")];
@@ -13292,9 +13343,10 @@ test("the header line's search box shows its f hint, and f focuses it", async ()
       [
         screen.getByRole("heading", { level: 1, name: "Inbox" }),
         wrapper,
-        screen.getByRole("link", { name: "Answered by you" }),
+        screen.getByRole("button", { name: "Done" }),
       ]
     );
+    expect(screen.getByRole("button", { name: "Done" })).toHaveAttribute("aria-pressed", "false");
     expect(box.closest('[data-control="control-row"]')).toBeNull();
     expect(document.querySelectorAll('[data-control="search-box"]')).toHaveLength(1);
 
@@ -13394,8 +13446,8 @@ function flowAboveList(): string[] {
 
 // On a phone Inbox options opens the control row's panel (`ControlRow`'s `phone`), which is
 // portalled over the page: nothing is drawn in the page's flow above the list's first row that
-// was not there before, so no row moves. The panel holds Answered by you, the switch, Filter,
-// Mark all read when offered, and View.
+// was not there before, so no row moves. The panel holds the Done control first, then the
+// switch, Filter, Mark all read when offered, and View.
 test("on a phone, Inbox options opens its panel over the list, and nothing above the first row moves it", async () => {
   const user = userEvent.setup();
   const done = await renderPhoneInbox();
@@ -13413,8 +13465,12 @@ test("on a phone, Inbox options opens its panel over the list, and nothing above
       panel.compareDocumentPosition(shortRow("ask-a")) & Node.DOCUMENT_POSITION_PRECEDING
     ).toBe(Node.DOCUMENT_POSITION_PRECEDING);
     expect(flowAboveList()).toEqual(before);
-    expect(within(panel).getByRole("link", { name: "Answered by you" })).toBeTruthy();
+    const doneControl = within(panel).getByRole("button", { name: "Done" });
+    expect(doneControl).toHaveAttribute("aria-pressed", "false");
     const section = within(panel).getByRole("group", { name: "Inbox section" });
+    expect(doneControl.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING
+    );
     expect(within(section).getByRole("button", { name: "All" })).toHaveAttribute(
       "aria-pressed",
       "true"
@@ -14682,86 +14738,18 @@ function threadsAnswer(rows: readonly MyReplyRow[]): MyRepliesResponse {
   };
 }
 
-// happy-dom does not lay out or scroll the list. Model a 600 px box with 50 px rows and the
-// list's 12 px gap, without importing any of the window's implementation to set it up.
-const DISMISSED_ROW_PX = 50;
-const DISMISSED_GAP_PX = 12;
-const DISMISSED_STRIDE_PX = DISMISSED_ROW_PX + DISMISSED_GAP_PX;
-const DISMISSED_BOX_PX = 600;
-
 function dismissedThreads(count: number, from = 1): MyReplyRow[] {
   return Array.from({ length: count }, (_, index) =>
-    replyRow(`d${from + index}`, { unread: false, unread_count: 0 })
+    replyRow(`d${from + index}`, {
+      dismissed_at: new Date(Date.UTC(2026, 9, 12, 2) - (from + index) * 1000).toISOString(),
+      unread: false,
+      unread_count: 0,
+    })
   );
 }
 
 function dismissedId(n: number): string {
   return `reply:d${n}`;
-}
-
-function layDismissedRows(boxTestId: string, pageScroll: boolean): () => void {
-  const realRect = Element.prototype.getBoundingClientRect;
-  const boxSelector = `[data-testid="${boxTestId}"]`;
-  const isBox = (element: Element) => element.getAttribute("data-testid") === boxTestId;
-  const listIn = (box: Element) =>
-    [...box.querySelectorAll("ul")].find((list) => list.querySelector("[data-inbox-row]") !== null);
-  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: Element
-  ) {
-    if (isBox(this)) return new DOMRect(0, 0, 800, DISMISSED_BOX_PX);
-    const box = this.closest<HTMLElement>(boxSelector);
-    if (box === null) return realRect.call(this);
-    const scrollTop = pageScroll ? window.scrollY : box.scrollTop;
-    const row = this.closest("[data-inbox-row][data-index]");
-    if (row !== null) {
-      const top = Number(row.getAttribute("data-index")) * DISMISSED_STRIDE_PX;
-      return new DOMRect(0, top - scrollTop, 800, DISMISSED_ROW_PX);
-    }
-    if (this === listIn(box)) return new DOMRect(0, -scrollTop, 800, 0);
-    return realRect.call(this);
-  });
-  const sizes: Record<string, (element: HTMLElement) => number | undefined> = {
-    clientHeight: (element) => (isBox(element) ? DISMISSED_BOX_PX : undefined),
-    offsetHeight: (element) =>
-      isBox(element)
-        ? DISMISSED_BOX_PX
-        : element.matches("[data-inbox-row][data-index]")
-          ? DISMISSED_ROW_PX
-          : undefined,
-    offsetWidth: (element) => (isBox(element) ? 800 : undefined),
-    scrollHeight: (element) => {
-      const box =
-        pageScroll && element === document.documentElement
-          ? document.querySelector(boxSelector)
-          : isBox(element)
-            ? element
-            : null;
-      const list = box === null ? undefined : listIn(box);
-      if (!list) return undefined;
-      const drawn = list.querySelectorAll("[data-inbox-row][data-index]").length;
-      const padding =
-        (Number.parseFloat(list.style.paddingTop) || 0) +
-        (Number.parseFloat(list.style.paddingBottom) || 0);
-      return padding + Math.max(0, drawn * DISMISSED_STRIDE_PX - DISMISSED_GAP_PX);
-    },
-  };
-  const descriptors = Object.entries(sizes).map(([name, measure]) => {
-    const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, name);
-    Object.defineProperty(HTMLElement.prototype, name, {
-      configurable: true,
-      get(this: HTMLElement) {
-        return measure(this) ?? descriptor?.get?.call(this) ?? 0;
-      },
-    });
-    return { descriptor, name };
-  });
-  return () => {
-    rect.mockRestore();
-    for (const { descriptor, name } of descriptors) {
-      if (descriptor) Object.defineProperty(HTMLElement.prototype, name, descriptor);
-      else Reflect.deleteProperty(HTMLElement.prototype, name);
-    }
-  };
 }
 
 async function scrollDismissed(scroller: HTMLElement | Window, top: number): Promise<void> {
@@ -14777,12 +14765,7 @@ function DismissedDrawer() {
   const box = useRef<HTMLElement>(null);
   return (
     <aside aria-label="Inbox" aria-modal="true" data-testid="inbox-drawer" ref={box} role="dialog">
-      <Inbox
-        filter={{ show: "dismissed" }}
-        keymapScope={DIALOG_SCOPE}
-        pane={false}
-        scroller={box}
-      />
+      <Inbox filter={{ show: "done" }} keymapScope={DIALOG_SCOPE} pane={false} scroller={box} />
     </aside>
   );
 }
@@ -15394,7 +15377,10 @@ describe("the Dismissed window", () => {
         // A live read moves the focused row down, outside the window but still loaded.
         const moved = loaded[drawn.length - 1];
         if (moved === undefined) throw new Error("the origin must be in the loaded rows");
-        held = [...loaded.filter((item) => item !== moved), moved];
+        held = [
+          ...loaded.filter((item) => item !== moved),
+          { ...moved, dismissed_at: "2000-01-01T00:00:00Z" },
+        ];
         await act(() => view.client.refetchQueries({ queryKey }));
         await waitFor(() => expect(rowIds()).not.toContain(originId));
       }

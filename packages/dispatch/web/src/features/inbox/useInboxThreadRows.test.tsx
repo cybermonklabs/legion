@@ -1,5 +1,5 @@
 /**
- * `useInboxThreadRows` over the Dismissed view's paged read: the pages are flattened
+ * `useInboxThreadRows` over Done's paged reads: the pages are flattened
  * once per set of pages, so the rows the hook hands the motion hold keep their identity between
  * renders.
  *
@@ -23,9 +23,10 @@ import {
   dismissedThreadsQuery,
   inboxThreadsKey,
   inboxThreadsQuery,
+  myAnswersQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import type { MyRepliesResponse, MyReplyRow } from "../../api/types";
+import type { MyAnswersResponse, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import type { InboxShow } from "../refs/routes";
 import { replyRow } from "../threads/replies-fixture";
 import { holdThreadsRead } from "./inbox-page-fixture";
@@ -47,10 +48,17 @@ function dismissedPage(rows: readonly MyReplyRow[]): MyRepliesResponse {
   return { as_of: AS_OF, limit: 0, offset: 0, rows: [...rows], total: rows.length };
 }
 
-/** A client holding the sign-in read and one settled page of the Dismissed read, so the hook
- *  renders over pages it never has to fetch. */
+/** The answers read with nothing on it: Done's second read, which these rows leave empty. */
+const NO_ANSWERS: MyAnswersResponse = { limit: 50, offset: 0, rows: [], total: 0 };
+
+/** No row kept in place by a change of answer: one map for every render, as the Inbox holds. */
+const NO_KEPT: ReadonlyMap<string, string> = new Map();
+
+/** A client holding the sign-in read, one settled page of the Dismissed read and an empty
+ *  answers read, so the hook renders over pages it never has to fetch. */
 function seeded(rows: readonly MyReplyRow[]): QueryClient {
   restores.push(spyOn(api, "listMyReplies").mockResolvedValue(dismissedPage(rows)));
+  restores.push(spyOn(api, "listMyAnswers").mockResolvedValue(NO_ANSWERS));
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
@@ -59,6 +67,7 @@ function seeded(rows: readonly MyReplyRow[]): QueryClient {
     pageParams: [undefined],
     pages: [dismissedPage(rows)],
   });
+  client.setQueryData(myAnswersQuery().queryKey, { pageParams: [0], pages: [NO_ANSWERS] });
   return client;
 }
 
@@ -71,7 +80,7 @@ let renders = 0;
 function Harness({ asksOnly = false, show }: { asksOnly?: boolean; show: InboxShow }): ReactNode {
   renders += 1;
   const listRef = useRef<HTMLUListElement>(null);
-  const threads = useInboxThreadRows({ asksOnly, listRef, show });
+  const threads = useInboxThreadRows({ asksOnly, keptAt: NO_KEPT, listRef, show });
   return (
     <ul
       data-adopting={String(threads.adopting)}
@@ -99,12 +108,15 @@ function drawn(): { refused: string | null; rows: string[] } {
   return { refused: list?.getAttribute("data-refused") ?? null, rows: rowIds() };
 }
 
-test("the Dismissed pages are flattened once, so a second render over them sets no state", async () => {
-  const client = seeded([replyRow("c1"), replyRow("c9")]);
+test("Done's pages are flattened once, so a second render over them sets no state", async () => {
+  const client = seeded([
+    replyRow("c1", { dismissed_at: "2026-10-12T01:00:00Z" }),
+    replyRow("c9", { dismissed_at: "2026-10-12T00:00:00Z" }),
+  ]);
   renders = 0;
   const view = render(
     <QueryClientProvider client={client}>
-      <Harness show="dismissed" />
+      <Harness show="done" />
     </QueryClientProvider>
   );
 
@@ -116,7 +128,7 @@ test("the Dismissed pages are flattened once, so a second render over them sets 
     // its layout effect has nothing to adopt and asks for no render of its own.
     view.rerender(
       <QueryClientProvider client={client}>
-        <Harness show="dismissed" />
+        <Harness show="done" />
       </QueryClientProvider>
     );
     expect(renders).toBe(settled + 1);
@@ -220,7 +232,7 @@ test("a refused thread read stays refused through a write by hand, a refetch and
 // its own facts into the rows the cache holds (`markCorrectedPost`). A row whose root is the post
 // reads as edited, then, once deleted, as the deleted line with no word of its subject; a row whose
 // latest reply is the post keeps no first line of it. The Inbox list holds a comment thread's row
-// and the Dismissed list a message thread's, and every refetch fails.
+// and Done a message thread's, and every refetch fails.
 
 const COMMENT_ROOT = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
 const MESSAGE_ROOT = "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e";
@@ -229,7 +241,7 @@ const LAST_REPLY = "c3d4e5f6-a7b8-4c9d-8e1f-2a3b4c5d6e7f";
 /** One of the reader's two lists as its rows draw their titles. */
 function ThreadTitles({ show }: { show: InboxShow }): ReactNode {
   const listRef = useRef<HTMLUListElement>(null);
-  const threads = useInboxThreadRows({ asksOnly: false, listRef, show });
+  const threads = useInboxThreadRows({ asksOnly: false, keptAt: NO_KEPT, listRef, show });
   return (
     <ul ref={listRef}>
       {threads.rows.map((row) =>
@@ -258,7 +270,8 @@ test("a thread row whose refetch fails after its post's edit and delete reads as
     spyOn(api, "listMyReplies").mockImplementation(async (page) => {
       if (failing) throw new Error("the Inbox read failed");
       return dismissedPage([page.state === "dismissed" ? messageThread : commentThread]);
-    })
+    }),
+    spyOn(api, "listMyAnswers").mockResolvedValue(NO_ANSWERS)
   );
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -270,7 +283,7 @@ test("a thread row whose refetch fails after its post's edit and delete reads as
     return (
       <>
         <ThreadTitles show="inbox" />
-        <ThreadTitles show="dismissed" />
+        <ThreadTitles show="done" />
       </>
     );
   }
@@ -415,3 +428,52 @@ test.each([
     }
   }
 );
+
+test("Done adopts a refused dismissed read and its replacement with the combined rows", async () => {
+  const threads = holdThreadsRead("dismissed");
+  const user = userEvent.setup();
+  restores.push(spyOn(api, "listMyAnswers").mockResolvedValue(NO_ANSWERS));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <Harness show="done" />
+    </QueryClientProvider>
+  );
+  try {
+    const list = screen.getByRole("list");
+    await user.pointer({ keys: "[MouseLeft>]", target: list });
+    await threads.refuse(new ApiError(503, { code: "TEST_REFUSED", error: "test refusal" }));
+    await waitFor(() => expect(list).toHaveAttribute("data-adopting", "true"));
+    expect(list).toHaveAttribute("data-ready", "false");
+    expect(drawn()).toEqual({ refused: "false", rows: [] });
+
+    await user.pointer({ keys: "[/MouseLeft]", target: document.body });
+    await waitFor(() => expect(list).toHaveAttribute("data-adopting", "false"));
+    expect(list).toHaveAttribute("data-ready", "true");
+    expect(list).toHaveAttribute("data-answered", "true");
+    expect(drawn()).toEqual({ refused: "true", rows: [] });
+
+    const fresh = threads.nextRead();
+    await user.pointer({ coords: { x: 8, y: 8 }, target: list });
+    await user.pointer({ keys: "[MouseLeft>]", target: list });
+    let refetched = Promise.resolve();
+    await act(async () => {
+      refetched = client.invalidateQueries({ queryKey: dismissedThreadsQuery().queryKey });
+      await fresh.requested;
+    });
+    await threads.land([replyRow("c1", { dismissed_at: "2026-10-12T01:00:00Z" })]);
+    await act(() => refetched);
+    expect(list).toHaveAttribute("data-adopting", "true");
+    expect(list).toHaveAttribute("data-ready", "true");
+    expect(drawn()).toEqual({ refused: "true", rows: [] });
+
+    await user.pointer({ keys: "[/MouseLeft]", target: document.body });
+    await waitFor(() => expect(drawn()).toEqual({ refused: "false", rows: ["reply:c1"] }));
+    expect(list).toHaveAttribute("data-adopting", "false");
+  } finally {
+    view.unmount();
+    threads.restore();
+    client.clear();
+  }
+});

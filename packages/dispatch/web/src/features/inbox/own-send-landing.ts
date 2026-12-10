@@ -263,9 +263,11 @@ export function useInboxOwnSend({
     const askId =
       row.kind === "ask"
         ? row.ask.id
-        : row.thread.kind === "ask"
-          ? row.thread.thread_id
-          : undefined;
+        : row.kind === "answered"
+          ? row.answered.id
+          : row.thread.kind === "ask"
+            ? row.thread.thread_id
+            : undefined;
     if (askId !== undefined && pendingAsks.current.has(askId)) return true;
     const send =
       row.kind === "thread" && row.thread.kind !== "ask" ? activeComposer(id) : undefined;
