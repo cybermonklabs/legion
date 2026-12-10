@@ -1910,11 +1910,6 @@ const parkableLinkReads = `
 		and not exists (select from pull_request_heads h
 			where lower(h.repo) = l.repo and h.number = l.number and ` + linkReadHeadState + `)`
 
-const lockParkableLinkReads = `
-	select pg_advisory_xact_lock(key)
-	from (select distinct ` + headLinkReadLockKey + ` as key
-		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`
-
 // The park takes the same transaction advisory lock as the head writer, in lock-key order
 // for all candidates before locking any owed row. A fresh snapshot then sees any head writes
 // that committed first. If the park commits first, the head writer can see the parked entry.
@@ -1935,7 +1930,7 @@ func (r *WindowReconcile) parkLinkReads(ctx context.Context, repo windowRepo) er
 		return err
 	}
 	if len(numbers) > 0 {
-		if _, err := tx.Exec(ctx, lockParkableLinkReads, repo.full, numbers); err != nil {
+		if _, err := tx.Exec(ctx, refs.PullRequestHeadsLock, repo.full, numbers); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `

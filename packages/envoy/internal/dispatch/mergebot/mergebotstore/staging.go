@@ -267,12 +267,12 @@ func (s *Store) EndStaging(ctx context.Context, repo string, id uuid.UUID, expec
 		count := 0
 		if verdict == mergebot.StagingCancelledThrice {
 			var err error
-			count, err = nextStagingHoldCount(ctx, tx, repo, id)
+			count, err = nextStagingCooldownCount(ctx, tx, repo, id)
 			if err != nil {
 				return false, err
 			}
 		}
-		if _, err := tx.Exec(ctx, `update merge_bot_stagings set verdict=$3,halves=$4,hold_count=$5,ended_at=now(),ended_mode=$6 where repo=$1 and id=$2`, repo, id, verdict, halves, count, mode); err != nil {
+		if _, err := tx.Exec(ctx, `update merge_bot_stagings set verdict=$3,halves=$4,hold_count=0,cooldown_count=$5,ended_at=now(),ended_mode=$6 where repo=$1 and id=$2`, repo, id, verdict, halves, count, mode); err != nil {
 			return false, err
 		}
 		for _, l := range left {

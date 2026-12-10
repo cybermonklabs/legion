@@ -113,8 +113,9 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 	if err != nil || !ok {
 		return false, err
 	}
+	inspect, fresh := b.stagingHalfPullReaders(repo, budget)
 	for range StagingTransitionsPerStep {
-		split, half, hasHalf, err := b.Stagings.NextHalf(ctx, repo)
+		split, half, hasHalf, err := b.Stagings.NextHalf(ctx, repo, inspect)
 		if err != nil {
 			return false, err
 		}
@@ -140,10 +141,8 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 			readFailed := false
 			for _, m := range selected.Members {
 				if slices.Contains(selected.ReadHeads, m.Number) {
-					current, err := readOutcome(ctx, budget, func(ctx context.Context) (PullRequestState, error) {
-						return b.StagingGitHub.PullRequest(ctx, repo, m.Number)
-					})
-					if err != nil || current.Head != m.Head {
+					current, err := fresh(ctx, m.Number)
+					if err != nil || !current.Known || current.State.Closed || current.State.Merged || current.State.Head != m.Head {
 						readFailed = true
 						continue
 					}
@@ -216,24 +215,32 @@ func stagingRequest(s Staging) conflicts.StageRequest {
 	return req
 }
 func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, cache *causeCache) (bool, error) {
-	stall := stagingStallReason(s, dbNow)
+	moved, err := b.tryStagingTransition(ctx, s, dbNow, cache)
+	if moved {
+		return moved, err
+	}
+	if reason := stagingStallReason(s, dbNow); reason != "" {
+		if err != nil {
+			b.log().Warn("dispatch: merge bot: transition could not move before ending stalled staging", "repo", s.Repo, "error", err)
+		}
+		n, run := stagingPushPosition(s.Pushes)
+		return b.Stagings.EndStalledStaging(ctx, s.Repo, s.ID, n, run, reason, b.Modes[s.Repo])
+	}
+	return false, err
+}
+
+// A deadline never discards an available build, push, observation or verdict.
+func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Time, cache *causeCache) (bool, error) {
 	group, found, err := b.Store.LastGroup(ctx, s.Repo)
-	if err != nil && stall == "" {
+	if err != nil {
 		return false, err
 	}
-	if err != nil {
-		b.log().Warn("dispatch: merge bot: read readiness before ending stalled staging", "repo", s.Repo, "error", err)
-	}
-	if err == nil && found && slices.ContainsFunc(group.LeftOut, func(left LeftOut) bool {
+	if found && slices.ContainsFunc(group.LeftOut, func(left LeftOut) bool {
 		return (left.Reason == LeftOutHeld || left.Reason == LeftOutDraft) && slices.ContainsFunc(s.Members, func(m Member) bool { return m.Number == left.Number })
 	}) {
 		n, run := stagingPushPosition(s.Pushes)
 		// No staging-cancel writer exists. Ignore this run's eventual result.
 		return b.Stagings.EndStaging(ctx, s.Repo, s.ID, n, run, StagingNotReady, nil, nil, b.Modes[s.Repo])
-	}
-	if stall != "" {
-		n, run := stagingPushPosition(s.Pushes)
-		return b.Stagings.EndStalledStaging(ctx, s.Repo, s.ID, n, run, stall)
 	}
 	if s.SHA == "" {
 		token, err := b.Tokens.ContentsWriteToken(ctx, s.Repo)
@@ -288,7 +295,15 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 		// RunJobs, FailedTargets and AttemptStarted always read that original attempt.
 		for _, run := range runs {
 			if n, ok := stagingRefOf(s.ID, run.Branch); ok && n == push.N && run.ID > 0 {
-				return b.Stagings.RecordStagingRun(ctx, s.Repo, s.ID, push.N, run.ID)
+				bound, err := b.Stagings.RecordStagingRun(ctx, s.Repo, s.ID, push.N, run.ID)
+				if err != nil {
+					return bound, err
+				}
+				if run.Completed {
+					stamped, err := b.Stagings.RecordStagingCompletion(ctx, s.Repo, s.ID, push.N, run.ID)
+					return bound || stamped, err
+				}
+				return bound, nil
 			}
 		}
 		if dbNow.Sub(push.SentAt) > StagingRunGrace {
@@ -296,26 +311,28 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 		}
 		return false, nil
 	}
+	// Completion is independent evidence: a jobs-read error must not prevent
+	// its database-time deadline from starting.
+	var completionErr error
+	if push.CompletedAt.IsZero() {
+		var runs []StagingRun
+		runs, completionErr = b.StagingGitHub.StagingRuns(ctx, s.Repo, s.SHA)
+		if completionErr == nil && slices.ContainsFunc(runs, func(run StagingRun) bool { return run.ID == push.Run && run.Branch == push.Ref && run.Completed }) {
+			if _, err := b.Stagings.RecordStagingCompletion(ctx, s.Repo, s.ID, push.N, push.Run); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
+	}
 	jobs, err := b.StagingGitHub.RunJobs(ctx, s.Repo, push.Run)
 	if err != nil {
-		return false, err
+		return false, errors.Join(completionErr, err)
 	}
 	if recovery := recoveryOf(jobs); recovery.Restart {
 		return b.cancelStaging(ctx, s, push, recovery.Works, PushOutsideCancel)
 	}
 	if push.CompletedAt.IsZero() {
-		runs, err := b.StagingGitHub.StagingRuns(ctx, s.Repo, s.SHA)
-		if err != nil {
-			return false, err
-		}
-		if !slices.ContainsFunc(runs, func(run StagingRun) bool { return run.ID == push.Run && run.Branch == push.Ref && run.Completed }) {
-			return false, nil
-		}
-		if _, err := b.Stagings.RecordStagingCompletion(ctx, s.Repo, s.ID, push.N, push.Run); err != nil {
-			return false, err
-		}
-		// Re-read the persisted observation before any verdict or first-failure write.
-		return true, nil
+		return false, completionErr
 	}
 	state := judgeRun(jobs)
 	if state == RunIncomplete {
@@ -394,7 +411,7 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 			if reason == "" {
 				reason = "the failed targets do not identify a unique responsible member of this unit"
 			}
-			return b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, reason)
+			return b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, reason, b.Modes[s.Repo])
 		}
 		return b.Stagings.EndStaging(ctx, s.Repo, s.ID, push.N, push.Run, StagingSplits, nil, halves, b.Modes[s.Repo])
 	}
