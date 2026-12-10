@@ -1,5 +1,7 @@
 import { schemaCtx } from "@milkdown/core";
 import type { Ctx } from "@milkdown/kit/ctx";
+import { customInputRulesKey } from "@milkdown/kit/prose";
+import { chainCommands, joinBackward } from "@milkdown/kit/prose/commands";
 import { closeHistory } from "@milkdown/kit/prose/history";
 import { type Node, type NodeType, type ResolvedPos, Slice } from "@milkdown/kit/prose/model";
 import {
@@ -14,12 +16,13 @@ import { Mapping, ReplaceStep } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { listItemKeymap } from "@milkdown/preset-commonmark";
-import { liftListItem, sinkListItem } from "@milkdown/prose/schema-list";
-import { yUndoPluginKey } from "y-prosemirror";
+import { liftListItem, sinkListItem, splitListItem } from "@milkdown/prose/schema-list";
 import { maxBlockNesting } from "./block-nesting";
 import { armListTabExit, armsListTabExit, cancelListTabExit, isListTabExit } from "./list-tab-exit";
+import { taskFromBox } from "./outliner-actions";
 import { readThePage } from "./progressive-build";
-import { closeSharedUndoStep } from "./shared-undo";
+import { dispatchListKey, separateUndoStep } from "./shared-undo";
+import { taskEnter } from "./task-enter";
 
 function withoutShortcut(shortcuts: string | string[], key: string): string | string[] {
   if (typeof shortcuts === "string") return shortcuts === key ? [] : shortcuts;
@@ -255,9 +258,79 @@ function canHandleTab(view: EditorView, event: KeyboardEvent): boolean {
   );
 }
 
+/**
+ * Enter's input rules, such as a code fence typed before the caret, which Milkdown's input rules
+ * plugin runs ahead of every keymap (`customInputRules`). The plugin dispatches on the view it is
+ * given, so it is given one whose `dispatch` is the command's.
+ */
+function enterInputRules(event: KeyboardEvent): Command {
+  return (state, dispatch, view) => {
+    const rules = customInputRulesKey.get(state);
+    if (rules === undefined || dispatch === undefined || view === undefined) return false;
+    const ruleView: EditorView = Object.create(view, { dispatch: { value: dispatch } });
+    return rules.props.handleKeyDown?.call(rules, ruleView, event) === true;
+  };
+}
+
+/**
+ * Enter right after a box at the start of a list item's first paragraph: the task the box asks for
+ * where the manifest allows it (`taskFromBox`), as an Undo step of its own in both histories, with
+ * the typing of the box before it and what is typed next after it, as a space typed after the box
+ * makes it (./outliner-actions.ts).
+ */
+const taskOnEnter: Command = (state, dispatch, view) => {
+  const { selection } = state;
+  const at = selection instanceof TextSelection ? selection.$cursor?.pos : undefined;
+  const tr = at === undefined ? null : taskFromBox(state, at);
+  if (tr === null) return false;
+  if (dispatch) {
+    dispatch(closeHistory(tr));
+    if (view) separateUndoStep(view);
+  }
+  return true;
+};
+
+/**
+ * For Enter in a list item, Enter's input rules, the task a box before the caret asks for
+ * (`taskOnEnter`) and then `split`: Enter in a task (`taskEnter`) and the command the commonmark
+ * preset's list item keymap runs (`NextListItem`); for Backspace at an item's start,
+ * `LiftFirstListItem`'s command. Only with no modifier held and when the editor takes the key;
+ * null for any other key, place or state. `listTabPlugin` runs it ahead of the input rules plugin
+ * and that keymap, so that its edit is a list key's own undo step (`dispatchListKey`). Where the
+ * command declines, the keymaps take the key.
+ */
+function listItemKeyCommand(
+  view: EditorView,
+  event: KeyboardEvent,
+  itemType: NodeType,
+  split: Command
+): Command | null {
+  if (event.key !== "Enter" && event.key !== "Backspace") return null;
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return null;
+  if (!editorTakesKey(view, event)) return null;
+  const { selection } = view.state;
+  if (event.key === "Enter") {
+    // A block whose parent is an item, where `splitListItem` acts; Enter elsewhere stays native.
+    const { $from } = selection;
+    const inItem = $from.depth > 0 && $from.node(-1).type === itemType;
+    return inItem ? chainCommands(enterInputRules(event), taskOnEnter, split) : null;
+  }
+  if (!(selection instanceof TextSelection)) return null;
+  const { $cursor } = selection;
+  // The start of the item's first block, which the schema makes a paragraph.
+  const atItemStart =
+    $cursor !== null &&
+    $cursor.parentOffset === 0 &&
+    $cursor.index(-1) === 0 &&
+    $cursor.node(-1).type === itemType;
+  return atItemStart ? joinBackward : null;
+}
+
 export const listTabPlugin = $prose((ctx) => {
   const itemType = ctx.get(schemaCtx).nodes.list_item;
   const commands = { itemType, sink: sinkListItem(itemType), lift: liftListItem(itemType) };
+  const splitItem = splitListItem(itemType);
+  const split = chainCommands(taskEnter(itemType, splitItem), splitItem);
 
   return new Plugin({
     props: {
@@ -277,6 +350,10 @@ export const listTabPlugin = $prose((ctx) => {
           armListTabExit(view.dom);
           return true;
         }
+        const itemKey = listItemKeyCommand(view, event, itemType, split);
+        if (itemKey !== null) {
+          return itemKey(view.state, (tr) => dispatchListKey(view, tr), view);
+        }
         if (!canHandleTab(view, event)) return false;
         const { state } = view;
         const { selection } = state;
@@ -287,15 +364,10 @@ export const listTabPlugin = $prose((ctx) => {
         if (!tr) return false;
         if (!tr.docChanged) return true;
         // A description is imported just before the first edit. Never merge that import or
-        // another list key into this key's undo step, in either of the editor's undo managers.
-        // A document's shared manager ignores `stopCapturing` outside an undo, and
-        // `closeSharedUndoStep` closes its step instead (./shared-undo.ts).
-        const undo = yUndoPluginKey.getState(state)?.undoManager;
-        undo?.stopCapturing();
-        closeSharedUndoStep(view);
-        view.dispatch(closeHistory(tr));
-        undo?.stopCapturing();
-        closeSharedUndoStep(view);
+        // another list key into this key's undo step, in either of the editor's undo managers:
+        // `closeHistory` closes the local step, and `dispatchListKey` the shared one
+        // (./shared-undo.ts).
+        dispatchListKey(view, closeHistory(tr));
         return true;
       },
     },

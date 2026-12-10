@@ -1,17 +1,6 @@
-import { schemaCtx } from "@milkdown/core";
 import { chainCommands } from "@milkdown/kit/prose/commands";
 import type { Node, NodeType, ResolvedPos } from "@milkdown/kit/prose/model";
 import type { Command } from "@milkdown/kit/prose/state";
-import { $shortcut } from "@milkdown/kit/utils";
-import { splitListItem } from "@milkdown/prose/schema-list";
-
-/**
- * The priority of this module's Enter binding: one above 50, the default that every other binding
- * of Enter in the editor's keymap holds (the commonmark preset's `NextListItem`, the gfm preset's
- * `ExitTable` and the base keymap's), so the keymap offers Enter to it first and to the others in
- * their own order after it.
- */
-const AHEAD_OF_THE_PRESETS_ENTER = 51;
 
 /** The item's one block is a paragraph with nothing in it. */
 function holdsNothing(item: Node): boolean {
@@ -38,8 +27,8 @@ function itemAround($pos: ResolvedPos, itemType: NodeType): Node | undefined {
  * something: the caret stood at the start of the item's words, or on its empty first line above
  * its sublist, so the split moved them down, and the emptied item above gets the empty box.
  *
- * It declines, leaving Enter to the preset's binding, in any item but a checked task, where the
- * preset's split copies no wrong box: an unchecked task's next item is unchecked and a plain
+ * It declines, leaving Enter to `split` itself, in any item but a checked task, where the
+ * split copies no wrong box: an unchecked task's next item is unchecked and a plain
  * item's is plain. It declines in an empty last block of its item too, which `splitListItem`
  * does not split: there it lifts the item out of a nested list, or declines itself, and
  * `liftEmptyTask` takes the lift of an empty task.
@@ -79,7 +68,7 @@ function splitCheckedTask(itemType: NodeType, split: Command): Command {
  * where Shift-Tab, which moves the item itself, keeps it a task. The box is unchecked whether the
  * emptied task was checked or not, as the box of each new item Enter makes after a task is.
  *
- * It declines, leaving Enter to the preset's binding, in any item but a task, whose lift makes the
+ * It declines, leaving Enter to `split` itself, in any item but a task, whose lift makes the
  * plain item it was, and in a task that holds anything but its one empty paragraph. It declines
  * where `splitListItem` lifts nothing too: in an item whose list stands in no other item, or one
  * that does not end its list.
@@ -106,20 +95,12 @@ function liftEmptyTask(itemType: NodeType, split: Command): Command {
 }
 
 /**
- * Enter in a task item: `splitCheckedTask`, then `liftEmptyTask`, both with one `splitListItem`,
- * in the editor's keymap ahead of the preset's own binding. Milkdown builds every keymap into one
- * ProseMirror plugin, which it puts after the ProseMirror plugins of each Milkdown plugin the
- * editor uses, and after its input rules plugin, whose `handleKeyDown` runs the input rules on
- * Enter. A binding there keeps that order, where a `handleKeyDown` of a plugin the editor uses
- * would take Enter before those input rules. And every path that offers a key to the
- * `handleKeyDown` props reaches it: a desktop keydown, and the Android and iOS paths
- * `./caret-before-enter.ts` names.
+ * Enter in a task item: `splitCheckedTask`, then `liftEmptyTask`, both with `split`, the
+ * `splitListItem` of `itemType`. It declines in any other item, where `split` itself acts. The
+ * list keys run it ahead of `split` for Enter in a list item (`listTabPlugin` in ./list-tab.ts),
+ * after Enter's input rules, so its edit is a list key's own undo step on every path that offers
+ * a key to the `handleKeyDown` props.
  */
-export const taskEnterKeymap = $shortcut((ctx) => {
-  const itemType = ctx.get(schemaCtx).nodes.list_item;
-  const split = splitListItem(itemType);
-  const command = chainCommands(splitCheckedTask(itemType, split), liftEmptyTask(itemType, split));
-  return {
-    Enter: { key: "Enter", onRun: () => command, priority: AHEAD_OF_THE_PRESETS_ENTER },
-  };
-});
+export function taskEnter(itemType: NodeType, split: Command): Command {
+  return chainCommands(splitCheckedTask(itemType, split), liftEmptyTask(itemType, split));
+}

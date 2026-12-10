@@ -31,9 +31,10 @@ function emptyAndPlaceIn(view: EditorView, words: string): void {
   placeCaret(view, start);
 }
 
-/** The ways a key reaches the Enter binding: a desktop keydown through ProseMirror's own
- *  listener, and a call of the `handleKeyDown` props alone, which Milkdown's input rules plugin
- *  makes on Android Chrome and prosemirror-view's `readDOMChange` makes on iOS. */
+/** The ways a key reaches the list keys' Enter (`listTabPlugin`'s `handleKeyDown`): a desktop
+ *  keydown through ProseMirror's own listener, and a call of the `handleKeyDown` props alone,
+ *  which Milkdown's input rules plugin makes on Android Chrome and prosemirror-view's
+ *  `readDOMChange` makes on iOS. */
 const ENTERS = {
   keydown: ({ view }: MarksEditor) => pressKey(view, "Enter"),
   "handleKeyDown props": ({ press }: MarksEditor) => press("Enter"),
