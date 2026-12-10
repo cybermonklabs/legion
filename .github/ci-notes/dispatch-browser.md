@@ -104,7 +104,7 @@ The browser step's bound is then what the job's ceiling leaves, in whole minutes
   embedder         3 s        47 s     94 s                2 min      3   1,086 s, 18 min 6 s         19
   visual           2 s        45 s    183 s                4 min      4     944 s, 15 min 44 s        15, 44 s short
 
-The set-up and data-build maxima are over that job's own legs in that run (six shard legs, four alone legs, one of each other job), read from the jobs API; the browser step's longest is the most over that run, an earlier run of the same jobs, 40 green merge-group runs of main (72 alone legs at most 64 s, 18 embedder runs at most 94 s, 18 visual runs at most 130 s) and the runs its own section reads, including the layout rows' 1,350 s shard step of #6684's full-lane run 47590437822.
+The set-up and data-build maxima are over that job's own legs in that run (six shard legs, four alone legs, one of each other job), read from the jobs API; the browser step's longest is the most over that run, an earlier run of the same jobs, 40 green merge-group runs of main (72 alone legs at most 64 s, 18 embedder runs at most 94 s, 18 visual runs at most 130 s) and the runs its own section reads, including the layout rows' 1,350 s shard step of full-lane run 47590437822.
 Each job sum is the sum its own section writes, with the browser step's bound replaced by the one above and the two Bazel steps added at their maxima; each job's head comment writes it out.
 The alone row is chromium-alone's, whose browser step also runs `conversation-large.e2e.ts`: its 176 s on run 47943619221 ([the alone job's budget](#alone-budget)); the other legs' bound stays 3 minutes, from 141 s.
 The multiprocess job's browser step runs the two-builds rows, the dashboard rows and the sign-in row in one target (//packages/dispatch:e2e_multiprocess), so its longest is the sum of the three steps' longest in the sections below: 216 s (the two-builds rows' pod figure with the retention rolls), 202 s and 13 s, 431 s.
@@ -113,12 +113,12 @@ The multiprocess and embedder steps pass HOME too: the Chromium their jobs' inst
 Its bound is 10 minutes, which its ceiling of 33 leaves, under the 11 those sections derive; the job sum counts the fetch, the two downloads, the retention, the install and the connections steps at their budgets (2 + 2 + 2 + 3 + 4 + 2 min) and the steps without a budget at 280 s, as its section counts them.
 The shard, alone and visual jobs do not fit.
 The shard job's browser step has 34 minutes, not the 33 the ceiling leaves: 33 minutes, 1,980 s, are under the 2,000 s that main's legs alone give its guard (a p90 leg on the slowest runner seen, under a table up to a week old), so they would cut such a leg.
-It stays under the 38 minutes its own section derives with #6684's layout rows, since no change raises a ceiling, and 26 minutes (the longest plus 15 per cent) is under it.
+It stays under the 38 minutes its own section derives with the layout rows of `packages/dispatch/e2e/layout-rule.stub.e2e.ts`, since no change raises a ceiling, and 26 minutes (the longest plus 15 per cent) is under it.
 Every other bound in the alone and visual jobs is a download attempt at the rule's two-minute floor (their first attempts took 7 s and 3 s at most in main's runs above, the second never ran), and the rest of each sum is the measured maxima its section counts.
 So their ceilings stay 56, 18 and 15 minutes, 9 s, 115 s and 44 s below their sums, since no change raises a ceiling.
 The shard legs pass `LC_ALL` and `LANG` through `--test_env`: they are the image's C.UTF-8, which Bazel's test environment drops, and Chromium on Linux turns a download's name into a file name in the locale's own encoding, so in the C locale a name outside ASCII cannot be one and the file saves as `download` (net/base/filename_util_internal.cc, FilePathToString16, through base's SysNativeMBToWide).
 The suite script reads the placed binaries under GITHUB_WORKSPACE, writes its reports under RUNNER_TEMP, where the steps after the browser step read them, and runs the image's browsers from its PLAYWRIGHT_BROWSERS_PATH, so the legs pass those too.
-The shard job's step has a 34-minute hang guard; under it the legs ran 670 to 1,048 s in the runs above, and main's 72 legs of its section's census 627 to 1,068 s, and #6684's layout rows ran it 793 to 1,350 s (run 47590437822).
+The shard job's step has a 34-minute hang guard; under it the legs ran 670 to 1,048 s in the runs above, and main's 72 legs of its section's census 627 to 1,068 s, and a full-lane run with the layout rows 793 to 1,350 s (run 47590437822).
 The shard job's pull-request lane runs a second browser step after its own, the reference rows' ([the third lane's section](#the-third-lane-references)), and carries 14 minutes for its own, less than the 30 the job's 56 leave beside that step's 3, so that a hung leg ends sooner: 14 minutes hold the lane's own rows more than four times over (below), and only the full lane's longer rows need more.
 The lane's own rows took 155 s at most over 18 legs (155 x 1.15 = 178 s, 3 min), and the reference rows' step 92 s (92 x 1.15 = 106 s, 2 min; the hang guard from the runners' spread, 1.75 x the p90 of 90 s x 1.115, is 176 s, 3 min).
 Those two steps and the 17 s of steps that upload the second run's output give the lane the sum 840 + 180 + 480 + 503 + 4 + 59 + 180 + 120 = 2,366 s, 39 min 26 s, under the same ceiling of 56; the full lane's sum is 3,369 s.
@@ -852,8 +852,8 @@ The step's budget is `timeout-minutes: 34`, a hang guard: [the Bazel steps' sect
 cent of this file's head, because on this step that rule made the limit a verdict on the
 runner: the 11 minutes it gave cut shard (4) of run 44985914477 (job 137096923636) with 401 rows
 passed and none failed, on a machine that ran them slower than another of the same minute.
-How the guard is read (main's newest full-lane six-leg runs, read on 2026-12-05, and
-#6684's layout rows):
+How the guard is read (main's newest full-lane six-leg runs, read on 2026-12-05, and a full-lane
+run with the layout rows of `packages/dispatch/e2e/layout-rule.stub.e2e.ts`):
 
 - The legs: the census rule of
   [the shell-rule section](#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget), read
@@ -907,9 +907,9 @@ How the guard is read (main's newest full-lane six-leg runs, read on 2026-12-05,
   main's 17 runs the 2026-11-28 table was read from gives the 10,623 s this section named then,
   so the lane grew 1.83 times in about a week. Each leg's placement line put these runs at
   18,204 s and 18,226 s by the table read 2026-12-03T13:36Z.
-- The growth: 1.14, from #6684's layout rows (`packages/dispatch/e2e/layout-rule.stub.e2e.ts`'s
-  widths to 3840 px and its Details pairs). Run 47590437822 of ci.yaml, #6684's full-lane run at
-  `39cc4275` (2026-12-06), held 22,187 s of shard-lane row time over 2,998 rows by the same sum,
+- The growth: 1.14, from the layout rows (`packages/dispatch/e2e/layout-rule.stub.e2e.ts`'s
+  widths to 3840 px and its equal-frame pairs). Run 47590437822 of ci.yaml, a full-lane run with
+  those rows at `39cc4275` (2026-12-06), held 22,187 s of shard-lane row time over 2,998 rows by the same sum,
   against the 19,462 s median above (the same sum reads that census's runs 47506628300 and
   47510869649 at 20,217 s and 17,235 s, as above). A leg's step is 18.7 s plus a part that grows
   with its row time ("Measured, not rescaled", below), so the p90 leg at that size is
@@ -982,13 +982,12 @@ log says which.
 The suite grows, and the guard with it: the full lane's row time went from 6,792 s on 2026-11-22
 to a median 9,086 s on 2026-11-26, and its shard projects' row time to a median 10,623 s over
 main's 17 full-lane runs of 2026-11-27 and 2026-11-28, then 19,462 s over the 12 runs of
-2026-12-05 above, and 22,187 s in #6684's run. Read the guard again, from measured six-leg legs,
+2026-12-05 above, and 22,187 s in the run with the layout rows. Read the guard again, from measured six-leg legs,
 once that row time passes about 22,240 s, the size at which the p90 leg reaches 1,168.5 s
 (2,280 s / (1.75 x 1.115)): 19,462 x (1,168.5 - 18.7) / (1,025 - 18.7). The 18.7 s a leg's step
 takes besides its rows is the intercept of the 2026-11-26 fit, `18.7 s + 0.2610 x row time`, in
-"Measured, not rescaled" above. Rounding 2,275 s up to 2,280 s leaves 0.2 per cent, and #6684's
-run is already within 50 s of that next-read point, so that read is near: once #6684's rows are
-on main, read the guard again from main's own legs.
+"Measured, not rescaled" above. Rounding 2,275 s up to 2,280 s leaves 0.2 per cent, and the run
+with the layout rows is already within 50 s of that next-read point, so that read is near.
 
 The week is what the guard holds, so each leg says when its table is past it: below its
 placement line it prints a `::warning::` when e2e/shard-weights.json was read more than 7 days

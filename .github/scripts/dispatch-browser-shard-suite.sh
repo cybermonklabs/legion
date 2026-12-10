@@ -20,14 +20,14 @@
 # <connections> is the connection limit each stack's Postgres must allow, which the binaries job
 # reads and hands on as `${{ needs.binaries.outputs.connections }}`, because this job's container
 # has no Go to compute it with; it becomes DISPATCH_E2E_PG_CONNECTIONS below.
-# <legs> is how many legs the shard job runs, its `${{ strategy.job-total }}`: the `--shard`
-# denominator below. The job's matrix is the one place the count is written, and this argument
-# is how it reaches Playwright
+# <legs> is how many legs the shard job runs: the `--shard` denominator below. The shard job's
+# matrix and `_SHARDS` in packages/dispatch/BUILD.bazel both write it and must agree, and this
+# argument is how it reaches Playwright
 # (.github/ci-notes/dispatch-browser.md#where-the-leg-count-is-written-and-how-it-was-chosen).
 #
-# All four are arguments rather than keys of the step's `env:`, for the reason
-# .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
-# gives.
+# All four are arguments that the shard targets in packages/dispatch/BUILD.bazel
+# (`e2e_<lane>_shard_<n>`) pass, the connection limit through Bazel's `--test_env`
+# (.github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget).
 #
 # The step keeps its own `timeout-minutes` and its working directory, packages/dispatch, which
 # is the root the Playwright config path and the reporter path below are read from.
