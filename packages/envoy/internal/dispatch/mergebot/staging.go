@@ -216,24 +216,32 @@ func stagingRequest(s Staging) conflicts.StageRequest {
 	return req
 }
 func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, cache *causeCache) (bool, error) {
-	stall := stagingStallReason(s, dbNow)
+	moved, err := b.tryStagingTransition(ctx, s, dbNow, cache)
+	if moved {
+		return moved, err
+	}
+	if reason := stagingStallReason(s, dbNow); reason != "" {
+		if err != nil {
+			b.log().Warn("dispatch: merge bot: transition could not move before ending stalled staging", "repo", s.Repo, "error", err)
+		}
+		n, run := stagingPushPosition(s.Pushes)
+		return b.Stagings.EndStalledStaging(ctx, s.Repo, s.ID, n, run, reason)
+	}
+	return false, err
+}
+
+// A deadline never discards an available build, push, observation or verdict.
+func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Time, cache *causeCache) (bool, error) {
 	group, found, err := b.Store.LastGroup(ctx, s.Repo)
-	if err != nil && stall == "" {
+	if err != nil {
 		return false, err
 	}
-	if err != nil {
-		b.log().Warn("dispatch: merge bot: read readiness before ending stalled staging", "repo", s.Repo, "error", err)
-	}
-	if err == nil && found && slices.ContainsFunc(group.LeftOut, func(left LeftOut) bool {
+	if found && slices.ContainsFunc(group.LeftOut, func(left LeftOut) bool {
 		return (left.Reason == LeftOutHeld || left.Reason == LeftOutDraft) && slices.ContainsFunc(s.Members, func(m Member) bool { return m.Number == left.Number })
 	}) {
 		n, run := stagingPushPosition(s.Pushes)
 		// No staging-cancel writer exists. Ignore this run's eventual result.
 		return b.Stagings.EndStaging(ctx, s.Repo, s.ID, n, run, StagingNotReady, nil, nil)
-	}
-	if stall != "" {
-		n, run := stagingPushPosition(s.Pushes)
-		return b.Stagings.EndStalledStaging(ctx, s.Repo, s.ID, n, run, stall)
 	}
 	if s.SHA == "" {
 		token, err := b.Tokens.ContentsWriteToken(ctx, s.Repo)
