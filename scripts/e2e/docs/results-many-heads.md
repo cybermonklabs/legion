@@ -95,7 +95,7 @@ It also answers a pull request's commits for a pull request whose fixture names 
 
 The run keeps `verification-results.sh`'s isolation.
 It drops every inherited `DISPATCH_*`, `ENVOY_*`, `NATS_*` and `FAKE_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything.
-Each stack gets a NATS of its own, the fake Envoy, the fake GitHub, the server under `env -i` with an agent token minted for the run and a throwaway RSA App key, and the proxy.
+Each stack gets a NATS of its own, the fake Envoy, the fake GitHub, the server with only the settings it names, given through its environment (`start_with_settings`), with an agent token minted for the run and a throwaway RSA App key, and the proxy.
 No credential is printed or written.
 
 Every cell starts cold: the cell's database is dropped and copied again from the seeded one (`CREATE DATABASE … TEMPLATE`), and a new NATS, fakes, server and proxy start for it, so no cell takes another's claims, branch answers or learned heads.

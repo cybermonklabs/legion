@@ -294,8 +294,10 @@ start_stack() {
   fi
   # The server gets this environment and nothing else, as verification-results.sh starts it: the
   # dev sign-in, an insecure cookie, the agent token minted for the run, and a throwaway App key
-  # beside a fake client id, so every GitHub call it makes reaches the fake GitHub.
-  start_process dispatch env -i \
+  # beside a fake client id, so every GitHub call it makes reaches the fake GitHub. The settings
+  # reach it through the environment (start_with_settings), so the database password, the agent
+  # token and the App key are in no process's arguments, which every user of the machine reads.
+  start_with_settings dispatch \
     PATH="$PATH" \
     TMPDIR="$dir/tmp" \
     HOME=/nonexistent \
@@ -318,7 +320,7 @@ start_stack() {
     ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token" \
     ENVOY_URL="http://127.0.0.1:$envoy_port" \
     NATS_URLS="$nats_url" \
-    "$server"
+    -- "$server"
   await_start dispatch "$dispatch_pid" 120 "envoy-dispatch to answer /healthz" \
     curl -fsS --max-time 2 "$dispatch_url/healthz"
   RESULTS_MANY_HEADS_PROXY_PORT=$proxy_port RESULTS_MANY_HEADS_PROXY_UPSTREAM=$dispatch_url \
