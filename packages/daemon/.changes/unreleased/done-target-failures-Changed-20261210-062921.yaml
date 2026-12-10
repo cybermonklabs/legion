@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A testing or review step that fails a task that is done no longer returns it or waits for it: the done task keeps its state and the verdicts it was done with, and Legion records the failure as a reported defect of the issue, naming the task, the step and run that read it, the head read and the report. A report that fails only done tasks counts as a pass of its step, a review's as its approval would, its own verdict and review stay on the step's record, and the next step's start says why the step passed; a report that also fails unfinished tasks returns only those. Each read records one defect of each done task it failed, however often the report is replayed. A completion whose commit is not the full 40-character commit is refused `DEFECT_HEAD_REQUIRED`, since the defect records that commit; where the issue already holds the most open reported defects it may hold, the completion is refused `DEFECT_LIMIT_REACHED`. Either refusal records nothing, and the same completion applies once it names the full commit or a defect is withdrawn (contract entry 20261210062921).
+time: 2026-12-10T06:29:21Z
+custom:
+    Issue: done-target-failures

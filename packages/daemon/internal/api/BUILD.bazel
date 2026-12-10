@@ -68,6 +68,7 @@ go_library(
         "contract_20261207143754_reviewer-no-auto-maintenance.go",
         "contract_20261209015059_step-run-waits.go",
         "contract_20261210033803_plan-attestation-refusals.go",
+        "contract_20261210062921_done-target-failures.go",
         "contracts.go",
         "controller.go",
         "credentials.go",

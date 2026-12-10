@@ -1599,7 +1599,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	}
 	lateAttestation := current && intake.LateAttestationReport(s.plan, s.walk.Task, s.walk.Place.Position, row, entry, fact.Commit)
 	correctedAttestation := current && intake.CorrectedAttestationReport(s.plan, s.walk.Task, s.walk.Place.Position, row, fact)
-	attestations, attestationRefusal := completionAttestations(s, row, entry, fact, current)
+	read, attestationRefusal := completionAttestations(s, row, entry, fact, current)
 	if attestationRefusal != nil {
 		return intake.Result{Refusal: attestationRefusal, Unspent: true}, nil
 	}
@@ -1633,17 +1633,35 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	found := e.reviewRound(at, row, pr)
 	row.Claim, row.HandoffCommit, row.Verdict, row.Summary, row.CompletedAt = fact.Claim, fact.Commit, fact.Verdict, fact.Summary, e.now()
 	row.HandoffRecord, row.HandoffVersion = fact.HandoffRecord, fact.HandoffVersion
-	if current && e.technicalReviewReadOwed(*issue, at, row, pr) {
+	if current && !read.passes() && e.technicalReviewReadOwed(*issue, at, row, pr) {
 		decision := reviewDecisionCopy(row.Decision)
 		decision.DeferredStuck = &record.DeferredReviewStuck{Repo: pr.Repo, Number: pr.Number, Head: pr.HeadSHA,
 			HandoffRecord: row.HandoffRecord, HandoffVersion: row.HandoffVersion}
 		row.Decision = &decision
 	}
+	// A read that failed a done task leaves that task its verdicts and records the failure as a
+	// defect of the issue (R7), before it writes anything else. Where that record is refused (a
+	// commit that is no full one, DEFECT_HEAD_REQUIRED, or the issue's bound of open reported
+	// defects, DEFECT_LIMIT_REACHED), the completion records nothing and stays unspent, so the same
+	// report applies once it names the full commit or there is room. The record can write the issue
+	// (putDefects), which the moves below then read.
+	if len(read.doneFailed) > 0 {
+		task, _ := s.plan.TaskOf(s.walk.Task)
+		failures := doneFailures(*issue, s.plan, task, fact.Role, entry, fact.Commit, read.doneFailed, row)
+		refusal, err := e.recordDoneFailures(ctx, tx, &s, failures)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if refusal != nil {
+			return intake.Result{Refusal: refusal, Unspent: true}, nil
+		}
+		view = s.issue
+	}
 	if err := e.store.PutPhase(ctx, tx, row); err != nil {
 		return intake.Result{}, err
 	}
 	if current && s.walk.TaskAttestations {
-		if err := e.keepCompletionAttestations(ctx, tx, s, fact, attestations); err != nil {
+		if err := e.keepCompletionAttestations(ctx, tx, s, fact, read.evidence); err != nil {
 			return intake.Result{}, err
 		}
 		if s.plan, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
@@ -1675,6 +1693,15 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	}
 	if lateAttestation {
 		return intake.Result{}, e.deliverLateAttestationReport(ctx, tx, s, row, ref)
+	}
+	// A report that failed done tasks alone counts as a pass of its step (R7), a review's as its
+	// round's approval would, though no review approved it: the row keeps the report's own verdict
+	// and decision, no task returns, and the next step's start says why the step passed
+	// (doneOnlyPassReason).
+	if read.passes() {
+		task, _ := s.plan.TaskOf(s.walk.Task)
+		return intake.Result{}, e.transition(ctx, tx, s, passTrigger(s.walk), record.TaskPlace{}, row, pr,
+			doneOnlyPassReason(task, fact.Role, read.doneFailed))
 	}
 	switch at {
 	case phase.Planning:

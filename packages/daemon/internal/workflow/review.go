@@ -1671,9 +1671,13 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 			return false, err
 		}
 		if s.plan != nil && s.plan.TaskAttestations && !s.plan.Implements(s.walk.Task) {
-			ready, err := e.rejectedAttestation(ctx, tx, s, row)
-			if err != nil || !ready {
+			outcome, failures, err := e.rejectedAttestation(ctx, tx, s, row)
+			if err != nil || outcome == rejectionWaits {
 				return false, err
+			}
+			// A rejection that fails done tasks alone counts as a pass of its step (R7).
+			if outcome == rejectionPasses {
+				return e.passReviewOfDoneWork(ctx, tx, s, row, pr, failures, by)
 			}
 		}
 		return true, e.transition(ctx, tx, s, TriggerReviewRejected, record.TaskPlace{}, row, pr, row.Decision.Body)

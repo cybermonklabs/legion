@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -16,52 +17,75 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// completionRead is what a completion's read of its attested inputs records (completionAttestations):
+// the evidence of each input that is not done, and each done input the read failed. A done task
+// keeps the verdicts it was done with, so the read writes no evidence of it, and its failure is a
+// defect of the issue that Legion records (doneFailures), never a return of the task (R7).
+type completionRead struct {
+	evidence   []record.Attestation
+	doneFailed []string
+}
+
+// passes says whether the read failed done tasks alone: such a report counts as a pass of its step
+// (R7), and the defects of its done tasks are all it leaves of the failure.
+func (r completionRead) passes() bool {
+	return len(r.doneFailed) > 0 && !slices.ContainsFunc(r.evidence, func(a record.Attestation) bool { return a.Verdict == "fail" })
+}
+
 // completionAttestations validates the complete read before handoff writes anything. The proof
 // is produced by the route's GitHub read, and is fenced against this transaction's source heads,
-// step, entry and join attempt. An unchanged joined read needs no second network operation.
-func completionAttestations(s TaskScope, row record.PhaseRow, run record.Run, fact intake.HandoffComplete, current bool) ([]record.Attestation, *intake.Refusal) {
+// step, entry and join attempt. An unchanged joined read needs no second network operation. The
+// fences hold for every input, a done one among them; only the evidence of an input that is not
+// done is written, and a done input the read failed is answered apart (completionRead).
+func completionAttestations(s TaskScope, row record.PhaseRow, run record.Run, fact intake.HandoffComplete, current bool) (completionRead, *intake.Refusal) {
 	if !current || s.plan == nil || !s.plan.TaskAttestations || s.walk.Place.Kind != record.PlaceStep {
 		if len(fact.FailedTasks) > 0 {
-			return nil, refused("FAILED_TASKS_UNEXPECTED", "this completion attests no current inputs; nothing was recorded").Refusal
+			return completionRead{}, refused("FAILED_TASKS_UNEXPECTED", "this completion attests no current inputs; nothing was recorded").Refusal
 		}
-		return nil, nil
+		return completionRead{}, nil
 	}
 	w := s.walk
 	inputs := s.plan.AttestedInputs(w.Task, w.Place.Position)
 	fails := fact.Verdict == "fail" || fact.Role == claim.RoleReviewer && (len(fact.FailedTasks) > 0 || row.Decision != nil && row.Decision.State == "changes_requested")
 	failed, refusal := intake.AttestationReport(s.plan, w.Task, w.Place.Position, fact.FailedTasks, fails)
 	if refusal != nil {
-		return nil, refusal
+		return completionRead{}, refusal
 	}
 	if fact.Role == claim.RoleReviewer && len(failed) > 0 && row.Decision != nil && row.Decision.State == "approved" {
-		return nil, refused("FAILED_TASKS_NEED_REJECTION", "an approval cannot report failed implementation inputs; nothing was recorded").Refusal
+		return completionRead{}, refused("FAILED_TASKS_NEED_REJECTION", "an approval cannot report failed implementation inputs; nothing was recorded").Refusal
 	}
 	step, _ := record.StepAt(w.Steps, w.Place)
 	if len(inputs) == 0 && step.Type != plan.TypeImplementation {
-		return nil, nil
+		return completionRead{}, nil
 	}
 	if intake.LateAttestationReport(s.plan, w.Task, w.Place.Position, row, run, fact.Commit) {
-		return nil, nil
+		return completionRead{}, nil
 	}
 	if w.Wait != record.StepWaitNone {
-		return nil, refused("ATTESTATION_WAITING", "This step waits for its inputs or its gate. Nothing was recorded.").Refusal
+		return completionRead{}, refused("ATTESTATION_WAITING", "This step waits for its inputs or its gate. Nothing was recorded.").Refusal
 	}
 	task, _ := s.plan.TaskOf(w.Task)
 	expected, ready := s.plan.CompletionInputs(w.Task, w.Place.Position)
 	if !ready {
-		return nil, refused("ATTESTATION_INPUT_RUNNING", "An implementation input has not passed at a recorded head. Nothing was recorded.").Refusal
+		return completionRead{}, refused("ATTESTATION_INPUT_RUNNING", "An implementation input has not passed at a recorded head. Nothing was recorded.").Refusal
 	}
 	proof := fact.AttestationRead
 	if proof != nil && (proof.Task != w.Task || proof.Position != w.Place.Position || proof.Entry != run.Entry.Entry || proof.Entry != fact.Entry || proof.Attempt != w.JoinAttempt || proof.Head != fact.Commit || !maps.Equal(proof.Inputs, expected)) {
-		return nil, refused("ATTESTATION_STALE_READ", "the ancestry read belongs to another entry, attempt or source head; nothing was recorded").Refusal
+		return completionRead{}, refused("ATTESTATION_STALE_READ", "the ancestry read belongs to another entry, attempt or source head; nothing was recorded").Refusal
 	}
 	for id, source := range expected {
 		if fact.Commit == "" || !(fact.Commit == source || task.JoinedHead == fact.Commit && task.JoinedInputs[id] == source || proof != nil) {
-			return nil, refused("ATTESTATION_OLD_HEAD", fmt.Sprintf("read head %s has no proof that it contains task %s at %s; nothing was recorded", fact.Commit, id, source)).Refusal
+			return completionRead{}, refused("ATTESTATION_OLD_HEAD", fmt.Sprintf("read head %s has no proof that it contains task %s at %s; nothing was recorded", fact.Commit, id, source)).Refusal
 		}
 	}
-	result := make([]record.Attestation, 0, len(inputs))
+	result := completionRead{evidence: make([]record.Attestation, 0, len(inputs))}
 	for _, id := range inputs {
+		if taskIsDone(s.plan, id) {
+			if slices.Contains(failed, id) {
+				result.doneFailed = append(result.doneFailed, id)
+			}
+			continue
+		}
 		verdict := "pass"
 		if fact.Role == claim.RoleReviewer && !fails {
 			verdict = "read"
@@ -69,11 +93,19 @@ func completionAttestations(s TaskScope, row record.PhaseRow, run record.Run, fa
 		if slices.Contains(failed, id) {
 			verdict = "fail"
 		}
-		result = append(result, record.Attestation{Issue: s.issue.Key, Generation: s.issue.Generation, Task: id, Attester: w.Task,
+		result.evidence = append(result.evidence, record.Attestation{Issue: s.issue.Key, Generation: s.issue.Generation, Task: id, Attester: w.Task,
 			Position: w.Place.Position, Entry: run.Entry.Entry, Attempt: w.JoinAttempt, SourceHead: expected[id], ReadHead: fact.Commit,
 			Verdict: verdict, Report: fact.HandoffRecord})
 	}
 	return result, nil
+}
+
+// taskIsDone says whether task id of stored is done: it keeps the verdicts it was done with, so no
+// later read writes its evidence, and a read that fails it records a defect of the issue rather
+// than returning it (R7).
+func taskIsDone(stored *record.StoredPlan, id string) bool {
+	task, _ := stored.TaskOf(id)
+	return task.State == record.TaskDone
 }
 
 func (e *Engine) keepCompletionAttestations(ctx context.Context, tx pgx.Tx, s TaskScope, fact intake.HandoffComplete, evidence []record.Attestation) error {
@@ -236,6 +268,7 @@ func (e *Engine) finishAttested(ctx context.Context, tx pgx.Tx, issue record.Iss
 // approveAttestation records the final reviewer evidence before transition can open the sink's
 // gate. A review of another head is not a read of the joined inputs, even if GitHub moves its
 // commit_id. A route-time comparison may prove a changed read, but only on this entry/attempt.
+// A done input keeps the evidence it was done with, so the approval neither needs nor writes it.
 func (e *Engine) approveAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow) (bool, error) {
 	inputs := s.plan.AttestedInputs(s.walk.Task, s.walk.Place.Position)
 	if len(inputs) == 0 {
@@ -258,6 +291,9 @@ func (e *Engine) approveAttestation(ctx context.Context, tx pgx.Tx, s TaskScope,
 	task, _ := s.plan.TaskOf(s.walk.Task)
 	var approvals []record.Attestation
 	for _, id := range inputs {
+		if taskIsDone(s.plan, id) {
+			continue
+		}
 		input, _ := s.plan.TaskOf(id)
 		head := row.Decision.Head
 		a, read := evidenceOf(evidence, id, task.Task, task.Place.Position)
@@ -505,7 +541,8 @@ func (e *Engine) settleAttestations(ctx context.Context, tx pgx.Tx, keys []strin
 			if record.StartHeldByChildren(*issue, stored, task.Task, s.walk.placePhase()) {
 				continue
 			}
-			row, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, s.walk.endingRole(s.walk.placePhase()))
+			role := s.walk.endingRole(s.walk.placePhase())
+			row, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, role)
 			if err != nil {
 				return err
 			}
@@ -516,7 +553,18 @@ func (e *Engine) settleAttestations(ctx context.Context, tx pgx.Tx, keys []strin
 				continue
 			}
 			rejected := row.Verdict == "fail" || row.Decision != nil && row.Decision.State == "changes_requested"
-			if !stored.Implements(task.Task) && (rejected || !joinedCurrent(stored, task)) {
+			// A report that failed done tasks alone passed its step and returned nothing (R7): it
+			// waits here for the merge's barrier as any pass does, its raw failure and an
+			// undecided or rejected round notwithstanding.
+			passedOnDone := false
+			if rejected || role == claim.RoleReviewer {
+				done, err := e.passedOnDoneWork(ctx, tx, s, role)
+				if err != nil {
+					return err
+				}
+				passedOnDone = len(done) > 0
+			}
+			if !stored.Implements(task.Task) && (rejected && !passedOnDone || !joinedCurrent(stored, task)) {
 				if err := e.rejoinAttester(ctx, tx, *issue, stored, task); err != nil {
 					return err
 				}
@@ -526,7 +574,7 @@ func (e *Engine) settleAttestations(ctx context.Context, tx pgx.Tx, keys []strin
 			if err != nil {
 				return err
 			}
-			if at := s.walk.placePhase(); at == phase.Reviewing && e.reviewRound(at, row, pr).outcome != roundApproved {
+			if at := s.walk.placePhase(); at == phase.Reviewing && !passedOnDone && e.reviewRound(at, row, pr).outcome != roundApproved {
 				continue
 			}
 			if err := e.transition(ctx, tx, s, passTrigger(s.walk), record.TaskPlace{}, row, pr, ""); err != nil {
@@ -569,19 +617,42 @@ func (e *Engine) mergeAttested(ctx context.Context, tx pgx.Tx, s *TaskScope) (bo
 		containsAttestationHeads(stored, task, evidence), err
 }
 
-func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow) (bool, error) {
+// reviewRejection is what a rejected review of an attesting step comes to (rejectedAttestation).
+type reviewRejection int
+
+const (
+	// rejectionWaits moves nothing yet: the review names no failed input, or reads another head,
+	// or its done-only failure waits for the reviewer's completion that reports it.
+	rejectionWaits reviewRejection = iota
+	// rejectionReturns returns each failed input that is not done (returnAttested).
+	rejectionReturns
+	// rejectionPasses passes the step: the review failed done tasks alone (R7). Its failures are
+	// the defects of those done tasks (doneFailures), which recordDoneFailures records where no
+	// defect records them yet.
+	rejectionPasses
+)
+
+// rejectedAttestation reads a review of s's task's attesting step that requested changes, row
+// being its reviewer's row. A failed input that is not done returns (rejectionReturns). A review
+// whose run already failed done tasks alone passed its step (passedOnDoneWork), and passes it
+// again (rejectionPasses), as at the merge's barrier. A review of one input that is done fails it
+// with no return: once the reviewer completed the read, the review passes the step with that
+// failure's defect; before, it waits for the completion, which reports the failure itself
+// (handoff). A review of several inputs that names none asks the reviewer to name them
+// (clarifyAttestationFailure).
+func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow) (reviewRejection, []doneFailure, error) {
 	task, _ := s.plan.TaskOf(s.walk.Task)
 	inputs := s.plan.AttestedInputs(task.Task, task.Place.Position)
 	if len(inputs) == 0 {
-		return true, nil
+		return rejectionReturns, nil, nil
 	}
 	evidence, err := e.store.Attestations(ctx, tx, s.issue.Key, s.issue.Generation)
 	if err != nil {
-		return false, err
+		return rejectionWaits, nil, err
 	}
 	run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
 	if err != nil {
-		return false, err
+		return rejectionWaits, nil, err
 	}
 	failed := failedInputs(s.plan, task, run.Entry.Entry, evidence)
 	if len(failed) > 0 && row.Decision != nil {
@@ -589,28 +660,240 @@ func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope
 			a, _ := evidenceOf(evidence, id, task.Task, task.Place.Position)
 			input, _ := s.plan.TaskOf(id)
 			if a.ReadHead != row.Decision.Head || a.SourceHead != input.PassedHead {
-				return false, nil
+				return rejectionWaits, nil, nil
 			}
 		}
-		return true, nil
+		return rejectionReturns, nil, nil
+	}
+	recorded, err := e.passedOnDoneWork(ctx, tx, s, claim.RoleReviewer)
+	if err != nil {
+		return rejectionWaits, nil, err
+	}
+	if len(recorded) > 0 {
+		// A review's read names the head of its decision, GitHub's full commit, before the head its
+		// completion reported.
+		head := row.HandoffCommit
+		if row.Decision != nil && row.Decision.Head != "" {
+			head = row.Decision.Head
+		}
+		return rejectionPasses, doneFailures(s.issue, s.plan, task, claim.RoleReviewer, run, head, recorded, row), nil
 	}
 	if len(inputs) != 1 || row.Decision == nil {
 		if row.Decision != nil {
 			if err := e.clarifyAttestationFailure(ctx, tx, s, row, inputs); err != nil {
-				return false, err
+				return rejectionWaits, nil, err
 			}
 		}
-		return false, nil
+		return rejectionWaits, nil, nil
 	}
 	input, _ := s.plan.TaskOf(inputs[0])
 	head := row.Decision.Head
 	if input.PassedHead == "" || !(head == input.PassedHead || task.JoinedHead == head && task.JoinedInputs[input.Task] == input.PassedHead) {
-		return false, nil
+		return rejectionWaits, nil, nil
+	}
+	if taskIsDone(s.plan, input.Task) {
+		if !row.Completed() {
+			return rejectionWaits, nil, nil
+		}
+		return rejectionPasses, doneFailures(s.issue, s.plan, task, claim.RoleReviewer, run, head, inputs, row), nil
 	}
 	err = e.store.PutAttestation(ctx, tx, record.Attestation{Issue: s.issue.Key, Generation: s.issue.Generation,
 		Task: input.Task, Attester: task.Task, Position: task.Place.Position, Entry: run.Entry.Entry, Attempt: task.JoinAttempt,
 		SourceHead: input.PassedHead, ReadHead: head, Verdict: "fail", Report: row.HandoffRecord})
-	return err == nil, err
+	if err != nil {
+		return rejectionWaits, nil, err
+	}
+	return rejectionReturns, nil, nil
+}
+
+// passReviewOfDoneWork passes the review step s's task stands at, whose rejection failed done tasks
+// alone (rejectionPasses), as its round's approval would pass it (passTrigger): no review approved
+// it, and its rejection stays on the reviewer's row. It first records failures, the defects of the
+// rejection's done tasks (recordDoneFailures); where that record is refused (the issue's bound of
+// open reported defects, or a head that is no full commit), the step does not pass, nothing of the
+// review is recorded, and the architect is told why (tellDoneFailuresRefused). The move's reason
+// says why the step passed (doneOnlyPassReason). It answers whether the step moved, as
+// settleReview does.
+func (e *Engine) passReviewOfDoneWork(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr *record.PullRequest, failures []doneFailure, by string) (bool, error) {
+	refusal, err := e.recordDoneFailures(ctx, tx, &s, failures)
+	if err != nil {
+		return false, err
+	}
+	if refusal != nil {
+		return false, e.tellDoneFailuresRefused(ctx, tx, s, refusal, by)
+	}
+	task, _ := s.plan.TaskOf(s.walk.Task)
+	targets := make([]string, len(failures))
+	for i, failure := range failures {
+		targets[i] = failure.target
+	}
+	return true, e.transition(ctx, tx, s, passTrigger(s.walk), record.TaskPlace{}, row, pr, doneOnlyPassReason(task, claim.RoleReviewer, targets))
+}
+
+// doneOnlyPassReason is the reason of the move that passes the step task stands at, which role
+// works, on a report that failed done tasks alone, targets (R7): the next step's start names it
+// (record.WaitedStart.StartReason), as does the cause of a hold of that start (heldCause), so the
+// next role reads the raw verdict the step's row keeps as the failure of done tasks it was.
+func doneOnlyPassReason(task record.PlanTask, role claim.Role, targets []string) string {
+	return fmt.Sprintf("Task %s's step %d (the %s) failed only tasks that are done (%s): they keep the verdicts they were done with, so the report counts as a pass of its step (R7), and Legion recorded each failure as a defect of the issue.",
+		task.Task, task.Place.Position, role, strings.Join(targets, ", "))
+}
+
+// tellDoneFailuresRefused tells the architect, once for the reviewer's run and join attempt, in the
+// notice of a stuck review round, that the review of s's task failed done tasks alone and that the
+// record of their defects was refused (refusal, recordDoneFailures): the step waits, recording
+// nothing of the review, until a review of the head decides the round again with that record taken.
+func (e *Engine) tellDoneFailuresRefused(ctx context.Context, tx pgx.Tx, s TaskScope, refusal *intake.Refusal, by string) error {
+	run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+	if err != nil {
+		return err
+	}
+	key := fmt.Sprintf("%s:%d:%s:%d:%d", s.issue.Key, s.issue.Generation, s.walk.Task, run.Entry.Entry, s.walk.JoinAttempt)
+	fresh, err := e.store.MarkProcessed(ctx, tx, "attestation-done-failure-refused", key)
+	if err != nil || !fresh {
+		return err
+	}
+	reason := fmt.Sprintf("the review of task %s fails only tasks that are done, which is a defect of the issue and no return, and the record of that defect was refused (%s): %s The review step passes once that defect is recorded, at the next review of the head that decides its round",
+		s.walk.Task, refusal.Code, refusal.Message)
+	return e.tellStuckReview(ctx, tx, s, round{outcome: roundStuck, reason: reason}, by)
+}
+
+// doneFailure is the defect one read makes of target, a done task it failed: key, the first
+// sentence of its text (doneFailureKey), names the read's run and the task, so a read records one
+// defect of each done task it failed, whichever report of the read, or replay of one, comes first.
+type doneFailure struct {
+	target string
+	key    string
+	defect record.Defect
+}
+
+// doneFailures is the defect of each done task of failed that the read of the step task stands at
+// failed: run is the read's run, which role works, head the head it read and row its report as the
+// step's row holds it, which the defect names (startReport, the review's decision and the handoff
+// record). A done task keeps the verdicts it was done with (R7), so the defect is the whole of the
+// failure: the target, the reading step, role and run, the head read, the head the task was done
+// at, and the report.
+func doneFailures(issue record.Issue, stored *record.StoredPlan, task record.PlanTask, role claim.Role, run record.Run, head string, failed []string, row record.PhaseRow) []doneFailure {
+	// The report is named, not quoted: a review's body has no bound, and close-wait.md renders
+	// every open defect whole.
+	report := startReport(issue, row)
+	if row.Decision != nil && row.Decision.State != "" {
+		report += fmt.Sprintf(" Review: %s at head %s.", row.Decision.State, row.Decision.Head)
+	}
+	if row.HandoffRecord != "" {
+		report += fmt.Sprintf(" Handoff record %s.", row.HandoffRecord)
+	}
+	failures := make([]doneFailure, 0, len(failed))
+	for _, id := range failed {
+		input, _ := stored.TaskOf(id)
+		key := doneFailureKey(task, role, run.Entry.Entry, id)
+		text := fmt.Sprintf("%s It read head %s, and task %s was done at implementation head %s: a done task keeps the verdicts it was done with, so this failure is a defect of the issue, and task %s does not return.%s",
+			key, head, id, input.PassedHead, id, report)
+		failures = append(failures, doneFailure{target: id, key: key, defect: record.Defect{Issue: issue.Key, Generation: issue.Generation,
+			Kind: record.DefectKindDefect, Text: text, Role: role, Head: head}})
+	}
+	return failures
+}
+
+// doneFailureKey is the first sentence of the defect a read of task's step makes of input, a done
+// task it failed: the reading task, step, role, run entry and join attempt, and the input.
+func doneFailureKey(task record.PlanTask, role claim.Role, entry int64, input string) string {
+	return fmt.Sprintf("Task %s's step %d (the %s, run entry %d, join attempt %d) failed task %s, which is done.",
+		task.Task, task.Place.Position, role, entry, task.JoinAttempt, input)
+}
+
+// doneFailureRecorded says whether defects, an issue's defects of every state, hold the defect of
+// generation whose text opens with key (doneFailureKey): a withdrawal or a merged change that
+// carried it ends it, and the read records it no second time.
+func doneFailureRecorded(defects []record.Defect, generation uint64, key string) bool {
+	return slices.ContainsFunc(defects, func(d record.Defect) bool {
+		return d.Kind == record.DefectKindDefect && d.Generation == generation && strings.HasPrefix(d.Text, key)
+	})
+}
+
+// defectHeadForm is the head a reported defect records (the defects table's check, and
+// report_defect's own rule): a full commit id, 40 lowercase hex.
+var defectHeadForm = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// recordDoneFailures records failures as reported defects of s's issue, each that no defect of the
+// issue records already (doneFailureRecorded), through the one path of a reported defect
+// (putDefects: the stored wait close-wait.md renders, and the architect's notice), and reads s's
+// issue again, which that path can write. Legion records them, so no caller's permission to report
+// a defect is asked (defectReport's). It answers a refusal and writes nothing where it records none:
+// DEFECT_HEAD_REQUIRED where the head a failure's read names is no full commit, which a reported
+// defect records (defectHeadForm), and DEFECT_LIMIT_REACHED where the issue's open reported defects
+// leave no room for them (defectLimitRefusal).
+func (e *Engine) recordDoneFailures(ctx context.Context, tx pgx.Tx, s *TaskScope, failures []doneFailure) (*intake.Refusal, error) {
+	if len(failures) == 0 {
+		return nil, nil
+	}
+	defects, err := e.store.Defects(ctx, tx, s.issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	var fresh []record.Defect
+	for _, failure := range failures {
+		if !doneFailureRecorded(defects, s.issue.Generation, failure.key) {
+			fresh = append(fresh, failure.defect)
+		}
+	}
+	if len(fresh) == 0 {
+		return nil, nil
+	}
+	for _, defect := range fresh {
+		if !defectHeadForm.MatchString(defect.Head) {
+			return refused("DEFECT_HEAD_REQUIRED", fmt.Sprintf(
+				"the report fails a task that is done at head %q, and the defect Legion records of it names the full commit the report read: report the 40 lowercase hex of that commit; nothing was recorded",
+				defect.Head)).Refusal, nil
+		}
+	}
+	open := slices.DeleteFunc(defects, func(d record.Defect) bool { return !d.Open() })
+	if refusal := defectLimitRefusal(s.issue, open, len(fresh)); refusal != nil {
+		return refusal, nil
+	}
+	if _, err := e.putDefects(ctx, tx, s.issue, fresh); err != nil {
+		return nil, err
+	}
+	issue, err := e.store.Issue(ctx, tx, s.issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	if issue == nil {
+		return nil, fmt.Errorf("record the failures of done tasks of %s: the record holds no such issue", s.issue.Key)
+	}
+	s.issue = *issue
+	return nil, nil
+}
+
+// passedOnDoneWork is each done input whose failure the report of the step s's task stands at, read
+// by role, recorded, where that report failed done tasks alone and so passed that step (R7): no
+// input that is not done failed in its run's entry (failedInputs), and a defect of the issue
+// records that run's failure of each (doneFailureKey). None where the report passed no step so.
+func (e *Engine) passedOnDoneWork(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role) ([]string, error) {
+	task, _ := s.plan.TaskOf(s.walk.Task)
+	inputs := s.plan.AttestedInputs(task.Task, task.Place.Position)
+	if !slices.ContainsFunc(inputs, func(id string) bool { return taskIsDone(s.plan, id) }) {
+		return nil, nil
+	}
+	run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, role)
+	if err != nil {
+		return nil, err
+	}
+	evidence, err := e.store.Attestations(ctx, tx, s.issue.Key, s.issue.Generation)
+	if err != nil || len(failedInputs(s.plan, task, run.Entry.Entry, evidence)) > 0 {
+		return nil, err
+	}
+	defects, err := e.store.Defects(ctx, tx, s.issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	var recorded []string
+	for _, id := range inputs {
+		if taskIsDone(s.plan, id) && doneFailureRecorded(defects, s.issue.Generation, doneFailureKey(task, role, run.Entry.Entry, id)) {
+			recorded = append(recorded, id)
+		}
+	}
+	return recorded, nil
 }
 
 func containsAttestationHeads(stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) bool {

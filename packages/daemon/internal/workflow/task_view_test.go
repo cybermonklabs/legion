@@ -19,6 +19,7 @@ import (
 // as `role` or `role:key` with the name of the step's agent beside it, the tasks it needs, and
 // where it stands. The agents are named as given, not by record.NameAgents: the store writes the
 // names a test gives, so a plan of several tasks of one role names each agent as the test needs.
+// head is the head its branch stands at (branchHead), "" for "head-<id>".
 type planTask struct {
 	id     string
 	steps  []string
@@ -26,11 +27,21 @@ type planTask struct {
 	needs  []string
 	state  record.TaskState
 	place  record.TaskPlace
+	head   string
+}
+
+// branchHead is the head task's branch stands at: head where the case names one, such as a full
+// commit a defect's record takes, and "head-<id>" otherwise.
+func (task planTask) branchHead() string {
+	if task.head != "" {
+		return task.head
+	}
+	return "head-" + task.id
 }
 
 // seedTasks writes version 1 of the owner's plan of key at generation, holding tasks: each task's
 // block is "Do <id>.", and each step takes the type its role has among Legion's own roles. A task
-// whose own steps passed keeps their head, "head-<id>". The store writes each task at the case's
+// whose own steps passed keeps their head, its branchHead. The store writes each task at the case's
 // place, then updates the issue's copy from those rows (standAsRows). The issue must be recorded.
 func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...planTask) {
 	t.Helper()
@@ -57,7 +68,7 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 			if !task.state.StepsPassed() {
 				continue
 			}
-			head := "head-" + task.id
+			head := task.branchHead()
 			if err := records.SetPassedHead(ctx, tx, key, generation, task.id, head); err != nil {
 				return err
 			}

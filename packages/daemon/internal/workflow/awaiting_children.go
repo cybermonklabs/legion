@@ -491,11 +491,15 @@ func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, s TaskScope, tr
 // heldCause is what a start the transition's guard held was for (childrenHold.Cause): the reason
 // the notice the move replaces carried — a worker's own move back, with the phase it asked for, the
 // role and its words (noticeFor) — and otherwise the completion or the review that raised the
-// start, with the review's own words where it asked for changes.
+// start, with the review's own words where it asked for changes. A review step's pass that carries
+// a reason passed on no approval, but on a failure of done tasks alone (doneOnlyPassReason), which
+// the reason says.
 func heldCause(trigger TriggerKind, from phase.Phase, replaced record.Notice, reason string) string {
 	switch {
 	case replaced.Reason != "":
 		return replaced.Reason
+	case trigger == TriggerReviewApproved && reason != "":
+		return reason
 	case trigger == TriggerReviewApproved:
 		return "a review approved the head"
 	case trigger == TriggerReviewRejected && reason != "":

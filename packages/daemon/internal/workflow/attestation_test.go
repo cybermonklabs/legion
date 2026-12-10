@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -351,21 +352,30 @@ type attestationFixture struct {
 	engine *Engine
 	issue  record.Issue
 	pulls  map[string]record.PullRequest
+	// heads is the head each task's branch, joined heads and pull request stand at, which a
+	// completion of its step reports (planTask.branchHead).
+	heads map[string]string
 }
 
 func newAttestationFixture(t *testing.T, tasks ...planTask) *attestationFixture {
 	t.Helper()
-	f := &attestationFixture{t: t, pool: attestationPool(t), engine: returnEngine(), pulls: map[string]record.PullRequest{}}
+	f := &attestationFixture{t: t, pool: attestationPool(t), engine: returnEngine(), pulls: map[string]record.PullRequest{}, heads: map[string]string{}}
 	f.issue = stepRoot(t, f.pool, phase.Testing)
 	seedTasks(t, f.pool, f.issue.Key, 1, tasks...)
 	ids := make([]string, len(tasks))
 	for i, task := range tasks {
 		ids[i] = task.id
+		f.heads[task.id] = task.branchHead()
 	}
 	seedTaskPRs(t, f.pool, f.issue.Key, ids...)
 	pulls := pullRequestsOf(t, f.pool, f.issue.Key)
 	for i, id := range ids {
-		f.pulls[id] = pulls[44+i]
+		pr := pulls[44+i]
+		if pr.HeadSHA != f.heads[id] {
+			pr.HeadSHA = f.heads[id]
+			seedPR(t, f.pool, pr)
+		}
+		f.pulls[id] = pr
 	}
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		ctx, records := t.Context(), record.NewStore()
@@ -378,14 +388,14 @@ func newAttestationFixture(t *testing.T, tasks ...planTask) *attestationFixture 
 		}
 		for _, task := range tasks {
 			inputs, _ := stored.JoinInputs(task.id)
-			if err := records.SetJoinedHeads(ctx, tx, f.issue.Key, 1, task.id, "head-"+task.id, inputs); err != nil {
+			if err := records.SetJoinedHeads(ctx, tx, f.issue.Key, 1, task.id, task.branchHead(), inputs); err != nil {
 				return err
 			}
 			if task.state == record.TaskPassed {
 				for _, step := range stored.Steps[task.id] {
 					if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: f.issue.Key, Role: claim.Role(step.Role),
 						StepTask: task.id, StepPlace: step.Position,
-						HandoffCommit: "head-" + task.id, HandoffRecord: "original-" + task.id + "-" + step.Role,
+						HandoffCommit: task.branchHead(), HandoffRecord: "original-" + task.id + "-" + step.Role,
 						LastHandoff: "original-" + task.id + "-" + step.Role, HandoffVersion: 1, CompletedAt: stepClock}); err != nil {
 						return err
 					}
@@ -433,6 +443,7 @@ func assertAttestationRun(t *testing.T, pool *pgxpool.Pool, key string, generati
 func (f *attestationFixture) complete(id string, role claim.Role, agent claim.Agent, verdict, report string, failed ...string) intake.Result {
 	f.t.Helper()
 	fact := completedBy(f.t, f.issue.Key, role, agent, id, verdict)
+	fact.Commit = f.heads[id]
 	fact.HandoffRecord, fact.FailedTasks = report, failed
 	fact.Entry = taskRoleRun(f.t, f.pool, f.engine, f.issue.Key, id, role).Entry.Entry
 	key := report
@@ -973,4 +984,278 @@ func TestAnApprovalWithNoCompletionMergesOnceItsTaskHeadIsRead(t *testing.T) {
 		t.Fatalf("once a's head was read, task a stands %+v with merger starts %+v, want its merger started: the approval needs no completion",
 			tasksOf(t, f.pool, f.engine, f.issue.Key)["a"], starts)
 	}
+}
+
+// cReadHead is the head C's branch stands at in the done-target cases: a full commit, which a
+// reported defect's record takes as the head its role read.
+const cReadHead = "c0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ff"
+
+// seedDoneCertificates writes the pass each step of attester at positions gave task, a done task:
+// the evidence task was done with, read at the head done-read-<attester>, which a later read of task
+// must leave as it stands. A task is done only once every step that reads it passed it
+// (taskAttested), so a done input of a step that runs again holds such a pass.
+func seedDoneCertificates(t *testing.T, f *attestationFixture, task, attester string, positions ...int) {
+	t.Helper()
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		for _, position := range positions {
+			if err := record.NewStore().PutAttestation(t.Context(), tx, record.Attestation{Issue: f.issue.Key, Generation: 1, Task: task,
+				Attester: attester, Position: position, SourceHead: f.heads[task], ReadHead: "done-read-" + attester, Verdict: "pass",
+				Report: "the read " + task + " was done with"}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// evidence is every attestation of the fixture's issue as the store holds it now.
+func (f *attestationFixture) evidence() []record.Attestation {
+	f.t.Helper()
+	var evidence []record.Attestation
+	seedRecord(f.t, f.pool, func(tx pgx.Tx) error {
+		var err error
+		evidence, err = record.NewStore().Attestations(f.t.Context(), tx, f.issue.Key, 1)
+		return err
+	})
+	return evidence
+}
+
+// defects is every defect of the fixture's issue, of any state, oldest first.
+func (f *attestationFixture) defects() []record.Defect {
+	f.t.Helper()
+	var defects []record.Defect
+	seedRecord(f.t, f.pool, func(tx pgx.Tx) error {
+		var err error
+		defects, err = record.NewStore().Defects(f.t.Context(), tx, f.issue.Key)
+		return err
+	})
+	return defects
+}
+
+// assertDoneCertificates fails unless done task's evidence of each step of attester at positions is
+// still the pass seedDoneCertificates gave it.
+func (f *attestationFixture) assertDoneCertificates(task, attester string, positions ...int) {
+	f.t.Helper()
+	evidence := f.evidence()
+	for _, position := range positions {
+		if a, ok := evidenceOf(evidence, task, attester, position); !ok || a.Verdict != "pass" || a.ReadHead != "done-read-"+attester || a.Entry != 0 {
+			f.t.Fatalf("done task %s's evidence of %s's step %d is %+v (held %t), want the pass it was done with", task, attester, position, a, ok)
+		}
+	}
+}
+
+// A done task keeps the verdicts it was done with, and a report that fails only done tasks counts
+// as a pass of its step (R7). C's tester reads a, done, and b, passed, and fails a alone: its step
+// passes and C's reviewer starts, told why, b's evidence takes the read's pass, a's keeps the pass
+// it was done with, and a neither returns nor counts a return. Legion records the failure as one
+// open defect of the issue, by the tester, at the head it read, naming a and the report, and tells
+// the architect; a replay of the report is the same report and records nothing. The tester's row
+// keeps the verdict and the record it reported. A done input meets a later read where work read
+// beside it runs again after it finished, as the owner's stop and change of passed work runs it.
+// The report first names a short commit, whose ancestry the route proved on GitHub, which reads
+// any prefix of a commit: a defect records a full commit, so that report is refused
+// DEFECT_HEAD_REQUIRED, left unspent and records nothing, and the same report at the full commit
+// then applies.
+func TestATestersFailureOfADoneTaskPassesItsStepAndKeepsTheTasksVerdicts(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"impl-b"}, state: record.TaskPassed, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"tester", "reviewer"}, agents: []claim.Agent{"test-c", "rev-c"}, needs: []string{"a", "b"}, state: record.TaskRunning, place: stepPlace(1), head: cReadHead})
+	seedDoneCertificates(t, f, "a", "c", 1, 2)
+	deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleTester)
+	fact := completedBy(t, f.issue.Key, claim.RoleTester, "test-c", "c", "fail")
+	fact.HandoffRecord, fact.FailedTasks = "c-fails-a", []string{"a"}
+	fact.Entry = taskRoleRun(t, f.pool, f.engine, f.issue.Key, "c", claim.RoleTester).Entry.Entry
+	short := fact
+	short.Commit = cReadHead[:12]
+	short.AttestationRead = &intake.AttestationRead{Task: "c", Position: 1, Entry: fact.Entry, Head: short.Commit,
+		Inputs: map[string]string{"a": f.heads["a"], "b": f.heads["b"]}}
+	apply := applyFactsRaw(t, f.pool, f.engine)
+	refused := apply("c-fails-a:failed:a", short)
+	if refused.Refusal == nil || refused.Refusal.Code != "DEFECT_HEAD_REQUIRED" || !refused.Unspent {
+		t.Fatalf("the report at the short commit %s = %+v (refusal %+v), want it refused DEFECT_HEAD_REQUIRED and unspent", short.Commit, refused, refused.Refusal)
+	}
+	if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.Place != stepPlace(1) || taskRoleRow(t, f.pool, f.engine, f.issue.Key, "c", claim.RoleTester).Completed() ||
+		len(f.defects()) != 0 || len(f.evidence()) != 2 {
+		t.Fatalf("the refused report moved C, completed its tester or recorded evidence or a defect: %+v", c)
+	}
+	fact.Commit = cReadHead
+	mustTake(t, "C's tester failing done a at the full commit it read", apply("c-fails-a:failed:a", fact))
+	tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
+	assertTask(t, tasks, "a", record.TaskDone, stepPlace(1))
+	assertTask(t, tasks, "c", record.TaskRunning, stepPlace(2))
+	if a := tasks["a"]; a.Counts.Pass != 0 || len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleImplementer, "a")) != 0 {
+		t.Fatalf("the failure of done a returned it: %+v", a)
+	}
+	starts := startsOfTask(t, f.pool, f.issue.Key, claim.RoleReviewer, "c")
+	if len(starts) != 1 {
+		t.Fatalf("C's tester's pass started its reviewer %d times, want once", len(starts))
+	}
+	if reason := "Task c's step 1 (the tester) failed only tasks that are done (a)"; !strings.Contains(starts[0].Task, reason) {
+		t.Fatalf("C's reviewer's start does not say why the tester's step passed, %q: %s", reason, starts[0].Task)
+	}
+	f.assertDoneCertificates("a", "c", 1, 2)
+	if b, ok := evidenceOf(f.evidence(), "b", "c", 1); !ok || b.Verdict != "pass" || b.ReadHead != cReadHead || b.Entry == 0 {
+		t.Fatalf("b's evidence of C's read is %+v, want the read's pass at %s", b, cReadHead)
+	}
+	if row := taskRoleRow(t, f.pool, f.engine, f.issue.Key, "c", claim.RoleTester); row.Verdict != "fail" || row.HandoffRecord != "c-fails-a" {
+		t.Fatalf("C's tester's row %+v lost the verdict or the record it reported", row)
+	}
+	defects := f.defects()
+	if len(defects) != 1 || defects[0].Kind != record.DefectKindDefect || defects[0].Role != claim.RoleTester || defects[0].Head != cReadHead ||
+		!defects[0].Open() || !strings.Contains(defects[0].Text, "failed task a, which is done") || !strings.Contains(defects[0].Text, "c-fails-a") {
+		t.Fatalf("the failure of done a recorded %+v, want one open defect of the tester at %s naming a and its report", defects, cReadHead)
+	}
+	if told := noticesOf(t, f.pool, f.issue.Key, "defect-reported"); len(told) != 1 {
+		t.Fatalf("the architect was told %+v, want one defect-reported notice", told)
+	}
+	if replay := f.complete("c", claim.RoleTester, "test-c", "fail", "c-fails-a", "a"); !replay.Duplicate || len(f.defects()) != 1 {
+		t.Fatalf("the replay of the report = %+v and the issue holds %d defects, want the same report and one defect", replay, len(f.defects()))
+	}
+}
+
+// A review that fails only a done task passes its step in either order of its two halves (R7), as
+// its approval would, though nobody approved it: the rejection that names no input of two waits for
+// the completion that names a, and a completion that names a passes the step at once, the
+// rejection after it moving nothing more. Either way a stays done with its verdicts, counts no
+// return and no round, the issue holds one defect of the reviewer naming a and the report, the
+// reviewer's row keeps its rejection and report, and once b's and C's heads are read C, the sink,
+// starts its merge rather than waiting on a round that no approval will end.
+func TestAReviewThatFailsOnlyADoneTaskPassesInEitherOrder(t *testing.T) {
+	t.Parallel()
+	for _, first := range []string{"rejection", "completion"} {
+		t.Run(first+" first", func(t *testing.T) {
+			f := newAttestationFixture(t,
+				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"impl-b"}, state: record.TaskPassed, place: stepPlace(1)},
+				planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: []string{"a", "b"}, state: record.TaskRunning, place: stepPlace(1), head: cReadHead})
+			seedDoneCertificates(t, f, "a", "c", 1)
+			pr := f.pulls["c"]
+			rejection := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, State: "changes_requested",
+				CommitID: cReadHead, HeadSHA: cReadHead, Author: "maintainer", AuthorCanWrite: true, Body: "a is wrong."}
+			apply := applyFactsRaw(t, f.pool, f.engine)
+			if first == "rejection" {
+				mustTake(t, "the rejection naming no input", apply("rejection", rejection))
+				if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.StepWait != record.StepWaitNone || len(f.defects()) != 0 {
+					t.Fatalf("a rejection naming none of two inputs moved C or recorded a defect: %+v", c)
+				}
+			}
+			mustTake(t, "the review failing done a", f.complete("c", claim.RoleReviewer, "rev-c", "", "review-report", "a"))
+			if first == "completion" {
+				mustTake(t, "the rejection after the step passed", apply("rejection", rejection))
+			}
+			if a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]; a.State != record.TaskDone || a.Counts.Pass != 0 || a.Counts.Rounds != 0 ||
+				len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleImplementer, "a")) != 0 {
+				t.Fatalf("the review's failure of done a returned it or counted a round: %+v", a)
+			}
+			f.assertDoneCertificates("a", "c", 1)
+			defects := f.defects()
+			if len(defects) != 1 || defects[0].Role != claim.RoleReviewer || defects[0].Head != cReadHead ||
+				!strings.Contains(defects[0].Text, "failed task a, which is done") || !strings.Contains(defects[0].Text, "review-report") {
+				t.Fatalf("the review's failure of done a recorded %+v, want one defect of the reviewer naming a and its report", defects)
+			}
+			if row := taskRoleRow(t, f.pool, f.engine, f.issue.Key, "c", claim.RoleReviewer); row.Decision == nil ||
+				row.Decision.State != "changes_requested" || row.HandoffRecord != "review-report" {
+				t.Fatalf("C's reviewer's row %+v lost the rejection or the report", row)
+			}
+			for _, id := range []string{"b", "c"} {
+				proveTaskHead(t, f.pool, f.engine, f.issue.Key, id)
+			}
+			if tasks := tasksOf(t, f.pool, f.engine, f.issue.Key); tasks["b"].State != record.TaskDone ||
+				len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleMerger, "c")) != 1 {
+				t.Fatalf("the review that failed only done a left C short of its merge: %+v", tasks)
+			}
+			if len(f.defects()) != 1 {
+				t.Fatalf("the walk to the merge recorded the failure again: %+v", f.defects())
+			}
+		})
+	}
+}
+
+// A report that fails a done task and a task that is not done returns the second alone: C's tester
+// fails a, done, and b, passed. b returns once to its implementer, with C waiting for it; a stays
+// done, keeps its verdicts and counts no return; the issue holds one defect, of a, and none of b.
+func TestAFailureOfADoneAndAnUnfinishedTaskReturnsOnlyTheUnfinished(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"impl-b"}, state: record.TaskPassed, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a", "b"}, state: record.TaskRunning, place: stepPlace(1), head: cReadHead})
+	seedDoneCertificates(t, f, "a", "c", 1)
+	deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleTester)
+	mustTake(t, "C failing a and b", f.complete("c", claim.RoleTester, "test-c", "fail", "c-fails-both", "a", "b"))
+	tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
+	assertTask(t, tasks, "a", record.TaskDone, stepPlace(1))
+	assertTask(t, tasks, "b", record.TaskRunning, stepPlace(1))
+	if tasks["a"].Counts.Pass != 0 || tasks["b"].Counts.Pass != 1 || tasks["c"].StepWait != record.StepWaitAttestation {
+		t.Fatalf("the failure of a and b did not return b alone with C waiting: %+v", tasks)
+	}
+	if len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleImplementer, "a")) != 0 || len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleImplementer, "b")) != 1 {
+		t.Fatal("the failure did not start b's implementer alone, once")
+	}
+	f.assertDoneCertificates("a", "c", 1)
+	if b, ok := evidenceOf(f.evidence(), "b", "c", 1); !ok || b.Verdict != "fail" || b.ReadHead != cReadHead {
+		t.Fatalf("b's evidence of C's read is %+v, want its fail at %s", b, cReadHead)
+	}
+	defects := f.defects()
+	if len(defects) != 1 || !strings.Contains(defects[0].Text, "failed task a, which is done") || strings.Contains(defects[0].Text, "failed task b") {
+		t.Fatalf("the failure of a and b recorded %+v, want one defect, of a alone", defects)
+	}
+}
+
+// The failure of a done task is held to the bound of open reported defects as report_defect is: on
+// an issue that holds maxOpenDefects open reported defects, C's tester's report failing done a is
+// refused DEFECT_LIMIT_REACHED and left unspent, and nothing of it is recorded: C stands at its
+// tester with its row uncompleted, no evidence moves, no defect is added and nobody is told. Once
+// a withdrawal makes room the same report applies under its key: its defect is recorded and C's
+// reviewer starts.
+func TestAFailureOfADoneTaskPastTheDefectBoundRecordsNothingUntilThereIsRoom(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"impl-b"}, state: record.TaskPassed, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"tester", "reviewer"}, agents: []claim.Agent{"test-c", "rev-c"}, needs: []string{"a", "b"}, state: record.TaskRunning, place: stepPlace(1), head: cReadHead})
+	seedDoneCertificates(t, f, "a", "c", 1, 2)
+	deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleTester)
+	var held []int64
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		for n := 1; n <= maxOpenDefects; n++ {
+			id, err := record.NewStore().PutDefect(t.Context(), tx, record.Defect{Issue: f.issue.Key, Generation: 1, Kind: record.DefectKindDefect,
+				Text: fmt.Sprintf("Defect number %d.", n), Role: claim.RoleImplementer, Head: headOne, ReportedAt: stepClock})
+			if err != nil {
+				return err
+			}
+			held = append(held, id)
+		}
+		return nil
+	})
+	before := f.evidence()
+	refused := f.complete("c", claim.RoleTester, "test-c", "fail", "c-fails-a", "a")
+	if refused.Refusal == nil || refused.Refusal.Code != "DEFECT_LIMIT_REACHED" || refused.Refusal.Status != 409 || !refused.Unspent {
+		t.Fatalf("the failure of done a past the bound = %+v (refusal %+v), want it refused 409 DEFECT_LIMIT_REACHED and unspent", refused, refused.Refusal)
+	}
+	tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
+	assertTask(t, tasks, "c", record.TaskRunning, stepPlace(1))
+	if tasks["c"].StepWait != record.StepWaitNone || taskRoleRow(t, f.pool, f.engine, f.issue.Key, "c", claim.RoleTester).Completed() ||
+		len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleReviewer, "c")) != 0 {
+		t.Fatalf("the refused report moved C or completed its tester: %+v", tasks["c"])
+	}
+	if after := f.evidence(); !slices.Equal(after, before) {
+		t.Fatalf("the refused report wrote evidence: %+v, want %+v", after, before)
+	}
+	if defects := f.defects(); len(defects) != maxOpenDefects || len(noticesOf(t, f.pool, f.issue.Key, "defect-reported")) != 0 {
+		t.Fatalf("the refused report left %d defects and told the architect, want the %d it found and no notice", len(defects), maxOpenDefects)
+	}
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		_, err := record.NewStore().WithdrawDefect(t.Context(), tx, f.issue.Key, held[0], "no defect", stepClock)
+		return err
+	})
+	mustTake(t, "the same report once a withdrawal made room", f.complete("c", claim.RoleTester, "test-c", "fail", "c-fails-a", "a"))
+	assertTask(t, tasksOf(t, f.pool, f.engine, f.issue.Key), "c", record.TaskRunning, stepPlace(2))
+	defects := f.defects()
+	if last := defects[len(defects)-1]; len(defects) != maxOpenDefects+1 || !strings.Contains(last.Text, "failed task a, which is done") || !last.Open() {
+		t.Fatalf("the report that applied recorded %+v, want its defect of a after the %d it found", defects, maxOpenDefects)
+	}
+	f.assertDoneCertificates("a", "c", 1, 2)
 }

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -351,5 +353,147 @@ func (r *tasksRig) awaitInputHead(c *stepClaimant, verdict, head string) {
 	messages := r.inputHeadMessages(c, verdict)
 	if len(messages) != 1 || !strings.Contains(messages[0].Message, head) || messages[0].DedupeKey == "" {
 		r.t.Fatalf("D's durable %s notification lost its exact head or retry key: %+v", verdict, messages)
+	}
+}
+
+// A done task keeps the verdicts it was done with, and a report that fails only done tasks counts
+// as a pass of its step (R7), through the real routes, Dispatch and Git. c, the sink, runs `tester
+// acceptance:owner` and needs a and b. Its tester passes both, so both are done once their heads
+// are read (workflow's taskAttested reads no acceptance), and c waits for its owner. The owner then
+// stops c (stop_task) and gives a later version of the plan that changes c's text alone
+// (register_plan), which starts c again at its tester: the work read beside a done task runs again
+// after it finished. That tester reads a and b, both done, and fails a. The report is taken; a and
+// b keep the passes of c's first read; the issue holds one open defect, of the tester at the head
+// it read, naming a; a's implementation never runs again; and c is not stranded: its tester's step
+// passes into its acceptance, the owner's sign-off takes it, and c's merge starts.
+//
+// Its control is one word of the workflow's taskIsDone, record.TaskLeft for record.TaskDone: c's
+// report then fails a as a task that is not done, and the test fails at its first check after the
+// report, on the done task a's evidence.
+func TestATestersFailureOfADoneTaskIsADefectAndItsStepPasses(t *testing.T) {
+	t.Parallel()
+	r := newTasksRig(t, false)
+	p := tasksPlan{order: []string{"a", "b", "c"}, needs: map[string][]string{"c": {"a", "b"}},
+		steps: map[string]string{"a": "implementer", "b": "implementer", "c": "tester acceptance:owner"}}
+	artifact := r.document("plan.md", r.planText(p))
+	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+		t.Fatalf("register_plan of version 1 = %d %s, want 200", status, body)
+	}
+	r.openGate(phase.Implementing)
+	starts := r.takeStarts("a", "b")
+	for _, id := range []string{"a", "b"} {
+		step, _ := taskStepOf(starts[id].prompt)
+		r.workStep(starts[id].agent, step)
+	}
+	tester, tested := r.nextStep("c's first test")
+	if tested.task != "c" || tested.phase != string(phase.Testing) {
+		t.Fatalf("c did not start at its tester: %+v", tested)
+	}
+	r.workStep(tester, tested)
+	r.waitPhase(phase.Accepting)
+	testwait.Eventually(t, "a and b done once c's tester passed them", func() bool {
+		states := r.taskStates()
+		return states["a"] == record.TaskDone && states["b"] == record.TaskDone
+	})
+	firstReads := r.certificatesOfC()
+	status, body := r.d.request(http.MethodPost, "/legion/v1/tasks/stop", map[string]any{
+		"grantId": r.worker(claim.RoleArchitect).grant(), "issue": r.key, "task": "c"}, false)
+	if status != http.StatusOK || r.taskStates()["c"] != record.TaskStopped {
+		t.Fatalf("stop_task of c at its acceptance = %d %s and c stands %s, want 200 and c stopped", status, body, r.taskStates()["c"])
+	}
+	r.editPlan(artifact, map[string]any{"op": "replace", "find": "Write c.txt, the work of task c.",
+		"with": "Write c.txt, the work of task c, and read a and b again."}, 2)
+	if status, body := r.registerPlan(artifact, 2); status != http.StatusOK {
+		t.Fatalf("register_plan of version 2, which changes stopped c's text alone, = %d %s, want 200", status, body)
+	}
+	rereader, reread := r.nextStep("c's tester after its restart")
+	if reread.task != "c" || reread.phase != string(phase.Testing) || rereader.token != tester.token {
+		t.Fatalf("c did not start again at its tester: %+v by %s", reread, rereader.token)
+	}
+	head := r.repo.Head(t, reread.branch)
+	failsA := api.HandoffCompleteRequest{Summary: "a fails; b passes.", Commit: head, Verdict: "fail", FailedTasks: []string{"a"}}
+	failsA.HandoffID, failsA.HandoffVersion = r.writeHandoff(rereader.session, "test")
+	if status, body := r.complete(rereader, failsA); status != http.StatusOK {
+		t.Fatalf("c's failure of done a = %d %s, want it taken", status, body)
+	}
+	rereader.endTurn()
+	if now := r.certificatesOfC(); now["a"] != firstReads["a"] || now["b"] != firstReads["b"] || !strings.HasPrefix(now["a"], "pass ") {
+		t.Fatalf("the done task a's evidence of c's read is %q and b's %q, want the passes of c's first read, %q and %q",
+			now["a"], now["b"], firstReads["a"], firstReads["b"])
+	}
+	r.holdsOneDoneFailure("a", head)
+	var pass int
+	if err := r.st.Pool().QueryRow(context.Background(), `select pass from plan_tasks where issue = $1 and task = 'a'`, r.key).Scan(&pass); err != nil ||
+		pass != 0 || r.taskStates()["a"] != record.TaskDone {
+		t.Fatalf("done a stands %s with %d returns (%v), want done with none", r.taskStates()["a"], pass, err)
+	}
+	r.waitPhase(phase.Accepting)
+	r.signOff(r.key)
+	for {
+		c, step := r.nextStep("c's merge after its owner's sign-off")
+		if step.phase == string(phase.Merging) {
+			break
+		}
+		r.workStep(c, step)
+	}
+	if r.took("a", phase.Implementing) != 1 || r.took("b", phase.Implementing) != 1 || r.took("c", phase.Testing) != 2 {
+		t.Fatalf("the walk ran a's implementation %d times, b's %d and c's test %d, want 1, 1 and 2", r.took("a", phase.Implementing),
+			r.took("b", phase.Implementing), r.took("c", phase.Testing))
+	}
+	r.holdsOneDoneFailure("a", head)
+}
+
+// certificatesOfC is the evidence c's step 1 holds of each task it reads, by task: its verdict,
+// its read head and its run's entry.
+func (r *tasksRig) certificatesOfC() map[string]string {
+	r.t.Helper()
+	rows, err := r.st.Pool().Query(context.Background(), `select task, verdict, read_head, entry from task_attestations
+		where issue = $1 and attester = 'c' and position = 1`, r.key)
+	if err != nil {
+		r.t.Fatalf("read c's evidence of %s: %v", r.key, err)
+	}
+	defer rows.Close()
+	held := map[string]string{}
+	for rows.Next() {
+		var task, verdict, read string
+		var entry int64
+		if err := rows.Scan(&task, &verdict, &read, &entry); err != nil {
+			r.t.Fatal(err)
+		}
+		held[task] = fmt.Sprintf("%s at %s, entry %d", verdict, read, entry)
+	}
+	if err := rows.Err(); err != nil {
+		r.t.Fatal(err)
+	}
+	return held
+}
+
+// holdsOneDoneFailure fails unless the issue holds one defect, open, which c's tester's read at
+// head failed done task task.
+func (r *tasksRig) holdsOneDoneFailure(task, head string) {
+	r.t.Helper()
+	rows, err := r.st.Pool().Query(context.Background(), `select kind, role, head, text, withdrawn_at is null and merged_at is null
+		from defects where issue = $1 order by id`, r.key)
+	if err != nil {
+		r.t.Fatalf("read the defects of %s: %v", r.key, err)
+	}
+	defer rows.Close()
+	var held []string
+	found := false
+	for rows.Next() {
+		var kind, role, at, text string
+		var open bool
+		if err := rows.Scan(&kind, &role, &at, &text, &open); err != nil {
+			r.t.Fatal(err)
+		}
+		held = append(held, fmt.Sprintf("%s by %s at %s (open %t): %s", kind, role, at, open, text))
+		found = kind == string(record.DefectKindDefect) && role == "tester" && at == head && open &&
+			strings.Contains(text, "failed task "+task+", which is done")
+	}
+	if err := rows.Err(); err != nil {
+		r.t.Fatal(err)
+	}
+	if len(held) != 1 || !found {
+		r.t.Fatalf("%s holds the defects %v, want one open defect of c's tester at %s naming done task %s", r.key, held, head, task)
 	}
 }
