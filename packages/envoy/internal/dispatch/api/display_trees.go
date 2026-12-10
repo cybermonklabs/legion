@@ -495,8 +495,7 @@ func shapedMessages(messages []model.Message, reader *displayTreeReader) []shape
 	return reads
 }
 
-// artifactReviewRead is one review of a document with the tree of the reason it gave: the row of
-// the reviews reads and of GET /api/v1/me/reviews, whose trees shape alone reads.
+// artifactReviewRead is one review of a document with the tree of the reason it gave.
 type artifactReviewRead struct {
 	model.ArtifactReview
 	ReasonTree model.DisplayTree `json:"reason_tree,omitempty"`
