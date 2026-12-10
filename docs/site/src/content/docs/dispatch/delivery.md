@@ -148,7 +148,7 @@ A signed-in person's upgrade must carry a nonempty `web_build` query parameter; 
 The browser supplies its build; a signed-in probe may use `web_build=dev`.
 The shared agent bearer, personal `dsp_` tokens, broker-issued DPoP session tokens and Kubernetes service tokens do not need that parameter.
 Browser cookies are not exempt.
-Only a person may subscribe to an agent conversation, a `credential_requests` view or an `inbox` view, and any caller that may open it may subscribe to an `agents` view.
+Only a person may subscribe to an agent conversation, a `credential_requests` view or an `inbox` view, and any caller that may open the socket may subscribe to an `agents` view.
 Every client message is one JSON object:
 
 ```json

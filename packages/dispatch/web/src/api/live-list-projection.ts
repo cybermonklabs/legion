@@ -219,8 +219,8 @@ export function useLiveHoldAnswered(queryKey: QueryKey | undefined): boolean {
   return useAnswerState(queryKey, true) !== undefined;
 }
 
-/** The read `queryKey`'s answer state, followed while `subscribed`
- *  (`useLiveAnswered` says what a reader that is not reads). */
+/** The read `queryKey`'s answer state, followed while `subscribed` (`useLiveAnswered` says what a
+ *  reader that is not reads). */
 function useAnswerState(queryKey: QueryKey | undefined, subscribed: boolean): boolean | undefined {
   const reads = answeredOf(useQueryClient());
   const readHash = queryKey === undefined ? undefined : hashKey(queryKey);
