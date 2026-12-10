@@ -51,7 +51,12 @@ export function relayOf(n: number): Relay {
 
 /** The producer a snapshot names, in the words ci.yaml's changes job writes of itself
  *  (bazel/bazel-select.sh report-selection): its job id, its check run, run and attempt. */
-export function producerWords(producer: Relay["producer"]): Record<string, string | number> {
+export function producerWords(producer: Relay["producer"]): {
+  job: string;
+  check_run_id: number;
+  run_id: number;
+  run_attempt: number;
+} {
   return {
     job: producer.name,
     check_run_id: producer.checkRunId,

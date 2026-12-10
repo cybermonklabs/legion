@@ -1005,7 +1005,7 @@ The `selection-report` job needs `changes`, and runs only after that job succeed
 It skips a re-run attempt of a merge group, as every non-required ci.yaml job does.
 It downloads only the artifact ID handed on by that `changes` execution, never an artifact chosen by name or from a previous attempt.
 It passes the downloaded `selection.json` unchanged to `.github/actions/dispatch-results`, with `secrets.DISPATCH_RESULTS` as `config`, and makes no selection of its own.
-The report step is best effort (`continue-on-error: true`) and has the same five-minute limit the old step in `changes` had.
+The report step is best effort (`continue-on-error: true`) and has a five-minute limit.
 The job's nine-minute limit covers checkout (three), download (one) and reporting (five).
 It is outside ci-ok's accounting, because a report decides no merge.
 For selection reports, only this job gets `id-token: write`; `checks: read` reads its check run and `contents: read` checks out the repository.
@@ -1028,7 +1028,6 @@ GitHub does not document that a job id equals its check-run id; if that equality
 The record must name the relay's verified run and attempt and its check-run head, and its job name must map through the same workflow reader as the relay's check run to `changes` (or `<caller> / changes`).
 Dispatch never takes the producer's job, run or attempt from the snapshot's own words.
 A missing job, a mismatched check-run URL, another run, attempt, head or job, and a report from any job but the relay are each refused with their cause and store nothing.
-
 
 ## ci-ok's classes are read off each job's if
 
@@ -1434,7 +1433,6 @@ The [lane-label section](#a-lane-label-turns-on-one-slow-suite-on-a-pull-request
 The changes job's `timeout-minutes` of 36 covers its steps' timeouts, 36 minutes:
 the query's 10 (bazel-diff's bound), 3 each for the cache restore, checkout, base, answer and
 selection capture, 2 for Bazel setup, and 1 for each other step.
-The five-minute report step is now in the separate `selection-report` job (#the-selection-report-relay).
 
 ## The changes job says what decided each slow suite
 

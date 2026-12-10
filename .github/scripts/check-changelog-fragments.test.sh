@@ -35,7 +35,7 @@ base_only="$fragments/$project-98-Fixed-20260102-030405.yaml"
 fragment "$base_only" "$project-98" 'Only on main.'
 fragment "$shared" "$project-100" 'Added independently on both branches.'
 mkdir -p .github/scripts
-cp "$script_dir"/{check-changelog-fragments.py,edited-migrations-base.sh,fetch-depth-if-shallow.sh} .github/scripts/
+cp "$script_dir"/{changelog-fragments.sh,check-changelog-fragments.py,edited-migrations-base.sh,fetch-depth-if-shallow.sh} .github/scripts/
 git add .
 git commit -qm 'Advance main'
 git switch -q feature
@@ -75,10 +75,9 @@ git clone -q --depth=1 --no-tags "file://$work" "$work/checkout"
 cd "$work/checkout"
 export GITHUB_EVENT_NAME=pull_request GITHUB_SHA
 GITHUB_SHA=$(git rev-parse HEAD)
-base=$(.github/scripts/edited-migrations-base.sh)
 
 status=0
-out=$(.github/scripts/check-changelog-fragments.py "$base" HEAD 2>&1) || status=$?
+out=$(.github/scripts/changelog-fragments.sh 2>&1) || status=$?
 printf '%s\n' "$out" | sed 's/^/  | /'
 check 'the check exits 0' "$(is "$status" 0)"
 warnings=$(grep -c '^::warning ' <<<"$out" || true)

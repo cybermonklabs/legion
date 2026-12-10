@@ -88,8 +88,7 @@ async function storedRelay(rig: TargetRig): Promise<undefined> {
   const label = `//proof:${id}`;
   const issue = await proof.seedIssue("TGT", id, block("target", label));
   await actionRun({ directory: bundle(label), head: base });
-  const sent = await selection(label, source, base);
-  equalEvidence("the relay's report was refused", sent.refused, false);
+  await selection(label, source, base);
   equalEvidence(
     "the relay's stored report and its sender",
     await storedFor(rig, label),

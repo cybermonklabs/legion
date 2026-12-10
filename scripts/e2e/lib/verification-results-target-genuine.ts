@@ -174,7 +174,7 @@ async function genuineSelectionReport({
       env: {
         PATH: process.env.PATH,
         PYTHONDONTWRITEBYTECODE: "1",
-        GITHUB_JOB: String(words.job),
+        GITHUB_JOB: words.job,
         CHECK_RUN_ID: String(words.check_run_id),
         GITHUB_RUN_ID: String(words.run_id),
         GITHUB_RUN_ATTEMPT: String(words.run_attempt),

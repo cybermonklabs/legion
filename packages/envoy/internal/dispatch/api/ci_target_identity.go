@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/checkrunjob"
 	"github.com/sjawhar/envoy/internal/dispatch/citarget"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
@@ -93,7 +94,7 @@ const (
 // ciJobIs reports whether job, the job verifiedJob maps a check run of ci.yaml to, is ci.yaml's
 // job want, itself or under the `<caller> / <want>` form.
 func ciJobIs(job, want string) bool {
-	return job == want || strings.HasSuffix(job, " / "+want)
+	return job == want || strings.HasSuffix(job, checkrunjob.CalledJobSeparator+want)
 }
 
 // verifyCISelectionBase checks that the report's verified job is ci.yaml's selection-report job,
@@ -153,7 +154,7 @@ func (s *server) verifyCISelectionBase(ctx context.Context, header citarget.Head
 }
 
 // verifyCISelectionProducer holds a selection snapshot to the job that wrote it, as GitHub
-// records that job and never as the snapshot says: the job of the check run producer names
+// records that job and never as the snapshot says: the job of the check run named by id
 // (specresults.Reads.ActionsJob, which refuses a job whose check_run_url names another check
 // run) is of verified's own run and attempt, ran at the verified check run's head, and maps by
 // verifiedJob's mapping (jobOfCheckRunNamed) to ci.yaml's changes job, itself or as `<caller> /
@@ -162,26 +163,28 @@ func (s *server) verifyCISelectionBase(ctx context.Context, header citarget.Head
 // 403 CHECK_RUN_NOT_SHOWN or 503 CHECK_RUN_UNREADABLE for the read, 403 CHECK_RUN_NOT_THE_RUNS
 // for a job of another check run, run, attempt or head, and 409 CHECK_NOT_THIS_JOBS, or the
 // mapping's own refusal, for a check run of another job.
-func (s *server) verifyCISelectionProducer(ctx context.Context, verified *verifiedRun, producer citarget.SelectionProducer) error {
-	run, id := &verified.run, producer.CheckRunID
-	named := fmt.Sprintf("the snapshot names check run %d of %s as its producer", id, run.Repository)
+func (s *server) verifyCISelectionProducer(ctx context.Context, verified *verifiedRun, id int64) error {
+	run := &verified.run
+	named := func() string {
+		return fmt.Sprintf("the snapshot names check run %d of %s as its producer", id, run.Repository)
+	}
 	job, err := s.specReads.ActionsJob(ctx, verified.reader, id)
 	var other *githubapp.CheckRunNotTheJobsError
 	switch {
 	case errors.As(err, &other):
-		return errorf(apicode.CheckRunNotTheRuns, "%s, and %v; nothing was stored", named, other)
+		return errorf(apicode.CheckRunNotTheRuns, "%s, and %v; nothing was stored", named(), other)
 	case err != nil:
 		return githubReadRefusal(err, fmt.Sprintf("the job of check run %d of %s, the selection snapshot's producer", id, run.Repository),
 			"which says the job, the run and the attempt that wrote the snapshot", apicode.CheckRunNotShown, apicode.CheckRunUnreadable)
 	case job.RunID != run.ID:
 		return errorf(apicode.CheckRunNotTheRuns, "%s, a job of run %d as GitHub records it, and this report is of run %d: a selection is stored only from the %s job of its own run; nothing was stored",
-			named, job.RunID, run.ID, selectionProducerJob)
+			named(), job.RunID, run.ID, selectionProducerJob)
 	case job.RunAttempt != run.Attempt:
 		return errorf(apicode.CheckRunNotTheRuns, "%s, a job of attempt %d of run %d as GitHub records it, and this report is of attempt %d: a selection is stored only from the %s job of its own attempt; nothing was stored",
-			named, job.RunAttempt, run.ID, run.Attempt, selectionProducerJob)
+			named(), job.RunAttempt, run.ID, run.Attempt, selectionProducerJob)
 	case job.HeadSHA != verified.checkRun.HeadSHA:
 		return errorf(apicode.CheckRunNotTheRuns, "%s, a job at %s as GitHub records it, and this report's check run is at %s; nothing was stored",
-			named, job.HeadSHA, verified.checkRun.HeadSHA)
+			named(), job.HeadSHA, verified.checkRun.HeadSHA)
 	}
 	mapped, _, err := s.jobOfCheckRunNamed(ctx, verified, id, job.Name, "the snapshot names as its producer")
 	if err != nil {
@@ -189,7 +192,7 @@ func (s *server) verifyCISelectionProducer(ctx context.Context, verified *verifi
 	}
 	if !ciJobIs(mapped, selectionProducerJob) {
 		return errorf(apicode.CheckNotThisJobs, "%s, which GitHub records as %q, a run of the job %q of %s at %s: only ci.yaml's %s job writes the snapshot its %s job sends; nothing was stored",
-			named, job.Name, mapped, run.Workflow, run.JobWorkflowSHA, selectionProducerJob, selectionRelayJob)
+			named(), job.Name, mapped, run.Workflow, run.JobWorkflowSHA, selectionProducerJob, selectionRelayJob)
 	}
 	return nil
 }
