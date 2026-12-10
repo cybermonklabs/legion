@@ -1090,8 +1090,17 @@ During each run it places each project job instance's traced requests on the run
 - no request plays after a cancelled instance's effective stop.
 
 Then it prints each budget's API accounting, each budget being an owner and a rate resource: its raw and free requests, charged REST units, GraphQL points, unknown requests and bounded units; its busiest rolling hour and its reset windows (the busiest hour where no reset was observed) against its lowest primary hourly limit, and its content-creating requests' busiest minute and hour against their limits, each with its share; the callers whose target-load count rests on a model, with the busiest hour and reset windows again without them; an installation's cancellation calls in its busiest hour; each contribution it lacks; and its verdict, `pass`, `fail` or `incomplete`, with its primary and content comparisons' own, the modeled callers included.
-A budget fails where its busiest hour or a reset window uses more than 80% of its primary limit, or a content peak passes its limit; a missing trace or contribution, an unknown charge or limit and an observation that is only a lower bound leave it incomplete, never a pass.
-Each gap of the run's own play leaves every budget incomplete, since work the run did not play makes requests it does not know.
+A budget fails where its busiest hour or a reset window uses more than 80% of its primary limit, or a content peak passes its limit.
+It fails even where a contribution is missing, since its peaks are then a lower bound that already fails.
+Otherwise a missing trace or contribution, an unknown charge or limit and an observation that is only a lower bound leave it incomplete, never a pass.
+Each traced request and bounded page counts under its own owner and rate resource alone, and no count or unit moves to another budget.
+A request's own gap, such as a request with no offset, a request placed before its cause or a response before its request, leaves incomplete only the budgets that the request may have charged.
+Where the request's owner and rate resource are known, that is its own budget alone.
+Where its rate resource is null, it may have charged any resource of its owner, so each budget of that owner lists it as a missing contribution.
+Where its owner is unknown, no record shows which budgets its job could reach, so every budget lists it.
+A request of unknown owner or null rate resource is missing from those budgets even where its timing is complete.
+A request placed before its cause and a response before its request also stay among the run's own reasons.
+A job with no trace, or with an incomplete trace, leaves every budget incomplete, and so does each other gap of the run's own play, since work the run did not play makes requests it does not know.
 A background caller plays its observed events at recorded load, whatever its `load_relation`; one of unknown relation, and one whose observation coverage of the span is not complete, named with its gaps, leave its budget incomplete.
 At target load (`candidate` under `--multiplicity manifest`) a `fixed` caller plays its observed events, a `bounded` caller's bound is placed whole where it raises each peak most, its `content_creating_units` apart (null leaves the content comparison incomplete), and an `unknown` caller leaves its budget incomplete.
 An `arrival_driven` caller follows its `arrival_mapping` (API-contract v18): with `open_copy_per_hour`, each hour and each reset window takes `per_unit` × m × the sum, over the recorded sources, of the longest time in hours any one copy of the source is open within the hour widened by `window_seconds` on each side, m being the most copies the arrival manifest gives one source, and a copy open from its ready arrival (a carry-in copy from the span's start) to its terminal outcome or the span's end; the busiest hour is found exactly, over every breakpoint, and the count is kept as an exact fraction, never rounded down.

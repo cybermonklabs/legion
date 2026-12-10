@@ -53,8 +53,9 @@ type SimulatedCancel struct {
 // AccountingInputs is what one run's accounting reads: its mode and load, the replay span
 // [From, End) whose coverage each background caller's observations are held to, the cohort
 // [CohortFrom, CohortEnd) the reader App's windows lie in, each job instance's traced
-// contribution, each cancel the run requested, each reason the run's own play is incomplete (a
-// group whose selection is incomplete among them, whose requests are then unknown), the
+// contribution, each cancel the run requested, each reason the run's own play is incomplete that
+// leaves every budget incomplete (a group whose selection is incomplete among them, whose requests
+// are then unknown; a traced request's own gap is its contribution's, ContributionGap), the
 // background and limit manifests, the cancellation policy, the installation the trace bindings'
 // reader identity names as the dedicated shared reader ("" where none does), and the population
 // of copies the run played, which an open_copy_per_hour caller's target-load count reads.
@@ -245,15 +246,25 @@ type unitBound struct {
 	units, content, cancel int64
 }
 
-// accountant is the ledger of every budget of one accounting, the population's open spans, the
-// mode report's entries of the modeled callers, and the callers played as observed.
+// accountant is the ledger of every budget of one accounting, what every budget lacks, what each
+// budget lacks that a contribution counted under a key that is not exclusive may have charged, the
+// population's open spans, the mode report's entries of the modeled callers, and the callers
+// played as observed.
 type accountant struct {
-	ledgers map[BudgetKey]*ledger
-	every   []MissingContribution
-	spans   []openSpan
-	sources int
-	modeled []ModeEntry
-	played  []PlayedCaller
+	ledgers  map[BudgetKey]*ledger
+	every    []MissingContribution
+	reaching []reachingMissing
+	spans    []openSpan
+	sources  int
+	modeled  []ModeEntry
+	played   []PlayedCaller
+}
+
+// reachingMissing is what each budget lacks that a contribution counted under key, which is not
+// exclusive, may have charged (BudgetKey.mayCharge).
+type reachingMissing struct {
+	key     BudgetKey
+	missing MissingContribution
 }
 
 func (a *accountant) ledger(k BudgetKey) *ledger {
@@ -261,6 +272,26 @@ func (a *accountant) ledger(k BudgetKey) *ledger {
 		a.ledgers[k] = &ledger{a: BudgetAccounting{Budget: k, ModeledCallers: []string{}}, spans: a.spans, sources: a.sources}
 	}
 	return a.ledgers[k]
+}
+
+// reach keeps m missing from each budget that a contribution counted under k may have charged,
+// where k is not exclusive, and says whether it is not. Account adds m to each such ledger, k's own
+// among them, once every ledger is made, since a budget made later may have been charged too. m's
+// reason gains why k gives no exclusive budget: its owner is unknown, or it names no rate resource.
+func (a *accountant) reach(k BudgetKey, m MissingContribution) bool {
+	if k.exclusive() {
+		return false
+	}
+	why := fmt.Sprintf("its budget names no rate resource, so any resource of %s %s may hold its charge", k.OwnerKind, k.OwnerID)
+	if k.OwnerKind == "unknown" {
+		why = fmt.Sprintf("its budget %s has no known owner, so any budget its job could reach may hold its charge", k)
+	}
+	if m.Reason != "" {
+		why = m.Reason + "; " + why
+	}
+	m.Reason = why
+	a.reaching = append(a.reaching, reachingMissing{key: k, missing: m})
+	return true
 }
 
 // charge is one observed contribution's charge as its record gives it: its class, its proven
@@ -336,9 +367,12 @@ func (l *ledger) missContent(source, reason string) {
 }
 
 // Account is one run's API accounting. Each traced request is taken in at its placed instant and
-// each bounded page as bounded units; each incomplete contribution is named in the budgets it
-// leaves incomplete, a job with no trace in every budget. Each background caller is combined into
-// its budget (playBackground), the webhook canceller's caller aside, and each webhook cancel the run
+// each bounded page as bounded units, each under its own budget key alone; each incomplete
+// contribution is named in the budgets it leaves incomplete, a job with no trace in every budget.
+// A traced request, bound or contribution gap whose key is not exclusive, an unknown owner or a
+// null rate resource, complete timing or not, is missing from each budget it may have charged
+// (reach): no unit of it moves to another budget. Each background caller is combined into its
+// budget (playBackground), the webhook canceller's caller aside, and each webhook cancel the run
 // requested gives its calls (playCancels). At target load the reader App's windows are read and
 // checked (ReaderWindows), and a traced request charged to the reader installation is counted only
 // through a result window. Each budget's peaks, limits and verdicts follow (settle).
@@ -363,12 +397,15 @@ func Account(in AccountingInputs) (Accounting, error) {
 				a.every = append(a.every, gap)
 			}
 			for _, k := range g.Budgets {
-				a.ledger(k).missing = append(a.ledger(k).missing, gap)
+				if l := a.ledger(k); !a.reach(k, gap) {
+					l.missing = append(l.missing, gap)
+				}
 			}
 		}
 		for _, p := range c.Requests {
 			k := p.Request.Budget()
 			source := fmt.Sprintf("request %d of trace %s (instance %s)", p.RequestSeq, p.TraceID, c.Instance)
+			a.reach(k, MissingContribution{Source: source})
 			if reader != "" && k.OwnerKind == "app_installation" && k.OwnerID == reader {
 				if !slices.ContainsFunc(windows, func(w ReaderWindow) bool { return w.Results() && w.Budget == k && w.covers(p.At) }) {
 					a.ledger(k).miss(source, fmt.Sprintf("it is charged to the reader installation at %s, where it is counted only through a result window, and none covers it", stamp(p.At)))
@@ -382,12 +419,14 @@ func Account(in AccountingInputs) (Accounting, error) {
 			a.ledger(k).observe(source, p.At, 1, charge{class: p.Request.ChargeClass, units: units, bound: p.Request.ChargeUpperBound}, p.Request.ContentCreation, false)
 		}
 		for _, b := range c.Bounds {
-			l := a.ledger(b.Request.Budget())
+			k := b.Request.Budget()
+			l := a.ledger(k)
+			source := fmt.Sprintf("the bounded pages of trace %s at %s (instance %s)", b.TraceID, stamp(b.At), c.Instance)
+			a.reach(k, MissingContribution{Source: source})
 			var content *int64
 			switch created := b.Request.ContentCreation; {
 			case created == nil:
-				l.missContent(fmt.Sprintf("the bounded pages of trace %s at %s (instance %s)", b.TraceID, stamp(b.At), c.Instance),
-					"the route's content classification is unknown")
+				l.missContent(source, "the route's content classification is unknown")
 			case *created:
 				content = &b.Requests
 			default:
@@ -404,6 +443,11 @@ func Account(in AccountingInputs) (Accounting, error) {
 	out := Accounting{Reader: windows, Modeled: a.modeled, Played: a.played}
 	for _, k := range slices.SortedFunc(maps.Keys(a.ledgers), compareBudgets) {
 		l := a.ledgers[k]
+		for _, r := range a.reaching {
+			if r.key.mayCharge(k) {
+				l.missing = append(l.missing, r.missing)
+			}
+		}
 		l.missing = append(l.missing, a.every...)
 		out.Budgets = append(out.Budgets, l.settle(in.Limits))
 	}
@@ -634,8 +678,11 @@ func (a *accountant) playCancels(in AccountingInputs) {
 // fails where its busiest rolling 60 minutes or a reset window uses more than 80% of its lowest
 // authoritative primary hourly limit (the API budget's 80% criterion), and the content comparison
 // where a content-creating peak passes its limit. An unknown limit that a comparison requires, an
-// unknown contribution or charge, and a lower bound leave a comparison incomplete: incomplete wins
-// over fail, and the budget's verdict is incomplete where either comparison is.
+// unknown contribution or charge, and a lower bound leave a comparison incomplete, its peaks then a
+// lower bound: a comparison whose known peaks already fail a known limit fails all the same
+// (API-record contract v42), and one that does not is incomplete, never a pass. The budget's
+// verdict fails where either comparison fails, and is incomplete where neither fails and either is
+// incomplete.
 func (l *ledger) settle(limits LimitManifest) BudgetAccounting {
 	out := l.a
 	primary := func(p unitPoint) int64 { return p.units }
@@ -793,12 +840,14 @@ func (l *ledger) withModeled(window Peak, rate func(openTerm) int64) Peak {
 	return window
 }
 
+// verdictOf is a comparison's verdict: fail where its known part already fails, a missing
+// contribution notwithstanding; else incomplete where one is missing; else pass.
 func verdictOf(incomplete, fail bool) string {
 	switch {
-	case incomplete:
-		return VerdictIncomplete
 	case fail:
 		return VerdictFail
+	case incomplete:
+		return VerdictIncomplete
 	}
 	return VerdictPass
 }

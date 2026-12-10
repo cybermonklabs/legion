@@ -1546,3 +1546,12 @@ func (k jobClock) Incomplete(reason string) {
 	c := k.run.capacity
 	c.report.Incomplete = append(c.report.Incomplete, reason)
 }
+
+// RequestIncomplete names a traced request the run could not play whole in its capacity report,
+// and keeps its place there, so the run's accounting takes the gap from the request's trace
+// contribution alone (CapacityReport.RunGaps).
+func (k jobClock) RequestIncomplete(reason string) {
+	c := k.run.capacity
+	c.report.requestGaps = append(c.report.requestGaps, len(c.report.Incomplete))
+	c.report.Incomplete = append(c.report.Incomplete, reason)
+}

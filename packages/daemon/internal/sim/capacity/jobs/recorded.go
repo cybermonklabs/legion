@@ -256,7 +256,7 @@ func (p *Recorded) addJob(rec capacity.RecordedRun, job raw.Job, attempt, revisi
 					p.events[len(p.events)-1].open = open
 					if q.ResponseAt != nil {
 						if q.ResponseAt.Before(q.At) {
-							p.clock.Incomplete(pl.PendingResponse(q))
+							p.clock.RequestIncomplete(pl.PendingResponse(q))
 						} else {
 							open.respAt = *q.ResponseAt
 							if p.end.IsZero() || q.ResponseAt.Before(p.end) {

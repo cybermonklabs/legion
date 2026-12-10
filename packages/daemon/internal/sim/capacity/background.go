@@ -272,6 +272,27 @@ func compareBudgets(a, b BudgetKey) int {
 	return cmp.Or(strings.Compare(a.OwnerKind, b.OwnerKind), strings.Compare(a.OwnerID, b.OwnerID), strings.Compare(a.Resource, b.Resource))
 }
 
+// exclusive says whether k is a complete key, a known owner with its rate resource: a contribution
+// counted under it is a contribution to that budget alone.
+func (k BudgetKey) exclusive() bool {
+	return k.OwnerKind != "unknown" && k.Resource != ""
+}
+
+// mayCharge says whether a contribution counted under k may have charged budget b, as API-record
+// contract v42 reads an unknown owner and a null rate resource: b is k where k is exclusive; where
+// k names no rate resource, b may be any resource of k's owner; where k's owner is unknown, b may be
+// any budget, since no record shows which budgets its job could reach. The contribution still counts
+// under k alone.
+func (k BudgetKey) mayCharge(b BudgetKey) bool {
+	switch {
+	case k.OwnerKind == "unknown":
+		return true
+	case k.Resource == "":
+		return b.OwnerKind == k.OwnerKind && b.OwnerID == k.OwnerID
+	}
+	return b == k
+}
+
 // Budget is the caller's budget.
 func (c BackgroundCaller) Budget() BudgetKey {
 	k := BudgetKey{OwnerKind: c.BudgetOwnerKind, OwnerID: c.BudgetOwnerID}

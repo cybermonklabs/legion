@@ -232,9 +232,10 @@ type placedRun struct {
 }
 
 // place accounts the run's API use from contributions (built from the requests emitted on the run's
-// clock and read from the emission seam through played), which every gap of the run's own play
-// (runGaps), the inputs' gaps given among them, leaves incomplete; a run given no request inputs
-// places nothing.
+// clock and read from the emission seam through played), which every gap of the run's whole play
+// (runGaps, sim.CapacityReport.RunGaps), the inputs' gaps given among them, leaves incomplete; a
+// traced request's own gap reaches the accounting through its contribution alone. A run given no
+// request inputs places nothing.
 func (c *capacityRequests) place(contributions []capacity.TraceContribution, played *jobs.Played, runGaps, gaps []string) (placedRun, error) {
 	if c == nil {
 		return placedRun{}, nil

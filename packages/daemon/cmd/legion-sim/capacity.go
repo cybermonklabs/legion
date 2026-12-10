@@ -904,7 +904,7 @@ func (f capacityRunFlags) play(stdout io.Writer, course *capacity.RequiredCheckC
 				}
 			}
 			printCapacityRun(stdout, seed, scenario, tally, report, inputs.gaps)
-			placed, err := inputs.requests.place(contributions, played, report.Incomplete, inputs.gaps)
+			placed, err := inputs.requests.place(contributions, played, report.RunGaps(), inputs.gaps)
 			if err != nil {
 				return err
 			}
@@ -1229,7 +1229,7 @@ func (c capacityRunInputs) stream(seed uint64, scenario sim.CopyScenario) (compa
 	if err != nil {
 		return compare.Stream{}, err
 	}
-	placed, err := c.requests.place(contributions, played, report.Incomplete, c.gaps)
+	placed, err := c.requests.place(contributions, played, report.RunGaps(), c.gaps)
 	if err != nil {
 		return compare.Stream{}, err
 	}

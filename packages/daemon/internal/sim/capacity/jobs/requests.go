@@ -260,12 +260,12 @@ func (m *Model) scheduleCheckPostRequests(in *instance, cause int) {
 
 // schedulePlaced puts each non-negative-offset request onto sim.Run's clock; a request whose exact
 // placed instant falls before the causal transition stays pending event-contract v20 rather than
-// breaking clock or cause order.
+// breaking clock or cause order, named as the request's own gap (sim.JobClock.RequestIncomplete).
 func (m *Model) schedulePlaced(in *instance, items []capacity.PlacedRequest, cause int, frontHold bool) {
 	now := m.clock.Now()
 	for i, p := range items {
 		if p.At.Before(now) {
-			m.clock.Incomplete(in.trace.placement.PendingBeforeCause(p, now))
+			m.clock.RequestIncomplete(in.trace.placement.PendingBeforeCause(p, now))
 			continue
 		}
 		frontIdx := -1
@@ -300,7 +300,7 @@ func (m *Model) doRequest(a *action) {
 	m.openReqs = append(m.openReqs, open)
 	if a.req.placed.ResponseAt != nil {
 		if a.req.placed.ResponseAt.Before(a.at) {
-			m.clock.Incomplete(in.trace.placement.PendingResponse(a.req.placed))
+			m.clock.RequestIncomplete(in.trace.placement.PendingResponse(a.req.placed))
 		} else {
 			open.respAt = *a.req.placed.ResponseAt
 			m.push(&action{at: open.respAt, kind: actResponse, instance: in, cause: place, req: &scheduledReq{

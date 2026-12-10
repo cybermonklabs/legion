@@ -423,6 +423,7 @@ func (c *playClock) Resolve(string, sim.GroupResolution)        {}
 func (c *playClock) Draw(sim.JobKey) *rand.Rand                 { return nil }
 func (c *playClock) DrawOf(sim.DrawKind, sim.JobKey) *rand.Rand { return nil }
 func (c *playClock) Incomplete(reason string)                   { c.gaps = append(c.gaps, reason) }
+func (c *playClock) RequestIncomplete(reason string)            { c.gaps = append(c.gaps, reason) }
 
 func (c *playClock) Emit(ev sim.CapacityEvent) int {
 	ev.At = c.now

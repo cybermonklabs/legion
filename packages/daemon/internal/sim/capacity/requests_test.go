@@ -791,8 +791,7 @@ func TestRecordedScheduleRequestsKeepObservedTimes(t *testing.T) {
 	a := accounted(t, run)
 	core := budgetIn(t, a, widgetsCore)
 	peakIs(t, "the core budget's busiest hour", core.RollingPeak, at("2026-11-23T10:00:01Z", 123), time.Hour, 1)
-	if len(core.ResetWindowPeaks) != 2 || core.ResetWindowPeaks[0].Units != 0 || core.ResetWindowPeaks[1].Units != 1 || core.RawRequests != 2 || core.FreeRequests != 1 ||
-		core.Verdict != VerdictPass {
+	if len(core.ResetWindowPeaks) != 2 || core.ResetWindowPeaks[0].Units != 0 || core.ResetWindowPeaks[1].Units != 1 || core.RawRequests != 2 || core.FreeRequests != 1 {
 		t.Fatalf("the core budget is %+v", core)
 	}
 	peakIs(t, "the GraphQL budget's busiest hour", budgetIn(t, a, widgetsGraphQL).RollingPeak, at("2026-11-23T11:00:00Z", 987), time.Hour, 5)

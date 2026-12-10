@@ -87,12 +87,12 @@ const (
 )
 
 // TraceContribution is one instance's traced requests: the trace that serves it ("" where none
-// does), complete or incomplete with each reason (Gaps names the budget each leaves incomplete), its
-// requests placed on the run's clock and its bounded contributions, the requests of its trace left
-// unplaced because their time or part is unknown, the requests not generated because they fall
-// after the instance's effective stop, the intrinsic requests after a modeled wait that had not
-// ended by the run's end, and the state-driven requests no modeled wait or check post of the
-// instance generated.
+// does), complete or incomplete with each reason (Gaps names the budget key of the requests each
+// concerns), its requests placed on the run's clock and its bounded contributions, the requests of
+// its trace left unplaced because their time or part is unknown, the requests not generated
+// because they fall after the instance's effective stop, the intrinsic requests after a modeled
+// wait that had not ended by the run's end, and the state-driven requests no modeled wait or check
+// post of the instance generated.
 // UnplacedResponses counts responses whose original instants precede their emitted requests,
 // separately from unplaced request starts.
 type TraceContribution struct {
@@ -111,14 +111,19 @@ type TraceContribution struct {
 	Ungenerated       int
 }
 
-// ContributionGap is one reason a contribution is incomplete, with the budgets it leaves
-// incomplete: none named is every budget, as for a job with no trace, which could charge any.
+// ContributionGap is one reason a contribution is incomplete, with the budget key of each request
+// it concerns, the request's own attribution triple. A complete key (BudgetKey.exclusive) leaves
+// that budget alone incomplete; an unknown owner or a null rate resource proves no such scope, so
+// the accounting leaves incomplete each budget the request may have charged (BudgetKey.mayCharge),
+// its own labelled key among them. None named is every budget, as for a job with no trace, which
+// could charge any.
 type ContributionGap struct {
 	Reason  string
 	Budgets []BudgetKey
 }
 
-// gap makes the contribution incomplete for reason, in budgets (every budget where none is named).
+// gap makes the contribution incomplete for reason, concerning requests counted under budgets
+// (every budget where none is named).
 func (c *TraceContribution) gap(reason string, budgets ...BudgetKey) {
 	c.Status = ContributionIncomplete
 	c.Reasons = append(c.Reasons, reason)

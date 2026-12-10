@@ -322,6 +322,11 @@ type JobClock interface {
 	Emit(ev CapacityEvent) int
 	// Incomplete names an input the run lacked, which makes its result incomplete.
 	Incomplete(reason string)
+	// RequestIncomplete names a traced request the run could not play whole, which makes its
+	// result incomplete as Incomplete does. The request's trace contribution names the same gap
+	// with the request's budget key (capacity.ContributionGap), so the run's accounting takes it
+	// from there, never as a gap of the whole run (CapacityReport.RunGaps).
+	RequestIncomplete(reason string)
 }
 
 // JobKey is one job's identity in a capacity run: the copy, the group (or, for a run a copy's own
@@ -1051,7 +1056,9 @@ const (
 // or after the run's end and so outside its span, how many records it made (each went to the
 // run's readers as it made it, CapacityOptions.Events, and the report keeps none), the counts of
 // its conflict questions and re-entries, its timeouts, the resolutions it took as stale, each
-// input it lacked, and the distributions it drew from.
+// input it lacked, and the distributions it drew from. requestGaps is the place in Incomplete of
+// each reason JobClock.RequestIncomplete named, in order; it is no member of the report's JSON, so
+// a report read back holds none.
 type CapacityReport struct {
 	Mode                    CapacityMode
 	Scenario                CopyScenario
@@ -1066,6 +1073,24 @@ type CapacityReport struct {
 	StaleResolutions        int
 	Incomplete              []string
 	Distributions           []Distribution
+	requestGaps             []int
+}
+
+// RunGaps is each reason of Incomplete that leaves the run's whole accounting incomplete: each but
+// those JobClock.RequestIncomplete named, which the run's trace contributions carry to the budgets
+// their requests may have charged. A reason added to Incomplete after the run, and each reason of
+// a report the run did not make (read back, or built field by field), is a gap of the whole run.
+func (r *CapacityReport) RunGaps() []string {
+	var out []string
+	next := 0
+	for i, reason := range r.Incomplete {
+		if next < len(r.requestGaps) && r.requestGaps[next] == i {
+			next++
+			continue
+		}
+		out = append(out, reason)
+	}
+	return out
 }
 
 // JumpInference says whether a run read jumps from the record's exit order, and why not.
