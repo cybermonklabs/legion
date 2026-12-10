@@ -26,6 +26,7 @@ go_binary(
 go_test(
     name = "envoy-probe_test",
     srcs = [
+        "jsapi_exemption_test.go",
         "parallel_rule_test.go",
         "probe_live_test.go",
         "probe_process_test.go",
