@@ -1,13 +1,26 @@
 import type { MarkType, Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
-import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
+import { Plugin, PluginKey, type Transaction } from "@milkdown/kit/prose/state";
 import { $prose } from "@milkdown/kit/utils";
 import { getCurrentActor } from "proof-sdk-upstream/src/editor/actor";
 import { marksPluginKey } from "proof-sdk-upstream/src/editor/plugins/marks";
+import { isTheDocumentsOwn } from "../../progressive-build";
+import { DOCUMENT_LOAD_META } from "../../table-editing";
 import { placeTypedRanges, type TypedRange, typedRange } from "../../typed-ranges";
 
 type PendingRange = { from: number; to: number; by: string };
 
-const authoredTrackerKey = new PluginKey("authored-tracker");
+export const authoredTrackerKey = new PluginKey("authored-tracker");
+
+/** Whether `tr` is a change nobody typed here: another reader's, which the binding applies, or
+ *  the progressive build's (`isTheDocumentsOwn`), or a document load. */
+function notTypedHere(tr: Transaction): boolean {
+  return (
+    tr.getMeta("ai-authored") ||
+    tr.getMeta("document-load") ||
+    tr.getMeta(DOCUMENT_LOAD_META) === true ||
+    isTheDocumentsOwn(tr)
+  );
+}
 
 function getAuthoredMarkType(state: {
   schema: { marks: Record<string, MarkType> };
@@ -76,10 +89,10 @@ export const authoredTrackerPlugin = $prose(() => {
           return false;
         }
 
-        const { from } = view.state.selection;
+        const { from, to } = view.state.selection;
         let tr = view.state.tr.replaceSelection(slice);
         const insertFrom = tr.mapping.map(from, -1);
-        const insertTo = insertFrom + slice.size;
+        const insertTo = tr.mapping.map(to, 1);
 
         if (insertTo > insertFrom) {
           tr = tr.removeMark(insertFrom, insertTo, markType);
@@ -102,9 +115,7 @@ export const authoredTrackerPlugin = $prose(() => {
       }
 
       const docChanged = transactions.some((tr) => tr.docChanged);
-      const skipAuthored = transactions.some(
-        (tr) => tr.getMeta("ai-authored") || tr.getMeta("document-load")
-      );
+      const skipAuthored = transactions.some(notTypedHere);
 
       if (!docChanged || skipAuthored) {
         pendingHumanRanges = [];
