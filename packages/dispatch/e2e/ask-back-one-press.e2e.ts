@@ -7,7 +7,7 @@ import { drawer, peekTrigger } from "./inbox-drawer";
 import { inboxPane } from "./inbox-pane";
 import { COMPACT_VIEWPORT_WIDTH } from "./inbox-threads";
 import { settledState } from "./settled";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, type Page, type Route, test } from "./test";
 import { asUser } from "./users";
 
 /**
@@ -213,6 +213,81 @@ for (const width of WIDTHS) {
       await expect(card.locator("[data-ask-action]")).toHaveText("Answer");
       await card.locator("[data-ask-menu-button]").click();
       await expect(page.locator('[data-ask-menu] [data-ask-menu-item="ask-back"]')).toBeVisible();
+    } finally {
+      await alice.close();
+    }
+  });
+
+  // A kept answer is the reader's answer, its pick as well as its words. Its request is cut off in
+  // the browser, so it never reaches Dispatch, and the page is reloaded: the page sends it again,
+  // Dispatch refuses that send with a refusal that keeps the ask open, and Pending changes' Retry
+  // meets the same refusal. The card still draws the pick beside the words, so its action is
+  // Answer and its box the answer's, and one press records the answer, never a question back.
+  test(`in the Inbox's reading column at ${width} px a kept answer whose new send Dispatch refuses keeps its pick, and its action answers`, async ({
+    browser,
+  }) => {
+    await seedProject();
+    const seeded = await seedSurface("reading pane");
+    const note = "Run the ledger first; the rest can wait.";
+    const answerRoute = `**/api/v1/asks/${seeded.askId}/answer`;
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      let card = await openCard(page, "reading pane", seeded, seeded.askId, width);
+      const held: Route[] = [];
+      await page.route(answerRoute, (route) => {
+        held.push(route);
+      });
+      await card.getByRole("radio", { name: /^Run it first/ }).check();
+      await card.locator("[data-ask-answer]").fill(note);
+      await card.locator("[data-ask-action]").click();
+      await expect.poll(() => held.length).toBe(1);
+      let refused = 0;
+      await page.route(answerRoute, (route) => {
+        refused += 1;
+        return route.fulfill({
+          body: JSON.stringify({
+            code: "ASK_REVISION_REQUIRED",
+            error: "expected_edited_at is required",
+          }),
+          contentType: "application/json",
+          status: 400,
+        });
+      });
+      await page.reload();
+      for (const route of held) await route.abort("failed").catch(() => {});
+      card = page.locator(`[data-ask-card="${seeded.askId}"] >> visible=true`).first();
+      await expect.poll(() => refused).toBe(1);
+      const keepsThePick = async () => {
+        await expect(card.getByRole("radio", { name: /^Run it first/ })).toBeChecked();
+        await expect(card.locator("[data-ask-action]")).toHaveText("Answer");
+        await expect(card.locator("[data-ask-answer]")).toHaveAttribute(
+          "aria-label",
+          "Your answer"
+        );
+        await expect(card.locator("[data-ask-answer]")).toHaveValue(note);
+      };
+      await keepsThePick();
+      await page.getByTestId("pending-writes").getByRole("button", { name: "Retry" }).click();
+      await expect.poll(() => refused).toBe(2);
+      await keepsThePick();
+
+      await page.unroute(answerRoute);
+      const sent = page.waitForRequest(
+        (request) =>
+          request.method() === "POST" &&
+          new URL(request.url()).pathname === `/api/v1/asks/${seeded.askId}/answer`
+      );
+      await card.locator("[data-ask-action]").click();
+      expect((await sent).postDataJSON()).toEqual(
+        expect.objectContaining({ selected: [expect.stringMatching(/^Run it first/)], text: note })
+      );
+      await expect
+        .poll(async () => {
+          const read = await getAsk(seeded.askId);
+          return { replies: (read.replies ?? []).length, state: read.ask.state };
+        })
+        .toEqual({ replies: 0, state: "answered" });
     } finally {
       await alice.close();
     }

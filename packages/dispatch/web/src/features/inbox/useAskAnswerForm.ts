@@ -6,6 +6,7 @@ import {
   type SetStateAction,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -53,7 +54,15 @@ import { isViewer } from "../refs/actor";
 import { ownWords } from "../threads/quote-reply";
 import { stoppedNote } from "../writes/useKeyedWrite";
 import { answerAskInput } from "./answer-ask";
-import { clearAnswerDraft, setAnswerDraft, useAnswerDraft } from "./answer-drafts";
+import {
+  type AnswerPick,
+  clearAnswerDraft,
+  NO_PICK,
+  setAnswerDraft,
+  setAnswerPick,
+  useAnswerDraft,
+  useAnswerPick,
+} from "./answer-drafts";
 import { askCommentRequest } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
 import { emptyDraftRefusal } from "./draft-store";
@@ -213,7 +222,7 @@ export interface AskAnswerForm {
    *  the thread after its landing is not yet drawn. */
   readonly refusing: boolean;
   readonly selectRealOption: (label: string) => void;
-  readonly selected: string[];
+  readonly selected: readonly string[];
   readonly sendAnswer: (text: string, event?: Event) => void;
   readonly sendClarification: () => void;
   readonly setAnswerText: Dispatch<SetStateAction<string>>;
@@ -377,8 +386,6 @@ export function useAskAnswerForm({
   // (`useInboxSendHold`).
   const inboxHold = useInboxSendHold(AskAnswerWritesContext, "answer", ask.id);
   const viewer = useQuery(whoAmIQuery()).data?.login;
-  const [selected, setSelected] = useState<string[]>([]);
-  const [otherSelected, setOtherSelected] = useState(false);
   const [questionChoice, setQuestionChoice] = useState(false);
   const [justAnswered, setJustAnswered] = useState<Ask | null>(null);
   const [keptRefusal, setKeptRefusal] = useState<{
@@ -409,6 +416,21 @@ export function useAskAnswerForm({
   const [changeAnswer, setChangeAnswer] = useState("");
   const answerText = changing ? changeAnswer : draftAnswer;
   const setAnswerText = changing ? setChangeAnswer : setDraftAnswer;
+  // The reader's pick, beside their words in the same draft (`useAnswerPick`): a card drawn again
+  // for the ask draws both, so its action answers and never sends the words as a question back.
+  // A change of a recorded answer picks in this form's own state, as its text is.
+  const [draftPick, setDraftPick] = useAnswerPick(ask.id);
+  const [changePick, setChangePick] = useState<AnswerPick>(NO_PICK);
+  const pick = changing ? changePick : draftPick;
+  const setPick = changing ? setChangePick : setDraftPick;
+  const selected = pick.selected;
+  const otherSelected = pick.other;
+  const setSelected = (next: SetStateAction<readonly string[]>) =>
+    setPick((current) => ({
+      ...current,
+      selected: typeof next === "function" ? next(current.selected) : next,
+    }));
+  const setOtherSelected = (other: boolean) => setPick((current) => ({ ...current, other }));
   const replacing = useRef<AskAnswer | undefined>(undefined);
   // A refusal of Approve for the form of The Spec belongs to the request, not to this card
   // (`doc/form-refusals.ts`): its document's header and each card of the request read it under one
@@ -471,8 +493,10 @@ export function useAskAnswerForm({
     if (error instanceof ApiError && error.code === "ASK_EDITED") {
       if (isCurrent) {
         setAskChanged(true);
-        setSelected([]);
-        setOtherSelected(false);
+        // The question changed under the pick, and an option the reader picked may be gone: the
+        // card picks none of the options, and keeps Other picked while the box holds the
+        // reader's words, so the action still answers with them.
+        setPick({ other: ownWords(answerText).trim() !== "", selected: [] });
       }
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", targetAsk.id] });
     }
@@ -582,7 +606,8 @@ export function useAskAnswerForm({
         setJustAnswered(updatedAsk);
       }
       // The text is the recorded answer now, not an unsent draft: a later card for this ask
-      // starts empty, and nothing offers to copy what the server already took.
+      // starts empty, and nothing offers to copy what the server already took. The pick stays
+      // beside it: the card the Inbox keeps drawn while it reads again still reads Answer.
       setAnswerTextOf(press.ask.id, "");
       if (changed || updatedAsk === null) {
         if (updatedAsk?.answer != null) {
@@ -679,27 +704,34 @@ export function useAskAnswerForm({
   const displayedAsk =
     threadAsk !== undefined && (askChanged || threadAsk.state !== "open") ? threadAsk : ask;
   const formRefusal = useFormRefusal(formRefusalKey, formRefusalVersionsOf(displayedAsk));
-  // The kept refusal picks Request changes, in this card and in a card drawn after it: React's
-  // pattern for state derived from a change, so the option is never unpicked for a frame.
-  const [pickedFor, setPickedFor] = useState<ApiError | undefined>(undefined);
-  if (formRefusal !== pickedFor) {
-    setPickedFor(formRefusal);
-    if (formRefusal !== undefined) setSelected(["Request changes"]);
-  }
-  // A kept answer's pick is the reader's, as its words are, and its Retry sends both: the card
-  // shows it picked from when it takes the write up, and keeps it picked once Dispatch refuses
-  // that Retry, so the action is the answer's and never sends the answer as a question back.
-  // The same pattern: picked once for each kept write, never unpicked for a frame.
-  const keptAnswerId = mutation.kept?.id;
-  const [pickedFromKept, setPickedFromKept] = useState<number | undefined>(undefined);
-  if (keptAnswerId !== undefined && keptAnswerId !== pickedFromKept) {
-    setPickedFromKept(keptAnswerId);
-    const pick = keptAnswerPick(mutation.kept?.body);
-    if (pick !== undefined) {
-      setSelected(pick.selected);
-      setOtherSelected(pick.other);
+  // The kept refusal picks Request changes, in this card and in a card drawn after it, once for
+  // each refusal. The pick is the ask's draft, a store other cards read, so it is written after
+  // the render and before the paint: the option is never unpicked for a frame.
+  const pickedFor = useRef<ApiError | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (formRefusal === pickedFor.current) return;
+    pickedFor.current = formRefusal;
+    if (formRefusal !== undefined) {
+      setPick((current) => ({ ...current, selected: ["Request changes"] }));
     }
-  }
+  }, [formRefusal, setPick]);
+  // A kept answer's pick is the reader's, as its words are, and its Retry sends it again. Where
+  // the ask's draft holds no pick (it went with another tab, say), the request the answer was kept
+  // as gives it back, once for each such request this card takes up: one that ended without
+  // Dispatch's verdict, one whose Retry Dispatch refused, or one that is out again - a reload's or
+  // Pending changes' Retry - which Dispatch may then refuse. A pick the draft holds is the
+  // reader's newer one, and stays.
+  const keptAnswerBody = mutation.kept?.body ?? mutation.keptPendingRequest?.body;
+  const seededFrom = useRef<unknown>(undefined);
+  useLayoutEffect(() => {
+    if (keptAnswerBody === undefined || keptAnswerBody === seededFrom.current) return;
+    seededFrom.current = keptAnswerBody;
+    const kept = keptAnswerPick(keptAnswerBody);
+    if (kept === undefined) return;
+    setAnswerPick(ask.id, (current) =>
+      current.other || current.selected.length > 0 ? current : kept
+    );
+  }, [ask.id, keptAnswerBody]);
   // The kept refusal puts its reason before the note in the request's draft, once for each
   // refusal, also when the press was in the document's header or in another card.
   useEffect(() => {
@@ -723,10 +755,12 @@ export function useAskAnswerForm({
     );
     replacing.current = current;
     mutation.reset();
-    setSelected(realSelected);
-    setOtherSelected(realSelected.length === 0 && current.text !== null && current.text !== "");
-    // `changing` is still false this render, so the recorded text goes straight to the form's
-    // own state rather than through `setAnswerText` into the shared draft.
+    // `changing` is still false this render, so the recorded pick and text go straight to the
+    // form's own state rather than through `setPick` and `setAnswerText` into the shared draft.
+    setChangePick({
+      other: realSelected.length === 0 && current.text !== null && current.text !== "",
+      selected: realSelected,
+    });
     setChangeAnswer(current.text ?? "");
     setQuestionChoice(false);
     setChanging(true);
@@ -838,13 +872,11 @@ export function useAskAnswerForm({
   const toggleOther = () => {
     setQuestionChoice(false);
     if (displayedAsk.multiple) {
-      setOtherSelected((current) => {
-        const next = !current;
-        if (!next) {
-          setAnswerText("");
-        }
-        return next;
-      });
+      // The pick and the words are one draft, so the two writes go one after the other, never
+      // one inside the other's updater.
+      const other = !otherSelected;
+      setOtherSelected(other);
+      if (!other) setAnswerText("");
       return;
     }
     setSelected([]);

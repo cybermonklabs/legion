@@ -1067,8 +1067,10 @@
         "the open picker owns the arrows and Enter inside an Inbox ask card @phone": 2.84
       },
       "ask-back-one-press.e2e.ts": {
+        "in the Inbox's reading column at 1280 px a kept answer whose new send Dispatch refuses keeps its pick, and its action answers": 1.58,
         "in the Inbox's reading column at 1280 px a question with no options keeps Answer": 0.7,
         "in the Inbox's reading column at 1280 px an approval request's Reply asks back in one press": 0.8,
+        "in the Inbox's reading column at 390 px a kept answer whose new send Dispatch refuses keeps its pick, and its action answers": 1.63,
         "in the Inbox's reading column at 390 px a question with no options keeps Answer": 0.62,
         "in the Inbox's reading column at 390 px an approval request's Reply asks back in one press": 0.85,
         "on the conversation at 1280 px a question with options asks back in one press until an option is picked": 1.1,

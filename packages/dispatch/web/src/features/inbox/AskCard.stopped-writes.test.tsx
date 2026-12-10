@@ -360,7 +360,9 @@ test("an answer that lands after the card moves to another ask leaves that ask's
     expect(onAnswered.mock.calls).toEqual([["ask-1"]]);
     expect(screen.queryAllByText(open.question).length).toBe(0);
     expect(screen.getByText(next.question)).toBeInTheDocument();
-    expect(screen.getByLabelText<HTMLTextAreaElement>("Your answer").value).toBe(
+    // The pick is the first ask's draft, not the next one's: the next ask holds none, so its box
+    // is the question back's, and keeps the draft written for it.
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Ask a question back").value).toBe(
       "Hold until Friday"
     );
     expect(answerDraft(next.id)).toBe("Hold until Friday");

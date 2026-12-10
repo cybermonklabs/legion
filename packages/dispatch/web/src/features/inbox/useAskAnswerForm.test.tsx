@@ -17,7 +17,12 @@ import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { AskCard } from "./AskCard";
-import { answerDraft, setAnswerDraft } from "./answer-drafts";
+import {
+  answerDraft,
+  answerDraftsSignedIn,
+  reloadAnswerDrafts,
+  setAnswerDraft,
+} from "./answer-drafts";
 import {
   answeredAsk,
   firstAnswer,
@@ -891,6 +896,175 @@ test("a kept answer keeps its pick before its Retry and after Dispatch refuses i
   } finally {
     writes.clear();
     page.unmount();
+  }
+});
+
+/** An approval request of spec.md, open, as the card draws it. */
+function openApproval(): Ask {
+  return answeredAsk({
+    answer: null,
+    approval: {
+      artifact_id: "artifact-1",
+      documents: null,
+      name: "spec.md",
+      requested_version: 12,
+      version: 12,
+    },
+    approval_artifact: { name: "spec.md", primary: true, project: "CORE", slug: "spec-md" },
+    kind: "approval",
+    options: [{ label: "Approve" }, { label: "Request changes" }],
+    question: "Approve spec.md (version 12)?",
+    state: "open",
+  });
+}
+
+// The pick is the reader's draft as their words are, and both belong to the ask: a card drawn
+// again for it (another row and back in the reading column, which draws its card by the ask's
+// id) draws both, so its action answers, and one press sends the answer, never the words as a
+// question back.
+for (const { name, ask, pick, box, selected } of [
+  {
+    ask: () => answeredAsk({ answer: null, state: "open" }),
+    box: ASK_FORM_WORDS.your_answer,
+    name: "a question with Other picked",
+    pick: ASK_FORM_WORDS.other,
+    selected: [] as string[],
+  },
+  {
+    ask: openApproval,
+    box: ASK_FORM_WORDS.reason_required,
+    name: "an approval with Request changes picked",
+    pick: "Request changes",
+    selected: ["Request changes"],
+  },
+]) {
+  test(`a card drawn again draws the reader's pick beside their words: ${name}`, async () => {
+    const open = ask();
+    const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+    const posted = answerIssueComments();
+    const client = signedInClient();
+    const user = userEvent.setup();
+    const first = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />, client);
+    try {
+      const card = within(first.view.container);
+      await user.click(await card.findByRole("radio", { name: new RegExp(`^${pick}`) }));
+      await user.click(card.getByLabelText(box));
+      await user.paste("Split the migration first.");
+    } finally {
+      first.view.unmount();
+    }
+    const again = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />, client);
+    try {
+      const card = within(again.view.container);
+      expect(await card.findByRole("radio", { name: new RegExp(`^${pick}`) })).toBeChecked();
+      expect(card.getByLabelText(box)).toHaveValue("Split the migration first.");
+      await user.click(card.getByRole("button", { name: ASK_FORM_WORDS.answer }));
+      await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+      expect(answerAsk.mock.calls[0]?.[1]).toEqual(
+        expect.objectContaining({ selected, text: "Split the migration first." })
+      );
+      expect(posted).not.toHaveBeenCalled();
+    } finally {
+      writesOf(client).clear();
+      again.view.unmount();
+    }
+  });
+}
+
+// A reload sends a kept answer again, and Dispatch may refuse that send with a refusal that keeps
+// the ask open, before any card takes the write up. The page drawn after the reload still draws
+// the reader's pick beside their words, from the tab, so its action answers.
+test("after a reload whose new send of a kept answer Dispatch refuses, the card draws its pick and its action answers", async () => {
+  const open = answeredAsk({ answer: null, state: "open" });
+  // The shell tells the drafts who is signed in, so the tab keeps them for that person.
+  answerDraftsSignedIn("alice");
+  const { key, kept } = await sentAnswer(open, "Ship", "Ship it today.");
+  // The reload: the page forgets its drafts, and the sign-in takes up what the tab kept.
+  reloadAnswerDrafts();
+  answerDraftsSignedIn("alice");
+  const answerAsk = answerAskAnswers().mockRejectedValue(
+    new ApiError(400, { code: "ASK_REVISION_REQUIRED", error: "expected_edited_at is required" })
+  );
+  const posted = answerIssueComments();
+  const { client, writes } = reloadWith(key, kept);
+  const id = writes.rows()[0]?.id ?? 0;
+  await act(async () => {
+    writes.retry(id);
+  });
+  await waitFor(() => expect(writes.rows()[0]?.status).toBe("refused"));
+  const page = render(answerPage(client, open));
+  try {
+    const user = userEvent.setup();
+    expect(await screen.findByRole("radio", { name: "Ship" })).toBeChecked();
+    expect(screen.getByLabelText(ASK_FORM_WORDS.your_answer)).toHaveValue("Ship it today.");
+    const landed = Promise.withResolvers<Ask>();
+    answerAsk.mockImplementation(() => landed.promise);
+    await user.click(screen.getByRole("button", { name: ASK_FORM_WORDS.answer }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
+    expect(answerAsk.mock.calls[1]?.[1]).toEqual({
+      expected_edited_at: null,
+      selected: ["Ship"],
+      text: "Ship it today.",
+    });
+    expect(posted).not.toHaveBeenCalled();
+    await act(async () => {
+      landed.resolve({
+        ...open,
+        answer: { ...firstAnswer, text: "Ship it today." },
+        state: "answered",
+      });
+    });
+    await waitFor(() => expect(screen.getByText(/Answered by/)).toBeInTheDocument());
+  } finally {
+    // The reload's refused send is still a row of Pending changes, which the clear takes away.
+    act(() => writes.clear());
+    page.unmount();
+  }
+});
+
+// Dispatch refuses an answer because the question changed under it: the old option may be gone,
+// so the card picks none of the options, but keeps Other picked while the box holds the reader's
+// words, so the action still answers with them.
+test("an answer refused because the question changed keeps Other picked while the box holds words, so the action answers", async () => {
+  const open = answeredAsk({ answer: null, state: "open" });
+  const edited: Ask = {
+    ...open,
+    edited_at: "2026-10-09T00:00:00Z",
+    options: [{ label: "Ship now" }, { label: "Hold" }],
+  };
+  const answerAsk = answerAskAnswers().mockRejectedValueOnce(
+    new ApiError(409, { code: "ASK_EDITED", error: "the ask was edited" })
+  );
+  const posted = answerIssueComments();
+  const client = signedInClient();
+  const { view } = renderCard(
+    <AskCard
+      ask={open}
+      getAskThread={async () => thread(edited, [])}
+      initialThread={thread(open, [])}
+    />,
+    client
+  );
+  try {
+    const user = userEvent.setup();
+    const card = within(view.container);
+    await user.click(await card.findByRole("radio", { name: "Ship" }));
+    await user.click(card.getByLabelText(ASK_FORM_WORDS.your_answer));
+    await user.paste("Ship it today.");
+    await user.click(card.getByRole("button", { name: ASK_FORM_WORDS.answer }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    expect(await card.findByRole("radio", { name: /^Ship now/ })).not.toBeChecked();
+    expect(card.getByRole("radio", { name: ASK_FORM_WORDS.other })).toBeChecked();
+    answerAsk.mockImplementation(() => new Promise<never>(() => {}));
+    await user.click(card.getByRole("button", { name: ASK_FORM_WORDS.answer }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
+    expect(answerAsk.mock.calls[1]?.[1]).toEqual(
+      expect.objectContaining({ selected: [], text: "Ship it today." })
+    );
+    expect(posted).not.toHaveBeenCalled();
+  } finally {
+    writesOf(client).clear();
+    view.unmount();
   }
 });
 

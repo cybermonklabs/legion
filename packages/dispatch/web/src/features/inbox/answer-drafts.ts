@@ -1,4 +1,53 @@
-import { createDraftStore } from "./draft-store";
+import { type Dispatch, type SetStateAction, useCallback } from "react";
+
+import { type DraftKind, draftStore } from "./draft-store";
+
+/** What the reader picked on an ask and has not sent: its options, and whether Other is picked.
+ *  Other carries the reader's own words, which are the draft's text. */
+export interface AnswerPick {
+  readonly other: boolean;
+  readonly selected: readonly string[];
+}
+
+/** An ask's unsent answer: the words in its box, and the pick beside them. */
+interface AnswerDraft extends AnswerPick {
+  readonly text: string;
+}
+
+/** No pick: no option, and not Other. */
+export const NO_PICK: AnswerPick = { other: false, selected: [] };
+
+const EMPTY_ANSWER_DRAFT: AnswerDraft = { ...NO_PICK, text: "" };
+
+function samePick(left: AnswerPick, right: AnswerPick): boolean {
+  return (
+    left.other === right.other &&
+    left.selected.length === right.selected.length &&
+    left.selected.every((label, at) => label === right.selected[at])
+  );
+}
+
+/**
+ * Answer drafts, to their store (`draftStore`): the tab keeps an answer's words as its entry's
+ * text, as a store of text keeps them, and its pick as the entry's `other` and `selected` fields
+ * beside them. A build whose answer store keeps text alone reads the words of an entry this one
+ * kept and leaves the fields; an entry that build kept has none, which reads as no pick. A draft
+ * with neither words nor a pick is empty.
+ */
+const ANSWER_DRAFTS: DraftKind<AnswerDraft> = {
+  empty: EMPTY_ANSWER_DRAFT,
+  fields: (draft) => ({ other: draft.other, selected: draft.selected }),
+  isEmpty: (draft) => draft.text === "" && samePick(draft, NO_PICK),
+  kept: (draft) => draft.text,
+  parse: (text, entry) => ({
+    other: entry.other === true,
+    selected: Array.isArray(entry.selected)
+      ? entry.selected.filter((label): label is string => typeof label === "string")
+      : [],
+    text,
+  }),
+  same: (left, right) => left.text === right.text && samePick(left, right),
+};
 
 /**
  * Unsent ask-answer drafts, by ask id, for the reason the reply drafts beside them live in one
@@ -13,27 +62,68 @@ import { createDraftStore } from "./draft-store";
  * `AskCard.tsx`, `unsentAnswer`). An answer the server records drops the draft, since it is no
  * longer unsent.
  *
- * The draft is the text, a mention the reader picked in it included: a mention is a reference
- * written in the text (`features/conversation/MentionField.tsx`), so a box that closes and opens
- * again holds it, and so does the page a reload draws.
+ * The draft is the text, a mention the reader picked in it included (a mention is a reference
+ * written in the text, `features/conversation/MentionField.tsx`), and the pick beside it: a card
+ * drawn again for the ask - another row and back, a reload, a second surface - draws both, so
+ * its action answers with them and never sends the words as a question back.
  */
-const store = createDraftStore("answer");
+const store = draftStore("answer", ANSWER_DRAFTS);
+
+function nextOf<T>(next: SetStateAction<T>, current: T): T {
+  return typeof next === "function" ? (next as (value: T) => T)(current) : next;
+}
 
 /** What the reader has typed into the ask's answer box and not sent, read without subscribing to
  *  it: the Inbox asks at the commit that drops the row, not at every keystroke in the column. */
-export const answerDraft = store.read;
+export function answerDraft(askId: string): string {
+  return store.read(askId).text;
+}
 
-/** The ask's draft and its setter; the component re-renders whenever any form changes it. */
-export const useAnswerDraft = store.useDraft;
+/** The ask's draft text and its setter; the component re-renders whenever any form changes the
+ *  ask's draft. */
+export function useAnswerDraft(askId: string): [string, Dispatch<SetStateAction<string>>] {
+  const [draft, setDraft] = store.useDraft(askId);
+  const write = useCallback(
+    (next: SetStateAction<string>) =>
+      setDraft((current) => ({ ...current, text: nextOf(next, current.text) })),
+    [setDraft]
+  );
+  return [draft.text, write];
+}
 
-/** Writes an ask's draft by the ask's id, from outside every field for it: what a press of that
- *  ask's form addresses once a host draws the form for another ask (`useAskAnswerForm`). */
-export const setAnswerDraft = store.set;
+/** The ask's draft pick and its setter, beside its text (`useAnswerDraft`). */
+export function useAnswerPick(askId: string): [AnswerPick, Dispatch<SetStateAction<AnswerPick>>] {
+  const [draft, setDraft] = store.useDraft(askId);
+  const write = useCallback(
+    (next: SetStateAction<AnswerPick>) =>
+      setDraft((current) => {
+        const pick = nextOf<AnswerPick>(next, current);
+        return { other: pick.other, selected: pick.selected, text: current.text };
+      }),
+    [setDraft]
+  );
+  return [draft, write];
+}
 
-/** Drops an ask's draft once a write of its words lands, only while its text is still the text
- *  sent: words the reader typed into the box since stay theirs (`clearReplyDraft`). */
+/** Writes an ask's draft text by the ask's id, from outside every field for it: what a press of
+ *  that ask's form addresses once a host draws the form for another ask (`useAskAnswerForm`). */
+export function setAnswerDraft(askId: string, next: SetStateAction<string>): void {
+  store.set(askId, (current) => ({ ...current, text: nextOf(next, current.text) }));
+}
+
+/** Writes an ask's draft pick by the ask's id, from outside every field for it. */
+export function setAnswerPick(askId: string, next: SetStateAction<AnswerPick>): void {
+  store.set(askId, (current) => {
+    const pick = nextOf<AnswerPick>(next, current);
+    return { other: pick.other, selected: pick.selected, text: current.text };
+  });
+}
+
+/** Drops an ask's draft, its words and its pick, once a write of its words lands, only while its
+ *  text is still the text sent: words the reader typed into the box since stay theirs, and so does
+ *  the pick beside them (`clearReplyDraft`). */
 export function clearAnswerDraft(askId: string, sent: string): void {
-  if (store.read(askId).trim() === sent.trim()) store.set(askId, "");
+  if (store.read(askId).text.trim() === sent.trim()) store.set(askId, EMPTY_ANSWER_DRAFT);
 }
 
 /** Who is signed in now: another person's sign-in forgets every answer draft, since each is the
