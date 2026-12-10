@@ -731,8 +731,8 @@ func TestAdmissionPassLoadCoalesce(t *testing.T) {
 
 // loadDump is the state c-same-decisions compares after a step: every issue's key, phase, status,
 // tree, whether it holds a slot, its hold and its awaiting kind; the admission block of the state
-// route with its times removed and its lists sorted; and the set of controller notices the daemon
-// published to Envoy during the step (kind and issue).
+// route with its times removed and its lists sorted; and the set of notices the daemon published
+// to the project's controller role topic during the step (kind and issue), excluding other topics.
 type loadDump struct {
 	Issues    []string        `json:"issues"`
 	Admission json.RawMessage `json:"admission"`
@@ -975,22 +975,12 @@ func (r *loadRig) dump(sent int) loadDump {
 	d.Admission = timeless(state.Admission)
 	set := map[string]bool{}
 	for _, p := range r.notices.acceptedSince(sent) {
-		set[noticeOf(p)] = true
+		if notice := noticeOf(p, r.projectToken); notice != "" {
+			set[notice] = true
+		}
 	}
 	d.Notices = slices.Sorted(maps.Keys(set))
 	return d
-}
-
-// noticeOf is a published notice's kind and issue, where its payload names them, else its topic.
-func noticeOf(p listenerPublish) string {
-	var named struct {
-		Kind  string `json:"kind"`
-		Issue string `json:"issue"`
-	}
-	if json.Unmarshal([]byte(p.Payload), &named) == nil && named.Kind != "" {
-		return named.Kind + " " + named.Issue
-	}
-	return p.Topic
 }
 
 // acceptedCount is how many publishes the listener took.

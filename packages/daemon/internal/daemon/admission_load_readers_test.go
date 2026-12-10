@@ -24,6 +24,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 )
 
 // The messages of the log lines the rig reads, as the daemon writes them.
@@ -704,6 +706,23 @@ func readEveryLine(t *testing.T, name string) loadLog {
 	return log
 }
 
+// noticeOf is a publish to project's controller role topic as kind and issue, where its payload
+// names them, else its topic. Other topics are no controller notice and answer nothing.
+// project is the normalized project token, as claim.ControllerToken takes it.
+func noticeOf(p listenerPublish, project string) string {
+	if p.Topic != notify.RoleTopicPrefix+string(claim.ControllerToken(project)) {
+		return ""
+	}
+	var named struct {
+		Kind  string `json:"kind"`
+		Issue string `json:"issue"`
+	}
+	if json.Unmarshal([]byte(p.Payload), &named) == nil && named.Kind != "" {
+		return named.Kind + " " + named.Issue
+	}
+	return p.Topic
+}
+
 // The rig's readers read each line its fixtures hold, every field each check reads, from a
 // production daemon's log, the head arm's log of the rig's smoke, a base daemon's boot, both arms'
 // turn-holder lines of a smoke, a measured head's failed task confirmations, and the state route's
@@ -964,6 +983,29 @@ func TestTheLoadRigJudgesAListedFactByItsOwnPass(t *testing.T) {
 			t.Parallel()
 			if why := ownTransaction(row.listed, row.passes); why != row.why {
 				t.Errorf("ownTransaction = %q, want %q", why, row.why)
+			}
+		})
+	}
+}
+
+func TestTheLoadRigComparesOnlyControllerNotices(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		publish listenerPublish
+		want    string
+	}{
+		{"controller slot wake", listenerPublish{Topic: notify.RoleTopicPrefix + string(claim.ControllerToken("acme")),
+			Payload: `{"kind":"slot-free","issue":"ACME-1"}`}, "slot-free ACME-1"},
+		{"architect catch-up", listenerPublish{Topic: notify.RoleTopicPrefix + "legion-acme-acme-1-architect",
+			Payload: `{"kind":"catch-up","issue":"ACME-1"}`}, ""},
+		{"another project's controller", listenerPublish{Topic: notify.RoleTopicPrefix + string(claim.ControllerToken("other")),
+			Payload: `{"kind":"slot-free","issue":"OTHER-1"}`}, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if got := noticeOf(row.publish, "acme"); got != row.want {
+				t.Errorf("noticeOf = %q, want %q", got, row.want)
 			}
 		})
 	}
