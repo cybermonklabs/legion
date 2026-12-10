@@ -19,6 +19,8 @@ func landClient(t *testing.T, handle http.HandlerFunc) *githubapp.Client {
 	t.Helper()
 	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/app":
+			fmt.Fprint(w, `{"id":42,"slug":"merge-bot-tests"}`)
 		case "/repos/acme/widgets/installation":
 			fmt.Fprint(w, `{"id":7,"permissions":{"actions":"write","checks":"write","contents":"read","metadata":"read"}}`)
 		case "/repos/acme/widgets":
@@ -106,7 +108,7 @@ func TestLandReadsTheTreeAndFiltersTheCheckExternalID(t *testing.T) {
 		case "/repos/acme/widgets/git/commits/" + head:
 			fmt.Fprintf(w, `{"sha":%q,"tree":{"sha":%q}}`, head, other)
 		case "/repos/acme/widgets/commits/" + head + "/check-runs":
-			fmt.Fprintf(w, `{"total_count":2,"check_runs":[{"id":501,"head_sha":%q,"name":"merge-bot","external_id":"intent","status":"in_progress"},{"id":502,"head_sha":%q,"name":"merge-bot","external_id":"another","status":"completed","conclusion":"failure"}]}`, head, head)
+			fmt.Fprintf(w, `{"total_count":2,"check_runs":[{"id":501,"head_sha":%q,"name":"merge-bot","external_id":"intent","status":"in_progress","app":{"id":42}},{"id":502,"head_sha":%q,"name":"merge-bot","external_id":"another","status":"completed","conclusion":"failure","app":{"id":42}}]}`, head, head)
 		default:
 			t.Errorf("unexpected %s", r.URL)
 			w.WriteHeader(404)
@@ -133,5 +135,35 @@ func TestLandWritesCancelsTheExtraIntentRunWithActionsWrite(t *testing.T) {
 	})
 	if err := mergebotgithub.NewLandWrites(client).CancelCI(t.Context(), repo, 800); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestTreeCheckReadersOnlyAcceptTheirOwnGitHubApp(t *testing.T) {
+	for _, foreign := range []bool{false, true} {
+		t.Run(fmt.Sprintf("foreign_same_name_and_external_id_%t", foreign), func(t *testing.T) {
+			client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/repos/acme/widgets/commits/"+head+"/check-runs" {
+					t.Errorf("unexpected %s", r.URL)
+					w.WriteHeader(404)
+					return
+				}
+				runs := []map[string]any{{"id": 501, "name": "merge-bot", "head_sha": head, "external_id": "intent", "app": map[string]any{"id": 42}}}
+				if foreign {
+					runs = append(runs, map[string]any{"id": 502, "name": "merge-bot", "head_sha": head, "external_id": "intent", "app": map[string]any{"id": 99}},
+						map[string]any{"id": 503, "name": "merge-bot", "head_sha": head, "external_id": "another", "app": map[string]any{"id": 42}},
+						map[string]any{"id": 504, "name": "merge-bot", "head_sha": head, "external_id": "intent"})
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(runs), "check_runs": runs})
+			})
+			reads := mergebotgithub.New(client)
+			runs, err := reads.TreeCheckRuns(t.Context(), repo, head, "merge-bot", "intent")
+			if err != nil || len(runs) != 1 || runs[0].ID != 501 {
+				t.Fatalf("owned check runs=%+v error=%v; want only 501", runs, err)
+			}
+			ids, err := reads.CheckRunsByExternalID(t.Context(), repo, head, "intent")
+			if err != nil || !reflect.DeepEqual(ids, []int64{501}) {
+				t.Fatalf("owned check ids=%v error=%v; want [501]", ids, err)
+			}
+		})
 	}
 }
