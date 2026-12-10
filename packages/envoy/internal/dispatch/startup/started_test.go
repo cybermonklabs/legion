@@ -309,7 +309,10 @@ func TestAnUnstampedBuildIsNeverAnnounced(t *testing.T) {
 // held publish (entered). The other's first pass ends without that lock, whether it read the
 // announcement or ran before the row committed, so the other makes one more pass: it begins once
 // the row has committed, since the held publish read it, and while that publish is in flight. Only
-// then is the publish released and the holder's pass awaited.
+// then is the publish released and the holder's pass awaited. Each process then passes once more,
+// as Run would at its next Interval, with the lock free and the announcement published, so a later
+// pass that announces the build again or publishes it a second time fails requireEnvelopes, which
+// wants one row and one envelope.
 func TestTwoAnnouncersAtOnceAnnounceAndPublishOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -320,12 +323,10 @@ func TestTwoAnnouncersAtOnceAnnounceAndPublishOnce(t *testing.T) {
 		New(serving(database.Pool, publisher, c1)),
 		New(serving(storetest.SecondProcess(t, database).Pool, publisher, c1)),
 	}
-	// Registered after the second pool, so a row that fails before its own release still answers
-	// the held publish before either pool's close waits for the holder's connection.
-	release := sync.OnceFunc(publisher.release)
-	t.Cleanup(release)
-	// Ends a pass only if a regression keeps it from ever returning; each wait below fails first,
-	// naming the pass it waited for.
+	// Ends a pass only if a regression keeps it from ever returning. It ends at GiveUpAt, the
+	// moment at which every Receive and Returns below gives up too, so no wait is sure to fail
+	// first: where the context ends first, the pass returns, and the ctx.Err check once every pass
+	// has returned reports it.
 	ctx := testwait.Context(t)
 	start := make(chan struct{})
 	finished := make(chan int, len(announcers))
@@ -351,8 +352,11 @@ func TestTwoAnnouncersAtOnceAnnounceAndPublishOnce(t *testing.T) {
 		t.Fatalf("published %+v before the held publish was released", got)
 	}
 	requireFleetCommit(t, other, c1)
-	release()
+	publisher.release()
 	testwait.Receive(t, "the pass of the process whose publish was held", finished)
+	for _, a := range announcers {
+		a.pass(ctx)
+	}
 	if err := ctx.Err(); err != nil {
 		t.Errorf("the passes ran until the bound ended them: %v", err)
 	}

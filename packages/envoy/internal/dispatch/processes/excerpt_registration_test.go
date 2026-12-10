@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testtmp"
 )
 
 // registrationSchemaCase is one database shape the registration tests run on: a fresh head
@@ -504,19 +505,17 @@ func TestExcerptWritesRegistrationCheckScript(t *testing.T) {
 // --registration-check with psql on a socket directory that does not exist, so psql reaches no
 // server and exits 2: the check refuses with exit 1 and its diagnostic after psql's own error,
 // and says neither that it passed nor that it skipped.
+//
+// It opens no database, but it skips where its neighbours' storetest.Open does, when no test
+// database is set: neither DISPATCH_TEST_DATABASE_URL nor the variable
+// DISPATCH_TEST_DATABASE_URL_FROM names is set. A run without a test database need not have psql,
+// and without psql the script exits with "psql is required" before the check runs.
 func TestExcerptWritesRegistrationCheckRefusesUnreachableDatabase(t *testing.T) {
 	t.Parallel()
-	// Avoid t.TempDir's test-name prefix: Unix socket paths must fit within 107 bytes.
-	dir, err := os.MkdirTemp("", "pg.")
-	if err != nil {
-		t.Fatalf("make socket test directory: %v", err)
+	if from := os.Getenv(storetest.DatabaseURLFromEnv); os.Getenv(storetest.DatabaseURLEnv) == "" && (from == "" || os.Getenv(from) == "") {
+		t.Skip(storetest.DatabaseURLEnv + " must be set to run Postgres-backed Dispatch tests")
 	}
-	t.Cleanup(func() {
-		if err := os.RemoveAll(dir); err != nil {
-			t.Errorf("remove socket test directory %s: %v", dir, err)
-		}
-	})
-	socketDir := filepath.Join(dir, "no-server")
+	socketDir := filepath.Join(testtmp.Dir(t, "no-server/.s.PGSQL.5432"), "no-server")
 	code, out := runRegistrationCheck(t, "postgres:///postgres?host="+url.QueryEscape(socketDir))
 	t.Logf("unreachable database:\n%s", out)
 	if code != 1 {

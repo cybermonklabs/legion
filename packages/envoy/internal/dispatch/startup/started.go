@@ -64,8 +64,7 @@ const statementTimeout = 3 * time.Second
 // wait, the flush and the acknowledgement alike, and once it ends sends nothing. The bus client
 // bounds its own publish too, but a client that is still dialling or reconnecting must not hold the
 // publishing transaction, and with it every other process's publish, for longer than this: the
-// next pass tries again. It is armed on the Announcer's publishClock, which this package's test of
-// the bound moves past it rather than shortening it.
+// next pass tries again.
 const defaultPublishTimeout = 10 * time.Second
 
 // publishPassTimeout bounds a pass's publishing transaction as a whole, its statements and its
@@ -119,7 +118,7 @@ type Announcer struct {
 	deps  Deps
 	fleet atomic.Pointer[string]
 	// publishClock is what each publish's bound (defaultPublishTimeout) is armed on: clock.Real()
-	// (New), or the clocktest.Fake this package's test of the bound moves past it.
+	// (New), or the clocktest.Fake this package's test of the bound moves to it.
 	publishClock clock.Clock
 }
 
