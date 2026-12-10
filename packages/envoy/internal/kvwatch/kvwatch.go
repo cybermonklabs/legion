@@ -322,10 +322,11 @@ type Watcher struct {
 	// The resume point, kept across generations (resume.go). through is the revision the copy is
 	// complete through in the revision space throughEpoch: a completed whole read's LastSeq,
 	// raised by each record applied in stream order while the copy follows or a resumed read runs,
-	// and by a resumed read's completion to its LastSeq. shownAt is when the copy was last shown
-	// complete through it: the send of that whole read's stream read, or of a later probe whose
-	// LastSeq the copy had applied. resumable is the resume proof, set only by a whole read that
-	// completed in the proof generation it began in, and proofGeneration counts its
+	// as long as no disconnect or reconnect broke that order since the read's watch began
+	// (advanceThroughLocked), and by a resumed read's completion to its LastSeq. shownAt is when the
+	// copy was last shown complete through it: the send of that whole read's stream read, or of a
+	// later probe whose LastSeq the copy had applied. resumable is the resume proof, set only by a
+	// whole read that completed in the proof generation it began in, and proofGeneration counts its
 	// invalidations: a read, probe or check that began in an earlier one proves nothing.
 	// candidates are the answered probes whose LastSeq the copy had not applied yet, in send order
 	// on the monotonic clock (showLocked): once it has, each probe's send moves shownAt. Their
@@ -362,10 +363,13 @@ type Watcher struct {
 	// until that watch installs its own read or fails, the copy is one a Rewatch would repair
 	// nothing of, and NeedsRead must not report it.
 	reading bool
-	// disconnects counts the disconnects Disconnected has reported, and readDisconnects is the
-	// count when the current generation's watch began. A read a disconnect overlapped completes
-	// nothing (completes): what the watcher delivered across the outage is no proof it delivered
-	// every record, and a copy whose connection is down does not follow its bucket.
+	// disconnects counts the disconnects Disconnected has reported, and each reconnect the current
+	// read's consume found before any was reported for it (lifeEnded); readDisconnects is the count
+	// when the current generation's watch began. A read a disconnect overlapped completes nothing
+	// (completes), and no record it applies after the disconnect moves the revision the copy is
+	// complete through (advanceThroughLocked): what the watcher delivered across the outage is no
+	// proof it delivered every record, and a copy whose connection is down does not follow its
+	// bucket.
 	disconnects     uint64
 	readDisconnects uint64
 
@@ -647,6 +651,10 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64, mov
 		return nil
 	}
 	defer w.watchDone()
+	// The life of the connection the read is created on, read after the disconnect count and before
+	// the stream read and the create, outside the locks, since it waits for nats.go's connection
+	// lock: what the read hands on once that connection has reconnected proves nothing (readLife).
+	life := lifeOf(kv)
 	// The warm-up's cost as the caller waiting on readiness sees it: the stream read and the
 	// watcher's create request are part of it, not just the entries that follow.
 	started := time.Now()
@@ -850,7 +858,7 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64, mov
 		case <-run.Done():
 		}
 	}
-	go w.consume(sub, generation, read, started, idle, idleSince)
+	go w.consume(sub, generation, read, life, started, idle, idleSince)
 	return nil
 }
 
@@ -866,8 +874,13 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64, mov
 // record delivered after the read completed waits for a read of the bucket's stream when the latest
 // confirmation of it is too old to vouch for the record (applyCurrent). While the scan is under way,
 // a watcher given a hook (WithBeforeApply) first hands it the read of each entry, and the entry is
-// the scan's last from the moment the hook returns.
-func (w *Watcher) consume(sub *subscription, generation uint64, read Read, started time.Time, idle chan struct{}, since time.Time) {
+// the scan's last from the moment the hook returns. Each record that can move the revision the copy
+// is complete through, and the scan's nil, is checked, once in hand, against life, the life of the
+// connection the read was created on (readLife): the first one that came after a reconnect ends the
+// read as a reported disconnect does (lifeEnded), once the read of the stream it waits for, if any,
+// has had its say, so it moves nothing and the copy needs a read. A life that ended stays ended, so
+// its connection is read no more.
+func (w *Watcher) consume(sub *subscription, generation uint64, read Read, life readLife, started time.Time, idle chan struct{}, since time.Time) {
 	var scan KeyScan
 	scanning := true
 	last := since
@@ -884,7 +897,7 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 		case <-idle:
 			if scanning && w.idleExpired(generation, last, idle) {
 				scanning = false
-				w.endScan(generation, read, scan, started, true)
+				w.endScan(generation, read, scan, started, true, false)
 			}
 			continue
 		}
@@ -895,7 +908,7 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 			// the scan's end -- one that came after its idle wait ended it -- says nothing more.
 			if scanning {
 				scanning = false
-				w.endScan(generation, read, scan, started, false)
+				w.endScan(generation, read, scan, started, false, life.endsNow())
 			}
 			continue
 		}
@@ -907,18 +920,21 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 			scan.count(entry)
 			last = w.now()
 		}
-		w.applyCurrent(entry, generation, read)
+		// A whole read's scan moves no revision (advanceThroughLocked), so its records leave the
+		// connection's lock alone.
+		w.applyCurrent(entry, generation, read, (read.Resumed || !scanning) && life.endsNow())
 	}
 }
 
 // endScan ends generation's scan, which delivered scan, at its nil or, when timedOut, at its idle
 // wait. The current generation's scan disarms that wait, logs its warm-up line and releases
-// readiness. A complete scan completes the read (completeRead). A timed-out one is logged and
-// never recorded as the watcher's error: the watcher has not ended -- its subscription runs on, or,
-// with a re-read backoff, is retired until the re-read (retire) -- so Err(), Ping(), /healthz and
-// the self-health rebuild must not read it as dead, and the watcher reads the bucket again itself
-// (readAgainLater).
-func (w *Watcher) endScan(generation uint64, read Read, scan KeyScan, started time.Time, timedOut bool) {
+// readiness. A complete scan completes the read (completeRead), and ended, which says its nil was
+// the first thing in hand after the read's connection reconnected, ends the read there instead
+// (readLife, lifeEnded). A timed-out one is logged and never recorded as the watcher's error: the
+// watcher has not ended -- its subscription runs on, or, with a re-read backoff, is retired until
+// the re-read (retire) -- so Err(), Ping(), /healthz and the self-health rebuild must not read it as
+// dead, and the watcher reads the bucket again itself (readAgainLater).
+func (w *Watcher) endScan(generation uint64, read Read, scan KeyScan, started time.Time, timedOut, ended bool) {
 	w.mu.Lock()
 	current := generation == w.generation
 	if current {
@@ -931,7 +947,7 @@ func (w *Watcher) endScan(generation uint64, read Read, scan KeyScan, started ti
 	if timedOut {
 		w.readAgainLater(generation, timedOutCause)
 	} else {
-		w.completeRead(generation, read)
+		w.completeRead(generation, read, ended)
 	}
 	if w.current(generation) {
 		w.signalReady()
@@ -1061,19 +1077,30 @@ func (w *Watcher) clearIdleArm() {
 // the fences its completion proved (Cache.CleanupFences), arms the generation's scheduled read
 // (WithScheduledRead), so its wait counts from this completion, and starts the re-read backoff
 // again (WithRereadBackoff). Once both locks are let go it hands the read to the completion call
-// (WithCompleted), so a caller that takes the watcher's point then finds the copy following.
-func (w *Watcher) completeRead(generation uint64, read Read) {
+// (WithCompleted), so a caller that takes the watcher's point then finds the copy following. When
+// ended says the scan's nil was the first thing in hand after the read's connection reconnected
+// (readLife), the read's stream is still read first, since that read can find a rollback or a
+// recreate, and then the read ends as a reported disconnect ends it (lifeEnded), before anything
+// acts on what the read found: it completes nothing, since its watcher can have stepped over
+// records a purge removed while the connection was down, and its completion would raise the
+// revision the copy is complete through past them.
+func (w *Watcher) completeRead(generation uint64, read Read, ended bool) {
 	w.mu.RLock()
 	completes := w.completes(generation)
 	w.mu.RUnlock()
+	found := streamSame
 	if completes {
-		switch w.confirmStream(generation) {
-		case streamReplaced, streamWentBack:
-			return
-		case streamUnread:
-			w.readAgainLater(generation, unconfirmedCause)
-			return
-		}
+		found = w.confirmStream(generation)
+	}
+	if ended {
+		w.lifeEnded(generation)
+	}
+	switch found {
+	case streamReplaced, streamWentBack:
+		return
+	case streamUnread:
+		w.readAgainLater(generation, unconfirmedCause)
+		return
 	}
 	w.applyMu.Lock()
 	w.mu.Lock()
@@ -1187,13 +1214,20 @@ func (w *Watcher) logWarmUp(read Read, scan KeyScan, elapsed time.Duration, time
 // tell. The probe keeps the confirmation of a healthy bucket fresh, so the wait is rare; a read
 // that fails changes nothing, and the record is applied. A record applied while the copy follows,
 // or while a resumed read runs, moves the revision the copy is complete through (advanceThrough),
-// and the cache then forgets the fences that revision proves (Cache.CleanupFences).
-func (w *Watcher) applyCurrent(entry Entry, generation uint64, read Read) {
+// and the cache then forgets the fences that revision proves (Cache.CleanupFences). When ended says
+// the record is the first thing in hand after the read's connection reconnected (readLife), the
+// read ends as a reported disconnect ends it (lifeEnded) once that wait or read is over, so the
+// read of the stream it makes still finds a rollback or a recreate first: the cache still takes
+// the record, and it moves nothing.
+func (w *Watcher) applyCurrent(entry Entry, generation uint64, read Read, ended bool) {
 	switch wait, send := w.confirmation(generation); {
 	case wait != nil:
 		<-wait
 	case send:
 		w.confirmStream(generation)
+	}
+	if ended {
+		w.lifeEnded(generation)
 	}
 	w.applyMu.Lock()
 	defer w.applyMu.Unlock()

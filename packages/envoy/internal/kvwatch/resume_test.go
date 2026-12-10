@@ -828,11 +828,19 @@ func newResumeRig(t *testing.T, keys []string, options []kvwatch.Option, steps .
 func startResumeRig(t *testing.T, keys []string, options []kvwatch.Option, steps ...watchStep) *resumeRig {
 	t.Helper()
 	server, uri := testnats.Start(t)
+	return startResumeRigOn(t, server, uri, uri, keys, options, steps...)
+}
+
+// startResumeRigOn is startResumeRig on server, whose client URL is uri, with the watcher's
+// connection dialled to watcherURI: uri itself, or a proxy in front of the server
+// (testnats.StartProxy), which a row cuts to take the watcher alone off NATS.
+func startResumeRigOn(t *testing.T, server *testnats.Server, uri, watcherURI string, keys []string, options []kvwatch.Option, steps ...watchStep) *resumeRig {
+	t.Helper()
 	logger, logs := jsonLogger(t)
 	r := &resumeRig{
 		server:  server,
 		admin:   reconnectingConn(t, uri, "test"),
-		watched: reconnectingConn(t, uri, "watcher"),
+		watched: reconnectingConn(t, watcherURI, "watcher"),
 		cache:   newValuesCache(),
 		now:     newClock(),
 		mono:    &monoClock{elapsed: time.Hour},
@@ -1107,6 +1115,82 @@ func (p *paced) step() watchStep {
 					return
 				}
 				updates <- entry
+			}
+		}()
+		return &forwardedWatcher{KeyWatcher: watcher, updates: updates}, nil
+	}
+}
+
+// relayed is a watch whose watcher hands on nothing the bucket delivers until the test relays it
+// (relay): a row decides which of the records the consumer was delivered reach the watcher, its
+// scan's nil among them, and when, as a consumer that went on across a cut of its connection
+// hands them on once the connection is back. A record a relay drops is never handed on, as one a
+// purge removed before the consumer reached it.
+type relayed struct {
+	orders chan relayOrder
+}
+
+// relayOrder is one relay: each entry the watcher was delivered, in order, dropping every record
+// below revision from, through the record at revision until, or through the next nil when until
+// is 0. done closes once the watcher has handled the last of them.
+type relayOrder struct {
+	from, until uint64
+	done        chan struct{}
+}
+
+func newRelayed() *relayed { return &relayed{orders: make(chan relayOrder, 1)} }
+
+// relay relays the entries from revision from through until (relayOrder), whenever the bucket
+// delivers them, and returns once the watcher has handled the last one. Past the last it hands on
+// one more nil, which the watcher takes only once it has handled the entry before it, and takes as
+// nothing more than a late marker once its scan has ended (consume); so a relay ends at or after
+// the scan's nil, which the nil after it would otherwise stand in for.
+func (r *relayed) relay(t *testing.T, from, until uint64) {
+	t.Helper()
+	done := make(chan struct{})
+	r.orders <- relayOrder{from: from, until: until, done: done}
+	last := fmt.Sprintf("revision %d", until)
+	if until == 0 {
+		last = "the next nil"
+	}
+	wait(t, done, fmt.Sprintf("the watcher to handle the relay from revision %d through %s", from, last))
+}
+
+func (r *relayed) step() watchStep {
+	return func(ctx context.Context, kv jetstream.KeyValue, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+		watcher, err := kv.WatchAll(ctx, opts...)
+		if err != nil {
+			return nil, err
+		}
+		updates := make(chan jetstream.KeyValueEntry)
+		go func() {
+			defer close(updates)
+			var held []jetstream.KeyValueEntry
+			var order *relayOrder
+			delivered := watcher.Updates()
+			for {
+				select {
+				case entry, open := <-delivered:
+					if !open {
+						return
+					}
+					held = append(held, entry)
+				case next := <-r.orders:
+					order = &next
+				}
+				for order != nil && len(held) > 0 {
+					entry := held[0]
+					held = held[1:]
+					if entry != nil && entry.Revision() < order.from {
+						continue
+					}
+					updates <- entry
+					if (entry == nil && order.until == 0) || (entry != nil && entry.Revision() == order.until) {
+						updates <- nil
+						close(order.done)
+						order = nil
+					}
+				}
 			}
 		}()
 		return &forwardedWatcher{KeyWatcher: watcher, updates: updates}, nil
@@ -1439,6 +1523,209 @@ func TestARewatchReadsInFullWhenMessagesPastTheResumePointWereRemoved(t *testing
 	r.holds(t, "d", "d")
 	if through, _, resumable := kvwatch.Through(r.w); through != last || !resumable {
 		t.Fatalf("after the whole read the copy is complete through %d (proof %v), want %d with its proof", through, resumable, last)
+	}
+}
+
+// An old resumed read that hands on a record after the disconnect moves no resume point past a
+// purge made while the connection was down. The copy follows through a resumed read; the outage's
+// delete and update are written, and a purge below the update removes the delete's marker before
+// the old consumer reached it, so that consumer hands on the update alone. The copy takes it, and
+// the rewatch still finds the marker gone past the resume point: it reads in full, once, the key
+// the lost marker deleted leaves the copy, the update stays, and a write after the read reaches it.
+func TestARewatchReadsInFullWhenAnOldResumedReadHandedOnARecordPastAPurgeAfterTheDisconnect(t *testing.T) {
+	r := newResumeRig(t, []string{"stale", "updated"}, nil)
+	through := r.lastSeq(t)
+	old := newRelayed()
+	creates := testnats.FollowConsumerCreates(t, r.admin, testStream)
+	r.outage(30 * time.Second)
+	r.move(t, old.step())
+	old.relay(t, 0, 0)
+	r.requireResumed(t, "the move after the first outage", creates, through+1, 0)
+
+	r.outage(time.Second)
+	if marker := r.del(t, "stale"); marker != through+1 {
+		t.Fatalf("the outage's delete of stale is at revision %d, want %d, the one after the resume point", marker, through+1)
+	}
+	retained := r.put(t, "updated", "new")
+	r.purge(t, &natsgo.StreamPurgeRequest{Sequence: retained})
+	old.relay(t, retained, retained)
+	if value, _ := r.cache.value("updated"); value != "new" {
+		t.Fatalf("after the old read handed on updated at %d the copy holds %q, want %q: the copy takes what it is handed", retained, value, "new")
+	}
+	reads := len(r.cache.reads())
+	r.rewatch(t)
+	r.requireWholeRead(t, "the rewatch after the old read handed on the record the purge kept", creates, kvwatch.RemovedCause)
+	if begun := r.cache.reads()[reads:]; len(begun) != 1 {
+		t.Fatalf("the rewatch began the reads %+v, want one whole read", begun)
+	}
+	r.holds(t, "stale", "")
+	r.holds(t, "updated", "new")
+	if complete, _, resumable := kvwatch.Through(r.w); complete != retained || !resumable {
+		t.Fatalf("after the whole read the copy is complete through %d (proof %v), want %d with its proof", complete, resumable, retained)
+	}
+	r.put(t, "added", "added")
+	r.holds(t, "added", "added")
+}
+
+// The control of the row above, with no purge: the records the old resumed read hands on after the
+// disconnect move no resume point either, so the rewatch resumes at the revision after the one the
+// copy was complete through as the connection went down, replays the outage's delete and update,
+// and the copy converges with no whole read.
+func TestARewatchResumesWhereTheConnectionWentDownWhenAnOldResumedReadHandedOnRecordsAfterIt(t *testing.T) {
+	r := newResumeRig(t, []string{"stale", "updated"}, nil)
+	through := r.lastSeq(t)
+	old := newRelayed()
+	creates := testnats.FollowConsumerCreates(t, r.admin, testStream)
+	r.outage(30 * time.Second)
+	r.move(t, old.step())
+	old.relay(t, 0, 0)
+	r.requireResumed(t, "the move after the first outage", creates, through+1, 0)
+
+	r.outage(time.Second)
+	if marker := r.del(t, "stale"); marker != through+1 {
+		t.Fatalf("the outage's delete of stale is at revision %d, want %d, the one after the resume point", marker, through+1)
+	}
+	last := r.put(t, "updated", "new")
+	old.relay(t, 0, last)
+	if value, held := r.cache.value("stale"); held {
+		t.Fatalf("after the old read handed on stale's delete the copy holds stale = %q, want it out: the copy takes what it is handed", value)
+	}
+	if value, _ := r.cache.value("updated"); value != "new" {
+		t.Fatalf("after the old read handed on updated at %d the copy holds %q, want %q: the copy takes what it is handed", last, value, "new")
+	}
+	r.rewatch(t)
+	r.requireResumed(t, "the rewatch after the old read handed on the outage's records", creates, through+1, 1)
+	if line := r.lastWarmUp(t); line["delete_markers"] != float64(1) {
+		t.Fatalf("the resumed read's warm-up = %v, want the one delete marker of the outage", line)
+	}
+	r.holds(t, "stale", "")
+	r.holds(t, "updated", "new")
+	if complete, _, resumable := kvwatch.Through(r.w); complete != last || !resumable {
+		t.Fatalf("after the resumed read the copy is complete through %d (proof %v), want %d with its proof", complete, resumable, last)
+	}
+}
+
+// nats.go hands a disconnect to its callback goroutine (DisconnectedErrCB) and redials without
+// waiting for it, so what a read's consumer hands on over the reconnected connection can reach the
+// watcher before Disconnected does. Here that callback is held while the watcher's connection is
+// cut and made again: a resumed read under way had been delivered the outage's delete and update, a
+// purge while the connection was down removed the delete's marker, and once the connection is back
+// the read hands on the update, its scan's end and a write made after the reconnect, as its
+// consumer would past the purge. The copy takes both records, but the first of them ends the read
+// as the disconnect would, before the callback runs: the read completes nothing, moves no resume
+// point and leaves the copy in need of a read. The callback's report then changes nothing more, and
+// the rewatch after it finds the marker gone and reads in full, once, and the key the lost marker
+// deleted leaves the copy.
+func TestARewatchReadsInFullWhenAResumedReadHandedOnRecordsPastAPurgeBeforeItsReconnectWasReported(t *testing.T) {
+	server, uri := testnats.Start(t)
+	proxy := testnats.StartProxy(t, uri)
+	paused := newPausing(t)
+	r := startResumeRigOn(t, server, uri, proxy.URL(), []string{"stale", "updated"}, []kvwatch.Option{kvwatch.WithResumeAge(resumeAge)}, paused.step())
+	eventually(t, "the first read's completion", r.w.Following)
+	through := r.lastSeq(t)
+	paused.stop()
+	r.outage(30 * time.Second)
+	if marker := r.del(t, "stale"); marker != through+1 {
+		t.Fatalf("the outage's delete of stale is at revision %d, want %d, the one after the resume point", marker, through+1)
+	}
+	retained := r.put(t, "updated", "new")
+	old := newRelayed()
+	r.move(t, old.step())
+	if read := r.lastRead(t); !read.Resumed || read.FromRevision != through+1 || read.LastSeq != retained {
+		t.Fatalf("the move after the first outage began %+v, want a read resumed from revision %d through %d", read, through+1, retained)
+	}
+
+	held, release, reported := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var hold, free, report sync.Once
+	let := func() { free.Do(func() { close(release) }) }
+	t.Cleanup(let)
+	// The listener's disconnect hook, which the bus runs inside this callback.
+	r.watched.SetDisconnectErrHandler(func(*natsgo.Conn, error) {
+		hold.Do(func() {
+			close(held)
+			<-release
+		})
+		r.w.Disconnected()
+		report.Do(func() { close(reported) })
+	})
+	before := r.watched.Stats().Reconnects
+	proxy.Cut()
+	wait(t, held, "the cut's disconnect to reach nats.go's callback")
+	r.purge(t, &natsgo.StreamPurgeRequest{Sequence: retained})
+	proxy.Restore()
+	awaitReconnected(t, []*natsgo.Conn{r.watched}, []uint64{before})
+	added := r.put(t, "added", "added")
+	old.relay(t, retained, added)
+	for key, want := range map[string]string{"updated": "new", "added": "added"} {
+		if value, _ := r.cache.value(key); value != want {
+			t.Fatalf("after the read handed on %s over the reconnected connection the copy holds %q, want %q: the copy takes what it is handed", key, value, want)
+		}
+	}
+	if r.w.Following() || !r.w.NeedsRead() {
+		t.Errorf("after the read handed on records over the reconnected connection, before its disconnect was reported: Following %v, NeedsRead %v; "+
+			"want the read ended as a disconnect ends it, its copy in need of a read", r.w.Following(), r.w.NeedsRead())
+	}
+
+	let()
+	wait(t, reported, "the held callback to report the disconnect")
+	creates := testnats.FollowConsumerCreates(t, r.admin, testStream)
+	reads := len(r.cache.reads())
+	r.rewatch(t)
+	r.requireWholeRead(t, "the rewatch after the reconnect was reported", creates, kvwatch.RemovedCause)
+	if begun := r.cache.reads()[reads:]; len(begun) != 1 {
+		t.Fatalf("the rewatch began the reads %+v, want one whole read", begun)
+	}
+	r.holds(t, "stale", "")
+	r.holds(t, "updated", "new")
+	r.holds(t, "added", "added")
+	if complete, _, resumable := kvwatch.Through(r.w); complete != added || !resumable {
+		t.Fatalf("after the whole read the copy is complete through %d (proof %v), want %d with its proof", complete, resumable, added)
+	}
+}
+
+// A watcher no disconnect hook reaches, as a Dispatch process's CI verify watch, learns of a
+// reconnect from its own consume: the first record its read hands on over the reconnected
+// connection, a delete made after the reconnect, ends the read as a reported disconnect would, and
+// Disconnected is never called. The copy takes the delete, stops following and needs a read,
+// rather than following on while nothing proves it complete and keeping the deleted key's fence
+// for good. A Rewatch on the same connection resumes after the revision the copy was complete
+// through before the cut, its replay delivers the delete again, and once it completes the fence
+// holds the live key alone.
+func TestAWatcherNoDisconnectHookReachesStopsFollowingAtAReconnectUntilARewatch(t *testing.T) {
+	server, uri := testnats.Start(t)
+	proxy := testnats.StartProxy(t, uri)
+	first := newRelayed()
+	r := startResumeRigOn(t, server, uri, proxy.URL(), []string{"kept", "gone"}, []kvwatch.Option{kvwatch.WithResumeAge(resumeAge)}, first.step())
+	first.relay(t, 0, 0)
+	if !r.w.Following() {
+		t.Fatal("the first read's scan was handled and its copy does not follow its bucket")
+	}
+	through := r.lastSeq(t)
+	before := r.watched.Stats().Reconnects
+	proxy.Cut()
+	proxy.Restore()
+	awaitReconnected(t, []*natsgo.Conn{r.watched}, []uint64{before})
+	marker := r.del(t, "gone")
+	first.relay(t, marker, marker)
+	if value, held := r.cache.value("gone"); held {
+		t.Fatalf("after the read handed on gone's delete over the reconnected connection the copy holds gone = %q, want it out: the copy takes what it is handed", value)
+	}
+	if r.w.Following() || !r.w.NeedsRead() || r.w.Err() != nil {
+		t.Fatalf("after the first record over the reconnected connection, with no disconnect reported: Following %v, NeedsRead %v, Err %v; "+
+			"want the copy stopped following and in need of a read, with no terminal error", r.w.Following(), r.w.NeedsRead(), r.w.Err())
+	}
+	creates := testnats.FollowConsumerCreates(t, r.admin, testStream)
+	r.rewatch(t)
+	r.requireResumed(t, "the Rewatch after the reconnect", creates, through+1, 0)
+	if line := r.lastWarmUp(t); line["delete_markers"] != float64(1) {
+		t.Fatalf("the resumed read's warm-up = %v, want the one delete marker made after the reconnect", line)
+	}
+	eventually(t, "the completed resumed read to forget gone's fence", func() bool {
+		return r.cache.fenceLen() == 1 && r.cache.fenceFor(r.w.Epoch(), "gone") == 0
+	})
+	r.holds(t, "kept", "kept")
+	if complete, _, resumable := kvwatch.Through(r.w); complete != marker || !resumable {
+		t.Fatalf("after the resumed read the copy is complete through %d (proof %v), want %d with its proof", complete, resumable, marker)
 	}
 }
 

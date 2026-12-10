@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 )
@@ -428,16 +429,71 @@ func (w *Watcher) proveLocked(read Read) {
 	w.resumable = true
 }
 
+// readLife is the life of the connection a read is created on: the connection, and nats.go's count
+// of its reconnects (nats.Conn.Stats) as the read's watch read it, before its stream read and the
+// create of the read's consumer (watch). What the watcher has in hand came on that life only while
+// a read of the count made after it finds the count unchanged (endsNow). nats.go raises the count
+// under its connection lock as a redial connects, before it sends the connection's subscriptions
+// again (doReconnect, nats.go v1.55.0:3578, then resendSubscriptions, 3600), and no server hands a
+// subscription a message before its SUB has come, so a record of the reconnected connection
+// reaches the watcher only once the count has moved, and Stats, which takes that lock, reads the
+// moved count. So the count fences what the watcher received rather than sampling the
+// connection's state: it never goes back, and every redial that connected moved it, whether or not
+// nats.go has reported the disconnect yet. The report does not fence it: nats.go queues
+// DisconnectedErrCB on its callback goroutine, behind any callback queued before it, and redials
+// without waiting for it (3384), so the read's consumer can hand the watcher records of the
+// reconnected connection before Disconnected runs, and a watcher no disconnect hook reaches hears
+// of the outage no other way. The first thing in hand that finds the life ended ends the read as a
+// reported disconnect does (lifeEnded). A redial that connected and then failed its handshake
+// moves the count too, which only ends the life sooner. A handle with no connection
+// (bus.KeyValue.Conn, nil for a test's handle with no jetstream context) has no count to read, and
+// only Disconnected ends its reads. ended is set once a check found the life ended.
+type readLife struct {
+	conn       *nats.Conn
+	reconnects uint64
+	ended      bool
+}
+
+// lifeOf is the life of kv's connection as of now (readLife). It waits for nats.go's connection
+// lock, so its caller holds no lock of the watcher's.
+func lifeOf(kv bus.KeyValue) readLife {
+	conn := kv.Conn()
+	if conn == nil {
+		return readLife{}
+	}
+	return readLife{conn: conn, reconnects: conn.Stats().Reconnects}
+}
+
+// endsNow reports whether this check is the first to find that l's connection has reconnected since
+// l was read (readLife): what the watcher took in hand before the call came after the reconnect, and
+// l's life ended there. A life that ended stays ended, so every later check reports false and reads
+// nothing. It waits for nats.go's connection lock, so its caller holds no lock of the watcher's,
+// and it allocates nothing.
+func (l *readLife) endsNow() bool {
+	if l.conn == nil || l.ended || l.conn.Stats().Reconnects == l.reconnects {
+		return false
+	}
+	l.ended = true
+	return true
+}
+
 // advanceThroughLocked moves the revision the copy is complete through to revision, a record of
 // read that generation's watcher applied, under mu, and reports whether it moved: only for the
 // current read of the current revision space and proof generation, while the copy follows its
-// bucket or the read is a resumed one, whose watcher delivers in stream order. A whole read's scan
-// delivers each key's last record in no such order, and moves nothing. Each kept probe whose last
-// sequence the record reaches shows the copy complete at that probe's send, oldest first, and the
-// missed change's wait moves to the oldest probe left (armMissedLocked).
+// bucket or the read is a resumed one, whose watcher delivers in stream order, and only while no
+// disconnect came since the read's watch began: one Disconnected reported, or a reconnect the
+// read's consume found under it first (readLife, lifeEnded), which counts as one. After a break the
+// same consumer can hand on a record past a gap: a purge while the connection was down removes
+// records it never handed on, and it goes on from the next the stream holds, so a record past the
+// gap would carry the revision over what the copy never applied, and a Rewatch's continuity check
+// would find nothing missing (continuityLocked). The cache still takes such a record; only the
+// revision stays where the break left it, and the Rewatch resumes from there or reads in full. A
+// whole read's scan delivers each key's last record in no such order, and moves nothing. Each kept
+// probe whose last sequence the record reaches shows the copy complete at that probe's send, oldest
+// first, and the missed change's wait moves to the oldest probe left (armMissedLocked).
 func (w *Watcher) advanceThroughLocked(generation uint64, read Read, revision uint64) bool {
 	if generation != w.generation || read.Epoch != w.epoch || read.ProofGeneration != w.proofGeneration ||
-		!(w.following || read.Resumed) || revision <= w.through {
+		!(w.following || read.Resumed) || w.disconnects != w.readDisconnects || revision <= w.through {
 		return false
 	}
 	w.through, w.throughEpoch = revision, w.epoch
