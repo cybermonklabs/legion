@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/legionclaim"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -221,7 +222,7 @@ func drainResultsComparisonPass(t *testing.T, served *server) {
 	reconcile := delivery.NewReconcile(pool, served.deps.GitHub, served.deps.Events, served.deps.Attributor).FirstPassAtStart().TickEvery(time.Hour)
 	leases := storetest.RawLeases(t, pool)
 	go func() { defer close(done); reconcile.Run(ctx, leases) }()
-	t.Cleanup(func() { cancel(); testwait.Receive(t, "the comparison reconcile to stop", done) })
+	testcleanup.Add(t, func() { cancel(); testwait.Receive(t, "the comparison reconcile to stop", done) })
 	testwait.Eventually(t, "one comparison reconcile pass to finish", func() bool {
 		var finished bool
 		if err := pool.QueryRow(t.Context(), `select exists (select from duty_passes where lease like 'delivery-reconcile%')`).Scan(&finished); err != nil {
@@ -2526,7 +2527,7 @@ func TestRecordingAResultReadsThroughToAPullRequestDispatchHasNoEventFor(t *test
 			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":"acme/widgets"}},"base":{"ref":"main"}}]`, issueKey+" work", headCommit)
 	})
 	upstream := httptest.NewServer(mux)
-	t.Cleanup(upstream.Close)
+	testcleanup.Add(t, upstream.Close)
 	handler, database, _ := newTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: upstream.URL,
@@ -2591,7 +2592,7 @@ func TestAResultAtTheHeadOfAPullRequestTitledAfterAnotherRepositorysIssueStandsA
 		fmt.Fprint(w, `[]`)
 	})
 	upstream := httptest.NewServer(mux)
-	t.Cleanup(upstream.Close)
+	testcleanup.Add(t, upstream.Close)
 	handler, _, _ := newTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: upstream.URL,
@@ -2649,7 +2650,7 @@ func TestAResultOfAnIssueRecordedUnderARepositorysOldNameStandsAtItsHead(t *test
 		fmt.Fprint(w, `[]`)
 	})
 	upstream := httptest.NewServer(mux)
-	t.Cleanup(upstream.Close)
+	testcleanup.Add(t, upstream.Close)
 	database, renames := renamedRepositoryStore(t, "RENM", "oldco/gadgets", "acme/gadgets")
 	handler, _, _ := newTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
@@ -2765,7 +2766,7 @@ func TestChildsResultInItsOwnRepositoryStandsAtNoBasisOnTheParentsTab(t *testing
 			"head":{"ref":"legion/child","sha":%q},"base":{"ref":"main"}}]`, childKey+" work", headCommit)
 	})
 	upstream := httptest.NewServer(mux)
-	t.Cleanup(upstream.Close)
+	testcleanup.Add(t, upstream.Close)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: upstream.URL,

@@ -20,6 +20,7 @@ import {
   inboxThreadsQuery,
   issueQuery,
   issueStepsQuery,
+  listingFirstPageQuery,
   myRepliesCountQuery,
   prioritiesQuery,
   priorityHistoryQuery,
@@ -2176,6 +2177,39 @@ test("a priority.updated of a deleted priority refetches no issue read that does
     "priorityHistory",
     "prioritySummary",
   ]);
+});
+
+// A priority's page draws the first page of the work under it (`listingFirstPageQuery`), an
+// infinite read of that one page: a delete reads another priority's first page again where a row
+// of it advances the deleted priority, and spares it where none does.
+test("a priority.updated of a deleted priority refreshes a listing's first page that holds an issue advancing it", () => {
+  const queryClient = new QueryClient();
+  const row = (key: string, ...advances: string[]) => ({
+    advances: advances.map((id) => ({ id, inherited: false })),
+    key,
+  });
+  const pageOf = (...issues: ReturnType<typeof row>[]) => ({
+    issues,
+    limit: 200,
+    offset: 0,
+    total: issues.length,
+  });
+  // The keys alone, untyped by the read's data: the rows hold only what the check reads.
+  const holds: QueryKey = listingFirstPageQuery({ advances: "oss-verify" }, true).queryKey;
+  const spares: QueryKey = listingFirstPageQuery({ advances: "rocq-lean" }, true).queryKey;
+  queryClient.setQueryData(holds, {
+    pageParams: [0],
+    pages: [pageOf(row("CORE-1", "oss-verify"), row("CORE-2", "oss-verify", "linkage-closure"))],
+  });
+  queryClient.setQueryData(spares, {
+    pageParams: [0],
+    pages: [pageOf(row("CORE-3", "rocq-lean"), row("CORE-4", "rocq-lean", "oss-verify"))],
+  });
+  refreshQueries(queryClient, eventRefreshTargets(priorityWrite("deleted"), "alice"));
+  expect({
+    holds: queryClient.getQueryState(holds)?.isInvalidated,
+    spares: queryClient.getQueryState(spares)?.isInvalidated,
+  }).toEqual({ holds: true, spares: false });
 });
 
 // No read of this page carries a project's owner, visibility or access list yet, and the one

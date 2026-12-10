@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -810,7 +811,7 @@ func drainOwedReads(t *testing.T, stack *parityStack, kind string) map[string]in
 		cancel()
 		testwait.Receive(t, kind+": the delivery reconcile to stop", stopped)
 	}
-	t.Cleanup(stop)
+	testcleanup.Add(t, stop)
 	testwait.Eventually(t, kind+": the delivery reconcile to read the owed read and delete its row", func() bool {
 		return len(owedReads(t, stack.rig.database)) == 0
 	})
