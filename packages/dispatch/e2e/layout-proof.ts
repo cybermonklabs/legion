@@ -219,12 +219,17 @@ export async function readBodyInput(
     expect(host.allocation?.width, "one real in-flow sibling allocates clientWidth - targetB").toBe(
       viewport - body
     );
-    expect(host.allocation?.left, "the allocation starts exactly at B's right edge").toBe(
-      host.body?.right
-    );
-    expect(host.allocation?.top, "the allocation stays on B's flex line, even when overfull").toBe(
-      host.body?.top
-    );
+    // Both placement faults are named together: a sibling pushed off B's right edge can wrap onto
+    // another flex line too, and one moved to another line starts at another left edge.
+    const placement = [
+      host.allocation?.top === host.body?.top
+        ? undefined
+        : `the allocation stays on B's flex line, even when overfull: its top is ${host.allocation?.top} px, B's is ${host.body?.top} px`,
+      host.allocation?.left === host.body?.right
+        ? undefined
+        : `the allocation starts exactly at B's right edge: its left is ${host.allocation?.left} px, B's right edge ${host.body?.right} px`,
+    ].filter((fault) => fault !== undefined);
+    expect(placement, "the allocation's place beside B").toEqual([]);
     expect(frames.sidebar, "the controlled host must not deduct another property sidebar").toBe(0);
   }
   return reading;
