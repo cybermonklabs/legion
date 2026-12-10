@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -68,7 +69,7 @@ func TestTheTaskProgressWorkerHooksSteerTheServicesWorker(t *testing.T) {
 		defer close(stopped)
 		service.RunTaskProgressReconciliation(ctx, nil)
 	}()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		cancel()
 		<-stopped
 	})

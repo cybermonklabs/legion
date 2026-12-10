@@ -245,6 +245,20 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["POST", "/api/v1/artifacts/{id}/_test/block-cut"],
+      ["POST", "/api/v2/_test/artifacts/{id}/block-cut"],
+    ]),
+    fields: exclusions(["block_id excerpt text", "test-only control input"]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/artifacts/{id}/_test/stored-version"],
+      ["POST", "/api/v2/_test/artifacts/{id}/stored-version"],
+    ]),
+    fields: exclusions(["markdown task_progress yjs_update_v1_b64", "test-only control input"]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/writes/_test/slow"],
       ["POST", "/api/v2/_test/writes/slow"],
     ]),
