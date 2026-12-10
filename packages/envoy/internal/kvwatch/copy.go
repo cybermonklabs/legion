@@ -41,12 +41,12 @@ type Rows[V any] struct {
 	Decode func(entry Entry) (value V, keep bool, err error)
 	// Stored, when not nil, follows every entry the copy stores.
 	Stored func(key string, value V)
-	// Removed, when not nil, is handed every entry a record or an Evict that passed the fence
-	// removes. A completed read that finds no evidence of an entry calls Removed only when
-	// Swept is nil. Remove and Forget, the cache's own removals, call neither hook.
+	// Removed, when not nil, is handed every entry the copy removes for the bucket's sake: by a
+	// record or an Evict that passed the fence, and by a completed read that found no evidence of
+	// it when Swept is nil. Remove and Forget, the cache's own removals, call neither hook.
 	Removed func(key string, value V)
-	// Swept, when not nil, replaces Removed only for an entry a completed read removes for lack
-	// of evidence. Delivered deletes, purges and decode failures still call Removed.
+	// Swept, when not nil, is handed in place of Removed each entry a completed read removes for
+	// lack of evidence.
 	Swept func(key string, value V)
 }
 

@@ -47,15 +47,14 @@ describe("consumer delivery", () => {
       inRow(async () => {
         // The boot's pass and the heartbeat's each race their deadline, 90 s here (the heartbeat's
         // interval, which a pass's deadline is never shorter than), and a refusal of 503 is sent
-        // again after a uniform draw of 125–250 ms (LISTENER_CALL_RETRY_DELAY_MS is the longest):
-        // both are this process's timers. On
-        // the real clock each pass raced its deadline with its work, so a host slow enough could
-        // abandon a pass the row did not mean to. So the row boots and runs on the test's clock
-        // (`onPassClock`), which moves only through that retry, 10 ms at a time while the boot is
-        // pending (`bootConsumer`'s `clock`), so no deadline ends. No other timer matters: the
-        // listener answers each call in process, the relay subject stays open, so no resubscribe
-        // delay comes into it, and the frame's 20 s progress interval (`RELAY_PROGRESS_INTERVAL_MS`)
-        // never ends while the clock stands.
+        // again after a uniform random wait of 125–250 ms (`LISTENER_CALL_RETRY_DELAY_MS` is the
+        // longest): both are this process's timers. On the real clock each pass raced its deadline
+        // with its work, so a host slow enough could abandon a pass the row did not mean to. So the
+        // row boots and runs on the test's clock (`onPassClock`), which moves only through that
+        // retry, 10 ms at a time while the boot is pending (`bootConsumer`'s `clock`), so no
+        // deadline ends. No other timer matters: the listener answers each call in process, the
+        // relay subject stays open, so no resubscribe delay comes into it, and the frame's 20 s
+        // progress interval (`RELAY_PROGRESS_INTERVAL_MS`) never ends while the clock stands.
         await onPassClock(async (clock) => {
           const session = await bootConsumer(`consumer-refused-${refusal.reason}`, {
             refuse: refusal,

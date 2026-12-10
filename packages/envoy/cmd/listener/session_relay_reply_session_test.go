@@ -154,7 +154,7 @@ func requireStillPending(t *testing.T, consumers *bus.SessionConsumers, sessionI
 
 // clientResendPause is this rig's fallback wait before sending a refused call again: the longest
 // wait envoy-client draws, LISTENER_CALL_RETRY_DELAY_MS (packages/contracts/src/envoy-session.ts).
-const clientResendPause = 250 * time.Millisecond
+const clientResendPause = contracts.ListenerCallRetryDelay
 
 // registerAsTheClientDoes posts body to the listener's /v1/interests/subscribe as the test's
 // shared-token caller and returns once the listener takes it (200), sending a 5xx again as the

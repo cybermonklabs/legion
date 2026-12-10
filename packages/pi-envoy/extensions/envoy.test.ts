@@ -11620,7 +11620,7 @@ console.log(JSON.stringify(args));
       unstoreHandovers,
       failHandBacks,
       /** How many hand-backs the listener still fails: 0 once it has failed every one
-       *  `failHandBacks` named, the client's retry 250 ms after a failure included. */
+       *  `failHandBacks` named, the client's retry 125–250 ms after a failure included. */
       handBacksStillFailing: (): number => failingHandBacks,
       failRoleReads,
       onHandBack: (hook: () => void) => {
@@ -13390,7 +13390,7 @@ console.log(JSON.stringify(args));
   test("holds of one role abandoned under two sessions are each waited out, neither read as a newer holder", async () => {
     // The waits are real: the role move is abandoned on a real timer, read as the move starts,
     // and the deadline is long enough for a hand-back to fail twice — the client retries a
-    // failure once, 250 ms later — so only the move this case wedges is ever abandoned.
+    // failure once, 125–250 ms later — so only the move this case wedges is ever abandoned.
     await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: 600 }, async () => {
       const role = "legion-controller";
       const topic = `notifications.role.${role}`;
@@ -13469,7 +13469,7 @@ console.log(JSON.stringify(args));
   test("a refusal an abandoned move read does not take the role from the claim that replaced it", async () => {
     // The waits are real: the role move is abandoned on a real timer, read as the move starts,
     // and the deadline is long enough for the hand-back below to fail twice — the client retries
-    // a failure once, 250 ms later — so only the move this case wedges is ever abandoned.
+    // a failure once, 125–250 ms later — so only the move this case wedges is ever abandoned.
     await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: 600 }, async () => {
       const role = "legion-controller";
       const notice = "notifications.legion.ACME.controller";
@@ -13752,7 +13752,7 @@ console.log(JSON.stringify(args));
       tick();
       for (let step = 0; step < 10; step += 1) await drain();
     };
-    // The client sends a failed listener call once more 250 ms later, on the real clock, so the
+    // The client sends a failed listener call once more 125–250 ms later, on the real clock, so the
     // pass that fails outlives the tick that started it and a tick fired meanwhile is swallowed
     // by the heartbeat's `healing` latch. The heartbeat is therefore driven until the hand-back
     // is seen at the listener rather than for a guessed wait.
@@ -13855,9 +13855,9 @@ console.log(JSON.stringify(args));
   // pass ever hands it back, so the listener keeps naming this session for a role it gave up,
   // routing that role's tasks to a session that no longer does that work.
   test("a settle abandoned mid-hand-back restores the hold whose hand-back failed, for a later pass to hand back", async () => {
-    // The waits are real: the role move is abandoned on a real timer, read as the move starts,
-    // and the deadline is long enough for the first hand-back below to fail twice — the client
-    // retries a failure once, 250 ms later — so only the move this case wedges is ever abandoned.
+    // The waits are real: the role move is abandoned on a real timer, read as the move starts, and
+    // the deadline is long enough for the first hand-back below to fail twice — the client retries
+    // a failure once, 125–250 ms later — so only the move this case wedges is ever abandoned.
     await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: 600 }, async () => {
       const {
         fixture,
@@ -13896,8 +13896,8 @@ console.log(JSON.stringify(args));
       await handingBack.reached;
       await settled("the navigation's pass, abandoned at its deadline", Promise.resolve(navigated));
 
-      // The listener fails that hand-back (the client retries a failure once, 250 ms later), and
-      // the loop ends past its deadline with that failure in hand.
+      // The listener fails that hand-back (the client retries a failure once, 125–250 ms later),
+      // and the loop ends past its deadline with that failure in hand.
       const settledSoFar = handedBack.length;
       handingBack.release();
       await navigated;
@@ -13970,8 +13970,8 @@ console.log(JSON.stringify(args));
       // Another process resumes ses_lk and claims the role: ses_lk is its live holder now.
       holders.set(role, "ses_lk");
 
-      // The abandoned hand-back finally fails (the client retries a failure once, 250 ms later),
-      // and its loop ends past its deadline.
+      // The abandoned hand-back finally fails (the client retries a failure once, 125–250 ms
+      // later), and its loop ends past its deadline.
       failHandBacks(2);
       handingBack.release();
       await navigated;
@@ -14102,7 +14102,7 @@ console.log(JSON.stringify(args));
   test("a pass that adopts a hold and fails the hand-back of the same role under another session records that hold for the listener to reap", async () => {
     // The waits are real: the model's role move is abandoned on a real timer, read as the move
     // starts, and the deadline is long enough for a hand-back to fail twice — the client retries
-    // a failure once, 250 ms later — so only the moves this case wedges are ever abandoned.
+    // a failure once, 125–250 ms later — so only the moves this case wedges are ever abandoned.
     await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: 600 }, async () => {
       const role = "legion-controller";
       const {

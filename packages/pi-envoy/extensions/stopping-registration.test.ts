@@ -439,15 +439,15 @@ test(
       const notified = run.notifications.length;
 
       await run.stop();
-      // The client waits out its drawn retry delay (at most LISTENER_CALL_RETRY_DELAY_MS, 250 ms)
-      // before the stop gate refuses the retry, and nothing marks that refusal: the call ends with
-      // no request, log line or pane note. The row answers the claim on the test's clock
-      // (`onPassClock`) and moves that clock 1 s, four times the longest wait, 10 ms at a time,
-      // each step held on real turns (`steps`). The retry timer ends inside that span even if it
-      // fires up to 750 ms late, in the order the code gives it whatever the host's speed. A retry
-      // the gate let through reaches `claims` there. No other timer matters: the stop is
-      // done, and a retry would be answered at once, in process, inside its 5 s bound
-      // (`LISTENER_CALL_TIMEOUT_MS`).
+      // The client waits out its drawn retry delay, 125–250 ms (`LISTENER_CALL_RETRY_DELAY_MS` is
+      // the longest), before the stop gate refuses the retry, and nothing marks that refusal: the
+      // call ends with no request, log line or pane note. So the row answers the claim on the
+      // test's clock (`onPassClock`) and moves that clock 1 s, four times the longest wait, 10 ms
+      // at a time, each step held on real turns (`steps`). The client's retry timer ends inside
+      // that span even if it fires up to 750 ms late, in the order the code gives it whatever the
+      // host's speed, and a retry the gate let through reaches `claims` there. No other timer of
+      // that clock comes into it: the stop is done, and a retry would be answered at once, in
+      // process, inside its 5 s bound (`LISTENER_CALL_TIMEOUT_MS`).
       await onPassClock(async (clock) => {
         for (const answer of run.held.claims.splice(0)) answer();
         await clock.steps(LISTENER_CALL_RETRY_DELAY_MS * 4);

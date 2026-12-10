@@ -2657,7 +2657,7 @@ func TestSubscribeHandlerFailsWhenSessionRegistryPutFails(t *testing.T) {
 // not a 500: nothing was written, and the row holds the status and the header the listener
 // answers, not a client's reading of them. envoy-client's listener client
 // (packages/envoy-client/src/transport.ts) reads no Retry-After and sends a 500 again as it sends
-// a 503, after the same fixed delay. The interest writer gives up with
+// a 503, after the same uniform random wait of 125–250 ms. The interest writer gives up with
 // store.ErrInterestTopicsNotMerged, and the 503's error opens with busUnansweredPrefix
 // (writeNATSError): TestALostWriteAnswersA503ThatDeployedClientsReadAsABusOutage checks that
 // opening, so this row names the status and the header rather than the error's spelling. Its

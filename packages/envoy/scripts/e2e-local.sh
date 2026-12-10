@@ -2039,11 +2039,11 @@ fi
 printf 'bus-down send: HTTP %s in %s seconds\n' "$bus_down_status" "$bus_down_seconds"
 
 # The same refusal through the client a session actually sends with. It retries a >= 500 answer
-# once, after 250 ms (packages/envoy-client/src/transport.ts), so two refusals and one wait are
-# expected here; what has to hold is that the send ends in a named refusal rather than in a
-# timeout, which is why this asserts what was thrown and never how long it took. A 5xx may follow
-# a stored copy, so the client reports the send as not confirmed delivered, naming the key a resend
-# reuses, with the listener's 503 as its last answer.
+# once, after a uniform random wait of 125–250 ms (packages/envoy-client/src/transport.ts), so two
+# refusals and one wait are expected here; what has to hold is that the send ends in a named refusal
+# rather than in a timeout, which is why this asserts what was thrown and never how long it took.
+# A 5xx may follow a stored copy, so the client reports the send as not confirmed delivered, naming
+# the key a resend reuses, with the listener's 503 as its last answer.
 printf 'sending through the real client with the bus down\n'
 (
   cd "$repo_root/packages/envoy-client"

@@ -473,8 +473,8 @@ func notSent(err error) bool {
 // The status and the body are that refusal's, and not the bus-unavailable 503's, for what the
 // clients do with each. A relaunched Legion pane claims under the session id of the process it
 // replaced, with a client instance of its own, while that process's claim still stands, and none
-// of its registrations clears a record the guard reads against that claim. On a 503
-// envoy-client's setRole makes its two attempts, 250 ms apart, and rejects
+// of its registrations clears a record the guard reads against that claim. On a 503 envoy-client's
+// setRole makes its two attempts, the second after a uniform random wait of 125–250 ms, and rejects
 // (packages/envoy-client/src/transport.ts), and the Legion claim boot makes the claim again after
 // a growing wait (claimRoleAgainOnBusy, packages/pi-shared/src/legion-claim-core.ts): a 503 asks
 // for the claim again, while this refusal names the session that holds the role. setRole reads a
