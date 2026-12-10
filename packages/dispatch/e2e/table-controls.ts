@@ -29,7 +29,7 @@ import { hidePhoneOptions, showPhoneOptions } from "./inbox-filter";
 import { inboxList, inboxRow, readingViewOf, selectRow } from "./inbox-pane";
 import { isThreadRow, seedCommentThread } from "./inbox-threads";
 import { isPhone } from "./reading-pane";
-import { expandedState, settledState } from "./settled";
+import { clickExpandedControl, setExpanded, settledState } from "./settled";
 import type { CoverageSpot } from "./table-controls-coverage";
 import { assertPageFits } from "./unclipped";
 
@@ -833,8 +833,7 @@ async function gapBoxes(root: Locator, top: number, bottom: number): Promise<str
  */
 export async function closeControlPanel(within: Locator | Page): Promise<void> {
   const trigger = control(rowControls(within), CONTROL.panelTrigger).first();
-  if ((await expandedState("the row's filter trigger", trigger)) === "open") await trigger.click();
-  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  await setExpanded("the row's filter trigger", trigger, "shut");
 }
 
 /** Ticks one value of one of the Inbox's four fields, from the panel its one trigger opens, and
@@ -848,11 +847,10 @@ export async function pickInboxField(
 ): Promise<void> {
   await openFilterPanel(page, within);
   const trigger = page.getByRole("button", { name: `Filter by ${field}` });
-  if ((await expandedState(`the ${field} filter`, trigger)) === "shut") await trigger.click();
+  await setExpanded(`the ${field} filter`, trigger, "open");
   await page.getByRole("option", { name: option }).first().click();
   // The popover stays open on a pick, as a multi-select does; its own trigger shuts it.
-  await trigger.click();
-  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  await clickExpandedControl(`the ${field} filter`, trigger, "shut");
   await closeControlPanel(within);
 }
 
@@ -1048,11 +1046,11 @@ async function openAgentsPage(page: Page): Promise<Surface> {
     narrow: async () => {
       await openFilterPanel(page, root);
       const trigger = page.getByRole("button", { name: "Filter by machine" });
-      if ((await expandedState("the machine filter", trigger)) === "shut") await trigger.click();
+      await setExpanded("the machine filter", trigger, "open");
       // The popover's own options: the page's window control is a `select`, whose options
       // carry the same role and are never visible.
       await page.getByRole("listbox").getByRole("option").first().click();
-      await trigger.click();
+      await clickExpandedControl("the machine filter", trigger, "shut");
       await closeControlPanel(root);
     },
     narrowing: "one machine picked",
@@ -1083,9 +1081,9 @@ async function openDeliveryPage(page: Page, scene: SurfaceScene): Promise<Surfac
       const trigger = page.getByRole("dialog", { name: "Filter" }).getByRole("button", {
         name: /^Repository: /,
       });
-      if ((await expandedState("the Repository filter", trigger)) === "shut") await trigger.click();
+      await setExpanded("the Repository filter", trigger, "open");
       await page.getByRole("listbox").getByRole("option").first().click();
-      await trigger.click();
+      await clickExpandedControl("the Repository filter", trigger, "shut");
       await closeControlPanel(root);
     },
     narrowing: "one repository picked",

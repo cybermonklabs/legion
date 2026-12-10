@@ -1,8 +1,8 @@
 # The checks table-controls.stub.e2e.ts's rows k-one-row, k-bar and k-no-growth run in the
-# stub and stub-phone projects at cybermonklabs/legion 50dd8299199091f54a5d714b1222d6d88d530593,
+# stub and stub-phone projects at cybermonklabs/legion b7563a8277b6f7c0f422231635dc920d5f053ce0,
 # read from that commit's packages/dispatch/e2e/table-controls.stub.e2e.ts (blob
 # b9e9b0755236f22e8b0f31d164ebebc8c79ff701) and packages/dispatch/e2e/table-controls.ts (blob
-# 22848d1d96d259cabc85816fbfb687f3196e86b2), each branch of their code followed by hand.
+# 57443784f86ea31eec92ff3e1b4baf8a11c50946), each branch of their code followed by hand.
 # k-one-row: expectSingleControlRow over every page at every width, which on the Inbox off a
 # phone also checks its census against two probes (probedStrays); then expectOneBarOn over them
 # again, the phone's Inbox left out; then the drawer's header-line step, and off a phone the Inbox's.
