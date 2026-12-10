@@ -2,10 +2,10 @@ kind: Fixed
 body: |-
     Multiple copies of the plugin no longer try to take each other's session reducer ids.
     The first copy registers each reducer once per process; later factory bindings and same-interface bundles read through its registered object on their own session managers.
-    Interface version 9 shares these declarations without changing the host's ownership, history fences or digest checks.
+    Interface version 10 shares these declarations without changing the host's ownership, history fences or digest checks.
     A copy that finds another interface version declares nothing, preserving the first publisher and the existing warning instead of failing its load on duplicate ownership.
     Older hosts keep their full-history folds and carry behavior.
-    Install the pi-legion release published with this pi-envoy release so both use interface version 9.
+    Install the pi-legion release published with this pi-envoy release so both use interface version 10.
 time: 2026-12-09T02:52:42Z
 custom:
     Issue: INFRA-7923

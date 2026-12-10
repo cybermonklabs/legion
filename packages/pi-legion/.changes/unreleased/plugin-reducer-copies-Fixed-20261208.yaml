@@ -1,10 +1,10 @@
 kind: Fixed
 body: |-
-    Multiple copies of the plugin share the first copy's phase-stall and workspace-notice reducer registrations through interface version 9 in pi-shared.
+    Multiple copies of the plugin share the first copy's phase-stall and workspace-notice reducer registrations through interface version 10 in pi-shared.
     Later factory bindings and same-interface bundles register no duplicate reducer and read through the canonical objects with their own session managers.
     The host's owner and digest checks, full-history admission for extensions with no registered reducer, and old-host behavior remain unchanged.
     A copy that finds another interface version declares nothing, leaving the existing interface refusal to decide whether the Legion pane may run.
-    Install the pi-envoy release published with this pi-legion release so both use interface version 9.
+    Install the pi-envoy release published with this pi-legion release so both use interface version 10.
 time: 2026-12-09T02:52:42Z
 custom:
     Issue: INFRA-7923

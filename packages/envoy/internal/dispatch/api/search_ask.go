@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -18,7 +19,7 @@ import (
 // only when the page holds a resolved ask. One query reads every ask hit's row and node, and a page
 // with no ask hit reads nothing. An ask removed after the search ran has no row left and keeps Ask
 // and Author nil.
-func (s *server) attachAskStates(ctx context.Context, q queryer, results []model.SearchResult, reader *displayTreeReader) error {
+func (s *server) attachAskStates(ctx context.Context, q queryer, results []displaymodel.SearchResult, reader *displayTreeReader) error {
 	indexByID := map[string]int{}
 	var askIDs []string
 	for index := range results {
@@ -52,7 +53,7 @@ func (s *server) attachAskStates(ctx context.Context, q queryer, results []model
 			resolvedIDs = append(resolvedIDs, ask.ID)
 		}
 		result := &results[indexByID[ask.ID]]
-		result.Ask = &model.SearchAsk{
+		result.Ask = &displaymodel.SearchAsk{
 			State:      ask.State,
 			Answer:     newAskAnswerWithTree(ask.Answer, reader),
 			Resolution: ask.Resolution,
@@ -82,7 +83,7 @@ func (s *server) attachAskStates(ctx context.Context, q queryer, results []model
 // query reads every such hit's row, and a page with neither kind reads nothing. An item removed
 // after the search ran has no row left and keeps Author nil. An ask hit's author is read with its
 // state (attachAskStates).
-func attachItemAuthors(ctx context.Context, q queryer, results []model.SearchResult) error {
+func attachItemAuthors(ctx context.Context, q queryer, results []displaymodel.SearchResult) error {
 	indexByItem := map[[2]string]int{}
 	var commentIDs, messageIDs []string
 	for index, result := range results {
