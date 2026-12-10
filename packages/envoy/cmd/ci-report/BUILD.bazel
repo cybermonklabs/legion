@@ -58,3 +58,12 @@ go_test(
         "//packages/envoy/testexec",
     ],
 )
+
+# The genuine captured run that ci-target-results-compare.test.ts of //scripts/e2e/lib copies and
+# compares, flipping one target's status in its copy.
+# keep
+filegroup(
+    name = "reads_scripts_e2e_lib",
+    srcs = glob(["testdata/recorded-run/**"]),
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)

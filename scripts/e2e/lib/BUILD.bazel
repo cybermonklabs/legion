@@ -40,6 +40,7 @@ bun_test(
         # dispatch-keyed-comment.test.ts runs the Dispatch CLI's entry.
         "//packages/envoy-client:dispatch_cli",
         "//packages/envoy-client:test_support",
+        "//packages/envoy/cmd/ci-report:reads_scripts_e2e_lib",
         "//packages/envoy/internal/testnats:nats.go",
         "//packages/envoy:listener_go_srcs",
         "//packages/pi-legion:reads_scripts_e2e_lib",

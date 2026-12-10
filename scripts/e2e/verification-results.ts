@@ -44,6 +44,7 @@ import { connect, StringCodec } from "nats";
 // By path: the root package does not depend on @legion/contracts, so bun resolves no value from
 // it here. The type import above is erased before the driver runs.
 import { MAX_ISSUE_PAGE_LIMIT } from "../../packages/contracts/src/dispatch-api-constants";
+import { runTargetProcessProof } from "./lib/verification-results-targets";
 
 const [dispatchUrl, natsUrl, githubUrl] = process.argv.slice(2);
 const agentToken = process.env.VERIFICATION_RESULTS_E2E_AGENT_TOKEN ?? "";
@@ -352,8 +353,11 @@ async function record(key: string, input: Json): Promise<CheckResultRecorded> {
 /** Publishes one normalized `pull_request` envelope, the shape Envoy relays and the shape
  *  Dispatch's intake reads: the envelope's `payload` is the flat string map, and its subject is
  *  `notifications.github.<owner>.<repo>.pr.<number>` with each segment's dots written `_`. */
-async function publishPullRequest(payload: Record<string, string>): Promise<string> {
-  const [owner, name] = repo.split("/");
+async function publishPullRequest(
+  payload: Record<string, string>,
+  repository = repo
+): Promise<string> {
+  const [owner, name] = repository.split("/");
   const subject = `notifications.github.${String(owner).replaceAll(".", "_")}.${String(name).replaceAll(".", "_")}.pr.${payload.number}`;
   const eventID = `verification-results-pr-${payload.number}-${payload.action}-${payload.head_sha.slice(0, 7)}`;
   nats.publish(
@@ -440,6 +444,8 @@ async function runDispatch(
         DISPATCH_TOKEN: token ?? agentToken,
         DISPATCH_URL: dispatchUrl,
         HOME: home,
+        TMPDIR: home,
+        BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
         PATH: process.env.PATH ?? "",
       },
       stderr: "pipe",
@@ -601,8 +607,13 @@ function note(line: string): void {
 }
 
 const results: { name: string; ok: boolean }[] = [];
+const caseFilterInput = process.env.VERIFICATION_RESULTS_E2E_CASE_FILTER;
+const caseFilter = caseFilterInput === undefined ? undefined : new RegExp(caseFilterInput);
+if (caseFilter)
+  note(`case filter ${JSON.stringify(caseFilterInput)}; this is not the full positive proof`);
 
 async function runCase(name: string, body: () => Promise<string | undefined>): Promise<void> {
+  if (name !== "the-results-route-is-served" && caseFilter && !caseFilter.test(name)) return;
   console.log(`== ${name}`);
   let failure: string | undefined;
   try {
@@ -2298,6 +2309,19 @@ await runCase("values-kept", async () => {
   } finally {
     rmSync(scratch, { force: true, recursive: true });
   }
+});
+
+await runTargetProcessProof({
+  dispatchUrl,
+  githubUrl,
+  asPerson,
+  asSession,
+  seedIssue,
+  sql,
+  resultsCommand,
+  refusal,
+  runCase,
+  publishPullRequest,
 });
 
 summarise();

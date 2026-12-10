@@ -49,6 +49,10 @@
 # `--dry-run`, exits 2 with its line, over at least 28 commands and 112 flags; and `values-kept`,
 # where a value that starts with `-`, a value written `--observed=<value>` and a `-` a file or
 # stdin gives are stored byte for byte, while `--observed '--- PASS ...'` still reads as a flag.
+# After the cases, `reset-and-remigrate` stops the server, adds a standalone sequence and a
+# materialized view, empties public with lib/loopback-dsn.sh's empty_public_schema, checks that no
+# relation an extension does not own is left and that the extensions are unchanged, and starts the
+# server again on that database, which must migrate it from nothing.
 # Each case prints `== <case>`, what it read, and `ok <case>` or `FAIL <case>`; the first case
 # failing stops the run, since every later case records a result too, and any FAIL exits 1.
 #
@@ -111,6 +115,8 @@ timeout_hook=''
 # VERIFICATION_RESULTS_E2E_DISPATCH_CLI, its other input, is read beside it; the sweep leaves it.
 dispatch_bin=${DISPATCH_BIN:-}
 dispatch_cli=${VERIFICATION_RESULTS_E2E_DISPATCH_CLI:-}
+ci_report_bin=${CI_REPORT_BIN:-}
+target_fixtures=${CI_TARGET_FIXTURES:-$root/packages/envoy/cmd/ci-report/testdata/recorded-run}
 database_url=${DATABASE_URL:-}
 dispatch_port=${VERIFICATION_RESULTS_E2E_DISPATCH_PORT:-19061}
 envoy_port=${VERIFICATION_RESULTS_E2E_ENVOY_PORT:-19063}
@@ -133,6 +139,7 @@ nats_pid=''
 fake_envoy_pid=''
 fake_github_pid=''
 dispatch_pid=''
+actions_pid=''
 
 # cleanup stops what the run started and prints the run's last line through lib/run-verdict.sh,
 # which exits with rc: the script's own status for EXIT, 128 plus the signal's number for INT and
@@ -143,6 +150,7 @@ cleanup() {
   trap - EXIT INT TERM
   set +e
   stop_pid "$dispatch_pid"
+  stop_pid "$actions_pid"
   stop_pid "$fake_github_pid"
   stop_pid "$fake_envoy_pid"
   stop_pid "$nats_pid"
@@ -181,6 +189,13 @@ if [ -n "$dispatch_cli" ]; then
   fi
   dispatch_cli=$(cd "$(dirname "$dispatch_cli")" && pwd)/$(basename "$dispatch_cli")
 fi
+[ -r "$target_fixtures/command.txt" ] && [ -r "$target_fixtures/envoy-client/test-results.jsonl" ] ||
+  fail "CI_TARGET_FIXTURES must name a readable captured run, not an absent source"
+target_fixtures=$(cd "$target_fixtures" && pwd)
+if [ -n "$ci_report_bin" ]; then
+  [ -x "$ci_report_bin" ] || fail "CI_REPORT_BIN is not executable"
+  ci_report_bin=$(cd "$(dirname "$ci_report_bin")" && pwd)/$(basename "$ci_report_bin")
+fi
 for port in "$dispatch_port" "$envoy_port" "$github_port"; do
   if ! [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$port" -gt 65535 ]; then
     fail "'$port' is not a port"
@@ -206,6 +221,11 @@ else
 fi
 go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
   fail "./internal/testnats/cmd/natsd did not build"
+if [ -z "$ci_report_bin" ]; then
+  ci_report_bin=$work/bin/ci-report
+  go -C "$root/packages/envoy" build -o "$ci_report_bin" ./cmd/ci-report ||
+    fail "./cmd/ci-report did not build"
+fi
 pass
 
 begin reset-database
@@ -239,6 +259,16 @@ await_start fake_github "$fake_github_pid" 60 "the fake GitHub to answer /health
 github_url=http://127.0.0.1:$github_port
 note "fake GitHub on $github_url"
 pass
+begin actions-transport
+start_process actions env -i PATH="$PATH" TMPDIR="$work" HOME="$work" \
+  BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 \
+  bun "$root/scripts/e2e/lib/verification-results-actions.ts" "$work" "$github_url"
+await_start actions "$actions_pid" 30 "the proof issuer and CONNECT transport to bind" \
+  test -r "$work/actions-transport.json"
+github_url=$(jq -r .api "$work/actions-transport.json")
+issuer_proxy=$(jq -r .proxy "$work/actions-transport.json")
+issuer_ca=$(jq -r .ca "$work/actions-transport.json")
+pass
 
 begin dispatch
 # The server gets this environment and nothing else. Identity is the production cookie, minted at
@@ -256,32 +286,41 @@ begin dispatch
 agent_token=$(openssl rand -hex 24)
 app_pem=$(openssl genrsa 2048 2>/dev/null) || fail "could not generate the throwaway App key"
 dispatch_url=http://127.0.0.1:$dispatch_port
-start_process dispatch env -i \
-  PATH="$PATH" \
-  TMPDIR="$work" \
-  HOME=/nonexistent \
-  XDG_CACHE_HOME=/nonexistent \
-  XDG_CONFIG_HOME=/nonexistent \
-  XDG_DATA_HOME=/nonexistent \
-  DATABASE_URL="$database_url" \
-  DISPATCH_AGENT_TOKEN="$agent_token" \
-  DISPATCH_APP_CLIENT_ID=Iv1.e2efake \
-  DISPATCH_APP_PEM_B64="$app_pem" \
-  DISPATCH_DEV_SIGNIN=1 \
-  DISPATCH_GITHUB_API_BASE="$github_url" \
-  DISPATCH_IDENTITY=cookie \
-  DISPATCH_INSECURE_COOKIE=1 \
-  DISPATCH_LISTEN_HOST=127.0.0.1 \
-  DISPATCH_PORT="$dispatch_port" \
-  DISPATCH_SERVER_URL="$dispatch_url" \
-  DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=2s \
-  DISPATCH_TEST_HOOKS=1 \
-  DISPATCH_TEST_RECONCILE_AT_START=1 \
-  DISPATCH_WEB_DIST="$work/web-dist" \
-  ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token" \
-  ENVOY_URL="http://127.0.0.1:$envoy_port" \
-  NATS_URLS="$nats_url" \
-  "$dispatch_bin"
+# start_dispatch starts envoy-dispatch with this environment alone, appending to its one log. The
+# reset-and-remigrate step below starts it again with the same environment on the emptied database.
+# Only this process trusts the proof-owned CA and reaches the issuer through the CONNECT proxy.
+start_dispatch() {
+  start_process dispatch env -i \
+    PATH="$PATH" \
+    TMPDIR="$work" \
+    HOME=/nonexistent \
+    XDG_CACHE_HOME=/nonexistent \
+    XDG_CONFIG_HOME=/nonexistent \
+    XDG_DATA_HOME=/nonexistent \
+    HTTPS_PROXY="$issuer_proxy" \
+    NO_PROXY=127.0.0.1,localhost,::1 \
+    SSL_CERT_FILE="$issuer_ca" \
+    DATABASE_URL="$database_url" \
+    DISPATCH_AGENT_TOKEN="$agent_token" \
+    DISPATCH_APP_CLIENT_ID=Iv1.e2efake \
+    DISPATCH_APP_PEM_B64="$app_pem" \
+    DISPATCH_DEV_SIGNIN=1 \
+    DISPATCH_GITHUB_API_BASE="$github_url" \
+    DISPATCH_IDENTITY=cookie \
+    DISPATCH_INSECURE_COOKIE=1 \
+    DISPATCH_LISTEN_HOST=127.0.0.1 \
+    DISPATCH_PORT="$dispatch_port" \
+    DISPATCH_SERVER_URL="$dispatch_url" \
+    DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=2s \
+    DISPATCH_TEST_HOOKS=1 \
+    DISPATCH_TEST_RECONCILE_AT_START=1 \
+    DISPATCH_WEB_DIST="$work/web-dist" \
+    ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token" \
+    ENVOY_URL="http://127.0.0.1:$envoy_port" \
+    NATS_URLS="$nats_url" \
+    "$dispatch_bin"
+}
+start_dispatch
 await_start dispatch "$dispatch_pid" 60 "envoy-dispatch to answer /healthz" \
   curl -fsS --max-time 2 "$dispatch_url/healthz"
 note "envoy-dispatch on $dispatch_url, NATS on, delivery intake reading $nats_url, delivery reconcile every 2s"
@@ -292,6 +331,9 @@ status=0
 VERIFICATION_RESULTS_E2E_AGENT_TOKEN=$agent_token \
   VERIFICATION_RESULTS_E2E_DATABASE_URL=$database_url \
   VERIFICATION_RESULTS_E2E_DISPATCH_CLI=$dispatch_cli \
+  VERIFICATION_RESULTS_E2E_CI_REPORT=$ci_report_bin \
+  VERIFICATION_RESULTS_E2E_WORK=$work \
+  CI_TARGET_FIXTURES=$target_fixtures \
   bun "$root/scripts/e2e/verification-results.ts" "$dispatch_url" "$nats_url" "$github_url" ||
   status=$?
 kill -0 "$dispatch_pid" 2>/dev/null || fail "envoy-dispatch exited during the run; see $work/logs/dispatch.log"
@@ -300,4 +342,42 @@ case "$status" in
   1) fail "a case failed (above)" ;;
   *) fail "the driver stopped before its cases (status $status)" ;;
 esac
+
+begin reset-and-remigrate
+# The reset a later run of a proof makes on the same database: a migrated Dispatch schema holds
+# identity and serial columns, whose sequences go with their tables, and standalone sequences such
+# as merge_window_queue_requests, which a reset that skipped them left to collide (42P07) with the
+# next server's migration. The run's own role adds one more standalone sequence, quoted, and a
+# materialized view; the reset must remove every relation of public an extension does not own,
+# keep the extensions and their members, and leave a database the same build migrates again.
+stop_pid "$dispatch_pid"
+dispatch_pid=''
+psql_env database_url -X -q -v ON_ERROR_STOP=1 \
+  -c 'create sequence public."reset proof sequence"' \
+  -c 'create materialized view public."reset proof view" as select 1 as id' >/dev/null ||
+  fail "could not add the standalone sequence and the materialized view the reset must remove"
+extensions_sql="select coalesce(string_agg(extname || ' ' || extversion, ', ' order by extname), '') from pg_extension"
+members_sql="select coalesce(string_agg(member, ', ' order by member), '') from (select pg_describe_object(d.classid, d.objid, d.objsubid) || ' of ' || e.extname as member from pg_depend d join pg_extension e on e.oid = d.refobjid where d.deptype = 'e') as members"
+leftover_sql="select coalesce(string_agg(c.relname || ' (' || c.relkind::text || ')', ', ' order by c.relname), '') from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'f', 'v', 'm', 'S') and not exists (select 1 from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')"
+extensions_before=$(psql_env database_url -X -tA -v ON_ERROR_STOP=1 -c "$extensions_sql") ||
+  fail "could not read the installed extensions before the reset"
+members_before=$(psql_env database_url -X -tA -v ON_ERROR_STOP=1 -c "$members_sql") ||
+  fail "could not read the extensions' member objects before the reset"
+empty_public_schema "$database_url" || fail "empty_public_schema could not empty the migrated database's public schema"
+leftover=$(psql_env database_url -X -tA -v ON_ERROR_STOP=1 -c "$leftover_sql") ||
+  fail "could not read the relations public holds after the reset"
+[ -z "$leftover" ] || fail "the reset left these relations of public that no extension owns: $leftover"
+extensions_after=$(psql_env database_url -X -tA -v ON_ERROR_STOP=1 -c "$extensions_sql") ||
+  fail "could not read the installed extensions after the reset"
+[ "$extensions_after" = "$extensions_before" ] ||
+  fail "the reset changed the installed extensions: before ($extensions_before), after ($extensions_after)"
+members_after=$(psql_env database_url -X -tA -v ON_ERROR_STOP=1 -c "$members_sql") ||
+  fail "could not read the extensions' member objects after the reset"
+[ "$members_after" = "$members_before" ] || fail "the reset changed the objects the installed extensions own"
+note "public is empty but for extension members; extensions kept: ${extensions_after:-none}"
+start_dispatch
+await_start dispatch "$dispatch_pid" 60 "envoy-dispatch to migrate the emptied database and answer /healthz" \
+  curl -fsS --max-time 2 "$dispatch_url/healthz"
+note "envoy-dispatch migrated the emptied database again and answers on $dispatch_url"
+pass
 run_end

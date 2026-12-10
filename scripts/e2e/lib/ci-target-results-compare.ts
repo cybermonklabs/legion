@@ -1,0 +1,600 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { isAbsolute, join, resolve } from "node:path";
+import { z } from "zod";
+
+const resultIdSchema = z.object({
+  label: z.string(),
+  configuration: z.object({ id: z.string() }),
+  run: z.number(),
+  shard: z.number(),
+  attempt: z.number(),
+});
+const caseSchema = z.object({
+  name: z.string(),
+  status: z.enum(["pass", "fail", "skip", "unfinished"]),
+});
+const rawSchema = z.object({ id: resultIdSchema, status: z.string(), execution: z.string() });
+const summarySchema = z.object({
+  label: z.string(),
+  configuration: z.string(),
+  status: z.string(),
+  runs: z.number(),
+  shards: z.number(),
+  total: z.number(),
+});
+const eventSchema = z
+  .object({
+    id: z
+      .object({
+        testResult: resultIdSchema.optional(),
+        targetConfigured: z.object({ label: z.string() }).optional(),
+        testSummary: z
+          .object({ label: z.string(), configuration: z.object({ id: z.string() }) })
+          .optional(),
+      })
+      .passthrough(),
+    configured: z
+      .object({ targetKind: z.string(), tag: z.array(z.string()).default([]) })
+      .optional(),
+    testResult: z
+      .object({
+        status: z.string(),
+        cachedLocally: z.boolean().optional(),
+        executionInfo: z
+          .object({ cachedRemotely: z.boolean().optional() })
+          .passthrough()
+          .optional(),
+        testActionOutput: z.array(z.object({ name: z.string(), uri: z.string() })).default([]),
+      })
+      .optional(),
+    testSummary: z
+      .object({
+        overallStatus: z.string(),
+        runCount: z.number().default(1),
+        shardCount: z.number().default(1),
+        totalRunCount: z.number().default(0),
+      })
+      .optional(),
+  })
+  .passthrough();
+const graphSchema = z.object({
+  type: z.literal("RULE"),
+  rule: z.object({
+    name: z.string(),
+    attribute: z.array(
+      z.object({ name: z.string(), stringListValue: z.array(z.string()).optional() })
+    ),
+  }),
+});
+const selectionSchema = z.object({
+  commit: z.string(),
+  base: z.string(),
+  configuration: z.string(),
+  universe: z.array(z.object({ label: z.string(), tags: z.array(z.string()) })),
+  reached: z.array(z.string()),
+  not_selected: z.array(z.string()),
+});
+const manifestSchema = z.object({
+  invocations: z.array(
+    z.object({
+      commit: z.string(),
+      directory: z.string(),
+      graph: z.string().optional(),
+      job: z.string().optional(),
+      unit: z.string().optional(),
+      run_attempt: z.number().optional(),
+      check_run_id: z.number().optional(),
+    })
+  ),
+  selections: z.array(z.string()).default([]),
+});
+const actualSchema = z.object({
+  checks: z.array(
+    z.object({
+      block_id: z.string(),
+      ci_config: z.string().optional(),
+      ci: z
+        .object({
+          commit: z.string(),
+          target: z.string(),
+          test: z.string().optional(),
+          state: z.string(),
+          execution: z.array(z.string()).optional(),
+          selection_base: z.string().optional(),
+          source_commit: z.string().optional(),
+        })
+        .optional(),
+    })
+  ),
+});
+export type RawRecord = z.infer<typeof rawSchema> & {
+  tags: string[];
+  cases: z.infer<typeof caseSchema>[];
+};
+export interface CapturedInvocation {
+  configuration: string;
+  records: RawRecord[];
+  summaries: z.infer<typeof summarySchema>[];
+}
+function jsonLines(path: string): unknown[] {
+  return readFileSync(path, "utf8")
+    .split("\n")
+    .filter((line) => line.trim() !== "")
+    .map((line): unknown => JSON.parse(line));
+}
+function normal(label: string): string {
+  return label.startsWith("@@//") ? label.slice(2) : label;
+}
+function configurationSet(names: string[]): string {
+  return [...new Set(names.filter((name) => name !== "ci" && name !== ""))].sort().join(" ");
+}
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  if (value !== null && typeof value === "object") {
+    const entries = Object.entries(value).sort(([a], [b]) => a.localeCompare(b));
+    return `{${entries.map(([key, child]) => `${JSON.stringify(key)}:${canonical(child)}`).join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "undefined";
+}
+export function equalEvidence(what: string, actual: unknown, expected: unknown): void {
+  if (canonical(actual) !== canonical(expected))
+    throw new Error(
+      `${what} mismatch: actual ${JSON.stringify(actual)}, raw ${JSON.stringify(expected)}`
+    );
+}
+function outputPath(directory: string, uri: string): string {
+  const suffix = uri.split("/testlogs/")[1];
+  if (
+    !uri.startsWith("file://") ||
+    !suffix ||
+    isAbsolute(suffix) ||
+    suffix.split("/").includes("..")
+  )
+    throw new Error("unsafe captured testlog reference");
+  return join(directory, "testlogs", suffix);
+}
+// ElementTree is independent of ci-report's Go decoder. Names come from the runner's nested
+// suites, not target/job conclusions. Bazel's generated wrapper cases are not selectable tests.
+const junitOracle = `import json,sys,xml.etree.ElementTree as E
+root=E.parse(sys.argv[1]).getroot()
+if root.tag not in ('testsuite','testsuites'): raise ValueError('unrecognized JUnit root')
+rows=[]
+def walk(node,path):
+    if node.tag=='testsuite':
+        if 'Generated test.log' in (node.findtext('system-out') or ''): return
+        if node.get('name'): path=path+[node.get('name')]
+    for child in node:
+        if child.tag in ('testsuite','testsuites'): walk(child,path)
+        elif child.tag=='testcase':
+            name=child.get('name')
+            if not name: raise ValueError('JUnit case lacks name')
+            parts=path[:]; cls=child.get('classname')
+            if cls and (not parts or parts[-1]!=cls): parts.append(cls)
+            status='fail' if child.find('failure') is not None or child.find('error') is not None else 'skip' if child.find('skipped') is not None or child.get('status') in ('notrun','disabled') else 'pass'
+            rows.append(dict(name=' / '.join(parts+[name]),status=status))
+walk(root,[])
+print(json.dumps(rows))`;
+interface PlaywrightSuite {
+  title?: string;
+  specs: {
+    title: string;
+    tests: {
+      projectName: string;
+      expectedStatus: string;
+      results: { retry: number; status: string }[];
+    }[];
+  }[];
+  suites: PlaywrightSuite[];
+}
+const playwrightSuite: z.ZodType<PlaywrightSuite> = z.lazy(() =>
+  z.object({
+    title: z.string().optional(),
+    suites: z.array(playwrightSuite).default([]),
+    specs: z
+      .array(
+        z.object({
+          title: z.string(),
+          tests: z.array(
+            z.object({
+              projectName: z.string(),
+              expectedStatus: z.string(),
+              results: z.array(z.object({ retry: z.number(), status: z.string() })),
+            })
+          ),
+        })
+      )
+      .default([]),
+  })
+);
+
+export function readCapturedInvocation(directory: string, graphPath?: string): CapturedInvocation {
+  const events = jsonLines(join(directory, "bep.json")).map((row) => eventSchema.parse(row));
+  const raw = jsonLines(join(directory, "test-results.jsonl")).map((row) => rawSchema.parse(row));
+  const configs = z
+    .array(z.string())
+    .parse(JSON.parse(readFileSync(join(directory, "configs.json"), "utf8")));
+  const graph = new Map<string, string[]>();
+  if (graphPath !== undefined)
+    for (const value of jsonLines(graphPath)) {
+      const row = graphSchema.parse(value);
+      graph.set(
+        normal(row.rule.name),
+        [...(row.rule.attribute.find((attr) => attr.name === "tags")?.stringListValue ?? [])].sort()
+      );
+    }
+  const configured = new Map<string, NonNullable<z.infer<typeof eventSchema>["configured"]>>();
+  const results = new Map<string, NonNullable<z.infer<typeof eventSchema>["testResult"]>>();
+  const summaries: CapturedInvocation["summaries"] = [];
+  for (const event of events) {
+    if (event.id.targetConfigured && event.configured)
+      configured.set(normal(event.id.targetConfigured.label), event.configured);
+    if (event.id.testResult && event.testResult) {
+      const key = canonical({ ...event.id.testResult, label: normal(event.id.testResult.label) });
+      if (results.has(key)) throw new Error("BEP repeats a result identity");
+      results.set(key, event.testResult);
+    }
+    if (event.id.testSummary && event.testSummary)
+      summaries.push({
+        label: normal(event.id.testSummary.label),
+        configuration: event.id.testSummary.configuration.id,
+        status: event.testSummary.overallStatus,
+        runs: event.testSummary.runCount || 1,
+        shards: event.testSummary.shardCount || 1,
+        total: event.testSummary.totalRunCount,
+      });
+  }
+  const seen = new Set<string>();
+  const records: RawRecord[] = raw.map((row) => {
+    const id = { ...row.id, label: normal(row.id.label) };
+    const key = canonical(id);
+    const result = results.get(key);
+    if (!result || seen.has(key))
+      throw new Error(`${id.label}: raw identity missing from BEP or repeated`);
+    seen.add(key);
+    // A flipped source status is a named evidence mismatch, never an empty/missing fixture.
+    equalEvidence(`${id.label} status`, row.status, result.status);
+    const kind = result.cachedLocally
+      ? "reused-local"
+      : result.executionInfo?.cachedRemotely
+        ? "reused-remote"
+        : "executed";
+    equalEvidence(`${id.label} execution`, row.execution, kind);
+    const rule = configured.get(id.label);
+    if (!rule) throw new Error(`${id.label}: no tested-graph configuration`);
+    const tags = [...rule.tag].sort();
+    if (graphPath !== undefined) {
+      if (!graph.has(id.label)) throw new Error(`${id.label}: missing from tested source graph`);
+      equalEvidence(`${id.label} tested graph tags`, tags, graph.get(id.label));
+    }
+    const outputs = new Map(
+      result.testActionOutput.map((entry) => [entry.name, outputPath(directory, entry.uri)])
+    );
+    const logPath = outputs.get("test.log");
+    const playwrightPath = outputs.get("test.outputs/playwright-report.json");
+    const xmlPath = outputs.get("test.xml");
+    const log = logPath === undefined ? "" : readFileSync(logPath, "utf8");
+    let cases: RawRecord["cases"] = [];
+    if (playwrightPath !== undefined) {
+      const report = z
+        .object({ suites: z.array(playwrightSuite) })
+        .parse(JSON.parse(readFileSync(playwrightPath, "utf8")));
+      const walk = (suite: PlaywrightSuite, path: string[]): void => {
+        const here = suite.title ? [...path, suite.title] : path;
+        for (const spec of suite.specs)
+          for (const test of spec.tests) {
+            const last = [...test.results].sort((a, b) => a.retry - b.retry).at(-1);
+            const status = last?.status ?? test.expectedStatus;
+            const statuses: Record<string, RawRecord["cases"][number]["status"]> = {
+              passed: "pass",
+              failed: "fail",
+              timedOut: "fail",
+              skipped: "skip",
+              interrupted: "unfinished",
+            };
+            if (!statuses[status]) throw new Error(`unknown Playwright status ${status}`);
+            cases.push({
+              name: [test.projectName, ...here, spec.title].join(" / "),
+              status: statuses[status],
+            });
+          }
+        for (const child of suite.suites) walk(child, here);
+      };
+      for (const suite of report.suites) walk(suite, []);
+    } else if (rule.targetKind === "go_test rule") {
+      const associationSchema = z.object({ id: resultIdSchema, events: z.string() });
+      const association = jsonLines(join(directory, "go-cases.jsonl"))
+        .map((entry) => associationSchema.parse(entry))
+        .find((entry) => canonical(entry.id) === canonical(row.id));
+      if (!association || association.events.includes("/"))
+        throw new Error(`${id.label}: no safe Go case association`);
+      const states = new Map<string, RawRecord["cases"][number]["status"]>();
+      for (const value of jsonLines(join(directory, "cases", association.events))) {
+        const event = z.object({ Test: z.string().optional(), Action: z.string() }).parse(value);
+        if (event.Test && event.Action === "run") states.set(event.Test, "unfinished");
+        if (
+          event.Test &&
+          (event.Action === "pass" || event.Action === "fail" || event.Action === "skip")
+        )
+          states.set(event.Test, event.Action);
+      }
+      cases = [...states]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([name, status]) => ({ name, status }));
+    } else if (xmlPath !== undefined) {
+      cases = z.array(caseSchema).parse(
+        JSON.parse(
+          execFileSync("python3", ["-c", junitOracle, xmlPath], {
+            encoding: "utf8",
+            maxBuffer: 8 * 1024 * 1024,
+          })
+        )
+      );
+    } else if (/\(pass\)|\(fail\)|=== RUN|Running [12] tests?/.test(log)) {
+      throw new Error(`${id.label}: case-bearing log has no structured case record`);
+    }
+    return { id, status: row.status, execution: row.execution, tags, cases };
+  });
+  equalEvidence("complete result identity set", records.length, results.size);
+  return { configuration: configurationSet(configs), records, summaries };
+}
+
+export function compareCapturedReport(
+  actual: CapturedInvocation,
+  directory: string,
+  graphPath?: string
+): void {
+  const expected = readCapturedInvocation(directory, graphPath);
+  equalEvidence("declared configuration", actual.configuration, expected.configuration);
+  const order = (a: RawRecord, b: RawRecord): number =>
+    canonical(a.id).localeCompare(canonical(b.id));
+  const held = [...actual.records].sort(order);
+  const wanted = [...expected.records].sort(order);
+  equalEvidence("target count", held.length, wanted.length);
+  for (const [index, row] of wanted.entries()) {
+    const got = held[index];
+    equalEvidence(`${row.id.label} target identity`, got.id, row.id);
+    equalEvidence(`${row.id.label} status`, got.status, row.status);
+    equalEvidence(`${row.id.label} execution`, got.execution, row.execution);
+    equalEvidence(`${row.id.label} tagged-target tags`, got.tags ?? [], row.tags);
+    // XML may interleave nested suites and direct cases; compare identities/statuses as a
+    // multiset, retaining duplicates, rather than require a decoder's traversal order.
+    const orderCase = (a: RawRecord["cases"][number], b: RawRecord["cases"][number]): number =>
+      a.name.localeCompare(b.name) || a.status.localeCompare(b.status);
+    equalEvidence(
+      `${row.id.label} exact runner cases`,
+      [...(got.cases ?? [])].sort(orderCase),
+      [...row.cases].sort(orderCase)
+    );
+  }
+  const orderSummary = (
+    a: CapturedInvocation["summaries"][number],
+    b: CapturedInvocation["summaries"][number]
+  ): number => canonical(a).localeCompare(canonical(b));
+  equalEvidence(
+    "completed Bazel summaries",
+    [...actual.summaries].sort(orderSummary),
+    [...expected.summaries].sort(orderSummary)
+  );
+}
+
+interface CompareOptions {
+  actual: string;
+  records: string;
+  check: string;
+  target: string;
+  head: string;
+  testCase?: string;
+}
+export function compareResults(options: CompareOptions): string {
+  const actual = actualSchema.parse(JSON.parse(readFileSync(options.actual, "utf8")));
+  const check = actual.checks.find((row) => row.block_id === options.check);
+  if (!check?.ci) throw new Error(`${options.check}: actual answer holds no target CI result`);
+  const ci = check.ci;
+  equalEvidence("requested head", ci.commit, options.head);
+  equalEvidence("requested target", ci.target, options.target);
+  equalEvidence("exact case", ci.test ?? "", options.testCase ?? "");
+  const root = resolve(options.records);
+  // evidence.json is an input manifest of captured heads/directories, never expected verdicts.
+  const manifestPath = join(root, "evidence.json");
+  const manifest = manifestSchema.parse(
+    existsSync(manifestPath)
+      ? JSON.parse(readFileSync(manifestPath, "utf8"))
+      : {
+          invocations: [
+            {
+              commit: /Run head_sha: ([0-9a-f]{40})/.exec(
+                readFileSync(join(root, "command.txt"), "utf8")
+              )?.[1],
+              directory: "envoy-client",
+            },
+          ],
+          selections: [],
+        }
+  );
+  const invocations = manifest.invocations.map((entry) => ({
+    ...entry,
+    data: readCapturedInvocation(
+      resolve(root, entry.directory),
+      entry.graph
+        ? resolve(root, entry.graph)
+        : existsSync(join(root, "graph/graph.jsonl"))
+          ? join(root, "graph/graph.jsonl")
+          : undefined
+    ),
+  }));
+  const selections = manifest.selections.flatMap((path) =>
+    z.array(selectionSchema).parse(JSON.parse(readFileSync(resolve(root, path), "utf8")))
+  );
+  for (const selection of selections) {
+    equalEvidence(
+      "selection universe partition",
+      [...selection.reached, ...selection.not_selected].sort(),
+      selection.universe.map((row) => row.label).sort()
+    );
+  }
+  const configuration = configurationSet((check.ci_config ?? "").split(/\s+/));
+  let current = options.head;
+  let immediate = "";
+  let external = false;
+  let state = "no_result";
+  let execution: string[] = [];
+  const seen = new Set<string>();
+  while (!seen.has(current) && seen.size <= 4096) {
+    seen.add(current);
+    const groups = new Map<string, typeof invocations>();
+    for (const entry of invocations.filter((entry) => entry.commit === current)) {
+      const key =
+        entry.job === undefined || entry.unit === undefined
+          ? entry.directory
+          : `${entry.job}/${entry.unit}/${entry.data.configuration}`;
+      const held = groups.get(key) ?? [];
+      const newest = held[0];
+      const order =
+        newest === undefined
+          ? 1
+          : (entry.run_attempt ?? 1) - (newest.run_attempt ?? 1) ||
+            (entry.check_run_id ?? 0) - (newest.check_run_id ?? 0);
+      if (order > 0) groups.set(key, [entry]);
+      else if (order === 0) held.push(entry);
+    }
+    const at = [...groups.values()].flat();
+    const links = selections.filter(
+      (row) =>
+        row.commit === current && (configuration === "" || row.configuration === configuration)
+    );
+    const matching = links.filter((row) =>
+      row.universe.some((target) => target.label === options.target)
+    );
+    external ||=
+      at.some((entry) =>
+        entry.data.records.some(
+          (row) => row.id.label === options.target && row.tags.includes("external")
+        )
+      ) ||
+      matching.some((row) =>
+        row.universe.some(
+          (target) => target.label === options.target && target.tags.includes("external")
+        )
+      );
+    let passed = false;
+    let failed = false;
+    let incomplete = false;
+    for (const entry of at) {
+      const records = entry.data.records.filter((row) => row.id.label === options.target);
+      if (records.length === 0) continue;
+      const final = new Map<string, RawRecord>();
+      for (const row of records) {
+        const key = `${row.id.configuration.id}/${row.id.run}/${row.id.shard}`;
+        if ((final.get(key)?.id.attempt ?? 0) < row.id.attempt) final.set(key, row);
+      }
+      const effective = [...final.values()];
+      const hardFailure = effective.some(
+        (row) =>
+          [
+            "FAILED",
+            "TIMEOUT",
+            "REMOTE_FAILURE",
+            "INCOMPLETE",
+            "FAILED_TO_BUILD",
+            "TOOL_HALTED_BEFORE_TESTING",
+          ].includes(row.status) ||
+          (options.testCase !== undefined &&
+            row.cases.some((test) => test.name === options.testCase && test.status === "fail"))
+      );
+      if (hardFailure) {
+        failed = true;
+        continue;
+      }
+      if (configuration !== "" && configuration !== entry.data.configuration) continue;
+      const casesPass = effective.every(
+        (row) =>
+          options.testCase === undefined ||
+          row.cases.some((test) => test.name === options.testCase && test.status === "pass")
+      );
+      const summaries = entry.data.summaries.filter((row) => row.label === options.target);
+      const complete =
+        summaries.length > 0 &&
+        summaries.every(
+          (summary) =>
+            ["PASSED", "FLAKY"].includes(summary.status) &&
+            effective.filter((row) => row.id.configuration.id === summary.configuration).length ===
+              summary.runs * summary.shards
+        );
+      if (
+        effective.every((row) => row.status === "PASSED") &&
+        complete &&
+        casesPass &&
+        (!external || effective.every((row) => row.execution === "executed"))
+      ) {
+        passed = true;
+        execution = [...new Set(effective.map((row) => row.execution))].sort();
+      } else incomplete = true;
+    }
+    if (failed || passed) {
+      state = failed ? (current === options.head ? "fail" : "no_result") : "pass";
+      break;
+    }
+    if (incomplete || matching.some((row) => row.reached.includes(options.target))) break;
+    const bases = [
+      ...new Set(
+        matching.filter((row) => row.not_selected.includes(options.target)).map((row) => row.base)
+      ),
+    ];
+    if (bases.length !== 1) break;
+    immediate ||= bases[0];
+    current = bases[0];
+  }
+  equalEvidence(`${options.target} status/verdict`, ci.state, state);
+  if (state === "pass") {
+    equalEvidence(
+      `${options.target} execution provenance`,
+      [...(ci.execution ?? [])].sort(),
+      execution
+    );
+    equalEvidence("immediate selection base", ci.selection_base ?? "", immediate);
+    equalEvidence("terminal source commit", ci.source_commit ?? options.head, current);
+  }
+  return `agreement: ${options.target} at ${options.head}; status/verdict ${state}; case ${options.testCase ?? "whole target"}; execution ${execution.join(",") || "none"}; base ${immediate || "none"}; terminal ${current}; external rule checked`;
+}
+
+if (import.meta.main) {
+  try {
+    const args = process.argv.slice(2);
+    const values = new Map<string, string>();
+    for (let index = 0; index < args.length; index += 2) {
+      const name = args[index];
+      const value = args[index + 1];
+      if (
+        !["--actual", "--records", "--check", "--target", "--head", "--test-case"].includes(name) ||
+        !value ||
+        values.has(name)
+      )
+        throw new Error(
+          "usage: --actual <json> --records <directory> --check <block-id> --target <label> --head <sha> [--test-case <exact-case>]"
+        );
+      values.set(name, value);
+    }
+    const options = z
+      .object({
+        actual: z.string(),
+        records: z.string(),
+        check: z.string(),
+        target: z.string(),
+        head: z.string(),
+        testCase: z.string().optional(),
+      })
+      .parse({
+        actual: values.get("--actual"),
+        records: values.get("--records"),
+        check: values.get("--check"),
+        target: values.get("--target"),
+        head: values.get("--head"),
+        testCase: values.get("--test-case"),
+      });
+    console.log(compareResults(options));
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  }
+}

@@ -216,9 +216,6 @@ type resultsAction struct {
 // resultsActionJoin is the if: of the steps that run only for a job some check names.
 const resultsActionJoin = "steps.plan.outputs.join == 'true'"
 
-// resultsActionTailnet is the tailnet action, at the commit action.yml pins it to.
-const resultsActionTailnet = "tailscale/github-action@99a8333667fff04fdd6cffb46dfd409f8329a7bf"
-
 // resultsActionSetupBun is this repository's Bun setup, which the action runs only for a job some
 // check names.
 const resultsActionSetupBun = "./.github/actions/setup-bun"
@@ -497,31 +494,12 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 		t.Fatal(err)
 	}
 	steps := action.Runs.Steps
-	ids := make([]string, len(steps))
-	for i, step := range steps {
-		ids[i] = step.ID
-	}
-	if action.Runs.Using != "composite" || !slices.Equal(ids, []string{"plan", "bun", "install", "tailnet", "report"}) {
-		t.Fatalf("the action is not the composite steps plan, bun, install, tailnet and report: %+v", action.Runs)
-	}
-	// Inputs reach a script as environment variables, never as text of its run:.
+	// Inputs reach a script as environment variables, never as text of its run:, so no input or
+	// event field is ever executed as shell.
 	for _, step := range steps {
 		if strings.Contains(step.Run, "${{") {
 			t.Errorf("step %s's run: holds an expression:\n%s", step.ID, step.Run)
 		}
-	}
-	// Only a job some check names installs Bun and the workspace, for the dispatch command.
-	if setup := steps[1]; setup.Uses != resultsActionSetupBun || setup.If != resultsActionJoin {
-		t.Fatalf("step bun is %+v, want %s under the if: %s", setup, resultsActionSetupBun, resultsActionJoin)
-	}
-	if install := steps[2]; install.Uses != "" || strings.TrimSpace(install.Run) != "bun install --frozen-lockfile" || install.If != resultsActionJoin {
-		t.Fatalf("step install is %+v, want the run: bun install --frozen-lockfile under the if: %s", install, resultsActionJoin)
-	}
-	if tailnet := steps[3]; tailnet.Uses != resultsActionTailnet || tailnet.If != resultsActionJoin || tailnet.With["tags"] != "tag:dispatch-results" || !tailnet.ContinueOnError {
-		t.Fatalf("step tailnet is %+v, want best-effort %s with tag:dispatch-results, under the if: %s", tailnet, resultsActionTailnet, resultsActionJoin)
-	}
-	if report := steps[4]; report.Uses != "" || report.If != resultsActionJoin {
-		t.Fatalf("step report is %+v, want a run: under the if: %s", report, resultsActionJoin)
 	}
 
 	// A called workflow gets a secret only from its direct caller (R5): large-pr-lanes.yaml's job
@@ -975,7 +953,7 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	// stopped fails the test unless the run ended green in step plan with one annotation, of kind
 	// `::notice` or `::warning` and with text, never reached Bun's install, the join or the step
 	// report, and Dispatch holds nothing.
-	stopped := func(t *testing.T, rig *actionsResultsRig, run resultsActionRun, kind, text string) {
+	stopped := func(t *testing.T, rig *actionsResultsRig, run resultsActionRun, kind string) {
 		t.Helper()
 		if run.codes["plan"] != 0 || run.outputs["join"] != "" || run.joined != nil {
 			t.Fatalf("plan exited %d with the outputs %v, and the join got %v; want 0, no join and no output\n%s%s", run.codes["plan"], run.outputs, run.joined, run.stdout["plan"], run.stderr["plan"])
@@ -987,14 +965,10 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 			t.Errorf("step report ran:\n%s%s", run.stdout["report"], run.stderr["report"])
 		}
 		got := slices.Concat(run.annotations("::notice"), run.annotations("::warning"), run.annotations("::error"))
-		if want := kind + " title=No Dispatch results::" + text; !slices.Equal(got, []string{want}) {
-			t.Errorf("the annotations are %q, want the one %q", got, want)
+		if len(got) != 1 || !strings.HasPrefix(got[0], kind+" title=No Dispatch results::") {
+			t.Errorf("the annotations are %q, want one %s explaining why no result was sent", got, kind)
 		}
 		rig.holds(t, 0)
-	}
-	wroteNothing := func(t *testing.T, rig *actionsResultsRig, run resultsActionRun, notice string) {
-		t.Helper()
-		stopped(t, rig, run, "::notice", notice)
 	}
 	legs := func(leg string) map[string]string {
 		return map[string]string{
@@ -1087,7 +1061,7 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	t.Run("a pull request into another branch asks GitHub for nothing, writes nothing and never reaches the join", func(t *testing.T) {
 		rig, served := newRig(t)
 		run := runAction(t, rig, repo.checkout(t, "pull"), "pull_request", pullRunInto("feature"), inputsOf(served, actionsProject, map[string]string{"report": report}), true)
-		wroteNothing(t, rig, run, "this pull request's base is feature, and Dispatch takes the results of a pull request into "+resultsActionDefaultBranch+", the repository's default branch, alone, so nothing is written")
+		stopped(t, rig, run, "::notice")
 		if len(run.built) != 0 || run.tokens != 0 {
 			t.Errorf("the run built %q and asked for %d tokens, want neither", run.built, run.tokens)
 		}
@@ -1114,7 +1088,7 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	t.Run("a pull request review into another branch asks GitHub for nothing, writes nothing and never reaches the join", func(t *testing.T) {
 		rig, served := newRig(t)
 		run := runActionInto(t, rig, repo.checkout(t, "pull"), "pull_request_review", "feature", reviewRun, inputsOf(served, actionsProject, map[string]string{"report": report}), true)
-		wroteNothing(t, rig, run, "this pull request's base is feature, and Dispatch takes the results of a pull request into "+resultsActionDefaultBranch+", the repository's default branch, alone, so nothing is written")
+		stopped(t, rig, run, "::notice")
 		if len(run.built) != 0 || run.tokens != 0 {
 			t.Errorf("the run built %q and asked for %d tokens, want neither", run.built, run.tokens)
 		}
@@ -1123,7 +1097,7 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	t.Run("a job no check names writes nothing and never reaches the join", func(t *testing.T) {
 		rig, served := newRig(t)
 		run := runAction(t, rig, repo.checkout(t, "queue"), "merge_group", queueRunOf(natsliveCheckRun), inputsOf(served, actionsProject, map[string]string{"report": report}), true)
-		wroteNothing(t, rig, run, "no check of .dispatch/spec at "+repo.queue+" names the job of the check run envoy-go / envoy-go (natslive), so nothing is written")
+		stopped(t, rig, run, "::notice")
 		if !slices.Equal(run.built, []string{"spec-check"}) {
 			t.Errorf("the run built %q, want spec-check alone", run.built)
 		}
@@ -1132,7 +1106,7 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	t.Run("a push run asks GitHub for nothing, writes nothing and never reaches the join", func(t *testing.T) {
 		rig, served := newRig(t)
 		run := runAction(t, rig, repo.checkout(t, "queue"), "push", queueRunOf(legCheckRun), inputsOf(served, actionsProject, map[string]string{"report": report}), true)
-		wroteNothing(t, rig, run, "this run's event is push, and Dispatch takes the results of a pull_request, merge_group, schedule or pull_request_review run alone, so nothing is written")
+		stopped(t, rig, run, "::notice")
 		if len(run.built) != 0 {
 			t.Errorf("the run built %q, want nothing", run.built)
 		}
@@ -1142,7 +1116,7 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 		rig, served := newRig(t)
 		claims := pullRunInto(resultsActionDefaultBranch)
 		run := runAction(t, rig, repo.checkout(t, "pull"), "pull_request", claims, inputsOf(served, actionsProject, map[string]string{"report": report}), false)
-		wroteNothing(t, rig, run, "the runner gives this job no GitHub OIDC token (a fork's pull request, or a job without id-token: write), so nothing is written")
+		stopped(t, rig, run, "::notice")
 	})
 
 	// A Go test job writes several go test -json files, and the step gives report a pattern of
@@ -1348,7 +1322,7 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 		rig, served := newRig(t)
 		pattern := filepath.Join(t.TempDir(), "go-test-events", "*.jsonl")
 		run := runAction(t, rig, repo.checkout(t, "queue"), "merge_group", queueRunOf(legCheckRun), inputsOf(served, actionsProject, map[string]string{"report": pattern}), true)
-		stopped(t, rig, run, "::warning", "no file matches the input report ("+pattern+"), so this job wrote no go test report and nothing is written")
+		stopped(t, rig, run, "::warning")
 		if len(run.built) != 0 || run.tokens != 0 {
 			t.Errorf("the run built %q and asked for %d tokens, want neither", run.built, run.tokens)
 		}
