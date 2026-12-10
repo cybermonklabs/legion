@@ -145,6 +145,10 @@ func (s *Sweeper) sweep(ctx context.Context) (report Report, err error) {
 	delivered := map[string]bool{}
 	var order []string
 	for _, d := range listed {
+		if len(d.GUID) > guidLimit {
+			s.logger.Error("intake sweep left out a delivery whose GUID exceeds its byte limit", "id", d.ID, "guid_bytes", len(d.GUID), "limit", guidLimit)
+			continue
+		}
 		if d.Status == "OK" {
 			delivered[d.GUID] = true
 			continue

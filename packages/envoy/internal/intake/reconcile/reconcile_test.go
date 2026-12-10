@@ -70,9 +70,16 @@ type world struct {
 	pages    map[int]string
 	refusal  string
 	readFrom []int
+	// covered, when non-nil, is a row's repository list in place of a captured page.
+	covered []string
 }
 
 func newWorld(t *testing.T) *world {
+	t.Helper()
+	return newWorldWithInstallations(t, installations)
+}
+
+func newWorldWithInstallations(t *testing.T, installations map[string]string) *world {
 	t.Helper()
 	uri := testnats.URL(t)
 	conn := testnats.Connect(t, uri)
@@ -141,6 +148,17 @@ func (b bearer) RoundTrip(request *http.Request) (*http.Response, error) {
 func (w *world) serveDispatch(rw http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != reconcile.CoveredRoute || r.Header.Get("Authorization") != "Bearer "+dispatchToken {
 		http.Error(rw, `{"code":"NO_IDENTITY","error":"unauthorized"}`, http.StatusUnauthorized)
+		return
+	}
+	if w.covered != nil {
+		items := make([]map[string]string, 0, len(w.covered))
+		for _, repository := range w.covered {
+			items = append(items, map[string]string{"repo": repository})
+		}
+		rw.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(rw).Encode(map[string]any{"items": items, "total": len(items), "limit": 100, "offset": 0}); err != nil {
+			w.t.Errorf("serve covered repositories: %v", err)
+		}
 		return
 	}
 	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))

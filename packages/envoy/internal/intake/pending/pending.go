@@ -124,8 +124,8 @@ const (
 )
 
 // Subject is the subject of a copy of the stored GitHub delivery of the sender's token token and
-// attempt, copyID being the copy's own id: envoy.intake.ci-pending.github.<token>.<attempt>.<copy>,
-// so two copies of one delivery never share a subject.
+// attempt, copyID being the copy's own NUID (at most 22 bytes):
+// envoy.intake.ci-pending.github.<token>.<attempt>.<copy>, so two copies never share a subject.
 func Subject(token, attempt, copyID string) string {
 	return bus.IntakeCIPendingSubjects + "." + string(delivery.GitHub) + "." + token + "." + attempt + "." + copyID
 }
@@ -134,17 +134,41 @@ func Subject(token, attempt, copyID string) string {
 // is object: the body store's name with the copy's own id added.
 func BodyName(object, copyID string) string { return object + "." + copyID }
 
-// parseSubject is the sender's token, the attempt and the copy's id of a copy's subject.
-func parseSubject(subject string) (token, attempt, copyID string, ok bool) {
+const (
+	subjectIDLimit = 22
+	tokenLength    = 32
+)
+
+// parseSubject reads a copy's sender token, attempt id and copy id, refusing a part outside its
+// byte limit. The token is exactly 32 bytes of lowercase hex; each id is at most 22 bytes.
+func parseSubject(subject string) (token, attempt, copyID string, err error) {
 	rest, ok := strings.CutPrefix(subject, bus.IntakeCIPendingSubjects+"."+string(delivery.GitHub)+".")
 	if !ok {
-		return "", "", "", false
+		return "", "", "", errors.New("the subject has no pending GitHub prefix")
 	}
-	parts := strings.Split(rest, ".")
-	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
-		return "", "", "", false
+	token, rest, ok = strings.Cut(rest, ".")
+	if !ok {
+		return "", "", "", errors.New("the subject needs a token, an attempt id and a copy id")
 	}
-	return parts[0], parts[1], parts[2], true
+	attempt, copyID, ok = strings.Cut(rest, ".")
+	if !ok || strings.Contains(copyID, ".") {
+		return "", "", "", errors.New("the subject needs a token, an attempt id and a copy id")
+	}
+	if len(token) != tokenLength {
+		return "", "", "", fmt.Errorf("the token must be %d bytes of lowercase hex", tokenLength)
+	}
+	for i := range len(token) {
+		if c := token[i]; !('0' <= c && c <= '9' || 'a' <= c && c <= 'f') {
+			return "", "", "", errors.New("the token must be lowercase hex")
+		}
+	}
+	if len(attempt) == 0 || len(attempt) > subjectIDLimit {
+		return "", "", "", fmt.Errorf("the attempt id must be 1 to %d bytes", subjectIDLimit)
+	}
+	if len(copyID) == 0 || len(copyID) > subjectIDLimit {
+		return "", "", "", fmt.Errorf("the copy id must be 1 to %d bytes", subjectIDLimit)
+	}
+	return token, attempt, copyID, nil
 }
 
 // Config is one processor's CI lane.
@@ -447,9 +471,9 @@ var errNotACopy = errors.New("not a pending copy")
 // and headers are read back as the delivery stream's message they were copied from, through
 // delivery.Read, so a copy is held to the same reading as a stored delivery.
 func readCopy(ctx context.Context, msg *nats.Msg, objects nats.ObjectStore) (delivery.Delivery, string, error) {
-	token, attempt, copyID, ok := parseSubject(msg.Subject)
-	if !ok {
-		return delivery.Delivery{}, "", fmt.Errorf("%w: the subject %s", errNotACopy, msg.Subject)
+	token, attempt, copyID, err := parseSubject(msg.Subject)
+	if err != nil {
+		return delivery.Delivery{}, "", fmt.Errorf("%w: the subject %s: %w", errNotACopy, msg.Subject, err)
 	}
 	body := msg.Header.Get(BodyHeader)
 	header := ownHeaders(msg.Header)

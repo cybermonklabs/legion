@@ -26,6 +26,8 @@ const (
 	pendingLayout     = "20060102.15.04"
 	pendingDayLayout  = "20060102"
 	pendingHourLayout = "20060102.15"
+	// guidLimit bounds the GUID in each record and index key.
+	guidLimit = 36
 )
 
 // delivery is one attempt GitHub recorded for the App's webhook, as GET /app/hook/deliveries
@@ -100,7 +102,7 @@ func parsePendingKey(key string) (time.Time, string, bool) {
 		return time.Time{}, "", false
 	}
 	tokens := strings.SplitN(rest, ".", 4)
-	if len(tokens) != 4 || tokens[3] == "" {
+	if len(tokens) != 4 || tokens[3] == "" || len(tokens[3]) > guidLimit {
 		return time.Time{}, "", false
 	}
 	at, err := time.ParseInLocation(pendingLayout, strings.Join(tokens[:3], "."), time.UTC)

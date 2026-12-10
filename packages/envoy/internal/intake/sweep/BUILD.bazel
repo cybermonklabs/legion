@@ -39,6 +39,7 @@ go_library(
 go_test(
     name = "sweep_test",
     srcs = [
+        "caps_test.go",
         "hooks_test.go",
         "imports_test.go",
         "leases_test.go",
@@ -54,12 +55,12 @@ go_test(
         "//packages/envoy:go_tree",  # keep
         "//packages/envoy/internal/intake/github:ratelimit_answers",  # keep
     ],
+    embed = [":sweep"],
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
     deps = [
-        ":sweep",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",

@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "pending",
@@ -22,4 +22,11 @@ go_library(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nuid//:nuid",
     ],
+)
+
+go_test(
+    name = "pending_test",
+    srcs = ["pending_test.go"],
+    embed = [":pending"],
+    deps = ["@com_github_nats_io_nats_go//:nats_go"],
 )

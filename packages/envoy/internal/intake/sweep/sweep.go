@@ -15,9 +15,10 @@
 // of each open record at the minute it next needs a pass, and the cursor under cursor. So a pass
 // reads what is due rather than three days of records, and the bucket stays one Dispatch's sweep
 // reads should the hand-over be undone. Every write goes through the handle it is given, the
-// processor's marked handle in production, so the hand-over's reader counts none of them. The
-// stopped marker, the key stopped, is no key of these families, so the sweep never reads it as a
-// record.
+// processor's marked handle in production, so the hand-over's reader counts none of them. A GUID
+// over 36 bytes writes no record or index key and is logged at ERROR with its hook and delivery
+// id. The stopped marker, the key stopped, is no key of these families, so the sweep never reads
+// it as a record.
 //
 // Each pass writes one PassLine, and each delivery it gives up at the keep one GaveUpLine. It
 // calls GitHub only through the transport it is given, Cipher's proxy under the App's profile

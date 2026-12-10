@@ -21,7 +21,10 @@ go_library(
 
 go_test(
     name = "reconcile_test",
-    srcs = ["reconcile_test.go"],
+    srcs = [
+        "caps_test.go",
+        "reconcile_test.go",
+    ],
     data = glob(["testdata/**"]) + [
         "//packages/envoy/internal/intake/github:captured_answers",  # keep
     ],

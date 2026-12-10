@@ -65,6 +65,9 @@ const (
 	failedRetryMax = 8 * time.Minute
 	// pullsRoute is the route of a repository's pull requests (github.Template).
 	pullsRoute = "/repos/{owner}/{repo}/pulls"
+	// GitHub's owner and repository name limits bound every repository's state key.
+	ownerLimit = 39
+	nameLimit  = 100
 )
 
 // ProgressKey is the reconcile's progress through owner/repo in envoy_intake_state.
@@ -310,6 +313,7 @@ func (r *Reconciler) release() {
 // Pass is one pass: it reads the covered list and reconciles each repository a live grant names,
 // ending the coverage of each the list or its grant no longer names. A list that cannot be read
 // leaves the coverage as it was, and the pass reconciles nothing.
+// An owner over 39 bytes or a name over 100 bytes is logged at ERROR and writes no state key.
 func (r *Reconciler) Pass(ctx context.Context) {
 	listed, err := r.config.Covered(ctx)
 	if err != nil {
@@ -345,6 +349,11 @@ func (r *Reconciler) Pass(ctx context.Context) {
 		owner, name, ok := strings.Cut(repository, "/")
 		if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
 			r.config.Logger.Warn("intake reconcile: the covered list names no repository GitHub allows", "repository", repository)
+			continue
+		}
+		if len(owner) > ownerLimit || len(name) > nameLimit {
+			r.config.Logger.Error("intake reconcile: the covered repository exceeds GitHub's owner or name byte limit", "owner", owner, "name", name)
+			r.uncover(repository, now)
 			continue
 		}
 		if !r.grantNames(repository) {
