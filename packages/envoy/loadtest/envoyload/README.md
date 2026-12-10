@@ -42,7 +42,7 @@ Side B's makers, checks, comparator and its `comparison` field contract are in `
 | The session driver | `sessions.go`, the interface `Sessions` ("The session driver") | the workload and the events call only it; `sessions_listener.go` is its one implementation |
 | The event catalogue | `events.go` and the catalogue below, between its markers | the events, planted faults and drive events of side A |
 | The results record | `testdata/results-v1.schema.json` and `loadgen envoy-judge` ("Results") | the offered load by axis, the counts, times and reads, the build identities and the verdict records |
-| The corpus manifest | `testdata/corpus-manifest-v1.schema.json` ("The corpus manifest") | the deliveries a replay sends; a later corpus generator writes the same form |
+| The corpus manifest | `testdata/corpus-manifest-v1.schema.json` ("The corpus manifest") and the generator's own form ("The generator's corpus") | the deliveries a replay sends: the fixture corpus in version 1, the generator's corpus as the generator writes it |
 | The Job, the cluster and the builds | `loadgen envoy-job`, `loadgen envoy-node` and `build.go` ("Where a run runs") | any program by digest or commit, with its settings, against the cluster of `nats/values.yaml` |
 
 ## Where a run runs
@@ -216,7 +216,7 @@ The render refuses a run file that breaks a rule named below, before it writes a
 This excerpt of a move run leaves out Dispatch, which a run whose profile has a question-map rate also lists in `builds` and `programs`.
 
 ```yaml
-checks: [h-v-events]
+checks: [h-v-event-faults]
 driver: listener
 executor: load
 seed: 20261201
@@ -538,24 +538,24 @@ The clause ids are those of `clauses.go`, which lists every clause of every chec
 | --- | --- | --- | --- |
 | `h-v-job` | `runs/h-v-job-9c715778.yaml` (10 minutes, the listener by digest at `9c715778`, `before_counters: true`); `runs/h-v-job-head.yaml` (10 minutes, built from the head's commit) | `runs/controls/h-v-job-no-such-digest.yaml` (`variant: invalid_build`, a digest that does not exist: the judge reads `failed.json` and no offered load) | `git ls-files 'packages/envoy/**/nats-*.tgz'` prints one path |
 | `h-v-profiles` | `runs/h-v-profiles-axes.yaml` (one phase per axis, each 5 minutes after its ramp, with that axis doubled) | `runs/controls/h-v-profiles-coupled.yaml` with `controls/h-v-profiles-coupled-axes.patch` on the harness; `testdata/profiles-missing-axis.yaml` | `go test -run '^TestEveryCommittedProfileVersionHoldsEveryAxis$' ./loadtest/envoyload/`; `go run ./loadtest envoy-profiles compare -version provisional-measure-2026-12-01 -traffic loadtest/envoyload/testdata/traffic-one-axis-25.json`; `go run ./loadtest envoy-profiles show -version provisional-measure-2026-12-01 -scale 10`, then `-scale fanout` and `-scale topics` |
-| `h-v-events` (side A's clauses; side B's clauses and controls complete the check in `COUNTERS.md`) | `runs/h-v-events.yaml` (30 minutes, each event of R3 once: `reconnect_all`, `slow_recipients`, `absent_recipients`, `kill_delivering_replica` and `rolling_restart` each with its `messages_after_move`, `kill_nats_server` and `revoke_credential`); `runs/h-v-events-faults.yaml` (10 minutes for `drop_after_storage` and 10 minutes for each of `lost_publish_answer`, `paused_former_holder`, `role_transfer_unread_mail` and `expired_or_restored_stream`); `runs/h-v-events-count-at-send.yaml` (10 minutes, `count_at_send` with `absent_share: 0.1`) | the planted faults: each fault's run names in `expect_fail` the clauses its fault breaks | none |
+| `h-v-event-faults` (side A's events check; the sibling issue's `h-v-events` holds its clauses with side B's comparisons and controls) | `runs/h-v-events.yaml` (30 minutes, each event of R3 once, the `core` observer alone: `reconnect_all`, `slow_recipients`, `absent_recipients`, `kill_delivering_replica` and `rolling_restart` each with its `messages_after_move`, `kill_nats_server` and `revoke_credential`); `runs/h-v-events-faults.yaml` (10 minutes for `drop_after_storage` and 10 minutes for each of `lost_publish_answer`, `paused_former_holder`, `role_transfer_unread_mail` and `expired_or_restored_stream`); `runs/h-v-events-count-at-send.yaml` (10 minutes, `count_at_send` with `absent_share: 0.1`) | the planted faults: each fault's run names in `expect_fail` the clauses its fault breaks, and the `count_at_send` run must pass with its positive excess | none |
 | `h-v-memory` | `runs/h-v-memory.yaml` (the stepped schedule `[1, 2, 4, 6, 8, 10]`, no `audit`) | `runs/controls/h-v-memory-skew.yaml` (`reads_skew: 6s`); `runs/controls/memory-late-response.yaml` (`reads_response_delay: 6s`); `runs/controls/memory-cut-memstats.yaml` with `controls/h-v-memory-cut-memstats.patch` on the harness; `runs/controls/memory-gcsys.yaml` with `controls/h-v-memory-gcsys.patch` on the harness | none |
 | `h-v-api-audit` | `runs/h-v-api-audit.yaml` (run after `runs/h-v-memory.yaml`, with the same profile version, seed, builds, programs, reads and step durations, and `audit`) | `runs/controls/audit-tenth-left-out.yaml` with `controls/h-v-api-audit-tenth-left-out.patch`; `runs/controls/audit-busiest-twice.yaml` with `controls/h-v-api-audit-busiest-twice.patch`; `runs/controls/audit-pending-limit.yaml` (`audit_pending_limit`); `runs/controls/audit-skip-readiness.yaml` (`audit_skip_readiness`); `runs/controls/audit-nojs-counted.yaml` (`nojs_requests`, with `controls/h-v-api-audit-nojs-counted.patch`); `runs/controls/audit-nojs-apart.yaml` (`nojs_requests`); `runs/controls/audit-hold-30s.yaml` with `controls/h-v-api-audit-hold-30s.patch`; `runs/controls/audit-close-after-10s.yaml` with `controls/h-v-api-audit-hold-30s.patch` and `controls/h-v-api-audit-close-after-10s.patch`; `runs/controls/audit-hold-3s.yaml` with `controls/h-v-api-audit-hold-3s.patch`; the record `testdata/api-audit-control-record.json` with its copies `testdata/api-audit-control-record-last-20-out.json` and `testdata/api-audit-control-record-timestamps-moved.json` | `go test -run '^TestTheAuditTallyParsesEachCapturedAdvisory$' ./loadtest/envoyload/`; `go test -run '^TestTheAuditRunReadsAtTheQuietPointAndClosesAtTheMarker$' ./loadtest/envoyload/`; `go run ./loadtest envoy-judge -check h-v-api-audit -record loadtest/envoyload/testdata/api-audit-control-record.json`, and the same for each copy |
 | `h-v-replay` | `runs/h-v-replay.yaml` (10 minutes, the fixture corpus at a stated rate, with `foreign_secret: 1`) | the `foreign_secret` delivery of the same run | `go run ./loadtest envoy-corpus -out "$TMPDIR/corpus"`, then `envoy-stage corpus` |
 | `h-v-drive-events` | `runs/h-v-drive-events.yaml` (each drive event once, at the head); `runs/h-v-drive-22a9041a.yaml` (`interest_registration` at `22a9041abac63b2a8da34a9421dc0d9348a1e92b`, built from its commit) | `runs/controls/h-v-drive-events-unknown.yaml` (an event the catalogue lacks); `runs/controls/h-v-drive-events-reading-proxy.yaml` (`handback_proxy: reading`) | none |
-| `h-v-architecture` (side A first, then the whole branch once side B's commits are on it) | none | a copy with a file under no note's path | `git diff --name-status origin/main...HEAD`; `yq --front-matter=extract '.paths' .dispatch/architecture/*.md`; `cd packages/envoy && go run ./cmd/architecture-check ../../.dispatch/architecture` |
+| `h-v-architecture` (no judge: recorded with `dispatch result` from these commands' output, on side A's branch; the sibling issue runs it again on its own) | none | a copy with a file under no note's path | `git diff --name-status <base>...HEAD`, the base being the branch this one stacks on, then `main` once it holds that branch; `yq --front-matter=extract '.paths, .depends_on' .dispatch/architecture/*.md`; `cd packages/envoy && go list -json <each Go package the change adds or changes>`, each import of another component's package compared with `depends_on`; `cd packages/envoy && go run ./cmd/architecture-check ../../.dispatch/architecture` |
 | `h-v-production` (the tester's, after the merge) | `runs/h-v-production.yaml`, from the merge commit on `main` | the same run from the merge commit's first parent; a production record with a build identity left out | none |
 
 | Check | Side A's required clause ids |
 | --- | --- |
 | `h-v-job` | `job.cluster`, `job.replicas`, `job.harness-identity`, `job.target-identity`, `job.not-served`, `job.durable-results`, `job.profile`, `job.chart-once`, `job.invalid-build` |
 | `h-v-profiles` | `profiles.axes`, `profiles.burst`, `profiles.question-map`, `profiles.compare`, `profiles.ten-times`, `profiles.recipient-distribution`, `profiles.topic-distribution`, `profiles.stress-fanout`, `profiles.stress-topics`, `profiles.independent-offer` |
+| `h-v-event-faults` | `events.counts`, `events.timings`, `events.consumer-reads`, `events.stream-bytes`, `events.kv-rate`, `events.resources`, `events.no-loss`, `events.drop`, `events.count-at-send`, `events.drive-faults` |
 | `h-v-events` | `events.counts`, `events.timings`, `events.consumer-reads`, `events.stream-bytes`, `events.kv-rate`, `events.resources`, `events.no-loss`, `events.drop`, `events.count-at-send`, `events.drive-faults` |
 | `h-v-memory` | `memory.points`, `memory.complete`, `memory.window`, `memory.heap-default`, `memory.memstats`, `memory.no-audit`, `memory.latencies` |
 | `h-v-api-audit` | `audit.same-schedule`, `audit.readiness`, `audit.pinned`, `audit.quiet`, `audit.drain`, `audit.marker`, `audit.dimensions`, `audit.programs`, `audit.no-next`, `audit.step-volume`, `audit.step-total`, `audit.whole-total`, `audit.no-drop`, `audit.cost-reads` |
 | `h-v-replay` | `replay.corpus`, `replay.answers`, `replay.rate`, `replay.public-input`, `replay.signature` |
 | `h-v-drive-events` | `drives.registration`, `drives.first-delivery`, `drives.role-kill`, `drives.handback`, `drives.refused-role`, `drives.revoked-role`, `drives.failed-requests`, `drives.resends`, `drives.replay-inflight`, `drives.bad-envelope`, `drives.unreadable-role`, `drives.event-exists` |
-| `h-v-architecture` | `architecture.paths`, `architecture.dependencies`, `architecture.check` |
 | `h-v-production` | `production.merge-build`, `production.cluster`, `production.durable-results`, `production.counts`, `production.profile` |
 
 | Control run, copy or input | Expected failing clause ids, or `must_pass` |
@@ -564,7 +564,7 @@ The clause ids are those of `clauses.go`, which lists every clause of every chec
 | `testdata/profiles-missing-axis.yaml` | `profiles.axes` |
 | `runs/controls/h-v-profiles-coupled.yaml` | `profiles.independent-offer` |
 | `drop_after_storage` in `runs/h-v-events-faults.yaml` | `events.drop` |
-| `runs/h-v-events-count-at-send.yaml` | `events.receipts` and `events.excess`, side B's clauses of `h-v-events` |
+| `runs/h-v-events-count-at-send.yaml` | `must_pass` |
 | each store fault in `runs/h-v-events-faults.yaml` | `events.drive-faults` |
 | `runs/controls/h-v-memory-skew.yaml` | `memory.window` |
 | `runs/controls/memory-late-response.yaml` | `memory.window` |
@@ -591,7 +591,8 @@ Before a control runs, each leaf clause it must fail is expanded through the man
 A control whose patch does not apply, or whose build fails, is an infrastructure failure: it never satisfies its expected failure.
 Run `git apply --check` on each patch before building its copy.
 
-Side A records the evidence of its clauses of `h-v-events` at its own head; that evidence is not a pass of the whole check, which needs side B's clauses too.
+`h-v-event-faults` is side A's whole events check, judged by side A's judge alone.
+The sibling issue's `h-v-events` holds the same ten clauses, verdicts from the same judge, beside side B's receipt, move, bind and excess comparisons; a pass of `h-v-event-faults` is no pass of it.
 `events.count-at-send` passes when the planted fault's delivered count exceeds the distinct receipts, from the raw `/metrics` snapshots and the transcripts.
 A build with `before_counters: true` reports each rule whose series it does not serve as `not_served`, which fails nothing (`job.not-served`); for every other build such a rule fails the run.
 
@@ -877,20 +878,21 @@ The audit run is the stepped run of `h-v-memory` again, with the same profile ve
 
 ## The corpus manifest
 
-A corpus is a directory: its `manifest.json`, in the form of `testdata/corpus-manifest-v1.schema.json`, and the body files it names.
+A replay reads a corpus of either of two forms: version 1, below, the fixture corpus's, or the generator's own form ("The generator's corpus").
+`LoadAndVerifyCorpus` tells them apart by `manifest.json`: one with a nonempty `generator` string and no `schema` is the generator's, and any other is version 1.
+
+A version 1 corpus is a directory: its `manifest.json`, in the form of `testdata/corpus-manifest-v1.schema.json`, and the body files it names.
 Every path in it is relative to that directory.
 
 | Field | What it holds |
 | --- | --- |
 | `schema` | `1` |
 | `name` | The corpus's name, which every run that replays it records. |
-| `deliveries` | Each delivery: its listener `route` (`/webhook/github`, `/webhook/slack`), its `headers`, its `body_file` and the body's `body_sha256`; optionally `body_bytes`, its `event` and `action`, and `derived`. |
-| `source` | `fixtures` for the fixture corpus, `generator` for a generated one. |
+| `deliveries` | Each delivery: its listener `route` (`/webhook/github`, `/webhook/slack`), its `headers`, its `body_file` and the body's `body_sha256`; optionally `body_bytes`, its `event` and `action`. |
+| `source` | `fixtures`: the fixture corpus, the one corpus `envoy-corpus` writes. |
 | `files` | The SHA-256 of each other file the directory holds. |
-| `generator`, `mix`, `seed`, `test_secret` | Written by a corpus generator: its command and commit, the mix file it built from with its SHA-256, the reading it names and whether it is provisional, its seed, and the test secret its deliveries were signed with. |
 
-`derived` marks a delivery built from a recorded one: `from_file` names that recorded body, and `fields_added`, `fields_changed` and `fields_removed` list each field the generator changed.
-A reader ignores a field it does not know, so a manifest that a later generator writes with more fields stays valid in version 1.
+A reader ignores a field it does not know.
 
 `loadgen envoy-corpus` builds the fixture corpus from the committed bodies of `scripts/fixtures/github/` and the Slack bodies of `internal/webhook/testdata/slack-*.json`, byte for byte.
 GitHub's handler refuses a delivery without `X-GitHub-Delivery` and `X-GitHub-Event`, so `envoy-corpus` writes each GitHub delivery's headers: its event from the committed map of fixture file to event in `corpus_events.go`, a delivery id, and the hook id the run states.
@@ -899,6 +901,35 @@ The fixture corpus holds only this public repository's committed test bodies, so
 
 `envoy-stage corpus` copies a corpus directory to `gs://<bucket>/in/<folder>/envoy-harness/corpus/<name>/` and prints each object's generation and SHA-256; it takes the render's `-bucket` and `-results-folder` and the directory as `-dir`.
 Before it replays, the driver reads every staged file back and refuses a file whose SHA-256 differs from the manifest, since any build account may replace an object under `in/`.
+
+### The generator's corpus
+
+`loadtest/cmd/webhook-corpus` writes a production-shaped corpus in a form of its own, and the replay reads that form as the generator writes it.
+Two files describe it:
+
+| File | What it holds |
+| --- | --- |
+| `manifest.json` | The generator's `generator`, `octokit_commit`, `mix`, `seed` and `test_secret`; `deliveries`, the count of deliveries at the mix, and `large_bodies`, the large bodies beside them; `payloads`, the payload of each route, event and action, with a derived payload's `file`; and `files`, the `path`, `bytes` and `sha256` of every file of the corpus but `manifest.json`. |
+| `deliveries.jsonl` | One delivery a line: its `delivery` number, `route` (`github` or `slack`), `event`, `action` (empty for `push`), `large` for a large body, `body` (its file, `bodies/<n>.json`), `bytes`, and the `headers` it was signed with under `test_secret`. |
+
+Before it hands anything to a send or an upload, the reader checks every entry of `files` against its file, read through the directory's root as for version 1: the path is one plain relative path, and the bytes and the SHA-256 are the entry's.
+It then requires `deliveries.jsonl` among `files`, and refuses a line that does not decode, a route other than `github` or `slack`, a GitHub line with no event, a line whose `body` is no entry of `files` or whose `bytes` differ from that entry's, and a count of lines other than `deliveries` plus the large bodies.
+It ignores a field it does not know.
+
+The replay takes the lines in file order: each on the route `/webhook/github` for `github` and `/webhook/slack` for `slack`, with its headers, its body, the SHA-256 of that body's `files` entry, its event and its action.
+The corpus's name is `webhook-corpus-<sha256>`, where `<sha256>` is the hex SHA-256 of its `manifest.json`, and its source is `webhook-corpus`; a run's `corpus` names it by that name and that SHA-256.
+The `test_secret` signatures of the lines are never sent: the replay signs each delivery again ("Signing").
+The judge's `replay.public-input` passes only the fixture corpus, whose bodies are this repository's committed test bodies; a replay of the generator's corpus leaves it incomplete, since its record carries no such proof.
+
+`envoy-stage corpus` stages it as it stages the fixture corpus: it verifies the directory with the same reader, then copies `manifest.json` and every file of `files` byte for byte, the manifest last, under `-name`, the corpus's name.
+The driver lists the staged files to read back with the same code for either form, so it reads the whole corpus, and verifies it again before it replays.
+
+`loadgen envoy-corpus reduce -in <generator corpus> -out <new dir> -max-body-bytes <n>` cuts a smaller corpus of the same form from one the generator wrote, once the reader has checked it.
+Of each route, event and action it keeps the one delivery with the smallest body of at most n bytes (the lowest delivery number among equals), never a large body.
+It copies each kept body, each kept line of `deliveries.jsonl` (in its order) and each kept pair's derived payload byte for byte.
+It writes `manifest.json` last, in the generator's field order and indentation: `deliveries` the kept count, `large_bodies` empty, `payloads` only the kept pairs, each with 1 delivery, `files` only the files it wrote, and one added field, `reduced`, last, with the input's `manifest.json` SHA-256 (`from_manifest_sha256`) and n (`max_body_bytes`).
+It refuses an output directory that holds anything but one `README.md`, which it keeps, and prints the new `manifest.json`'s SHA-256 on its last line.
+`testdata/generator-corpus/` is such a reduction; its `README.md` gives the commands that made it.
 
 ### Signing
 

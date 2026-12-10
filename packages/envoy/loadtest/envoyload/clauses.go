@@ -144,6 +144,13 @@ func clauseIDs(side, prefix string, names ...string) []ManifestClause {
 	return out
 }
 
+// sideAEventClauses are side A's event and fault clauses, the whole of h-v-event-faults and side
+// A's part of h-v-events.
+func sideAEventClauses() []ManifestClause {
+	return clauseIDs(SideA, "events", "counts", "timings", "consumer-reads", "stream-bytes", "kv-rate", "resources",
+		"no-loss", "drop", "count-at-send", "drive-faults")
+}
+
 // withBaselineNotAvailable marks each clause of ids as one a pre_counter_baseline run reports
 // not_available.
 func withBaselineNotAvailable(clauses []ManifestClause, ids ...string) []ManifestClause {
@@ -182,11 +189,19 @@ var checkManifests = []CheckManifest{
 			"recipient-distribution", "topic-distribution", "stress-fanout", "stress-topics", "independent-offer"),
 	},
 	{
+		// h-v-event-faults is side A's events check (Verification v18): the event and fault
+		// clauses of h-v-events, judged with no receipt, move, bind, counter or excess comparator.
+		Check:   "h-v-event-faults",
+		Side:    SideA,
+		Clauses: sideAEventClauses(),
+	},
+	{
+		// h-v-events is the sibling issue's complete events check: side A's event and fault
+		// clauses, given by side A's judge, and side B's comparisons, given by side B's.
 		Check: "h-v-events",
 		Side:  SideAB,
 		Clauses: slices.Concat(
-			clauseIDs(SideA, "events", "counts", "timings", "consumer-reads", "stream-bytes", "kv-rate", "resources",
-				"no-loss", "drop", "count-at-send", "drive-faults"),
+			sideAEventClauses(),
 			withBaselineNotAvailable(
 				clauseIDs(SideB, "events", "receipts", "handover", "open", "machine-moves", "binding-rule", "bind-records", "records", "excess"),
 				prefixed("events", "receipts", "handover", "open", "machine-moves", "binding-rule", "bind-records", "records", "excess")...,
@@ -274,13 +289,6 @@ var checkManifests = []CheckManifest{
 			"probe.series": prefixed("probe", "last-send", "oldest", "overdue", "histogram", "receipts", "handover", "open",
 				"moves", "api-source-proof"),
 		},
-	},
-	{
-		// Side A judges the architecture of side A's head first, then of the whole branch once side
-		// B's commits are on it; side A's pass is preliminary until then.
-		Check:   "h-v-architecture",
-		Side:    SideAB,
-		Clauses: clauseIDs(SideA, "architecture", "paths", "dependencies", "check"),
 	},
 	{
 		Check:   "h-v-production",

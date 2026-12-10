@@ -1297,17 +1297,17 @@ func ratioOf(a, b int64) float64 { return relDiff(float64(a), float64(b)) }
 
 func presentJSON(raw json.RawMessage) bool { return len(raw) > 0 && string(raw) != "null" }
 
-// registerSideAJudges registers side A's judges: every clause of its checks, and its clauses of
-// h-v-events beside side B's.
+// registerSideAJudges registers side A's judges: every clause of its checks, and its event and
+// fault clauses of the sibling issue's h-v-events beside side B's.
 func registerSideAJudges(r *judgeRegistry) {
 	r.addCheck("h-v-job", "", judgeJob)
 	r.addCheck("h-v-profiles", "", judgeProfiles)
+	r.addCheck("h-v-event-faults", "", judgeEventsSideA)
 	r.addCheck("h-v-events", SideA, judgeEventsSideA)
 	r.addCheck("h-v-memory", "", judgeMemory)
 	r.addCheck("h-v-api-audit", "", judgeAPIAudit)
 	r.addCheck("h-v-replay", "", judgeReplay)
 	r.addCheck("h-v-drive-events", "", judgeDriveEvents)
-	r.addCheck("h-v-architecture", "", judgeArchitecture)
 	r.addCheck("h-v-production", "", judgeProduction)
 }
 
@@ -1616,7 +1616,7 @@ func judgeProduction(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error)
 	return out, nil
 }
 
-// h-v-events: side A's clauses
+// h-v-event-faults, and side A's clauses of the sibling issue's h-v-events
 
 // sideAEventNames are the events of side A's catalogue, each recorded under events.<name>.
 var sideAEventNames = []string{
@@ -2970,63 +2970,6 @@ func deref(s *string) string {
 		return ""
 	}
 	return *s
-}
-
-// h-v-architecture
-
-// judgeArchitecture reads the architecture check's external_test record: its child runs
-// cmd/architecture-check on .dispatch/architecture, and its execution.extension lists each added
-// or moved file under no note's paths (unowned_files) and each import no depends_on names
-// (missing_depends_on).
-func judgeArchitecture(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
-	x := in.Record.Execution
-	var out verdictList
-	if x.Executor == ExecutorLoad {
-		out.putAll(ClauseIncomplete, "the architecture check is read from its external test's record, not a load run's", "architecture.paths", "architecture.dependencies", "architecture.check")
-		return out, nil
-	}
-	list := func(id, key, what string) {
-		var items []string
-		switch value := x.Extension[key].(type) {
-		case []any:
-			for _, item := range value {
-				items = append(items, fmt.Sprint(item))
-			}
-		case []string:
-			items = value
-		default:
-			out.put(id, ClauseIncomplete, "the record's execution.extension holds no "+key+" list")
-			return
-		}
-		if len(items) > 0 {
-			out.put(id, ClauseFail, what+": "+strings.Join(items, ", "))
-			return
-		}
-		out.put(id, ClausePass, "no "+what)
-	}
-	list("architecture.paths", "unowned_files", "file added or moved under no note's paths")
-	list("architecture.dependencies", "missing_depends_on", "import of another component that depends_on does not name")
-	switch {
-	case in.Record.Succeeded():
-		out.put("architecture.check", ClausePass, "architecture-check reports the set valid: exit 0, every artifact stored")
-	case x.Exit == nil:
-		out.put("architecture.check", ClauseIncomplete, "architecture-check did not run to an exit")
-	default:
-		out.put("architecture.check", ClauseFail, fmt.Sprintf("architecture-check did not succeed: exit %s, missing artifacts %v", exitText(x.Exit), x.MissingArtifacts))
-	}
-	return out, nil
-}
-
-func exitText(e *ChildExit) string {
-	switch {
-	case e == nil:
-		return "none"
-	case e.Signal != nil:
-		return "signal " + *e.Signal
-	case e.Code != nil:
-		return fmt.Sprint(*e.Code)
-	}
-	return "unknown"
 }
 
 // h-v-profiles

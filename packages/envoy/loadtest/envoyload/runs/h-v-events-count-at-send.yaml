@@ -1,9 +1,10 @@
-# h-v-events' count_at_send fault at the head: the listener built with tags [envoyharnessfault],
-# whose cmd/listener/fault_count_at_send.go counts a frame received where the relay counts it sent,
-# for 10 minutes after a 1-minute ramp with a tenth of the recipients absent. The delivered count
-# then exceeds the distinct receipts: side B's events.receipts and events.excess fail. Side B runs
-# it again with its counters observer. README "The checks of side A".
-checks: [h-v-events]
+# h-v-event-faults' count_at_send fault at the head: the listener built with tags
+# [envoyharnessfault], whose cmd/listener/fault_count_at_send.go counts a frame received where the
+# relay counts it sent, for 10 minutes after a 1-minute ramp with a tenth of the recipients absent.
+# The delivered count then exceeds the distinct receipts, and events.count-at-send must pass with
+# that positive excess. The sibling issue runs it again under its h-v-events with its counters
+# observer, where its receipt comparisons fail. README "The checks of side A".
+checks: [h-v-event-faults]
 driver: listener
 executor: load
 seed: 20261201
@@ -56,4 +57,5 @@ phases:
       absent_share: 0.1
 settle:
   bound: 2m
-expect_fail: [events.receipts, events.excess]
+expect_fail: []
+must_pass: true

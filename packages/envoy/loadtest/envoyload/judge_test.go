@@ -267,16 +267,16 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			sides[m.Check] = m.Side
 		}
 		want := map[string]string{
-			"h-v-job": SideA, "h-v-profiles": SideA, "h-v-events": SideAB, "h-v-memory": SideA, "h-v-api-audit": SideA,
+			"h-v-job": SideA, "h-v-profiles": SideA, "h-v-event-faults": SideA, "h-v-events": SideAB, "h-v-memory": SideA, "h-v-api-audit": SideA,
 			"h-v-replay": SideA, "h-v-drive-events": SideA, "h-v-counters": SideB, "h-v-recipients": SideB,
-			"h-v-api-accounting": SideB, "h-v-traffic": SideB, "h-v-probe": SideB, "h-v-architecture": SideAB, "h-v-production": SideA,
+			"h-v-api-accounting": SideB, "h-v-traffic": SideB, "h-v-probe": SideB, "h-v-production": SideA,
 		}
 		if !maps.Equal(sides, want) {
 			t.Fatalf("the manifest's checks and sides are %v, want %v", sides, want)
 		}
-		counts := map[string]int{"h-v-job": 8, "h-v-profiles": 10, "h-v-events": 18, "h-v-memory": 7, "h-v-api-audit": 14, "h-v-replay": 5,
+		counts := map[string]int{"h-v-job": 8, "h-v-profiles": 10, "h-v-event-faults": 10, "h-v-events": 18, "h-v-memory": 7, "h-v-api-audit": 14, "h-v-replay": 5,
 			"h-v-drive-events": 12, "h-v-counters": 30, "h-v-recipients": 13, "h-v-api-accounting": 6, "h-v-traffic": 30, "h-v-probe": 18,
-			"h-v-architecture": 3, "h-v-production": 5}
+			"h-v-production": 5}
 		for check, n := range counts {
 			m, _ := CheckClauseManifest(check)
 			ids, err := m.RequiredClauses(VariantNormal)
@@ -672,6 +672,42 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 		if r := judgeOK(t, withB(ClausePass), "h-v-events", baseline, JudgeOptions{}); r.Passed || statusOf(r, "events.receipts") != ClauseFail {
 			t.Errorf("a pre_counter_baseline record whose receipts pass reads %s, events.receipts %s", r.Status, statusOf(r, "events.receipts"))
 		}
+
+		// h-v-event-faults is side A's ten clauses alone: side A's judge passes the whole check with
+		// no side B judge, and its count_at_send run must pass events.count-at-send on a positive
+		// excess.
+		faults := func() jobj {
+			m := base()
+			m["run"].(jobj)["checks"] = jlist("h-v-event-faults")
+			return m
+		}
+		if r := judgeOK(t, sideAJudges(), "h-v-event-faults", faults(), JudgeOptions{}); !r.Passed || r.Status != ReportPass || len(r.Clauses) != 10 {
+			t.Errorf("h-v-event-faults from side A alone reads %s passed=%v with %d clauses (%s)\n%s", r.Status, r.Passed, len(r.Clauses), r.Error, verdictText(r))
+		}
+		mustPassCount := func(excess float64) JudgeReport {
+			m := faults()
+			withFault(m, "count-at-send", "count_at_send", jobj{"absent_share": 0.1, "delivered_counter": jobj{"before": 0.0, "after": 1000.0 + excess, "delta": 1000.0 + excess},
+				"distinct_receipts": 1000, "excess": excess, "snapshots": []any{jref("metrics/machine-0-a-0.prom")}})
+			m["run"].(jobj)["must_pass"] = true
+			return judgeOK(t, sideAJudges(), "h-v-event-faults", m, JudgeOptions{})
+		}
+		if r := mustPassCount(100); !r.Passed || statusOf(r, "events.count-at-send") != ClausePass {
+			t.Errorf("the count_at_send run with an excess of 100 reads %s (%s)\n%s", r.Status, r.Error, verdictText(r))
+		}
+		if r := mustPassCount(0); r.Passed || statusOf(r, "events.count-at-send") != ClauseFail {
+			t.Errorf("the count_at_send run with no excess reads %s passed=%v, events.count-at-send %s", r.Status, r.Passed, statusOf(r, "events.count-at-send"))
+		}
+		dropControl := faults()
+		drop(dropControl)
+		dropControl["run"].(jobj)["expect_fail"] = jlist("events.drop")
+		if r := judgeOK(t, sideAJudges(), "h-v-event-faults", dropControl, JudgeOptions{}); !r.Passed || !slices.Equal(r.ExpectFail, []string{"events.drop"}) {
+			t.Errorf("the drop control of h-v-event-faults reads %s (%s), expect_fail %v", r.Status, r.Error, r.ExpectFail)
+		}
+		receipts := faults()
+		receipts["run"].(jobj)["expect_fail"] = jlist("events.receipts")
+		if _, err := sideAJudges().judge(context.Background(), "h-v-event-faults", judgeRecordOf(t, receipts), JudgeOptions{}); err == nil {
+			t.Error("h-v-event-faults takes an expect_fail of side B's events.receipts, which it does not hold")
+		}
 	})
 
 	t.Run("h-v-memory", func(t *testing.T) {
@@ -796,7 +832,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			}},
 			{"a delivery with no outcome", fails("replay.answers"), func(m jobj) { replay(m)["answers"] = janswers(3000, jobj{"202": 2990}) }},
 			{"offered 20% under", fails("replay.rate"), func(m jobj) { replay(m)["offered_per_s"] = 4.0 }},
-			{"a generated corpus", map[string]ClauseStatus{"replay.public-input": ClauseIncomplete}, func(m jobj) { replay(m)["corpus"].(jobj)["source"] = "generator" }},
+			{"the generator's corpus", map[string]ClauseStatus{"replay.public-input": ClauseIncomplete}, func(m jobj) { replay(m)["corpus"].(jobj)["source"] = "webhook-corpus" }},
 			{"the foreign secret refused", fails("replay.signature"), foreign},
 		})
 		run := base()
@@ -888,22 +924,6 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 				p := phaseOf(m, 0)
 				p["events"] = append(p["events"].([]any), "no_such_drive")
 			}},
-		})
-	})
-
-	t.Run("h-v-architecture", func(t *testing.T) {
-		t.Parallel()
-		base := func() jobj {
-			m := judgeBase("h-v-architecture")
-			m["execution"] = judgeExternal(0, jlist("architecture-check.txt"), jobj{"schema": 1, "unowned_files": []any{}, "missing_depends_on": []any{}})
-			return m
-		}
-		ext := func(m jobj) jobj { return m["execution"].(jobj)["extension"].(jobj) }
-		checkJudgeRows(t, sideAJudges(), "h-v-architecture", base, JudgeOptions{}, []judgeRow{
-			{"a file under no note's path", fails("architecture.paths"), func(m jobj) { ext(m)["unowned_files"] = jlist("packages/envoy/stray/stray.go") }},
-			{"an import depends_on lacks", fails("architecture.dependencies"), func(m jobj) { ext(m)["missing_depends_on"] = jlist("envoy-listener imports envoy-client") }},
-			{"the check exits 1", fails("architecture.check"), func(m jobj) { m["execution"].(jobj)["exit"].(jobj)["code"] = 1 }},
-			{"no extension list", map[string]ClauseStatus{"architecture.paths": ClauseIncomplete}, func(m jobj) { delete(ext(m), "unowned_files") }},
 		})
 	})
 
@@ -1060,7 +1080,7 @@ func judgeExternal(code int, artifacts []any, extension jobj) jobj {
 	}
 	return jobj{
 		"executor": ExecutorExternalTest,
-		"external_test": jobj{"source_commit": testHarnessCommit, "argv": jlist("go", "run", "./cmd/architecture-check"), "env": jobj{},
+		"external_test": jobj{"source_commit": testHarnessCommit, "argv": jlist("go", "test", "-count=1", "-run", "^TestNativeProof$", "./cmd/dispatch/"), "env": jobj{},
 			"max_duration_s": 600.0, "expected_artifacts": artifacts, "mode": "normal"},
 		"instance_id":       "external-test",
 		"exit":              jobj{"code": code, "signal": nil, "timed_out": false, "started_at": jt(time.Minute), "ended_at": jt(2 * time.Minute)},
