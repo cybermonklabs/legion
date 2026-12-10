@@ -6,11 +6,12 @@
 -- Every caller in that transaction takes (hashtext('dispatch-priority-members'), 0) shared, even
 -- when a twin set dispatch.priority_members_exclusive or the caller asks for exclusive mode.
 -- It never upgrades a shared hold. Unmarked transactions keep their existing rules: recomputes
--- and fills take the key exclusive; stored-field and session-title writers take it shared unless
--- an immediate twin marked the transaction exclusive. All immediate twins stay in place.
+-- and fills take the key exclusive; stored-field, rank and session-title writers take it shared
+-- unless an immediate twin marked the transaction exclusive. All immediate twins stay in place.
 --
--- In tree mode priority_members_recompute takes its target rows in issues FOR SHARE NOWAIT, in key
--- order, after computing the targets and before deleting any membership. A writer of a target's
+-- priority_members_recompute is 20261206095642's, writing each row's rank and created_at from its
+-- issue, with one step added: in tree mode it takes its target rows in issues FOR SHARE NOWAIT, in
+-- key order, after computing the targets and before deleting any membership. A writer of a target's
 -- stored fields holds that issue row through its own deferred field triggers. If it committed
 -- first, the recompute's next statement sees its fields; if it comes later, it waits for this
 -- recompute and then writes the fields onto its rows. A refused row lock raises 40001 with the
@@ -157,7 +158,7 @@ begin
     where newest.asserted
   )
   insert into public.priority_members (priority_id, issue_key, own, inherited, project_key, status, closed_at, claimed,
-                                       last_seq, last_event_at, last_event_at_seq)
+                                       last_seq, last_event_at, last_event_at_seq, rank, created_at)
   select s.priority_id,
          a.issue_key,
          bool_or(a.depth = 0) as own,
@@ -168,7 +169,9 @@ begin
          i.claimed_by is not null as claimed,
          i.last_seq,
          i.last_event_at,
-         i.last_event_at_seq
+         i.last_event_at_seq,
+         i.rank,
+         i.created_at
   from above a
   join seeds s on s.issue_key = a.ancestor_key
   join public.issues i on i.key = a.issue_key
