@@ -552,7 +552,7 @@ func TestLegionGhRefusesARealGhThatRunsLegionGhAgain(t *testing.T) {
 	shimStarts := filepath.Join(t.TempDir(), "shim-starts")
 	countedShim := func(before string) string {
 		path := filepath.Join(t.TempDir(), "gh")
-		script := "#!/bin/sh\necho start >>'" + shimStarts + "'\n" + before + "exec '" + filepath.Join(wrappers, "gh") + "' \"$@\"\n"
+		script := "#!/bin/sh\necho start >>" + shellprefix.Literal(shimStarts) + "\n" + before + "exec " + shellprefix.Literal(filepath.Join(wrappers, "gh")) + " \"$@\"\n"
 		if err := execfile.Write(path, []byte(script), 0o700); err != nil {
 			t.Fatal(err)
 		}

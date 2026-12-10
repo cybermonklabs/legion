@@ -263,7 +263,7 @@ func TestInstallWritesAJJUnlessTheImagesWrapperIsNext(t *testing.T) {
 		if err != nil {
 			t.Fatalf("jj: %v", err)
 		}
-		if want := "#!/bin/sh\nexec '/opt/legion state/legion' jj --after '" + bin + "' -- \"$@\"\n"; string(contents) != want {
+		if want := "#!/bin/sh\nexec '/opt/legion state/legion' jj --after " + shellprefix.Literal(bin) + " -- \"$@\"\n"; string(contents) != want {
 			t.Fatalf("jj = %q, want %q", contents, want)
 		}
 		if info, err := os.Stat(script); err != nil {

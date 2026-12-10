@@ -211,7 +211,8 @@ func TestACommandASignalEndedKeepsItsReport(t *testing.T) {
 	})
 	t.Run("RunChecked", func(t *testing.T) {
 		fakeGit := filepath.Join(t.TempDir(), "git")
-		if err := execfile.Write(fakeGit, []byte("#!/bin/sh\n"+strings.ReplaceAll(script, "$1", lock)+"\n"), 0o700); err != nil {
+		// The fake git's $1 is the lock's path, as the shell of the row above has it.
+		if err := execfile.Write(fakeGit, []byte("#!/bin/sh\nset -- "+shellprefix.Literal(lock)+"\n"+script+"\n"), 0o700); err != nil {
 			t.Fatalf("write the fake git: %v", err)
 		}
 		run := NewRunner(procgroup.NoReaper, time.Minute, map[string]string{"git": fakeGit})

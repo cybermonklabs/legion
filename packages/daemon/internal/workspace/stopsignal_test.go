@@ -123,8 +123,9 @@ func TestRunCommandStopsItsCommandTheSameWay(t *testing.T) {
 		dir := t.TempDir()
 		lock, ready := filepath.Join(dir, "index.lock"), filepath.Join(dir, "ready")
 		fakeGit := filepath.Join(dir, "git")
-		// The trap's action is one single-quoted word, so a `'` in the lock's path cannot end it.
-		script := "#!/bin/sh\n: >\"" + lock + "\"\ntrap " + shellprefix.Literal("rm -f \""+lock+"\"; exit 0") + " TERM\n: >\"" + ready + "\"\n" + commandLives + "\n"
+		// The trap's action is one single-quoted word holding the lock's path as another, so no
+		// character of the path can end either.
+		script := "#!/bin/sh\n: >" + shellprefix.Literal(lock) + "\ntrap " + shellprefix.Literal("rm -f "+shellprefix.Literal(lock)+"; exit 0") + " TERM\n: >" + shellprefix.Literal(ready) + "\n" + commandLives + "\n"
 		if err := execfile.Write(fakeGit, []byte(script), 0o700); err != nil {
 			t.Fatalf("write the fake git: %v", err)
 		}

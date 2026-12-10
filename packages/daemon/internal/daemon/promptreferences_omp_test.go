@@ -263,10 +263,10 @@ func outsideCheckout(checkout, dir string) error {
 // manifest's `omp.extensions` rewritten to the one built bundle, dist/<entry>.js, and pi-legion's
 // `legion.daemonApiVersion` written, then `bun pm pack`, which runs the package's prepack (the
 // build, the notices, the staged skills) — and unpacks the tarball into base, a directory of the
-// test's (testbin.OMPDir), which it answers. The rewrite is in place, since bun packs the manifest
-// it finds, so the committed manifest is restored byte for byte whatever the pack did, and no two
-// packs of one package may run at once; the one test that packs does so one package after the
-// other.
+// test's outside the checkout (testtmp.WithoutAccepting), which it answers. The rewrite is in
+// place, since bun packs the manifest it finds, so the committed manifest is restored byte for
+// byte whatever the pack did, and no two packs of one package may run at once; the one test that
+// packs does so one package after the other.
 func packedPlugin(t *testing.T, base, name, entry string) string {
 	t.Helper()
 	// The checkout's package (testcheckout), where the job's bun install wrote node_modules and
