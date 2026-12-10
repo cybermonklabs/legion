@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -447,11 +446,8 @@ type keywordServer struct {
 // newKeywordServer stands up a keywordServer on a database of its own.
 func newKeywordServer(t *testing.T) keywordServer {
 	t.Helper()
-	_, database, deps := newTestServer(t, testServerOptions{})
-	mux := http.NewServeMux()
-	served := register(mux, t.Context(), deps)
-	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
-	return keywordServer{handler: mux, database: database, deps: deps, served: served}
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
+	return keywordServer{handler: handler, database: database, deps: deps, served: served}
 }
 
 // reserveKeywordFillLeases reserves the keyword fill's connections of pool's lease pool, as the

@@ -1464,9 +1464,8 @@ func relayedPool(t *testing.T) (*store.Pool, *databaseRelay) {
 // on the frozen connection a nanosecond before that bound, and to fail with context.DeadlineExceeded
 // once the fake reaches it. A store that bounds only the dial (the two seconds moved into the pool's
 // ConnectTimeout, say) arms nothing on the fake and fails the row at testwait's deadline. Its
-// verdict reads no clock (dispatch://INFRA-3149/comment/1c8db540-4115-4f10-8655-4ef1cfb6d4e3). The
-// probe waits on pgxpool's ping of the open connection, as /healthz's probe every few seconds does
-// once its connection has been idle for over a second.
+// verdict reads no clock. The probe waits on pgxpool's ping of the open connection, as /healthz's
+// probe every few seconds does once its connection has been idle for over a second.
 func TestAHealthProbeOverAnOpenConnectionToAFrozenDatabaseEndsAtTheStoresBound(t *testing.T) {
 	t.Parallel()
 	pool, relay := relayedPool(t)

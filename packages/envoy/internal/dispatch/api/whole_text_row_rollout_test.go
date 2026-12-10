@@ -61,12 +61,11 @@ func reconcileBlockIndexPass(t *testing.T, deps Deps) docs.BlockIndexTick {
 // kind alike (docs' wholeTextOwners).
 //
 // This is the row "a windowed item keeps the whole-text row the older build's meaning search
-// reads until its window is current", which drove no browser at
-// packages/dispatch/e2e/two-builds.multiprocess.e2e.ts until INFRA-1554 moved it here, where the
-// meaning search can be driven and neither the 30-second block-index tick nor the embed queue's
-// scans are waited out: ReconcileBlockIndex and the queue's batches are called directly, in the
-// row's own order. docs/block_index_test.go's TestRetirementWaitsForACurrentWindow is its
-// neighbour at the layer below, which proves the retirement arm's own rule without a search.
+// reads until its window is current". It runs here, where the meaning search can be driven and
+// neither the 30-second block-index tick nor the embed queue's scans are waited out:
+// ReconcileBlockIndex and the queue's batches are called directly, in the row's own order.
+// docs/block_index_test.go's TestRetirementWaitsForACurrentWindow is its neighbour at the layer
+// below, which proves the retirement arm's own rule without a search.
 func TestAWindowedItemKeepsItsWholeTextRowUntilItsWindowIsCurrent(t *testing.T) {
 	t.Parallel()
 	const query = "wibbleflorp"
