@@ -159,9 +159,11 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // them, and its own statement_timeout, whatever code the statement ran set. The same lock watch
 // diagnoses failures, the leftover's drop's as well as the statement's, reading every
 // watchInterval of l's IndexBuildTimeout, and a timed-out wait of either comes back as a
-// *LockTimeoutError naming that bound, which RetryLockTimeouts finds and tries again. A statement
-// that outlasts its statement bound fails with Postgres's SQLSTATE 57014, prefixed with the
-// migration's file name. signIn has Exec's meaning.
+// *LockTimeoutError naming that bound, which RetryLockTimeouts finds and tries again within the
+// run's budget: a wait that timed out after IndexBuildLockTimeout has spent more than
+// LockTimeoutRetryBudget, so the next start runs the migration again. A statement that outlasts
+// its statement bound fails with Postgres's SQLSTATE 57014, prefixed with the migration's file
+// name. signIn has Exec's meaning.
 // A Timeout or IndexBuildTimeout (timeoutRefusal) or a Migration.StatementTimeout
 // (statementTimeoutRefusal) that Postgres cannot take is refused first, before the settings are
 // read, the session is pinned, a leftover is dropped or a watch starts, so the session is left as

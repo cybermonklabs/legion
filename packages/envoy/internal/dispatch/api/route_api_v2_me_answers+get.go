@@ -17,7 +17,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:  s.listMyAnswersV2,
 		Resource: "answers", Kind: kindCollection,
 		Query:       myAnswersV2Query{},
-		Shape:       routeShape{Status: http.StatusOK, Response: page[model.MyAnswerRow]{}},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[model.MyAnswerItem]{}},
 		List:        listBounds{Default: myAnswersDefaultLimit, Max: myAnswersMaxLimit},
 		OAuthScopes: v2PersonScope,
 		Refusals:    listRefusals(),
