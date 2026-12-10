@@ -12,6 +12,7 @@ import type {
 } from "@legion/contracts";
 import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
+import { SESSION_WRITES_COUNTED_UP_TO } from "../dispatch-commands/advice";
 import type { ExecFn } from "../dispatch-cwd";
 import { executeDispatchTool, resetAdviceMemory } from "../dispatch-execute";
 
@@ -428,6 +429,46 @@ describe("Dispatch write advice", () => {
     );
     expect(result.details.advice).toEqual(rawAdvice);
   });
+
+  // Dispatch counts a session's writes up to SESSION_WRITES_COUNTED_UP_TO and sends that number
+  // for any count at or above it, so the line says "or more" there and nowhere below it.
+  test.each([
+    [SESSION_WRITES_COUNTED_UP_TO - 1, `${SESSION_WRITES_COUNTED_UP_TO - 1} messages`],
+    [SESSION_WRITES_COUNTED_UP_TO, `${SESSION_WRITES_COUNTED_UP_TO} or more messages`],
+  ])("says how many writes at %i as Dispatch counted them", async (count, sent) => {
+    const result = await executeWrite(
+      "dispatch_message",
+      { issue: "DSP-42", body: "Progress" },
+      advice({ session_writes_since_human: count })
+    );
+
+    expect(result.text).toEndWith(
+      `Posted. You've sent ${sent} on DSP-42 with no human response. Stop posting here until a human replies. Their reply ends this: post then what you held back. See the \`dispatch\` skill, "Structure over stream".`
+    );
+  });
+
+  // The field's description in both committed OpenAPI documents, which `envoy-dispatch openapi
+  // --check` holds to the Go struct tag, and a Go test holds that tag to the server's cap.
+  test.each(["dispatch-openapi", "dispatch-openapi-v2"])(
+    "the count this line says 'or more' at is the cap %s describes",
+    (document) => {
+      const schema = JSON.parse(
+        readFileSync(
+          path.resolve(
+            import.meta.dir,
+            "../../../contracts/schemas",
+            document,
+            "components/schemas/WriteAdvice.json"
+          ),
+          "utf8"
+        )
+      ) as { properties: { session_writes_since_human: { description?: string } } };
+      const cap = SESSION_WRITES_COUNTED_UP_TO;
+      expect(schema.properties.session_writes_since_human.description).toContain(
+        `counted up to ${cap}: ${cap} means ${cap} or more`
+      );
+    }
+  );
 
   // On an issue Legion runs, the posts are records Legion's roles keep for each other and no
   // person is meant to answer them, so the count never ends there. DSP-42 holds no label of its

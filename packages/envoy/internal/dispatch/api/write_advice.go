@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -44,7 +45,7 @@ type adviceDeclinedAsk struct {
 
 type writeAdvice struct {
 	IssueStatus             string      `json:"issue_status"`
-	SessionWritesSinceHuman int         `json:"session_writes_since_human"`
+	SessionWritesSinceHuman int         `json:"session_writes_since_human" description:"The calling session's messages, comments and asks on this issue since the issue's newest event by a person, this write included, counted up to 100: 100 means 100 or more."`
 	YourOpenAsks            []adviceAsk `json:"your_open_asks"`
 	// LegionManagedStatus is whether the Legion daemon owns the issue's status (the issue, or
 	// an issue above it, carries the legion label). A pointer, omitted when nil, because it is
@@ -96,8 +97,43 @@ func (e *adviceQueryError) Unwrap() error {
 	return e.err
 }
 
-// sessionWriteTypes are the events session_writes_since_human counts; its query binds them.
+// sessionWriteTypes are the events session_writes_since_human counts, in the order the predicate
+// of events_issue_session_writes (migration 20261210003352) names them. The count writes them
+// into its text (sessionWritesSinceHumanQuery), so the planner proves that predicate under the
+// generic plan too: a change of this list needs a new index whose predicate holds the new list.
 var sessionWriteTypes = []string{"message.created", "comment.created", "ask.opened"}
+
+// sessionWritesSinceHumanCap is the most session_writes_since_human counts, so the cap means that
+// many writes or more. The field's one reader, the cadence line of the `dispatch` command
+// (packages/envoy-client/src/dispatch-commands/advice.ts), prints the count from three writes,
+// says to stop posting from six, and says "or more" at this number, which it holds equal
+// (SESSION_WRITES_COUNTED_UP_TO). The cap is what bounds the read: the count walks the session's
+// writes newest first and stops at it, so a write's advice costs the cap's rows at most, however
+// many events the issue holds and however long the session has written with no person's reply.
+const sessionWritesSinceHumanCap = 100
+
+// sessionWritesSinceHumanQuery counts the calling session's ($2) messages, comments and asks on
+// the issue ($1) since the issue's newest event by a person, up to sessionWritesSinceHumanCap.
+// That event's id is one walk back through events_issue_person_events (migration
+// 20261210003351), and the writes after it one walk back through events_issue_session_writes
+// (20261210003352), newest first, that stops at the cap. Each half writes its index's predicate as
+// the migration writes it, the type list among them, and its strict = on issue_key proves the
+// predicate's issue_key is not null, so both are read through their indexes under the generic
+// plan a prepared statement settles on as well as under a plan made for the values
+// (TestSessionWritesSinceHumanReadsThroughItsIndexes).
+var sessionWritesSinceHumanQuery = `
+	select count(*) from (
+		select from events
+		where issue_key = $1 and actor->>'kind' = 'session' and actor->>'id' = $2
+		  and type in (` + store.QuoteLiterals(sessionWriteTypes) + `)
+		  and id > (
+			select coalesce(max(id), 0) from events
+			where issue_key = $1 and actor->>'kind' = 'user'
+		  )
+		order by id desc
+		limit ` + strconv.Itoa(sessionWritesSinceHumanCap) + `
+	) writes
+`
 
 // adviceOpenAskLimit is how many of the caller's open asks your_open_asks names: the oldest two,
 // enough to tell a session it is waiting on answers without listing a backlog.
@@ -148,23 +184,15 @@ func (s *server) computeWriteAdvice(
 	if err := s.runAdviceQueryHook(ctx, tx, "session_writes_since_human"); err != nil {
 		return nil, &adviceQueryError{query: "session_writes_since_human", err: err}
 	}
-	if err := tx.QueryRow(ctx, `
-		with last_human as materialized (
-			select coalesce(max(id), 0) as last_id from events
-			where issue_key = $1 and actor->>'kind' = 'user'
-		)
-		select count(*) from events, last_human
-		where issue_key = $1 and actor->>'kind' = 'session' and actor->>'id' = $2
-		  and type = any($3::text[])
-		  and id > last_human.last_id
-	`, issueKey, actor.ID, sessionWriteTypes).Scan(&advice.SessionWritesSinceHuman); err != nil {
+	if err := tx.QueryRow(ctx, sessionWritesSinceHumanQuery, issueKey, actor.ID).Scan(&advice.SessionWritesSinceHuman); err != nil {
 		return nil, &adviceQueryError{query: "session_writes_since_human", err: err}
 	}
 	// The write's own event is not appended yet (writeAdvice), and it is the session's newest
 	// write: under the issue's owner lock no other event of the issue commits before it, and the
-	// write appends no human event, so the count it would have read after the append is one more.
+	// write appends no human event, so the count it would have read after the append is one more,
+	// up to the cap.
 	if slices.Contains(sessionWriteTypes, appending) {
-		advice.SessionWritesSinceHuman++
+		advice.SessionWritesSinceHuman = min(advice.SessionWritesSinceHuman+1, sessionWritesSinceHumanCap)
 	}
 	if err := s.runAdviceQueryHook(ctx, tx, "your_open_asks"); err != nil {
 		return nil, &adviceQueryError{query: "your_open_asks", err: err}

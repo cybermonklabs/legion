@@ -28,6 +28,7 @@
       "$ref": "#/components/schemas/MovedApprovalRequest"
     },
     "session_writes_since_human": {
+      "description": "The calling session's messages, comments and asks on this issue since the issue's newest event by a person, this write included, counted up to 100: 100 means 100 or more.",
       "type": "integer"
     },
     "suggestions": {
