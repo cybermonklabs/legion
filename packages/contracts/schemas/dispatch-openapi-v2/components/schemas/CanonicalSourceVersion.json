@@ -1,4 +1,5 @@
 {
+  "additionalProperties": false,
   "properties": {
     "document": {
       "type": "string"
@@ -14,5 +15,11 @@
       "type": "integer"
     }
   },
+  "required": [
+    "issue",
+    "generation",
+    "document",
+    "version"
+  ],
   "type": "object"
 }

@@ -1,7 +1,15 @@
 {
   "additionalProperties": false,
   "properties": {
-    "agreed_verification": {},
+    "agreed_verification": {
+      "items": {
+        "$ref": "#/components/schemas/CanonicalAgreedCheck"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
     "composition_issue": {
       "type": "string"
     },
@@ -24,7 +32,15 @@
     "operation_id": {
       "type": "string"
     },
-    "selected_versions": {},
+    "selected_versions": {
+      "items": {
+        "$ref": "#/components/schemas/CanonicalSourceVersion"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
     "updated_at": {
       "format": "date-time",
       "type": "string"

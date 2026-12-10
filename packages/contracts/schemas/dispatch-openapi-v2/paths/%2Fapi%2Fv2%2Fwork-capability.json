@@ -1,7 +1,7 @@
 {
   "get": {
     "description": "The canonical-work protocol_version and this server's enabled entry setting. Protocol version 1 is supported. An absent, unreadable, malformed or incompatible answer grants no capability. Disabling entry retains existing bindings and reservations.",
-    "operationId": "getApiV2WorkCapabilities",
+    "operationId": "getApiV2WorkCapability",
     "parameters": [
       {
         "name": "session",
@@ -28,7 +28,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/WorkCapabilities"
+              "$ref": "#/components/schemas/WorkCapability"
             }
           }
         }
