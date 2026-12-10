@@ -35,6 +35,9 @@ type Cluster struct {
 	// auth is the route credential every member's cluster block requires and every route presents
 	// (StartClusterRouteAuth), nil for none; ReloadMember writes it into the member's lines again.
 	auth *routeAuth
+	// fileStoreLimit is the file store limit every member's configuration gives it, which
+	// ReloadMember keeps, or noFileStoreLimit.
+	fileStoreLimit FileStoreLimit
 }
 
 // StartCluster runs a cluster of n servers with JetStream, each with a store of its own, shut down
@@ -61,7 +64,7 @@ func StartCluster(t testing.TB, n int) *Cluster {
 // a no_auth_user whose account has JetStream.
 func StartClusterConfig(t testing.TB, n int, config string) *Cluster {
 	t.Helper()
-	cluster := startCluster(t, n, config, nil)
+	cluster := noFileStoreLimit.startCluster(t, n, config, nil)
 	cluster.AwaitReady(t)
 	return cluster
 }
@@ -73,7 +76,7 @@ func StartClusterConfig(t testing.TB, n int, config string) *Cluster {
 // password are letters and digits alone: each is written into the route URLs as it is.
 func StartClusterRouteAuth(t testing.TB, n int, user, password, config string) *Cluster {
 	t.Helper()
-	cluster := startCluster(t, n, config, newRouteAuth(t, user, password))
+	cluster := noFileStoreLimit.startCluster(t, n, config, newRouteAuth(t, user, password))
 	cluster.AwaitReady(t)
 	return cluster
 }
@@ -100,10 +103,50 @@ func newRouteAuth(t testing.TB, user, password string) *routeAuth {
 	return &routeAuth{user: user, password: password}
 }
 
-// startCluster starts the n members StartClusterConfig describes, each member's relay and client
-// port listening on a loopback address of its own (start), with route authorization when auth is
-// not nil, and returns without waiting for JetStream.
-func startCluster(t testing.TB, n int, config string, auth *routeAuth) *Cluster {
+// FileStoreLimit is a file store limit in bytes, which each member of a cluster started through
+// its methods takes as its JetStream max_file_store. A member started without one (StartCluster)
+// takes 75% of the free disk of its store's directory, which nats-server reads as it starts
+// (dynJetStreamConfig and diskAvailable, nats-server v2.15.1 server/jetstream.go:2820-2825 and
+// server/disk_avail.go:23-37), and the meta leader places no stream on a member whose store lacks
+// room for the stream's byte limit (selectPeerGroup, server/jetstream_cluster.go:10809-10838). So a
+// test whose streams declare byte limits past what a test machine's disk gives, as three copies of
+// a production stream's do, gives its members a limit: nats-server takes an explicit limit as
+// given, with no read of the disk (server/jetstream.go:2820-2822), and a stream reserves its byte
+// limit in the store without writing it.
+type FileStoreLimit int64
+
+// LargeFileStoreLimit is a limit nats-server takes as given, above the revisions stream's
+// reservation on each member.
+const LargeFileStoreLimit FileStoreLimit = 1 << 40
+
+// noFileStoreLimit is the limit of a cluster StartCluster, StartClusterConfig,
+// StartClusterRouteAuth or StartClusterWithCallout starts: its members' configurations name none,
+// as `jetstream {}`.
+const noFileStoreLimit FileStoreLimit = 0
+
+// StartCluster is StartCluster with each member taking l as its file store limit.
+func (l FileStoreLimit) StartCluster(t testing.TB, n int) *Cluster {
+	t.Helper()
+	l.require(t)
+	cluster := l.startCluster(t, n, "", nil)
+	cluster.AwaitReady(t)
+	return cluster
+}
+
+// require fails t unless l is a limit of at least one byte: nats-server reads a max_file_store of 0
+// as no file store at all, not as the default a cluster with no limit takes.
+func (l FileStoreLimit) require(t testing.TB) {
+	t.Helper()
+	if l <= 0 {
+		t.Fatalf("a member's file store limit is a number of bytes above 0, not %d", int64(l))
+	}
+}
+
+// startCluster starts the n members StartClusterConfig describes, each taking l as its file store
+// limit, or none for noFileStoreLimit, each member's relay and client port listening on a loopback
+// address of its own (start), with route authorization when auth is not nil, and returns without
+// waiting for JetStream.
+func (l FileStoreLimit) startCluster(t testing.TB, n int, config string, auth *routeAuth) *Cluster {
 	t.Helper()
 	if n < 2 {
 		t.Fatalf("a cluster needs at least 2 servers, not %d", n)
@@ -135,9 +178,9 @@ func startCluster(t testing.TB, n int, config string, auth *routeAuth) *Cluster 
 		t.Cleanup(func() { routeRelay.Close(t) })
 		relays[i] = routeRelay
 	}
-	cluster := &Cluster{Servers: make([]*Server, n), routes: relays, auth: auth}
+	cluster := &Cluster{Servers: make([]*Server, n), routes: relays, auth: auth, fileStoreLimit: l}
 	for i := range n {
-		server := start(t, clusterConfig(i, routes, listeners[i].Addr().(*net.TCPAddr).IP.String(), auth)+config, []string{"-js"})
+		server := start(t, clusterConfig(i, routes, listeners[i].Addr().(*net.TCPAddr).IP.String(), auth, l)+config, []string{"-js"})
 		server.name = memberName(i)
 		members[i].Store(server)
 		cluster.Servers[i] = server
@@ -145,11 +188,11 @@ func startCluster(t testing.TB, n int, config string, auth *routeAuth) *Cluster 
 	return cluster
 }
 
-// clusterConfig is the configuration of member i of a cluster whose route relays listen at routes.
-// The member's own route listener takes host, the address of its route relay (testport.LoopbackIP).
-// With auth, the cluster block requires auth's credential of every route, and every route URL
-// presents it.
-func clusterConfig(i int, routes []string, host string, auth *routeAuth) string {
+// clusterConfig is the configuration of member i of a cluster whose route relays listen at routes,
+// and whose members take limit as their file store limit (jetStreamConfig). The member's own route
+// listener takes host, the address of its route relay (testport.LoopbackIP). With auth, the
+// cluster block requires auth's credential of every route, and every route URL presents it.
+func clusterConfig(i int, routes []string, host string, auth *routeAuth, limit FileStoreLimit) string {
 	credential, authorization := "", ""
 	if auth != nil {
 		credential = auth.user + ":" + auth.password + "@"
@@ -160,7 +203,7 @@ func clusterConfig(i int, routes []string, host string, auth *routeAuth) string 
 		urls[j] = fmt.Sprintf("%q", "nats-route://"+credential+route)
 	}
 	return fmt.Sprintf(`server_name: %q
-jetstream {}
+%s
 cluster {
   name: "envoy-test"
   listen: %q
@@ -168,7 +211,16 @@ cluster {
   no_advertise: true
 %s  routes: [ %s ]
 }
-`, memberName(i), net.JoinHostPort(host, "-1"), routes[i], authorization, strings.Join(urls, ", "))
+`, memberName(i), limit.jetStreamConfig(), net.JoinHostPort(host, "-1"), routes[i], authorization, strings.Join(urls, ", "))
+}
+
+// jetStreamConfig is the JetStream block of a member's configuration: `jetstream {}` with
+// noFileStoreLimit, and `jetstream { max_file_store: <l> }` with a limit.
+func (l FileStoreLimit) jetStreamConfig() string {
+	if l == noFileStoreLimit {
+		return "jetstream {}"
+	}
+	return fmt.Sprintf("jetstream { max_file_store: %d }", int64(l))
 }
 
 // memberName is member i's server_name.

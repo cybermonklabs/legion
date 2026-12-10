@@ -7,8 +7,9 @@
 // routes once authorization is on (package routes); streams (writerhold.StreamsCommand) checks the
 // JetStream streams Envoy declares beside the NATS auth service with streams check (package
 // streams), and makes and censuses them with streams update and streams census, the writer hold's
-// held commands; and `envoy-infra --version` prints the release it was built as. The words of the
-// writer hold's commands, hold, streams and buckets, are routed through writerhold/heldcmd.
+// held commands; topology applies and checks the hub's declared JetStream stores and consumers
+// (package topology); and `envoy-infra --version` prints the release it was built as. The words of
+// the writer hold's commands, hold, streams and buckets, are routed through writerhold/heldcmd.
 package main
 
 import (
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/infra/render"
 	"github.com/sjawhar/envoy/infra/routes"
 	"github.com/sjawhar/envoy/infra/seed"
+	"github.com/sjawhar/envoy/infra/topology"
 	"github.com/sjawhar/envoy/infra/writerhold"
 	"github.com/sjawhar/envoy/infra/writerhold/heldcmd"
 )
@@ -65,6 +67,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	if len(args) > 0 && args[0] == "routes" {
 		return routes.Command(ctx, args[1:], stdout, stderr, open)
 	}
+	if len(args) > 0 && args[0] == "topology" {
+		return topology.Command(ctx, args[1:], stdout, stderr, os.Getenv)
+	}
 	if len(args) == 1 && args[0] == "--version" {
 		if _, err := fmt.Fprintln(stdout, version); err != nil {
 			fmt.Fprintf(stderr, "envoy-infra: could not print the version: %v\n", err)
@@ -75,7 +80,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	help := len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help")
 	if !help {
 		// The words given are not echoed: a seed pasted there must not reach the terminal.
-		fmt.Fprintln(stderr, "envoy-infra: the command is seed, render, routes, streams, buckets or hold, or --version alone")
+		fmt.Fprintln(stderr, "envoy-infra: the command is seed, render, routes, streams, buckets, hold or topology, or --version alone")
 	}
 	fmt.Fprintln(stderr, "usage: envoy-infra --version")
 	seed.Command(ctx, []string{"--help"}, stdout, stderr, stores)
@@ -84,6 +89,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	heldcmd.Run(ctx, "hold", []string{"--help"}, stdout, stderr, deps)
 	routes.Command(ctx, []string{"--help"}, stdout, stderr, open)
 	heldcmd.Run(ctx, "streams", []string{"--help"}, stdout, stderr, deps)
+	topology.Command(ctx, []string{"--help"}, stdout, stderr, os.Getenv)
 	if help {
 		return 0
 	}
