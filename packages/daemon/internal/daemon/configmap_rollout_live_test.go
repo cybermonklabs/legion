@@ -801,8 +801,9 @@ type configMapRolloutState struct {
 	ControllerLocator json.RawMessage `json:"controllerLocator,omitempty"`
 }
 
-// configMapRolloutPod is one target pod as pods-ready found it, and as every later check holds it.
-type configMapRolloutPod struct {
+// configMapRolloutReadyPod is one target pod as pods-ready found it, and as every later check
+// holds it.
+type configMapRolloutReadyPod struct {
 	Role         claim.Role      `json:"role"`
 	Claim        claim.Token     `json:"claim"`
 	ClaimState   string          `json:"claimState"`
@@ -906,7 +907,7 @@ func (r *configMapRolloutLive) podsReady() {
 	clients, dyn := r.kube(cfg)
 	deadline := time.Now().Add(25 * time.Minute)
 	var why, last string
-	var ready []configMapRolloutPod
+	var ready []configMapRolloutReadyPod
 	for {
 		if ready, why = r.readyPods(cfg, clients, dyn); why == "" {
 			break
@@ -930,7 +931,7 @@ func (r *configMapRolloutLive) podsReady() {
 }
 
 // readyPods is both targets as podsReady holds them, or why not yet.
-func (r *configMapRolloutLive) readyPods(cfg config.Config, clients kubernetes.Interface, dyn dynamic.Interface) ([]configMapRolloutPod, string) {
+func (r *configMapRolloutLive) readyPods(cfg config.Config, clients kubernetes.Interface, dyn dynamic.Interface) ([]configMapRolloutReadyPod, string) {
 	listed, err := r.claims(cfg)
 	if err != nil {
 		return nil, "the operator's claim listing: " + err.Error()
@@ -944,7 +945,7 @@ func (r *configMapRolloutLive) readyPods(cfg config.Config, clients kubernetes.I
 	if err != nil {
 		return nil, "the pods: " + err.Error()
 	}
-	var ready []configMapRolloutPod
+	var ready []configMapRolloutReadyPod
 	for _, target := range r.targets(cfg) {
 		at := slices.IndexFunc(listed.Claims, func(c configMapRolloutClaim) bool { return c.Token == target.token })
 		if at < 0 {
@@ -995,7 +996,7 @@ func (r *configMapRolloutLive) readyPods(cfg config.Config, clients kubernetes.I
 		if pod.Status.StartTime != nil {
 			started = pod.Status.StartTime.Time
 		}
-		ready = append(ready, configMapRolloutPod{
+		ready = append(ready, configMapRolloutReadyPod{
 			Role: target.role, Claim: held.Token, ClaimState: held.State, Generation: held.Generation, Pod: pod.Name, UID: uid,
 			StartTime: started, RuntimeClass: liveString(pod.Spec.RuntimeClassName), Sandbox: sandbox.GetName(),
 			SandboxUID: string(sandbox.GetUID()), Container: target.container, Locator: *held.Locator, StateRoute: shown,
@@ -1005,7 +1006,7 @@ func (r *configMapRolloutLive) readyPods(cfg config.Config, clients kubernetes.I
 }
 
 // baseline is the case's pods as pods-ready kept them.
-func (r *configMapRolloutLive) baseline() []configMapRolloutPod {
+func (r *configMapRolloutLive) baseline() []configMapRolloutReadyPod {
 	r.t.Helper()
 	raw, err := os.ReadFile(r.resultPath("pods-ready"))
 	if err != nil {
@@ -1013,7 +1014,7 @@ func (r *configMapRolloutLive) baseline() []configMapRolloutPod {
 	}
 	var kept struct {
 		Observed struct {
-			Pods []configMapRolloutPod `json:"pods"`
+			Pods []configMapRolloutReadyPod `json:"pods"`
 		} `json:"observed"`
 	}
 	if err := json.Unmarshal(raw, &kept); err != nil {
@@ -1133,7 +1134,7 @@ func (r *configMapRolloutLive) startupReceipts() {
 }
 
 // receipts is each target pod's receipts as startupReceipts holds them, or why not yet.
-func (r *configMapRolloutLive) receipts(cfg config.Config, clients kubernetes.Interface, pods []configMapRolloutPod, want []configdigest.Record) ([]configMapRolloutReceipts, string) {
+func (r *configMapRolloutLive) receipts(cfg config.Config, clients kubernetes.Interface, pods []configMapRolloutReadyPod, want []configdigest.Record) ([]configMapRolloutReceipts, string) {
 	t := r.t
 	namespace := cfg.Runtime.Kubernetes.Namespace
 	var observed []configMapRolloutReceipts
@@ -1291,7 +1292,7 @@ func (r *configMapRolloutLive) steady() {
 // holdBaseline fails unless each baseline pod stands as pods-ready found it: the API server holds
 // the pod of its name at its uid, not terminating and Ready, and its claim's locator names that uid.
 // It writes each pod's uid and claim's state into sample, and answers the claim listing it read.
-func (r *configMapRolloutLive) holdBaseline(cfg config.Config, clients kubernetes.Interface, pods []configMapRolloutPod, sample configMapRolloutSample) configMapRolloutClaims {
+func (r *configMapRolloutLive) holdBaseline(cfg config.Config, clients kubernetes.Interface, pods []configMapRolloutReadyPod, sample configMapRolloutSample) configMapRolloutClaims {
 	t := r.t
 	listed, err := r.claims(cfg)
 	if err != nil {
