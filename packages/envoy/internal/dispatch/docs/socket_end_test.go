@@ -36,12 +36,14 @@ func (opaqueContext) Value(any) any { return nil }
 // a close. A header still split at the end and any later continuation are undecided frames and
 // are dropped whole. Every write is acknowledged in full. Own-context revocation and cancellation
 // through an opaque request context obey the same rule; without an end every byte goes through.
-func TestAnEndedSocketsConnectionLetsOutOnlyTheMessageGoingOutAndTheClose(t *testing.T) {
+func TestAnEndedSocketsConnectionLetsOutOnlyTheFrameGoingOutAndTheClose(t *testing.T) {
 	t.Parallel()
-	// The captured split of the pinned gorilla's WriteMessage for one room update to a revoked
-	// slow page: two connection Writes recorded by the server socket's own recorder. The first
-	// holds the whole ten-byte header and the start of the payload, the second the rest. Nothing
-	// here is rebuilt with socketEnd's own encoder.
+	// The captured split of gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4's WriteMessage
+	// (go.mod replace) for one room update to a revoked slow page: two connection Writes recorded by
+	// the server socket's own recorder (first 4092 B SHA-256 89991d170590df9b31351f70a749092cb48af712732a306b5b3ef0b70027e4a6,
+	// rest 101239 B SHA-256 a9a46411d3067db596d9b7c09ab5e09653ca0ad6fc80537595013a5d09926a17). The first
+	// holds the whole ten-byte header and the start of the payload, the second the rest. The expected
+	// bytes do not come from this package's own frame code.
 	first, err := os.ReadFile("testdata/socket-end-gorilla-first.bin")
 	if err != nil {
 		t.Fatal(err)

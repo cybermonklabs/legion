@@ -249,7 +249,7 @@ func TestALiveSocketBehindIAPClosesWhenItsExpiredAssertionIsAlsoWrong(t *testing
 // iapDocumentRig is a Dispatch behind IAP serving document sockets: the API and the document
 // service share one IAP identity, as cmd/dispatch hands them one, which a test may swap
 // (switched), and the sockets re-check their caller every heartbeat. The document service the API
-// mounts records the request context it serves each socket on (servedDocuments).
+// mounts records the request context of the first socket it serves (servedDocuments).
 type iapDocumentRig struct {
 	iap        iapSocketKeys
 	switched   *switchedIdentity

@@ -2783,8 +2783,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   the provider reconnects on either `4412` or `1006`, the new socket is admitted again, and the reconnect's sync restores what was in flight and every update made since, so the one-second wait bounds only which close code a page reads.
   The same close ends a document socket whose upgrade's IAP assertion has expired (Identity, above), with the same reconnect.
   A schema switch, which closes with `4409`, and the end of a caller who no longer resolves, which sends no close frame, and whose reconnect is judged afresh, hold the socket back in the same way.
-  If the filter read a message's first frame before an end that sends a close frame, but ygo requests that message's last byte after the end, the filter abandons the message and discards everything the page sends, its close reply included.
-  This can happen even before the filter hands any payload to ygo; the socket then waits for ygo's existing five-second closing handshake, unless EOF, a transport error or server shutdown ends the read first.
+  If the socket's read filter (`internal/dispatch/docs/awareness_limit.go`) read a message's first frame before an end that sends a close frame, but ygo requests that message's last byte after the end, the filter abandons the message and discards everything the page sends, its close reply included.
+  This can happen even before the filter hands any payload to ygo; the socket then waits for ygo's five-second closing handshake, unless EOF, a transport error or server shutdown ends the read first.
   A whole message first read after the end is instead refused while the close reply remains readable.
 
 - **Stored documents: ygo's encoding.**

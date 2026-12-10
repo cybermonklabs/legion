@@ -216,7 +216,7 @@ func newAwarenessLimitConn(conn net.Conn, room string, pending []byte, logger *s
 // incomplete in ygo's reader for good, Read hands over nothing more, and it discards what the
 // page sends until ygo closes the connection. If the filter read the first frame before an end
 // that sends a close, but ygo requests the last byte after it, this also discards the close reply.
-// The closing handshake then waits out ygo's existing five-second timeout unless EOF, a transport
+// The closing handshake then waits out ygo's five-second timeout unless EOF, a transport
 // error or server shutdown ends the read first, even if the filter had passed no payload yet.
 func (c *awarenessLimitConn) Read(p []byte) (int, error) {
 	if c.abandoned {

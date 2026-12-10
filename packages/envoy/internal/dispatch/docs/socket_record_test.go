@@ -335,10 +335,10 @@ const (
 	opcodePong         byte = 0xa
 )
 
-// websocketFrame is one frame at the head of a server's byte stream: its opcode, the payload bytes
-// the stream holds of it, the payload length its header declares - which is what the server wrote,
-// whole or part way out - and whether the stream held the whole frame. A frame whose header is
-// itself cut short declares nothing, so its length is the bytes it holds.
+// websocketFrame is one frame at the head of a server's byte stream: its opcode, the payload
+// bytes the stream holds of it, the payload length its header declares - which is what the server
+// wrote, whole or part way out - and whether the stream held the whole frame. A frame whose
+// header is itself cut short declares nothing, so its length is the bytes it holds.
 type websocketFrame struct {
 	opcode  byte
 	payload []byte
