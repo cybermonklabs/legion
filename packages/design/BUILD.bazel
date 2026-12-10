@@ -72,8 +72,8 @@ bun_test(
         "consumer/families.test.tsx",
     ],
     data = [
-        ":srcs",
         ":consumer_srcs",
+        ":srcs",
     ] + _TEST_SUPPORT,
     directory = "packages/design/consumer",
 )
@@ -83,8 +83,8 @@ bun_test(
 bun_script_test(
     name = "consumer_typecheck",
     data = [
-        ":srcs",
         ":consumer_srcs",
+        ":srcs",
     ] + _TEST_SUPPORT + glob([
         "consumer/**/*.test.ts",
         "consumer/**/*.test.tsx",
@@ -99,8 +99,8 @@ bun_script_test(
 bun_script_test(
     name = "consumer_build",
     data = [
-        ":srcs",
         ":consumer_srcs",
+        ":srcs",
     ],
     directory = "packages/design/consumer",
     script = "build:checks",
@@ -111,8 +111,8 @@ bun_script_test(
 bun_script_test(
     name = "consumer_copy_search",
     data = [
-        ":srcs",
         ":consumer_srcs",
+        ":srcs",
     ],
     directory = "packages/design/consumer",
     script = "copy-search",
@@ -124,6 +124,15 @@ filegroup(
     name = "reads_scripts",
     srcs = glob(["fonts/inter/**"]),
     visibility = ["//scripts:__pkg__"],
+)
+
+# Job dispatch-ui (unit dispatch-ui/dispatch-ui): //packages/dispatch's
+# web/src/__tests__/act-rule-preload.test.ts runs a row of this fixture in a child `bun test`
+# under Dispatch's own preloads, to prove that they fail a row whose update is outside act.
+filegroup(
+    name = "reads_dispatch",
+    srcs = ["tests/testing/act-rule.fixture.tsx"],
+    visibility = ["//packages/dispatch:__pkg__"],
 )
 
 # //:bun_install_inputs holds both workspace manifests.

@@ -9,10 +9,11 @@
  * scan leaves out, holds no mark the gate reads.
  *
  * Each row runs the gate's own script, copied into a git repository of the row's own laid out as
- * packages/dispatch and packages/proof-editor are, which starts with a baseline that holds no
- * clone. Every row but the `workflow_dispatch` and merge-group ones takes the head commit as the
- * ratchet's base, so only the scan and the marks decide it; those rows commit a baseline that grew
- * and read their base from the event, the merge-group row through
+ * packages/dispatch, packages/proof-editor and packages/design are, which starts with a baseline
+ * that holds no clone; the gate imports its jscpd options from the repository's own design
+ * package, linked into it. Every row but the `workflow_dispatch` and merge-group ones takes the
+ * head commit as the ratchet's base, so only the scan and the marks decide it; those rows commit
+ * a baseline that grew and read their base from the event, the merge-group row through
  * .github/scripts/edited-migrations-base.sh and the fetch it runs, copied into its repository
  * beside the gate.
  */
@@ -28,6 +29,8 @@ const PACKAGE_DIR = resolve(import.meta.dir, "..", "..", "..");
 const GATE = join(PACKAGE_DIR, "web", "scripts", "clone-gate.ts");
 /** The repository's own .github/scripts, whose base script the merge-group row copies. */
 const SCRIPTS = resolve(PACKAGE_DIR, "..", "..", ".github", "scripts");
+/** The repository's own design package, whose jscpd options the gate imports. */
+const DESIGN = resolve(PACKAGE_DIR, "..", "design");
 const START = "jscpd:ignore-start";
 const END = "jscpd:ignore-end";
 
@@ -73,7 +76,8 @@ function run(cwd: string, env: Record<string, string>, cmd: string[], stdin?: Ui
 }
 
 /** A repository whose one commit holds the gate, an empty baseline, the original function under
- *  the dashboard's src and a small file under the proof editor's. */
+ *  the dashboard's src and a small file under each of the proof editor's and the design package's,
+ *  with the repository's own design package linked where the gate imports it from. */
 function repository(): Repository {
   if (GIT === null || NODE === null) throw new Error("this host has no git or no node");
   if (JSCPD === null) throw new Error("jscpd is not installed: run `bun install`");
@@ -83,10 +87,12 @@ function repository(): Repository {
     PATH: [dirname(GIT), dirname(NODE), process.env.PATH ?? ""].join(":"),
   };
   const dispatch = join(root, "packages", "dispatch");
-  for (const dir of ["web/scripts", "web/src", "node_modules/.bin"]) {
+  for (const dir of ["web/scripts", "web/src", "node_modules/.bin", "node_modules/@legion"]) {
     mkdirSync(join(dispatch, dir), { recursive: true });
   }
-  mkdirSync(join(root, "packages", "proof-editor", "src"), { recursive: true });
+  for (const pkg of ["proof-editor", "design"]) {
+    mkdirSync(join(root, "packages", pkg, "src"), { recursive: true });
+  }
   copyFileSync(GATE, join(dispatch, "web", "scripts", "clone-gate.ts"));
   writeFileSync(
     join(dispatch, "web/scripts/jscpd-baseline.json"),
@@ -97,8 +103,13 @@ function repository(): Repository {
     join(root, "packages", "proof-editor", "src", "editor.ts"),
     "export const editor = 1;\n"
   );
+  writeFileSync(
+    join(root, "packages", "design", "src", "control.ts"),
+    "export const control = 1;\n"
+  );
   writeFileSync(join(root, ".gitignore"), "node_modules/\n");
   symlinkSync(JSCPD, join(dispatch, "node_modules", ".bin", "jscpd"));
+  symlinkSync(DESIGN, join(dispatch, "node_modules", "@legion", "design"));
   const repo = { dispatch, env };
   run(root, env, [GIT, "init", "-q"]);
   commit(repo, "fixture");
