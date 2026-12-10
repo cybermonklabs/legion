@@ -29,6 +29,7 @@ go_library(
         "launches.go",
         "line_before_rank.go",
         "merge_history.go",
+        "merger_completion.go",
         "news_holders.go",
         "observed.go",
         "outbox.go",
