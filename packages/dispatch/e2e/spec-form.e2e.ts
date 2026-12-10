@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
+import { KEPT_SEND_RESUME_MS } from "../web/src/features/writes/write-storage";
 import {
   createIssue,
   createIssueArtifact,
@@ -920,17 +921,25 @@ async function pressByKey(control: Locator, what: string): Promise<void> {
 
 /**
  * Leaves the reader's write to `write.path` kept across a reload, as a write Dispatch never
- * answered: `press` makes it while every attempt fails at the connection (`outage`), the page's
- * own clock passes the send deadline, Pending changes' Stop trying ends it, and the page loads
- * again, which draws it from the tab's storage on the surface it is of, with Retry and Discard.
- * Each state is read before the next step. The outage then ends, and the first request after it,
- * the row's Retry, is held for the row to answer (`holdFirstRequest`). `write.label` is the start
- * of the write's name in Pending changes. The caller installs the page's clock before it opens
- * the page.
+ * answered: `press` makes it while every attempt fails at the connection (`outage`), and the
+ * page's own clock passes the send deadline. A write with no `write.shown` is then ended with
+ * Pending changes' Stop trying, and its row says it is not confirmed. A write with `write.shown`
+ * is left late instead, since an ask body's answer stopped there leaves no kept write for the card
+ * to draw: the clock passes `KEPT_SEND_RESUME_MS` since the press, so the reload keeps the answer
+ * without making it again, and `write.shown.on` says `write.shown.note` of it. The page then
+ * loads again, which draws the write from the tab's storage on the surface it is of, with Retry
+ * and Discard. Each state is read before the next step. The outage then ends, and the first
+ * request after it, the row's Retry, is held for the row to answer (`holdFirstRequest`).
+ * `write.label` is the start of the write's name in Pending changes. The caller installs the
+ * page's clock before it opens the page.
  */
 async function keptAcrossReload(
   page: Page,
-  write: { readonly label: string; readonly path: string },
+  write: {
+    readonly label: string;
+    readonly path: string;
+    readonly shown?: { readonly note: string; readonly on: Locator };
+  },
   press: () => Promise<void>
 ): Promise<{ held: Promise<Route> }> {
   const network = await outage(page, `**${write.path}`, "POST");
@@ -940,12 +949,19 @@ async function keptAcrossReload(
     .poll(() => attempts.length, `no attempt of "${write.label}" went out`)
     .toBeGreaterThan(0);
   await page.clock.fastForward(SEND_DEADLINE_MS + 1);
-  await stopTrying(page, write.label).click();
+  const stop = stopTrying(page, write.label);
   const row = pendingWrites(page).getByRole("listitem").filter({ hasText: write.label });
-  await expect(row).toContainText(`Not confirmed: ${write.label}`);
+  if (write.shown === undefined) {
+    await stop.click();
+    await expect(row).toContainText(`Not confirmed: ${write.label}`);
+  } else {
+    await expect(stop, `"${write.label}" is not late`).toBeVisible();
+    await page.clock.fastForward(KEPT_SEND_RESUME_MS);
+  }
   await page.reload();
   await issueRead(page);
-  await expect(row).toContainText(`Not confirmed: ${write.label}`);
+  if (write.shown === undefined) await expect(row).toContainText(`Not confirmed: ${write.label}`);
+  else await expect(write.shown.on).toContainText(write.shown.note);
   network.end();
   return holdFirstRequest(page, new RegExp(`${write.path}$`), { method: "POST" });
 }
@@ -1070,7 +1086,8 @@ test("Dashboard kept Approve refused after the reader moved: body keeps the focu
     const card = itemOf(waitingOf(issuePage(page)), { id: tree.asks.card, kind: "approval" });
     // Exact, since another control of an ask body can hold the word ("Answer with it anyway").
     const answer = card.getByRole("button", { exact: true, name: "Answer" });
-    const { held } = await keptAcrossReload(page, kept, async () => {
+    const shown = { ...kept, shown: { note: keptAnswerNote, on: card } };
+    const { held } = await keptAcrossReload(page, shown, async () => {
       await card.getByRole("radio", { name: /^Approve/ }).check();
       await answer.click();
     });
@@ -1118,7 +1135,8 @@ test("Dashboard kept Approve refused as the reader stays: Answer takes the focus
     const card = itemOf(waitingOf(issuePage(page)), { id: tree.asks.card, kind: "approval" });
     // Exact, since another control of an ask body can hold the word ("Answer with it anyway").
     const answer = card.getByRole("button", { exact: true, name: "Answer" });
-    const { held } = await keptAcrossReload(page, kept, async () => {
+    const shown = { ...kept, shown: { note: keptAnswerNote, on: card } };
+    const { held } = await keptAcrossReload(page, shown, async () => {
       await card.getByRole("radio", { name: /^Approve/ }).check();
       await answer.click();
     });
@@ -1165,7 +1183,8 @@ test("kept answer accepted after the reader left and returned: body keeps focus 
     await page.clock.install();
     await gotoIssue(page, presetPath(tree.card.key, "dashboard"));
     const card = itemOf(waitingOf(issuePage(page)), { id: tree.asks.card, kind: "approval" });
-    const { held } = await keptAcrossReload(page, kept, async () => {
+    const shown = { ...kept, shown: { note: keptAnswerNote, on: card } };
+    const { held } = await keptAcrossReload(page, shown, async () => {
       await card.getByRole("radio", { name: /^Request changes/ }).check();
       await card.getByLabel("Reason (required)").fill(keptReason);
       await card.getByRole("button", { exact: true, name: "Answer" }).click();
@@ -1224,7 +1243,8 @@ test("kept answer accepted as the reader stays in its form: main takes the focus
     await page.clock.install();
     await gotoIssue(page, presetPath(tree.card.key, "dashboard"));
     const card = itemOf(waitingOf(issuePage(page)), { id: tree.asks.card, kind: "approval" });
-    const { held } = await keptAcrossReload(page, kept, async () => {
+    const shown = { ...kept, shown: { note: keptAnswerNote, on: card } };
+    const { held } = await keptAcrossReload(page, shown, async () => {
       await card.getByRole("radio", { name: /^Request changes/ }).check();
       await card.getByLabel("Reason (required)").fill(keptReason);
       await card.getByRole("button", { exact: true, name: "Answer" }).click();
