@@ -771,9 +771,7 @@ test("the document reference picker takes Tab before list indent", async ({ page
   await openSpec(page, host.key, "Fourth item");
   await placeCaret(page, "after", "Second item");
   await page.keyboard.type(` #${candidate.key}`);
-  await expect(
-    refPicker(page).getByRole("option", { name: /Reference destination/ })
-  ).toBeVisible();
+  await expect(refPicker(page).getByRole("row", { name: /Reference destination/ })).toBeVisible();
   await page.keyboard.press("Tab");
   const editor = documentEditor(page);
   await expect(refPicker(page)).toHaveCount(0);

@@ -102,7 +102,7 @@ export function ContextRing({ onOpenChange, open, usage }: ContextRingProps): Re
         aria-label={
           reading === undefined
             ? "Context window, no reading"
-            : `Context window, ${reading.share} percent used`
+            : `Context window, ${reading.share}% of the window used`
         }
         className={`flex min-h-8 shrink-0 items-center gap-1.5 rounded-lg px-1.5 text-xs font-medium tabular-nums ${shareText} ${surfaceMutedHoverBg}`}
         data-testid="agent-context-ring"

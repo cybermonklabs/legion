@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 
 import { Pill } from "../../components/Pill";
 import { selectedCardBorder, textPrimaryOnSurface } from "../../theme/classes";
-import { borderDefault, focusVisibleRing, surfaceMutedBg } from "../../theme/shell-classes";
+import { borderDefault, keyboardFocusRing, surfaceMutedBg } from "../../theme/shell-classes";
 import {
   type BoardColumn,
   laneColumnId,
@@ -37,7 +37,7 @@ export function CollapsedColumn({
   return (
     <section
       aria-label={`${label} (collapsed)`}
-      className={`w-10 shrink-0 snap-start outline-none focus-visible:ring-2 ${focusVisibleRing}`}
+      className={`w-10 shrink-0 snap-start ${keyboardFocusRing}`}
       data-board-column={column.status}
       data-board-lane={lane === undefined ? undefined : laneKey(lane)}
       ref={setNodeRef}

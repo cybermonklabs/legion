@@ -15,6 +15,7 @@ import {
 } from "../../theme/classes";
 import {
   focusVisibleRing,
+  hasKeyboardFocusRing,
   pageInkText,
   pageLineBorder,
   pageMutedText,
@@ -112,9 +113,11 @@ export function IssuePropertiesRow({
           rule is drawn inside the pill's box, so the select can fill that box: 24 px tall at
           every width, the least a target may be (WCAG 2.5.8). The shape is an svg and not text,
           since the page's typeface lacks ◐; it hides itself from assistive technology and holds
-          no words, so its span only centres it on the pill while the select stretches. */}
+          no words, so its span only centres it on the pill while the select stretches. The pill
+          draws the keyboard focus ring of the select laid over it, as `badge-select.ts`'s
+          wrappers do. */}
       <label
-        className={`inline-flex min-h-6 shrink-0 items-stretch gap-1 rounded-full px-2 text-xs leading-[18px] font-semibold shadow-[inset_0_0_0_1px_currentColor] ${statusTone(status)}`}
+        className={`inline-flex min-h-6 shrink-0 items-stretch gap-1 rounded-full px-2 text-xs leading-[18px] font-semibold shadow-[inset_0_0_0_1px_currentColor] ${hasKeyboardFocusRing} ${statusTone(status)}`}
       >
         <span className="self-center">
           <StatusGlyph glyph={statusGlyph(status)} />
@@ -123,7 +126,7 @@ export function IssuePropertiesRow({
             `field-sizing` draws the select at its longest option, which is its own width. */}
         <select
           aria-label={PROPERTY_LABELS.status}
-          className={`min-w-0 cursor-pointer appearance-none font-inherit outline-none [field-sizing:content] disabled:cursor-not-allowed disabled:opacity-50 ${bgTransparent} ${focusVisibleRing}`}
+          className={`min-w-0 cursor-pointer appearance-none font-inherit outline-none [field-sizing:content] disabled:cursor-not-allowed disabled:opacity-50 ${bgTransparent}`}
           disabled={isClosed}
           onChange={(event) => writes.pickStatus(event.target.value)}
           value={status}

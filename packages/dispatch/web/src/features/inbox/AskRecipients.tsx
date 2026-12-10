@@ -412,6 +412,7 @@ export function AskRecipients({
                 <AgentName sessionId={follower.session_id} storedTitle={undefined} />
               </span>
               <button
+                aria-haspopup="dialog"
                 className={sessionRemoveButtonClassName}
                 {...heldPress(unfollowHeld, () =>
                   setConfirming({ kind: "follower", sessionId: follower.session_id })
@@ -466,6 +467,7 @@ export function AskRecipients({
                 </span>
                 {subscriber.removable ? (
                   <button
+                    aria-haspopup="dialog"
                     className={sessionRemoveButtonClassName}
                     {...heldPress(unsubscribeHeld, () =>
                       setConfirming({ kind: "subscriber", sessionId: subscriber.session_id })

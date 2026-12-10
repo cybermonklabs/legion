@@ -114,7 +114,7 @@ test("an open picker takes the arrows, Enter, Tab and Escape ahead of the host",
     const field = screen.getByRole("textbox", { name: "Comment" });
     await user.click(field);
     await user.paste("@");
-    await screen.findByRole("option", PLANNER_ROW);
+    await screen.findByRole("row", PLANNER_ROW);
     keys.fromField.length = 0;
     keys.fromWindow.length = 0;
     await user.keyboard("{ArrowDown}");
@@ -138,14 +138,14 @@ test("an open picker leaves a composition's Enter and Escape to the host", async
     const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
     await user.click(field);
     await user.paste("@");
-    await screen.findByRole("option", PLANNER_ROW);
+    await screen.findByRole("row", PLANNER_ROW);
     keys.fromField.length = 0;
     keys.fromWindow.length = 0;
     pressInputMethodKey(field, "Enter", COMPOSING);
     pressInputMethodKey(field, "Escape", COMPOSING);
     pressInputMethodKey(field, "Enter", KEY_CODE_229);
     expect(field.value).toBe("@");
-    expect(screen.getByRole("option", PLANNER_ROW)).toBeInTheDocument();
+    expect(screen.getByRole("row", PLANNER_ROW)).toBeInTheDocument();
     expect(keys.fromField).toEqual(["Enter", "Escape", "Enter"]);
     expect(keys.fromWindow).toEqual(["Enter", "Escape", "Enter"]);
   } finally {
@@ -181,7 +181,7 @@ test("Enter takes the highlighted row into the draft at the caret", async () => 
     const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
     await user.click(field);
     await user.paste("ask @");
-    await screen.findByRole("option", PLANNER_ROW);
+    await screen.findByRole("row", PLANNER_ROW);
     await user.keyboard("{ArrowDown}{ArrowUp}{Enter}");
     await waitFor(() =>
       expect(field.value).toBe("ask [@Planner](dispatch://agent/planner-session)")
@@ -202,7 +202,7 @@ test("a pick replaces the trigger and leaves the text after the caret", async ()
     await user.paste("tail");
     field.setSelectionRange(0, 0);
     await user.paste("@");
-    await screen.findByRole("option", PLANNER_ROW);
+    await screen.findByRole("row", PLANNER_ROW);
     await user.keyboard("{ArrowDown}{ArrowUp}{Enter}");
     await waitFor(() =>
       expect(field.value).toBe("[@Planner](dispatch://agent/planner-session)tail")
@@ -248,7 +248,7 @@ test("a door opens in a link's address, and a party picked there is its bare add
     const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
     await user.click(field);
     await user.paste("[the plan](@");
-    await screen.findByRole("option", PLANNER_ROW);
+    await screen.findByRole("row", PLANNER_ROW);
     await user.keyboard("{Enter}");
     await waitFor(() => expect(field.value).toBe("[the plan](dispatch://agent/planner-session"));
   } finally {

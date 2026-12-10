@@ -29,6 +29,7 @@ import {
   panelOf,
   pickNamed,
   textBoxes,
+  valuedRows,
 } from "../../__tests__/list-picks";
 import { permutations } from "../../__tests__/permutations";
 import { keptBeforeReload, reloadWith } from "../../__tests__/reloaded-write";
@@ -1392,7 +1393,7 @@ test("the reader's own Ask back keeps the row under Waiting on you, unscrolled, 
     await user.paste("Ship what, exactly?");
     // Ask back is the card's menu's; the split button's action then reads Ask back.
     await user.click(within(card).getByRole("button", { name: "More actions" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Ask back" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Ask back b" }));
     const askBack = within(card).getByRole("button", { name: "Ask back" });
     act(() => {
       askBack.focus();
@@ -1966,7 +1967,7 @@ test.each([false, true])(
       await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
       // Decline to answer is the card's menu's.
       await user.click(card.getByRole("button", { name: "More actions" }));
-      await user.click(await screen.findByRole("menuitem", { name: "Decline to answer" }));
+      await user.click(await screen.findByRole("menuitem", { name: "Decline to answer n" }));
       const dialog = screen.getByRole("dialog", { name: "Decline to answer" });
       const note = within(dialog).getByLabelText("Note (optional)");
       await user.type(note, "Not mine to decide.");
@@ -2042,7 +2043,7 @@ test("a later refused Retry of an older question back does not inherit an Answer
     await user.paste("Which shipment?");
     // Ask back is the card's menu's; the split button's action then reads Ask back.
     await user.click(card.getByRole("button", { name: "More actions" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Ask back" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Ask back b" }));
     await user.click(card.getByRole("button", { name: "Ask back" }));
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
     await act(async () => {
@@ -2053,7 +2054,7 @@ test("a later refused Retry of an older question back does not inherit an Answer
     expect(alert).toHaveTextContent("Could not send your clarification.");
     // Answer instead is the card's menu's; the split button's action then reads Answer again.
     await user.click(card.getByRole("button", { name: "More actions" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Answer instead" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Answer instead Esc" }));
     await user.click(card.getByRole("radio", { name: "Ship" }));
     await user.click(card.getByRole("button", { name: "Answer" }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
@@ -3663,9 +3664,13 @@ async function openFilterFields(user: UserEvent): Promise<void> {
   if (filter.getAttribute("aria-expanded") !== "true") await user.click(filter);
 }
 
+/** The assignee filter's trigger, whatever its selection reads. Its name is "Filter by" and the
+ *  words it shows (WCAG 2.5.3, Label in Name), for every selection a caller reads it at. */
 async function filterTrigger(user: UserEvent): Promise<HTMLElement> {
   await openFilterFields(user);
-  return screen.getByRole("button", { name: "Filter by assignee" });
+  const trigger = screen.getByRole("button", { name: /^Filter by Assignee · / });
+  expect(trigger).toHaveAccessibleName(`Filter by ${trigger.textContent}`);
+  return trigger;
 }
 
 /** Opens the assignee filter if it is shut and toggles one of its rows. The popover is portalled
@@ -3870,14 +3875,14 @@ async function openAssignee(user: UserEvent): Promise<HTMLElement> {
   return trigger;
 }
 
-/** Each row of the assignee control's own listbox, as its whole text: the tick, the label, then
- *  the muted detail the reader's own row carries. Read from that listbox rather than from the
- *  screen, because every open ask's card carries a people picker of its own. */
-async function assigneeOptionTexts(): Promise<string[]> {
+/** The assignee control's rows, read from its own listbox rather than from the screen, because
+ *  every open ask's card carries a people picker of its own: each row's value, in order
+ *  (`valuedRows`), the name each row is read out as (`optionNames`: its label, then how many rows
+ *  it holds, the reader's own row saying so first), and the values that are picked. */
+async function assigneeRows(): Promise<{ names: string[]; picked: string[]; values: string[] }> {
   const listbox = await screen.findByRole("listbox", { name: "Assignee options" });
-  return within(listbox)
-    .getAllByRole("option")
-    .map((option) => option.textContent ?? "");
+  const { picked, rows } = valuedRows(listbox);
+  return { names: optionNames(listbox), picked, values: rows.map(([value]) => value ?? "") };
 }
 
 test("the assignee control's trigger counts a selection of several rather than naming one", async () => {
@@ -3934,14 +3939,22 @@ test("the assignee options list Unassigned first, then the logins, and detail th
   try {
     await screen.findByText("Bob's question?");
     await openAssignee(user);
-    // The detail runs into the label in `textContent`: each row ends with how many rows that
-    // value holds, counted under the other four fields' filters, and the reader's own says so
-    // first. Unassigned reads 0: the two rows nobody holds or was handed fall to their project's
-    // default assignee (`FIXTURE_PROJECT_DEFAULT`), as the server's third step puts them.
-    expect(await assigneeOptionTexts()).toEqual(["Unassigned0", "aliceyou · 1", "bob1"]);
+    // Each row is named by how many rows that value holds, counted under the other four fields'
+    // filters, and the reader's own says so first. Unassigned reads 0: the two rows nobody holds
+    // or was handed fall to their project's default assignee (`FIXTURE_PROJECT_DEFAULT`), as the
+    // server's third step puts them.
+    expect(await assigneeRows()).toEqual({
+      names: ["Unassigned, 0 rows", "alice, you, 1 rows", "bob, 1 rows"],
+      picked: [],
+      values: ["unassigned", "alice", "bob"],
+    });
 
     await user.type(screen.getByRole("combobox", { name: "Search people" }), "unas");
-    expect(await assigneeOptionTexts()).toEqual(["Unassigned0"]);
+    expect(await assigneeRows()).toEqual({
+      names: ["Unassigned, 0 rows"],
+      picked: [],
+      values: ["unassigned"],
+    });
   } finally {
     unmount();
     listUsers.mockRestore();
@@ -3965,7 +3978,11 @@ test("text typed that hides a row leaves that row counted in the Filter panel", 
     await user.type(screen.getByRole("searchbox", { name: "Search asks" }), "Bob");
     await waitFor(() => expect(rowIds()).toEqual(["ask-bob"]));
     await openAssignee(user);
-    expect(await assigneeOptionTexts()).toEqual(["Unassigned0", "aliceyou · 1", "bob1"]);
+    expect(await assigneeRows()).toEqual({
+      names: ["Unassigned, 0 rows", "alice, you, 1 rows", "bob, 1 rows"],
+      picked: [],
+      values: ["unassigned", "alice", "bob"],
+    });
   } finally {
     unmount();
     listUsers.mockRestore();
@@ -3975,11 +3992,14 @@ test("text typed that hides a row leaves that row counted in the Filter panel", 
 });
 
 /** Each row of one filter field's own listbox (`label`, as `DIMENSION_LABELS` names it), by the
- *  name it is read out as (`optionNames`). Escape closes the list again, so the next read opens
- *  its own. */
+ *  name it is read out as (`optionNames`). A field's trigger is named "Filter by" and its label,
+ *  and the assignee's "Filter by" and the words it shows, which start with its label. Escape
+ *  closes the list again, so the next read opens its own. */
 async function fieldOptionNames(user: UserEvent, label: string): Promise<string[]> {
   await openFilterFields(user);
-  await user.click(screen.getByRole("button", { name: `Filter by ${label.toLowerCase()}` }));
+  await user.click(
+    screen.getByRole("button", { name: new RegExp(`^Filter by ${label}(?: · |$)`, "i") })
+  );
   const names = optionNames(await screen.findByRole("listbox", { name: `${label} options` }));
   await user.keyboard("{Escape}");
   return names;
@@ -4150,7 +4170,11 @@ test("a failed people read says so and leaves the assignee filter working from t
     await openAssignee(user);
     await screen.findByText("Could not load the people list.");
     // What the address filters by is still there to see and to switch off.
-    expect(await assigneeOptionTexts()).toEqual(["Unassigned0", "✓carol@example.com0"]);
+    expect(await assigneeRows()).toEqual({
+      names: ["Unassigned, 0 rows", "carol@example.com, 0 rows"],
+      picked: ["carol@example.com"],
+      values: ["unassigned", "carol@example.com"],
+    });
 
     const listbox = await screen.findByRole("listbox", { name: "Assignee options" });
     await user.click(within(listbox).getByRole("option", { name: /carol/ }));
@@ -4175,12 +4199,16 @@ test("a selected person the people list does not hold is still a row of the assi
   try {
     await screen.findByText("Nothing matches this filter");
     await openAssignee(user);
-    expect(await assigneeOptionTexts()).toEqual([
-      "Unassigned0",
-      "aliceyou · 1",
-      "bob1",
-      "✓carol@example.com0",
-    ]);
+    expect(await assigneeRows()).toEqual({
+      names: [
+        "Unassigned, 0 rows",
+        "alice, you, 1 rows",
+        "bob, 1 rows",
+        "carol@example.com, 0 rows",
+      ],
+      picked: ["carol@example.com"],
+      values: ["unassigned", "alice", "bob", "carol@example.com"],
+    });
   } finally {
     unmount();
     listUsers.mockRestore();
@@ -5836,7 +5864,7 @@ test("a row's Snooze that lands while the reads are held names its row until a r
 
     const card = screen.getByTestId("ask-ask-b");
     await user.click(within(card).getByRole("button", { name: "More actions" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Decline to answer" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Decline to answer n" }));
     const dialog = screen.getByRole("dialog", { name: "Decline to answer" });
     await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
     await waitFor(() => expect(declineAsk).toHaveBeenCalledTimes(1));
@@ -12183,7 +12211,7 @@ test("a decline from the column's card keeps its row while it is out after the s
     const pane = await screen.findByTestId("inbox-pane");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
     await user.click(await within(pane).findByRole("button", { name: "More actions" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Decline to answer" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Decline to answer n" }));
     const dialog = screen.getByRole("dialog", { name: "Decline to answer" });
     await user.type(within(dialog).getByLabelText("Note (optional)"), "Not mine to say.");
     await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
@@ -12214,7 +12242,7 @@ test("a decline from the column's card keeps its row while it is out after the s
     const card = screen.getByTestId("inbox-pane");
     expect(within(card).getByRole("alert")).toHaveTextContent("This ask is closed.");
     await user.click(within(card).getByRole("button", { name: "More actions" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Decline to answer" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Decline to answer n" }));
     const again = screen.getByRole("dialog", { name: "Decline to answer" });
     expect(within(again).getByRole("alert")).toHaveTextContent("This ask is closed.");
     expect(within(again).getByLabelText<HTMLTextAreaElement>("Note (optional)").value).toBe(

@@ -55,7 +55,7 @@ import {
   card,
   dangerText,
   disclosureButtonText,
-  focusVisibleRing,
+  keyboardFocusRing,
   linkHoverText,
   linkText,
   secondaryButtonBorder,
@@ -539,7 +539,7 @@ function lastPathSegment(dir: string): string {
  *  sentence, so it keeps its line box (`dispatch-inline-link`, `styles.css`) rather than taking
  *  the 44 px touch floor below 1280 px where a pointer of the device is coarse. The floor would
  *  make every row on a phone a line taller. The link's padding reaches the hit size instead. */
-const machineLink = `dispatch-inline-link rounded underline outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
+const machineLink = `dispatch-inline-link rounded underline ${keyboardFocusRing} ${linkText} ${linkHoverText}`;
 
 /**
  * One session's row. Its groups, in this order: Who (the select box, the name that opens the row,
@@ -641,7 +641,7 @@ function AgentRow({
 
   return (
     <article
-      className={`rounded-xl border outline-none focus-visible:ring-2 ${card} ${borderDefault} ${focusVisibleRing}`}
+      className={`rounded-xl border ${card} ${borderDefault} ${keyboardFocusRing}`}
       data-agent-row={agent.session_id}
       data-agent-section={section}
       // The issue picker renders only while this row is not answering a message, and a collapsed

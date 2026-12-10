@@ -283,7 +283,7 @@ function UnassignedRow({
               onSave={(ids) => void write.submit({ ids, mode: "explicit" })}
               saving={false}
               selected={[]}
-              triggerAriaLabel={`Attach ${issue.key} to components`}
+              triggerAriaLabel={`Attach to… components for ${issue.key}`}
             >
               Attach to…
             </ComponentPicker>
@@ -420,7 +420,7 @@ function RetiredRow({
             onSave={(ids) => void write.submit({ ids, mode: "explicit" })}
             saving={false}
             selected={live}
-            triggerAriaLabel={`Re-attach ${issue.key} to components`}
+            triggerAriaLabel={`Re-attach to… components for ${issue.key}`}
           >
             Re-attach to…
           </ComponentPicker>

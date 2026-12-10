@@ -17,7 +17,7 @@ import { focusOnDocument } from "../features/shell/roving";
 import { useMediaQuery } from "../features/shell/useDialog";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { afterFootPass, footPassNow, useFootInset } from "../hooks/useFootInset";
-import { card, dangerText, focusVisibleRing, textPrimaryOnCanvas } from "../theme/shell-classes";
+import { card, dangerText, keyboardFocusRing, textPrimaryOnCanvas } from "../theme/shell-classes";
 import { DOTS_GLYPH } from "./bar-look";
 import { CONTROL, type ControlSize } from "./control-names";
 import {
@@ -1430,8 +1430,8 @@ function DrawnBar({
       aria-label={label}
       className={
         phone === undefined
-          ? `fixed inset-x-2 top-14 z-30 mx-auto flex w-fit max-w-[calc(100vw-1rem)] flex-col gap-2 rounded-2xl border text-sm shadow-xl outline-none focus-visible:ring-2 sm:top-auto sm:bottom-4 ${BAR_BOX[size]} ${card} ${textPrimaryOnCanvas} ${focusVisibleRing}`
-          : `sticky top-0 z-30 flex h-11 min-w-0 shrink-0 items-center text-sm outline-none focus-visible:ring-2 ${phone.leading === undefined ? "gap-1" : ""} ${card} ${textPrimaryOnCanvas} ${focusVisibleRing}`
+          ? `fixed inset-x-2 top-14 z-30 mx-auto flex w-fit max-w-[calc(100vw-1rem)] flex-col gap-2 rounded-2xl border text-sm shadow-xl sm:top-auto sm:bottom-4 ${BAR_BOX[size]} ${card} ${textPrimaryOnCanvas} ${keyboardFocusRing}`
+          : `sticky top-0 z-30 flex h-11 min-w-0 shrink-0 items-center text-sm ${phone.leading === undefined ? "gap-1" : ""} ${card} ${textPrimaryOnCanvas} ${keyboardFocusRing}`
       }
       data-control={CONTROL.selectionBar}
       {...(phone === undefined ? undefined : { [BAR_AT_TOP]: "" })}

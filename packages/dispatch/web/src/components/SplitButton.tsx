@@ -58,6 +58,8 @@ const ON_PAGE = {
  *  with its host in hand, and why it cannot run now, which the item's tooltip says (inside
  *  `NoTooltips`, its description). */
 export interface SplitButtonItem {
+  /** The popup this action opens, forwarded to its menuitem. */
+  "aria-haspopup"?: "dialog";
   id: string;
   label: string;
   hotkey: string;
@@ -303,11 +305,10 @@ export function SplitButton({
                     <button
                       aria-describedby={described ? `${reasonId}-${item.id}` : undefined}
                       aria-disabled={item.refused !== undefined}
-                      // The key is drawn beside the label and told to a screen reader as the
-                      // item's shortcut, so the item's name is its label alone.
+                      aria-haspopup={item["aria-haspopup"]}
                       aria-keyshortcuts={item.hotkey === "Esc" ? "Escape" : item.hotkey}
-                      aria-label={item.label}
-                      className={`group flex min-h-11 w-full items-center justify-between gap-6 rounded-md px-2.5 text-left text-sm outline-none sm:min-h-9 ${tooltips ? `${textSecondaryOnSurface} ${menuItemActiveBg} ${menuItemRefusedText}` : ON_PAGE.item}`}
+                      aria-label={`${item.label} ${item.hotkey}`}
+                      className={`group flex min-h-11 w-full items-center justify-between gap-6 rounded-md px-2.5 text-left text-sm focus-visible:outline-hidden sm:min-h-9 ${tooltips ? `${textSecondaryOnSurface} ${menuItemActiveBg} ${menuItemRefusedText}` : ON_PAGE.item}`}
                       data-ask-menu-item={item.id}
                       key={item.id}
                       onClick={() => run(item)}
@@ -315,7 +316,7 @@ export function SplitButton({
                       title={tooltips ? item.refused : undefined}
                       type="button"
                     >
-                      <span {...wordsMark}>{item.label}</span>
+                      <span {...wordsMark}>{item.label}</span>{" "}
                       <kbd
                         className={`min-w-5 rounded px-1.5 py-0.5 text-center font-mono text-xs font-medium group-aria-disabled:opacity-50 ${tooltips ? kbdHint : ON_PAGE.key}`}
                       >

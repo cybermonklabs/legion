@@ -783,6 +783,7 @@ export function ApprovalChip({
             // approval is read, and a `disabled` button takes no focus, which then falls to the
             // body. Outside `NoTooltips` it draws in the header's second action's look
             // (`secondaryButton`).
+            aria-haspopup="dialog"
             aria-label={actionNames?.requestChanges}
             className={
               size === "compact"

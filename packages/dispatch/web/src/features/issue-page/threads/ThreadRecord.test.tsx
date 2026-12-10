@@ -732,7 +732,9 @@ describe("the new page's palette (R9, root R42)", () => {
       );
       await user.click(more);
       await user.click(
-        await within(document.body).findByRole("menuitem", { name: ASK_DECLINE_WORDS.decline })
+        await within(document.body).findByRole("menuitem", {
+          name: `${ASK_DECLINE_WORDS.decline} n`,
+        })
       );
       const dialog = await within(document.body).findByRole("dialog", {
         name: ASK_DECLINE_WORDS.decline,

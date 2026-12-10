@@ -2,7 +2,7 @@ import type { Row } from "@tanstack/react-table";
 import type { ReactNode } from "react";
 import { DataTableCells, type LineProps } from "../../components/DataTable";
 import { selectedCardBg } from "../../theme/classes";
-import { focusVisibleRing } from "../../theme/shell-classes";
+import { keyboardFocusRing } from "../../theme/shell-classes";
 
 /**
  * One row of the priorities table: the shared cells, and, while the table's order is the
@@ -31,7 +31,7 @@ export function TableBodyRow<Row_>({
   return (
     <tr
       aria-label={label}
-      className={`group align-top outline-none focus-visible:ring-2 ${focusVisibleRing} ${dragged ? selectedCardBg : ""}`}
+      className={`group align-top ${keyboardFocusRing} ${dragged ? selectedCardBg : ""}`}
       data-index={index}
       data-priority-group={row.getParentRow()?.id ?? "ungrouped"}
       data-priority-row={row.id}

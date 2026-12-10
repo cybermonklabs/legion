@@ -11,6 +11,7 @@ import {
   searchResponse,
 } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
+import { PICKER, PICKER_FIELD } from "../../components/control-names";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { refPickerTest as test } from "../refs/ref-picker-fixture";
 import { DocumentRefPicker } from "./DocumentRefPicker";
@@ -29,13 +30,14 @@ beforeAll(async () => {
 
 afterEach(cleanup);
 
-/** The editor as the host sees it: what it was handed to host the picker with, and each pick it
- *  was asked to write. */
+/** The editor as the host sees it: its field, what it was handed to host the picker with, and
+ *  each pick it was asked to write. */
 function fakeEditor() {
   const seen: { picker: EditorReferencePicker | null; insertions: ReferenceInsertion[] } = {
     insertions: [],
     picker: null,
   };
+  const field = document.createElement("div");
   const editor = {
     insertReference(insertion: ReferenceInsertion) {
       seen.insertions.push(insertion);
@@ -44,9 +46,29 @@ function fakeEditor() {
     setReferencePicker(picker: EditorReferencePicker | null) {
       seen.picker = picker;
     },
+    view: { dom: field },
   } as unknown as EditorHandle;
-  return { editor, seen };
+  return { editor, field, seen };
 }
+
+// The review layer's opener rows read the pickers a field names (`PICKER_FIELD`): the editor's
+// field names the reference picker while the picker is set on it, and none once the document
+// takes no edits.
+test("the editor's field names the reference picker while the picker is enabled", async () => {
+  const { editor, field } = fakeEditor();
+  const view = render(
+    <MemoryRouter>
+      <DocumentRefPicker editor={editor} enabled issueKey="CORE-1" />
+    </MemoryRouter>
+  );
+  expect(field.getAttribute(PICKER_FIELD)).toBe(PICKER.references);
+  view.rerender(
+    <MemoryRouter>
+      <DocumentRefPicker editor={editor} enabled={false} issueKey="CORE-1" />
+    </MemoryRouter>
+  );
+  expect(field.hasAttribute(PICKER_FIELD)).toBe(false);
+});
 
 // A document's links are marks: the address of one is the mark's, never characters of the text
 // the editor reports, so a `](` the reader typed in it is only those two characters. A party
@@ -71,7 +93,7 @@ test("a party picked after a `](` typed in a document is its mention", async () 
     // One letter after the door, below what the search route takes, so the rows are the parties.
     const text = "[the plan](@p";
     act(() => seen.picker?.onCaret({ bottom: 20, left: 0, text, top: 10 }));
-    await screen.findByRole("option", { name: /^Planner\b/ });
+    await screen.findByRole("row", { name: /^Planner\b/ });
     act(() => {
       expect(seen.picker?.pressKey("Enter")).toBe(true);
     });

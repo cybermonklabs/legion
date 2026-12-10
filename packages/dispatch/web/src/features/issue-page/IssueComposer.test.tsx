@@ -1311,8 +1311,8 @@ test("the look keeps the hint and the targets off screen, and a picker row has n
 
   // user-event reads `[[` as one `[`, so `[[[[` types the `[[` door, which lists comments.
   await user.keyboard("[[[[relay");
-  const list = await within(composerBox()).findByRole("listbox", { name: BOX_PICKER_NAMES.label });
-  const row = await within(list).findByRole("option", { name: /The relay drops a reply/ });
+  const list = await within(composerBox()).findByRole("grid", { name: BOX_PICKER_NAMES.label });
+  const row = await within(list).findByRole("row", { name: /The relay drops a reply/ });
   const route = nodeRouteFromHref(hit.href);
   if (route === undefined) throw new Error("the hit names no address");
   // The row draws its detail line, and nothing in the list carries a title for it.
@@ -1327,10 +1327,10 @@ test("the look keeps the hint and the targets off screen, and a picker row has n
   await user.keyboard(" @Plan");
   await settleRefPickerSearch();
   expect(searchRead.mock.calls.map(([words]) => words)).not.toContain("Plan");
-  const parties = await within(composerBox()).findByRole("listbox", {
+  const parties = await within(composerBox()).findByRole("grid", {
     name: BOX_PICKER_NAMES.label,
   });
-  const session = await within(parties).findByRole("option", { name: /^Planner/ });
+  const session = await within(parties).findByRole("row", { name: /^Planner/ });
   expect(parties.querySelectorAll("[title]")).toHaveLength(0);
   expect(parties.querySelectorAll("svg title")).toHaveLength(0);
   expect(session).toHaveAccessibleDescription(PLANNER.id);
@@ -1362,10 +1362,10 @@ test("two sessions that share a title draw words on screen in the box's picker t
   // one landing outside a wait would update the box outside act, which fails the row.
   await settleRefPickerSearch();
   expect(searchRead.mock.calls.map(([words]) => words)).not.toContain("Plan");
-  const parties = await within(composerBox()).findByRole("listbox", {
+  const parties = await within(composerBox()).findByRole("grid", {
     name: BOX_PICKER_NAMES.label,
   });
-  const rows = await within(parties).findAllByRole("option", { name: /^Planner/ });
+  const rows = await within(parties).findAllByRole("row", { name: /^Planner/ });
   expect(rows).toHaveLength(2);
   // What the row draws on screen, and a line that describes it where that line is drawn too.
   const drawnWords = (element: Element): string => {
@@ -1421,7 +1421,7 @@ test("the box's picker names the image of a session nobody titled by the page's 
   act(() => client.setQueryData(["agents"], [plannerAgent()]));
   await user.click(writeField());
   await user.keyboard("@");
-  const parties = await within(composerBox()).findByRole("listbox", {
+  const parties = await within(composerBox()).findByRole("grid", {
     name: BOX_PICKER_NAMES.label,
   });
   const agent = await waitFor(() => {
@@ -1430,7 +1430,7 @@ test("the box's picker names the image of a session nobody titled by the page's 
     return found;
   });
   const image = agent.closest('[role="img"]');
-  const row = agent.closest('[role="option"]');
+  const row = agent.closest('[role="row"]');
   expect({
     drawn: row?.textContent ?? "",
     named: image?.getAttribute("aria-label"),
@@ -2909,8 +2909,7 @@ test("every string the box draws, in each of its states, is a word or sentence o
   ];
   page = renderPage();
   act(() => page.client.setQueryData(["agents"], [planner]));
-  const picker = () =>
-    within(composerBox()).findByRole("listbox", { name: BOX_PICKER_NAMES.label });
+  const picker = () => within(composerBox()).findByRole("grid", { name: BOX_PICKER_NAMES.label });
   const opened = async (door: string) => {
     await user.clear(writeField());
     await user.paste(door);

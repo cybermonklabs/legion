@@ -186,7 +186,7 @@ for (const box of boxes) {
       if (box !== "message") {
         await field.fill("- Parent\n- ");
         await field.pressSequentially("@zephyr");
-        await expect(refPicker(page).getByRole("option", { name: /^Zephyr bot/ })).toBeVisible();
+        await expect(refPicker(page).getByRole("row", { name: /^Zephyr bot/ })).toBeVisible();
         await field.press("Tab");
         const mention = `- Parent\n- [@${SESSION.title}](dispatch://agent/${SESSION.session_id})`;
         await expect(field).toHaveValue(box === "agent live composer" ? `${mention} ` : mention);

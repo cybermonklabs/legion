@@ -521,3 +521,35 @@ test("two page elements that write the same topProperty leave it at the higher b
     view.unmount();
   }
 });
+
+test("a shared topProperty follows the surviving compact publisher when its wrapper loses its box", () => {
+  const foot = window.innerHeight;
+  boxes = {
+    higher: { bottom: foot, top: foot - 240 },
+    lower: { bottom: foot, top: foot - 160 },
+  };
+  const view = render(
+    <>
+      <TopWriter active testid="higher" />
+      <TopWriter active testid="lower" />
+    </>
+  );
+  const property = () => document.documentElement.style.getPropertyValue(TEST_TOP_PROPERTY);
+  try {
+    expect(property()).toBe("240px");
+    boxes.higher = { bottom: 0, top: 0 };
+    window.dispatchEvent(new Event("resize"));
+    expect(property()).toBe("160px");
+    view.rerender(
+      <>
+        <TopWriter active={false} testid="higher" />
+        <TopWriter active testid="lower" />
+      </>
+    );
+    expect(property()).toBe("160px");
+    view.unmount();
+    expect(property()).toBe("");
+  } finally {
+    view.unmount();
+  }
+});

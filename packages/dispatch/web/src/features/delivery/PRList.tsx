@@ -265,9 +265,13 @@ function Deployed({
       {runId === null ? (
         label
       ) : (
-        // The list's way to a deploy's drill-down, which the chart offers only to a pointer.
+        // The list's way to a deploy's drill-down, which the chart offers only to a pointer. The
+        // cell's own word first, so the name contains the visible text and a voice user can press
+        // what they read (WCAG 2.5.3, axe's `label-content-name-mismatch`); the run's number says
+        // which deploy it opens.
         <button
-          aria-label={`Open deploy run #${runId}`}
+          aria-haspopup="dialog"
+          aria-label={`${row.deployedLabel}, open deploy run #${runId}`}
           className="underline"
           onClick={(event) => {
             event.stopPropagation();
@@ -654,7 +658,7 @@ function PRRow({
   return (
     <tr
       aria-selected={selected}
-      className={`cursor-pointer outline-none ${selected ? surfaceMutedBg : `${surfaceBg} ${surfaceMutedHoverBg}`}`}
+      className={`cursor-pointer focus-visible:outline-hidden ${selected ? surfaceMutedBg : `${surfaceBg} ${surfaceMutedHoverBg}`}`}
       data-index={index}
       data-pr-row={row.original.pr.id}
       onClick={() => onSelect(row.original.pr.id)}

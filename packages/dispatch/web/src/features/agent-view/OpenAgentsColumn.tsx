@@ -18,7 +18,7 @@ import { Link } from "react-router-dom";
 import { userAgentStateQuery } from "../../api/queries";
 import {
   backdrop50,
-  focusVisibleRing,
+  keyboardFocusRing,
   linkHoverText,
   linkText,
   railAccentHoverText,
@@ -56,7 +56,7 @@ import {
 } from "./workspace-width";
 
 const OPEN_AGENTS_ID = "open-agents-list";
-const BUTTON = `flex size-8 shrink-0 items-center justify-center rounded focus-visible:outline-none focus-visible:ring-2 ${railHoverBg} ${focusVisibleRing}`;
+const BUTTON = `flex size-8 shrink-0 items-center justify-center rounded ${railHoverBg} ${keyboardFocusRing}`;
 
 const sortableRowId = (sessionId: string) => `agent-row:${sessionId}`;
 
@@ -71,9 +71,7 @@ export function WorkspaceEmptyLine({
   return (
     <p
       className={
-        inColumn
-          ? `rounded px-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing}`
-          : "text-sm"
+        inColumn ? `rounded px-1 text-xs focus-visible:ring-inset ${keyboardFocusRing}` : "text-sm"
       }
       ref={ref}
       tabIndex={inColumn ? -1 : undefined}
@@ -147,7 +145,7 @@ function OpenAgentRow({
   return (
     <li
       aria-current={active ? "true" : undefined}
-      className={`flex min-w-0 flex-col rounded px-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${active ? railActiveBg : ""} ${isDragging ? "opacity-50" : ""}`}
+      className={`flex min-w-0 flex-col rounded px-1.5 focus-visible:ring-inset ${keyboardFocusRing} ${active ? railActiveBg : ""} ${isDragging ? "opacity-50" : ""}`}
       {...{ [OPEN_AGENT_ATTRIBUTE]: sessionId }}
       data-pane-assignment={pane}
       data-testid="open-agent-row"
@@ -174,6 +172,7 @@ function OpenAgentRow({
             <AgentName
               className="min-w-0 max-w-full"
               onNavigate={onNavigate}
+              palette="rail"
               sessionId={sessionId}
               storedTitle={undefined}
             />

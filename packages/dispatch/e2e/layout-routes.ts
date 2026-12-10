@@ -1,10 +1,10 @@
 /** The pages the layout layer reads against the layout rule: every reviewed page of
- *  `e2e/review-routes.ts`, the pages that list excludes only because a pixel comparison or a scan
- *  would not read them the same twice, two pages a reader's choice in this browser draws another
- *  way - the new issue page and the project's board - and the project page and its Architecture
- *  tab, which draw from the architecture source the stress layer syncs on the server. A route may
- *  also carry states - what the page draws once the reader has acted on it - each read at every
- *  width after the plain load.
+ *  `e2e/review-routes.ts` - the agent's live view and its picture and the project's Architecture
+ *  tab on the stress layer's own data, which this module names them for - two pages a reader's
+ *  choice in this browser draws another way - the new issue page and the project's board - and
+ *  the project page, which draws from the architecture source the stress layer syncs on the
+ *  server. A route may also carry states - what the page draws once the reader has acted on it -
+ *  each read at every width after the plain load.
  *
  *  `e2e/layout-rule.stub.e2e.ts` reads them all, against a recording of their HTTP answers and of
  *  the document and live sockets they draw from (`e2e/layout-sockets.ts`), on every pull request.
@@ -469,8 +469,16 @@ const additions: Readonly<
   "project-issues": { states: [twoRowsSelected, stressRowSearched] },
 };
 
+/** The reviewed entries this layer defines itself below, on the stress layer's own agent session,
+ *  picture and architecture source (`e2e/layout-seed.ts`) rather than on the data each entry's
+ *  `prepare` writes, so each name stays one route here. */
+const STRESS_DEFINED: readonly string[] = ["agent-artifact", "agent-live", "project-architecture"];
+
 const reviewed: readonly LayoutRoute[] = reviewRoutes
-  .filter((route): route is ReviewedRoute => route.kind === "reviewed")
+  .filter(
+    (route): route is ReviewedRoute =>
+      route.kind === "reviewed" && !STRESS_DEFINED.includes(route.name)
+  )
   .map(({ name, path, pattern, ready }) => ({
     name,
     path,
@@ -490,6 +498,8 @@ const reviewed: readonly LayoutRoute[] = reviewRoutes
 export const layoutUnread: Readonly<Record<string, string>> = {
   credentials:
     "It draws InboxPage, the same component as / (the inbox entry of ROUTES, web/src/route-data.ts), which the inbox route reads.",
+  replies:
+    "It redirects to the Inbox's Reply rows (the replies entry of ROUTES, web/src/route-data.ts), which the inbox route reads.",
 };
 
 export const layoutRoutes: readonly LayoutRoute[] = [
@@ -554,8 +564,8 @@ export const layoutRoutes: readonly LayoutRoute[] = [
   },
   {
     name: "project-architecture",
-    // Excluded from the review table for want of a synced architecture source, which the
-    // stress layer syncs.
+    // The review table's entry opens it on the source its own `prepare` syncs; this reads it on
+    // the one the stress layer syncs.
     path: (seed) => `/projects/${seed.project}/architecture`,
     pattern: "/projects/:key/architecture",
     ready: (page) => [
@@ -565,9 +575,8 @@ export const layoutRoutes: readonly LayoutRoute[] = [
   {
     minElements: shortPage(45),
     name: "agent-live",
-    // Excluded from the review table because its frames land over a live socket and the view
-    // scrolls as they do, so no two shots match; a layout reading taken once the replayed turns
-    // are drawn reads the same boxes every time.
+    // The review table's entry opens it on the replay its own `prepare` publishes; this reads it
+    // once the stress layer's replayed turns are drawn, which reads the same boxes every time.
     path: (seed) => `/agents/${seed.agentSession}/live`,
     pattern: "/agents/:sessionId/live",
     ready: (page) => [
@@ -577,8 +586,8 @@ export const layoutRoutes: readonly LayoutRoute[] = [
   {
     minElements: shortPage(41),
     name: "agent-artifact",
-    // Excluded from the review table because its chrome is the issue-artifact page's; the
-    // layout rule reads that chrome around a picture, which no other route draws.
+    // The review table's entry opens it on the picture its own `prepare` uploads; the layout rule
+    // reads the same chrome around the stress layer's picture, whose long name no other route draws.
     path: (seed) => `/agents/${seed.agentSession}/artifacts/${seed.agentArtifactSlug}`,
     pattern: "/agents/:sessionId/artifacts/:slug",
     ready: (page) => [

@@ -36,7 +36,7 @@ describe("the context ring", () => {
     const user = userEvent.setup();
     const view = render(<Host usage={{ contextWindow: 200_000, tokens: 68_000 }} />);
     try {
-      const ring = screen.getByRole("button", { name: "Context window, 34 percent used" });
+      const ring = screen.getByRole("button", { name: "Context window, 34% of the window used" });
       expect(ring.getAttribute("aria-expanded")).toBe("false");
       expect(ring.getAttribute("title")).toBe("68,000 of 200,000 tokens");
       expect(screen.getByTestId("agent-context-share").textContent).toBe("34% of the window");
@@ -110,7 +110,9 @@ describe("the context ring", () => {
     const user = userEvent.setup();
     const view = render(<Host usage={{ contextWindow: 200_000, tokens: 184_210 }} />);
     try {
-      await user.click(screen.getByRole("button", { name: "Context window, 92 percent used" }));
+      await user.click(
+        screen.getByRole("button", { name: "Context window, 92% of the window used" })
+      );
       expect(screen.getByRole("dialog").textContent).toContain("This window is nearly full.");
     } finally {
       view.unmount();
@@ -119,7 +121,9 @@ describe("the context ring", () => {
     // The window below the threshold keeps the plain wording: 79 percent is not nearly full.
     const filling = render(<Host usage={{ contextWindow: 200_000, tokens: 158_000 }} />);
     try {
-      await user.click(screen.getByRole("button", { name: "Context window, 79 percent used" }));
+      await user.click(
+        screen.getByRole("button", { name: "Context window, 79% of the window used" })
+      );
       expect(screen.getByRole("dialog").textContent).not.toContain("This window is nearly full.");
     } finally {
       filling.unmount();

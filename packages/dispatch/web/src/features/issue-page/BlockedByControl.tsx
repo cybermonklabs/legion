@@ -171,7 +171,7 @@ export function BlockedByControl({
           <input
             aria-describedby="issue-blocked-by-help"
             aria-label={`Issues ${issue.key} waits on`}
-            className={`w-full rounded-[7px] border px-2 py-1 text-sm outline-none ${pageField}`}
+            className={`w-full rounded-[7px] border px-2 py-1 text-sm ${pageField}`}
             onChange={(event) => onDraft(event.target.value)}
             placeholder={`${issue.project}-12 ${issue.project}-13`}
             ref={input}

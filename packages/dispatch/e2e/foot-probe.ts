@@ -1,14 +1,16 @@
 /** The probe of the foot of the screen (dispatch://INFRA-4731). It reads what the check
  *  `c-foot-clear` says, clause by clause. Each read of the page is self-contained, with no
  *  closure over this module, so Playwright can send it to the page as it stands, and the names by
- *  which the hook marks the page arrive as its argument (`FOOT_NAMES`): `await
- *  page.evaluate(readFootEnds, FOOT_NAMES)`, `await page.evaluate(readFootElements)`,
- *  `await page.evaluate(readKeptRoom, FOOT_NAMES)`, `await page.evaluate(readRoomAtStart,
- *  FOOT_NAMES)`, `await page.evaluate(readSidewaysBox, { after, code, toBanner })` and `await
- *  page.evaluate(sampleFootRest, { ms: 2000, names: FOOT_NAMES })`. Each reads the page. Only
- *  four write anything: `readFootEnds` and `readSidewaysBox` set scroll positions,
- *  `readRoomAtStart` scrolls every element back to its start, and `watchRoomHeld` keeps a record
- *  of its own in the page (`window.__footRoomHeld`).
+ *  which the hook marks the page arrive as its argument (`FOOT_NAMES`). The two reads that clip a
+ *  box with the shared walk (`window.__dispatchBoxClip`) go through `evaluateWithBoxClip`
+ *  (`e2e/box-clip.ts`): `await evaluateWithBoxClip(page, readFootEnds, FOOT_NAMES)` and `await
+ *  evaluateWithBoxClip(page, readFootElements)`. The others use no walk and go through
+ *  `page.evaluate`: `await page.evaluate(readKeptRoom, FOOT_NAMES)`, `await
+ *  page.evaluate(readRoomAtStart, FOOT_NAMES)`, `await page.evaluate(readSidewaysBox, { after,
+ *  code, toBanner })` and `await page.evaluate(sampleFootRest, { ms: 2000, names: FOOT_NAMES })`.
+ *  Each reads the page. Only four write anything: `readFootEnds` and `readSidewaysBox` set scroll
+ *  positions, `readRoomAtStart` scrolls every element back to its start, and `watchRoomHeld`
+ *  keeps a record of its own in the page (`window.__footRoomHeld`).
  *
  *  The floats are Pending changes and the update banner, read by their accessible names, so a
  *  float with no box is left out. A "problem" is something a reader of the screen would see.
@@ -48,6 +50,7 @@ import {
   FOOT_LAYERS,
   MARK_ATTRIBUTE,
 } from "../web/src/hooks/useFootInset";
+import { type Edges, evaluateWithBoxClip } from "./box-clip";
 
 /** The names by which the hook marks the page (`web/src/hooks/useFootInset.ts`): the attribute of
  *  a scroller that holds end room, the custom property that holds that room, the attribute of
@@ -69,14 +72,6 @@ export const FOOT_NAMES: FootNames = {
   layers: FOOT_LAYERS.flatMap(({ property }) => (property === null ? [] : [property])),
   mark: MARK_ATTRIBUTE,
 };
-
-/** A box of the page, as `getBoundingClientRect` answers it, cut to its four edges. */
-interface Edges {
-  readonly top: number;
-  readonly bottom: number;
-  readonly left: number;
-  readonly right: number;
-}
 
 /** One scroller `readFootEnds` walked to its end: its name, its `data-testid` (null for the
  *  document, and for a scroller with none), the gap left to that end, its box as `[top, bottom]`,
@@ -209,6 +204,12 @@ declare global {
  * that clips, so the part it hides is read as a part a float can cover.
  */
 export async function readFootEnds(names: FootNames): Promise<FootEnds> {
+  const boxClip = window.__dispatchBoxClip;
+  if (boxClip === undefined) {
+    throw new Error(
+      "the clip walk is not installed: evaluate this read through evaluateWithBoxClip"
+    );
+  }
   const floatSelectors = [
     '[aria-label="Pending changes"]',
     '[aria-label="A new version is available"]',
@@ -318,103 +319,9 @@ export async function readFootEnds(names: FootNames): Promise<FootEnds> {
     const documentScrolls =
       html.scrollHeight > html.clientHeight + 1 ||
       document.querySelector(`[${names.documentScroll}]`) !== null;
-    // Cover: "an element fixed, or sticky with its top or bottom set, which the scroll does not
-    // move, and a scroller inside it, read at its own end, are not its own content, while the
-    // leaf elements of a box sticky only to the left or right, which moves with the block
-    // scroll, are". Whether the scroll leaves an element in place: it, or an element between it
-    // and `stop`, is fixed or sticky on the block axis. Each element is read once per reading:
-    // the walk below leaves out the content of each scroller inside the one it reads, so each
-    // element has one `stop`, the scroller it is read for.
-    const placed = new Map<Element, boolean>();
-    const heldInPlace = (element: Element | null, stop: Element): boolean => {
-      if (element === null || element === stop) return false;
-      const known = placed.get(element);
-      if (known !== undefined) return known;
-      const { bottom, position, top } = getComputedStyle(element);
-      const held =
-        position === "fixed" ||
-        (position === "sticky" && (top !== "auto" || bottom !== "auto")) ||
-        heldInPlace(element.parentElement, stop);
-      placed.set(element, held);
-      return held;
-    };
-    // Clip: "inside each box that clips it". A box clips an element where it lies on the
-    // element's chain of containing blocks: an element in flow is held by its parent, an absolute
-    // one by the nearest box that is positioned or holds a fixed one, and a fixed one by the
-    // nearest box that holds a fixed one (a transform of any kind, `perspective`, a filter or a
-    // backdrop filter, layout or paint containment by `contain` or a size `container-type`, or a
-    // `will-change` of one of those), else by the screen. Each box on that chain clips to its
-    // padding box on each axis where its overflow is not `visible`, but not a box whose `display`
-    // is inline or contents or a table's row or column, which takes no overflow, and not an SVG
-    // element. The root's overflow, and the body's where the root's is `visible`, is the
-    // screen's, which is read apart. `clipOf` answers the part of the screen that the boxes
-    // between an element and `stop` (null: the document) leave it, with no edge where none clips
-    // it. Each box is read once per reading, as in `heldInPlace`. `readFootElements` holds a copy
-    // of this walk, since a read in the page can import nothing, so the two change together; the
-    // copy has no `stop`, since it always reads up to the document.
-    const open: Edges = { top: -Infinity, bottom: Infinity, left: -Infinity, right: Infinity };
-    const cut = (a: Edges, b: Edges): Edges => ({
-      top: Math.max(a.top, b.top),
-      bottom: Math.min(a.bottom, b.bottom),
-      left: Math.max(a.left, b.left),
-      right: Math.min(a.right, b.right),
-    });
-    const rootStyle = getComputedStyle(document.documentElement);
-    const screenClips = new Set<Element>([document.documentElement]);
-    if (rootStyle.overflowX === "visible" && rootStyle.overflowY === "visible") {
-      screenClips.add(document.body);
-    }
-    const holdsFixed = (style: CSSStyleDeclaration) =>
-      [
-        style.transform,
-        style.translate,
-        style.rotate,
-        style.scale,
-        style.perspective,
-        style.filter,
-        style.backdropFilter,
-      ].some((value) => value !== "none") ||
-      /layout|paint|strict|content/.test(style.contain) ||
-      /size/.test(style.containerType) ||
-      /transform|translate|rotate|scale|perspective|filter/.test(style.willChange);
-    const rooms = new Map<Element, Edges>();
-    const roomIn = (box: Element, stop: Element | null): Edges => {
-      const known = rooms.get(box);
-      if (known !== undefined) return known;
-      const style = getComputedStyle(box);
-      let room = clipOf(box, stop);
-      if (
-        box instanceof HTMLElement &&
-        !screenClips.has(box) &&
-        !/^(inline|contents)$|^table-(row|column|header|footer)/.test(style.display)
-      ) {
-        const { left, top } = box.getBoundingClientRect();
-        const x = left + box.clientLeft;
-        const y = top + box.clientTop;
-        const clipsX = style.overflowX !== "visible";
-        const clipsY = style.overflowY !== "visible";
-        room = cut(room, {
-          top: clipsY ? y : -Infinity,
-          bottom: clipsY ? y + box.clientHeight : Infinity,
-          left: clipsX ? x : -Infinity,
-          right: clipsX ? x + box.clientWidth : Infinity,
-        });
-      }
-      rooms.set(box, room);
-      return room;
-    };
-    const clipOf = (element: Element, stop: Element | null): Edges => {
-      const { position } = getComputedStyle(element);
-      let holder = element.parentElement;
-      if (position === "absolute" || position === "fixed") {
-        while (holder !== null && holder !== stop) {
-          const style = getComputedStyle(holder);
-          if (holdsFixed(style) || (position === "absolute" && style.position !== "static")) break;
-          holder = holder.parentElement;
-        }
-      }
-      return holder === null || holder === stop ? open : roomIn(holder, stop);
-    };
+    // Shared clip and held-in-place walk (`e2e/box-clip.ts`), fresh per reading.
+    const { cut } = boxClip;
+    const { clipOf, heldInPlace } = boxClip.createWalk();
     const leftOut = new Set<Element>([...floatEls, ...inner]);
     const answers = [...(documentScrolls ? [html] : []), ...inner].map((scroller): FootScroller => {
       const isDocument = scroller === document.documentElement;
@@ -592,6 +499,12 @@ export async function readFootEnds(names: FootNames): Promise<FootEnds> {
  * passed over a control a float covered.
  */
 export async function readFootElements(): Promise<FootElements> {
+  const boxClip = window.__dispatchBoxClip;
+  if (boxClip === undefined) {
+    throw new Error(
+      "the clip walk is not installed: evaluate this read through evaluateWithBoxClip"
+    );
+  }
   const meets = (a: Edges, b: Edges) =>
     Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 &&
     Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
@@ -647,83 +560,8 @@ export async function readFootElements(): Promise<FootElements> {
     ) {
       problems.push("Pending changes meets the update banner");
     }
-    // Clip: "inside every box that clips the control". A box clips an element where it lies on
-    // the element's chain of containing blocks: an element in flow is held by its parent, an
-    // absolute one by the nearest box that is positioned or holds a fixed one, and a fixed one by
-    // the nearest box that holds a fixed one (a transform of any kind, `perspective`, a filter or
-    // a backdrop filter, layout or paint containment by `contain` or a size `container-type`, or
-    // a `will-change` of one of those), else by the screen. Each box on that chain clips to its
-    // padding box on each axis where its overflow is not `visible`, but not a box whose
-    // `display` is inline or contents or a table's row or column, which takes no overflow, and
-    // not an SVG element. The root's overflow, and the body's where the root's is `visible`, is
-    // the screen's, which is read apart. `clipOf` answers the part of the screen that the boxes
-    // between an element and the document leave it, with no edge where none clips it. Each box
-    // is read once per reading. This is the walk with which `readFootEnds` clips each leaf,
-    // written again here, since a read in the page can import nothing, but with no `stop`, since
-    // this copy always reads up to the document.
-    const open: Edges = { top: -Infinity, bottom: Infinity, left: -Infinity, right: Infinity };
-    const cut = (a: Edges, b: Edges): Edges => ({
-      top: Math.max(a.top, b.top),
-      bottom: Math.min(a.bottom, b.bottom),
-      left: Math.max(a.left, b.left),
-      right: Math.min(a.right, b.right),
-    });
-    const rootStyle = getComputedStyle(document.documentElement);
-    const screenClips = new Set<Element>([document.documentElement]);
-    if (rootStyle.overflowX === "visible" && rootStyle.overflowY === "visible") {
-      screenClips.add(document.body);
-    }
-    const holdsFixed = (style: CSSStyleDeclaration) =>
-      [
-        style.transform,
-        style.translate,
-        style.rotate,
-        style.scale,
-        style.perspective,
-        style.filter,
-        style.backdropFilter,
-      ].some((value) => value !== "none") ||
-      /layout|paint|strict|content/.test(style.contain) ||
-      /size/.test(style.containerType) ||
-      /transform|translate|rotate|scale|perspective|filter/.test(style.willChange);
-    const rooms = new Map<Element, Edges>();
-    const roomIn = (box: Element): Edges => {
-      const known = rooms.get(box);
-      if (known !== undefined) return known;
-      const style = getComputedStyle(box);
-      let room = clipOf(box);
-      if (
-        box instanceof HTMLElement &&
-        !screenClips.has(box) &&
-        !/^(inline|contents)$|^table-(row|column|header|footer)/.test(style.display)
-      ) {
-        const { left, top } = box.getBoundingClientRect();
-        const x = left + box.clientLeft;
-        const y = top + box.clientTop;
-        const clipsX = style.overflowX !== "visible";
-        const clipsY = style.overflowY !== "visible";
-        room = cut(room, {
-          top: clipsY ? y : -Infinity,
-          bottom: clipsY ? y + box.clientHeight : Infinity,
-          left: clipsX ? x : -Infinity,
-          right: clipsX ? x + box.clientWidth : Infinity,
-        });
-      }
-      rooms.set(box, room);
-      return room;
-    };
-    const clipOf = (element: Element): Edges => {
-      const { position } = getComputedStyle(element);
-      let holder = element.parentElement;
-      if (position === "absolute" || position === "fixed") {
-        while (holder !== null) {
-          const style = getComputedStyle(holder);
-          if (holdsFixed(style) || (position === "absolute" && style.position !== "static")) break;
-          holder = holder.parentElement;
-        }
-      }
-      return holder === null ? open : roomIn(holder);
-    };
+    // Shared clip walk (`e2e/box-clip.ts`), fresh per reading.
+    const { clipOf } = boxClip.createWalk();
     // "no float covers the centre of a control, read where that centre lies inside every box
     // that clips the control", read for every control of each float and each foot element on the
     // screen. A control of a scroller's content at its end is a leaf that `readFootEnds` reads,
@@ -737,7 +575,7 @@ export async function readFootElements(): Promise<FootElements> {
         const x = rect.left + rect.width / 2;
         const y = rect.top + rect.height / 2;
         if (y < 0 || y >= innerHeight || x < 0 || x >= innerWidth) continue;
-        const clip = clipOf(control);
+        const clip = clipOf(control, null);
         if (y < clip.top || y >= clip.bottom || x < clip.left || x >= clip.right) continue;
         const hit = document.elementFromPoint(x, y);
         if (hit && !(control === hit || control.contains(hit) || hit.contains(control))) {
@@ -1128,8 +966,8 @@ export async function expectFootClear(page: Page, message: string): Promise<Foot
     await expect
       .poll(
         async () => {
-          ends = await page.evaluate(readFootEnds, FOOT_NAMES);
-          const elements = await page.evaluate(readFootElements);
+          ends = await evaluateWithBoxClip(page, readFootEnds, FOOT_NAMES);
+          const elements = await evaluateWithBoxClip(page, readFootElements);
           problems = [...Object.values(ends.problems).flat(), ...elements.problems];
           return problems;
         },

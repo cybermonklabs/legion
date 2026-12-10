@@ -3,7 +3,7 @@ import { type ReactNode, useEffect, useId, useRef } from "react";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { selectedCardBg, textMutedOnCanvas } from "../theme/classes";
 import {
-  focusVisibleRing,
+  keyboardFocusRing,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../theme/shell-classes";
@@ -126,7 +126,7 @@ function Choice({
     >
       <input
         checked={chosen}
-        className={`size-4 shrink-0 outline-none focus-visible:ring-2 ${focusVisibleRing}`}
+        className={`size-4 shrink-0 ${keyboardFocusRing}`}
         name={group}
         onChange={choose}
         onClick={chosen ? pressChosen : undefined}

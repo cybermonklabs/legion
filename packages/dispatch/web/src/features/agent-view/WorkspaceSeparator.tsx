@@ -1,6 +1,6 @@
 import { type ReactNode, useRef } from "react";
 
-import { borderDefault, focusVisibleRing } from "../../theme/shell-classes";
+import { borderDefault, keyboardFocusRing } from "../../theme/shell-classes";
 import { useKeymap } from "../shell/keymap";
 import { WORKSPACE_WIDTH_STEP } from "./workspace-width";
 
@@ -55,7 +55,7 @@ export function WorkspaceSeparator({
       aria-valuemin={min}
       aria-valuenow={value}
       aria-valuetext={valueText}
-      className={`m-0 touch-none cursor-col-resize border-0 border-l focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing} ${className}`}
+      className={`m-0 touch-none cursor-col-resize border-0 border-l ${borderDefault} ${keyboardFocusRing} ${className}`}
       data-testid={id}
       onDoubleClick={onReset}
       onLostPointerCapture={() => {

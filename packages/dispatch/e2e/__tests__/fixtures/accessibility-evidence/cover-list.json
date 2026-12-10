@@ -1,0 +1,35 @@
+{
+  "config": {
+    "version": "1.64.1"
+  },
+  "suites": [
+    {
+      "title": "focus-not-obscured.e2e.ts",
+      "file": "focus-not-obscured.e2e.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "inbox hides no focused element under a fixed or sticky part",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "chromium",
+              "projectName": "chromium",
+              "results": [],
+              "status": "skipped"
+            }
+          ],
+          "id": "918ca35b4c1234deec5c-bb32b80acdc2dbd2ebe7",
+          "file": "focus-not-obscured.e2e.ts",
+          "line": 39,
+          "column": 3
+        }
+      ]
+    }
+  ]
+}

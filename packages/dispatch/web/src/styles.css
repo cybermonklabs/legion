@@ -717,9 +717,25 @@ html:has([data-issue-page]) {
   }
 }
 
+/* End padding supplies scroll range, not focus clearance. The fixed Selected issues bar
+   needs its whole observed band reserved for native document focus scrolling. */
+html {
+  scroll-padding-bottom: var(--selection-bar-top, 0px);
+}
+
+/* Native textarea focus can scroll its caret without using the control's scroll margin.
+   Reserve the observed Agents band on the document only while its list holds focus.
+   The broadcast composer's own controls are outside that list and keep the normal baseline. */
+html:has([data-agents-list]:focus-within) {
+  scroll-padding-bottom: max(var(--broadcast-foot-top, 0px), var(--selection-bar-top, 0px));
+}
+
 @media (width < 80rem) {
   html {
-    scroll-padding-bottom: 5rem;
+    scroll-padding-bottom: max(5rem, var(--selection-bar-top, 0px));
+  }
+  html:has([data-agents-list]:focus-within) {
+    scroll-padding-bottom: max(5rem, var(--broadcast-foot-top, 0px), var(--selection-bar-top, 0px));
   }
   /* The padding keeps what a scroll brings into view clear of the review sheet at the foot of
      the screen. The new issue page has no such sheet: its panel is Details, which opens over the
@@ -984,11 +1000,11 @@ html:has([data-issue-page]) {
    line, its form at most 40 px tall, its line 26 px, the height its own classes give it. There
    each button also takes back the display its own classes give it, which the floor's
    `inline-flex`, in no layer, would outrank: a kind's chip is hidden at 760 px and below until
-   the box holds the caret (`pageComposer.chip`). A menu or a dialog the box opens, and the
-   reference picker's list, keep the floor, as every box's do. */
+   the box holds the caret (`pageComposer.chip`). A menu, a dialog or a list the box opens, and
+   the reference picker's grid (`PickerGrid`), keep the floor, as every box's do. */
 html:has([data-issue-page])
   [data-issue-composer]
-  button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {
+  button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *):not([role="grid"] *) {
   min-width: 24px;
   min-height: 24px;
 }
@@ -996,7 +1012,9 @@ html:has([data-issue-page])
 @media (width < 80rem) and (any-pointer: coarse) {
   html:has([data-issue-page])
     [data-issue-composer]
-    button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {
+    button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *):not(
+      [role="grid"] *
+    ) {
     display: revert-layer;
   }
 

@@ -34,6 +34,7 @@ import {
   isMeaning,
   openFresh,
   openRefPicker,
+  pickerChoices,
   pickerRows,
   refPicker,
 } from "./ref-picker";
@@ -52,6 +53,7 @@ import {
   seedReferenceWorld,
 } from "./reference-surfaces";
 import { searchPath } from "./search";
+import { settledState, settledValue } from "./settled";
 import { expect, type Locator, test } from "./test";
 import { asUser, signIn } from "./users";
 import { NO_MATCH } from "./writing-boxes";
@@ -110,15 +112,15 @@ test("the three triggers select their own kinds and keyword search answers first
 
     const parties = await openRefPicker(field, "@");
     for (const label of [PERSON_LOGIN, SESSION_TITLE, ROLE_TOKEN]) {
-      await expect(parties.getByRole("option", { name: label }).first()).toBeVisible();
+      await expect(parties.getByRole("row", { name: label }).first()).toBeVisible();
     }
     expect((await pickerRows(parties)).every((row) => /^(People|Agents|Roles): /u.test(row))).toBe(
       true
     );
-    await expect(parties.getByRole("option", { name: COMPONENT_TITLE })).toHaveCount(0);
+    await expect(parties.getByRole("row", { name: COMPONENT_TITLE })).toHaveCount(0);
     await expect(parties.getByRole("group")).toHaveCount(0);
     await field.fill(`@${SESSION_TITLE}`);
-    await expect(parties.getByRole("option", { name: SESSION_TITLE }).first()).toBeVisible();
+    await expect(parties.getByRole("row", { name: SESSION_TITLE }).first()).toBeVisible();
     // An absence window: the pause tier fires MEANING_PAUSE_MS after the last keystroke, so a
     // search this door made is out well within twice that, and a read never made leaves nothing.
     await page.waitForTimeout(2 * MEANING_PAUSE_MS);
@@ -168,7 +170,7 @@ test("the three triggers select their own kinds and keyword search answers first
     // A node of another project, found through the search route and written as its address.
     await field.fill("");
     const other = await openRefPicker(field, "#Cross-project");
-    await other.getByRole("option", { name: world.other.title }).click();
+    await other.getByRole("row", { name: world.other.title }).click();
     await expect(field).toHaveValue(`dispatch://${world.other.key}`);
   } finally {
     await alice.close();
@@ -215,7 +217,7 @@ test("the picker shows keyword hits before meaning and ignores an abandoned answ
     await olderRequest;
     await keywordAnswer;
     // The whole search answers one row and is still held: the two drawn are the keyword half's.
-    await expect(list.getByRole("option")).toHaveCount(2);
+    await expect(pickerChoices(list)).toHaveCount(2);
     await expect(highlightedRow(list)).toContainText(target.title);
 
     const aborted = page.waitForEvent("requestfailed", {
@@ -223,14 +225,14 @@ test("the picker shows keyword hits before meaning and ignores an abandoned answ
     });
     await field.fill("[[release");
     await aborted;
-    await expect(list.getByRole("option").first()).toContainText(target.title);
+    await expect(pickerChoices(list).first()).toContainText(target.title);
     await expect(highlightedRow(list)).toContainText(target.title);
 
     later.resolve();
-    await expect(list.getByRole("option").first()).toContainText(other.title);
+    await expect(pickerChoices(list).first()).toContainText(other.title);
     await expect(highlightedRow(list)).toContainText(target.title);
     earlier.resolve();
-    await expect(list.getByRole("option")).toHaveCount(2);
+    await expect(pickerChoices(list)).toHaveCount(2);
     await field.press("Enter");
     await expect(field).toHaveValue(`dispatch://${target.key}`);
 
@@ -341,7 +343,7 @@ test("the arrows move, Enter and Tab take the row, and the pick lands at the car
     // matches words, not the first letters of one.
     await field.fill("");
     await field.pressSequentially("[the warm one](#cache");
-    await list.getByRole("option", { name: world.target.title }).click();
+    await list.getByRole("row", { name: world.target.title }).click();
     await expect(field).toHaveValue(`[the warm one](dispatch://${world.target.key}`);
   } finally {
     await alice.close();
@@ -473,7 +475,7 @@ test("spaces keep matching queries open, and Escape dismisses the current trigge
     await field.fill("");
     const empty = await openRefPicker(field, `[[${NO_MATCH}`);
     await expect(empty.getByTestId("ref-picker-empty")).toHaveText(REF_PICKER_WORDS.empty);
-    await expect(empty.getByRole("option")).toHaveCount(0);
+    await expect(pickerChoices(empty)).toHaveCount(0);
     await field.press("Enter");
     await expect(field).toHaveValue(`[[${NO_MATCH}\n`);
     await expect(list).toHaveCount(0);
@@ -730,7 +732,7 @@ test("in the live view, a held row cannot be taken: the list says it is loading 
     await field.fill("#cache more");
     await out;
     await expect(list).toContainText(REF_PICKER_WORDS.loading);
-    await expect(list.getByRole("option")).toHaveCount(0);
+    await expect(pickerChoices(list)).toHaveCount(0);
     await field.press("Tab");
     await expect(field).toBeFocused();
     await expect(field).toHaveValue("#cache more");
@@ -934,7 +936,18 @@ for (const trigger of ["@", "#", "[["] as const) {
     await page.keyboard.press("Enter");
     await page.keyboard.type(`${trigger}Keyboard`);
     const list = refPicker(page);
-    const rows = list.getByRole("option");
+    const rows = pickerChoices(list);
+    const seeded = new Map(
+      [...candidates.keys()].map(
+        (name) =>
+          [
+            name,
+            rows.filter({
+              has: page.getByText(name.slice(name.indexOf(": ") + 2), { exact: true }),
+            }),
+          ] as const
+      )
+    );
     // Require the exact candidate prefix, with only the complete host tail allowed after it.
     await expect
       .poll(async () => doorRowsFault(await pickerRows(list), expected, autosaved), {
@@ -944,10 +957,35 @@ for (const trigger of ["@", "#", "[["] as const) {
     await expect(rows.first()).toHaveAttribute("aria-selected", "true");
     await page.keyboard.press("ArrowDown");
     await expect(rows.nth(1)).toHaveAttribute("aria-selected", "true");
+    if (trigger === "[[") {
+      const holderName = (await pickerRows(list)).find((name) => candidates.has(name));
+      const holder = seeded.get(holderName ?? "");
+      if (holder === undefined) throw new Error("The picker lists no seeded document");
+      const parts = list.locator('[data-ref-kind="document-block"]');
+      await holder.getByRole("button", { name: "Blocks" }).click();
+      await expect(parts.first()).toBeVisible();
+      await expect(documentEditor(page)).toBeFocused();
+      await page.keyboard.press("ArrowLeft");
+      await expect(parts).toHaveCount(0);
+      for (const row of seeded.values()) await expect(row).toBeVisible();
+    }
     // The exact candidate prefix keeps the second row a candidate even if the host tail arrives later.
-    const selected = (await pickerRows(list))[1];
-    const picked = candidates.get(selected);
-    if (picked === undefined) throw new Error("The selected row was not a seeded reference");
+    const pickedName = (await pickerRows(list))[1];
+    const picked = candidates.get(pickedName);
+    const intended = seeded.get(pickedName);
+    if (picked === undefined || intended === undefined) {
+      throw new Error("The picker lists fewer than two seeded references");
+    }
+    const bound = await settledValue("the editor picker's row count", () => rows.count());
+    for (let moves = 0; moves < bound; moves++) {
+      const selected = await settledState("the editor picker's selected row", [
+        ["target", intended.and(highlightedRow(list))],
+        ["another row", highlightedRow(list)],
+      ]);
+      if (selected === "target") break;
+      await page.keyboard.press("ArrowDown");
+    }
+    await expect(intended).toHaveAttribute("aria-selected", "true");
     await page.keyboard.press("Enter");
     await expect(list).toHaveCount(0);
     await expect.poll(() => savedDocument(page, document), { timeout: 10_000 }).toContain(picked);
@@ -970,17 +1008,17 @@ test("a delivering comment picker omits non-routable sessions that the document 
     const page = await alice.newPage();
     await page.goto(`/issues/${world.host.key}/conversation`);
     const list = await openRefPicker(commentField(page), "@Route");
-    await expect(list.getByRole("option", { name: /^Route reachable\b/u })).toBeVisible();
-    await expect(list.getByRole("option", { name: /^Route (dotted|colon)\b/u })).toHaveCount(0);
+    await expect(list.getByRole("row", { name: /^Route reachable\b/u })).toBeVisible();
+    await expect(list.getByRole("row", { name: /^Route (dotted|colon)\b/u })).toHaveCount(0);
 
     await openSpec(page, world.host.key, ANCHOR);
     await placeCaret(page, "after", ANCHOR);
     await page.keyboard.press("Enter");
     await page.keyboard.type("@Route");
     const documentList = refPicker(page);
-    const dotted = documentList.getByRole("option", { name: /^Route dotted\b/u });
+    const dotted = documentList.getByRole("row", { name: /^Route dotted\b/u });
     await expect(dotted).toBeVisible();
-    await expect(documentList.getByRole("option", { name: /^Route colon\b/u })).toBeVisible();
+    await expect(documentList.getByRole("row", { name: /^Route colon\b/u })).toBeVisible();
     await dotted.click();
     await expect
       .poll(async () => (await getArtifactText(world.host.primary_artifact_id)).markdown)

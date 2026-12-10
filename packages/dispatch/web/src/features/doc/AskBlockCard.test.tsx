@@ -274,7 +274,7 @@ function renderCard({
      *  question back, whose text the action - now reading Ask back - sends. Returns the box. */
     async chooseAskBack() {
       await user.click(scoped.getByRole("button", { name: "More actions" }));
-      await user.click(await within(document.body).findByRole("menuitem", { name: "Ask back" }));
+      await user.click(await within(document.body).findByRole("menuitem", { name: "Ask back b" }));
       return scoped.getByLabelText("Your answer") as HTMLTextAreaElement;
     },
     /** The option rows of the record under the block, which a reply in the same footer - a

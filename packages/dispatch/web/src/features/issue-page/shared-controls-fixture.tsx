@@ -21,14 +21,17 @@ import {
   focusBorder,
   focusRing,
   groupFocusVisibleRing,
-  hasFocusVisibleRing,
   PAGE_COLORS,
   pageField,
   THEME_COLORS,
   THEME_TINTS,
 } from "../../theme/classes";
 import { COLOR_FAMILIES, isRawColorUtility } from "../../theme/raw-color-pattern";
-import { focusVisibleRing } from "../../theme/shell-classes";
+import {
+  focusVisibleRing,
+  hasKeyboardFocusRing,
+  keyboardFocusRing,
+} from "../../theme/shell-classes";
 import { ProofDocument } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
 import { DefinePopover } from "../inbox/DefinePopover";
@@ -100,25 +103,29 @@ export function holdsItsLine(element: Element): string[] {
     : held;
 }
 
-/** The variants under which a utility draws a focus indicator. */
+/** The variants under which a utility draws a focus indicator, `groupFocusVisibleRing`'s named
+ *  group (`group/focus-ring`) among them. */
 export const FOCUS_VARIANTS: readonly string[] = [
   "focus",
   "focus-visible",
   "group-focus-visible",
+  "group-focus-visible/focus-ring",
   "has-focus-visible",
 ];
 
 /** The focus indicators kept inside `NoTooltips`, token by token: `main`'s focus indicator - a
- *  focus rule, a ring or an outline drawn under a focus variant - and the page's field rule
- *  (`pageField`, the ink while the field holds the caret). Any other colour of a focus indicator
- *  there is an offender. */
+ *  focus rule, a ring or an outline drawn under a focus variant, `keyboardFocusRing` and
+ *  `hasKeyboardFocusRing` among them - and the page's field rule (`pageField`, the ink while the
+ *  field holds the caret), since the page's palette holds no focus colour and the application has
+ *  one focus indicator. Any other colour of a focus indicator there is an offender. */
 const KEPT_FOCUS_TOKENS: ReadonlySet<string> = new Set(
   [
     focusBorder,
     focusRing,
     focusVisibleRing,
     groupFocusVisibleRing,
-    hasFocusVisibleRing,
+    keyboardFocusRing,
+    hasKeyboardFocusRing,
     ...tokens(pageField).filter((token) => token.startsWith("focus:")),
   ].flatMap(tokens)
 );

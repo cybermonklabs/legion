@@ -78,10 +78,15 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
     await expect(header.getByRole("button", { name: "Unpin issue" })).toBeVisible();
     await focusThePage(page);
 
-    // l opens the labels popover - the listbox itself, not just its trigger.
+    // l opens the labels popover, not just its trigger: its search box takes the focus. CORE holds
+    // no label yet, so the popover's listbox holds no option and is empty, and the box names the
+    // popover's message, which stands above that listbox, as its description.
     await page.keyboard.press("l");
-    await expect(page.getByRole("listbox", { name: "Labels options" })).toBeVisible();
-    await expect(page.getByRole("combobox", { name: "Search or create label" })).toBeFocused();
+    const labelSearch = page.getByRole("combobox", { name: "Search or create label" });
+    await expect(labelSearch).toBeFocused();
+    await expect(labelSearch).toHaveAccessibleDescription("No labels yet.");
+    // The listbox is on the page, empty and so with no box, until Escape takes it away.
+    await expect(page.getByRole("listbox", { name: "Labels options" })).toBeAttached();
     await page.keyboard.press("Escape");
     await expect(page.getByRole("listbox", { name: "Labels options" })).toHaveCount(0);
     await focusThePage(page);

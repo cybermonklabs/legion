@@ -15,7 +15,7 @@ import {
 } from "../../theme/classes";
 import {
   borderDefault,
-  focusVisibleRing,
+  keyboardFocusRing,
   linkHoverText,
   linkText,
   surfaceBg,
@@ -59,7 +59,7 @@ export function IssueRow({
   return (
     <tr
       aria-label={`${issue.key} ${issue.title}`}
-      className={`group align-top outline-none focus-visible:ring-2 ${focusVisibleRing} ${changed ? selectedCardBg : ""}`}
+      className={`group align-top ${keyboardFocusRing} ${changed ? selectedCardBg : ""}`}
       data-index={index}
       data-issue-group={row.getParentRow()?.id ?? "ungrouped"}
       data-issue-row={issue.key}
@@ -148,24 +148,27 @@ export function GroupRow({
   const byStatus = issueStatuses
     .map((status) => [status, leafCounts.get(status) ?? 0] as const)
     .filter(([, count]) => count > 0);
+  const queue = Number.isFinite(next) ? ` · next in queue #${next}` : "";
   return (
     <DataTableGroupRow
       columns={columns}
       expanded={row.getIsExpanded()}
       heading={
         <>
-          {epicKey === undefined ? heading : null}
+          {epicKey === undefined ? <>{heading} </> : null}
           {continued ? (
-            <span className={`font-normal ${textMutedOnSurfaceMuted}`}>(continued)</span>
+            <>
+              <span className={`font-normal ${textMutedOnSurfaceMuted}`}>(continued)</span>{" "}
+            </>
           ) : null}
           <span className={`font-normal ${textMutedOnSurfaceMuted}`}>
             {count}
-            {Number.isFinite(next) ? ` · next in queue #${next}` : ""}
+            {queue}
           </span>
         </>
       }
       index={index}
-      label={`${row.getIsExpanded() ? "Collapse" : "Expand"} ${heading}, ${count}${continued ? ", continued" : ""}`}
+      label={`${row.getIsExpanded() ? "Collapse" : "Expand"} ${heading}, ${count}${queue}${continued ? ", continued" : ""}`}
       measure={measure}
       onToggle={row.getToggleExpandedHandler()}
       slot={
@@ -262,6 +265,7 @@ function EpicActions({
           return (
             <>
               <button
+                aria-haspopup="dialog"
                 className={`rounded px-2 py-1 text-left ${surfaceMutedHoverBg}`}
                 onClick={() => {
                   close();
@@ -311,6 +315,7 @@ function EpicActions({
                     </MultiSelect>
                   </div>
                   <button
+                    aria-haspopup="dialog"
                     className={`mx-2 my-1 rounded border px-2 py-1 text-sm disabled:opacity-40 ${borderDefault} ${surfaceMutedHoverBg}`}
                     disabled={target === ""}
                     onClick={() => {

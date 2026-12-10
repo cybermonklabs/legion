@@ -3,9 +3,9 @@ import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { backdrop40, primaryButtonDisabled } from "../../theme/classes";
 import {
+  borderedInputClasses,
   card,
   dangerText,
-  inputClasses,
   primaryButtonBg,
   primaryButtonEnabledHoverBg,
   secondaryButtonBorder,
@@ -78,7 +78,7 @@ export function NameVersionDialog({
           <label className={`block text-sm font-medium ${textSecondaryOnSurface}`}>
             What changed?
             <input
-              className={`mt-1 block w-full rounded-lg border px-2 py-1.5 text-sm font-normal outline-none ${inputClasses(false)}`}
+              className={`mt-1 block w-full rounded-lg px-2 py-1.5 text-sm font-normal ${borderedInputClasses(false)}`}
               disabled={saving}
               onChange={(event) => setSummary(event.target.value)}
               onKeyDown={handleInputKeyDown}

@@ -311,11 +311,21 @@ export function startCheck(
 
 const loopbackHosts = ["127.0.0.1", "localhost", "[::1]", "::1"];
 
+/** Credentials, and a port, before an empty host. libpq reads an empty host as its default
+ *  socket, and `socketUrl` (`e2e/harness-postgres.ts`) writes the native provider's URL that way,
+ *  credentials and all, with its socket directory in `host`; the URL parser refuses credentials
+ *  or a port with no host. They name no host, so they are dropped before the parse; the
+ *  credentials run to the first `@`, as libpq reads them (`splitDatabaseUrl`, `e2e/pg-url.ts`). */
+const beforeEmptyHost = /^(postgres(?:ql)?:\/\/)(?:[^/?@]*@)?(?::\d*)?(?=[/?]|$)/;
+
 /** Why `raw` may not be the database this command truncates, or undefined when it names this
  *  machine: every host libpq would connect to is a loopback name or address or a Unix socket
- *  directory. The host is the `host` query parameter when the URL has one, as for libpq, else the
- *  URL's own (percent-decoded, so `%2Fvar%2Frun%2Fpostgresql` is a socket directory); an empty
- *  one is libpq's default socket. A key=value string is not a URL and is refused.
+ *  directory. The hosts are the URL's `host` query parameters when it has any, as for libpq, else
+ *  the URL's own (percent-decoded, so `%2Fvar%2Frun%2Fpostgresql` is a socket directory); an empty
+ *  one is libpq's default socket, whatever credentials or port stand before it. libpq connects to
+ *  the last of repeated `host` parameters, and every one of them is held to the rule, so no order
+ *  of them names a remote host this check passes. A key=value string is not a URL and is refused.
+ *  A refusal names hosts alone, never the credentials.
  *
  *  This check is the command's early refusal, not its boundary. It reads the URL with the URL
  *  parser, not libpq's; what it misses is closed by ORDER: the Dispatch server's own pgx check
@@ -325,8 +335,9 @@ const loopbackHosts = ["127.0.0.1", "localhost", "[::1]", "::1"];
 export function databaseUrlRefusal(raw: string): string | undefined {
   let named: string;
   try {
-    const url = new URL(raw);
-    named = url.searchParams.get("host") ?? decodeURIComponent(url.hostname);
+    const url = new URL(raw.replace(beforeEmptyHost, "$1"));
+    const hosts = url.searchParams.getAll("host");
+    named = hosts.length > 0 ? hosts.join(",") : decodeURIComponent(url.hostname);
   } catch {
     return "DATABASE_URL must be a single postgres:// URL naming a loopback host or a Unix socket: this command truncates it";
   }

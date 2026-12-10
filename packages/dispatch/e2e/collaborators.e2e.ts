@@ -190,7 +190,7 @@ test("the mention picker offers the issue's stopped roles and sends one as a rol
         `Roles: ${tokens.reviewer}`,
       ]);
     // A role no live agent holds says so under its token, beside the session that held it last.
-    const reviewer = list.getByRole("option", { name: tokens.reviewer });
+    const reviewer = list.getByRole("row", { name: tokens.reviewer });
     await expect(reviewer).toContainText("reviewer · not running");
     await expect(reviewer).toContainText(`Legion reviewer · ${issueKey}`);
 
@@ -495,7 +495,7 @@ test("a stopped role's mention is stored as a link to the role and fails at once
     const field = form.getByLabel("Comment");
     const list = await openRefPicker(field, "@");
     // The row says what a send to it does: nobody is told.
-    const implementer = list.getByRole("option", { name: tokens.implementer });
+    const implementer = list.getByRole("row", { name: tokens.implementer });
     await expect(implementer).toContainText("implementer · not running, not told");
     await implementer.click();
     await expect(field).toHaveValue(

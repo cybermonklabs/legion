@@ -67,7 +67,7 @@ test("a selectable keyword result appears within 400 ms of typing", async ({ bro
           selectors.push(`[id$=${JSON.stringify(`-${buildDispatchReference(target)}`)}]`);
         }
         expect(selectors.length).toBeGreaterThan(0);
-        const rows = list.getByRole("option").and(list.locator(selectors.join(",")));
+        const rows = list.getByRole("row").and(list.locator(selectors.join(",")));
         await expect(rows.first()).toBeVisible();
         samples.push(
           await field.evaluate((input) => performance.now() - Number(input.dataset.probeInput))

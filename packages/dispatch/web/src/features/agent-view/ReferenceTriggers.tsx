@@ -4,9 +4,11 @@ import {
   type Unstable_TriggerItem,
   type Unstable_TriggerMatcher,
   unstable_useTriggerPopoverScopeContext,
+  unstable_useTriggerPopoverTriggers,
 } from "@assistant-ui/react";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import {
+  type ComponentProps,
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
@@ -18,6 +20,7 @@ import {
   useState,
 } from "react";
 
+import { PickerGrid, PickerGridRow, PickerGridRows } from "../../components/PickerGrid";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { cardHoverBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
 import { card } from "../../theme/shell-classes";
@@ -122,7 +125,8 @@ function doorMatcher(door: RefPickerDoor, doors: RefObject<Doors>): Unstable_Tri
 }
 
 /** One row of the list: its kind's icon, its words, what it is or where it is under them, and
- *  the control that opens its parts where it holds any. */
+ *  the control that opens its parts where it holds any, as the shared picker grid's row
+ *  (`PickerGridRow`) draws a choice and its control. */
 function RefRow({
   index,
   item,
@@ -143,14 +147,15 @@ function RefRow({
     if (highlighted) element.current?.scrollIntoView?.({ block: "nearest" });
   }, [highlighted]);
   return (
-    // The item draws as a `div` rather than assistant-ui's own button, for the reason
+    // The item draws as the grid's row rather than assistant-ui's own button, for the reason
     // `RefPickerList`'s row is one: a row that holds parts carries the control that lists them,
-    // and a button inside a button is no button at all. The item's own props - its option role,
-    // its highlight and the click that takes it - land on the `div`. A session's row has the
-    // session's full id as its title, as `RefPickerList`'s does: its name can be the short form
-    // `session:<8>…`, which two sessions may share.
+    // in a cell of its own. The item's own props - the id the input's active descendant names,
+    // its highlight and the click that takes it - land on the row; the row's role is the grid's.
+    // A session's row has the session's full id as its title, as `RefPickerList`'s does: its
+    // name can be the short form `session:<8>…`, which two sessions may share.
     <ComposerPrimitive.Unstable_TriggerPopoverItem asChild index={index} item={item}>
-      <div
+      <PickerGridRow
+        action={row.parts === undefined ? undefined : <RefPartsControl picker={picker} row={row} />}
         aria-selected={highlighted}
         className={`flex min-h-11 w-full items-center gap-2 rounded-lg border px-3 py-2 text-left text-sm ${cardHoverBorder} ${
           highlighted ? `${selectedCardBg} ${selectedCardBorder}` : card
@@ -160,7 +165,6 @@ function RefRow({
         // its parts.
         onMouseDown={(event) => event.preventDefault()}
         ref={element}
-        role="option"
         tabIndex={-1}
         title={row.kind === "agent" ? row.agent?.sessionId : undefined}
       >
@@ -169,9 +173,8 @@ function RefRow({
           <RefRowLabel row={row} />
           <RefRowDetail className="self-stretch" row={row} />
         </span>
-        <RefPartsControl picker={picker} row={row} />
         <span className="sr-only"> {REF_PICKER_DEFAULT_WORDS.kinds[row.kind]}</span>
-      </div>
+      </PickerGridRow>
     </ComposerPrimitive.Unstable_TriggerPopoverItem>
   );
 }
@@ -242,6 +245,30 @@ function DoorBody({
   ]);
   if (!open) return null;
   return <RefPickerNotes picker={picker} />;
+}
+
+/**
+ * The door's popup, which assistant-ui's trigger popover draws through its child (`asChild`):
+ * the shared picker grid (`PickerGrid`), with the popover's id, name and active descendant. A
+ * shut popover draws its children with no element of its own, and so does this, so a shut door
+ * draws no empty box.
+ */
+function DoorGrid({ children, ...popover }: ComponentProps<typeof PickerGrid>): ReactNode {
+  const { open } = unstable_useTriggerPopoverScopeContext();
+  return open ? <PickerGrid {...popover}>{children}</PickerGrid> : children;
+}
+
+/**
+ * Whether `popup`, the popover the composer's input names in `aria-controls`, is a reference
+ * door's grid, by the popover each door's trigger registers with the composer's trigger root.
+ * The input's `aria-haspopup` says `grid` for it, and assistant-ui's `listbox` for the `/` list.
+ */
+export function useReferenceGridOpen(popup: string | undefined): boolean {
+  const triggers = unstable_useTriggerPopoverTriggers();
+  return (
+    popup !== undefined &&
+    REF_PICKER_TRIGGERS.some(({ chars }) => triggers.get(chars)?.resource.popoverId === popup)
+  );
 }
 
 /**
@@ -399,24 +426,27 @@ export function ReferenceTriggers({ keys }: { keys: RefObject<ReferenceKeys | nu
         <ComposerPrimitive.Unstable_TriggerPopover
           adapter={adapter}
           aria-label="References"
+          asChild
           char={chars}
           className={`absolute right-0 bottom-full left-0 z-10 mb-2 flex max-h-72 flex-col gap-1 overflow-y-auto rounded-lg border p-1 shadow-lg ${card}`}
           isLoading={picker.state === "loading"}
           key={chars}
           matcher={matchers[door]}
         >
-          <ComposerPrimitive.Unstable_TriggerPopover.Directive formatter={formatters[door]} />
-          <ComposerPrimitive.Unstable_TriggerPopoverItems className="contents">
-            {(shown) => refRows(shown, rows, picker)}
-          </ComposerPrimitive.Unstable_TriggerPopoverItems>
-          <DoorBody
-            door={door}
-            highlighted={highlighted}
-            onDismiss={onDismiss}
-            onQuery={onQuery}
-            picker={picker}
-            pickerQuery={opened?.door === door ? opened.query : undefined}
-          />
+          <DoorGrid>
+            <ComposerPrimitive.Unstable_TriggerPopover.Directive formatter={formatters[door]} />
+            <ComposerPrimitive.Unstable_TriggerPopoverItems asChild className="contents">
+              {(shown) => <PickerGridRows>{refRows(shown, rows, picker)}</PickerGridRows>}
+            </ComposerPrimitive.Unstable_TriggerPopoverItems>
+            <DoorBody
+              door={door}
+              highlighted={highlighted}
+              onDismiss={onDismiss}
+              onQuery={onQuery}
+              picker={picker}
+              pickerQuery={opened?.door === door ? opened.query : undefined}
+            />
+          </DoorGrid>
         </ComposerPrimitive.Unstable_TriggerPopover>
       ))}
     </>

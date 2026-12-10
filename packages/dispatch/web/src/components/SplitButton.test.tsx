@@ -53,7 +53,7 @@ test("the chevron opens the card's other actions in their groups, each item show
       groups={[
         [item("rewrite", "Rewrite", "r"), item("ask-back", "Ask back", "b")],
         [],
-        [item("define", "Define selected words", "d")],
+        [{ ...item("define", "Define selected words", "d"), "aria-haspopup": "dialog" }],
       ]}
     />
   );
@@ -68,11 +68,19 @@ test("the chevron opens the card's other actions in their groups, each item show
       [{ key: "d", label: "Define selected words" }],
     ]);
     const menu = screen.getByRole("menu", { name: "More actions" });
-    expect(
-      within(menu)
-        .getAllByRole("menuitem")
-        .map((entry) => entry.textContent)
-    ).toEqual(["Rewriter", "Ask backb", "Define selected wordsd"]);
+    for (const [label, key] of [
+      ["Rewrite", "r"],
+      ["Ask back", "b"],
+      ["Define selected words", "d"],
+    ] as const) {
+      const name = `${label} ${key}`;
+      const entry = within(menu).getByRole("menuitem", { name });
+      expect(entry).toHaveAttribute("aria-keyshortcuts", key);
+    }
+    expect(within(menu).getByRole("menuitem", { name: "Define selected words d" })).toHaveAttribute(
+      "aria-haspopup",
+      "dialog"
+    );
   } finally {
     view.unmount();
   }
@@ -92,7 +100,7 @@ test("the chevron opens the menu while the action is refused", async () => {
     expect(action).toHaveAttribute("aria-disabled", "true");
     expect(action).toHaveAccessibleDescription("Pick an option or write an answer.");
     await user.click(screen.getByRole("button", { name: "More actions" }));
-    expect(screen.getByRole("menuitem", { name: "Ask back" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Ask back b" })).toBeTruthy();
   } finally {
     view.unmount();
   }
@@ -101,7 +109,7 @@ test("the chevron opens the menu while the action is refused", async () => {
 // A host that divides its own words from an author's hands the split button its mark, which each
 // of its words carries on its own: the action, the action's hidden reason and each menu item's
 // label. A mark on a box of two reads them as one run: the action and its reason as "AnswerPick
-// an option", an item's label and its key as "Ask backb".
+// an option", an item's label and its key as "Ask back b".
 test("the host's mark is on the action, its hidden reason and each item's label, never on a box of two", async () => {
   const user = userEvent.setup();
   const reason = "Pick an option or write an answer.";
@@ -121,7 +129,7 @@ test("the host's mark is on the action, its hidden reason and each item's label,
       PAGE_CHROME_ATTRIBUTE
     );
     await user.click(screen.getByRole("button", { name: "More actions" }));
-    const askBack = screen.getByRole("menuitem", { name: "Ask back" });
+    const askBack = screen.getByRole("menuitem", { name: "Ask back b" });
     const label = within(askBack).getByText("Ask back");
     const hotkey = askBack.querySelector("kbd");
     expect(hotkey?.textContent).toBe("b");
@@ -162,7 +170,7 @@ test("an item's key runs it from the open menu, and a refused item runs on neith
   );
   try {
     await user.click(screen.getByRole("button", { name: "More actions" }));
-    const refused = screen.getByRole("menuitem", { name: "Define selected words" });
+    const refused = screen.getByRole("menuitem", { name: "Define selected words d" });
     expect(refused).toHaveAttribute("aria-disabled", "true");
     expect(refused).toHaveAttribute("title", "Select words");
     await user.keyboard("d");
@@ -191,7 +199,7 @@ test("inside NoTooltips a refused item is described by its reason and has no tit
     try {
       const chevron = screen.getByRole("button", { name: "More actions" });
       await user.click(chevron);
-      const refused = screen.getByRole("menuitem", { name: "Define selected words" });
+      const refused = screen.getByRole("menuitem", { name: "Define selected words d" });
       const describedBy = refused.getAttribute("aria-describedby");
       if (inside) {
         expect(chevron).not.toHaveAttribute("title");
@@ -236,7 +244,7 @@ test("Escape, Tab and an item that moves no focus each leave the focus on the ch
     expect(document.activeElement).toBe(chevron);
 
     await user.click(chevron);
-    await user.click(screen.getByRole("menuitem", { name: "Rewrite" }));
+    await user.click(screen.getByRole("menuitem", { name: "Rewrite r" }));
     expect(rewrite).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("menu")).toBeNull();
     expect(document.activeElement).toBe(chevron);

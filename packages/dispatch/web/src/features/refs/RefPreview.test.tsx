@@ -9,6 +9,7 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import type {
@@ -618,6 +619,89 @@ test("keyboard focus opens the card at once, scrolling under it repositions rath
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
   } finally {
     view.unmount();
+    getIssue.mockRestore();
+  }
+});
+
+test("a hover card closes when keyboard focus reaches an unrelated control", async () => {
+  const getIssue = mockIssues();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const view = render(
+    <Harness>
+      <button type="button">Continue</button>
+    </Harness>
+  );
+  try {
+    const first = screen.getByRole("link", { name: "first" });
+    // A hover-intent pointer: user-event's hover names no pointerType, which this site needs.
+    fireEvent.pointerOver(first, { pointerType: "mouse" });
+    act(() => jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS));
+    expect(screen.getByRole("tooltip")).toBeInTheDocument();
+    act(() => screen.getByRole("link", { name: "second" }).focus());
+    expect(screen.getByRole("tooltip")).toHaveTextContent("CORE-2");
+    // The still pointer can open another preview while keyboard focus remains on second.
+    fireEvent.pointerOver(first, { pointerType: "mouse" });
+    act(() => jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS));
+    expect(screen.getByRole("tooltip")).toHaveTextContent("CORE-1");
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Continue" })).toHaveFocus();
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    getIssue.mockRestore();
+  }
+});
+
+test("late preview growth and viewport resizing keep its focused anchor clear and oversized content scrollable", async () => {
+  const answer = Promise.withResolvers<IssueDetails>();
+  const getIssue = spyOn(api, "getIssue").mockReturnValue(answer.promise);
+  const sizes = installResizeObserver();
+  const view = render(<Harness />);
+  const anchor = screen.getByRole("link", { name: "first" });
+  let anchorTop = window.innerHeight - 140;
+  const anchorBox = spyOn(anchor, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(40, anchorTop, 100, 20)
+  );
+  try {
+    act(() => anchor.focus());
+    const card = screen.getByRole("tooltip");
+    let height = 80;
+    // The unit DOM has no layout. These getters model the natural and capped card heights.
+    const drawnHeight = () => Math.min(height, Number.parseFloat(card.style.maxHeight));
+    Object.defineProperties(card, {
+      clientHeight: { configurable: true, get: drawnHeight },
+      offsetHeight: { configurable: true, get: drawnHeight },
+      offsetWidth: { configurable: true, value: 320 },
+      scrollHeight: { configurable: true, get: () => height },
+    });
+    sizes.resize(card);
+    expect(Number.parseFloat(card.style.top)).toBeGreaterThan(anchorTop + 20);
+    height = 220;
+    await act(async () => answer.resolve(issues["CORE-1"] as IssueDetails));
+    sizes.resize(card);
+    expect(card).toHaveTextContent("Design decision");
+    expect(Number.parseFloat(card.style.top) + drawnHeight()).toBeLessThan(anchorTop);
+    height = window.innerHeight * 2;
+    sizes.resize(card);
+    expect(Number.parseFloat(card.style.top)).toBeGreaterThanOrEqual(8);
+    expect(Number.parseFloat(card.style.top) + drawnHeight()).toBeLessThan(anchorTop);
+    expect(height).toBeGreaterThan(drawnHeight());
+    // Reading the bounded card must not dismiss it as though its containing page scrolled.
+    fireEvent.wheel(card);
+    fireEvent.scroll(card);
+    expect(screen.getByRole("tooltip")).toBe(card);
+    anchorTop = 20;
+    fireEvent.resize(window);
+    expect(Number.parseFloat(card.style.top)).toBeGreaterThan(anchorTop + 20);
+    expect(Number.parseFloat(card.style.top) + drawnHeight()).toBeLessThanOrEqual(
+      window.innerHeight - 8
+    );
+    expect(anchor).toHaveFocus();
+  } finally {
+    view.unmount();
+    sizes.restore();
+    anchorBox.mockRestore();
     getIssue.mockRestore();
   }
 });

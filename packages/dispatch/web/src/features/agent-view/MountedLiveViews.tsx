@@ -1,4 +1,5 @@
 import {
+  type Active,
   type CollisionDetection,
   closestCorners,
   DndContext,
@@ -23,7 +24,7 @@ import {
 } from "react";
 
 import {
-  focusVisibleRing,
+  focusVisibleOutline,
   secondaryButtonCompact,
   workspaceDropTarget,
 } from "../../theme/shell-classes";
@@ -57,6 +58,10 @@ export function LiveViewRoute(): null {
 
 const EMPTY_RIGHT = "agent-pane-empty-right";
 const PANE_BUTTON = `${secondaryButtonCompact} px-2`;
+/** What every mark of a place a dragged row can be dropped on shares: a dashed rule over what is
+ *  there, centring the short line that says where the row opens, and taking no pointer. Each
+ *  mark adds its own wash. */
+const DROP_MARK = `pointer-events-none z-10 flex items-center justify-center rounded-lg border-2 border-dashed ${workspaceDropTarget.border}`;
 
 const paneCollision: CollisionDetection = (args) => {
   const hits = pointerWithin(args);
@@ -66,6 +71,18 @@ const paneCollision: CollisionDetection = (args) => {
   if (hits.length) return hits;
   return args.pointerCoordinates === null ? closestCorners(args) : [];
 };
+
+/** Whether the empty right drop zone is shown: the workspace is shown with no right pane, and the
+ *  row a drag holds is one whose session may open beside the left one. */
+function emptyRightShown(workspace: AgentWorkspace, active: Active | null): boolean {
+  const sessionId = active?.data.current?.sessionId;
+  return (
+    workspace.shown &&
+    typeof sessionId === "string" &&
+    workspace.right === null &&
+    workspace.besideUnavailable(sessionId) === undefined
+  );
+}
 
 function PaneControls({
   onClose,
@@ -132,66 +149,84 @@ function LivePane({
 }): ReactNode {
   const pane = workspace.paneOf(sessionId);
   const visible = pane !== undefined;
-  const { isOver, setNodeRef } = useDroppable({
+  const { active, isOver, setNodeRef } = useDroppable({
     disabled: !visible || compact,
     id: `agent-pane:${sessionId}`,
     data: { pane },
   });
+  // The grid cell the pane stands in, which its drop mark shares.
+  const cell = pane === undefined ? undefined : { gridColumn: pane === "left" ? 1 : 2, gridRow: 1 };
   return (
-    <section
-      aria-hidden={visible ? undefined : true}
-      aria-label={pane === undefined ? undefined : PANE_LABELS[pane]}
-      className={
-        visible
-          ? `flex min-h-0 min-w-0 flex-col rounded focus-visible:outline-none focus-visible:ring-2 ${focusVisibleRing} ${isOver ? `ring-2 ${workspaceDropTarget.ring}` : ""}`
-          : "invisible fixed inset-0"
-      }
-      data-active-pane={visible && workspace.active === pane ? "true" : undefined}
-      data-front={visible ? "true" : "false"}
-      data-session-id={sessionId}
-      data-testid="agent-live-view"
-      id={pane === undefined ? undefined : `agent-pane-${pane}`}
-      inert={!visible}
-      onFocusCapture={
-        visible && workspace.invalid === null ? () => workspace.select(sessionId) : undefined
-      }
-      ref={setNodeRef}
-      style={visible ? { gridColumn: pane === "left" ? 1 : 2, gridRow: 1 } : undefined}
-      tabIndex={visible ? -1 : undefined}
-      {...{ [PANE_ATTRIBUTE]: pane }}
-    >
-      <ErrorBoundary region="this live view" resetKey={sessionId}>
-        <Suspense fallback={null}>
-          <AgentConversationPage
-            front={visible}
-            paneControls={
-              pane !== undefined &&
-              workspace.invalid === null &&
-              (!compact || workspace.right !== null) ? (
-                <PaneControls
-                  onClose={onClose}
-                  pane={pane}
-                  sessionId={sessionId}
-                  workspace={workspace}
-                />
-              ) : undefined
-            }
-            sessionId={sessionId}
-          />
-        </Suspense>
-      </ErrorBoundary>
-    </section>
+    <>
+      <section
+        aria-hidden={visible ? undefined : true}
+        aria-label={pane === undefined ? undefined : PANE_LABELS[pane]}
+        // The area clips whatever is drawn past its edges, which the pane meets, and the pane's own
+        // children cover an inset ring (a `box-shadow`), so its focus is an outline inside its box,
+        // painted above the content in ordinary and in forced colours alike.
+        className={
+          visible
+            ? `flex min-h-0 min-w-0 flex-col rounded focus-visible:outline-2 focus-visible:-outline-offset-2 ${focusVisibleOutline}`
+            : "invisible fixed inset-0"
+        }
+        data-active-pane={visible && workspace.active === pane ? "true" : undefined}
+        data-front={visible ? "true" : "false"}
+        data-session-id={sessionId}
+        data-testid="agent-live-view"
+        id={pane === undefined ? undefined : `agent-pane-${pane}`}
+        inert={!visible}
+        onFocusCapture={
+          visible && workspace.invalid === null ? () => workspace.select(sessionId) : undefined
+        }
+        ref={setNodeRef}
+        style={cell}
+        tabIndex={visible ? -1 : undefined}
+        {...{ [PANE_ATTRIBUTE]: pane }}
+      >
+        <ErrorBoundary region="this live view" resetKey={sessionId}>
+          <Suspense fallback={null}>
+            <AgentConversationPage
+              front={visible}
+              paneControls={
+                pane !== undefined &&
+                workspace.invalid === null &&
+                (!compact || workspace.right !== null) ? (
+                  <PaneControls
+                    onClose={onClose}
+                    pane={pane}
+                    sessionId={sessionId}
+                    workspace={workspace}
+                  />
+                ) : undefined
+              }
+              sessionId={sessionId}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      </section>
+      {/* A drag over the pane draws its drop mark as an item of the pane's own grid cell, after
+          the pane: inside the pane's box, which the area's clip cannot cut, and over the pane's
+          content, which would cover a mark the pane drew as its own background or shadow. While
+          the empty right zone is shown, a pointer over the right half is the zone's alone
+          (`paneCollision`), so the left pane's mark covers the left half and meets the zone's
+          mark in the middle. */}
+      {pane !== undefined && isOver ? (
+        <div
+          aria-hidden="true"
+          className={`${DROP_MARK} min-h-0 min-w-0 overflow-hidden ${pane === "left" && emptyRightShown(workspace, active) ? "w-1/2 justify-self-start" : ""} ${workspaceDropTarget.over}`}
+          data-testid="agent-pane-drop-mark"
+          style={cell}
+        >
+          {`Drop to open in the ${PANE_LABELS[pane].toLowerCase()}`}
+        </div>
+      ) : null}
+    </>
   );
 }
 
 function EmptyRightDropZone({ workspace }: { workspace: AgentWorkspace }): ReactNode {
   const { active } = useDndContext();
-  const sessionId = active?.data.current?.sessionId;
-  const visible =
-    workspace.shown &&
-    typeof sessionId === "string" &&
-    workspace.right === null &&
-    workspace.besideUnavailable(sessionId) === undefined;
+  const visible = emptyRightShown(workspace, active);
   const { isOver, setNodeRef } = useDroppable({
     disabled: !visible,
     id: EMPTY_RIGHT,
@@ -201,7 +236,7 @@ function EmptyRightDropZone({ workspace }: { workspace: AgentWorkspace }): React
   return (
     <div
       aria-hidden="true"
-      className={`pointer-events-none absolute inset-y-0 right-0 z-10 flex w-1/2 items-center justify-center rounded-lg border-2 border-dashed ${workspaceDropTarget.border} ${isOver ? workspaceDropTarget.over : workspaceDropTarget.resting}`}
+      className={`${DROP_MARK} absolute inset-y-0 right-0 w-1/2 ${isOver ? workspaceDropTarget.over : workspaceDropTarget.resting}`}
       data-testid="agent-right-drop-zone"
       ref={setNodeRef}
     >

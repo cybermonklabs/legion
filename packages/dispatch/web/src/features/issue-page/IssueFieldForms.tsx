@@ -4,7 +4,7 @@ import type { IssueDetails } from "../../api/types";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { focusBorder, pageFailedText, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import {
-  focusVisibleRing,
+  keyboardFocusRing,
   pageInkText,
   pageLineBorder,
   pageMutedText,
@@ -107,7 +107,7 @@ export function FormActions({
     <>
       <button
         aria-disabled={saving || undefined}
-        className={`min-h-11 rounded border px-2 py-1 text-sm font-medium outline-none refused:cursor-not-allowed focus-visible:ring-2 md:min-h-8 ${ON_PAGE.save} ${focusVisibleRing}`}
+        className={`min-h-11 rounded border px-2 py-1 text-sm font-medium refused:cursor-not-allowed md:min-h-8 ${ON_PAGE.save} ${keyboardFocusRing}`}
         onClick={(event) => {
           // A submit button: Enter in a field of the form clicks it too, and a click whose
           // default is prevented submits nothing.
@@ -120,7 +120,7 @@ export function FormActions({
       </button>
       <button
         aria-disabled={waiting || undefined}
-        className={`min-h-11 rounded px-2 py-1 text-sm font-medium outline-none refused:cursor-not-allowed focus-visible:ring-2 md:min-h-8 ${ON_PAGE.cancel} ${focusVisibleRing}`}
+        className={`min-h-11 rounded px-2 py-1 text-sm font-medium refused:cursor-not-allowed md:min-h-8 ${ON_PAGE.cancel} ${keyboardFocusRing}`}
         onClick={() => {
           if (!waiting) cancel();
         }}
@@ -215,7 +215,7 @@ function RouteForm({
       </label>
       <input
         aria-describedby="issue-route-help"
-        className={`w-full min-w-0 rounded-sm border px-2 py-1 text-sm outline-none focus-visible:ring-2 ${ON_PAGE.box} ${focusVisibleRing}`}
+        className={`w-full min-w-0 rounded-sm border px-2 py-1 text-sm ${ON_PAGE.box} ${keyboardFocusRing}`}
         disabled={isClosed}
         id="issue-route"
         onChange={(event) => drafts.writeRoute(event.target.value)}
@@ -275,7 +275,7 @@ function ParentForm({
       </label>
       <input
         aria-describedby="issue-parent-help"
-        className={`w-full min-w-0 rounded-sm border px-2 py-1 text-sm outline-none focus-visible:ring-2 ${ON_PAGE.box} ${focusVisibleRing}`}
+        className={`w-full min-w-0 rounded-sm border px-2 py-1 text-sm ${ON_PAGE.box} ${keyboardFocusRing}`}
         disabled={isClosed}
         id="issue-parent"
         onChange={(event) => drafts.writeParent(event.target.value)}

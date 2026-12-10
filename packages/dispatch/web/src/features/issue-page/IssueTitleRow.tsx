@@ -3,7 +3,7 @@ import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } f
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { bgTransparent, borderStrongHover, focusBorder } from "../../theme/classes";
-import { borderTransparent, focusVisibleRing, pageInkText } from "../../theme/shell-classes";
+import { borderTransparent, keyboardFocusRing, pageInkText } from "../../theme/shell-classes";
 import type { IssueDrafts } from "../issue/useIssueDrafts";
 import { hearPresses } from "./focus-keeper";
 import { authorText } from "./page-structure";
@@ -242,7 +242,7 @@ export function IssueTitleRow({
         <button
           aria-describedby={headingId}
           aria-label={CONTROL_LABELS.edit_title}
-          className={`[grid-area:1/1] min-w-0 cursor-text rounded-md border outline-none focus-visible:ring-2 ${borderTransparent} ${borderStrongHover} ${focusVisibleRing}`}
+          className={`[grid-area:1/1] min-w-0 cursor-text rounded-md border ${borderTransparent} ${borderStrongHover} ${keyboardFocusRing}`}
           onClick={openEdit}
           ref={editButton}
           type="button"
@@ -254,7 +254,7 @@ export function IssueTitleRow({
         <textarea
           aria-describedby={drafts.titleError === null ? undefined : "issue-title-help"}
           aria-label="Issue title"
-          className={`${box} resize-none overflow-hidden outline-none ${borderTransparent} ${bgTransparent} ${borderStrongHover} ${focusBorder}`}
+          className={`${box} resize-none overflow-hidden ${borderTransparent} ${bgTransparent} ${borderStrongHover} ${focusBorder}`}
           disabled={isClosed}
           maxLength={ISSUE_TITLE_MAX}
           onBlur={(event) => {

@@ -60,7 +60,7 @@ import type { AgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { mentionOptions, stoppedRoleOptions } from "../refs/party-options";
-import { settleRefPickerSearch } from "../refs/ref-picker-fixture";
+import { pickerTestRows, settleRefPickerSearch } from "../refs/ref-picker-fixture";
 import { relativeTimeLabel } from "../refs/relative-time";
 import { recordedRoles, roleHolders } from "../refs/role-holders";
 import {
@@ -1697,7 +1697,7 @@ test("the mention picker shows a session's last activity as a relative timestamp
     const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
     await user.click(field);
     await user.paste("@");
-    const option = await screen.findByRole("option", { name: /^Planner\b/ });
+    const option = await screen.findByRole("row", { name: /^Planner\b/ });
     const seen = new Date(planner.last_seen);
     const shown = option.querySelector("time");
     expect(shown?.getAttribute("datetime")).toBe(seen.toISOString());
@@ -1722,9 +1722,9 @@ test("typing a session's folder finds it in the mention picker", async () => {
     await user.click(field);
     await user.paste("@/workspaces/worker");
     await settleRefPickerSearch();
-    const picker = await screen.findByTestId("ref-picker");
-    await waitFor(() => expect(within(picker).getAllByRole("option")).toHaveLength(1));
-    const [row] = within(picker).getAllByRole("option");
+    await screen.findByTestId("ref-picker");
+    await waitFor(() => expect(pickerTestRows()).toHaveLength(1));
+    const [row] = pickerTestRows();
     expect(row?.textContent).toContain("Worker");
     expect(row?.textContent).toContain("/workspaces/worker");
     expect(row?.querySelector("time")?.getAttribute("datetime")).toBe(
@@ -1781,7 +1781,7 @@ test("the Enter that confirms an input method's word picks no mention, and a pla
     const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
     await user.click(field);
     await user.paste("@");
-    await screen.findByRole("option", { name: /^Planner\b/ });
+    await screen.findByRole("row", { name: /^Planner\b/ });
 
     expect(
       pressAsInputMethod(field, "Enter", {
@@ -1951,7 +1951,7 @@ test("Enter in an ask option takes the picker's row, and adds an option once it 
     await user.click(label);
     await user.paste("@");
     await screen.findByTestId("ref-picker");
-    await screen.findByRole("option", { name: /^Planner\b/ });
+    await screen.findByRole("row", { name: /^Planner\b/ });
     // The row Enter takes with no arrow pressed is the first the list drew, the live agent:
     // this issue's collaborators name no person.
     await user.keyboard("{Enter}");
@@ -4956,7 +4956,7 @@ test("in the issue page's box, Ctrl+Enter with the reference picker open sends t
     expect(field.value).toBe("hello @zzz\n");
 
     await user.paste("@pla");
-    await screen.findByRole("option", { name: /^Planner\b/ });
+    await screen.findByRole("row", { name: /^Planner\b/ });
     await user.keyboard("{Control>}{Enter}{/Control}");
     await waitFor(() =>
       expect(createComment).toHaveBeenCalledWith(

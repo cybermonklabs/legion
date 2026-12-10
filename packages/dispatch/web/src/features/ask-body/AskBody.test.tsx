@@ -191,7 +191,7 @@ test("Ask back is the split button's menu item, and a question-shaped answer off
     await user.click(answer);
     expect(answer).toHaveFocus();
     await user.click(body.getByRole("button", { name: "More actions" }));
-    await user.click(await within(document.body).findByRole("menuitem", { name: "Ask back" }));
+    await user.click(await within(document.body).findByRole("menuitem", { name: "Ask back b" }));
     // The action reads Ask back, refusing with its reason while the box is empty, and the box
     // takes the focus.
     const box = body.getByRole("textbox", { name: "Your answer" });
@@ -311,8 +311,8 @@ test("an open question names whose turn it is only where it is not the reader's,
     expect(body.queryByRole("button", { name: "Decline to answer" })).toBe(null);
     await user.click(body.getByRole("button", { name: "More actions" }));
     const page = within(document.body);
-    expect(await page.findByRole("menuitem", { name: "Hand this question to…" })).toBeTruthy();
-    expect(page.getByRole("menuitem", { name: "Decline to answer" })).toBeTruthy();
+    expect(await page.findByRole("menuitem", { name: "Hand this question to… a" })).toBeTruthy();
+    expect(page.getByRole("menuitem", { name: "Decline to answer n" })).toBeTruthy();
   } finally {
     mine.unmount();
   }
@@ -568,15 +568,15 @@ test("the urgency word stands beside the kind where the caller sets it, and nowh
   }
 });
 
-/** The menu the split button of `body` opens: each group's items, by name. It closes the menu
- *  again. */
+/** The menu the split button of `body` opens: each group's visible labels, in order. It closes
+ *  the menu again. */
 async function menuOf(user: UserEvent, body: HTMLElement): Promise<string[][]> {
   await user.click(within(body).getByRole("button", { name: "More actions" }));
   const menu = await within(document.body).findByRole("menu", { name: "More actions" });
   const groups = Array.from(menu.querySelectorAll("[data-ask-menu] > div"), (group) =>
     Array.from(
       group.querySelectorAll<HTMLElement>("[role=menuitem]"),
-      (item) => item.getAttribute("aria-label") ?? ""
+      (item) => item.querySelector("span")?.textContent ?? ""
     )
   );
   await user.keyboard("{Escape}");
@@ -747,7 +747,7 @@ test("after a failed rewrite press, an ask read with a later rewrite shows that 
   try {
     const body = bodyOf(view.container);
     await user.click(within(body).getByRole("button", { name: "More actions" }));
-    await user.click(within(document.body).getByRole("menuitem", { name: "Rewrite" }));
+    await user.click(within(document.body).getByRole("menuitem", { name: "Rewrite r" }));
 
     const failed = await within(body).findByRole("button", { name: "Rewrite failed" });
     expect(failed.getAttribute("title")).toContain("Quota exceeded");

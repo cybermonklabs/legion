@@ -2099,12 +2099,37 @@ test("a grouped table counts each group in the plural its rows are called by", a
   expect(
     await screen.findByRole("button", { name: "Collapse INFRA controller, 2 priorities" })
   ).toBeDefined();
+  expect(
+    screen.getByRole("button", { name: "Collapse INFRA controller, 2 priorities" })
+  ).toHaveTextContent("INFRA controller 2 priorities");
   await user.click(screen.getByRole("tab", { name: "Active under no priority 2" }));
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
   await groupBy("Active under no priority", "Status");
   expect(
     await screen.findByRole("button", { name: "Collapse In progress, 2 issues" })
   ).toBeDefined();
+  expect(screen.getByRole("button", { name: "Collapse In progress, 2 issues" })).toHaveTextContent(
+    "In progress 2 issues"
+  );
+});
+
+test("a group continued from the page before keeps its marker and its count as separate words", async () => {
+  // 30 priorities of one owner at 25 rows a page: the owner's heading and 24 rows on the first
+  // page, and its last 6 rows under the heading drawn again, continued, on the second.
+  page(
+    body({
+      priorities: Array.from({ length: 30 }, (_, index) =>
+        priority(`p${String(index + 1).padStart(2, "0")}`)
+      ),
+    }),
+    [],
+    true,
+    { at: "/priorities?p.group=owner&p.size=25&p.page=2" }
+  );
+  const toggle = await screen.findByRole("button", {
+    name: "Collapse INFRA controller, 6 of 30 priorities, continued",
+  });
+  expect(toggle).toHaveTextContent("INFRA controller (continued) 6 of 30 priorities");
 });
 
 // INFRA-3135's review round 1, R10: the priorities table registered `x`, "Select or deselect the

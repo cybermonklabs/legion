@@ -34,7 +34,6 @@ import {
   bgTransparent,
   borderStrongHover,
   focusBorder,
-  hasFocusVisibleRing,
   statusPill,
   statusPillDot,
   surfaceMutedStrongBg,
@@ -49,7 +48,8 @@ import {
   calloutWarningText,
   card,
   dangerText,
-  focusVisibleRing,
+  hasKeyboardFocusRing,
+  keyboardFocusRing,
   secondaryButtonBorder,
   secondaryButtonDisabledText,
   secondaryButtonHoverBorder,
@@ -479,7 +479,7 @@ export function IssueHeader({
         <button
           aria-expanded={subscribersOpen}
           aria-label={subscribersCounted ? `Subscribers: ${subscriberList.length}` : "Subscribers"}
-          className={`inline-flex min-h-11 items-center rounded-full px-3 py-2 text-sm font-medium outline-none focus-visible:ring-2 md:min-h-8 md:py-1 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
+          className={`inline-flex min-h-11 items-center rounded-full px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${keyboardFocusRing}`}
           onClick={() => setSubscribersOpen((open) => !open)}
           type="button"
         >
@@ -497,8 +497,8 @@ export function IssueHeader({
           <button
             aria-controls={referencesPanelId}
             aria-expanded={referencesOpen}
-            aria-label={`Referenced by (${issue.referenced_by_count})`}
-            className={`inline-flex min-h-11 items-center rounded-full px-3 py-2 text-sm font-medium outline-none focus-visible:ring-2 md:min-h-8 md:py-1 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
+            aria-label={`Referenced by ${issue.referenced_by_count}`}
+            className={`inline-flex min-h-11 items-center rounded-full px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${keyboardFocusRing}`}
             onClick={() => setReferencesOpen((open) => !open)}
             type="button"
           >
@@ -593,7 +593,8 @@ export function IssueHeader({
         >
           <span>This issue is closed.</span>
           <button
-            aria-label="Reopen issue"
+            aria-haspopup="dialog"
+            aria-label={pendingStatus === "backlog" ? "Reopen issue — Reopening…" : "Reopen issue"}
             className={`min-h-11 rounded-lg px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
             // Held, not disabled, while a write of the header's fields or the rule's question is
             // out (`statusBusy`): the pressed Reopen keeps the keyboard focus, and a second press
@@ -627,7 +628,7 @@ export function IssueHeader({
               <input
                 aria-describedby={drafts.titleError === null ? undefined : "issue-title-help"}
                 aria-label="Issue title"
-                className={`min-w-0 flex-1 rounded-lg border px-2 py-1 text-[22px] leading-7 font-semibold tracking-tight outline-none md:py-0 ${borderTransparent} ${bgTransparent} ${textPrimaryOnSurface} ${borderStrongHover} ${focusBorder}`}
+                className={`min-w-0 flex-1 rounded-lg border px-2 py-1 text-[22px] leading-7 font-semibold tracking-tight md:py-0 ${borderTransparent} ${bgTransparent} ${textPrimaryOnSurface} ${borderStrongHover} ${focusBorder}`}
                 disabled={isClosed}
                 maxLength={ISSUE_TITLE_MAX}
                 onBlur={() => {
@@ -675,7 +676,7 @@ export function IssueHeader({
                   <button
                     aria-describedby={titleId}
                     aria-label="Edit title"
-                    className={`absolute inset-0 cursor-text rounded-lg border outline-none focus-visible:ring-2 ${borderTransparent} ${borderStrongHover} ${focusVisibleRing}`}
+                    className={`absolute inset-0 cursor-text rounded-lg border ${borderTransparent} ${borderStrongHover} ${keyboardFocusRing}`}
                     onClick={() => setEditingTitle(true)}
                     type="button"
                   />
@@ -703,7 +704,7 @@ export function IssueHeader({
                 select set to the value it holds fires nothing. A list that stood open as the hold
                 began picks nothing. */}
             <span
-              className={`flex min-h-11 shrink-0 items-center rounded-full border text-sm font-semibold uppercase tracking-wide md:min-h-8 has-focus-visible:ring-2 ${hasFocusVisibleRing} ${borderDefault} ${statusPill.bg} ${statusPill.text}`}
+              className={`flex min-h-11 shrink-0 items-center rounded-full border text-sm font-semibold uppercase tracking-wide md:min-h-8 ${hasKeyboardFocusRing} ${borderDefault} ${statusPill.bg} ${statusPill.text}`}
             >
               <MultiSelect
                 ariaDisabled={statusHeld}
@@ -852,7 +853,8 @@ export function IssueHeader({
           isClosed ? null : (
             <div className={headerGroup} data-testid="issue-actions">
               <button
-                aria-label="Close issue"
+                aria-haspopup="dialog"
+                aria-label={pendingStatus === "done" ? "Close issue — Closing…" : "Close issue"}
                 className={`min-h-11 shrink-0 rounded-lg px-2 py-2 text-sm font-medium sm:px-3 md:min-h-8 md:py-1 xl:px-2 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
                 // Held, not disabled, while a write of the header's fields or the rule's question
                 // is out (`statusBusy`): the pressed Close keeps the keyboard focus, and a second

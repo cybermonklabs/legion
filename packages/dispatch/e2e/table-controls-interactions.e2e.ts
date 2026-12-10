@@ -1236,7 +1236,7 @@ test("every narrowing that is no column opens from its page's one filter trigger
         "Filter by urgency",
         "Filter by type",
         "Filter by project",
-        "Filter by assignee",
+        "Filter by Assignee",
       ],
       name: "Inbox",
     },

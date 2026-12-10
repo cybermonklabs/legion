@@ -73,6 +73,7 @@ export const OFF_ISSUE_PERSON = "bob";
 /** The paragraph the margin's boxes are anchored to, and the line a document pick is typed on. */
 export const ANCHOR = "The anchor paragraph sits here.";
 
+/** The title of the host, the issue every box that writes on an issue writes on. */
 const HOST_TITLE = "Where a person writes";
 
 /** The session the picker lists, which also writes on the host so its Agents row is in the open

@@ -7,6 +7,7 @@ import {
   borderDefault,
   card,
   kbdHint,
+  keyboardFocusRing,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
 import { type KeyBindingDescription, type KeymapScope, keyTokens } from "./keymap";
@@ -150,7 +151,12 @@ export function ShortcutHelp({
               Close
             </button>
           </div>
-          <div className="overflow-y-auto p-3">
+          <section
+            aria-label="Keyboard shortcuts"
+            className={`overflow-y-auto p-3 focus-visible:ring-inset ${keyboardFocusRing}`}
+            // biome-ignore lint/a11y/noNoninteractiveTabindex: the scrollable shortcuts need a Tab stop so keyboard readers can scroll them (WCAG 2.1.1).
+            tabIndex={0}
+          >
             {shown.length === 0 && writing.length === 0 ? (
               <p className={`px-2 py-3 text-sm ${textMutedOnSurface}`}>No shortcuts match</p>
             ) : (
@@ -167,7 +173,7 @@ export function ShortcutHelp({
                 )}
               </>
             )}
-          </div>
+          </section>
         </div>
       </div>
     </>
@@ -193,7 +199,7 @@ function ShortcutSection({
         {rows.map((entry) => (
           <li
             className={`flex min-h-11 items-center justify-between gap-4 rounded-lg px-2 py-1.5 text-sm ${
-              entry.enabled ? textPrimaryOnSurface : `opacity-50 ${textMutedOnSurface}`
+              entry.enabled ? textPrimaryOnSurface : textMutedOnSurface
             }`}
             data-enabled={entry.enabled}
             key={entry.id}

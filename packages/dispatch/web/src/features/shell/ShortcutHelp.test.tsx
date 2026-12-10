@@ -19,7 +19,8 @@ test("? lists the Architecture section between Project and Board, with its bindi
   );
   try {
     const dialog = screen.getByRole("dialog", { name: "Keyboard shortcuts" });
-    const sections = within(dialog).getAllByRole("region");
+    const list = within(dialog).getByRole("region", { name: "Keyboard shortcuts" });
+    const sections = within(list).getAllByRole("region");
     expect(sections.map((section) => section.getAttribute("aria-label"))).toEqual([
       "Global",
       "Project",

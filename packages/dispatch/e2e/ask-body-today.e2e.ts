@@ -1498,9 +1498,17 @@ async function collectInventory(page: Page, data: AskTodaySeed): Promise<Invento
   await wide(page);
   await page.goto("/agents");
   await peekTrigger(page).click();
-  const filter = await openFilterPanel(page, drawer(page));
-  await button(filter, "Filter by assignee").click();
+  // The drawer's Filter opens the panel that holds its assignee field (`Inbox.tsx`), whose
+  // popover's foot clears the drawer's own selection, the reader alone, to everyone. Escape then
+  // shuts the popover and the panel, so neither covers the drawer's rows.
+  const filterPanel = await openFilterPanel(page, drawer(page));
+  await button(filterPanel, "Filter by Assignee · you").click();
   await page.getByRole("button", { name: "Clear assignee" }).click();
+  await expect(button(filterPanel, "Filter by Assignee · everyone")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("listbox", { name: "Assignee options" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(filterPanel).toHaveCount(0);
   for (const [part, id] of open) {
     await capture(
       `Inbox drawer/${part}`,

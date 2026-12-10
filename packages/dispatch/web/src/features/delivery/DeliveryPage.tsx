@@ -590,6 +590,7 @@ function DeliveryControls({
               ))}
               {data === undefined ? null : (
                 <button
+                  aria-haspopup="dialog"
                   className={`text-xs underline ${linkText}`}
                   onClick={() => setEditingGroups(true)}
                   type="button"
@@ -734,7 +735,7 @@ export function DeliveryPage(): ReactNode {
   const columnFilterKey = COLUMN_FACETS.map((key) => `${key}=${state.filters[key].join(",")}`).join(
     "&"
   );
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `columnFilterKey` stands in for `state.filters`, which is a new object on every address write
+  // `columnFilterKey` stands in for `state.filters`, which is a new object on every address write.
   const columnFilters = useMemo<ColumnFiltersState>(
     () =>
       COLUMN_FACETS.flatMap((key) =>

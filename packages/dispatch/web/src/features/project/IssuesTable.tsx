@@ -737,6 +737,7 @@ export function IssuesTable({
               >
                 <p>{interruptedDescription}</p>
                 <button
+                  aria-haspopup="dialog"
                   type="button"
                   onClick={finish}
                   className={`min-h-11 rounded-lg border px-3 text-sm ${borderDefault} ${focusVisibleRing}`}
@@ -767,6 +768,7 @@ export function IssuesTable({
               <div role="alert" className={textSecondaryOnCanvas} {...HAND_OFF_CONTAINER}>
                 <p>{duplicateEpic.message}</p>
                 <button
+                  aria-haspopup="dialog"
                   type="button"
                   disabled={busy}
                   onClick={() =>
@@ -901,6 +903,7 @@ export function IssuesTable({
           {naming === undefined ? null : naming.kind === "new" ? (
             newEpic === undefined ? null : (
               <EpicNameDialog
+                aria-haspopup="dialog"
                 key="new-epic"
                 onCancel={cancelNaming}
                 onSubmit={(name, control) => nameNewEpic(naming.keys, name, control)}

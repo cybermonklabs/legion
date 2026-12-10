@@ -257,7 +257,7 @@ test("after Ask back on a decision block, the hosted card's turn label follows t
     // Ask back is the card's menu's; it puts the answer box to asking back, which the action
     // then sends.
     await user.click(block.getByRole("button", { name: "More actions" }));
-    await user.click(await within(document.body).findByRole("menuitem", { name: "Ask back" }));
+    await user.click(await within(document.body).findByRole("menuitem", { name: "Ask back b" }));
     await user.click(block.getByLabelText("Your answer"));
     await user.paste("Ship where?");
     await user.click(block.getByRole("button", { name: "Ask back" }));

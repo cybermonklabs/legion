@@ -106,16 +106,26 @@ export function paneDivider(page: Page): Locator {
   return page.getByRole("separator", { exact: true, name: "Resize agent panes" });
 }
 
-export async function dragPointer(page: Page, from: Locator, to: Point) {
+/** Presses the pointer on `from`'s centre and moves it to `to`, where the drag holds until the
+ *  caller calls the release this answers, so a row can read what the page draws while a drag
+ *  hovers. A move that fails releases the pointer before it throws. */
+export async function holdDrag(page: Page, from: Locator, to: Point): Promise<() => Promise<void>> {
   await from.scrollIntoViewIfNeeded();
   const start = await centerOf(from);
   await page.mouse.move(start.x, start.y);
   await page.mouse.down();
   try {
     await page.mouse.move(to.x, to.y, { steps: 12 });
-  } finally {
+  } catch (error) {
     await page.mouse.up();
+    throw error;
   }
+  return () => page.mouse.up();
+}
+
+export async function dragPointer(page: Page, from: Locator, to: Point) {
+  const release = await holdDrag(page, from, to);
+  await release();
 }
 
 export async function expectPaneWidths(page: Page, leftWidth: number, rightWidth: number) {

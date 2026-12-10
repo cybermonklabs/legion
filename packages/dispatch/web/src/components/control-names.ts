@@ -69,6 +69,40 @@ export function barActionOrMoreIn(root: ParentNode | null, label: string): HTMLE
   return namedControlIn(root, CONTROL.barAction, label) ?? controlIn(root, CONTROL.moreMenu);
 }
 
+/** The attribute that names the pickers a text field opens from what the reader types in it:
+ *  names of `PICKER`, separated by spaces. A typed `@`, `#` or `[[`, or a `/`, opens its picker
+ *  from no element that `aria-haspopup` or `aria-expanded` marks, so the field says it itself:
+ *  the review layer's opener rows read each picker a visible field names, and fail where no
+ *  review state covers it (`e2e/accessibility.e2e.ts`). */
+export const PICKER_FIELD = "data-picker-field";
+
+/** The pickers a field names in its `PICKER_FIELD`. As `CONTROL`'s, the values are the
+ *  attribute's, which every selector `pickerFieldSelector` builds reads. */
+export const PICKER = Object.freeze({
+  /** The reference picker, "References", which a typed `@`, `#` or `[[` opens. */
+  references: "references",
+  /** The live view's slash commands, "Slash commands", which a `/` at the start of the message
+   *  opens (`features/agent-view/AgentThread.tsx`). */
+  slashCommands: "slash-commands",
+} as const);
+
+/** What a field's `PICKER_FIELD` lists. */
+type PickerName = (typeof PICKER)[keyof typeof PICKER];
+
+/** The attribute that says a field opens `pickers`, as props to spread on the field:
+ *  `<textarea {...pickerFieldMark(PICKER.references)}>`. */
+export function pickerFieldMark(
+  ...pickers: [PickerName, ...PickerName[]]
+): Readonly<Record<typeof PICKER_FIELD, string>> {
+  return { [PICKER_FIELD]: pickers.join(" ") };
+}
+
+/** The piece of a selector that matches a field naming `picker` in its `PICKER_FIELD`: a review
+ *  state's selector covers that picker of a field only where it holds this piece. */
+export function pickerFieldSelector(picker: PickerName): string {
+  return `[${PICKER_FIELD}~="${picker}"]`;
+}
+
 /** The control bar's own width under which it takes its narrow layout (`ControlRow`). One width,
  *  so that each width has one layout a check can read; a browser row reads the bar against it. */
 export const NARROW_BELOW = 640;

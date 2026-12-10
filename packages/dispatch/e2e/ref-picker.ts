@@ -9,14 +9,32 @@ import { searchPath } from "./search";
  * One list behind the three doors `[[`, `@` and `#`, drawn by the shared text field
  * (`web/src/features/refs/RefPickerList.tsx`), by a document's body and by an agent's live
  * conversation (`features/agent-view/ReferenceTriggers.tsx`). Whichever host draws it, the list
- * is a `listbox` named `References`, with a flat list of `option` rows.
+ * is the shared picker grid (`web/src/components/PickerGrid.tsx`) named `References`: a flat list
+ * of rows. A row the reader can take carries `aria-selected`, its words in its first cell and
+ * its Documents or Blocks control, where it has one, in its second. A line that offers no choice,
+ * such as a notice or the empty words, is a row with no `aria-selected`.
  *
  * Only the box the reader is writing in has a picker open, so a page has at most one.
  */
 
 /** The picker's list, wherever it is open. */
 export function refPicker(scope: Page | Locator): Locator {
-  return scope.getByRole("listbox", { name: "References" });
+  return scope.getByRole("grid", { name: "References" });
+}
+
+/** The rows of `list` the reader can take, in order: each carries `aria-selected`, which a line
+ *  that offers no choice does not. */
+export function pickerChoices(list: Locator): Locator {
+  return list.locator('[role="row"][aria-selected]');
+}
+
+/** The row of `list` the reader can take that `name` names, as `getByRole` reads a name. */
+function pickerChoice(
+  list: Locator,
+  name: string | RegExp,
+  { exact }: { exact?: boolean } = {}
+): Locator {
+  return list.getByRole("row", { exact, name }).and(pickerChoices(list));
 }
 
 /** The docked comment composer's own box, in the Conversation and wherever else one is docked:
@@ -46,9 +64,9 @@ export const rowKinds: Record<RefPickerKind, string> = {
 export function pickerRows(list: Locator): Promise<string[]> {
   return list.evaluate(
     (node, names) =>
-      [...node.querySelectorAll<HTMLElement>('[role="option"]')].map((option) => {
-        const kind = option.dataset.refKind as RefPickerKind;
-        return `${names[kind]}: ${option.querySelector("span span")?.textContent ?? ""}`;
+      [...node.querySelectorAll<HTMLElement>('[role="row"][aria-selected]')].map((row) => {
+        const kind = row.dataset.refKind as RefPickerKind;
+        return `${names[kind]}: ${row.querySelector("span span")?.textContent ?? ""}`;
       }),
     rowKinds
   );
@@ -56,18 +74,18 @@ export function pickerRows(list: Locator): Promise<string[]> {
 
 /** The row the picker has highlighted, which Enter and Tab take. */
 export function highlightedRow(list: Locator): Locator {
-  return list.locator('[role="option"][aria-selected="true"]');
+  return list.locator('[role="row"][aria-selected="true"]');
 }
 
 /** Press every arrow key and check the selected row, not just its position in the list. */
 export async function expectPickerArrowWalk(field: Locator, count: number): Promise<void> {
   const list = refPicker(field.page());
-  const rows = list.getByRole("option");
+  const rows = pickerChoices(list);
   await expect(rows).toHaveCount(count);
   const selectedInView = (index: number) =>
     rows.nth(index).evaluate((row) => {
       if (row.getAttribute("aria-selected") !== "true" || row.parentElement === null) return false;
-      const visible = row.closest('[role="listbox"]')?.getBoundingClientRect();
+      const visible = row.closest('[role="grid"]')?.getBoundingClientRect();
       const active = row.getBoundingClientRect();
       return (
         visible !== undefined &&
@@ -147,5 +165,5 @@ export async function pickReference(
   option: string | RegExp
 ): Promise<void> {
   const list = await openRefPicker(field, text);
-  await list.getByRole("option", { name: option }).first().click();
+  await pickerChoice(list, option).first().click();
 }

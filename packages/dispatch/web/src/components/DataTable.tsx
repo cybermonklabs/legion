@@ -792,6 +792,10 @@ export function DataTable<Row>({
           height: fitRows ? undefined : layout.boxHeight,
           maxHeight: fitRows ? layout.boxHeight : undefined,
           scrollPaddingTop: 64,
+          // Native focus scrolling must clear the pins as they resize, hide or switch at a
+          // breakpoint: the summed size of the visible left-pinned columns. A fill column is never
+          // pinned, so these are their drawn widths.
+          scrollPaddingLeft: table.getLeftTotalSize(),
         }}
       >
         <ViewportAnchor
@@ -988,7 +992,9 @@ export function DataTableGroupRow({
             onClick={onToggle}
             type="button"
           >
-            <span className={`w-4 ${textMutedOnSurfaceMuted}`}>{expanded ? "▾" : "▸"}</span>
+            <span aria-hidden className={`w-4 ${textMutedOnSurfaceMuted}`}>
+              {expanded ? "▾" : "▸"}
+            </span>
             {heading}
           </button>
           {slot}

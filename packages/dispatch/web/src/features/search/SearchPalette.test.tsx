@@ -2239,7 +2239,7 @@ test("the bar's Project list says its projects are loading, then that they could
     await user.click(await screen.findByRole("button", { name: "Project" }));
     const list = await screen.findByRole("listbox", { name: "Project options" });
     const panel = list.parentElement as HTMLElement;
-    expect(list).toHaveTextContent("Loading projects…");
+    expect(within(panel).getByText("Loading projects…")).toBeTruthy();
     expect(within(panel).queryByText("No projects yet")).toBeNull();
 
     await act(async () => {

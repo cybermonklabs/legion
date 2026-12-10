@@ -1,6 +1,6 @@
 import { type ReactNode, type RefCallback, type RefObject, useLayoutEffect, useRef } from "react";
 
-import { focusVisibleRing, linkHoverText, linkText } from "../../theme/shell-classes";
+import { keyboardFocusRing, linkHoverText, linkText } from "../../theme/shell-classes";
 import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
 import { closestMatching } from "../shell/roving";
 import { ROW_SELECTOR } from "./inbox-row";
@@ -159,7 +159,7 @@ export function ReadingView({
       <div className="flex items-center">
         <button
           aria-label="Back to the Inbox list"
-          className={`inline-flex min-h-11 items-center gap-1 rounded text-sm font-medium outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`}
+          className={`inline-flex min-h-11 items-center gap-1 rounded text-sm font-medium ${keyboardFocusRing} ${linkText} ${linkHoverText}`}
           data-inbox-back=""
           onClick={onBack}
           type="button"

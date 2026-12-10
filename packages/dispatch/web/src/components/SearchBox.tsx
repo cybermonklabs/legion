@@ -1,8 +1,15 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import type { KeyboardEvent, ReactNode, Ref } from "react";
 
-import { bgTransparent, focusWithinBorder, hasFocusVisibleRing, pageField } from "../theme/classes";
-import { borderTransparent, focusVisibleRing, inputClasses, kbdHint } from "../theme/shell-classes";
+import { bgTransparent, focusWithinBorder, pageField } from "../theme/classes";
+import {
+  borderedInputClasses,
+  borderTransparent,
+  hasKeyboardFocusRing,
+  kbdHint,
+  keyboardFocusRing,
+  keyboardFocusRingInInk,
+} from "../theme/shell-classes";
 import { CONTROL, type ControlSize, controlPadding, controlSidePadding } from "./control-names";
 import { useTooltips } from "./tooltips";
 
@@ -83,8 +90,10 @@ export function SearchBox({
 }: SearchBoxProps): ReactNode {
   const tooltips = useTooltips();
   // Without an explicit ring colour, the ring takes the field's ink from `pageField`.
-  const colours = tooltips ? `${inputClasses(true)} ${focusVisibleRing}` : pageField;
-  const own = `block min-w-0 rounded-lg border text-sm text-ellipsis outline-none focus-visible:ring-2 ${controlPadding[size]} ${colours}`;
+  const colours = tooltips
+    ? `${borderedInputClasses(true)} ${keyboardFocusRing}`
+    : `border ${pageField} ${keyboardFocusRingInInk}`;
+  const own = `block min-w-0 rounded-lg text-sm text-ellipsis ${controlPadding[size]} ${colours}`;
   // The combobox's own attributes, which only a box driving a list may carry: a plain search
   // box has no rows to claim, and `aria-expanded` on one is an attribute its role refuses.
   const drives =
@@ -129,7 +138,7 @@ export function SearchBox({
   );
   if (!wrapped) return box;
   const frame = inBar
-    ? `bar-control block self-center rounded-lg border has-focus-visible:ring-2 ${focusWithinBorder} ${inputClasses(true)} ${hasFocusVisibleRing}`
+    ? `bar-control block self-center rounded-lg ${focusWithinBorder} ${borderedInputClasses(true)} ${hasKeyboardFocusRing}`
     : "relative block min-w-0";
   return (
     <span className={`${frame}${className === undefined ? "" : ` ${className}`}`} hidden={hidden}>

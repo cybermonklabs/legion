@@ -126,6 +126,8 @@
         // visual-run.sh.
         "harness-up.ts",
         "visual-seed.ts",
+        // forced-colours-fixture.ts builds it with Vite for forced-colours-focus.e2e.ts.
+        "forced-colours-fixture-page.tsx",
         // packages/envoy/scripts/dev-broker.sh.
         "job-token-live.ts",
         "read-token-live.ts",

@@ -4,8 +4,8 @@ import { heldPress } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { successText } from "../../theme/classes";
 import {
+  borderedInputClasses,
   dangerText,
-  inputClasses,
   secondaryButtonBorder,
   secondaryButtonDisabledText,
   secondaryButtonHoverBorder,
@@ -73,10 +73,11 @@ export function SpecToolbar({
         }
         options={["", ...toolbar.versions.map((item) => String(item.number))]}
         searchLabel="Search versions"
-        triggerClassName={`min-h-11 min-w-0 max-w-48 rounded border px-2 py-2 text-left text-sm md:min-h-8 md:py-1 ${inputClasses(false)}`}
+        triggerClassName={`min-h-11 min-w-0 max-w-48 rounded px-2 py-2 text-left text-sm md:min-h-8 md:py-1 ${borderedInputClasses(false)}`}
         value={shown}
       />
       <button
+        aria-haspopup="dialog"
         aria-label="Name version"
         className={`${toolbarButton} ${secondaryButtonDisabledText}`}
         disabled={isClosed}

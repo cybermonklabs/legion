@@ -113,7 +113,7 @@ test("picking an assignee inside the drawer lists that person there, writes noth
     await user.click(within(dialog).getByRole("button", { name: "Filter" }));
     await user.click(
       within(await screen.findByRole("dialog", { name: "Filter" })).getByRole("button", {
-        name: "Filter by assignee",
+        name: "Filter by Assignee · you",
       })
     );
     // The popover is portalled onto the body, so it is reached from the screen, not the drawer,

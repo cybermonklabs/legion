@@ -38,7 +38,7 @@ import {
   borderDefault,
   borderStrong,
   card,
-  focusVisibleRing,
+  keyboardFocusRing,
   linkHoverText,
   linkText,
   surfaceMutedBg,
@@ -97,9 +97,6 @@ const CARD_SELECTOR = "[data-board-card]";
  *  agent), so "the first link" is not the issue's. */
 const ISSUE_LINK = "[data-issue-link]";
 const COLUMN_SELECTOR = "[data-board-column]";
-
-/** The focus ring every board focus target draws: cards, columns and rails alike. */
-const boardFocusRing = `outline-none focus-visible:ring-2 ${focusVisibleRing}`;
 
 function cardAround(node: Element | null): HTMLElement | null {
   return closestMatching(node, CARD_SELECTOR);
@@ -160,7 +157,7 @@ function IssueCard({ issue, unread }: { issue: IssueSummary; unread: boolean }):
   return (
     <article
       aria-label={`${issue.key} ${issue.title}`}
-      className={`relative cursor-grab rounded-xl border p-3 ${card} ${cardHoverBorder} ${boardFocusRing} ${
+      className={`relative cursor-grab rounded-xl border p-3 ${card} ${cardHoverBorder} ${keyboardFocusRing} ${
         isDragging ? "opacity-50" : ""
       }`}
       data-board-card={issue.key}
@@ -237,7 +234,7 @@ const BoardColumnView = memo(function BoardColumnView({
   return (
     <section
       aria-label={statusLabel(column.status)}
-      className={`w-72 shrink-0 snap-start ${boardFocusRing}`}
+      className={`w-72 shrink-0 snap-start ${keyboardFocusRing}`}
       data-board-column={column.status}
       data-board-lane={lane === undefined ? undefined : laneKey(lane)}
       ref={setNodeRef}
@@ -878,11 +875,13 @@ export function IssueBoard({
   ]);
   // One bar holds the Board's search and filtering (`ControlRow`), above whatever the board
   // itself is showing - its cards, the skeleton or a refusal - so a reader who has narrowed the
-  // list keeps the controls that did it: the search box, **Filters** over the labels and the
-  // three flags, and the chips, which the trigger's panel lists at its top too. Nothing they can
+  // list keeps the controls that did it: the search box, **Filters** over the three flags and the
+  // labels, and the chips, which the trigger's panel lists at its top too. Nothing they can
   // press here makes the header taller: the bar is one line that never wraps, the chips stand in
   // it, and the filter panel is portalled over the page (`AnchoredPanel`). Show Icebox & Done and
-  // Show lanes stay in the project's header.
+  // Show lanes stay in the project's header. The panel stacks its controls. The Labels picker
+  // comes last to keep its list clear of the flags. A list over the flags can leave only a thin,
+  // clickable strip of the Unclaimed chip.
   const controls = (
     <>
       <ControlRow
@@ -897,6 +896,13 @@ export function IssueBoard({
         trigger={{
           children: () => (
             <>
+              <IssueFlagChips />
+              <Chip
+                onClick={() => filters.setUnclaimed(!filters.unclaimed)}
+                selected={filters.unclaimed}
+              >
+                Unclaimed
+              </Chip>
               <MultiSelect
                 {...filterPanel("labels")}
                 emptyMessage="No labels yet."
@@ -906,13 +912,6 @@ export function IssueBoard({
                 searchLabel="Search labels"
                 selected={labels}
               />
-              <IssueFlagChips />
-              <Chip
-                onClick={() => filters.setUnclaimed(!filters.unclaimed)}
-                selected={filters.unclaimed}
-              >
-                Unclaimed
-              </Chip>
             </>
           ),
           count: activeFilterCount,

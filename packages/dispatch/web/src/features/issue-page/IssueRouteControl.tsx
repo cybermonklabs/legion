@@ -2,7 +2,7 @@ import type { ReactNode, Ref } from "react";
 
 import { AGENT_LIST_REFILLING } from "../../api/client";
 import type { IssueDetails } from "../../api/types";
-import { focusVisibleRing, pageInkText, pageQuietText } from "../../theme/shell-classes";
+import { keyboardFocusRing, pageInkText, pageQuietText } from "../../theme/shell-classes";
 import {
   RouteReachUnknownMarker,
   UnreachableRouteMarker,
@@ -65,7 +65,7 @@ export function IssueRouteControl({
   const routeControl = (name: ReactNode) => (
     <button
       aria-label={routeLabel}
-      className={`inline-flex min-h-11 max-w-full min-w-0 items-center rounded-[7px] text-left text-sm [overflow-wrap:anywhere] outline-none focus-visible:ring-2 disabled:cursor-not-allowed md:min-h-0 ${ROW_LINK} ${pageInkText} ${focusVisibleRing}`}
+      className={`inline-flex min-h-11 max-w-full min-w-0 items-center rounded-[7px] text-left text-sm [overflow-wrap:anywhere] disabled:cursor-not-allowed md:min-h-0 ${ROW_LINK} ${pageInkText} ${keyboardFocusRing}`}
       disabled={isClosed}
       onClick={onEdit}
       ref={controlRef}

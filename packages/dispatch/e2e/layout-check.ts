@@ -78,7 +78,8 @@ export const PINNED_FACE_SHEET = [
 ].join("\n");
 
 /** The sheet every document a layout row loads gets before it draws: no transitions, so a width
- *  change is read settled (as `e2e/accessibility.e2e.ts` says of colours), and the pinned faces. */
+ *  change is read settled (as `TRANSITIONS_OFF` of `e2e/review-state-open.ts` says of colours),
+ *  and the pinned faces. */
 const LAYOUT_SHEET = `*, *::before, *::after { transition: none !important; }\n${PINNED_FACE_SHEET}`;
 /** The id of that sheet's `style` element, so it is added to a document once. */
 const LAYOUT_SHEET_ID = "layout-pinned-sheet";

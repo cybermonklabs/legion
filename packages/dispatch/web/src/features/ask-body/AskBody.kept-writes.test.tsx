@@ -46,7 +46,7 @@ test("a kept question back's refused own Retry is the body's one alert, in Dispa
     const body = within(bodyOf(first.view.container));
     // Ask back is the split button's menu item, which turns the action into Ask back.
     await user.click(await body.findByRole("button", { name: "More actions" }));
-    await user.click(await within(document.body).findByRole("menuitem", { name: "Ask back" }));
+    await user.click(await within(document.body).findByRole("menuitem", { name: "Ask back b" }));
     await user.click(body.getByRole("textbox", { name: "Your answer" }));
     await user.paste("Ship what, exactly?");
     await user.click(body.getByRole("button", { name: "Ask back" }));

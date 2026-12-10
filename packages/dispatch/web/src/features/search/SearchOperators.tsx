@@ -7,7 +7,11 @@ import type { ReactNode } from "react";
 
 import type { SearchOperator } from "../../api/types";
 import { badgeLow } from "../../theme/classes";
-import { surfaceMutedBg, textMutedOnSurface } from "../../theme/shell-classes";
+import {
+  surfaceMutedBg,
+  textMutedOnSurface,
+  textMutedOnSurfaceMuted,
+} from "../../theme/shell-classes";
 
 /** The three operator forms the search reads, each as a person writes it and what it does to
  *  the list. They are offered while the query is typed, so nobody has to know them already. */
@@ -39,7 +43,9 @@ export function SearchOperators({ inUse }: { inUse: readonly SearchOperator[] })
             data-operator={name}
             key={name}
           >
-            <code className={`rounded px-1 py-0.5 ${surfaceMutedBg}`}>{form}</code>
+            <code className={`rounded px-1 py-0.5 ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`}>
+              {form}
+            </code>
             <span>{what}</span>
             {used ? (
               <span

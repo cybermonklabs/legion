@@ -711,7 +711,7 @@ test("Unassigned: the picker PATCHes an explicit set, the row leaves the list at
     pane.patchIssue.mockRejectedValueOnce(
       new ApiError(400, { code: "COMPONENTS_INPUT", error: "CORE has no component ghost" })
     );
-    await user.click(screen.getByRole("button", { name: "Attach CORE-7 to components" }));
+    await user.click(screen.getByRole("button", { name: "Attach to… components for CORE-7" }));
     await user.click(screen.getByRole("option", { name: "web · Dispatch web" }));
     // The picker's option keeps the search focused (its mousedown is prevented), so Escape goes
     // to the combobox.
@@ -735,7 +735,7 @@ test("Unassigned: the picker PATCHes an explicit set, the row leaves the list at
     // the refetch (which returns the moved tree) settles.
     const { promise, resolve } = Promise.withResolvers<never>();
     pane.patchIssue.mockImplementationOnce(() => promise);
-    await user.click(screen.getByRole("button", { name: "Attach CORE-7 to components" }));
+    await user.click(screen.getByRole("button", { name: "Attach to… components for CORE-7" }));
     await user.click(screen.getByRole("option", { name: "web · Dispatch web" }));
     await user.keyboard("{Escape}");
     expect(await within(list).findByRole("status")).toHaveProperty("textContent", "Saving…");
@@ -784,7 +784,7 @@ test("a row whose write is in flight keeps its place in the list, and focus land
 
     const { promise, resolve } = Promise.withResolvers<never>();
     pane.patchIssue.mockImplementationOnce(() => promise);
-    await user.click(screen.getByRole("button", { name: "Attach CORE-7 to components" }));
+    await user.click(screen.getByRole("button", { name: "Attach to… components for CORE-7" }));
     await user.click(screen.getByRole("option", { name: "web · Dispatch web" }));
     // The picker's option keeps the search focused (its mousedown is prevented), so Escape goes
     // to the combobox.
@@ -911,7 +911,9 @@ test("Retired: the re-attach picker starts from the issue's surviving live compo
     const list = await screen.findByTestId("retired-list");
     expect(within(list).getByText("retired: legacy-ui")).toBeTruthy();
     pane.patchIssue.mockResolvedValue({} as never);
-    await user.click(within(list).getByRole("button", { name: "Re-attach CORE-2 to components" }));
+    await user.click(
+      within(list).getByRole("button", { name: "Re-attach to… components for CORE-2" })
+    );
     // CORE-2 is `direct` on web (and only `contained` on web's ancestors): web is pre-selected.
     expect(screen.getByRole("option", { name: "web · Dispatch web" })).toHaveAttribute(
       "aria-selected",

@@ -42,7 +42,7 @@ import {
   calloutDangerBg,
   calloutDangerBorder,
   dangerText,
-  focusVisibleRing,
+  keyboardFocusRing,
   linkHoverText,
   linkText,
   surfaceBg,
@@ -70,7 +70,6 @@ import {
 } from "./logic/architecture-model";
 
 const ROW_SELECTOR = "[data-component-row]";
-const rowFocusRing = `outline-none focus-visible:ring-2 ${focusVisibleRing}`;
 
 function rowAround(node: Element | null): HTMLElement | null {
   return closestMatching(node, ROW_SELECTOR);
@@ -675,7 +674,7 @@ function ComponentRow({
       <article
         aria-current={selected ? "true" : undefined}
         aria-label={`${component.title}, ${tone === "external" ? "external" : tone === "no-work" ? "no tracked work" : `${component.done}/${component.total} issues done`}`}
-        className={`rounded-xl border p-3 ${surfaceBg} ${cardHoverBorder} ${rowFocusRing} ${
+        className={`rounded-xl border p-3 ${surfaceBg} ${cardHoverBorder} ${keyboardFocusRing} ${
           distrusted
             ? `border-dashed ${trustWarningBorder}`
             : selected

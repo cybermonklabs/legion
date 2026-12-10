@@ -315,7 +315,7 @@ const FLOOR_RULES = [
   },
   {
     selector:
-      'html:has([data-issue-page]) [data-issue-composer] button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *)',
+      'html:has([data-issue-page]) [data-issue-composer] button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *):not([role="grid"] *)',
     property: "display",
     condition: COARSE_FLOOR,
   },

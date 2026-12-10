@@ -73,6 +73,10 @@ the stubbed layer alone" to the rest of the run; set by hand it tells `globalSet
 stack at all, for the whole run and real-stack projects included, which then find no server to
 address.
 
+The static server also reads the real harness's `DISPATCH_E2E_SERVER_WEB_DIST`.
+An absolute path selects that build, and a relative path resolves from `packages/envoy`, as in `e2e/run-server.sh`.
+Unset or empty, it serves this checkout's `web/dist`.
+
 Apply the nightly job's re-recorded set by replacing `e2e/__recordings__` with its artifact
 (`dispatch-browser-recordings-<attempt>`), never by copying it over the directory: a copy keeps
 every recording no row writes any more.

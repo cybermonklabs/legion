@@ -16,6 +16,7 @@ import {
 import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
 import { armsListTabExit, cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import {
+  type ComponentProps,
   createContext,
   type ReactNode,
   type RefObject,
@@ -28,8 +29,11 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import TextareaAutosize from "react-textarea-autosize";
 
+import { PICKER, pickerFieldMark } from "../../components/control-names";
 import { ChevronIcon } from "../../components/DisclosureToggle";
+import { PICKER_GRID_SELECTOR } from "../../components/PickerGrid";
 import { RefusableButton } from "../../components/RefusableButton";
 import { ROW_MARKER } from "../../components/row-marker";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -84,11 +88,27 @@ import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
 import { readNativeQuestion } from "./native-question";
-import { type ReferenceKeys, ReferenceTriggers } from "./ReferenceTriggers";
+import { type ReferenceKeys, ReferenceTriggers, useReferenceGridOpen } from "./ReferenceTriggers";
 import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
 import { useLiveFollow } from "./use-live-follow";
 import type { EarlierTurns, GapControl } from "./useAgentStream";
 import { useFrameCoalesced } from "./useFrameCoalesced";
+
+/** assistant-ui merges popover ARIA after caller props. After that merge, filter only the
+ * attribute a native textarea cannot carry (`aria-expanded`), and name the open popup's kind in
+ * `aria-haspopup`: `grid` for a reference door's grid (`useReferenceGridOpen`), and assistant-ui's
+ * own `listbox` for the `/` list. The ref, the events and every other ARIA attribute are
+ * forwarded unchanged. */
+function ComposerTextarea(props: ComponentProps<typeof TextareaAutosize>): ReactNode {
+  const references = useReferenceGridOpen(props["aria-controls"]);
+  return (
+    <TextareaAutosize
+      {...props}
+      aria-expanded={undefined}
+      aria-haspopup={references ? "grid" : props["aria-haspopup"]}
+    />
+  );
+}
 
 /**
  * The session's conversation, rendered with assistant-ui's primitives (MIT) over Dispatch's own
@@ -1112,17 +1132,24 @@ export function AgentThread({
                 keyboard up, the screen is the part above the keyboard, and the box stops at
                 96 px so the thread keeps its height. */}
             <ComposerPrimitive.Input
+              asChild
               className={`max-h-[40dvh] min-h-11 min-w-0 flex-1 overflow-y-auto rounded-lg px-3 py-2 text-sm ${BOX_WITH_KEYBOARD} ${inputClasses(false)}`}
               // The one handle a browser row reaches this box by, since its accessible name is
               // the placeholder, which says what the session is doing (`DISPATCH_WRITING_BOXES`).
               data-agent-message=""
+              {...pickerFieldMark(PICKER.references, PICKER.slashCommands)}
               onBlur={() => setTyping(false)}
               onFocus={() => setTyping(true)}
               onKeyDownCapture={(event) => {
                 referenceKeys.current?.(event);
                 if (event.key !== "Tab" && !armsListTabExit(event)) return;
-                // assistant-ui takes Tab in an open reference or command list on its bubble handler.
-                if (!event.currentTarget.closest("form")?.querySelector('[role="listbox"]')) {
+                // assistant-ui takes Tab in an open reference grid or command list on its bubble
+                // handler: a reference door draws a grid (`PickerGrid`), the `/` a listbox.
+                if (
+                  !event.currentTarget
+                    .closest("form")
+                    ?.querySelector(`${PICKER_GRID_SELECTOR}, [role="listbox"]`)
+                ) {
                   textareaListKey(event, event.currentTarget);
                 }
               }}
@@ -1132,7 +1159,9 @@ export function AgentThread({
               // Enter stays the send's key during an upload. The form refuses the send rather
               // than leaving a stray line break in the draft.
               submitMode="enter"
-            />
+            >
+              <ComposerTextarea />
+            </ComposerPrimitive.Input>
             <button
               aria-label="Attach file"
               className={composerIconButton}

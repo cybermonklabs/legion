@@ -2,7 +2,7 @@ import type { MouseEvent, ReactNode } from "react";
 
 import type { MyReplyRow } from "../../api/types";
 import { textMutedOnCanvas, unreadDotBg } from "../../theme/classes";
-import { textPrimaryOnCanvas } from "../../theme/shell-classes";
+import { textMutedOnSurfaceMuted, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { EditedMark } from "../refs/PostMarks";
@@ -77,6 +77,7 @@ export function ThreadTitle({
   className,
   href,
   onOpen,
+  selected = false,
   thread,
 }: {
   /** The classes the host's line gives the title; the unread weight is added to them. The host
@@ -88,6 +89,8 @@ export function ThreadTitle({
   /** What a plain click on the link does instead of following it: below 1280 px the Inbox opens
    *  the row in place. A click with a modifier or another button still follows the link. */
   onOpen?: (event: MouseEvent<HTMLAnchorElement>["nativeEvent"]) => void;
+  /** The Inbox row is selected, so its muted words sit on `surfaceMutedBg`. */
+  selected?: boolean;
   thread: MyReplyRow;
 }): ReactNode {
   const agentText = useAgentText();
@@ -101,9 +104,8 @@ export function ThreadTitle({
         };
   const deleted = postDeletion(thread);
   const deletedWords = deleted === null ? undefined : deletedLineText(deleted, agentText);
-  const text = `${className} ${
-    thread.unread ? `font-semibold ${textPrimaryOnCanvas}` : textMutedOnCanvas
-  }`;
+  const mutedText = selected ? textMutedOnSurfaceMuted : textMutedOnCanvas;
+  const text = `${className} ${thread.unread ? `font-semibold ${textPrimaryOnCanvas}` : mutedText}`;
   // Below 1280 px, where a pointer of the device is coarse, every link is an `inline-flex` touch
   // target (styles.css's 44 px floor), which makes the Subject inside the title's link a flex
   // item that draws in lines of its own: there it cuts its own line, with its own ellipsis
@@ -150,7 +152,7 @@ export function ThreadTitle({
       )}
       <EditedMark
         at={thread.edited_at}
-        className={`shrink-0 text-xs ${textMutedOnCanvas}`}
+        className={`shrink-0 text-xs ${mutedText}`}
         deleted={deleted}
       />
       {thread.unread ? (

@@ -396,6 +396,7 @@ function NavigationContents({
       {/* `$mod+k` is Cmd+K on a Mac and Ctrl+K elsewhere (`keymap.ts`'s `matchesCombo`), so the
           button names only the key that opens the palette on this platform. */}
       <RailButton
+        aria-haspopup="dialog"
         ariaKeyshortcuts={MOD_KEY_LABEL === "⌘" ? "Meta+K" : "Control+K"}
         className="mt-4"
         label="Search"
@@ -408,6 +409,7 @@ function NavigationContents({
       {/* The hint is `AppShell`'s global `create` binding, written as `?` and the palette write
           it (`c`); `aria-keyshortcuts` names the same key in ARIA's uppercase form. */}
       <RailButton
+        aria-haspopup="dialog"
         ariaKeyshortcuts="C"
         className="mt-1"
         label="New issue"
@@ -958,7 +960,8 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     parseProjectPath(location.pathname)?.project ??
     (workspace.shown ? AGENT_WORKSPACE_PATH : location.pathname);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: re-run only to move focus to main on a real page change
+  // Re-runs only to move focus to main on a real page change, so `pageIdentity` is its one
+  // dependency.
   useEffect(() => {
     if (isFirstRender.current) {
       isFirstRender.current = false;
@@ -1084,6 +1087,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                 ) : (
                   <>
                     <button
+                      aria-haspopup="dialog"
                       aria-label="Peek at the inbox without leaving this page"
                       className={`whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${railHoverBg}`}
                       onClick={() => setInboxDrawerOpen(true)}

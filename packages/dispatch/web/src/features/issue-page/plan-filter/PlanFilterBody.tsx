@@ -969,7 +969,7 @@ function CycleRow({
   return (
     <div
       aria-level={1}
-      className={`border-t px-3.5 pt-2 outline-none max-[761px]:border-0 max-[761px]:px-0 ${pageLineBorder} ${
+      className={`border-t px-3.5 pt-2 focus-visible:outline-hidden max-[761px]:border-0 max-[761px]:px-0 ${pageLineBorder} ${
         focused ? FOCUSED : ""
       }`}
       data-node-id={task.id}
@@ -1120,7 +1120,7 @@ function BarRow({
   return (
     <div
       aria-level={1}
-      className={`${CHART_COLUMNS} min-h-[54px] items-center border-t outline-none max-[761px]:my-2 max-[761px]:flex max-[761px]:flex-wrap max-[761px]:gap-x-1.5 max-[761px]:gap-y-[5px] max-[761px]:rounded-lg max-[761px]:border max-[761px]:border-l-4 max-[761px]:border-l-page-step max-[761px]:px-3 max-[761px]:py-2.5 ${pageLineBorder} ${
+      className={`${CHART_COLUMNS} min-h-[54px] items-center border-t focus-visible:outline-hidden max-[761px]:my-2 max-[761px]:flex max-[761px]:flex-wrap max-[761px]:gap-x-1.5 max-[761px]:gap-y-[5px] max-[761px]:rounded-lg max-[761px]:border max-[761px]:border-l-4 max-[761px]:border-l-page-step max-[761px]:px-3 max-[761px]:py-2.5 ${pageLineBorder} ${
         focused ? FOCUSED : ""
       }`}
       data-node-id={task.id}

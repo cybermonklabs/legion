@@ -1,0 +1,1557 @@
+{
+  "config": {
+    "version": "1.64.1"
+  },
+  "stats": {
+    "startTime": "2026-12-04T01:29:22.532Z",
+    "duration": 894963.787109375,
+    "expected": 2714,
+    "skipped": 17,
+    "unexpected": 0,
+    "flaky": 0
+  },
+  "suites": [
+    {
+      "title": "accessibility.e2e.ts",
+      "file": "accessibility.e2e.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "broadcast has no serious or critical accessibility violation in light or dark",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 4,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 9209,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "A11Y route=broadcast scheme=light critical=0 serious=0 moderate=0 minor=0\n"
+                    },
+                    {
+                      "text": "A11Y route=broadcast scheme=dark critical=0 serious=0 moderate=0 minor=0\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T01:30:43.129Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "axe broadcast light.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    },
+                    {
+                      "name": "axe broadcast dark.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "f27a3217e31f5a22ee84-0946acdfcfcdd63524da",
+          "file": "accessibility.e2e.ts",
+          "line": 65,
+          "column": 3
+        },
+        {
+          "title": "issue-artifact has no serious or critical accessibility violation in light or dark",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 5,
+                  "parallelIndex": 1,
+                  "status": "passed",
+                  "duration": 13273,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "A11Y route=issue-artifact scheme=light critical=0 serious=0 moderate=0 minor=0\n"
+                    },
+                    {
+                      "text": "A11Y route=issue-artifact scheme=dark critical=0 serious=0 moderate=0 minor=0\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T01:30:43.129Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "axe issue-artifact light.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    },
+                    {
+                      "name": "axe issue-artifact dark.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "f27a3217e31f5a22ee84-41f2fe1b018b53a69909",
+          "file": "accessibility.e2e.ts",
+          "line": 65,
+          "column": 3
+        },
+        {
+          "title": "inbox has no serious or critical accessibility violation in light or dark",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 29,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 17131,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "A11Y route=inbox scheme=light critical=0 serious=0 moderate=0 minor=0\n"
+                    },
+                    {
+                      "text": "A11Y route=inbox scheme=dark critical=0 serious=0 moderate=0 minor=0\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T01:31:11.662Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "axe inbox light.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    },
+                    {
+                      "name": "axe inbox dark.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "f27a3217e31f5a22ee84-d29f4a3c9f8d1307980b",
+          "file": "accessibility.e2e.ts",
+          "line": 65,
+          "column": 3
+        },
+        {
+          "title": "answers has no serious or critical accessibility violation in light or dark",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 29,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 8495,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "A11Y route=answers scheme=light critical=0 serious=0 moderate=0 minor=0\n"
+                    },
+                    {
+                      "text": "A11Y route=answers scheme=dark critical=0 serious=0 moderate=0 minor=0\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T01:31:29.105Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "axe answers light.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    },
+                    {
+                      "name": "axe answers dark.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "f27a3217e31f5a22ee84-984353cf999ba641765f",
+          "file": "accessibility.e2e.ts",
+          "line": 65,
+          "column": 3
+        },
+        {
+          "title": "agents has no serious or critical accessibility violation in light or dark",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 30,
+                  "parallelIndex": 1,
+                  "status": "passed",
+                  "duration": 15958,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "A11Y route=agents scheme=light critical=0 serious=0 moderate=0 minor=0\n"
+                    },
+                    {
+                      "text": "A11Y route=agents scheme=dark critical=0 serious=0 moderate=0 minor=0\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T01:31:11.720Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "axe agents light.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    },
+                    {
+                      "name": "axe agents dark.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "f27a3217e31f5a22ee84-dd928a6cec953962b70d",
+          "file": "accessibility.e2e.ts",
+          "line": 65,
+          "column": 3
+        },
+        {
+          "title": "machines has no serious or critical accessibility violation in light or dark",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 30,
+                  "parallelIndex": 1,
+                  "status": "passed",
+                  "duration": 9069,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "A11Y route=machines scheme=light critical=0 serious=0 moderate=0 minor=0\n"
+                    },
+                    {
+                      "text": "A11Y route=machines scheme=dark critical=0 serious=0 moderate=0 minor=0\n"
+                    }
+                  ],
+                  "stderr": [
+                    {
+                      "text": "WARNING:  01000: reset: waiting for events to lock it; held by: autovacuum: ANALYZE public.events (ShareUpdateExclusiveLock, active, pid 2033, no application name)\n"
+                    }
+                  ],
+                  "retry": 0,
+                  "startTime": "2026-12-04T01:31:28.025Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "axe machines light.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    },
+                    {
+                      "name": "axe machines dark.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "f27a3217e31f5a22ee84-50fceffdbd8b2ecd0d83",
+          "file": "accessibility.e2e.ts",
+          "line": 65,
+          "column": 3
+        },
+        {
+          "title": "credentials-machine has no serious or critical accessibility violation in light or dark",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 31,
+                  "parallelIndex": 2,
+                  "status": "passed",
+                  "duration": 14767,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "A11Y route=credentials-machine scheme=light critical=0 serious=0 moderate=0 minor=0\n"
+                    },
+                    {
+                      "text": "A11Y route=credentials-machine scheme=dark critical=0 serious=0 moderate=0 minor=0\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T01:31:11.666Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "axe credentials-machine light.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    },
+                    {
+                      "name": "axe credentials-machine dark.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "f27a3217e31f5a22ee84-e6e8c0312af7e88d7176",
+          "file": "accessibility.e2e.ts",
+          "line": 65,
+          "column": 3
+        },
+        {
+          "title": "issue-dashboard has no serious or critical accessibility violation in light or dark",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 52,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 10191,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "A11Y route=issue-dashboard scheme=light critical=0 serious=0 moderate=0 minor=0\n"
+                    },
+                    {
+                      "text": "A11Y route=issue-dashboard scheme=dark critical=0 serious=0 moderate=0 minor=0\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T01:31:11.195Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "axe issue-dashboard light.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    },
+                    {
+                      "name": "axe issue-dashboard dark.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "f27a3217e31f5a22ee84-09bbd5db435b8a5743fb",
+          "file": "accessibility.e2e.ts",
+          "line": 65,
+          "column": 3
+        },
+        {
+          "title": "issue-children has no serious or critical accessibility violation in light or dark",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 52,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 7373,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "A11Y route=issue-children scheme=light critical=0 serious=0 moderate=0 minor=0\n"
+                    },
+                    {
+                      "text": "A11Y route=issue-children scheme=dark critical=0 serious=0 moderate=0 minor=0\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T01:31:21.779Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "axe issue-children light.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    },
+                    {
+                      "name": "axe issue-children dark.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "f27a3217e31f5a22ee84-8bd59dbbff04cafa9366",
+          "file": "accessibility.e2e.ts",
+          "line": 65,
+          "column": 3
+        },
+        {
+          "title": "issue-artifacts has no serious or critical accessibility violation in light or dark",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 53,
+                  "parallelIndex": 1,
+                  "status": "passed",
+                  "duration": 10230,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "A11Y route=issue-artifacts scheme=light critical=0 serious=0 moderate=0 minor=0\n"
+                    },
+                    {
+                      "text": "A11Y route=issue-artifacts scheme=dark critical=0 serious=0 moderate=0 minor=0\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T01:31:11.253Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "axe issue-artifacts light.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    },
+                    {
+                      "name": "axe issue-artifacts dark.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "f27a3217e31f5a22ee84-3fb0a4edc865ccd02f4d",
+          "file": "accessibility.e2e.ts",
+          "line": 65,
+          "column": 3
+        },
+        {
+          "title": "priorities-backlog has no serious or critical accessibility violation in light or dark",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 53,
+                  "parallelIndex": 1,
+                  "status": "passed",
+                  "duration": 7901,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "A11Y route=priorities-backlog scheme=light critical=0 serious=0 moderate=0 minor=0\n"
+                    },
+                    {
+                      "text": "A11Y route=priorities-backlog scheme=dark critical=0 serious=0 moderate=0 minor=0\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T01:31:21.878Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "axe priorities-backlog light.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    },
+                    {
+                      "name": "axe priorities-backlog dark.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "f27a3217e31f5a22ee84-2766f0d76e68bf234273",
+          "file": "accessibility.e2e.ts",
+          "line": 65,
+          "column": 3
+        },
+        {
+          "title": "project-documents has no serious or critical accessibility violation in light or dark",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 54,
+                  "parallelIndex": 2,
+                  "status": "passed",
+                  "duration": 9772,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "A11Y route=project-documents scheme=light critical=0 serious=0 moderate=0 minor=0\n"
+                    },
+                    {
+                      "text": "A11Y route=project-documents scheme=dark critical=0 serious=0 moderate=0 minor=0\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T01:31:11.246Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "axe project-documents light.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    },
+                    {
+                      "name": "axe project-documents dark.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "f27a3217e31f5a22ee84-174c34932aa9e50d8118",
+          "file": "accessibility.e2e.ts",
+          "line": 65,
+          "column": 3
+        },
+        {
+          "title": "settings has no serious or critical accessibility violation in light or dark",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 54,
+                  "parallelIndex": 2,
+                  "status": "passed",
+                  "duration": 6965,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "A11Y route=settings scheme=light critical=0 serious=0 moderate=0 minor=0\n"
+                    },
+                    {
+                      "text": "A11Y route=settings scheme=dark critical=0 serious=0 moderate=0 minor=0\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T01:31:21.306Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "axe settings light.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    },
+                    {
+                      "name": "axe settings dark.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "f27a3217e31f5a22ee84-a1d6abe5f25d013b0899",
+          "file": "accessibility.e2e.ts",
+          "line": 65,
+          "column": 3
+        },
+        {
+          "title": "person has no serious or critical accessibility violation in light or dark",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 55,
+                  "parallelIndex": 3,
+                  "status": "passed",
+                  "duration": 9244,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "A11Y route=person scheme=light critical=0 serious=0 moderate=0 minor=0\n"
+                    },
+                    {
+                      "text": "A11Y route=person scheme=dark critical=0 serious=0 moderate=0 minor=0\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T01:31:11.203Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "axe person light.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    },
+                    {
+                      "name": "axe person dark.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "f27a3217e31f5a22ee84-fc33f56b20dcf3cf4fb0",
+          "file": "accessibility.e2e.ts",
+          "line": 65,
+          "column": 3
+        },
+        {
+          "title": "not-found has no serious or critical accessibility violation in light or dark",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 55,
+                  "parallelIndex": 3,
+                  "status": "passed",
+                  "duration": 6135,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "A11Y route=not-found scheme=light critical=0 serious=0 moderate=0 minor=0\n"
+                    },
+                    {
+                      "text": "A11Y route=not-found scheme=dark critical=0 serious=0 moderate=0 minor=0\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T01:31:20.725Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "axe not-found light.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    },
+                    {
+                      "name": "axe not-found dark.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "f27a3217e31f5a22ee84-ddbf63d494588bc932d5",
+          "file": "accessibility.e2e.ts",
+          "line": 65,
+          "column": 3
+        },
+        {
+          "title": "issue-conversation has no serious or critical accessibility violation in light or dark",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 79,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 11636,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "A11Y route=issue-conversation scheme=light critical=0 serious=0 moderate=0 minor=0\n"
+                    },
+                    {
+                      "text": "A11Y route=issue-conversation scheme=dark critical=0 serious=0 moderate=0 minor=0\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T01:30:23.748Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "axe issue-conversation light.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    },
+                    {
+                      "name": "axe issue-conversation dark.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "f27a3217e31f5a22ee84-98bb1ce2e44c5feebdbb",
+          "file": "accessibility.e2e.ts",
+          "line": 65,
+          "column": 3
+        },
+        {
+          "title": "project-document has no serious or critical accessibility violation in light or dark",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 79,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 11042,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "A11Y route=project-document scheme=light critical=0 serious=0 moderate=0 minor=0\n"
+                    },
+                    {
+                      "text": "A11Y route=project-document scheme=dark critical=0 serious=0 moderate=0 minor=0\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T01:30:35.700Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "axe project-document light.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    },
+                    {
+                      "name": "axe project-document dark.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "f27a3217e31f5a22ee84-dc5ad87f8b8e57a69dfb",
+          "file": "accessibility.e2e.ts",
+          "line": 65,
+          "column": 3
+        },
+        {
+          "title": "delivery has no serious or critical accessibility violation in light or dark",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 80,
+                  "parallelIndex": 1,
+                  "status": "passed",
+                  "duration": 11188,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "A11Y route=delivery scheme=light critical=0 serious=0 moderate=0 minor=0\n"
+                    },
+                    {
+                      "text": "A11Y route=delivery scheme=dark critical=0 serious=0 moderate=0 minor=0\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T01:30:23.635Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "axe delivery light.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    },
+                    {
+                      "name": "axe delivery dark.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "f27a3217e31f5a22ee84-d6f9a7713df3e6a08bea",
+          "file": "accessibility.e2e.ts",
+          "line": 65,
+          "column": 3
+        },
+        {
+          "title": "pipeline has no serious or critical accessibility violation in light or dark",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 80,
+                  "parallelIndex": 1,
+                  "status": "passed",
+                  "duration": 9503,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "A11Y route=pipeline scheme=light critical=0 serious=0 moderate=0 minor=0\n"
+                    },
+                    {
+                      "text": "A11Y route=pipeline scheme=dark critical=0 serious=0 moderate=0 minor=0\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T01:30:35.259Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "axe pipeline light.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    },
+                    {
+                      "name": "axe pipeline dark.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "f27a3217e31f5a22ee84-08e4771821079980123a",
+          "file": "accessibility.e2e.ts",
+          "line": 65,
+          "column": 3
+        },
+        {
+          "title": "machine has no serious or critical accessibility violation in light or dark",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 81,
+                  "parallelIndex": 2,
+                  "status": "passed",
+                  "duration": 9502,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "A11Y route=machine scheme=light critical=0 serious=0 moderate=0 minor=0\n"
+                    },
+                    {
+                      "text": "A11Y route=machine scheme=dark critical=0 serious=0 moderate=0 minor=0\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T01:30:23.692Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "axe machine light.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    },
+                    {
+                      "name": "axe machine dark.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "f27a3217e31f5a22ee84-16708ffc8636334c4c77",
+          "file": "accessibility.e2e.ts",
+          "line": 65,
+          "column": 3
+        },
+        {
+          "title": "broadcasts has no serious or critical accessibility violation in light or dark",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 105,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 11202,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "A11Y route=broadcasts scheme=light critical=0 serious=0 moderate=0 minor=0\n"
+                    },
+                    {
+                      "text": "A11Y route=broadcasts scheme=dark critical=0 serious=0 moderate=0 minor=0\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T01:31:01.258Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "axe broadcasts light.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    },
+                    {
+                      "name": "axe broadcasts dark.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "f27a3217e31f5a22ee84-65b4459d6492534afd64",
+          "file": "accessibility.e2e.ts",
+          "line": 65,
+          "column": 3
+        },
+        {
+          "title": "issue-spec has no serious or critical accessibility violation in light or dark",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 106,
+                  "parallelIndex": 1,
+                  "status": "passed",
+                  "duration": 14735,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "A11Y route=issue-spec scheme=light critical=0 serious=0 moderate=0 minor=0\n"
+                    },
+                    {
+                      "text": "A11Y route=issue-spec scheme=dark critical=0 serious=0 moderate=0 minor=0\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T01:31:01.226Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "axe issue-spec light.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    },
+                    {
+                      "name": "axe issue-spec dark.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "f27a3217e31f5a22ee84-d3c5b31e1a7efafb6b30",
+          "file": "accessibility.e2e.ts",
+          "line": 65,
+          "column": 3
+        },
+        {
+          "title": "priorities has no serious or critical accessibility violation in light or dark",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 107,
+                  "parallelIndex": 2,
+                  "status": "passed",
+                  "duration": 14884,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "A11Y route=priorities scheme=light critical=0 serious=0 moderate=0 minor=0\n"
+                    },
+                    {
+                      "text": "A11Y route=priorities scheme=dark critical=0 serious=0 moderate=0 minor=0\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T01:31:01.310Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "axe priorities light.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    },
+                    {
+                      "name": "axe priorities dark.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "f27a3217e31f5a22ee84-817ebcd8f28ae8d8e651",
+          "file": "accessibility.e2e.ts",
+          "line": 65,
+          "column": 3
+        },
+        {
+          "title": "priorities-in-flight has no serious or critical accessibility violation in light or dark",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 108,
+                  "parallelIndex": 3,
+                  "status": "passed",
+                  "duration": 14143,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "A11Y route=priorities-in-flight scheme=light critical=0 serious=0 moderate=0 minor=0\n"
+                    },
+                    {
+                      "text": "A11Y route=priorities-in-flight scheme=dark critical=0 serious=0 moderate=0 minor=0\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T01:31:01.254Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "axe priorities-in-flight light.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    },
+                    {
+                      "name": "axe priorities-in-flight dark.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "f27a3217e31f5a22ee84-876bea2ab3dc93854a37",
+          "file": "accessibility.e2e.ts",
+          "line": 65,
+          "column": 3
+        },
+        {
+          "title": "issue-activity has no serious or critical accessibility violation in light or dark",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 131,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 11023,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "A11Y route=issue-activity scheme=light critical=0 serious=0 moderate=0 minor=0\n"
+                    },
+                    {
+                      "text": "A11Y route=issue-activity scheme=dark critical=0 serious=0 moderate=0 minor=0\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T01:30:26.825Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "axe issue-activity light.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    },
+                    {
+                      "name": "axe issue-activity dark.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "f27a3217e31f5a22ee84-45b88aa90adc70d95cd4",
+          "file": "accessibility.e2e.ts",
+          "line": 65,
+          "column": 3
+        },
+        {
+          "title": "issue-plan has no serious or critical accessibility violation in light or dark",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 131,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 9040,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "A11Y route=issue-plan scheme=light critical=0 serious=0 moderate=0 minor=0\n"
+                    },
+                    {
+                      "text": "A11Y route=issue-plan scheme=dark critical=0 serious=0 moderate=0 minor=0\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T01:30:38.249Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "axe issue-plan light.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    },
+                    {
+                      "name": "axe issue-plan dark.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "f27a3217e31f5a22ee84-ff430f13c0e403343a03",
+          "file": "accessibility.e2e.ts",
+          "line": 65,
+          "column": 3
+        },
+        {
+          "title": "issue-verification has no serious or critical accessibility violation in light or dark",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 132,
+                  "parallelIndex": 1,
+                  "status": "passed",
+                  "duration": 12018,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "A11Y route=issue-verification scheme=light critical=0 serious=0 moderate=0 minor=0\n"
+                    },
+                    {
+                      "text": "A11Y route=issue-verification scheme=dark critical=0 serious=0 moderate=0 minor=0\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T01:30:26.723Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "axe issue-verification light.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    },
+                    {
+                      "name": "axe issue-verification dark.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "f27a3217e31f5a22ee84-fa4cbe98f7d40995bad7",
+          "file": "accessibility.e2e.ts",
+          "line": 65,
+          "column": 3
+        },
+        {
+          "title": "issue-decisions has no serious or critical accessibility violation in light or dark",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 132,
+                  "parallelIndex": 1,
+                  "status": "passed",
+                  "duration": 9145,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "A11Y route=issue-decisions scheme=light critical=0 serious=0 moderate=0 minor=0\n"
+                    },
+                    {
+                      "text": "A11Y route=issue-decisions scheme=dark critical=0 serious=0 moderate=0 minor=0\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T01:30:39.070Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "axe issue-decisions light.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    },
+                    {
+                      "name": "axe issue-decisions dark.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "f27a3217e31f5a22ee84-2a5a3825215d8b34b569",
+          "file": "accessibility.e2e.ts",
+          "line": 65,
+          "column": 3
+        },
+        {
+          "title": "priority has no serious or critical accessibility violation in light or dark",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 133,
+                  "parallelIndex": 2,
+                  "status": "passed",
+                  "duration": 12310,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "A11Y route=priority scheme=light critical=0 serious=0 moderate=0 minor=0\n"
+                    },
+                    {
+                      "text": "A11Y route=priority scheme=dark critical=0 serious=0 moderate=0 minor=0\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T01:30:26.746Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "axe priority light.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    },
+                    {
+                      "name": "axe priority dark.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "f27a3217e31f5a22ee84-ee9b99fea40d69e3462f",
+          "file": "accessibility.e2e.ts",
+          "line": 65,
+          "column": 3
+        },
+        {
+          "title": "project-issues has no serious or critical accessibility violation in light or dark",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 133,
+                  "parallelIndex": 2,
+                  "status": "passed",
+                  "duration": 12536,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "A11Y route=project-issues scheme=light critical=0 serious=0 moderate=0 minor=0\n"
+                    },
+                    {
+                      "text": "A11Y route=project-issues scheme=dark critical=0 serious=0 moderate=0 minor=0\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T01:30:39.462Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "axe project-issues light.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    },
+                    {
+                      "name": "axe project-issues dark.json",
+                      "contentType": "application/json",
+                      "body": "eyJ0ZXN0RW5naW5lIjogeyJuYW1lIjogImF4ZS1jb3JlIiwgInZlcnNpb24iOiAiNC4xNC4wIn0sICJ0b29sT3B0aW9ucyI6IHsicnVuT25seSI6IHsidHlwZSI6ICJ0YWciLCAidmFsdWVzIjogWyJ3Y2FnMmEiLCAid2NhZzJhYSIsICJ3Y2FnMjFhIiwgIndjYWcyMWFhIl19LCAicmVwb3J0ZXIiOiAidjEifSwgInZpb2xhdGlvbnMiOiBbXSwgImluY29tcGxldGUiOiBbXSwgInBhc3NlcyI6IFtdLCAiaW5hcHBsaWNhYmxlIjogW119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "f27a3217e31f5a22ee84-967de3904c34c812d9a9",
+          "file": "accessibility.e2e.ts",
+          "line": 65,
+          "column": 3
+        }
+      ]
+    }
+  ]
+}

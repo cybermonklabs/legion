@@ -1,0 +1,262 @@
+{
+  "config": {
+    "version": "1.64.1"
+  },
+  "stats": {
+    "startTime": "2026-12-06T14:00:56.934Z",
+    "duration": 94981.853,
+    "expected": 3,
+    "skipped": 0,
+    "unexpected": 1,
+    "flaky": 0
+  },
+  "suites": [
+    {
+      "title": "accessibility.e2e.ts",
+      "file": "accessibility.e2e.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "answers has no accessibility violation in light or dark",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "chromium",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 10252,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "A11Y route=answers state=settled scheme=light critical=0 serious=0 moderate=0 minor=0 accepted=0\n"
+                    },
+                    {
+                      "text": "A11Y route=answers state=settled scheme=dark critical=0 serious=0 moderate=0 minor=0 accepted=0\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-06T14:01:52.379Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "axe answers light.json.gz",
+                      "contentType": "application/gzip",
+                      "body": "H4sIAAAAAAAAA02NQQqDMBBF7/LXqdTiKvuuPYC4mMoggTgJyWgr4t1LrEh37/N5vA3KWZ8yOmHYDUITw4I+fBtCYhgsnLILAoumqpvqjt1AQ/BtVBckFynN0opfC+oai680FpX8zBm2w3ug8UEwJ1xU/9GF5e93g8QxJOUEi6Uu2cUFT2e16w2cDGGKnpV/O1LOR+/4KEbvBnr5492/Z2QeheoAAAA="
+                    },
+                    {
+                      "name": "axe answers dark.json.gz",
+                      "contentType": "application/gzip",
+                      "body": "H4sIAAAAAAAAA02NQQqDMBBF7/LXqdTiKvuuPYC4mMoggTgJyWgr4t1LrEh37/N5vA3KWZ8yOmHYDUITw4I+fBtCYhgsnLILAoumqpvqjt1AQ/BtVBckFynN0opfC+oai680FpX8zBm2w3ug8UEwJ1xU/9GF5e93g8QxJOUEi6Uu2cUFT2e16w2cDGGKnpV/O1LOR+/4KEbvBnr5492/Z2QeheoAAAA="
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "f27a3217e31f5a22ee84-5d77e12b8b71e378348a",
+          "file": "accessibility.e2e.ts",
+          "line": 237,
+          "column": 3
+        },
+        {
+          "title": "answers in state shortcuts-open has no accessibility violation in light or dark",
+          "ok": false,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "chromium",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "failed",
+                  "duration": 8525,
+                  "error": {
+                    "message": "Error: axe violations no entry of e2e/accessibility-exclusions.ts covers\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 8\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"color-contrast (serious) on answers/shortcuts-open at .opacity-50.text-ink-muted[data-enabled=\\\"false\\\"]:nth-child(8) > span:nth-child(1) [light]\",\u001b[39m\n\u001b[31m+   \"color-contrast (serious) on answers/shortcuts-open at .opacity-50.text-ink-muted[data-enabled=\\\"false\\\"]:nth-child(12) > span:nth-child(1) [light]\",\u001b[39m\n\u001b[31m+   \"color-contrast (serious) on answers/shortcuts-open at .opacity-50.text-ink-muted[data-enabled=\\\"false\\\"]:nth-child(12) > .shrink-0.gap-2.items-center > .gap-1.items-center.flex > .font-mono [light]\",\u001b[39m\n\u001b[31m+   \"color-contrast (serious) on answers/shortcuts-open at .opacity-50.text-ink-muted[data-enabled=\\\"false\\\"]:nth-child(8) > span:nth-child(1) [dark]\",\u001b[39m\n\u001b[31m+   \"color-contrast (serious) on answers/shortcuts-open at .opacity-50.text-ink-muted[data-enabled=\\\"false\\\"]:nth-child(12) > span:nth-child(1) [dark]\",\u001b[39m\n\u001b[31m+   \"color-contrast (serious) on answers/shortcuts-open at .opacity-50.text-ink-muted[data-enabled=\\\"false\\\"]:nth-child(12) > .shrink-0.gap-2.items-center > .gap-1.items-center.flex > .font-mono [dark]\",\u001b[39m\n\u001b[31m+ ]\u001b[39m",
+                    "stack": "Error: axe violations no entry of e2e/accessibility-exclusions.ts covers\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 8\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"color-contrast (serious) on answers/shortcuts-open at .opacity-50.text-ink-muted[data-enabled=\\\"false\\\"]:nth-child(8) > span:nth-child(1) [light]\",\u001b[39m\n\u001b[31m+   \"color-contrast (serious) on answers/shortcuts-open at .opacity-50.text-ink-muted[data-enabled=\\\"false\\\"]:nth-child(12) > span:nth-child(1) [light]\",\u001b[39m\n\u001b[31m+   \"color-contrast (serious) on answers/shortcuts-open at .opacity-50.text-ink-muted[data-enabled=\\\"false\\\"]:nth-child(12) > .shrink-0.gap-2.items-center > .gap-1.items-center.flex > .font-mono [light]\",\u001b[39m\n\u001b[31m+   \"color-contrast (serious) on answers/shortcuts-open at .opacity-50.text-ink-muted[data-enabled=\\\"false\\\"]:nth-child(8) > span:nth-child(1) [dark]\",\u001b[39m\n\u001b[31m+   \"color-contrast (serious) on answers/shortcuts-open at .opacity-50.text-ink-muted[data-enabled=\\\"false\\\"]:nth-child(12) > span:nth-child(1) [dark]\",\u001b[39m\n\u001b[31m+   \"color-contrast (serious) on answers/shortcuts-open at .opacity-50.text-ink-muted[data-enabled=\\\"false\\\"]:nth-child(12) > .shrink-0.gap-2.items-center > .gap-1.items-center.flex > .font-mono [dark]\",\u001b[39m\n\u001b[31m+ ]\u001b[39m\n    at /legion/workspaces/cybermonklabs/legion/infra-7681/packages/dispatch/e2e/accessibility.e2e.ts:284:10\n    at withAlice (/legion/workspaces/cybermonklabs/legion/infra-7681/packages/dispatch/e2e/users.ts:51:5)\n    at /legion/workspaces/cybermonklabs/legion/infra-7681/packages/dispatch/e2e/accessibility.e2e.ts:240:5",
+                    "location": {
+                      "file": "/legion/workspaces/cybermonklabs/legion/infra-7681/packages/dispatch/e2e/accessibility.e2e.ts",
+                      "column": 10,
+                      "line": 284
+                    },
+                    "snippet": "  282 |       expect\n  283 |         .soft(axeFailures, \"axe violations no entry of e2e/accessibility-exclusions.ts covers\")\n> 284 |         .toEqual([]);\n      |          ^\n  285 |     });\n  286 |   });\n  287 | }"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "/legion/workspaces/cybermonklabs/legion/infra-7681/packages/dispatch/e2e/accessibility.e2e.ts",
+                        "column": 10,
+                        "line": 284
+                      },
+                      "message": "Error: axe violations no entry of e2e/accessibility-exclusions.ts covers\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 8\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"color-contrast (serious) on answers/shortcuts-open at .opacity-50.text-ink-muted[data-enabled=\\\"false\\\"]:nth-child(8) > span:nth-child(1) [light]\",\u001b[39m\n\u001b[31m+   \"color-contrast (serious) on answers/shortcuts-open at .opacity-50.text-ink-muted[data-enabled=\\\"false\\\"]:nth-child(12) > span:nth-child(1) [light]\",\u001b[39m\n\u001b[31m+   \"color-contrast (serious) on answers/shortcuts-open at .opacity-50.text-ink-muted[data-enabled=\\\"false\\\"]:nth-child(12) > .shrink-0.gap-2.items-center > .gap-1.items-center.flex > .font-mono [light]\",\u001b[39m\n\u001b[31m+   \"color-contrast (serious) on answers/shortcuts-open at .opacity-50.text-ink-muted[data-enabled=\\\"false\\\"]:nth-child(8) > span:nth-child(1) [dark]\",\u001b[39m\n\u001b[31m+   \"color-contrast (serious) on answers/shortcuts-open at .opacity-50.text-ink-muted[data-enabled=\\\"false\\\"]:nth-child(12) > span:nth-child(1) [dark]\",\u001b[39m\n\u001b[31m+   \"color-contrast (serious) on answers/shortcuts-open at .opacity-50.text-ink-muted[data-enabled=\\\"false\\\"]:nth-child(12) > .shrink-0.gap-2.items-center > .gap-1.items-center.flex > .font-mono [dark]\",\u001b[39m\n\u001b[31m+ ]\u001b[39m\n\n  282 |       expect\n  283 |         .soft(axeFailures, \"axe violations no entry of e2e/accessibility-exclusions.ts covers\")\n> 284 |         .toEqual([]);\n      |          ^\n  285 |     });\n  286 |   });\n  287 | }\n    at /legion/workspaces/cybermonklabs/legion/infra-7681/packages/dispatch/e2e/accessibility.e2e.ts:284:10\n    at withAlice (/legion/workspaces/cybermonklabs/legion/infra-7681/packages/dispatch/e2e/users.ts:51:5)\n    at /legion/workspaces/cybermonklabs/legion/infra-7681/packages/dispatch/e2e/accessibility.e2e.ts:240:5"
+                    }
+                  ],
+                  "stdout": [
+                    {
+                      "text": "A11Y route=answers state=shortcuts-open scheme=light critical=0 serious=3 moderate=0 minor=0 accepted=0\n"
+                    },
+                    {
+                      "text": "A11Y route=answers state=shortcuts-open scheme=dark critical=0 serious=3 moderate=0 minor=0 accepted=0\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-06T14:02:02.873Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "axe answers/shortcuts-open light.json.gz",
+                      "contentType": "application/gzip",
+                      "body": "H4sIAAAAAAAAA+2XX2/bNhDAv8rh9tJgIm059tAISYYgy/JQtAXaDH2I/UBJJ4kIRWok5T8N8t0H0mpiJ8GGAVmxYfGLjkceeeT97nC+RU/OX+haasLsFrVoCTMUa2KFsYQJLsk6aTRmOOXplI/xLkFvjPrYeWm0C0a21x+12gTRb7pg70UdTIXqyWF2jatC1BOBySDcS+mOdC+G+cVdgpY6Yz1ZzHCZhmOX0igxnHp9i7LEDAujjGWF0d4K5zFB2Xai8JihIytN7zAJ3kQvCuF5XP/EkXR6iAleXS1n8ZMe8gITvPjADscpm02PtoMjnvIpDyvPzq8wwU+XZ2fL6SCwQz7hKS4SLMkVVsbnwQwvtOstgW8IvnkJOfkVkYbKWKqt6XUJQpeQi+JmGEY3HbRE3sGX87NLmMDZGbRSy7ZvH3ay4T3AN5ZcY1QZbtuQ6sK5ilrS3kHbOx832rFWxv7lHr9ZhRk23ncuG41K+r2nXsuIg9/wwrQj2ytyI7GmUUBjtB+Kn0XXKVnEeJ10SmxWVtZNiJA2ZaTiFoXe/EkkS+FFYKqqz2PQMvwhH+dHxU+YYP6gq+IPE/xm+imciVnKj94mWBntP8uvAcp0zGedhzfptFsf4HbqC0WnMtTGtkJhgi05J2p6RxvMdK9UgrTuqPBUnu/vj1M+yyKXlpTwVH64v1fj2/B2x6VcgrBSMCVyUidzfEeb3AhbgmuM9UXv3Ry3K1pTirDC257mCIUSzp3MsTNSe7KMliGWTPTeQKVoDa1Ys4ZVvVKw2n6CmhVGgVmSrZRZsUaWJWnIjS3JgmtEaVZsslawVlmwvx9E5qhkqh4WMyU1QV4z19tKFLSrniNYo+hkjqUUytRzPI05ZmvyIcv4Mz7j4m7xbGoOr/3AKzTCgdSurypZyKB4RKupIEQW3uwkT1ySwYBH8iSRMhgoSSAEHZz8Shns8TDMrCIPGWxxOOBwMQT/cbqYCob4LxIUSmF2vQhohzJ6/fxdv1HhOqFPLw14A7+Yoo9ZejyK2v2HNJ0opN+w2Zh7Wnsm9Q1re0/ldUgNRlrkisqTOVZCOZrjItO+YUUjVfnm7QGcQthzR5cehPJUCal6S5/7thV2gxn+Ktcg9CZcKVSpyihlVlLX2VwD/GfDkryWl9fy8r8tL1emrhVBK2wt9YsXl3TyWl3+fvMiJkLkj5uXt5WoiqfNy4RPDvealyM+jjBNvlfvcpOX913I0B9At2Ypn0G3YWM+i0Sz1mgDEaC1GzRUyr7daR62WME+Zcx5a3RoHj43svI/vj8e3eTlizPKXWOD1ZjXomMTLj21jhUUGpQwHbTpnpbH9uoU+P31XrZ5CZF9trps8Xi+ukRK9qrLLg/fsbi8UvFAxT/YSk3+VZBE/HVh2k6RHxjphHOxYsS54b9eruLs3R/rOMYdVhAAAA=="
+                    },
+                    {
+                      "name": "axe answers/shortcuts-open dark.json.gz",
+                      "contentType": "application/gzip",
+                      "body": "H4sIAAAAAAAAA+2XX2/bNhDAv8rh9tJgomw5crsKTYYgy/pQtAWaDH2I/UCLJ4kIRWok5T8N8t0H0opjt8GGAVmxYXnS8cgjj7zfHU636Mn5C11LTVjcouYtYYF8Taw0ljDBJVknjcYC8zTL0zHeJeiNUR87L412wcj2+qNWmyD6TRfsPa+DKVc9OSyucVXyesIxGYSdlO1JOzHMz+8StNQZ68ligcssHLuURvHh1OtblAILLI0ylpVGe8udxwRl2/HSY4GOrDS9wyR4E70ouU/j+m8cyfJjTPDqajmNn+w4LTHBiw/seJyxaf56O3idZmmehpVn51eY4Ke3Z2fLfBDYcTpJM5wnKMiVVsbnwQIvtOstgW8I7r2EBfkVkYbKWKqt6bUArgUseHkzDKObDloi7+Dz+dlbmMDZGbRSy7ZvH3ay4T3AN5ZcY5QIt21IdeFcRS1p76DtnY8b7VkrY/9yj9+swgIb7ztXjEaCfu+p1zLi4DdpadqR7RW5EV/TKKAxOgzFz7zrlCxjvE46xTcrK+smREgbEam4Ra43fxJJwT0PTFX1eQxagT9Mx9Py1QQTXDzoxlX2arLABO9NP4UzsZikL/MEK6P9pfwSoMzG6bTz8CLLu/URbqc+U3SqQG1syxUm2JJzvKZ3tMFC90olSOuOSk/i/HB/zNNpEbm0pLgn8WF3r8a34e3eCLkEbiVnii9InczwHW0WhlsBrjHWl713M9yuaI3gYYW3Pc0QSsWdO5lhZ6T2ZBktQywZ772BStEaWr5mDat6pWC1/QQ1K40CsyRbKbNijRSCNCyMFWTBNVyYFZusFaxVEex3g8gcCabqYTFTUhMsauZ6W/GS9tUzBGsUncxQSK5MPcPTmGO2Jh+yLH3EZ5zfzR9NzeG1H3iFhjuQ2vVVJUsZFF/RaioIkYUXe8kTlxQw4JF8k0gFDJQkEIIOTn6hAg54GGZWkYcCtjgcpXAxBP/rdDEVDPGfJ8iVwuJ6HtAOZfT68bveU+E6rk/fGvAGfjFlH7P0zShqDx/SdLyUfsOm49TT2jOpb1jbexLXITUYab5QJE5mWHHlaIbzQvuGlY1U4sVPR3AKYc89XXYUylPFpeotXfZty+0GC/xVroHrTbhSqFKVUcqspK6LmQb4z4YleS4vz+Xlf1terkxdK4KW21rqJy8u2eS5ujxN85K9nIyP88ealzw7aF5ep+MI0+R79S43C7HrQob+ALo1y9IpdBs2TqeRaNYabSACtHaDhoTs273mYYsVHFLGnLdGh+bhspGV//H9m9HNQjw5o6lrbLAapzXv2CSVnlrHSgoNSpgO2uxAm8b26hTS3fWeunnJs79bXbaUHFSXfR6+Y3F5puKBin+0lcr/RZBE/HVp2k6RHxjpuHOxYsS54V9voeLs3R8e4RgIVhAAAA=="
+                    },
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "/legion/scratch/tmp/infra7681-w8.knDziV/head-output/accessibility.e2e.ts-answe-99c41--violation-in-light-or-dark-chromium/error-context.md"
+                    },
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "/legion/scratch/tmp/infra7681-w8.knDziV/head-output/accessibility.e2e.ts-answe-99c41--violation-in-light-or-dark-chromium/error-context.md"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "/legion/scratch/tmp/infra7681-w8.knDziV/head-output/accessibility.e2e.ts-answe-99c41--violation-in-light-or-dark-chromium/trace.zip"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "/legion/workspaces/cybermonklabs/legion/infra-7681/packages/dispatch/e2e/accessibility.e2e.ts",
+                    "column": 10,
+                    "line": 284
+                  }
+                }
+              ],
+              "status": "unexpected"
+            }
+          ],
+          "id": "f27a3217e31f5a22ee84-170fae34a375932c4c16",
+          "file": "accessibility.e2e.ts",
+          "line": 237,
+          "column": 3
+        }
+      ]
+    },
+    {
+      "title": "focus-not-obscured.e2e.ts",
+      "file": "focus-not-obscured.e2e.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "answers hides no focused element under a fixed or sticky part",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 320000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "chromium",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 1,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 7632,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "FOCUS route=answers state=settled presses=23 focused=22 stop=left the page covered=0 unseen=0\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-06T14:02:13.173Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "focus answers.json",
+                      "contentType": "application/json",
+                      "body": "ewogICJwcmVzc2VzIjogMjMsCiAgImZvY3VzZWQiOiAyMiwKICAic3RvcCI6ICJsZWZ0IHRoZSBwYWdlIiwKICAiY292ZXJlZCI6IFtdLAogICJ1bnNlZW4iOiBbXSwKICAiZWxlbWVudHMiOiBbCiAgICB7CiAgICAgICJ0YWciOiAiYSIsCiAgICAgICJyb2xlIjogbnVsbCwKICAgICAgIm5hbWUiOiAiU2tpcCB0byBjb250ZW50IiwKICAgICAgInNlbGVjdG9yIjogIiNyb290ID4gZGl2ID4gYSIKICAgIH0sCiAgICB7CiAgICAgICJ0YWciOiAiYSIsCiAgICAgICJyb2xlIjogbnVsbCwKICAgICAgIm5hbWUiOiAiRGlzcGF0Y2giLAogICAgICAic2VsZWN0b3IiOiAiI3Jvb3QgPiBkaXYgPiBhc2lkZSA+IGRpdiA+IGRpdjpudGgtb2YtdHlwZSgxKSA+IGEiCiAgICB9LAogICAgewogICAgICAidGFnIjogImJ1dHRvbiIsCiAgICAgICJyb2xlIjogbnVsbCwKICAgICAgIm5hbWUiOiAiU2VhcmNoQ3RybCBLIiwKICAgICAgInNlbGVjdG9yIjogIiNyb290ID4gZGl2ID4gYXNpZGUgPiBkaXYgPiBidXR0b246bnRoLW9mLXR5cGUoMSkiCiAgICB9LAogICAgewogICAgICAidGFnIjogImJ1dHRvbiIsCiAgICAgICJyb2xlIjogbnVsbCwKICAgICAgIm5hbWUiOiAiTmV3IGlzc3VlYyIsCiAgICAgICJzZWxlY3RvciI6ICIjcm9vdCA+IGRpdiA+IGFzaWRlID4gZGl2ID4gYnV0dG9uOm50aC1vZi10eXBlKDIpIgogICAgfSwKICAgIHsKICAgICAgInRhZyI6ICJidXR0b24iLAogICAgICAicm9sZSI6IG51bGwsCiAgICAgICJuYW1lIjogIkhpZGUgc2lkZWJhciIsCiAgICAgICJzZWxlY3RvciI6ICJidXR0b25bYXJpYS1sYWJlbD1cIkhpZGUgc2lkZWJhclwiXSIKICAgIH0sCiAgICB7CiAgICAgICJ0YWciOiAiYSIsCiAgICAgICJyb2xlIjogbnVsbCwKICAgICAgIm5hbWUiOiAiSW5ib3g2IiwKICAgICAgInNlbGVjdG9yIjogIiNyb290ID4gZGl2ID4gYXNpZGUgPiBkaXYgPiBuYXYgPiBzZWN0aW9uOm50aC1vZi10eXBlKDEpID4gYSIKICAgIH0sCiAgICB7CiAgICAgICJ0YWciOiAiYnV0dG9uIiwKICAgICAgInJvbGUiOiBudWxsLAogICAgICAibmFtZSI6ICJQZWVrIGF0IHRoZSBpbmJveCB3aXRob3V0IGxlYXZpbmcgdGhpcyBwYWdlIiwKICAgICAgInNlbGVjdG9yIjogImJ1dHRvblthcmlhLWxhYmVsPVwiUGVlayBhdCB0aGUgaW5ib3ggd2l0aG91dCBsZWF2aW5nIHRoaXMgcGFnZVwiXSIKICAgIH0sCiAgICB7CiAgICAgICJ0YWciOiAiYSIsCiAgICAgICJyb2xlIjogbnVsbCwKICAgICAgIm5hbWUiOiAiQWdlbnRzTmV3IHJlcGx5IDEiLAogICAgICAic2VsZWN0b3IiOiAiI3Jvb3QgPiBkaXYgPiBhc2lkZSA+IGRpdiA+IG5hdiA+IHNlY3Rpb246bnRoLW9mLXR5cGUoMikgPiBkaXYgPiBhIgogICAgfSwKICAgIHsKICAgICAgInRhZyI6ICJidXR0b24iLAogICAgICAicm9sZSI6IG51bGwsCiAgICAgICJuYW1lIjogIkhpZGUgcGlubmVkIGFnZW50cyIsCiAgICAgICJzZWxlY3RvciI6ICJidXR0b25bYXJpYS1sYWJlbD1cIkhpZGUgcGlubmVkIGFnZW50c1wiXSIKICAgIH0sCiAgICB7CiAgICAgICJ0YWciOiAiYSIsCiAgICAgICJyb2xlIjogbnVsbCwKICAgICAgIm5hbWUiOiAiUHJpb3JpdGllc1ByaW9yaXRpZXMgYW5kIHRoZSB3b3JrIHVuZGVyIHRoZW05IiwKICAgICAgInNlbGVjdG9yIjogIiNyb290ID4gZGl2ID4gYXNpZGUgPiBkaXYgPiBuYXYgPiBzZWN0aW9uOm50aC1vZi10eXBlKDMpID4gdWwgPiBsaTpudGgtb2YtdHlwZSgxKSA+IGEiCiAgICB9LAogICAgewogICAgICAidGFnIjogImEiLAogICAgICAicm9sZSI6IG51bGwsCiAgICAgICJuYW1lIjogIkRlbGl2ZXJ5RGVwbG95cywgbWVyZ2VzLCBhbmQgcGlwZWxpbmUgZmFpbHVyZXMiLAogICAgICAic2VsZWN0b3IiOiAiI3Jvb3QgPiBkaXYgPiBhc2lkZSA+IGRpdiA+IG5hdiA+IHNlY3Rpb246bnRoLW9mLXR5cGUoMykgPiB1bCA+IGxpOm50aC1vZi10eXBlKDIpID4gYSIKICAgIH0sCiAgICB7CiAgICAgICJ0YWciOiAiYSIsCiAgICAgICJyb2xlIjogbnVsbCwKICAgICAgIm5hbWUiOiAiUGlwZWxpbmVDSSBhbmQgZGVwbG95IHN0ZXAgdGltaW5ncyIsCiAgICAgICJzZWxlY3RvciI6ICIjcm9vdCA+IGRpdiA+IGFzaWRlID4gZGl2ID4gbmF2ID4gc2VjdGlvbjpudGgtb2YtdHlwZSgzKSA+IHVsID4gbGk6bnRoLW9mLXR5cGUoMykgPiBhIgogICAgfSwKICAgIHsKICAgICAgInRhZyI6ICJhIiwKICAgICAgInJvbGUiOiBudWxsLAogICAgICAibmFtZSI6ICJBQ01FQWNtZSIsCiAgICAgICJzZWxlY3RvciI6ICIjcm9vdCA+IGRpdiA+IGFzaWRlID4gZGl2ID4gbmF2ID4gc2VjdGlvbjpudGgtb2YtdHlwZSg0KSA+IHVsID4gbGk6bnRoLW9mLXR5cGUoMSkgPiBhIgogICAgfSwKICAgIHsKICAgICAgInRhZyI6ICJhIiwKICAgICAgInJvbGUiOiBudWxsLAogICAgICAibmFtZSI6ICJDT1JFQ29yZTQiLAogICAgICAic2VsZWN0b3IiOiAiI3Jvb3QgPiBkaXYgPiBhc2lkZSA+IGRpdiA+IG5hdiA+IHNlY3Rpb246bnRoLW9mLXR5cGUoNCkgPiB1bCA+IGxpOm50aC1vZi10eXBlKDIpID4gYSIKICAgIH0sCiAgICB7CiAgICAgICJ0YWciOiAiYSIsCiAgICAgICJyb2xlIjogbnVsbCwKICAgICAgIm5hbWUiOiAiT1BTT3BzMSIsCiAgICAgICJzZWxlY3RvciI6ICIjcm9vdCA+IGRpdiA+IGFzaWRlID4gZGl2ID4gbmF2ID4gc2VjdGlvbjpudGgtb2YtdHlwZSg0KSA+IHVsID4gbGk6bnRoLW9mLXR5cGUoMykgPiBhIgogICAgfSwKICAgIHsKICAgICAgInRhZyI6ICJhIiwKICAgICAgInJvbGUiOiBudWxsLAogICAgICAibmFtZSI6ICJTZXR0aW5ncyIsCiAgICAgICJzZWxlY3RvciI6ICIjcm9vdCA+IGRpdiA+IGFzaWRlID4gZGl2ID4gbmF2ID4gZGl2ID4gYSIKICAgIH0sCiAgICB7CiAgICAgICJ0YWciOiAiYSIsCiAgICAgICJyb2xlIjogbnVsbCwKICAgICAgIm5hbWUiOiAiYWxpY2UiLAogICAgICAic2VsZWN0b3IiOiAiI3Jvb3QgPiBkaXYgPiBhc2lkZSA+IGRpdiA+IGRpdjpudGgtb2YtdHlwZSgyKSA+IHAgPiBhIgogICAgfSwKICAgIHsKICAgICAgInRhZyI6ICJidXR0b24iLAogICAgICAicm9sZSI6IG51bGwsCiAgICAgICJuYW1lIjogIlNpZ24gb3V0IiwKICAgICAgInNlbGVjdG9yIjogIiNyb290ID4gZGl2ID4gYXNpZGUgPiBkaXYgPiBkaXY6bnRoLW9mLXR5cGUoMikgPiBidXR0b24iCiAgICB9LAogICAgewogICAgICAidGFnIjogImEiLAogICAgICAicm9sZSI6IG51bGwsCiAgICAgICJuYW1lIjogIuKGkCBJbmJveCIsCiAgICAgICJzZWxlY3RvciI6ICIjbWFpbi1jb250ZW50ID4gc2VjdGlvbiA+IGhlYWRlciA+IGEiCiAgICB9LAogICAgewogICAgICAidGFnIjogImEiLAogICAgICAicm9sZSI6IG51bGwsCiAgICAgICJuYW1lIjogIkNPUkUtM0Jyb2FkY2FzdCByZWNpcGllbnRzIGtlZXAgdGhlaXIgc2VuZCBvcmRlciIsCiAgICAgICJzZWxlY3RvciI6ICIjbWFpbi1jb250ZW50ID4gc2VjdGlvbiA+IHVsID4gbGkgPiBkaXY6bnRoLW9mLXR5cGUoMSkgPiBhIgogICAgfSwKICAgIHsKICAgICAgInRhZyI6ICJhIiwKICAgICAgInJvbGUiOiBudWxsLAogICAgICAibmFtZSI6ICJPcGVuIiwKICAgICAgInNlbGVjdG9yIjogIiNtYWluLWNvbnRlbnQgPiBzZWN0aW9uID4gdWwgPiBsaSA+IGRpdjpudGgtb2YtdHlwZSgzKSA+IGEiCiAgICB9LAogICAgewogICAgICAidGFnIjogImJ1dHRvbiIsCiAgICAgICJyb2xlIjogbnVsbCwKICAgICAgIm5hbWUiOiAiQ2hhbmdlIGFuc3dlciIsCiAgICAgICJzZWxlY3RvciI6ICIjbWFpbi1jb250ZW50ID4gc2VjdGlvbiA+IHVsID4gbGkgPiBkaXY6bnRoLW9mLXR5cGUoMykgPiBidXR0b24iCiAgICB9CiAgXQp9"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "918ca35b4c1234deec5c-d18e6b986e3c706816f1",
+          "file": "focus-not-obscured.e2e.ts",
+          "line": 39,
+          "column": 3
+        },
+        {
+          "title": "answers in state shortcuts-open hides no focused element under a fixed or sticky part",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 320000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "chromium",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 1,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 9387,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "FOCUS route=answers state=shortcuts-open presses=2 focused=2 stop=came back covered=0 unseen=0\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-06T14:02:21.092Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "focus answers/shortcuts-open.json",
+                      "contentType": "application/json",
+                      "body": "ewogICJwcmVzc2VzIjogMiwKICAiZm9jdXNlZCI6IDIsCiAgInN0b3AiOiAiY2FtZSBiYWNrIiwKICAiY292ZXJlZCI6IFtdLAogICJ1bnNlZW4iOiBbXSwKICAiZWxlbWVudHMiOiBbCiAgICB7CiAgICAgICJ0YWciOiAiaW5wdXQiLAogICAgICAicm9sZSI6IG51bGwsCiAgICAgICJuYW1lIjogIkZpbHRlciBzaG9ydGN1dHMiLAogICAgICAic2VsZWN0b3IiOiAiaW5wdXRbYXJpYS1sYWJlbD1cIkZpbHRlciBzaG9ydGN1dHNcIl0iCiAgICB9LAogICAgewogICAgICAidGFnIjogImJ1dHRvbiIsCiAgICAgICJyb2xlIjogbnVsbCwKICAgICAgIm5hbWUiOiAiQ2xvc2UiLAogICAgICAic2VsZWN0b3IiOiAiI3Jvb3QgPiBkaXYgPiBkaXY6bnRoLW9mLXR5cGUoMykgPiBkaXYgPiBkaXY6bnRoLW9mLXR5cGUoMSkgPiBidXR0b24iCiAgICB9CiAgXQp9"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "918ca35b4c1234deec5c-4425b73360ab352b229d",
+          "file": "focus-not-obscured.e2e.ts",
+          "line": 39,
+          "column": 3
+        }
+      ]
+    }
+  ]
+}

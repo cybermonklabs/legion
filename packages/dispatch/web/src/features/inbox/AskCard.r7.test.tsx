@@ -121,7 +121,7 @@ test("an open question's menu holds its other actions in three groups, each with
       [{ key: "d", label: "Define selected words" }],
     ]);
     // Define acts on words selected in the question, and none are.
-    expect(screen.getByRole("menuitem", { name: "Define selected words" })).toHaveAttribute(
+    expect(screen.getByRole("menuitem", { name: "Define selected words d" })).toHaveAttribute(
       "aria-disabled",
       "true"
     );
@@ -167,7 +167,7 @@ test("a selection of an anchored ask's quote offers no Define, and q still quote
   try {
     await screen.findByRole("radio", { name: /^Ship/ });
     const chevron = screen.getByRole("button", { name: "More actions" });
-    const defineItem = () => screen.getByRole("menuitem", { name: "Define selected words" });
+    const defineItem = () => screen.getByRole("menuitem", { name: "Define selected words d" });
     const anchor = view.container.querySelector("[data-ask-anchor]");
     const quote = anchor?.querySelector("blockquote");
     const documentLink = anchor?.querySelector("a");
@@ -348,7 +348,7 @@ test("Rewrite reads Rewriting… at once, then Rewritten, and the badge or w sho
   try {
     await card().findByRole("radio", { name: /^Ship/ });
     await user.click(screen.getByRole("button", { name: "More actions" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Rewrite" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Rewrite r" }));
     expect(rewriteAsk).toHaveBeenCalledWith(ask.id, keyedAttempt);
     expect((await card().findByRole("status")).textContent).toBe("Rewriting…");
 
@@ -400,7 +400,7 @@ test("a read that carries a running rewrite shows Rewriting…", async () => {
   try {
     expect((await card().findByRole("status")).textContent).toBe("Rewriting…");
     await user.click(screen.getByRole("button", { name: "More actions" }));
-    const rewrite = await screen.findByRole("menuitem", { name: "Rewrite" });
+    const rewrite = await screen.findByRole("menuitem", { name: "Rewrite r" });
     expect(rewrite).toHaveAttribute("aria-disabled", "true");
     await user.click(rewrite);
     expect(rewriteAsk).not.toHaveBeenCalled();
@@ -483,13 +483,13 @@ test("the card drawn for the next ask shows nothing of a Rewrite of the one befo
   try {
     await card().findByRole("radio", { name: /^Ship/ });
     await user.click(screen.getByRole("button", { name: "More actions" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Rewrite" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Rewrite r" }));
     expect((await card().findByRole("status")).textContent).toBe("Rewriting…");
 
     rerender(keyedCard(next));
     expect(card(next.id).queryByRole("status")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "More actions" }));
-    const rewrite = await screen.findByRole("menuitem", { name: "Rewrite" });
+    const rewrite = await screen.findByRole("menuitem", { name: "Rewrite r" });
     expect(rewrite).not.toHaveAttribute("aria-disabled", "true");
     await user.click(rewrite);
     await waitFor(() => expect(rewriteAsk).toHaveBeenLastCalledWith(next.id, keyedAttempt));

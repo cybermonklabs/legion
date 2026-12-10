@@ -243,17 +243,19 @@ export const CONTROL_HOVER_ACCENT = THEME_COLORS.accent;
 /** A plain (non-accent) hover affordance on an editable field that otherwise has no border,
  * e.g. an inline title showing its editability on hover without a persistent outline. */
 export const borderStrongHover = "hover:border-line-strong";
-export const focusBorder = "focus:border-focus";
+/** A field's focus border, for a field with a border width (`border`), whose focus border is its
+ *  focus mark: forced colours draw every border in one system colour, so it also takes
+ *  `outline-hidden`, the outline forced colours draw while the field has focus. */
+export const focusBorder = "focus:border-focus focus:outline-hidden";
 /** `focusBorder` for a wrapper that paints the field of the control focused inside it. */
-export const focusWithinBorder = "focus-within:border-focus";
+export const focusWithinBorder = "focus-within:border-focus focus-within:outline-hidden";
 export const focusRing = "focus:ring-focus";
-/** `focusVisibleRing` drawn on a mark inside its control (a `group`): the rewrite badge's pill,
- *  whose button is a larger tap target around it. */
-export const groupFocusVisibleRing = "group-focus-visible:ring-2 group-focus-visible:ring-focus";
-/** `focusVisibleRing` for a wrapper whose focusable control is invisible inside it (e.g. a
- * native `<select>` laid over a badge): the ring shows on the wrapper when the control has
- * keyboard focus. */
-export const hasFocusVisibleRing = "has-focus-visible:ring-focus";
+/** `focusVisibleRing` drawn on a mark inside its control, such as the rewrite badge's pill
+ *  inside its larger tap target, with `outline-hidden` for forced colours while its control has
+ *  keyboard focus, and not at rest. The control is the named group `group/focus-ring`, so a plain
+ *  `group` around it, such as an Inbox row, never draws the mark's ring. */
+export const groupFocusVisibleRing =
+  "group-focus-visible/focus-ring:outline-hidden group-focus-visible/focus-ring:ring-2 group-focus-visible/focus-ring:ring-focus";
 export const cardHoverBorder = "hover:border-accent-soft";
 /** The `cardHoverBorder` accent while the button can be pressed: `not-refused:` (`styles.css`)
  *  skips a `disabled` button and one held with `aria-disabled` alike, so it pairs with a button
@@ -261,9 +263,11 @@ export const cardHoverBorder = "hover:border-accent-soft";
 export const enabledCardHoverBorder = "not-refused:hover:border-accent-soft";
 export const controlHoverBorder = "hover:border-accent";
 /** The pressed chip's mark under forced colours, where the system draws every chip's fill and
- * border alike. The system's text colour gives the selected chip a visible outline. */
+ * border alike. The system's text colour gives the selected chip a visible outline, 2 px wide.
+ * That outline takes the place of the browser's focus outline, so while the pressed chip has
+ * keyboard focus the outline is 4 px wide, and its focus differs from its pressed mark. */
 export const forcedColorsPressedOutline =
-  "forced-colors:aria-pressed:outline-2 forced-colors:aria-pressed:outline-offset-2 forced-colors:aria-pressed:outline-[CanvasText]";
+  "forced-colors:aria-pressed:outline-2 forced-colors:aria-pressed:outline-offset-2 forced-colors:aria-pressed:outline-[CanvasText] forced-colors:aria-pressed:focus-visible:outline-4";
 
 registerText("focus ring on canvas", FOCUS_ACCENT, CANVAS, 3);
 registerText("focus ring on surface", FOCUS_ACCENT, SURFACE, 3);
@@ -972,9 +976,10 @@ export const pageWaitingBg = "bg-page-waiting";
  *  R13, rulings 3 and 8 of its build-rulings-md). */
 export const pageHeaderControl = `inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center gap-1.5 rounded-[7px] border px-2.5 text-xs leading-5 font-medium md:min-h-0 md:min-w-0 md:py-px border-page-line bg-page-paper text-page-muted ${focusVisibleRing}`;
 /** The filter row's box for words, opened from its control (`IssuePresets.tsx`): the page's
- *  hairline rule, its paper and its ink, the rule in the ink while it holds the caret. */
+ *  hairline rule, its paper and its ink, the rule in the ink while it holds the caret, with
+ *  `focusBorder`'s outline for forced colours; for a box with a border width. */
 export const pageField =
-  "border-page-hair bg-page-paper text-page-ink placeholder:text-page-quiet focus:border-page-ink";
+  "border-page-hair bg-page-paper text-page-ink placeholder:text-page-quiet focus:border-page-ink focus:outline-hidden";
 /** An issue's status as the header's pill draws it (the prototype's `.st-*`): in progress, under
  *  test and in review in the in-progress blue, done in the passed green, and every other status
  *  in the not-run grey. The pill's glyph and its word say the status; the colour repeats it. */
@@ -1094,7 +1099,7 @@ export const pageStateText = {
 export const pageComposer = {
   answering:
     "border-page-waiting shadow-[0_0_0_1px_var(--color-page-waiting),0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-waiting",
-  box: "group flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-page-hair bg-page-paper py-[5px] pr-1.5 pl-3 shadow-[0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-ink",
+  box: "group flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-page-hair bg-page-paper py-[5px] pr-1.5 pl-3 shadow-[0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-ink focus-within:outline-hidden",
   // The kinds' chips, which `components/Chip.tsx` draws as its composer kind shape
   // (`ChipPageShape`): the shape here, and the kind's colours at rest and while pressed.
   chip: "inline-flex items-center gap-1 rounded-full border px-2 text-xs leading-5 font-semibold max-[761px]:hidden max-[761px]:group-focus-within:inline-flex",

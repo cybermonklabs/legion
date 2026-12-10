@@ -2,7 +2,7 @@ import type { Column } from "@tanstack/react-table";
 import type { ReactElement } from "react";
 import { Link } from "react-router-dom";
 
-import { focusVisibleRing, linkHoverText, linkText } from "../theme/shell-classes";
+import { keyboardFocusRing, linkHoverText, linkText } from "../theme/shell-classes";
 import { Chip } from "./Chip";
 import { type ControlSize, glyphTarget } from "./control-names";
 
@@ -74,7 +74,7 @@ export function filterChips(
         <span className="flex min-w-0">{chip}</span>
         <Link
           aria-label={link.label}
-          className={`inline-flex shrink-0 items-center justify-center rounded px-1 outline-none focus-visible:ring-2 ${glyphTarget[size]} ${focusVisibleRing} ${linkText} ${linkHoverText}`}
+          className={`inline-flex shrink-0 items-center justify-center rounded px-1 ${glyphTarget[size]} ${keyboardFocusRing} ${linkText} ${linkHoverText}`}
           title={link.label}
           to={link.to}
         >

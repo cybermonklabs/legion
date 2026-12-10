@@ -80,6 +80,7 @@ export function SubscribedAgents({
               </span>
             )}
             <button
+              aria-haspopup="dialog"
               className={page === null ? sessionRemoveButtonClassName : PAGE_SESSION_REMOVE}
               disabled={!subscriber.removable}
               onClick={() => setConfirming(subscriber)}

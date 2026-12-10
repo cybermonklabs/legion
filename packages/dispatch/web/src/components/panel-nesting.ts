@@ -17,8 +17,8 @@ interface OpenPanel {
   readonly inner: ReadonlySet<HTMLElement>;
 }
 
-/** Every open panel, by its element: each shared panel (`AnchoredPanel`) and each popover of
- *  `usePanelDismiss`. */
+/** Every open panel, by its element: each shared panel (`AnchoredPanel`), each popover of
+ *  `usePanelDismiss`, and `DefinePopover`. */
 const openPanels = new Map<HTMLElement, OpenPanel>();
 
 const openingHeard = new Set<(dialog: HTMLElement) => void>();
@@ -87,12 +87,12 @@ function staysOpenUnder(panel: HTMLElement, dialog: HTMLElement): boolean {
 
 /**
  * Counts `panel`, open now, among the open panels, and closes it (`close`) as a dialog opens
- * that is not its own (`staysOpenUnder`): the one rule of both dismissal hooks, `AnchoredPanel`
- * and `usePanelDismiss`. Left open, a shared panel would stand over the dialog, its layer standing
- * over every dialog's (`AnchoredPanel`'s `PANEL_LAYER`), and a popover of `usePanelDismiss` would
- * take the dialog's Escape, which it hears wherever the focus is: either way Escape would close
- * the panel and leave the dialog, or close the dialog and leave the panel standing. So the panel
- * closes first, as at a press outside it.
+ * that is not its own (`staysOpenUnder`): the shared rule for `AnchoredPanel`,
+ * `usePanelDismiss` and `DefinePopover`. Left open, a shared panel would stand over the dialog,
+ * its layer standing over every dialog's (`AnchoredPanel`'s `PANEL_LAYER`), and a popover of
+ * `usePanelDismiss` would take the dialog's Escape, which it hears wherever the focus is: either
+ * way Escape would close the panel and leave the dialog, or close the dialog and leave the panel
+ * standing. So the panel closes first, as at a press outside it.
  *
  * It is heard in the layout phase of the commit that opens the dialog, before the dialog reads
  * where the focus is (`tellPanelsDialogOpens`). Where the focus is in the panel, or in a panel

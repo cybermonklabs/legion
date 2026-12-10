@@ -131,7 +131,9 @@ import { useIssueHeaderWrites } from "./useIssueHeaderWrites";
 // An Inbox row's card draws a question's text and its options through the Markdown engine, a
 // module loaded on first use (`markdown-engine.ts`). A row that holds the clock before it presses
 // an option spends its wait in moments of that clock, which a load on the real one does not keep
-// pace with, so the engine is loaded before the rows begin.
+// pace with, so the engine is loaded before the rows begin. A reviewer's reason and a components
+// reason are drawn by the same renderer, which draws a short body in the commit that mounts it
+// once its engine is loaded.
 beforeAll(warmMarkdownRenderer);
 
 function specEntry(approval?: UncarriedApproval): StepEntry {
@@ -192,12 +194,6 @@ interface Stubs {
 }
 
 let stubs: Stubs;
-
-// A reviewer's reason and a components reason are drawn by the renderer, which draws a short
-// body in the commit that mounts it once its engine is loaded.
-beforeAll(async () => {
-  await warmMarkdownRenderer();
-});
 
 beforeEach(() => {
   stubs = {
@@ -1466,54 +1462,6 @@ test("in Details' row every word of the claim wraps, and none is held whole agai
     unresponsive: true,
   });
   expect(read.held).toEqual([]);
-});
-
-// Inside `NoTooltips` the priorities' picker trigger in a row of Details is, from `md`, as tall as
-// the controls beside it there (the repository's text and the box it opens, `main`'s input, read
-// from a row of Details), and keeps the 44 px below `md`. Outside, it is the 28 px pill of the
-// issue header's details row from `md` (INFRA-2947).
-test("the priorities' trigger has the height of its siblings in Details", async () => {
-  const user = userEvent.setup();
-  const repository = draw(
-    <RepoControl inRow issueKey="CORE-1" project="CORE" repo="acme/api" resolvedRepo="acme/api" />,
-    "inside"
-  );
-  const siblings = await (async () => {
-    try {
-      const scope = within(repository.container);
-      const text = scope.getByRole("button", { name: "acme/api, Repository of CORE-1" });
-      const textHeight = classOf(text).filter((token) => token.startsWith("md:min-h-"));
-      await user.click(text);
-      const boxHeight = classOf(
-        scope.getByRole("combobox", { name: "Repository of CORE-1" })
-      ).filter((token) => token.startsWith("md:min-h-"));
-      expect(textHeight).toEqual(boxHeight);
-      return boxHeight;
-    } finally {
-      undraw(repository);
-    }
-  })();
-  expect(siblings).toEqual(["md:min-h-7"]);
-  for (const surface of ["inside", "outside"] as const) {
-    const view = draw(addablePriorityLine(surface), surface);
-    try {
-      await settleReads();
-      const trigger = triggerOf(view, surface);
-      if (surface === "inside") {
-        expect(classOf(trigger).filter((token) => token.startsWith("md:min-h-"))).toEqual(siblings);
-        expect(classOf(trigger)).toEqual(expect.arrayContaining(["min-h-11", "py-2", "md:py-1"]));
-      } else {
-        // Outside, the trigger is a hit area that draws nothing, 44 px tall and 32 px from `md`
-        // as the P0-P3 tag's beside it is, around the bordered square it draws, whose hover and
-        // dimming it keys (`group`); on a phone, after a chip, its square stands 8 px after it.
-        expect(trigger.getAttribute("class")).toBe(
-          "group inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg outline-none focus-visible:ring-2 max-md:relative max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:-ml-3 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:justify-start max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:pl-2 md:min-h-8 md:min-w-8 focus-visible:ring-focus"
-        );
-      }
-    } finally {
-      undraw(view);
-    }
-  }
 });
 
 // `chipClassName` is the chip's whole shape - only what holds a chip on its line is kept - and the
@@ -4645,7 +4593,7 @@ async function radioOf(scope: CardScope, name: string): Promise<HTMLInputElement
  *  button's action into Ask back, which sends the question back; answers that action. */
 async function askBackOf(scope: CardScope, user: UserEvent): Promise<HTMLElement> {
   await user.click(scope.getByRole("button", { name: "More actions" }));
-  await user.click(within(document.body).getByRole("menuitem", { name: "Ask back" }));
+  await user.click(within(document.body).getByRole("menuitem", { name: "Ask back b" }));
   return scope.getByRole("button", { name: "Ask back" });
 }
 

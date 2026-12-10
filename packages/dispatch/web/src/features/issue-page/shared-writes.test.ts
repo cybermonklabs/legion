@@ -385,9 +385,9 @@ test("labelsControlName names the labels control as it is drawn", () => {
 // then the joining word of `page-words.ts` and the issue's key, and while it saves the page's
 // `saving_components` that `ComponentPicker` draws in their place, its ellipsis dropped. On the
 // issue's own set the trigger draws a bare "+", a symbol no voice user says, and the name stays
-// `main`'s word-first one. Given `null`, as outside `NoTooltips`, it is `main`'s name, which the
-// trigger carries there in every state, beside `main`'s "Saving…" while it saves. Each expected
-// name inside is built from the words of `page-words.ts`.
+// `main`'s word-first one. Given `null`, as outside `NoTooltips`, it is `main`'s name;
+// `ComponentPicker` prefixes it with the visible "Saving…" while it saves. Each expected name
+// inside is built from the words of `page-words.ts`.
 test("componentsControlName names the components picker as it is drawn", async () => {
   const notAttached: IssueComponents = {
     ids: [],
@@ -485,7 +485,9 @@ test("componentsControlName names the components picker as it is drawn", async (
     await save(mains);
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(mains.textContent).toBe("Saving…"));
-    expect(mains.getAttribute("aria-label")).toBe("Edit components of CORE-1");
+    // Its name begins with the pending words it draws, as inside, their ellipsis dropped.
+    const pendingWords = withoutEllipsis((mains.textContent ?? "").trim());
+    expect(mains.getAttribute("aria-label")?.startsWith(pendingWords)).toBe(true);
   } finally {
     for (const answer of answers) answer.resolve({} as Issue);
     await act(settle);

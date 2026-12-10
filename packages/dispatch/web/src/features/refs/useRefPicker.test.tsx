@@ -35,7 +35,12 @@ import {
   type RefPickerKind,
   type RefPickerRow,
 } from "./ref-picker";
-import { pickerTestKind, settleRefPickerSearch, refPickerTest as test } from "./ref-picker-fixture";
+import {
+  pickerTestKind,
+  pickerTestRows,
+  settleRefPickerSearch,
+  refPickerTest as test,
+} from "./ref-picker-fixture";
 import { buildDispatchReference, nodeRouteFromHref } from "./routes";
 import { useRefPicker } from "./useRefPicker";
 
@@ -294,18 +299,15 @@ function renderHost({
 }
 
 function drawnRows(): string[] {
-  const list = screen.getByRole("listbox", { name: "References" });
-  return within(list)
-    .queryAllByRole("option")
-    .map((option) => {
-      const kind = option.getAttribute("data-ref-kind") as RefPickerKind;
-      return `${pickerTestKind(kind)}: ${option.querySelector("span span")?.textContent ?? ""}`;
-    });
+  return pickerTestRows().map((row) => {
+    const kind = row.getAttribute("data-ref-kind") as RefPickerKind;
+    return `${pickerTestKind(kind)}: ${row.querySelector("span span")?.textContent ?? ""}`;
+  });
 }
 
 /** The one drawn row of `kind`. */
 function drawnRow(kind: RefPickerKind): HTMLElement {
-  const list = screen.getByRole("listbox", { name: "References" });
+  const list = screen.getByRole("grid", { name: "References" });
   const option = list.querySelector<HTMLElement>(`[data-ref-kind="${kind}"]`);
   if (option === null) throw new Error(`no ${kind} row`);
   return option;
@@ -329,7 +331,7 @@ test("the mention trigger reads parties only, including people outside the issue
   await user.click(comment);
   await user.keyboard("@");
 
-  await screen.findByRole("listbox", { name: "References" });
+  await screen.findByRole("grid", { name: "References" });
   await waitFor(() =>
     expect(drawnRows().sort()).toEqual([
       "Agents: Planner",
@@ -407,10 +409,10 @@ test("the issue picker shows keyword results without waiting for whole search", 
   await user.click(comment);
   await user.keyboard("#relay");
 
-  const list = await screen.findByRole("listbox", { name: "References" });
-  await within(list).findByRole("option", { name: /Relay drops a reply/i });
-  expect(within(list).queryByRole("option", { name: /I saw the relay drop one/i })).toBeNull();
-  expect(within(list).queryByRole("option", { name: /The relay/i })).toBeNull();
+  const list = await screen.findByRole("grid", { name: "References" });
+  await within(list).findByRole("row", { name: /Relay drops a reply/i });
+  expect(within(list).queryByRole("row", { name: /I saw the relay drop one/i })).toBeNull();
+  expect(within(list).queryByRole("row", { name: /The relay/i })).toBeNull();
   expect(within(list).queryByRole("group")).toBeNull();
   expect(page.search.mock.calls[0]?.[1]).toMatchObject({
     kind: ["issue"],
@@ -429,14 +431,10 @@ test("whole search keeps the keyword highlight on the same item when the order c
   await user.click(comment);
   await user.keyboard(`${BRACKETS}drops a`);
 
-  const list = await screen.findByRole("listbox", { name: "References" });
+  const list = await screen.findByRole("grid", { name: "References" });
+  await waitFor(() => expect(pickerTestRows()[0]?.textContent).toContain("Relay drops a reply"));
   await waitFor(() =>
-    expect(within(list).getAllByRole("option")[0]?.textContent).toContain("Relay drops a reply")
-  );
-  await waitFor(() =>
-    expect(within(list).getAllByRole("option")[0]?.textContent).toContain(
-      "I saw the relay drop one"
-    )
+    expect(pickerTestRows()[0]?.textContent).toContain("I saw the relay drop one")
   );
   expect(page.search.mock.calls.some((call) => !call[1]?.keywords_only)).toBe(true);
   expect(list.querySelector('[aria-selected="true"]')?.textContent).toContain(
@@ -489,7 +487,7 @@ test("a whole answer naming a document's block, as a past-time search's does, ke
   await waitFor(() => expect(drawnRows()).toEqual(["Issues: Notes", "Documents: notes.md"]));
   await user.keyboard("{ArrowDown}");
   await waitFor(() =>
-    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("notes.md")
+    expect(screen.getByRole("row", { selected: true })).toHaveTextContent("notes.md")
   );
 
   whole.resolve();
@@ -504,7 +502,7 @@ test("a whole answer naming a document's block, as a past-time search's does, ke
   );
   // The block's line names the document that holds it, then where the block is.
   expect(drawnDetail("document-block")).toBe("notes.md · CORE-2 notes-md block");
-  expect(screen.getByRole("option", { selected: true })).toHaveTextContent("notes.md");
+  expect(screen.getByRole("row", { selected: true })).toHaveTextContent("notes.md");
   await user.keyboard("{Enter}");
   await waitFor(() => expect(comment.value).toBe("dispatch://CORE-2/artifact/notes-md"));
 
@@ -513,7 +511,7 @@ test("a whole answer naming a document's block, as a past-time search's does, ke
   await waitFor(() =>
     expect(drawnRows()).toContain("Document blocks: The notes say warm the cache")
   );
-  await user.click(screen.getByRole("option", { name: /The notes say warm the cache/ }));
+  await user.click(screen.getByRole("row", { name: /The notes say warm the cache/ }));
   await waitFor(() => expect(comment.value).toBe("dispatch://CORE-2/artifact/notes-md#b-intro"));
 });
 
@@ -534,14 +532,14 @@ test("a whole answer that names no document block, as a present search's does, k
   await waitFor(() => expect(drawnRows()).toEqual(["Issues: Notes", "Documents: notes.md"]));
   await user.keyboard("{ArrowDown}");
   await waitFor(() =>
-    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("notes.md")
+    expect(screen.getByRole("row", { selected: true })).toHaveTextContent("notes.md")
   );
 
   whole.resolve();
   // The whole answer's order is drawn, so the list is the whole answer's, and it holds the
   // document's row alone: no block row, since the hit names no block.
   await waitFor(() => expect(drawnRows()).toEqual(["Documents: notes.md", "Issues: Notes"]));
-  expect(screen.getByRole("option", { selected: true })).toHaveTextContent("notes.md");
+  expect(screen.getByRole("row", { selected: true })).toHaveTextContent("notes.md");
   await user.keyboard("{Enter}");
   await waitFor(() => expect(comment.value).toBe("dispatch://CORE-2/artifact/notes-md"));
 });
@@ -588,9 +586,9 @@ for (const [code, message] of [
     const comment = await field();
     await user.click(comment);
     await user.keyboard("#relay");
-    const list = await screen.findByRole("listbox", { name: "References" });
+    const list = await screen.findByRole("grid", { name: "References" });
     await within(list).findByText(message);
-    expect(within(list).getByRole("option", { name: /Relay drops a reply/ })).toBeInTheDocument();
+    expect(within(list).getByRole("row", { name: /Relay drops a reply/ })).toBeInTheDocument();
   });
 }
 
@@ -669,28 +667,23 @@ interface DrawnIcon {
 /** The icon each row of the open list wears, in the order the rows are drawn. A row with no icon
  *  reads as an empty label and an empty glyph. */
 function drawnIcons(): DrawnIcon[] {
-  const list = screen.getByRole("listbox", { name: "References" });
-  return within(list)
-    .getAllByRole("option")
-    .map((option) => {
-      const kind = option.getAttribute("data-ref-kind") as RefPickerKind;
-      const icon = Array.from(option.children).find(
-        (child) => child.tagName.toLowerCase() === "svg"
-      );
-      const parts = Array.from(icon?.children ?? []);
-      const label = parts.find((part) => part.tagName.toLowerCase() === "title")?.textContent ?? "";
-      const glyph = parts
-        .filter((part) => part.tagName.toLowerCase() !== "title")
-        .map((shape) => {
-          const attributes = shape
-            .getAttributeNames()
-            .sort()
-            .map((name) => `${name}=${shape.getAttribute(name)}`);
-          return `${shape.tagName.toLowerCase()}(${attributes.join(" ")})`;
-        })
-        .join(" ");
-      return { glyph, kind, label };
-    });
+  return pickerTestRows().map((option) => {
+    const kind = option.getAttribute("data-ref-kind") as RefPickerKind;
+    const icon = option.querySelector(':scope > [role="gridcell"] > svg');
+    const parts = Array.from(icon?.children ?? []);
+    const label = parts.find((part) => part.tagName.toLowerCase() === "title")?.textContent ?? "";
+    const glyph = parts
+      .filter((part) => part.tagName.toLowerCase() !== "title")
+      .map((shape) => {
+        const attributes = shape
+          .getAttributeNames()
+          .sort()
+          .map((name) => `${name}=${shape.getAttribute(name)}`);
+        return `${shape.tagName.toLowerCase()}(${attributes.join(" ")})`;
+      })
+      .join(" ");
+    return { glyph, kind, label };
+  });
 }
 
 /** Clicks the control that lists the blocks of a holder. */
@@ -774,7 +767,7 @@ test("the picker filters as the reader types, moves with the arrows and takes th
   const comment = await field();
   await user.click(comment);
   await user.keyboard("@");
-  await screen.findByRole("listbox", { name: "References" });
+  await screen.findByRole("grid", { name: "References" });
 
   await waitFor(() => expect(drawnRows()).toHaveLength(6));
 
@@ -784,16 +777,12 @@ test("the picker filters as the reader types, moves with the arrows and takes th
   await user.keyboard("{Backspace}".repeat("worker".length));
   await waitFor(() => expect(drawnRows()).toHaveLength(6));
   // The first row is highlighted until the reader moves; one step down takes the second.
-  const options = screen.getAllByRole("option");
+  const options = pickerTestRows();
   expect(options[0]?.getAttribute("aria-selected")).toBe("true");
   await user.keyboard("{ArrowDown}");
-  await waitFor(() =>
-    expect(screen.getAllByRole("option")[1]?.getAttribute("aria-selected")).toBe("true")
-  );
+  await waitFor(() => expect(pickerTestRows()[1]?.getAttribute("aria-selected")).toBe("true"));
   await user.keyboard("{ArrowUp}{ArrowUp}");
-  await waitFor(() =>
-    expect(screen.getAllByRole("option")[5]?.getAttribute("aria-selected")).toBe("true")
-  );
+  await waitFor(() => expect(pickerTestRows()[5]?.getAttribute("aria-selected")).toBe("true"));
 
   await user.keyboard("{Enter}");
   await waitFor(() =>
@@ -949,7 +938,7 @@ test("Tab takes the highlighted row, and a party is written as the mention namin
 
   await user.keyboard("{Tab}");
   await waitFor(() => expect(comment.value).toBe("[@Planner](dispatch://agent/planner-session)"));
-  expect(screen.queryByRole("listbox", { name: "References" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("grid", { name: "References" })).not.toBeInTheDocument();
 });
 
 test("a pick keeps the text after the caret", async () => {
@@ -976,16 +965,16 @@ test("Escape closes the picker and leaves the character the reader typed", async
   const comment = await field();
   await user.click(comment);
   await user.keyboard("@pl");
-  await screen.findByRole("listbox", { name: "References" });
+  await screen.findByRole("grid", { name: "References" });
 
   await user.keyboard("{Escape}");
 
-  expect(screen.queryByRole("listbox", { name: "References" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("grid", { name: "References" })).not.toBeInTheDocument();
   expect(comment.value).toBe("@pl");
   // It stays shut while the reader writes on after the character it left.
   await user.keyboard("anner");
   expect(comment.value).toBe("@planner");
-  expect(screen.queryByRole("listbox", { name: "References" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("grid", { name: "References" })).not.toBeInTheDocument();
 });
 
 test("a space typed before a row is taken closes the picker, leaving a heading a heading", async () => {
@@ -995,11 +984,11 @@ test("a space typed before a row is taken closes the picker, leaving a heading a
   const comment = await field();
   await user.click(comment);
   await user.keyboard("#");
-  await screen.findByRole("listbox", { name: "References" });
+  await screen.findByRole("grid", { name: "References" });
 
   await user.keyboard(" Heading");
 
-  expect(screen.queryByRole("listbox", { name: "References" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("grid", { name: "References" })).not.toBeInTheDocument();
   expect(comment.value).toBe("# Heading");
 });
 
@@ -1113,7 +1102,7 @@ test("a new trigger shows no row of the trigger before it while its own answer i
 
   comment.setSelectionRange(comment.value.length, comment.value.length);
   await user.keyboard(" and #ca");
-  expect(screen.queryByRole("option", { name: /Relay drops a reply/ })).toBeNull();
+  expect(screen.queryByRole("row", { name: /Relay drops a reply/ })).toBeNull();
   await user.keyboard("{Tab}");
   expect(comment.value).toBe("dispatch://CORE-2 and #ca");
 });
@@ -1126,7 +1115,7 @@ test("a trigger that is not at a word boundary opens nothing", async () => {
   await user.click(comment);
   await user.keyboard("mail alice@example.com");
 
-  expect(screen.queryByRole("listbox", { name: "References" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("grid", { name: "References" })).not.toBeInTheDocument();
 });
 
 test("a node's row lists its blocks from its part_of backlinks, and a block pick is the bare address", async () => {
@@ -1152,7 +1141,7 @@ test("a node's row lists its blocks from its part_of backlinks, and a block pick
   // block's line names the comment by its address alone.
   expect(drawnDetail("comment-block")).toBe("CORE-2 comment block");
 
-  await user.click(screen.getByRole("option", { name: /The first words/ }));
+  await user.click(screen.getByRole("row", { name: /The first words/ }));
   await waitFor(() => expect(comment.value).toBe("dispatch://CORE-2/comment/comment-1#b-block-1"));
 });
 
@@ -1178,7 +1167,7 @@ test("an agent's row lists its conversation's documents, and a document pick is 
   expect(screen.getAllByRole("button", { name: "Documents" })).toHaveLength(1);
   expect(screen.queryByRole("button", { name: "Blocks" })).not.toBeInTheDocument();
 
-  await user.click(screen.getByRole("option", { name: /^shot\.png/ }));
+  await user.click(screen.getByRole("row", { name: /^shot\.png/ }));
   await waitFor(() =>
     expect(comment.value).toBe("dispatch://agent/planner-session/artifact/shot-png")
   );
@@ -1292,9 +1281,7 @@ test("a picker holding only stopped roles does not say no agent matches", async 
   await user.keyboard("@");
 
   await waitFor(() => expect(drawnRows()).toEqual(["Roles: reviewer"]));
-  expect(screen.getByRole("option")).toHaveTextContent(
-    "Reviewer · reviewer · not running, not told"
-  );
+  expect(pickerTestRows()[0]).toHaveTextContent("Reviewer · reviewer · not running, not told");
   expect(screen.queryByTestId("ref-picker-empty")).not.toBeInTheDocument();
   expect(screen.queryByTestId("agent-list-unreachable")).not.toBeInTheDocument();
 });
@@ -1338,7 +1325,7 @@ test("an agent list that failed is said by its own line alone, never as Dispatch
   await user.keyboard("@nobody");
 
   expect(page.search).not.toHaveBeenCalled();
-  await waitFor(() => expect(screen.queryAllByRole("option")).toHaveLength(0));
+  await waitFor(() => expect(pickerTestRows()).toHaveLength(0));
   await waitFor(() =>
     expect(screen.getByTestId("agent-list-unreachable").textContent).toBe(
       REF_PICKER_PARTY_WORDS.unreachable
@@ -1384,20 +1371,20 @@ test("mention suggestions say the agent list is refilling instead of that no age
   expect(screen.queryByTestId("ref-picker-empty")).not.toBeInTheDocument();
   // The row kept from the earlier read draws its agent's running state as unknown, never as not
   // running, while the list it would be judged by is refilling.
-  const kept = screen.getByRole("option", { name: /^Planner/ });
+  const kept = screen.getByRole("row", { name: /^Planner/ });
   expect(
     kept.querySelector('[data-agent-name="planner-session"]')?.getAttribute("data-agent-state")
   ).toBe("unknown");
 
   await user.keyboard("nobody");
   expect(page.search).not.toHaveBeenCalled();
-  await waitFor(() => expect(screen.queryAllByRole("option")).toHaveLength(0));
+  await waitFor(() => expect(pickerTestRows()).toHaveLength(0));
   expect(screen.getByTestId("agent-list-refilling")).toBeInTheDocument();
   expect(screen.queryByTestId("ref-picker-empty")).not.toBeInTheDocument();
 });
 
-// A row is an option inside a listbox, which owns only options, so the agent in it is drawn with
-// its running state and no link: a session's row by its name, and a role's row by its holder.
+// A press on the row picks it, so the agent's name adds no link of its own. It keeps its running
+// state: a session's row by its name, and a role's row by its holder.
 test("the mention picker draws each agent with its state and no link", async () => {
   const user = userEvent.setup();
   renderHost();
@@ -1405,8 +1392,8 @@ test("the mention picker draws each agent with its state and no link", async () 
   await user.click(comment);
   await user.keyboard("@plann");
   await waitFor(() => expect(drawnRows()).toEqual(["Agents: Planner", "Roles: planner"]));
-  const list = screen.getByRole("listbox", { name: "References" });
-  for (const option of within(list).getAllByRole("option")) {
+  const list = screen.getByRole("grid", { name: "References" });
+  for (const option of pickerTestRows()) {
     const agent = option.querySelector('[data-agent-name="planner-session"]');
     expect(agent?.textContent, option.textContent ?? "").toBe("Planner");
     await waitFor(() => expect(agent?.getAttribute("data-agent-state")).toBe("running"));
@@ -1431,15 +1418,15 @@ test("a session's row has its full id as its title and description, and a role's
   const comment = await field();
   await user.click(comment);
   await user.keyboard("@");
-  const list = await screen.findByRole("listbox", { name: "References" });
-  const sessions = await within(list).findAllByRole("option", { name: /^session:twin-ses…/ });
+  const list = await screen.findByRole("grid", { name: "References" });
+  const sessions = await within(list).findAllByRole("row", { name: /^session:twin-ses…/ });
   expect(sessions.map((option) => option.title).sort()).toEqual(twins);
   for (const option of sessions) {
     // The title is the id of the session the row draws.
     expect(option.querySelector(`[data-agent-name="${option.title}"]`)).not.toBeNull();
     expect(option).toHaveAccessibleDescription(option.title);
   }
-  const role = within(list).getByRole("option", { name: /^planner/ });
+  const role = within(list).getByRole("row", { name: /^planner/ });
   expect(role).not.toHaveAccessibleDescription();
   expect(role.hasAttribute("title")).toBe(false);
 });
@@ -1511,7 +1498,7 @@ function commentRowId(index: number): string {
   return hitRowId("comment", `/issues/CORE-2/comments/comment-${index}`);
 }
 
-// A row is an option the reader takes, which holds no link, so a hit worded with its record's
+// A row is a choice the reader takes, which holds no link, so a hit worded with its record's
 // own text draws that text's plain words from the tree the server read it into: its formatting
 // gone, and a mention read as the party's current name rather than as its Markdown.
 test("a hit's row reads its snippet as its plain words", async () => {

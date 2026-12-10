@@ -16,7 +16,7 @@
 
 import { type ReactNode, type RefObject, useRef } from "react";
 
-import { borderDefault, focusVisibleRing } from "../../theme/shell-classes";
+import { borderDefault, keyboardFocusRing } from "../../theme/shell-classes";
 import { useUserPreference } from "../shell/userPreference";
 
 /** How much of the two columns the reading pane takes to begin with. */
@@ -67,7 +67,7 @@ export function PaneDivider({ columns, onWidthChange, width }: PaneDividerProps)
       aria-valuemax={Math.round(MAX_PANE_WIDTH * 100)}
       aria-valuemin={Math.round(MIN_PANE_WIDTH * 100)}
       aria-valuenow={Math.round(width * 100)}
-      className={`mx-3 h-full w-0.5 shrink-0 cursor-col-resize border-0 border-l focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}
+      className={`mx-3 h-full w-0.5 shrink-0 cursor-col-resize border-0 border-l ${borderDefault} ${keyboardFocusRing}`}
       data-testid="inbox-pane-divider"
       onDoubleClick={() => setWidth(DEFAULT_PANE_WIDTH)}
       onKeyDown={(event) => {

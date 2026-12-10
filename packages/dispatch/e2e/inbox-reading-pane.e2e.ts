@@ -1220,7 +1220,11 @@ test("an approval whose Verification changed since its request is approved from 
       const moreRight = await more.evaluate((button) => button.getBoundingClientRect().right);
       expect(moreRight, "the strip's More ends past the screen").toBeLessThanOrEqual(width + 0.5);
 
-      const specChip = head.locator('button[aria-haspopup="dialog"]');
+      // The chip is the head's one dialog opener whose words name an approval: Request changes
+      // beside it opens its own dialog too (`ApprovalChip.tsx`).
+      const specChip = head
+        .locator('button[aria-haspopup="dialog"]')
+        .filter({ hasText: /^Approved v\d+$/ });
       await expect(specChip, "More does not show the approved spec's chip").toHaveText(
         "Approved v1"
       );

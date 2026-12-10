@@ -9,9 +9,9 @@ import { useAddressNavigate } from "../../lib/page-address";
 import { highlightRing, textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
+  borderedInputClasses,
   card,
   dangerText,
-  inputClasses,
   linkHoverText,
   linkText,
   secondaryButtonBorder,
@@ -138,6 +138,7 @@ export function ArtifactHeader({
   const nameVersion =
     toolbar === undefined ? null : (
       <button
+        aria-haspopup="dialog"
         className={`shrink-0 rounded-lg px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
         disabled={isClosed}
         {...heldPress(toolbar.isNamingVersion, toolbar.requestNamedVersion)}
@@ -245,7 +246,7 @@ export function ArtifactHeader({
                   }
                   options={["", ...versions.map((item) => String(item.number))]}
                   searchLabel="Search versions"
-                  triggerClassName={`min-h-11 min-w-0 max-w-56 rounded border px-2 py-2 text-left font-normal ${inputClasses(true)}`}
+                  triggerClassName={`min-h-11 min-w-0 max-w-56 rounded px-2 py-2 text-left font-normal ${borderedInputClasses(true)}`}
                   value={shown}
                 />
               </div>

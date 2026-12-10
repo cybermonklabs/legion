@@ -23,10 +23,10 @@ import {
 } from "../theme/classes";
 import {
   borderDefault,
+  borderedInputClasses,
   borderStrong,
   card,
   dangerText,
-  inputClasses,
   pageInkText,
   pageLineBorder,
   pageMutedText,
@@ -157,7 +157,10 @@ interface SharedProps {
   readonly error?: string | null;
   /** Shown in place of the list when nothing is left to choose or nothing matches the search. A
    *  single pick shows it over its `onCreate` row too: that row takes the typed value as it is,
-   *  and the message says no option holds it. */
+   *  and the message says no option holds it. It stands above the listbox, never inside it: a
+   *  listbox owns only its options (WAI-ARIA's required owned elements), so while no option is
+   *  left the listbox is empty and the text box names the message as its description, as it
+   *  names `error`. */
   readonly emptyMessage: string;
   /** Whether opening moves the focus into the text box, as it does by default. A host that
    *  opens the list before its options have come passes `false`, and hands the focus in itself
@@ -187,12 +190,13 @@ interface SharedProps {
    *  picked value. Defaults to the value itself. */
   readonly optionLabel?: (value: string) => string | undefined;
   /** Muted text at the end of a value's row, such as how many items carry it, or `undefined`
-   *  for a row with no detail at all. The row's accessible name reads it after the label and a
-   *  comma ("api, 3"), never run together. */
+   *  for a row with no detail at all. A space separates the visible label and detail; the row's
+   *  accessible name reads the detail after a comma ("api, 3"), never run together. */
   readonly optionDetail?: (value: string) => string | undefined;
   /** What the row's accessible name says in place of `optionDetail`'s text, such as "3 PRs" for
-   *  a bare count, or `undefined` for that text itself, which is what it says by default. A row
-   *  both answer `undefined` for draws no detail and is named by its label alone. */
+   *  a bare count, or `undefined` for that text itself. Its words must contain the visible detail,
+   *  ignoring punctuation, so speech-input users can say what they read. A row both answer
+   *  `undefined` for draws no detail and is named by its label alone. */
   readonly optionDetailLabel?: (value: string) => string | undefined;
   /** The text box's current value was refused, rather than the list or one of its picks. */
   readonly searchInvalid?: boolean;
@@ -330,6 +334,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
         : `${controlPadding[size]} ${triggerClassName}`;
   const listboxId = `${id}-options`;
   const errorId = `${id}-error`;
+  const emptyId = `${id}-empty`;
   const nameId = `${id}-name`;
   const shownId = `${id}-shown`;
   const optionId = (value: string) => `${id}-option-${encodeURIComponent(value)}`;
@@ -672,7 +677,8 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   // and the focus reaching a row, as a screen reader's cursor puts it there, which the panel
   // scrolls into the box's view (`AnchoredPanel`). Heard on the list's box in the capture phase,
   // before anything inside it can stop them, and passively, so no scroll waits on them.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `showOption` reads refs and the list's own id alone, so the open's copy shows the option as any later render's would; with it the effect would watch and listen anew at every render.
+  // `showOption` reads refs and the list's own id alone, so this effect keeps the same callback
+  // while open instead of replacing its observer and listeners after every render.
   useEffect(() => {
     const head = headRef.current;
     const box = head?.parentElement ?? null;
@@ -879,12 +885,16 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
               aria-activedescendant={activeRow === undefined ? undefined : optionId(activeRow)}
               aria-autocomplete="list"
               aria-controls={listboxId}
-              aria-describedby={error === null ? undefined : errorId}
+              aria-describedby={
+                [showsEmpty ? emptyId : undefined, error === null ? undefined : errorId]
+                  .filter((part) => part !== undefined)
+                  .join(" ") || undefined
+              }
               aria-expanded="true"
               aria-invalid={searchInvalid || undefined}
               aria-label={searchLabel}
               {...marks?.search}
-              className={`block min-h-11 w-full rounded-lg px-3 py-2 text-sm outline-none ${tooltips ? inputClasses(true) : ON_PAGE.search}`}
+              className={`block min-h-11 w-full rounded-lg px-3 py-2 text-sm ${tooltips ? borderedInputClasses(true) : `border ${ON_PAGE.search}`}`}
               disabled={disabled}
               onChange={(event) => {
                 // A word typed moves the reader on from the option the list opened on, which is
@@ -904,6 +914,14 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
               value={query}
             />
           </div>
+          {showsEmpty ? (
+            <p
+              className={`px-3 py-2 text-sm ${tooltips ? textMutedOnSurface : ON_PAGE.empty}`}
+              id={emptyId}
+            >
+              {emptyMessage}
+            </p>
+          ) : null}
           <div
             aria-label={`${label} options`}
             aria-multiselectable={single ? undefined : "true"}
@@ -947,6 +965,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
                   type="button"
                 >
                   {rowWords(isSelected, label)}
+                  {detail === undefined ? null : " "}
                   {detail === undefined ? null : (
                     <span
                       className={`shrink-0 text-xs tabular-nums ${tooltips ? textMutedOnSurface : ON_PAGE.detail}`}
@@ -957,11 +976,6 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
                 </button>
               );
             })}
-            {showsEmpty ? (
-              <p className={`px-3 py-2 text-sm ${tooltips ? textMutedOnSurface : ON_PAGE.empty}`}>
-                {emptyMessage}
-              </p>
-            ) : null}
             {createValue === undefined ? null : (
               <button
                 aria-selected="false"

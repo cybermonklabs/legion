@@ -421,9 +421,9 @@ describe("every status writer of the page asks", () => {
   // INFRA-3135: Close and Reopen are held (`heldPress`), never disabled, while the rule's question
   // checks the move: the pressed button keeps the keyboard focus, and a second press, by key or
   // pointer, sends nothing.
-  for (const [name, shown] of [
-    ["Close issue", issue],
-    ["Reopen issue", closedChild],
+  for (const [name, shown, pendingWords] of [
+    ["Close issue", issue, "Closing"],
+    ["Reopen issue", closedChild, "Reopening"],
   ] as const) {
     test(`the header's ${name}, held while its question checks, keeps the focus and sends nothing more`, async () => {
       const writes = answerWrites();
@@ -436,6 +436,8 @@ describe("every status writer of the page asks", () => {
           sent: () => writes.statusChanges.mock.calls.length,
         });
         expect(writes.patches).not.toHaveBeenCalled();
+        expect(pressed).toHaveTextContent(pendingWords);
+        expect(pressed).toHaveAccessibleName(new RegExp(pendingWords, "i"));
       } finally {
         cleanup();
       }

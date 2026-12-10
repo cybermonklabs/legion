@@ -1667,7 +1667,7 @@ async function pickPlanner(view: RenderResult, field: HTMLTextAreaElement, prefi
   await user.click(field);
   await user.clear(field);
   await user.paste(`${prefix}@`);
-  await user.click(await view.findByRole("option", { name: /^Planner\b/ }));
+  await user.click(await view.findByRole("row", { name: /^Planner\b/ }));
   await waitFor(() => expect(field.value).toBe(`${prefix}${PLANNER_MENTION}`));
 }
 

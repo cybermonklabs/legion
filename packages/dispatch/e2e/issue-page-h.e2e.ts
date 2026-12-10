@@ -117,7 +117,8 @@ const ONE_DEVELOPMENT_ROWS = [
 /** The due date the row of every property gives ONE. */
 const ONE_DUE_DATE = "2026-12-03";
 
-/** The tags `e2e/accessibility.e2e.ts` holds the dashboard to. */
+/** The WCAG 2.0 and 2.1 level A and AA tags this opt-in scan holds the dashboard to;
+ *  `e2e/accessibility.e2e.ts` adds `wcag22aa` to these four. */
 const AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"];
 
 /** The page's words the labels control and the Repository and Due date rows' text controls are
@@ -1374,8 +1375,14 @@ test("each control in Details saves and reads back", async ({ browser }) => {
     // TWO's picker offers no row for the priority it inherits from ONE, once it has read the
     // priorities: that relation is ONE's to take off.
     await advancesRow.getByRole("button", { name: priorityTriggerName(two, false) }).click();
-    await expect(priorityPicker(page)).toBeVisible();
-    await expect(priorityPicker(page)).not.toContainText(ANSWER_LINES.loading_priorities);
+    // The picker's text box names the panel's message as its description, and the message says
+    // the priorities are loading until they have been read. The listbox holds only options, so
+    // with none left to offer it is empty.
+    const prioritySearch = page.getByRole("combobox", { name: CONTROL_LABELS.priority_to_advance });
+    await expect(prioritySearch).toBeVisible();
+    await expect(prioritySearch).not.toHaveAccessibleDescription(ANSWER_LINES.loading_priorities);
+    // The listbox is on the page, empty and so with no box, which the count below reads into.
+    await expect(priorityPicker(page)).toBeAttached();
     await expect(
       priorityPicker(page).getByRole("option", { name: PRIORITY_TITLE }),
       "TWO can remove the priority it inherits from ONE"

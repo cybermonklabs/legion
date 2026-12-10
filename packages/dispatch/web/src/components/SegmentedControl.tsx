@@ -7,7 +7,7 @@ import {
   textSecondaryHoverToPrimary,
   textSecondaryOnSurfaceMuted,
 } from "../theme/classes";
-import { focusVisibleRing, surfaceBg, surfaceMutedBg } from "../theme/shell-classes";
+import { keyboardFocusRing, surfaceBg, surfaceMutedBg } from "../theme/shell-classes";
 import { CONTROL, type ControlSize, controlPadding } from "./control-names";
 
 /** One part of the switch, as the page names it. */
@@ -47,7 +47,7 @@ export interface SegmentedControlProps {
 /** A part, chosen or not. The chosen part has a filled surface and a heavier label - two
  *  differences, and not a colour alone - and every other part has no fill and no border, as the
  *  control bar's quiet buttons have. */
-const PART = `inline-flex shrink-0 items-center gap-1.5 rounded-lg text-sm whitespace-nowrap outline-none focus-visible:ring-2 ${focusVisibleRing}`;
+const PART = `inline-flex shrink-0 items-center gap-1.5 rounded-lg text-sm whitespace-nowrap ${keyboardFocusRing}`;
 const CHOSEN = `font-semibold shadow-sm ${surfaceBg} ${textPrimaryOnSurface}`;
 const UNCHOSEN = `font-medium ${bgTransparent} ${textSecondaryOnSurfaceMuted} ${textSecondaryHoverToPrimary}`;
 

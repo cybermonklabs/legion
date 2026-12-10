@@ -1,0 +1,103 @@
+{
+  "config": {
+    "version": "1.64.1"
+  },
+  "suites": [
+    {
+      "title": "accessibility.e2e.ts",
+      "file": "accessibility.e2e.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "answers has no accessibility violation in light or dark",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "chromium",
+              "projectName": "chromium",
+              "results": [],
+              "status": "skipped"
+            }
+          ],
+          "id": "f27a3217e31f5a22ee84-5d77e12b8b71e378348a",
+          "file": "accessibility.e2e.ts",
+          "line": 237,
+          "column": 3
+        },
+        {
+          "title": "answers in state shortcuts-open has no accessibility violation in light or dark",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "chromium",
+              "projectName": "chromium",
+              "results": [],
+              "status": "skipped"
+            }
+          ],
+          "id": "f27a3217e31f5a22ee84-170fae34a375932c4c16",
+          "file": "accessibility.e2e.ts",
+          "line": 237,
+          "column": 3
+        }
+      ]
+    },
+    {
+      "title": "focus-not-obscured.e2e.ts",
+      "file": "focus-not-obscured.e2e.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "answers hides no focused element under a fixed or sticky part",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "chromium",
+              "projectName": "chromium",
+              "results": [],
+              "status": "skipped"
+            }
+          ],
+          "id": "918ca35b4c1234deec5c-d18e6b986e3c706816f1",
+          "file": "focus-not-obscured.e2e.ts",
+          "line": 39,
+          "column": 3
+        },
+        {
+          "title": "answers in state shortcuts-open hides no focused element under a fixed or sticky part",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "chromium",
+              "projectName": "chromium",
+              "results": [],
+              "status": "skipped"
+            }
+          ],
+          "id": "918ca35b4c1234deec5c-4425b73360ab352b229d",
+          "file": "focus-not-obscured.e2e.ts",
+          "line": 39,
+          "column": 3
+        }
+      ]
+    }
+  ]
+}

@@ -19,12 +19,12 @@ import {
   textSecondaryHoverToPrimary,
 } from "../../theme/classes";
 import {
+  borderedInputClasses,
   borderTransparent,
   calloutWarningBg,
   calloutWarningBorder,
   calloutWarningText,
-  focusVisibleRing,
-  inputClasses,
+  keyboardFocusRing,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import {
@@ -431,7 +431,7 @@ export function InPlaceField({
           <h1 className={`-mx-2 min-w-0 ${TITLE_TYPE} ${textPrimaryOnSurface}`}>
             <textarea
               {...typing}
-              className={`block w-full resize-none overflow-hidden rounded-lg border px-2 py-1 outline-none md:py-0 ${TITLE_TYPE} ${borderTransparent} ${bgTransparent} ${textPrimaryOnSurface} ${borderStrongHover} ${focusBorder}`}
+              className={`block w-full resize-none overflow-hidden rounded-lg border px-2 py-1 md:py-0 ${TITLE_TYPE} ${borderTransparent} ${bgTransparent} ${textPrimaryOnSurface} ${borderStrongHover} ${focusBorder}`}
               rows={1}
             />
           </h1>
@@ -467,7 +467,7 @@ export function InPlaceField({
     // than being cut at the field's edge with no sign; in the field the whole text scrolls.
     <input
       {...typing}
-      className={`${closed === undefined ? "w-full py-1" : "min-h-11 w-48 max-w-full py-0.5 sm:min-h-7"} rounded-md border px-2 text-sm text-ellipsis outline-none focus-visible:ring-2 ${inputClasses(true)} ${focusVisibleRing} ${textPrimaryOnSurface}`}
+      className={`${closed === undefined ? "w-full py-1" : "min-h-11 w-48 max-w-full py-0.5 sm:min-h-7"} rounded-md px-2 text-sm text-ellipsis ${borderedInputClasses(true)} ${keyboardFocusRing} ${textPrimaryOnSurface}`}
       id={fieldId}
       list={listId}
       title={draft === "" ? undefined : draft}
@@ -486,7 +486,7 @@ export function InPlaceField({
       ) : (
         <button
           aria-describedby={describedBy}
-          className={`${FIELD_CHIP} ${textSecondaryHoverToPrimary} outline-none focus-visible:ring-2 ${focusVisibleRing}`}
+          className={`${FIELD_CHIP} ${textSecondaryHoverToPrimary} ${keyboardFocusRing}`}
           onClick={() => setOpened(true)}
           type="button"
         >

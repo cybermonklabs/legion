@@ -1334,6 +1334,10 @@ export function ProofDocument({
     };
   }, [editorHandle, highlightTerm, page]);
 
+  // The reference picker opens in the editor where the reader writes (`DocumentRefPicker`'s
+  // `enabled` below).
+  const refPickerEnabled = editorAccess(page, isClosed, schemaReadOnly) === "edit";
+
   return (
     <section aria-label="Document editor" className="space-y-4">
       <NameVersionDialog
@@ -1528,7 +1532,7 @@ export function ProofDocument({
         <DocumentReferences editor={editorHandle} source={textSource} />
         <DocumentRefPicker
           editor={editorHandle}
-          enabled={editorAccess(page, isClosed, schemaReadOnly) === "edit"}
+          enabled={refPickerEnabled}
           issueKey={owner.kind === "issue" ? owner.key : undefined}
           project={owner.kind === "document" ? owner.project : undefined}
         />

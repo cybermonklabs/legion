@@ -38,8 +38,8 @@ import {
 import {
   backdrop50,
   borderDefault,
+  borderedInputClasses,
   card,
-  inputClasses,
   kbdHint,
   surfaceMutedBg,
   textMutedOnSurface,
@@ -529,7 +529,7 @@ function useSearchNarrowing({
           <label className={`inline-flex items-center gap-2 text-sm ${textSecondaryOnSurface}`}>
             Updated since
             <input
-              className={`min-h-11 rounded-lg border px-3 py-2 text-sm ${inputClasses(true)}`}
+              className={`min-h-11 rounded-lg px-3 py-2 text-sm ${borderedInputClasses(true)}`}
               onChange={(event) => {
                 // A date the reader types is taken once its year is whole: an engine reports a
                 // valid date from the year's first digit (Chromium reads `2` as the year 0002),

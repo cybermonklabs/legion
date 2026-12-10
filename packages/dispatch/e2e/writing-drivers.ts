@@ -32,6 +32,7 @@ import {
   commentField,
   expectPickerArrowWalk,
   highlightedRow,
+  isMeaning,
   pickerRows,
   pickReference,
   refPicker,
@@ -476,7 +477,14 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await expectPickerArrowWalk(editor, SCROLL_ROWS);
       await clearLine();
       for (const door of ["[[", "@", "#"] as const) {
+        // The `[[` door's list is read once the pause's whole search has answered, the answer
+        // that replaces the keystroke's: listened for before the typing that asks it.
+        const whole =
+          door === "[["
+            ? page.waitForResponse((response) => isMeaning(response.url(), QUERY))
+            : undefined;
         await page.keyboard.type(`${door}${QUERY}`);
+        await whole;
         // Autosave can make this spec and its issue match; only the complete host tail may follow.
         await expect
           .poll(

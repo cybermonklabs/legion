@@ -3596,13 +3596,14 @@ test("IssuePage closes an issue and reopens it into Backlog", async () => {
     await user.keyboard("{Escape}");
     expect(statusList()).toBeNull();
 
-    await user.click(screen.getByRole("button", { name: "Close issue" }));
+    // The row keeps the controls it presses: each one's name changes while its write is out.
+    const close = screen.getByRole("button", { name: "Close issue" });
+    await user.click(close);
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "done" }, keyedAttempt)
     );
     // While the write is in flight the control is held (`heldPress`), never disabled, so it keeps
     // the focus: a second press queues no second close.
-    const close = screen.getByRole("button", { name: "Close issue" });
     expect(close).toHaveAttribute("aria-disabled", "true");
     const closes = patchIssue.mock.calls.length;
     await user.click(close);
@@ -3618,11 +3619,11 @@ test("IssuePage closes an issue and reopens it into Backlog", async () => {
     expect(closedStatus).toHaveAttribute("aria-disabled", "true");
     expect(closedStatus).toHaveAccessibleName("Status Done");
 
-    await user.click(screen.getByRole("button", { name: "Reopen issue" }));
+    const reopen = screen.getByRole("button", { name: "Reopen issue" });
+    await user.click(reopen);
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { status: "backlog" }, keyedAttempt)
     );
-    const reopen = screen.getByRole("button", { name: "Reopen issue" });
     expect(reopen).toHaveAttribute("aria-disabled", "true");
     const reopens = patchIssue.mock.calls.length;
     await user.click(reopen);
@@ -3729,7 +3730,7 @@ test("the header's Status holds a text box that narrows the statuses to the word
     expect(rows(list)).toEqual(["Retro"]);
     await user.keyboard("x");
     expect(within(list).queryAllByRole("option")).toEqual([]);
-    expect(within(list).getByText("No status matches that.")).toBeTruthy();
+    expect(box).toHaveAccessibleDescription("No status matches that.");
   } finally {
     view.unmount();
     restore();

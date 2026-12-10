@@ -58,7 +58,7 @@ import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
   dangerText,
-  focusVisibleRing,
+  keyboardFocusRing,
   linkHoverText,
   linkText,
   secondaryButtonBorder,
@@ -281,7 +281,8 @@ function fieldOptions(
   return [...listed, ...chosen.filter((value) => !listed.includes(value))];
 }
 
-/** What the assignee control's trigger says, in the reader's own words. */
+/** What the assignee control's trigger says, in the reader's own words, and so what its
+ *  accessible name holds after "Filter by". */
 function assigneeTriggerText(selected: readonly string[], viewer: string): string {
   if (selected.length === 0) return "Assignee · everyone";
   if (isOwnList(selected, viewer)) return "Assignee · you";
@@ -430,9 +431,7 @@ function InboxRowShell({
       aria-current={selected ? "true" : undefined}
       aria-posinset={slot === undefined ? undefined : slot.index + 1}
       aria-setsize={slot?.count}
-      className={`group rounded-xl outline-none focus-visible:ring-2 ${focusVisibleRing} ${
-        selected ? surfaceMutedBg : ""
-      }`}
+      className={`group rounded-xl ${keyboardFocusRing} ${selected ? surfaceMutedBg : ""}`}
       data-dd-action-name={onSelect === undefined ? undefined : "Inbox open"}
       data-inbox-group={groupKey}
       data-inbox-row={id}
@@ -792,7 +791,7 @@ function ThreadShortRow({
       owner={
         <>
           <ThreadOwnerLine
-            className={`truncate text-sm ${textMutedOnCanvas}`}
+            className={`truncate text-sm ${selected ? textMutedOnSurfaceMuted : textMutedOnCanvas}`}
             sizedByKey
             thread={thread}
           />
@@ -818,6 +817,7 @@ function ThreadShortRow({
           className="min-w-0 grow truncate text-sm"
           href={thread.ref}
           onOpen={titleOpensRow ? (event) => onSelect(rowId(row), event) : undefined}
+          selected={selected}
           thread={thread}
         />
       }
@@ -1124,7 +1124,7 @@ const THREADS_REFUSED_TEXT = "Could not load your replies.";
  * `pane-selection.ts`), with the empty state's ring, so the Inbox's keys still work from there.
  */
 function ThreadsRefused({ focus = false }: { focus?: boolean }): ReactNode {
-  const focusRing = focus ? ` outline-none focus-visible:ring-2 ${focusVisibleRing}` : "";
+  const focusRing = focus ? ` ${keyboardFocusRing}` : "";
   return (
     <p
       {...(focus ? { [EMPTY_ATTRIBUTE]: "" } : {})}
@@ -3394,6 +3394,11 @@ function InboxBody({
       (row) => matchesOtherFields(row, "assignee"),
       viewer
     );
+    // The words the assignee trigger shows, made once for both its text and its name. The name
+    // is "Filter by" and those words, as each field's name above is "Filter by" and its label, so
+    // it holds what the trigger shows, and a speech-input reader can say the words they read to
+    // press it (WCAG 2.5.3, Label in Name).
+    const assigneeSummary = assigneeTriggerText(selection, viewer);
     return (
       <>
         {INBOX_FILTER_FIELDS.map((field) => {
@@ -3464,9 +3469,9 @@ function InboxBody({
           options={assigneeOptions}
           searchLabel="Search people"
           selected={selection}
-          triggerAriaLabel="Filter by assignee"
+          triggerAriaLabel={`Filter by ${assigneeSummary}`}
         >
-          {assigneeTriggerText(selection, viewer)}
+          {assigneeSummary}
         </MultiSelect>
       </>
     );
@@ -3840,7 +3845,12 @@ function InboxBody({
       chips={chips}
       clear={phonePage ? undefined : clearFilters}
       display={displayMenu}
-      main={{ icon: NEW_MESSAGE_GLYPH, label: "New message", onPress: onCompose }}
+      main={{
+        "aria-haspopup": "dialog",
+        icon: NEW_MESSAGE_GLYPH,
+        label: "New message",
+        onPress: onCompose,
+      }}
       narrowDisplayInMore
       phone={
         phonePage

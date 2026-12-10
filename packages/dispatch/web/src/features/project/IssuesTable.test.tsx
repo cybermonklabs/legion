@@ -424,6 +424,33 @@ test("a table rank write is held by the durable store on the issue's write line"
   );
 });
 
+test("a grouped status keeps the visible heading and count as separate words in the fold control's name", async () => {
+  const user = userEvent.setup();
+  table([issue("CORE-1"), issue("CORE-2"), issue("CORE-3", { status: "triage" })], "?group=status");
+  const toggle = await screen.findByRole("button", { name: "Collapse Todo, 2 issues" });
+  expect(toggle).toHaveTextContent("Todo 2 issues");
+  await user.click(toggle);
+  expect(screen.queryByRole("checkbox", { name: "Select CORE-1" })).not.toBeInTheDocument();
+  const folded = screen.getByRole("button", { name: "Expand Todo, 2 issues" });
+  expect(folded).toHaveTextContent("Todo 2 issues");
+  expect(folded).toHaveAttribute("aria-expanded", "false");
+  await user.click(folded);
+  expect(await screen.findByRole("checkbox", { name: "Select CORE-1" })).toBeInTheDocument();
+});
+
+test("a group continued from the page before keeps its marker and its count as separate words", async () => {
+  // 30 Todo issues at 25 rows a page: the group's heading and 24 rows on the first page, and its
+  // last 6 rows under the heading drawn again, continued, on the second.
+  table(
+    Array.from({ length: 30 }, (_, index) => issue(`CORE-${index + 1}`)),
+    "?group=status&size=25&page=2"
+  );
+  const toggle = await screen.findByRole("button", {
+    name: "Collapse Todo, 6 of 30 issues, continued",
+  });
+  expect(toggle).toHaveTextContent("Todo (continued) 6 of 30 issues");
+});
+
 test("an epic creation committed without an answer never sends parent writes to an unknown issue", async () => {
   const user = userEvent.setup();
   const create = spyOn(api, "createIssue").mockRejectedValue(

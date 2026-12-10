@@ -586,8 +586,8 @@ test("the design's 25 pictures, taken from the build beside the demo's", async (
           // The style applies on the next frame; a tenth of a second is several frames.
           await page.waitForTimeout(100);
         }
-        // CSS animations - the Rewriting… badge's pulse, Define's waiting dots - run on no clock
-        // the page's fake one holds, so each picture stops them at their start.
+        // CSS animations, such as Define's waiting dots, run on no clock the page's fake one
+        // holds, so each picture stops them at their start.
         await page.screenshot({
           animations: "disabled",
           caret: caret ? "initial" : "hide",

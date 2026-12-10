@@ -7,7 +7,7 @@ import {
   tableFilterActive,
 } from "../theme/classes";
 import {
-  focusVisibleRing,
+  keyboardFocusRing,
   primaryButtonBg,
   primaryButtonEnabledHoverBg,
   secondaryButtonDisabledText,
@@ -39,7 +39,7 @@ export type BarTone = "filled" | "quiet" | "tint";
 
 /** What every button the bar draws shares: one line of words at the bar's type, the ring the
  *  keyboard's focus draws, and the cursor of a press refused (`refused:`, `styles.css`). */
-const BUTTON = `inline-flex shrink-0 items-center justify-center gap-1.5 text-sm whitespace-nowrap outline-none focus-visible:ring-2 ${focusVisibleRing} refused:cursor-not-allowed`;
+const BUTTON = `inline-flex shrink-0 items-center justify-center gap-1.5 text-sm whitespace-nowrap ${keyboardFocusRing} refused:cursor-not-allowed`;
 
 /** Each tone. The quiet one is Primer's ActionBar's and Apple's toolbars' button, with no border
  *  and no fill; the filled one is the page's one main action, the one filled button of the page

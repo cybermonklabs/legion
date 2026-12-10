@@ -1,6 +1,13 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useSyncExternalStore,
+} from "react";
 import { createPortal } from "react-dom";
 
 import { primarySpec } from "../../api/issue-cache";
@@ -297,7 +304,22 @@ function attachTriggers(): () => void {
   const onFocusIn = (event: FocusEvent) => {
     const trigger = triggerOf(event.target);
     // `:focus-visible` is the browser's own keyboard-versus-pointer verdict: a mouse click or a
-    // tap focuses a link without matching it, so only keyboard navigation opens the card.
+    // tap focuses a link or a button without matching it. A hover card must not outlive a
+    // keyboard move elsewhere, including one to a control that is not a reference, so a focus
+    // that matches it outside the card's anchor and the card closes the card. A mouse press
+    // beside the reference focuses the button under it without matching it, so a held-button
+    // drag that starts there is left to the pointer rules above. Focus inside the card still
+    // lets its real link take a pointer click.
+    if (
+      state !== undefined &&
+      trigger !== state.target.anchor &&
+      !refPreviewCardContains(event.target) &&
+      event.target instanceof Element &&
+      event.target.matches(":focus-visible")
+    ) {
+      closeRefPreview();
+    }
+    // By the same verdict, only keyboard navigation opens the card.
     if (trigger === null || !trigger.matches(":focus-visible")) {
       return;
     }
@@ -698,35 +720,55 @@ const ANCHOR_GAP_PX = 6;
 function PreviewCard({ target }: { target: PreviewTarget }): ReactNode {
   const element = useRef<HTMLDivElement>(null);
   const href = useReferenceHref(target.route);
-  // Re-measured on every render: the card grows when its data arrives, and its size decides
-  // whether it fits below the anchor. Fixed positioning against the anchor's viewport rect is
-  // the boring choice that works in Chromium and iPhone Safari alike — the native Popover API
-  // would still need this same arithmetic (CSS anchor positioning is not yet in every engine
-  // the e2e projects cover), and the card has no need for the top layer.
+  const anchor = target.anchor;
+  // Children read their own data, so their asynchronous growth does not render this parent.
+  // Place the card on every render (a scroll under an open card renders it to reposition), and
+  // on growth, an anchor resize or a viewport resize through one observer and listener kept for
+  // as long as the card shows this anchor. Cap it to the larger free side when neither side
+  // fits, keeping its anchor clear and its long content scrollable.
+  const place = useCallback(() => {
+    const node = element.current;
+    if (node === null) {
+      return;
+    }
+    const rect = anchor.getBoundingClientRect();
+    const height = node.scrollHeight + node.offsetHeight - node.clientHeight;
+    const width = node.offsetWidth;
+    const below = Math.max(
+      0,
+      window.innerHeight - VIEWPORT_MARGIN_PX - rect.bottom - ANCHOR_GAP_PX
+    );
+    const above = Math.max(0, rect.top - ANCHOR_GAP_PX - VIEWPORT_MARGIN_PX);
+    const putBelow = height <= below || (height > above && below >= above);
+    const room = putBelow ? below : above;
+    const top = putBelow
+      ? rect.bottom + ANCHOR_GAP_PX
+      : rect.top - ANCHOR_GAP_PX - Math.min(height, room);
+    node.style.maxHeight = `${room}px`;
+    node.style.top = `${top}px`;
+    node.style.left = `${Math.max(
+      VIEWPORT_MARGIN_PX,
+      Math.min(rect.left, window.innerWidth - width - VIEWPORT_MARGIN_PX)
+    )}px`;
+  }, [anchor]);
+  useLayoutEffect(place);
   useLayoutEffect(() => {
     const node = element.current;
     if (node === null) {
       return;
     }
-    const rect = target.anchor.getBoundingClientRect();
-    const height = node.offsetHeight;
-    const width = node.offsetWidth;
-    const below = rect.bottom + ANCHOR_GAP_PX;
-    const above = rect.top - ANCHOR_GAP_PX - height;
-    const top =
-      below + height <= window.innerHeight - VIEWPORT_MARGIN_PX || above < VIEWPORT_MARGIN_PX
-        ? below
-        : above;
-    const left = Math.max(
-      VIEWPORT_MARGIN_PX,
-      Math.min(rect.left, window.innerWidth - width - VIEWPORT_MARGIN_PX)
-    );
-    node.style.top = `${top}px`;
-    node.style.left = `${left}px`;
-  });
+    const sizes = new ResizeObserver(place);
+    sizes.observe(node);
+    sizes.observe(anchor);
+    window.addEventListener("resize", place);
+    return () => {
+      sizes.disconnect();
+      window.removeEventListener("resize", place);
+    };
+  }, [anchor, place]);
   return (
     <div
-      className={`fixed top-0 left-0 z-[60] w-80 max-w-[calc(100vw-1rem)] rounded-xl border p-3 text-sm shadow-lg ${card}`}
+      className={`fixed top-0 left-0 z-[60] w-80 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-xl border p-3 text-sm shadow-lg ${card}`}
       id={REF_PREVIEW_CARD_ID}
       ref={element}
       role="tooltip"
@@ -781,6 +823,8 @@ export function RefPreviewHost(_props: { surface?: DispatchReadingSurface }): Re
       if (state?.phase !== "open") {
         return;
       }
+      // Scrolling the card's own bounded content is reading it, not leaving its anchor.
+      if (refPreviewCardContains(event.target)) return;
       // The card follows its anchor rather than closing where the reader did nothing to move the
       // page: a long body above the reference formatting, a picture landing, the reader's place
       // being kept after a late paint all scroll the page under a resting pointer, and a card

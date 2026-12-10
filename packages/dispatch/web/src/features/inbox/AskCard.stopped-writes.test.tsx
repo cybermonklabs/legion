@@ -63,7 +63,7 @@ async function handOnTo(container: HTMLElement, person: string) {
  *  press sends the text in the answer box. */
 async function askBack(user: UserEvent, container: HTMLElement) {
   await user.click(within(container).getByRole("button", { name: "More actions" }));
-  await user.click(await screen.findByRole("menuitem", { name: "Ask back" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Ask back b" }));
   await user.click(within(container).getByRole("button", { name: "Ask back" }));
 }
 

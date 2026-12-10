@@ -10,8 +10,8 @@ import {
   textSecondaryHoverToPrimary,
 } from "../../theme/classes";
 import {
-  focusVisibleRing,
-  inputClasses,
+  borderedInputClasses,
+  keyboardFocusRing,
   pageInkText,
   pageMutedText,
   pageQuietText,
@@ -294,7 +294,7 @@ export function DueDateControl({
         ) : showsText ? (
           <button
             aria-label={dueDateTextControlName(issueKey, { dueDate, words: page })}
-            className={`min-h-11 min-w-0 max-w-full rounded-sm text-left [overflow-wrap:anywhere] outline-none focus-visible:ring-2 md:min-h-7 ${dueDate === null ? ON_PAGE.none : ON_PAGE.day} ${focusVisibleRing}`}
+            className={`min-h-11 min-w-0 max-w-full rounded-sm text-left [overflow-wrap:anywhere] md:min-h-7 ${dueDate === null ? ON_PAGE.none : ON_PAGE.day} ${keyboardFocusRing}`}
             onBlur={() => {
               focusHeld.current = false;
             }}
@@ -315,7 +315,7 @@ export function DueDateControl({
           <>
             <input
               aria-label={dueDateControlName(issueKey)}
-              className={`min-h-11 ${layout.box} rounded-sm border py-0.5 pl-1.5 text-sm outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 ${dueDate === null || page !== null ? "pr-1.5" : "pr-8"} ${page === null ? inputClasses(false) : ON_PAGE.box} ${focusVisibleRing}`}
+              className={`min-h-11 ${layout.box} rounded-sm py-0.5 pl-1.5 text-sm disabled:opacity-50 md:min-h-7 ${dueDate === null || page !== null ? "pr-1.5" : "pr-8"} ${page === null ? borderedInputClasses(false) : `border ${ON_PAGE.box}`} ${keyboardFocusRing}`}
               disabled={disabled}
               onBlur={(event) => {
                 // Inside `NoTooltips` a focus moved from the box to its clear control stays in the
@@ -350,7 +350,7 @@ export function DueDateControl({
             {dueDate === null ? null : (
               <button
                 aria-label={`Clear the due date of ${issueKey}`}
-                className={`${layout.clear} items-center justify-center rounded-sm text-base outline-none focus-visible:ring-2 disabled:opacity-50 ${page === null ? textSecondaryHoverToPrimary : ON_PAGE.clear} ${focusVisibleRing}`}
+                className={`${layout.clear} items-center justify-center rounded-sm text-base disabled:opacity-50 ${page === null ? textSecondaryHoverToPrimary : ON_PAGE.clear} ${keyboardFocusRing}`}
                 disabled={disabled}
                 onBlur={
                   page === null

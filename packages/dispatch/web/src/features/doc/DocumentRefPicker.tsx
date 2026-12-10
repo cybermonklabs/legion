@@ -9,6 +9,7 @@ import type {
 } from "@legion/proof-editor";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
+import { PICKER, PICKER_FIELD } from "../../components/control-names";
 import { RefPickerList } from "../refs/RefPickerList";
 import { type RefPickerInsertion, readTrigger } from "../refs/ref-picker";
 import { useRefPicker } from "../refs/useRefPicker";
@@ -120,8 +121,11 @@ export function DocumentRefPicker({
   useEffect(() => {
     if (!enabled) return;
     editor?.setReferencePicker(bridge);
+    const field = editor?.view.dom;
+    field?.setAttribute(PICKER_FIELD, PICKER.references);
     return () => {
       editor?.setReferencePicker(null);
+      field?.removeAttribute(PICKER_FIELD);
       drawn.current = undefined;
       setCaret(undefined);
     };

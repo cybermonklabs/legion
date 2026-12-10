@@ -483,6 +483,7 @@ export function IssueTableSelection({
       {/* A selection the reader cannot see all of — "Select all N matching" — is asked
           about first: Start next writes once per issue. */}
       <StepButton
+        aria-haspopup="dialog"
         ariaDisabled={busy || !allIn}
         onClick={() =>
           startNext(selectedKeys, selectedKeys.length > table.getRowModel().rows.length)
@@ -515,6 +516,7 @@ export function IssueTableSelection({
           value={epic === "" ? undefined : epic}
         />
         <StepButton
+          aria-haspopup="dialog"
           ariaDisabled={busy || epic === ""}
           onClick={() => {
             const into = epic;
@@ -536,6 +538,7 @@ export function IssueTableSelection({
         </StepButton>
         {newEpic === undefined ? null : (
           <StepButton
+            aria-haspopup="dialog"
             ariaDisabled={busy || unansweredEpic !== undefined}
             onClick={() => void newEpic(selectedKeys)}
             size="compact"

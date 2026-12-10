@@ -17,6 +17,7 @@ import {
   useState,
 } from "react";
 
+import { PICKER, pickerFieldMark } from "../../components/control-names";
 import { useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
@@ -26,7 +27,7 @@ import {
   textPrimaryOnSurface,
 } from "../../theme/classes";
 import {
-  inputClasses,
+  borderedInputClasses,
   pageInkText,
   pageMutedText,
   textSecondaryOnSurface,
@@ -236,7 +237,9 @@ export function MentionField({
 }): ReactNode {
   const tooltips = useTooltips();
   const fieldLook =
-    fieldClassName ?? (tooltips ? `${inputClasses(true)} ${textPrimaryOnSurface}` : ON_PAGE.field);
+    fieldClassName === undefined && tooltips
+      ? `${borderedInputClasses(true)} ${textPrimaryOnSurface}`
+      : `border ${fieldClassName ?? ON_PAGE.field}`;
   const labelLook = tooltips ? textSecondaryOnSurface : ON_PAGE.label;
   const element = useRef<HTMLTextAreaElement | null>(null);
   /** Where the caret is, which is what the picker reads the open door from. It follows the
@@ -256,7 +259,7 @@ export function MentionField({
   const pendingTextEdit = useRef<{ inputType: string; range: TextEditRange } | undefined>(
     undefined
   );
-  const listboxId = useId();
+  const pickerId = useId();
   const descriptionId = useId();
   const delivered = writing.delivers;
   const picker = useRefPicker({
@@ -389,7 +392,6 @@ export function MentionField({
 
   // A box in a host's look grows with what is typed and shrinks on deletion or a send, including
   // the host's own writes. A width or look change discards the previous minimum above.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the body is the trigger; the box is read as it stands
   useLayoutEffect(() => {
     const node = element.current;
     if (look === undefined || node === null) return;
@@ -407,7 +409,7 @@ export function MentionField({
         {labelHidden ? null : label}
         <textarea
           aria-activedescendant={picker.activeId}
-          aria-controls={open ? listboxId : undefined}
+          aria-controls={open ? pickerId : undefined}
           aria-describedby={
             [...(description === undefined ? [] : [descriptionId]), ...(describedBy ?? [])].join(
               " "
@@ -417,9 +419,10 @@ export function MentionField({
           aria-label={label}
           className={
             look === undefined
-              ? `mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none ${inline ? "min-h-11 resize-none" : "min-h-24"} ${fieldLook} ${className ?? ""}`
+              ? `mt-1 block w-full rounded-lg px-3 py-2 font-normal ${inline ? "min-h-11 resize-none" : "min-h-24"} ${fieldLook} ${className ?? ""}`
               : `${look} ${className ?? ""}`
           }
+          {...pickerFieldMark(PICKER.references)}
           disabled={disabled}
           maxLength={maxLength}
           onChange={(event) => changed(event.target.value, event.target.selectionStart)}
@@ -485,7 +488,7 @@ export function MentionField({
         // The list follows the field and its target chips in the page's flow, so a change of the
         // fitted height or of the chips moves it. Targets are addresses, which hold no space.
         <RefPickerList
-          id={listboxId}
+          id={pickerId}
           layoutAbove={`${inlineHeight} ${parties.join(" ")}`}
           onTake={takePick}
           picker={picker}
@@ -497,7 +500,7 @@ export function MentionField({
         // content's min-content width (`min-width: auto`), so the wrapper takes `min-w-0`: a picker
         // row's long label, cut to one line, would otherwise widen the page past a phone's screen.
         <div className="order-last min-w-0 basis-full">
-          <RefPickerList id={listboxId} onTake={takePick} picker={picker} words={pickerWords} />
+          <RefPickerList id={pickerId} onTake={takePick} picker={picker} words={pickerWords} />
         </div>
       ) : null}
       {description === undefined ? null : (

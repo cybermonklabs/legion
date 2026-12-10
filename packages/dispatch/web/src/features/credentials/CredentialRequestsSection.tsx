@@ -14,7 +14,7 @@ import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
-  focusVisibleRing,
+  keyboardFocusRing,
   linkHoverText,
   linkText,
   secondaryButtonCompact,
@@ -31,7 +31,7 @@ import { credentialSessionNamesAnyone } from "./logic/session";
 import { type CredentialRequests, credentialPendingQuery } from "./pending";
 
 const rowLineClass = "flex flex-wrap items-center gap-2 text-sm";
-const rowLinkClass = `${rowLineClass} rounded-lg outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
+const rowLinkClass = `${rowLineClass} rounded-lg ${keyboardFocusRing} ${linkText} ${linkHoverText}`;
 
 /** What a request's kind is called on its line. A machine login's record whose `dispatch_scopes`
  *  is a list is a Dispatch sign-in, decided on the same page but holding no session or secret. */

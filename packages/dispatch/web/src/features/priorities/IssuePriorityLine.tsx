@@ -17,7 +17,7 @@ import {
 } from "../../theme/classes";
 import {
   dangerText,
-  focusVisibleRing,
+  keyboardFocusRing,
   pageInkText,
   pageMutedText,
   pageQuietText,
@@ -318,8 +318,8 @@ export function IssuePriorityLine({
       // itself is never disabled.
       triggerClassName={
         page === null
-          ? `group inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg outline-none focus-visible:ring-2 max-md:relative ${PRIORITY_TRIGGER_AFTER_CHIP} md:min-h-8 md:min-w-8 ${focusVisibleRing}`
-          : `inline-flex min-h-11 shrink-0 items-center rounded-full px-2 py-2 text-sm whitespace-nowrap outline-none ${pagePaneBg} ${pageMutedText} hover:text-page-ink md:min-h-7 md:py-1`
+          ? `group inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg max-md:relative ${PRIORITY_TRIGGER_AFTER_CHIP} md:min-h-8 md:min-w-8 ${keyboardFocusRing}`
+          : `inline-flex min-h-11 shrink-0 items-center rounded-full px-2 py-2 text-sm whitespace-nowrap ${pagePaneBg} ${pageMutedText} hover:text-page-ink md:min-h-7 md:py-1 ${keyboardFocusRing}`
       }
     >
       {page === null ? (

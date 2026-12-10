@@ -11,7 +11,7 @@ import { useFootInset } from "../../hooks/useFootInset";
 import {
   borderStrong,
   dismissButtonText,
-  focusVisibleRing,
+  keyboardFocusRing,
   primaryButtonBg,
   primaryButtonHoverBg,
   surfaceBg,
@@ -409,7 +409,7 @@ export function DeploymentResilience(): ReactNode {
         </button>
         <button
           aria-label="Dismiss update notice"
-          className={`rounded-lg p-1.5 text-sm ${dismissButtonText} focus-visible:ring-2 ${focusVisibleRing}`}
+          className={`rounded-lg p-1.5 text-sm ${dismissButtonText} ${keyboardFocusRing}`}
           onClick={() => {
             dismissed.current = true;
             setUpdateAvailable(false);

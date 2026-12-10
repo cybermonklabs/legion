@@ -1,25 +1,44 @@
-/** The serious and critical axe findings `e2e/accessibility.e2e.ts` accepts, one entry each.
+/** The axe findings `e2e/accessibility.e2e.ts` accepts, one entry each, under the scan's rule
+ *  (`e2e/accessibility-gate.ts`).
  *
  *  A violation the gate lets through is an entry here, never a disabled rule or a quiet filter:
- *  the gate fails on any serious or critical finding no entry covers, and it also fails on an
- *  entry that matched nothing in the rows it ran, so a stale entry cannot hide a regression.
+ *  the gate fails on a finding of any impact that no entry covers, a node to which axe gives no
+ *  impact included, and it also fails on an entry whose route state it scanned and that matched
+ *  nothing there, so a stale entry cannot hide a regression.
  *
- *  An entry is written only where the fix would change what another row of the suite claims -
- *  that is, where the accessible page and the behaviour the product was asked for disagree. That
- *  is a product judgement, so it goes to the architect with the rule, the DOM and the rows it
- *  would move, and an entry is written here only once the architect has answered. Every other
- *  finding is fixed in `web/src`, in the change that found it. */
+ *  An entry accepts a finding of any impact, and is written only where the fix would change what
+ *  another row of the suite claims - where the accessible page and the behaviour the product was
+ *  asked for disagree. Whoever asks for an entry names that row and the assertion in it that the
+ *  fix would break, runs that test with the proposed fix applied in a throwaway copy, and puts the
+ *  command and the failure line at that assertion in the request. An entry's owner is the issue
+ *  that tracks the remaining fixes, or a child of it, and its `reason` links the comment in which
+ *  the architect of the issue that added this gate agrees to it. Nothing else of the kind is
+ *  written without that agreement: every other finding is fixed in `web/src`, in the change that
+ *  found it.
+ *
+ *  An entry is only taken away and `ACCESSIBILITY_EXCLUSIONS_CEILING` only goes down, and the
+ *  owning issue brings the count to 0 before it closes: no pull request adds an entry or raises
+ *  the ceiling. `e2e/__tests__/review-routes.test.ts` holds the count to the ceiling within one
+ *  revision; a pull request that adds an entry shows the entry and the ceiling in its diff, and
+ *  its review refuses it. */
 export interface AccessibilityExclusion {
   /** The axe rule id, for example "list". */
   readonly rule: string;
   /** The entry of `e2e/review-routes.ts` this covers, by its `name`. */
   readonly route: string;
+  /** The entry's review state this covers, by its `name`; absent, the settled page. */
+  readonly state?: string;
   /** The CSS selector axe reports for the node, as its `target` gives it. */
   readonly selector: string;
-  /** Why this violation is accepted, in a sentence a reviewer can judge. */
+  /** Why this violation is accepted, in a sentence a reviewer can judge, with the link of the
+   *  agreeing comment the header names. */
   readonly reason: string;
-  /** The Dispatch issue that owns it, `dispatch://KEY`. */
+  /** The Dispatch issue that owns it, `dispatch://KEY`: the issue that tracks the remaining fixes,
+   *  or a child of it. */
   readonly owner: string;
 }
+
+/** The most entries the list may hold. It only goes down. */
+export const ACCESSIBILITY_EXCLUSIONS_CEILING = 0;
 
 export const accessibilityExclusions: readonly AccessibilityExclusion[] = [];

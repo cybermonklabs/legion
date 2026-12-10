@@ -39,13 +39,28 @@ export const textMutedHoverToSecondary = "text-ink-muted hover:text-ink-secondar
 export const kbdHint = `${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 export const borderDefault = "border-line";
 export const borderStrong = "border-line-strong";
+/** The colour of the keyboard's focus ring alone. A control that names it with no ring width
+ *  keeps the browser's own outline. */
 export const focusVisibleRing = "focus-visible:ring-focus";
+/** The keyboard's focus ring a control draws in place of the browser's outline. The ring is a
+ *  `box-shadow`, and forced colours remove every `box-shadow`, so each ring class here carries
+ *  `outline-hidden`: an outline forced colours draw while the control has keyboard focus, and not
+ *  at rest. `e2e/forced-colours-focus.e2e.ts` reads them under forced colours. */
+export const keyboardFocusRing =
+  "focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-focus";
+/** `keyboardFocusRing` with no colour of its own: the ring takes the control's text colour. */
+export const keyboardFocusRingInInk = "focus-visible:outline-hidden focus-visible:ring-2";
+/** `keyboardFocusRing` on a wrapper that draws the ring of the control focused inside it, such as
+ *  a native `<select>` laid over a badge. */
+export const hasKeyboardFocusRing =
+  "has-focus-visible:outline-hidden has-focus-visible:ring-2 has-focus-visible:ring-focus";
+/** The focus colour as an outline, for a control whose ring would be clipped or covered. */
+export const focusVisibleOutline = "focus-visible:outline-focus";
 /** Decorative highlight for an agent pane that can receive a dragged row: the focus accent's
- *  rule and ring, and a wash of `rail-badge`'s `sky-500`, which is fixed in both schemes, as
- *  `brushBand` washes `quote-accent`'s. */
+ *  rule, and a wash of `rail-badge`'s `sky-500`, which is fixed in both schemes, as `brushBand`
+ *  washes `quote-accent`'s. */
 export const workspaceDropTarget = {
   border: "border-focus",
-  ring: "ring-focus",
   resting: "bg-rail-badge/5",
   over: "bg-rail-badge/20",
 };
@@ -103,6 +118,15 @@ export function inputClasses(recessed: boolean): string {
   return recessed
     ? "border-line-strong bg-surface-recessed focus:border-focus"
     : "border-line-strong bg-surface focus:border-focus";
+}
+/** `inputClasses` on a field with a border width (`border`), whose focus border is its focus
+ *  mark: forced colours draw every border in one system colour, so it also takes
+ *  `outline-hidden`, the outline forced colours draw while it has focus. A field with no border
+ *  width keeps the browser's outline and takes `inputClasses`. Both branches are literals. */
+export function borderedInputClasses(recessed: boolean): string {
+  return recessed
+    ? "border border-line-strong bg-surface-recessed focus:border-focus focus:outline-hidden"
+    : "border border-line-strong bg-surface focus:border-focus focus:outline-hidden";
 }
 /** The shape of both compact secondary buttons: a 44 px tap target through phone widths, 28 px
  *  from `sm`. */

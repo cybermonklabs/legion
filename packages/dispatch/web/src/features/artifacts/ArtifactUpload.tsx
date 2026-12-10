@@ -29,8 +29,8 @@ import { RefusableButton } from "../../components/RefusableButton";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { calloutInfoBg, calloutInfoBorder } from "../../theme/classes";
 import {
+  borderedInputClasses,
   dangerText,
-  inputClasses,
   linkHoverText,
   linkText,
   secondaryButtonBorder,
@@ -779,7 +779,7 @@ export function ArtifactUploadStaging({
       </span>
       <input
         aria-label="Summary (optional)"
-        className={`min-h-11 min-w-40 flex-1 rounded-lg border px-3 py-2 text-sm outline-none ${inputClasses(true)}`}
+        className={`min-h-11 min-w-40 flex-1 rounded-lg px-3 py-2 text-sm ${borderedInputClasses(true)}`}
         disabled={upload.summaryHeld}
         onChange={(event) => upload.setSummary(event.target.value)}
         placeholder="Summary (optional)"
@@ -845,8 +845,8 @@ export function ArtifactUploadStatus({ upload }: { upload: ArtifactUpload }): Re
 }
 
 /** The two ways to hand `upload` a file: a drop anywhere over `children`, and the one hidden
- * `Upload artifact` file input that the host's picker button opens through `openPicker`. While the
- * upload is refused the input is disabled, so no key opens a chooser whose file would be ignored. */
+ * `Upload artifact` file input that the host's visible picker button opens through `openPicker`.
+ * Only that button is a Tab stop. A refused upload disables the input as well. */
 export function ArtifactDropZone({
   children,
   upload,
@@ -872,6 +872,7 @@ export function ArtifactDropZone({
         disabled={upload.refusal !== null}
         onChange={upload.selectFile}
         ref={upload.fileInputRef}
+        tabIndex={-1}
         type="file"
       />
     </div>

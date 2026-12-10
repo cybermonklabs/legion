@@ -3,7 +3,7 @@ import { type KeyboardEvent, type ReactNode, useState } from "react";
 import { roveFocus } from "../features/shell/roving";
 import { surfaceMutedHoverBg } from "../theme/classes";
 import {
-  focusVisibleRing,
+  keyboardFocusRing,
   secondaryButtonDisabledText,
   textSecondaryOnCanvas,
 } from "../theme/shell-classes";
@@ -17,7 +17,7 @@ import { PanelTrigger, type PanelTriggerAppearance } from "./PanelTrigger";
 
 /** An item of **More**: a row the menu's width, at the touch target the display menu's choices
  *  keep. A refused item says why under its label. */
-const ITEM = `flex min-h-11 w-full items-center gap-2 rounded px-2 text-left text-sm font-medium outline-none focus-visible:ring-2 ${focusVisibleRing} ${textSecondaryOnCanvas} ${surfaceMutedHoverBg} refused:cursor-not-allowed ${secondaryButtonDisabledText}`;
+const ITEM = `flex min-h-11 w-full items-center gap-2 rounded px-2 text-left text-sm font-medium ${keyboardFocusRing} ${textSecondaryOnCanvas} ${surfaceMutedHoverBg} refused:cursor-not-allowed ${secondaryButtonDisabledText}`;
 
 /** An item that opens a panel of its own draws in every other item's look (`ITEM`): an action's
  *  panel (**Save view**) and the display menu. */
@@ -96,6 +96,7 @@ function Item({ action, close }: { action: BarActionProps; close: () => void }):
   }
   return (
     <button
+      aria-haspopup={action["aria-haspopup"]}
       className={ITEM}
       role="menuitem"
       type="button"

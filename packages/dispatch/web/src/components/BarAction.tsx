@@ -18,6 +18,10 @@ export interface BarActionRefusal {
 
 /** An action of the control bar: a label and what it does. */
 export interface BarActionProps {
+  /** `"dialog"` for an action whose press opens a dialog, as the Inbox's **New message** opens
+   *  the compose dialog: its button, in the bar or among **More**'s items, then says so, as
+   *  WAI-ARIA asks of a button that opens a dialog. */
+  readonly "aria-haspopup"?: "dialog";
   /** A check item's state: an action given one is a check item (`menuitemcheckbox`) of **More**
    *  at every width, as the Board's **Show Icebox** and **Lanes** are, and a press on it calls
    *  `onPress`, which flips it. */
@@ -118,7 +122,7 @@ export function BarAction({
   readonly iconOnly?: boolean;
   readonly size?: ControlSize;
 }): ReactNode {
-  const { icon, label, onPress, panel, refusal } = action;
+  const { "aria-haspopup": opensDialog, icon, label, onPress, panel, refusal } = action;
   if (panel !== undefined) {
     return (
       <PanelAction
@@ -133,6 +137,7 @@ export function BarAction({
   return (
     <button
       aria-describedby={refusal?.id}
+      aria-haspopup={opensDialog}
       aria-label={iconOnly ? label : undefined}
       className={barButton(size, filled ? "filled" : "quiet", iconOnly)}
       data-control={CONTROL.barAction}

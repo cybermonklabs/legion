@@ -12,9 +12,9 @@ import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useFootInset } from "../../hooks/useFootInset";
 import {
   borderDefault,
+  borderedInputClasses,
   card,
   dangerText,
-  inputClasses,
   textMutedOnSurface,
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
@@ -29,6 +29,7 @@ import {
   type ComposedBroadcast,
 } from "./broadcast-plan";
 import type { BroadcastSend } from "./broadcast-queue";
+import { BROADCAST_FOOT_TOP_PROPERTY } from "./ui/BroadcastFoot";
 
 /** The composer's one notice slot: the recipient limit, the exclusions, or the mode the selection
  *  sends in, one at a time. In the compact grid it sits between the mode and Send on a narrow
@@ -199,7 +200,7 @@ export function BroadcastComposer({
   // instead, and the wrapper's band holds the section's, so the section's band changes no inset
   // and no ceiling there: it registers on every screen.
   const sectionRef = useRef<HTMLElement>(null);
-  useFootInset(sectionRef, pageFoot, "page");
+  useFootInset(sectionRef, pageFoot, "page", BROADCAST_FOOT_TOP_PROPERTY);
   const compact = useMediaQuery(NARROW_OR_SHORT_VIEWPORT_QUERY);
   // The notice is a warning when it refuses Send or names an excluded agent; a notice that is
   // only the Not confirmed line is context, as the mode's own line is.
@@ -290,7 +291,7 @@ export function BroadcastComposer({
           options={DELIVERY_CAPABILITIES}
           searchLabel="Search delivery modes"
           size="comfortable"
-          triggerClassName={`rounded-lg border text-left text-sm ${inputClasses(true)}`}
+          triggerClassName={`rounded-lg text-left text-sm ${borderedInputClasses(true)}`}
           value={delivery}
         />
       </div>

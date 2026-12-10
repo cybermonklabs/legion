@@ -26,6 +26,7 @@ import { type KnownReport, knownReports } from "./csp-known-reports";
 import { expectTimeout } from "./expect-timeout";
 import { listedRequests, reviewedRoutes, waitForRouteSettled } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
+import { reviewWrites } from "./review-state-open";
 import { expect, test } from "./test";
 import { withAlice } from "./users";
 
@@ -134,6 +135,9 @@ for (const route of reviewedRoutes) {
   }) => {
     // The seed's waits give up at the bound this row's own assertions use, inside the row's clock.
     const seed = await seedReviewRoutes({ boundMs: expectTimeout });
+    // An entry whose page needs data the corpus does not hold writes it first, as the scan's
+    // opener does (`openRouteState`, `e2e/review-state-open.ts`), so its page settles here too.
+    await route.prepare?.(reviewWrites, seed);
     await withAlice(browser, async (page) => {
       await page.addInitScript(recordViolations);
       await page.goto(route.path(seed));

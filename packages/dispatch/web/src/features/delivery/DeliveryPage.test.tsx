@@ -527,8 +527,8 @@ test("the filter panel offers each value with its count, subscribes a pick and k
   expect((await panelFacet(user, "Repository")).textContent).toBe("Any repository");
   await user.click(await panelFacet(user, "Priority"));
   const priorityOptions = within(screen.getByRole("listbox", { name: "Priority options" }));
-  const options = priorityOptions.getAllByRole("option").map((option) => option.textContent);
-  expect(options).toEqual(["No issue3", "P01"]);
+  // Each value is offered with its count, by count, as its option is read out.
+  expect(optionNames("Priority options")).toEqual(["No issue, 3 PRs", "P0, 1 PR"]);
   await user.click(priorityOptions.getByRole("option", { name: /^P0/ }));
 
   // Dispatch applies the facets: the pick is a view of its own, its query the GET route's.
@@ -703,7 +703,7 @@ test("the deploy drill-down writes job durations in minutes and hours beside the
       runs: [run],
     });
 
-    await user.click(await screen.findByRole("button", { name: "Open deploy run #500" }));
+    await user.click(await screen.findByRole("button", { name: "deployed, open deploy run #500" }));
     const details = within(await screen.findByRole("dialog", { name: "Details" }));
     expect(await details.findByText("success (5.0m)")).toBeInTheDocument();
     expect(details.getByText("success (2.0h)")).toBeInTheDocument();

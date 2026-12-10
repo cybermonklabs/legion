@@ -21,15 +21,16 @@
  *  frames apart.
  *
  *  Four kinds of row read it. The rows by route group open every reviewed route of
- *  `e2e/review-routes.ts` against the review corpus (`e2e/review-seed.ts`) at three desktop
- *  sizes with both floats shown, then close both and read the end room they leave: only room
- *  the reader stands in, and none once every scroller is back at its start. The rows of the
- *  fixed surface open eight pages, one row each, three for the issues table (the selection bar
- *  hidden; shown with the update banner; shown with the banner dismissed) and two for the live
- *  view (its four smaller sizes; its three desktop sizes), seeded so each page's scrollers reach
- *  the foot, and read every combination of the floats at seven sizes from a phone's up. Two
- *  rows hold three steps of their own: a float over a sticky column, a box
- *  that scrolls only sideways under a float, and a float that shows for a moment at the end of a
+ *  `e2e/review-routes.ts` against the review corpus (`e2e/review-seed.ts`), each after the data
+ *  its entry's `prepare` writes through the scan's own `reviewWrites` (`e2e/review-state-open.ts`),
+ *  at three desktop sizes with both floats shown, then close both and read the end room they
+ *  leave: only room the reader stands in, and none once every scroller is back at its start. The
+ *  rows of the fixed surface open eight pages, one row each, three for the issues table (the
+ *  selection bar hidden; shown with the update banner; shown with the banner dismissed) and two
+ *  for the live view (its four smaller sizes; its three desktop sizes), seeded so each page's
+ *  scrollers reach the foot, and read every combination of the floats at seven sizes from a
+ *  phone's up. Two rows hold three steps of their own: a float over a sticky column, a box that
+ *  scrolls only sideways under a float, and a float that shows for a moment at the end of a
  *  scroll. And one row reads a page it writes itself: Pending changes, whose own list of refused
  *  changes scrolls in its box.
  *
@@ -57,7 +58,9 @@ import {
   listIssues,
   seedAgentStreamConversations,
 } from "./api";
+import { evaluateWithBoxClip } from "./box-clip";
 import { expectTimeout } from "./expect-timeout";
+import { COVER_RECHECK_MS, sampleFocusCover } from "./focus-obscured";
 import {
   discardPending,
   dismissBanner,
@@ -93,6 +96,8 @@ import {
   waitForRouteSettled,
 } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
+import { reviewWrites } from "./review-state-open";
+import { settledValue } from "./settled";
 import { type Browser, expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -162,7 +167,7 @@ async function expectStuckInPlace(page: Page, cell: string): Promise<void> {
     await expect
       .poll(
         async () => {
-          await page.evaluate(readFootEnds, FOOT_NAMES);
+          await evaluateWithBoxClip(page, readFootEnds, FOOT_NAMES);
           problems = await page.evaluate(() => {
             const stuck = [
               ...(document.getElementById("main-content")?.querySelectorAll("*") ?? []),
@@ -280,6 +285,7 @@ for (const routes of routeRows()) {
       const page = await context.newPage();
       await routeFloats(page, refused.key);
       for (const route of routes) {
+        await route.prepare?.(reviewWrites, seed);
         await page.setViewportSize(ROUTE_SIZES[0]);
         await openWithFloats(page, refused.key, route.path(seed));
         for (const size of ROUTE_SIZES) {
@@ -533,9 +539,11 @@ test("the floats leave the foot of the Board clear in every combination at seven
 
 // The Agents page: fourteen live sessions, which run its list past a short window, one ended
 // with an unread reply under them, and three of them selected for broadcast, which brings the
-// broadcast composer to the foot, as the Agents rows of `e2e/issues-table.e2e.ts` seed it.
+// broadcast composer to the foot, as the Agents rows of `e2e/issues-table.e2e.ts` seed it. A
+// second unread reply, on Agent 01, holds the nested reply that the last step opens.
 // SLOW(>=2s): four combinations of the floats at seven sizes, each a settled reading at the end
-// of every scroller.
+// of every scroller, then the broadcast band dragged to its largest, a nested reply opened and
+// filled, and a native Tab into it read for covers through the per-frame recheck.
 test("the floats leave the foot of the Agents page clear in every combination at seven sizes @foot", async ({
   browser,
 }) => {
@@ -544,6 +552,7 @@ test("the floats leave the foot of the Agents page clear in every combination at
     (_, index) => `Agent ${String(index + 1).padStart(2, "0")}`
   );
   const endedSession = "01a04731-0c07-7000-8000-000000000400";
+  const replySession = "01a04731-0c07-7000-8000-000000000401";
   // The Agents setup and the issues setup touch nothing in common, so each chain goes out beside
   // the other, and each keeps its own order.
   const [, refused] = await Promise.all([
@@ -558,6 +567,7 @@ test("the floats leave the foot of the Agents page clear in every combination at
         listedSession(endedSession, "Ended"),
       ]);
       await seedUnreadReply(endedSession);
+      await seedUnreadReply(replySession, "Ready for a nested reply.");
       await setSessionLive(endedSession, false);
     })(),
     seedRefusedMove(),
@@ -580,6 +590,77 @@ test("the floats leave the foot of the Agents page clear in every combination at
           broadcast.getByRole("list", { name: "Selected agents" }).getByRole("listitem")
         ).toHaveCount(3);
       },
+    });
+    await test.step("native Tab exposes an internally scrolling reply beneath the maximum broadcast band", async () => {
+      const size = { width: 1280, height: 720 };
+      await page.setViewportSize(size);
+      const message = broadcast.getByRole("textbox", { name: "Broadcast message" });
+      await message.fill(
+        Array.from({ length: 120 }, (_, index) => `Broadcast line ${index}`).join("\n")
+      );
+      await message.scrollIntoViewIfNeeded();
+      const handle = await settledValue("the broadcast textarea's resize handle", () =>
+        message.boundingBox()
+      );
+      if (handle === null) throw new Error("The broadcast textarea has no resize handle");
+      await page.mouse.move(handle.x + handle.width - 3, handle.y + handle.height - 3);
+      await page.mouse.down();
+      await page.mouse.move(handle.x + handle.width - 3, handle.y + handle.height + size.height, {
+        steps: 12,
+      });
+      await page.mouse.up();
+
+      const row = page.locator(`[data-agent-row="${replySession}"]`);
+      await row.locator("[data-agent-toggle]").click();
+      await row.getByRole("button", { name: "Reply", exact: true }).first().click();
+      const composer = row.locator("[data-agent-composer]");
+      const reply = composer.getByRole("textbox");
+      await reply.fill(
+        Array.from({ length: 80 }, (_, index) => `Nested reply line ${index}`).join("\n")
+      );
+      await page.keyboard.press("Shift+Tab");
+      await expect(reply).not.toBeFocused();
+      expect(await composer.evaluate((node) => node.contains(document.activeElement))).toBe(true);
+
+      const geometry = await settledValue("the maximum band and internally scrolling reply", () =>
+        reply.evaluate((node: HTMLTextAreaElement) => {
+          const band = document.querySelector<HTMLElement>('section[aria-label="Broadcast"]');
+          if (band === null) throw new Error("The broadcast band is not mounted");
+          const foot = band.getBoundingClientRect();
+          const field = node.getBoundingClientRect();
+          return {
+            bandHeight: foot.height,
+            clientHeight: node.clientHeight,
+            fieldHeight: field.height,
+            scrollHeight: node.scrollHeight,
+            scrollTop: node.scrollTop,
+            // Start inside the real band, with room to scroll clear in either direction.
+            startY: scrollY + field.top - (foot.top + (foot.height - field.height) / 2),
+            maxY: document.documentElement.scrollHeight - innerHeight,
+          };
+        })
+      );
+      expect(
+        Math.abs(geometry.bandHeight - size.height / 2),
+        "maximum broadcast height"
+      ).toBeLessThanOrEqual(1);
+      expect(geometry.scrollHeight).toBeGreaterThan(geometry.clientHeight);
+      expect(geometry.scrollTop).toBeGreaterThan(0);
+      expect(geometry.bandHeight).toBeGreaterThan(geometry.fieldHeight);
+      expect(geometry.startY).toBeGreaterThan(0);
+      expect(geometry.maxY - geometry.startY).toBeGreaterThan(geometry.bandHeight);
+      await page.evaluate((top) => scrollTo(0, top), geometry.startY);
+      await page.keyboard.press("Tab");
+      await expect(reply).toBeFocused();
+      const focus = await settledValue("native nested reply focus", () =>
+        sampleFocusCover(page, { recheckMs: COVER_RECHECK_MS })
+      );
+      console.log(
+        `NATIVE-NESTED agents ${size.width}x${size.height} ${JSON.stringify({ ...geometry, reading: focus.reading })}`
+      );
+      expect(focus.reading.active).toBe(true);
+      expect(focus.reading.unseen).toBe(false);
+      expect(focus.reading.covered).toBe(false);
     });
   } finally {
     await context.close();
@@ -817,7 +898,7 @@ async function expectStickyClear(page: Page, cell: string): Promise<void> {
     await expect
       .poll(
         async () => {
-          const ends = await page.evaluate(readFootEnds, FOOT_NAMES);
+          const ends = await evaluateWithBoxClip(page, readFootEnds, FOOT_NAMES);
           const read = await page.evaluate(async ({ clearance, mark }) => {
             const once = () => {
               const column = document.querySelector<HTMLElement>(
@@ -1438,7 +1519,7 @@ test("a list that scrolls inside Pending changes is not read against the floats,
     }
   }, PENDING_CHANGES);
   await expect
-    .poll(async () => (await page.evaluate(readFootElements)).problems, {
+    .poll(async () => (await evaluateWithBoxClip(page, readFootElements)).problems, {
       message: `pending-list ${at}: each control a fixed box lies over is covered, and no other`,
     })
     .toEqual([
@@ -1450,7 +1531,7 @@ test("a list that scrolls inside Pending changes is not read against the floats,
   // The second control: a tall `main`, read at the end of the document's scroll.
   await page.setContent(ownScrollerPage(true));
   await expect
-    .poll(async () => (await page.evaluate(readFootEnds, FOOT_NAMES)).problems, {
+    .poll(async () => (await evaluateWithBoxClip(page, readFootEnds, FOOT_NAMES)).problems, {
       message: `pending-list ${at}: the last paragraph of a tall main is the one cover`,
     })
     .toEqual({

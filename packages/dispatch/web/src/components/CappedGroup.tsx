@@ -1,7 +1,7 @@
 import { Children, isValidElement, type ReactNode, useId, useMemo, useState } from "react";
 
 import { surfaceMutedStrongBg, textSecondaryHoverToPrimary } from "../theme/classes";
-import { focusVisibleRing } from "../theme/shell-classes";
+import { keyboardFocusRing } from "../theme/shell-classes";
 
 /** The most entries a group whose length comes from data shows before its "+N" control, the
  *  layout rule's cap (`packages/dispatch/web/src/AGENTS.md`, Layout; INFRA-1196's R13). */
@@ -108,7 +108,7 @@ export function CappedGroup({
         aria-label={
           open ? `Show fewer ${label}` : `+${hidden}, show all ${entries.length} ${label}`
         }
-        className={`inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
+        className={`inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full ${textSecondaryHoverToPrimary} ${keyboardFocusRing}`}
         data-layout-more={list === undefined ? "" : undefined}
         onClick={() => setOpen(!open)}
         type="button"

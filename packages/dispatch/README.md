@@ -365,15 +365,75 @@ docker rmi "ghcr.io/cybermonklabs/legion/envoy:${acceptance_image_tag}"
 
 ## Accessibility and visual review
 
-`e2e/review-routes.ts` is the list of routes two layers read: the axe scan of
-`e2e/accessibility.e2e.ts` and the visual review
-of `e2e/visual.e2e.ts`, whose baselines are committed as
-`e2e/__screenshots__/<project>/<route>-<scheme>.png`. An axe finding is fixed in `web/src`.
-A baseline comes only from the pinned container, through
-`e2e/visual-run.sh --update-snapshots`; the script's header says how to take one from CI on a
-machine with no container.
+`e2e/review-routes.ts` supplies the routes for the axe scan, the focus walk and the visual review.
+Each reviewed entry declares its review states, or gives a reason in `states: { none: "…" }`.
+Each state names its opening actions, its open-state locator and the openers it covers.
+A persistent state's witness matches while that state is open, whether or not the witness has focus.
+A state that presses no opener the scan reads (a key, typed text, a server write) gives `covers: { none: "…" }` instead, saying how it opens.
+Shared states run once on a representative page, with `coversOn` naming the other pages they cover.
+Each page's scan rejects a visible opener that no state covers, and a visible `data-picker-field` field once for each picker token its value lists (`references`, `slash-commands` and any other) that no state covers.
 
-A third layer holds every page to the layout rule of `web/src/AGENTS.md` ("Layout"), and
+`e2e/accessibility.e2e.ts` scans each settled page and each review state in light and dark.
+It uses the tags `wcag2a`, `wcag2aa`, `wcag21a`, `wcag21aa` and `wcag22aa`.
+Every violation impact fails the row, including a node without an impact.
+Each scheme prints an `A11Y` count line and attaches the complete axe result as gzip JSON.
+Fix findings in `web/src`.
+The only exception mechanism is `e2e/accessibility-exclusions.ts`, whose header gives the approval and stale-entry rules.
+
+`e2e/focus-not-obscured.e2e.ts` walks the same route states with Tab.
+It rejects wholly covered focus, focus without a visible box, focus dropped partway and zero focused elements.
+It also rejects an unfinished walk at its press bound.
+Each row prints a `FOCUS` line and attaches its element readings.
+`e2e/focus-obscured.stub.e2e.ts` checks the instrument with controlled covers, clipping and focus transitions.
+
+An ask-card menu item's accessible name includes its visible shortcut hint, and `aria-keyshortcuts` also gives the key binding.
+The chevron row in `web/src/components/SplitButton.test.tsx` checks both.
+The definition popover is non-modal: Tab reaches its links, then leaves and closes it.
+A Tab or Shift+Tab that the focused field or editor handles itself, such as a list indent or a reference pick, stays that field's, and the popover stays open.
+The Tab rows in `web/src/features/inbox/DefinePopover.test.tsx` check this.
+The popover leaves Tab and Escape from another open `data-anchored-panel` to that panel's handlers.
+The noninteractive `Rewriting…` status keeps full text opacity so its badge colours retain AA contrast while the rewrite runs.
+Named `group/focus-ring` groups tie child focus indicators to the control that owns them.
+The rewrite badge draws its ring only for its own button's keyboard focus, including in forced colours.
+
+The scan and focus rows run in the full browser lane, not the pull-request selection.
+For a changed file, run the scan with `bun run e2e -- e2e/accessibility.e2e.ts --project=chromium`, the focus walk with `bun run e2e -- e2e/focus-not-obscured.e2e.ts --project=chromium`, and the instrument with `bun run e2e -- e2e/focus-obscured.stub.e2e.ts --project=stub`.
+Run both complete boundary files with `bun run e2e -- e2e/ask-card-focus-boundaries.e2e.ts e2e/inbox-focus-boundaries.e2e.ts --project=chromium --workers=1 --retries=0`.
+It names no `--reporter`, so the configuration's list, failure and shard reporters run.
+The `lane:dispatch_browser` label requests the full lane on the next push.
+`CONTRIBUTING.md` and `.github/ci-notes/ci.md` give the label rules.
+Run the whole browser suite in CI.
+
+To read the evidence of a selection, save its rows and its run as JSON files of their own, so no build output joins them.
+After `bun run build:contracts && bun run build:web`, from this package, for the scan and then the same for `e2e/focus-not-obscured.e2e.ts` into `focus-list.json` and `focus-report.json`:
+
+```bash
+PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/scan-list.json" bunx playwright test --config e2e/playwright.config.ts \
+  --project=chromium --list --reporter=json e2e/accessibility.e2e.ts
+PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/scan-report.json" bunx playwright test --config e2e/playwright.config.ts \
+  --project=chromium --reporter=line,json,./e2e/failure-reporter.ts e2e/accessibility.e2e.ts
+```
+
+Then read the evidence from this package:
+
+```bash
+bun e2e/tools/accessibility-evidence.ts \
+  --list scan-list.json --report scan-report.json \
+  --focus-list focus-list.json --focus-report focus-report.json
+bun e2e/tools/accessibility-evidence.ts --base --report base-report.json
+```
+
+The reader checks row and scheme identities, tags and counts, and reports row-seconds including retries.
+It reads complete gzip or plain JSON axe attachments.
+Missing or inconsistent evidence exits nonzero, and a zero-row reading reports `UNKNOWN`.
+Base mode accepts the older settled-page report format.
+Read the Playwright row verdicts with these counts.
+
+`e2e/visual.e2e.ts` keeps settled-page baselines in `e2e/__screenshots__/<project>/<route>-<scheme>.png`.
+A baseline comes only from the pinned container, through `e2e/visual-run.sh --update-snapshots`.
+The script's header gives the CI route for a machine without a container.
+
+The layout layer holds every page to the layout rule of `web/src/AGENTS.md` ("Layout"), and
 `bun run e2e:layout` runs all of it. It reads the routes of `e2e/layout-routes.ts` - every
 reviewed route, the excluded ones whose reason argues only against a shot or a scan, two pages a
 reader's choice in this browser draws another way (the new issue page, the project's board), and
@@ -429,6 +489,25 @@ removes one the page already shows at every width outside a closed disclosure, a
 property that seems to serve no reader in place until that page's owner decides otherwise and the
 decision is recorded. A list row, a card, a table cell, a settings row and a status bar keep the
 marks they show, because a reader chooses an item by them.
+
+Forced colours remove every `box-shadow`, so the focus ring (`focus-visible:ring-2`) draws
+nothing there. `web/src/theme/shell-classes.ts` (`keyboardFocusRing`, `keyboardFocusRingInInk`
+and `hasKeyboardFocusRing`) says which outline stands for it.
+`e2e/forced-colours-focus.e2e.ts` holds the rule on real controls under Playwright's
+`forcedColors: 'active'`: each shared control of `web/src/components/control-names.ts`, every
+control a key reaches in its bars, menus, panels, lists and tables, both shapes of `TableShell`,
+the ask card's split button and menu, its Hand this question to… `PeoplePicker`, a `badge-select`
+list over its badge, the issue's status select over its pill, `RewriteBadge`'s inner pill, a field
+marked by its border colour, a row marked by its background, an agent's live pane, which fills an
+area that clips what is drawn past its edges, and an empty asker popup frame opened with Enter.
+For each one it requires no focus fallback at rest, an outline with the keyboard's focus, and a
+padded shot that changes when the focus arrives.
+The one exception at rest is a declared pressed mark: the issue page's pressed pill draws its
+outline at rest, and with the focus its outline must differ from that mark in style or width. It
+prints how many controls it focused and fails on none. Controls that no seeded
+page draws come from `e2e/forced-colours-fixture-page.tsx`, real components that
+`e2e/forced-colours-fixture.ts` builds with Vite and serves on the app's own origin. Run it with
+`bun run e2e -- e2e/forced-colours-focus.e2e.ts --project=chromium --workers=1 --retries=0`.
 
 ## Phone check
 

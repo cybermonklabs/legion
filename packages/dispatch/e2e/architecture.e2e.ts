@@ -176,7 +176,7 @@ test("a project with a source opens on its Architecture: bars, drill-down, detai
     });
     await expect(looseLink).toBeVisible();
     const attach = unassigned.getByRole("button", {
-      name: `Attach ${issues.loose.key} to components`,
+      name: `Attach to… components for ${issues.loose.key}`,
     });
     await attach.click();
     const search = page.getByRole("combobox", { name: "Search components" });
@@ -298,7 +298,7 @@ test("the Architecture page keeps its titles inside their links and its Unassign
       .poll(() => looseLink.evaluate((node) => node.scrollWidth <= node.clientWidth))
       .toBe(true);
     const attach = unassigned.getByRole("button", {
-      name: `Attach ${issues.loose.key} to components`,
+      name: `Attach to… components for ${issues.loose.key}`,
     });
     await attach.click();
     const search = page.getByRole("combobox", { name: "Search components" });

@@ -227,6 +227,7 @@ export function useAskCardMenu({
               }
             : { hotkey: "b", id: "ask-back", label: ASK_MENU_WORDS.ask_back, run: startAskBack },
           {
+            "aria-haspopup": "dialog",
             hotkey: "a",
             id: "hand-on",
             label: ASK_MENU_WORDS.hand_on,
@@ -237,6 +238,7 @@ export function useAskCardMenu({
         declinable
           ? [
               {
+                "aria-haspopup": "dialog",
                 hotkey: "n",
                 id: "decline",
                 label: ASK_MENU_WORDS.decline,
@@ -246,6 +248,7 @@ export function useAskCardMenu({
           : [],
         [
           {
+            "aria-haspopup": "dialog",
             hotkey: "d",
             id: "define",
             label: ASK_MENU_WORDS.define,

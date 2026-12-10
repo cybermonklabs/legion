@@ -1,11 +1,11 @@
 import type { ReactNode } from "react";
 
-import { focusVisibleRing, linkHoverText, linkText } from "../../theme/shell-classes";
+import { keyboardFocusRing, linkHoverText, linkText } from "../../theme/shell-classes";
 
 /** A square control of the Inbox's two phone bars, the list's bar (`PhoneInboxBar`) and an opened
  *  item's strip (`PhoneReadingView`): 44 px, a shape and no word. Its `text-xl` is the size of the
  *  shell's own navigation shape inside it (`ShellNavigationButton`, one `em`). */
-export const phoneControl = `inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-xl outline-none focus-visible:ring-2 disabled:opacity-40 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
+export const phoneControl = `inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-xl disabled:opacity-40 ${keyboardFocusRing} ${linkText} ${linkHoverText}`;
 
 const PHONE_SHAPES = {
   back: "M13.5 8h-11M6.5 4 2.5 8l4 4",

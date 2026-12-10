@@ -3933,13 +3933,27 @@ function priorityAtTheHead(parts: string): string {
   return parts.replace(/"([^"]*)" \| combobox "Priority of [A-Z]+-\d+"/g, 'button "$1"');
 }
 
+/** The parts a Delivery row draws now where it drew `parts` at the base. The accessibility scan
+ *  (WCAG 2.5.3, axe's `label-content-name-mismatch`) changes one of them, the button of a pull
+ *  request's deploy run: the base named it "Open deploy run #N" over the cell's visible word, and
+ *  the head names it by that word first (`Deployed`, `PRList.tsx`). At the base the button stands
+ *  only on widgets#1, which run 500 deployed, so its word is "deployed". Every other part is the
+ *  base's. */
+function deployRunAtTheHead(parts: string): string {
+  return parts.replace(
+    /button "Open deploy run #(\d+)"/g,
+    'button "deployed, open deploy run #$1"'
+  );
+}
+
 // R8: "The rows, the cards, the reading pane and the panes' widths do not change." The Inbox's
 // rows and its reading pane are the stub row's (`table-controls.stub.e2e.ts`), and the tables
 // with no controls the row above; this one holds the Board's cards and the rows of the Agents
 // page, the project List and the Delivery list to what they drew at the base
 // (`ITEMS_AT_THE_BASE`), item by item: the same parts, in the same order, save the priority's,
-// which is the shared list's trigger now (`priorityAtTheHead`), in a box of the same
-// size, where a height the fonts decide is the one its lines and the base's classes give it
+// which is the shared list's trigger now (`priorityAtTheHead`), and a deploy run's name, which
+// starts with its cell's word now (`deployRunAtTheHead`), in a box of the same size, where a
+// height the fonts decide is the one its lines and the base's classes give it
 // (`linedHeights`). It holds the issue header's Assignee badge to its height at the base too,
 // and the Repository row's value in the header's Details to the
 // box of the shared trigger that replaces the base's text box (`REPOSITORY_LINE`), at 1024x768,
@@ -4025,9 +4039,10 @@ test.describe("R8's rows and cards", () => {
           const item = drawn[index];
           if (item === undefined) continue;
           const at = `the ${name}'s ${noun} ${index + 1}`;
-          if (item.parts !== priorityAtTheHead(was.parts)) {
+          const head = deployRunAtTheHead(priorityAtTheHead(was.parts));
+          if (item.parts !== head) {
             differs.push(
-              `${at} draws ${item.parts}, and at the base ${was.parts}, which is ${priorityAtTheHead(was.parts)} with the priority's list`
+              `${at} draws ${item.parts}, and at the base ${was.parts}, which is ${head} at the head`
             );
           }
           const [height, width, listWidth] = was.box;

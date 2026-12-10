@@ -162,7 +162,7 @@ async function pickPlanner(view: RenderResult, field: HTMLTextAreaElement, prefi
   await user.click(field);
   await user.clear(field);
   await user.paste(`${prefix}@`);
-  await user.click(await view.findByRole("option", { name: /^Planner\b/ }));
+  await user.click(await view.findByRole("row", { name: /^Planner\b/ }));
   await waitFor(() => expect(field.value).toBe(`${prefix}${PLANNER_MENTION}`));
 }
 
@@ -193,7 +193,7 @@ test("Ask back posts the picked session as a mention, and Answer sends a draft t
     const field = (await view.findByLabelText("Your answer")) as HTMLTextAreaElement;
     await pickPlanner(view, field, "Ask ");
     await user.click(view.getByRole("button", { name: "More actions" }));
-    await user.click(await within(document.body).findByRole("menuitem", { name: "Ask back" }));
+    await user.click(await within(document.body).findByRole("menuitem", { name: "Ask back b" }));
     await user.click(view.getByRole("button", { name: "Ask back" }));
     await waitFor(() => expect(posted).toHaveLength(1));
     expect(posted[0]).toEqual({ ask_id: "ask-1", body: `Ask ${PLANNER_MENTION}` });
@@ -236,9 +236,9 @@ test("opening the ask's @ picker reads the registry again, so a session started 
     const user = userEvent.setup();
     await user.click(field);
     await user.paste("Ask @");
-    await view.findByRole("option", { name: /^Planner\b/ });
+    await view.findByRole("row", { name: /^Planner\b/ });
     await waitFor(() => expect(listAgents).toHaveBeenCalledTimes(1));
-    await view.findByRole("option", { name: /^Builder\b/ });
+    await view.findByRole("row", { name: /^Builder\b/ });
   } finally {
     view.unmount();
   }
@@ -263,7 +263,7 @@ test("a draft whose box closes and opens again still posts its picked mention", 
     const reopened = (await second.findByLabelText("Your answer")) as HTMLTextAreaElement;
     expect(reopened.value).toBe(`Ask ${PLANNER_MENTION}`);
     await user.click(second.getByRole("button", { name: "More actions" }));
-    await user.click(await within(document.body).findByRole("menuitem", { name: "Ask back" }));
+    await user.click(await within(document.body).findByRole("menuitem", { name: "Ask back b" }));
     await user.click(second.getByRole("button", { name: "Ask back" }));
     await waitFor(() =>
       expect(posted).toEqual([{ ask_id: "ask-1", body: `Ask ${PLANNER_MENTION}` }])
@@ -362,7 +362,7 @@ test("an empty answer area refuses Answer and Ask back, sends nothing, and keeps
     // Choosing Ask back from the split button's menu turns the action into Ask back, which
     // refuses an empty draft the same way and keeps the focus.
     await user.click(view.getByRole("button", { name: "More actions" }));
-    await user.click(await within(document.body).findByRole("menuitem", { name: "Ask back" }));
+    await user.click(await within(document.body).findByRole("menuitem", { name: "Ask back b" }));
     const askBack = view.getByRole("button", { name: "Ask back" });
     expect(askBack.getAttribute("title")).toBe(EMPTY_DRAFT_REFUSAL);
     expect(askBack).toHaveAccessibleDescription(EMPTY_DRAFT_REFUSAL);

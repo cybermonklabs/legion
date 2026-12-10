@@ -670,8 +670,8 @@ test("the open picker owns the arrows and Enter inside an Inbox ask card @phone"
     const card = await askCard(page, ask.id);
     const field = card.getByLabel("Your answer");
     const list = await openRefPicker(field, "@plan");
-    const option = list.getByRole("option", { name: /^Planner\b/ });
-    const next = list.getByRole("option", { name: /^Planning assistant\b/ });
+    const option = list.getByRole("row", { name: /^Planner\b/ });
+    const next = list.getByRole("row", { name: /^Planning assistant\b/ });
     await expect(next).toBeVisible();
     // The shared picker highlights its first row on open. Both arrows move its highlight
     // without moving the Inbox's selection or the field's focus.

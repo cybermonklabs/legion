@@ -34,7 +34,7 @@ export interface ColumnFilterProps<TData> {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly size?: ControlSize;
-  /** The values whose rows are not loaded yet: each says `load` rather than count them as
+  /** The values whose rows are not loaded yet: each says `not loaded` rather than count them as
    *  none, as Status does for Done before the closed issues are read. */
   readonly unloaded: readonly string[];
   /** When the filter applies, where the table's rows are still loading (`DataTable`'s `waits`):
@@ -106,7 +106,7 @@ export function ColumnFilter<TData>({
           !isCounted(value)
             ? undefined
             : unloaded.includes(value)
-              ? "load"
+              ? "not loaded"
               : String(countOf(value));
   const detailLabel =
     counted === false

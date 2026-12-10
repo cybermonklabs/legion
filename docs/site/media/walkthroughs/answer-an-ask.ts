@@ -155,7 +155,7 @@ const answerAnAsk: Walkthrough<Seeded> = {
         await pointTo(page, more);
         await more.click();
         const menu = page.locator("[data-ask-menu]");
-        await pointTo(page, menu.getByRole("menuitem", { exact: true, name: "Ask back" }));
+        await pointTo(page, menu.getByRole("menuitem", { exact: true, name: "Ask back b" }));
         await linger(page, 1.25);
         await page.keyboard.press("Escape");
         await expect(menu).toHaveCount(0);

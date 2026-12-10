@@ -364,7 +364,7 @@ test("a reference picker row of a comment that ends in Legion's footer shows the
     const page = await context.newPage();
     await page.goto(`/issues/${issue.key}/conversation`);
     const list = await openRefPicker(commentField(page), "[[pickerfooter");
-    const hit = list.getByRole("option", { name: /pickerfooter/ });
+    const hit = list.getByRole("row", { name: /pickerfooter/ });
     await expect(hit).toHaveCount(1);
     // Wait for PlainText to project snippet_tree (the bold `**` gone), not just the fallback label.
     await expect(hit).toContainText("Sextant calibration notes pickerfooter");

@@ -394,6 +394,8 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       ],
       url: "/answers",
     },
+    // The replies entry of ROUTES (`web/src/route-data.ts`) redirects to the Inbox's Reply rows.
+    { route: "/replies", shows: (page) => [heading(page, "Inbox")], url: "/replies" },
     { route: "/agents", shows: (page) => [heading(page, "Agents")], url: "/agents" },
     {
       route: "/agents/workspace",

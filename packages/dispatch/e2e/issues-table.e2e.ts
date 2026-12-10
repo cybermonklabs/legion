@@ -22,6 +22,7 @@ import {
   patchIssue,
   seedAgentStreamConversations,
 } from "./api";
+import { evaluateWithBoxClip } from "./box-clip";
 import {
   chooseDisplay,
   controlRow,
@@ -1183,7 +1184,7 @@ test("with a refused change pending, an issue page scrolled to its end keeps the
         await expect
           .poll(
             async () => {
-              const ends = await page.evaluate(readFootEnds, FOOT_NAMES);
+              const ends = await evaluateWithBoxClip(page, readFootEnds, FOOT_NAMES);
               problems = navigationProblems(ends);
               return problems;
             },

@@ -21,9 +21,9 @@ import {
   textSecondaryHoverToPrimary,
 } from "../../theme/classes";
 import {
+  borderedInputClasses,
   dangerText,
-  focusVisibleRing,
-  inputClasses,
+  keyboardFocusRing,
   pageInkText,
   pageMutedText,
   pageQuietText,
@@ -657,7 +657,7 @@ function RepositoryBox({
       {showsNone ? (
         <button
           aria-label={repoTextControlName(issueKey, { resolvedRepo, words: page })}
-          className={`min-h-11 rounded-sm outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 ${ON_PAGE.none} ${focusVisibleRing}`}
+          className={`min-h-11 rounded-sm disabled:opacity-50 md:min-h-7 ${ON_PAGE.none} ${keyboardFocusRing}`}
           disabled={disabled}
           ref={noneControl}
           type="button"
@@ -705,7 +705,7 @@ function RepositoryBox({
             <button
               aria-describedby={descriptionId}
               aria-label={repoTextControlName(issueKey, { resolvedRepo, words: page })}
-              className={`min-h-11 min-w-0 max-w-full rounded-sm text-left font-mono text-xs [overflow-wrap:anywhere] outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 ${repo === null ? ON_PAGE.inherited : ON_PAGE.own} ${focusVisibleRing}`}
+              className={`min-h-11 min-w-0 max-w-full rounded-sm text-left font-mono text-xs [overflow-wrap:anywhere] disabled:opacity-50 md:min-h-7 ${repo === null ? ON_PAGE.inherited : ON_PAGE.own} ${keyboardFocusRing}`}
               disabled={disabled}
               ref={textControl}
               type="button"
@@ -721,7 +721,7 @@ function RepositoryBox({
                 aria-invalid={refused || undefined}
                 aria-label={repoControlName(issueKey)}
                 autoComplete="off"
-                className={`min-h-11 ${layout.box} rounded-sm border py-0.5 pl-1.5 font-mono text-xs outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 ${repo === null || inDetails ? "pr-1.5" : "pr-8"} ${page === null ? inputClasses(false) : ON_PAGE.box} ${focusVisibleRing}`}
+                className={`min-h-11 ${layout.box} rounded-sm py-0.5 pl-1.5 font-mono text-xs disabled:opacity-50 md:min-h-7 ${repo === null || inDetails ? "pr-1.5" : "pr-8"} ${page === null ? borderedInputClasses(false) : `border ${ON_PAGE.box}`} ${keyboardFocusRing}`}
                 disabled={disabled}
                 list={suggestionsId}
                 onBlur={(event) => {
@@ -774,7 +774,7 @@ function RepositoryBox({
                 <button
                   aria-describedby={page === null ? undefined : clearDescriptionId}
                   aria-label={`Clear the repository of ${issueKey}`}
-                  className={`${layout.clear} items-center justify-center rounded-sm text-base outline-none focus-visible:ring-2 disabled:opacity-50 ${page === null ? textSecondaryHoverToPrimary : ON_PAGE.clear} ${focusVisibleRing}`}
+                  className={`${layout.clear} items-center justify-center rounded-sm text-base disabled:opacity-50 ${page === null ? textSecondaryHoverToPrimary : ON_PAGE.clear} ${keyboardFocusRing}`}
                   disabled={disabled}
                   // Inside `NoTooltips` the control holds the focus as the box does: a focus
                   // moved back into the box, or a blur while the document itself has no focus,

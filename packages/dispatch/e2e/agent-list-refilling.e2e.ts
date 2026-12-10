@@ -278,7 +278,7 @@ test("a list that starts refilling after a complete read claims no agent absent,
     await expect(issuePage.getByTestId("issue-route-unknown")).toHaveCount(0);
     await expect(issuePage.getByTestId("issue-route-unreachable")).toHaveCount(0);
     const before = await openReferencePicker(issuePage);
-    await expect(before.getByRole("option", { name: plannerRow })).toBeVisible();
+    await expect(before.getByRole("row", { name: plannerRow })).toBeVisible();
     await expectNoRefillingWording(issuePage);
 
     const page = await alice.newPage();
@@ -296,7 +296,7 @@ test("a list that starts refilling after a complete read claims no agent absent,
     // the refilling notice stands where the agent and role rows are read from.
     const during = await openReferencePicker(issuePage);
     await expect(refillingNotice(during)).toHaveText(REFILLING, { timeout: REFILL_TIMEOUT });
-    await expect(during.getByRole("option", { name: plannerRow })).toBeVisible();
+    await expect(during.getByRole("row", { name: plannerRow })).toBeVisible();
     await expect(issuePage.getByText("No reference matches.")).toHaveCount(0);
 
     await expectFreshViewsRefilling(page, fixture);
@@ -331,7 +331,7 @@ test("a list that starts refilling after a complete read claims no agent absent,
     await expect(issuePage.getByTestId("issue-route-refilling")).toHaveCount(0);
     await expect(issuePage.getByTestId("issue-route-unknown")).toHaveCount(0);
     await expect(
-      (await openReferencePicker(issuePage)).getByRole("option", { name: plannerRow })
+      (await openReferencePicker(issuePage)).getByRole("row", { name: plannerRow })
     ).toBeVisible();
     await expectNoRefillingWording(issuePage);
 
@@ -379,7 +379,7 @@ test("an empty list that starts refilling never says nobody is connected", async
     const before = await openReferencePicker(issuePage);
     // A complete, empty list: the picker offers no agent and no role of its own, and says
     // nothing about a list it could not read.
-    await expect(before.getByRole("option", { name: plannerRow })).toHaveCount(0);
+    await expect(before.getByRole("row", { name: plannerRow })).toHaveCount(0);
     await expect(refillingNotice(before)).toHaveCount(0);
 
     const page = await alice.newPage();

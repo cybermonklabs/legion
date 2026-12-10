@@ -283,7 +283,9 @@ test("a production job's success shows the deploy before its run ends", async ({
     // against GitHub, so the row writes both as the fixture does.
     await shipAsALinearHistory();
 
-    await expect(page.getByRole("button", { name: "Open deploy run #691" })).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "deployed, open deploy run #691" })
+    ).toBeVisible();
     expect(
       await sql(
         "SELECT completed_at IS NULL FROM delivery_runs WHERE repo = 'acme/widgets' AND run_id = 691"

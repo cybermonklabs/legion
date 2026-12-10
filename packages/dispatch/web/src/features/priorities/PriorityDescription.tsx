@@ -4,8 +4,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useId, useRef, useState } from "react";
 import { whoAmIQuery } from "../../api/queries";
 import type { DisplayTree } from "../../api/types";
-import { hasFocusVisibleRing, textMutedOnCanvas } from "../../theme/classes";
-import { borderDefault, dangerText } from "../../theme/shell-classes";
+import { textMutedOnCanvas } from "../../theme/classes";
+import { borderDefault, dangerText, hasKeyboardFocusRing } from "../../theme/shell-classes";
 import { colorForLogin } from "../doc/connection";
 import { DocumentRefPicker } from "../doc/DocumentRefPicker";
 import { DocumentReferences, useReferenceClick } from "../doc/document-references";
@@ -512,7 +512,8 @@ export function PriorityDescription({
   // The form the editor holds the text in follows `reading` (`follow`): as the form the server's
   // text is drawn in changes, and after each text that arrives (the effect above), which may
   // answer the last write of the writer's still out and leave them settled.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the text and the form it is drawn in are the triggers; the editor reads both as they stand (`latest`)
+  // The text and the form it is drawn in are the triggers; the editor reads both as they stand
+  // (`latest`).
   useEffect(() => {
     const current = held.current;
     if (current !== undefined) follow(current, latest.current, setFailure);
@@ -568,7 +569,7 @@ export function PriorityDescription({
       {drawn ? (
         // biome-ignore lint/a11y/useKeyWithClickEvents lint/a11y/noStaticElementInteractions: dispatch:// link clicks bubble here, as they do on a document; the editor handles the keyboard's activation of its own links.
         <div
-          className={`dispatch-doc dispatch-description rounded-md px-2 py-1 has-focus-visible:ring-2 ${boxed ? `border ${borderDefault}` : "-mx-2"} ${hasFocusVisibleRing}`}
+          className={`dispatch-doc dispatch-description rounded-md px-2 py-1 ${boxed ? `border ${borderDefault}` : "-mx-2"} ${hasKeyboardFocusRing}`}
           data-read-only={!writes}
           onBlur={(event) => {
             if (

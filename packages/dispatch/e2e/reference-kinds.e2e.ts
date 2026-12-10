@@ -314,13 +314,21 @@ test("the picker reaches every kind, and each pick reads as its node's name and 
       await field.pressSequentially(kind.query);
       await expect(list, `${kind.kind}: the picker did not open`).toBeVisible();
       if (kind.holder !== undefined) {
-        await list
-          .getByRole("option", { name: kind.holder.row })
+        const control = list
+          .getByRole("row", { name: kind.holder.row })
           .first()
-          .getByRole("button", { name: kind.holder.control ?? "Blocks" })
-          .click();
+          .getByRole("button", { name: kind.holder.control ?? "Blocks" });
+        await control.click();
+        const parts = rowsOfKind(list, kind.holder.blocks);
+        await expect(parts.first()).toBeVisible();
+        await expect(field).toBeFocused();
+        await field.press("ArrowLeft");
+        await expect(parts).toHaveCount(0);
+        await expect(field).toHaveValue(`${before}${kind.query}`);
+        await control.click();
+        await expect(parts.first()).toBeVisible();
       }
-      const named = list.getByRole("option", { name: kind.row });
+      const named = list.getByRole("row", { name: kind.row });
       const rows =
         kind.holder === undefined ? named : rowsOfKind(list, kind.holder.blocks).and(named);
       await rows.first().click();
@@ -428,16 +436,16 @@ test("the picker reaches every kind, and each pick reads as its node's name and 
   }
 });
 
-// SLOW(>=2s): the one reference world, then the live conversation's picker opened nine times,
-// each open its own read of the registry and the search route and eight of them a read of the
-// holder's parts.
+// SLOW(>=2s): seed the reference world and an agent file, pick through all three live doors, then
+// open five holders' parts by their controls and ArrowRight, closing and reopening before each pick.
 test("the live conversation offers an issue's message, and opens each holder's parts by its control and by ArrowRight", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
   const world = await seedReferenceWorld();
+  await uploadAgentPicture(SESSION_ID);
   const target = world.target.key;
-  // The four holders of parts and the part each is read for, as the shared field reaches them
+  // The five holders of parts and the part each is read for, as the shared field reaches them
   // above. What a pick here writes is followed by the space assistant-ui leaves after it.
   const holders = [
     {
@@ -472,6 +480,15 @@ test("the live conversation offers an issue's message, and opens each holder's p
       row: /^The rollout finished at noon/,
       shape: new RegExp(`^dispatch://${target}/message/[\\w-]+#b-[\\w-]+ $`),
     },
+    {
+      blocks: "Documents",
+      control: "Documents",
+      kind: "an agent",
+      part: /^shot\.png/,
+      query: `@${SESSION_TITLE}`,
+      row: new RegExp(`^${SESSION_TITLE}\\b`),
+      shape: `dispatch://agent/${SESSION_ID}/artifact/${AGENT_SLUG} `,
+    },
   ] as const;
 
   const alice = await asUser(browser, "alice");
@@ -488,11 +505,21 @@ test("the live conversation offers an issue's message, and opens each holder's p
       await expect(list, `${query}: the picker did not open`).toBeVisible();
     };
 
+    await open(`@${SESSION_TITLE}`);
+    await list.locator('[data-ref-kind="agent"]').first().click();
+    await expect(field).toHaveValue(`[@${SESSION_TITLE}](${SESSION_REFERENCE}) `);
+    await open("#warm");
+    await list
+      .getByRole("row", { name: /^Warm the cache/ })
+      .first()
+      .click();
+    await expect(field).toHaveValue(`dispatch://${target} `);
+
     // A message of an issue has its own address, as every node of the issue has: it is offered
     // here as in every other box, under its own heading, and a pick writes that address.
     await open("[[noon");
     await rowsOfKind(list, "Messages")
-      .and(list.getByRole("option", { name: /^The rollout finished at noon/ }))
+      .and(list.getByRole("row", { name: /^The rollout finished at noon/ }))
       .first()
       .click();
     await expect(field).toHaveValue(new RegExp(`^dispatch://${target}/message/[\\w-]+ $`));
@@ -501,19 +528,34 @@ test("the live conversation offers an issue's message, and opens each holder's p
       for (const way of ["its control", "ArrowRight"] as const) {
         const what = `the parts of ${holder.kind}, opened by ${way}`;
         await open(holder.query);
-        const holderRow = list.getByRole("option", { name: holder.row }).first();
+        const holderRow = list.getByRole("row", { name: holder.row }).first();
         await expect(holderRow, `${what}: the holder is offered`).toBeVisible();
         // A parent's row can carry the same words as its part.
         const part = rowsOfKind(list, holder.blocks)
-          .and(list.getByRole("option", { name: holder.part }))
+          .and(list.getByRole("row", { name: holder.part }))
           .first();
         if (way === "its control") {
-          await holderRow.getByRole("button", { name: "Blocks" }).click();
-          await part.click();
+          await holderRow
+            .getByRole("button", { name: "control" in holder ? holder.control : "Blocks" })
+            .click();
         } else {
           await arrowTo(field, holderRow, `${what}: the holder`);
           await field.press("ArrowRight");
-          await expect(part, `${what}: the parts are listed`).toBeVisible();
+        }
+        await expect(part, `${what}: the parts are listed`).toBeVisible();
+        await expect(field).toBeFocused();
+        await expect(field).toHaveValue(holder.query);
+        await field.press("ArrowLeft");
+        await expect(part, `${what}: ArrowLeft closes the parts`).toHaveCount(0);
+        expect(await field.evaluate((input: HTMLTextAreaElement) => input.selectionStart)).toBe(
+          holder.query.length
+        );
+        await arrowTo(field, holderRow, `${what}: the holder after ArrowLeft`);
+        await field.press("ArrowRight");
+        await expect(part, `${what}: the parts open again`).toBeVisible();
+        if (way === "its control") {
+          await part.click();
+        } else {
           await arrowTo(field, part, `${what}: the part`);
           await field.press("Enter");
         }
@@ -590,7 +632,7 @@ test("`[[` lists a block from its holder's ArrowRight and from a whole search th
     await page.goto(`/issues/${world.host.key}/conversation`);
     const field = commentField(page);
     const list = refPicker(page);
-    const paragraphRow = list.getByRole("option", { name: /^The failover runbook step\./ });
+    const paragraphRow = list.getByRole("row", { name: /^The failover runbook step\./ });
 
     // ArrowRight on the document's row lists its blocks while the whole search is still out,
     // and a block taken there is written as its own address.
@@ -621,15 +663,15 @@ test("`[[` lists a block from its holder's ArrowRight and from a whole search th
     await expect
       .poll(() => pickerRows(list))
       .toEqual(["Documents: failover.md", "Document blocks: The failover runbook step."]);
-    await list.getByRole("option", { name: /^failover\.md/ }).click();
+    await list.getByRole("row", { name: /^failover\.md/ }).click();
     await expect(field).toHaveValue(documentAddress);
 
     // Another project's document and issue, each written as its own address.
     await openFresh(field, "[[ledger");
-    await list.getByRole("option", { name: /^ledger\.md/ }).click();
+    await list.getByRole("row", { name: /^ledger\.md/ }).click();
     await expect(field).toHaveValue(`dispatch://XCORE/artifact/${ledger.slug}`);
     await openFresh(field, "[[Cross-project");
-    await list.getByRole("option", { name: /^Cross-project target/ }).click();
+    await list.getByRole("row", { name: /^Cross-project target/ }).click();
     await expect(field).toHaveValue(`dispatch://${world.other.key}`);
 
     // A person off the issue is listed after the issue's own people.

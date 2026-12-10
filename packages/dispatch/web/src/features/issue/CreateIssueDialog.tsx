@@ -17,8 +17,8 @@ import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   backdrop50,
   borderDefault,
+  borderedInputClasses,
   card,
-  inputClasses,
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
@@ -184,7 +184,7 @@ export function CreateIssueDialog({
               optionLabel={(key) => projectLabels.get(key)}
               options={available.map((candidate) => candidate.key)}
               searchLabel="Search projects"
-              triggerClassName={`mt-1 block min-h-11 w-full rounded-lg border px-3 py-2 text-left text-sm font-normal outline-none ${inputClasses(true)} ${textPrimaryOnSurface}`}
+              triggerClassName={`mt-1 block min-h-11 w-full rounded-lg px-3 py-2 text-left text-sm font-normal ${borderedInputClasses(true)} ${textPrimaryOnSurface}`}
               value={selectedProject === "" ? undefined : selectedProject}
             >
               {selectedProject === ""
@@ -210,7 +210,7 @@ export function CreateIssueDialog({
             Title
             <input
               {...heldField(mutation.isPending)}
-              className={`mt-1 block min-h-11 w-full rounded-lg border px-3 py-2 text-sm font-normal outline-none ${inputClasses(true)}`}
+              className={`mt-1 block min-h-11 w-full rounded-lg px-3 py-2 text-sm font-normal ${borderedInputClasses(true)}`}
               maxLength={ISSUE_TITLE_MAX}
               onChange={(event) => {
                 mutation.forgetUnanswered();

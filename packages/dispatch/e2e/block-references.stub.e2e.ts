@@ -112,7 +112,7 @@ twiceTest(
     // What references the issue is a row of the header's Details, whose control draws the count.
     await openIssueDetails(page);
     // The target's own spec is attached to it, and each citing paragraph counts once.
-    const toggle = page.getByRole("button", { name: /^Referenced by \(3\)$/ });
+    const toggle = page.getByRole("button", { name: /^Referenced by 3$/ });
     await expect(toggle).toBeVisible();
     await toggle.click();
     const references = page.getByRole("region", { name: "Referenced by" });

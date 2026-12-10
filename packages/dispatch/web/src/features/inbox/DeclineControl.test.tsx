@@ -180,7 +180,7 @@ function backdrop(container: HTMLElement): Element {
 async function chooseDecline(user: UserEvent, container: HTMLElement): Promise<void> {
   await user.click(await within(container).findByRole("button", { name: "More actions" }));
   await user.click(
-    await within(document.body).findByRole("menuitem", { name: "Decline to answer" })
+    await within(document.body).findByRole("menuitem", { name: "Decline to answer n" })
   );
 }
 

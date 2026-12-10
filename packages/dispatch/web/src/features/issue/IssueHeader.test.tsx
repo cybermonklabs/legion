@@ -8,6 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { graphNode } from "../../__tests__/graph-fixture";
 import {
   COMPOSING,
   KEY_CODE_229,
@@ -876,5 +877,31 @@ test("Details holds Due date directly after Repository, and a closed issue's is 
     } finally {
       view.unmount();
     }
+  }
+});
+
+test("the numeric Referenced by control keeps its visible count in its name and opens its panel", async () => {
+  const references = spyOn(api, "getReferences").mockResolvedValue({
+    edges: [],
+    node: graphNode({ id: base.key, kind: "issue" }),
+  });
+  const { user, unmount } = header({ ...details, referenced_by_count: 8 });
+  try {
+    await openIssueDetails(user);
+    const toggle = screen.getByRole("button", { name: "Referenced by 8" });
+    expect(toggle).toHaveTextContent("8");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(await screen.findByRole("region", { name: "Referenced by" })).toHaveAttribute(
+      "id",
+      toggle.getAttribute("aria-controls")
+    );
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+  } finally {
+    unmount();
+    window.localStorage.removeItem(ALICE_DETAILS_KEY);
+    references.mockRestore();
   }
 });

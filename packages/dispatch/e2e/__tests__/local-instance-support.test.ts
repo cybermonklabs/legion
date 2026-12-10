@@ -11,6 +11,7 @@ import type { ServerWebSocket } from "bun";
 
 import { shellQuote } from "../../scripts/shell-quote";
 import { expectTimeout } from "../expect-timeout";
+import { socketUrl } from "../harness-postgres";
 import {
   awaitDecisionBlock,
   awaitPostgres,
@@ -391,6 +392,9 @@ describe("databaseUrlRefusal", () => {
     "postgres:///d?host=/var/run/postgresql",
     "postgresql://%2Fvar%2Frun%2Fpostgresql/d",
     "postgres:///d",
+    "postgres://u:p@/d",
+    "postgres://u@:5432/d",
+    "postgres:///d?host=localhost&host=%2Fvar%2Frun%2Fpostgresql",
   ])("accepts %s", (url) => {
     expect(databaseUrlRefusal(url)).toBeUndefined();
   });
@@ -401,8 +405,28 @@ describe("databaseUrlRefusal", () => {
     ["postgres:///d?host=127.0.0.1,db.example.com", "not db.example.com"],
     ["postgres://u@127.0.0.1:5432,db.example.com:5432/d", "a single postgres:// URL"],
     ["host=db.example.com dbname=d", "a single postgres:// URL"],
+    // libpq connects to the last of repeated `host` keys, so a remote one is refused wherever it
+    // stands, the first as before and a later one too, with or without credentials before it.
+    ["postgres:///d?host=localhost&host=db.example.com", "not db.example.com"],
+    ["postgres:///d?host=db.example.com&host=localhost", "not db.example.com"],
+    ["postgres://u:p@/d?host=%2Ftmp%2Fs&port=5432&host=db.example.com", "not db.example.com"],
+    ["postgres://u@127.0.0.1/d?host=127.0.0.1&h%6Fst=db.example.com", "not db.example.com"],
   ])("refuses %s, saying %s", (url, said) => {
     expect(databaseUrlRefusal(url)).toContain(said);
+  });
+
+  // The native provider's own URL (`socketUrl`): credentials before an empty host, which the URL
+  // parser alone refuses, and the socket directory, percent-encoded, in `host`.
+  test("accepts the native provider's socket URL, and refuses a remote host named in its form", () => {
+    const native = socketUrl("postgres:dispatch", "dispatch_local", "/tmp/dispatch pg+1");
+    expect(databaseUrlRefusal(native)).toBeUndefined();
+    for (const host of ["db.example.com", "%2Ftmp%2Fdispatch,db.example.com"]) {
+      const refusal = databaseUrlRefusal(
+        `postgres://postgres:dispatch@/dispatch_local?host=${host}&port=5432&sslmode=disable`
+      );
+      expect(refusal).toContain("not db.example.com");
+      expect(refusal).not.toContain("postgres:dispatch");
+    }
   });
 });
 

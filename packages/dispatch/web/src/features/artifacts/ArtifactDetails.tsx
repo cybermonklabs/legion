@@ -7,8 +7,8 @@ import type { Artifact, Version } from "../../api/types";
 import { MultiSelect } from "../../components/MultiSelect";
 import {
   borderDefault,
+  borderedInputClasses,
   dangerText,
-  inputClasses,
   linkText,
   surfaceMutedBg,
   textMutedOnSurface,
@@ -96,7 +96,7 @@ function CompareVersionSelect({
         optionLabel={(number) => labels.get(number) ?? `Version ${number}`}
         options={versions.map((version) => String(version.number))}
         searchLabel="Search versions"
-        triggerClassName={`mt-1 block min-h-11 w-full rounded border px-2 py-2 text-left text-sm ${inputClasses(true)}`}
+        triggerClassName={`mt-1 block min-h-11 w-full rounded px-2 py-2 text-left text-sm ${borderedInputClasses(true)}`}
         value={value === undefined ? undefined : String(value)}
       />
     </div>
@@ -142,6 +142,7 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
           <h3 className={`text-sm font-semibold ${textSecondaryOnSurface}`}>Versions</h3>
           {versions.length > namedVersions.length ? (
             <button
+              aria-expanded={showAllVersions}
               className={`min-h-11 text-sm font-medium ${linkText}`}
               onClick={() => setShowAllVersions((current) => !current)}
               type="button"
