@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -15,8 +16,8 @@ import (
 )
 
 // taskKept is what a fact addressed to another task must leave of a task: its state, its place,
-// its counts (record.ReturnCounts) and the entry its step's role stands on, its run's
-// (entryOf, record.RunEntry.Entry), which each entry into a step of that role raises.
+// its counts (record.ReturnCounts) and the entry of its exact task/place's stored run
+// (record.Store.LatestRun, record.RunEntry.Entry).
 type taskKept struct {
 	state  record.TaskState
 	place  record.TaskPlace
@@ -24,15 +25,21 @@ type taskKept struct {
 	entry  int64
 }
 
-// keptOf is what task, whose step stands at role, of LEGION-208's plan holds as the store holds it
-// now.
-func keptOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, task string, role claim.Role) taskKept {
+// keptOf is what task of LEGION-208's plan holds now, including the entry of its own stored
+// run at its current place.
+func keptOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, task string) taskKept {
 	t.Helper()
 	row, ok := tasksOf(t, pool, engine, "LEGION-208")[task]
 	if !ok {
 		t.Fatalf("the plan of LEGION-208 holds no task %s", task)
 	}
-	return taskKept{state: row.State, place: row.Place, counts: row.Counts, entry: entryOf(t, pool, "LEGION-208", role).Entry.Entry}
+	var run record.Run
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		var err error
+		run, _, err = engine.store.LatestRun(t.Context(), tx, "LEGION-208", row.Place.StepPlace(task))
+		return err
+	})
+	return taskKept{state: row.State, place: row.Place, counts: row.Counts, entry: run.Entry.Entry}
 }
 
 // roleAtPlace is the role of task's step at its place: the role its step names, without the step's
@@ -64,8 +71,8 @@ type factOfB struct {
 // stand after it as they stood before it, while b stands where the fact leaves it. Each pull request
 // fact names b's pull request #45 by its number or its branch. The rows are each kind of
 // Engine.apply that names a task so: a completion, a phase worker's and the owner's move back, a
-// sign-off, a retry and an escalation, a failed claim, the operator's restart of a claim, each fact
-// of a pull request, and a stop.
+// sign-off, a retry and an escalation, a failed claim, the operator's restart of a claim, the end
+// of a join, each fact of a pull request, and a stop.
 //
 // The fault it catches is a handler that reads the issue's own standing, the phase its tasks derive,
 // rather than the task its fact names (its control: the review's handler reads the task that stands
@@ -76,6 +83,7 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 	running := func(id string, steps []string, agents []claim.Agent, at int) planTask {
 		return planTask{id: id, steps: steps, agents: agents, state: record.TaskRunning, place: stepPlace(at)}
 	}
+	aImplementing := running("a", []string{"implementer", "reviewer"}, []claim.Agent{"implementer", "reviewer"}, 1)
 	aTesting := running("a", []string{"implementer", "tester"}, []claim.Agent{"implementer", "tester"}, 2)
 	aReviewing := running("a", []string{"implementer", "reviewer"}, []claim.Agent{"implementer", "reviewer"}, 2)
 	bImplementing := running("b", []string{"implementer", "reviewer"}, []claim.Agent{"implementer-2", "reviewer-2"}, 1)
@@ -135,6 +143,22 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			fact: func(*testing.T, *pgxpool.Pool, *Engine) intake.Fact {
 				return intake.RestartPhase{Issue: "LEGION-208", Role: claim.RoleReviewer}
 			}, state: record.TaskRunning, place: stepPlace(2)},
+		// Both tasks implement, so the issue's first matching task in task-id order is a.
+		{name: "the end of a join", at: phase.Implementing, a: aImplementing, b: bImplementing,
+			prepare: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
+				const key = "LEGION-208"
+				seedSlot(t, pool, record.Slot{Issue: key, Index: 0})
+				// Mark the wait before an issueOf read boots the fixture and opens b's run.
+				joinWaits(t, pool, key, 1, "b")
+				assertWaits(t, tasksOf(t, pool, engine, key), "b", stepPlace(1), record.StepWaitJoin)
+				assertNothingStarted(t, pool, key, "b", stepPlace(1))
+			},
+			fact: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) intake.Fact {
+				root := issueOf(t, pool, engine, "LEGION-208")
+				task := tasksOf(t, pool, engine, root.Key)["b"]
+				return intake.TaskJoined{Issue: root.Key, Generation: root.Generation, Task: "b", Branch: branch,
+					Needs: task.Needs, Attempt: task.JoinAttempt}
+			}, state: record.TaskRunning, place: stepPlace(1)},
 		{name: "a stop", at: phase.Reviewing, a: aTesting, b: bReviewing,
 			fact: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) intake.Fact {
 				return ownersStop(t, issueOf(t, pool, engine, "LEGION-208"), "b")
@@ -205,15 +229,39 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 				row.prepare(t, pool, engine)
 			}
 			role := roleAtPlace(row.a)
-			before := keptOf(t, pool, engine, "a", role)
+			before := keptOf(t, pool, engine, "a")
 			fact := row.fact(t, pool, engine)
-			if result := applyFacts(t, pool, engine)("fact-of-b", fact); result.Refusal != nil || result.Unspent {
+			apply := applyFacts
+			_, isJoin := fact.(intake.TaskJoined)
+			if isJoin {
+				// A join fact must end its own wait, without the fixture completing it.
+				apply = applyFactsRaw
+			}
+			if result := apply(t, pool, engine)("fact-of-b", fact); result.Refusal != nil || result.Unspent {
 				t.Fatalf("%s = %+v (refusal %+v), want it spent with no refusal", row.name, result, result.Refusal)
 			}
-			if after := keptOf(t, pool, engine, "a", role); !reflect.DeepEqual(after, before) {
+			if after := keptOf(t, pool, engine, "a"); !reflect.DeepEqual(after, before) {
 				t.Fatalf("after %s, which names b, a stands %+v, want %+v: a fact of b moves b alone", row.name, after, before)
 			}
-			assertTask(t, tasksOf(t, pool, engine, root.Key), "b", row.state, row.place)
+			tasks := tasksOf(t, pool, engine, root.Key)
+			assertTask(t, tasks, "b", row.state, row.place)
+			if isJoin {
+				assertWaits(t, tasks, "b", stepPlace(1), record.StepWaitNone)
+				starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
+				if len(starts) != 1 {
+					t.Fatalf("after b's join the implementer's starts = %+v, want b's one start", starts)
+				}
+				start := starts[0]
+				assertStartOf(t, start, "b")
+				wantClaim := agentClaim(t, root.Key, "implementer-2")
+				if start.PlanTask != "b" || start.Branch != branch || start.Claim != wantClaim {
+					t.Fatalf("after b's join the start = %+v, want task b on %s for claim %s", start, branch, wantClaim)
+				}
+				countedStarts(t, pool, root.Key, "b", stepPlace(1))
+				if starts := startsOfTask(t, pool, root.Key, role, "a"); len(starts) != 0 {
+					t.Fatalf("after b's join a's %s starts = %+v, want none", role, starts)
+				}
+			}
 		})
 	}
 }
