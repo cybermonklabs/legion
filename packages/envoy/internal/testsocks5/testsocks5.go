@@ -41,9 +41,8 @@ type Server struct {
 	reply    byte
 	accepted atomic.Int64
 
-	// mu guards the fields below while the server runs: Open sets listener and held, Close reads
-	// listener and clears held, and each connection's handle appends to requests and relayed. start
-	// and StartClosed set listener or held before any other goroutine has the server.
+	// mu guards the fields below while the server runs. start and StartClosed set listener or held
+	// before any other goroutine has the server.
 	mu sync.Mutex
 	// listener is the one the server serves: start's, or Open's once it listened on held.
 	listener net.Listener
