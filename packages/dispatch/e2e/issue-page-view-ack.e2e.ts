@@ -99,6 +99,7 @@ async function checkViewSwitch(
           await expect.poll(() => viewRows(page, preset)).toEqual(expected);
           if (phone) await expect(presetChooser(page)).toBeFocused();
           else await expect(target.locator('[data-node-row][tabindex="0"]')).toBeFocused();
+          // The watch's record is final: its paint, the URL, the rows and the focus all settled.
           const read = await probe.evaluate((watch) => watch.read());
           expect(read.click?.isTrusted, "the switch has no trusted click").toBe(true);
           if (typeof read.acknowledgment === "number") {
