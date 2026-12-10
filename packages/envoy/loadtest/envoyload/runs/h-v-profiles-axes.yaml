@@ -1,0 +1,114 @@
+# h-v-profiles at the head: one phase for each axis of the profile, each 5 minutes after its
+# 1-minute ramp, with that axis doubled and every other axis at its value, so that the record
+# measures each axis's offered load on its own. README "The checks of side A".
+checks: [h-v-profiles]
+driver: listener
+executor: load
+seed: 20261201
+observers: [core]
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: head
+  - program: dispatch
+    commit: head
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+  - program: listener
+    machine_id: machine-1
+    generations:
+      - instance_id: machine-1-a
+        address: 127.0.0.1:18081
+        inbox_prefix: _INBOX.machine-1-a
+        nats_user: listener-machine-1-a
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+session_assignment:
+  - machine_id: machine-0
+    share: 0.5
+  - machine_id: machine-1
+    share: 0.5
+observer_server: nats-0
+dispatch: on
+phases:
+  - name: live-sessions
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    axes: {live_sessions: 2}
+    ramp: 1m
+    duration: 5m
+  - name: session-starts-and-ends
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    axes: {session_starts_and_ends_per_min: 2}
+    ramp: 1m
+    duration: 5m
+  - name: stored-by-family
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    axes: {stored_per_s_by_family: 2}
+    ramp: 1m
+    duration: 5m
+  - name: recipients-by-kind
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    axes: {recipients_per_message_by_kind: 2}
+    ramp: 1m
+    duration: 5m
+  - name: registrations
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    axes: {registrations_per_s: 2}
+    ramp: 1m
+    duration: 5m
+  - name: topics-per-session
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    axes: {topics_per_session: 2}
+    ramp: 1m
+    duration: 5m
+  - name: roles-held
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    axes: {roles_held: 2}
+    ramp: 1m
+    duration: 5m
+  - name: role-sends
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    axes: {role_sends_per_s: 2}
+    ramp: 1m
+    duration: 5m
+  - name: webhook-deliveries
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    axes: {webhook_deliveries_per_s: 2}
+    ramp: 1m
+    duration: 5m
+  - name: burst
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    axes: {burst: 2}
+    ramp: 1m
+    duration: 5m
+  - name: question-map
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    axes: {question_map_per_s: 2}
+    ramp: 1m
+    duration: 5m
+settle:
+  bound: 2m
+expect_fail: []

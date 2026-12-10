@@ -1,0 +1,82 @@
+# h-v-events at the head, side A's clauses: 30 minutes after a 2-minute ramp at the one-times
+# profile, with each event of R3 once. The rolling restart and the replica kill each store a stated
+# number of messages to the moved sessions after the move. README "The checks of side A".
+checks: [h-v-events]
+driver: listener
+executor: load
+seed: 20261201
+observers: [core]
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: head
+  - program: dispatch
+    commit: head
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+      - instance_id: machine-0-b
+        address: 127.0.0.1:18082
+        inbox_prefix: _INBOX.machine-0-b
+        nats_user: listener-machine-0-b
+  - program: listener
+    machine_id: machine-1
+    generations:
+      - instance_id: machine-1-a
+        address: 127.0.0.1:18081
+        inbox_prefix: _INBOX.machine-1-a
+        nats_user: listener-machine-1-a
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+session_assignment:
+  - machine_id: machine-0
+    share: 0.5
+  - machine_id: machine-1
+    share: 0.5
+observer_server: nats-0
+dispatch: on
+phases:
+  - name: one-times
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    ramp: 2m
+    duration: 30m
+    events:
+      - event: reconnect_all
+        at: 5m
+      - event: slow_recipients
+        at: 8m
+        share: 0.1
+      - event: absent_recipients
+        at: 11m
+        share: 0.05
+      - event: kill_nats_server
+        at: 14m
+        server: nats-2
+        down_for: 1m
+      - event: revoke_credential
+        at: 17m
+        sessions: 10
+      - event: rolling_restart
+        at: 20m
+        machine_id: machine-0
+        new_instance_id: machine-0-b
+        messages_after_move: 200
+      - event: kill_delivering_replica
+        at: 25m
+        machine_id: machine-1
+        messages_after_move: 200
+settle:
+  bound: 2m
+expect_fail: []

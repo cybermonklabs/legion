@@ -1,0 +1,63 @@
+# h-v-replay at the head: the fixture corpus that `loadgen envoy-corpus` builds from the committed
+# fixtures, staged with `loadgen envoy-stage corpus`, replayed at 30 deliveries a second in place of
+# the profile's webhook axis for 10 minutes after a 1-minute ramp. One delivery is signed with a
+# secret other than the run's (knob foreign_secret): the intake refuses it with 401, so
+# replay.signature fails, the run's expected failure. TestEveryCheckHasItsRunFilesAndControls
+# builds the fixture corpus and fails where its name or manifest SHA-256 differs from this file's.
+# README "The checks of side A".
+checks: [h-v-replay]
+driver: listener
+executor: load
+seed: 20261201
+observers: [core]
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: head
+  - program: dispatch
+    commit: head
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+  - program: listener
+    machine_id: machine-1
+    generations:
+      - instance_id: machine-1-a
+        address: 127.0.0.1:18081
+        inbox_prefix: _INBOX.machine-1-a
+        nats_user: listener-machine-1-a
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+session_assignment:
+  - machine_id: machine-0
+    share: 0.5
+  - machine_id: machine-1
+    share: 0.5
+observer_server: nats-0
+dispatch: on
+corpus:
+  name: fixtures-85f8f9382fd8d4f345602764fd8aa8c11ee256596258711423c5b92005fc8000
+  manifest_sha256: a063025ae4d88528290bb17559f31ebd2187d685141e7229e79dfba9ffca122d
+phases:
+  - name: replay
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    ramp: 1m
+    duration: 10m
+    replay_rate_per_s: 30
+settle:
+  bound: 2m
+knobs:
+  foreign_secret: 1
+expect_fail: [replay.signature]

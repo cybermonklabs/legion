@@ -1,0 +1,59 @@
+# h-v-events' count_at_send fault at the head: the listener built with tags [envoyharnessfault],
+# whose cmd/listener/fault_count_at_send.go counts a frame received where the relay counts it sent,
+# for 10 minutes after a 1-minute ramp with a tenth of the recipients absent. The delivered count
+# then exceeds the distinct receipts: side B's events.receipts and events.excess fail. Side B runs
+# it again with its counters observer. README "The checks of side A".
+checks: [h-v-events]
+driver: listener
+executor: load
+seed: 20261201
+observers: [core]
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: head
+    tags: [envoyharnessfault]
+  - program: dispatch
+    commit: head
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+  - program: listener
+    machine_id: machine-1
+    generations:
+      - instance_id: machine-1-a
+        address: 127.0.0.1:18081
+        inbox_prefix: _INBOX.machine-1-a
+        nats_user: listener-machine-1-a
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+session_assignment:
+  - machine_id: machine-0
+    share: 0.5
+  - machine_id: machine-1
+    share: 0.5
+observer_server: nats-0
+dispatch: on
+phases:
+  - name: count-at-send
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    ramp: 1m
+    duration: 10m
+    fault:
+      fault: count_at_send
+      absent_share: 0.1
+settle:
+  bound: 2m
+expect_fail: [events.receipts, events.excess]

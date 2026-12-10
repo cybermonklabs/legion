@@ -1,0 +1,84 @@
+# h-v-events' planted faults at the head: one 10-minute phase, after a 1-minute ramp, for
+# drop_after_storage and for each of the four store faults. drop_after_storage breaks events.drop;
+# each store fault breaks events.drive-faults. README "The checks of side A".
+checks: [h-v-events]
+driver: listener
+executor: load
+seed: 20261201
+observers: [core]
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: head
+  - program: dispatch
+    commit: head
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+  - program: listener
+    machine_id: machine-1
+    generations:
+      - instance_id: machine-1-a
+        address: 127.0.0.1:18081
+        inbox_prefix: _INBOX.machine-1-a
+        nats_user: listener-machine-1-a
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+session_assignment:
+  - machine_id: machine-0
+    share: 0.5
+  - machine_id: machine-1
+    share: 0.5
+observer_server: nats-0
+dispatch: on
+phases:
+  - name: drop-after-storage
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    ramp: 1m
+    duration: 10m
+    fault:
+      fault: drop_after_storage
+      every: 100
+  - name: lost-publish-answer
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    ramp: 1m
+    duration: 10m
+    fault:
+      fault: lost_publish_answer
+  - name: paused-former-holder
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    ramp: 1m
+    duration: 10m
+    fault:
+      fault: paused_former_holder
+  - name: role-transfer-unread-mail
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    ramp: 1m
+    duration: 10m
+    fault:
+      fault: role_transfer_unread_mail
+  - name: expired-or-restored-stream
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    ramp: 1m
+    duration: 10m
+    fault:
+      fault: expired_or_restored_stream
+settle:
+  bound: 2m
+expect_fail: [events.drop, events.drive-faults]
