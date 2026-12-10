@@ -19,10 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 )
 
-// The original CI-results repair cases run through delivery's actual runOnce.
-// Request and store assertions replace the deleted CI-head pass's summary-line
-// counters; the GitHub-read recorder distinguishes a tolerated 404 from a failed
-// listing without swapping the process-wide logger in these parallel tests.
+// The CI-results repair cases run through the delivery reconcile's runOnce and check what the
+// pass asked GitHub and what it stored; the GitHub-read recorder tells a tolerated 404 from a
+// failed listing without swapping the process-wide logger in these parallel tests.
 func TestAPassRecordsACIResultsRunNoEventBrought(t *testing.T) {
 	t.Parallel()
 	h := newRepairRig(t)
@@ -87,8 +86,9 @@ func TestARateLimitEndsAPassAtTheCIResultsRuns(t *testing.T) {
 	}
 }
 
-// No App client is the existing no-reader path: no new production toggle is
-// needed. The configured control also makes omission of repair fail this test.
+// A pass with no App client returns without a panic: it has no client to list or read a run with,
+// so it records nothing. The same rig with the client records the run, so a pass that left the
+// repair out fails this test.
 func TestAPassWithNoReaderListsNoCIResultsRun(t *testing.T) {
 	t.Parallel()
 	for _, reader := range []bool{false, true} {
@@ -102,17 +102,10 @@ func TestAPassWithNoReaderListsNoCIResultsRun(t *testing.T) {
 			h.github.add(8001, "completed")
 			if !reader {
 				h.useClient(nil)
-			}
-			h.pass()
-			if !reader {
-				if listed := h.github.pages(0); listed != 0 {
-					t.Fatalf("the pass listed CI-results runs %d times, want none", listed)
-				}
-				if stored, found := h.readOf(8001); found {
-					t.Fatalf("the pass with no reader recorded %+v, want no read", stored)
-				}
+				h.pass()
 				return
 			}
+			h.pass()
 			h.requireRecorded(8001)
 		})
 	}

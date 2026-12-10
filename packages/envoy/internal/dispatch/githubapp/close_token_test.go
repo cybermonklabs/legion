@@ -210,10 +210,6 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 			_, err := c.RepositoryToken(ctx, "acme", "web")
 			return err
 		}},
-		{"RepositoryTokenWithStatuses", "", "", func(ctx context.Context, c *Client) error {
-			_, _, err := c.RepositoryTokenWithStatuses(ctx, "acme", "web")
-			return err
-		}},
 		{"RepositoryPullRequestsToken", "pull_requests", "write", func(ctx context.Context, c *Client) error {
 			_, _, err := c.RepositoryPullRequestsToken(ctx, "acme", "web")
 			return err

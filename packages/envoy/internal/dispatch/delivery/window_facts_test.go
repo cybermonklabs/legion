@@ -649,7 +649,7 @@ func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
 		}, "checks=h1 failed=[] passed=[ci-ok] running=[] unread=false"},
 		{"a run concluded action_required in no failed group", func(t *testing.T, ctx context.Context, pool *store.Pool) {
 			seedApprovedSeven(t, ctx, pool, "h1")
-			// A prior release could store a listener-supplied group that disagreed with the
+			// A stored row can hold a listener-supplied group that disagrees with the
 			// conclusion's class. Keep decoding that row without inventing a passing run.
 			legacy := windowChecks{SHA: "h1", Generation: 1,
 				CheckRuns: []windowCheckRun{{Name: "ci-ok", ID: 100, Conclusion: "action_required"}}}
@@ -702,11 +702,11 @@ func windowReviewRows(t *testing.T, ctx context.Context, pool *store.Pool) strin
 	return strings.Join(reviews, "\n")
 }
 
-// GitHub delivers a review's dismissal and its submission in either order, and Dispatch's
-// redelivery sweep can send the submission again an hour later. A dismissal that arrives first
-// keeps the review dismissed when its submission comes, so the approval never stands; a newer
-// review of the same reviewer stands, and the dismissal of the older one delivered again does not
-// dismiss it.
+// GitHub delivers a review's dismissal and its submission in either order, and the redelivery
+// sweep of Envoy's webhook intake can send the submission again an hour later. A dismissal that
+// arrives first keeps the review dismissed when its submission comes, so the approval never
+// stands; a newer review of the same reviewer stands, and the dismissal of the older one delivered
+// again does not dismiss it.
 func TestWindowDoesNotRestoreADismissedReview(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

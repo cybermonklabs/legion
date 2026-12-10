@@ -676,7 +676,7 @@ see that component's README for its inputs, the IAM grant it writes and the one 
 ## Webhook redelivery
 
 GitHub does not redeliver a webhook delivery that failed.
-Dispatch redelivers none and runs no sweep of the App webhook's failed deliveries: intake's sweep asks GitHub for them, and keeps its cursor and records in the JetStream KV bucket `envoy_webhook_redelivery`, which Dispatch neither opens nor writes, and which Dispatch's NATS grant names no subject of.
+Dispatch redelivers none and runs no sweep of the App webhook's failed deliveries: the sweep of Envoy's webhook intake asks GitHub for them, and keeps its cursor and records in the JetStream KV bucket `envoy_webhook_redelivery`, which Dispatch neither opens nor writes, and which Dispatch's NATS grant names no subject of.
 A redelivery carries the original `X-GitHub-Delivery`, and the listener publishes GitHub envelopes under a JetStream MsgId of it, so redelivering a delivery that did reach the stream adds nothing to the stream.
 
 ## Closing stale pull requests
@@ -918,7 +918,6 @@ A reconcile write does not replace head or review facts an event wrote after the
 Dispatch's copy of intake's record supplies the checks of approved heads, each one failed, passed or still running, without a GitHub check rollup.
 It also supplies the checks of a head with a run of the approval check read there.
 A head the copy does not hold, one its retention deleted included, or a failed copy read marks an existing window-check row unread and establishes no readiness.
-The daemon's reader of the settled checks envelope is unchanged.
 
 A queue read failure keeps the last known membership unread and leaves the request pending.
 A partial queue response establishes only the entries it identifies.
@@ -2087,7 +2086,7 @@ What the two processes share, and what each keeps to itself:
 
 - GitHub's rate limits hold every process.
   GitHub budgets the App and each installation, not a process, and warns that requests sent while limited may get the integration banned, so a limit one process meets is recorded in `github_rate_limits` (migration `0160`) and every process reads it before it sends GitHub anything (`githubapp.Client.request`, `githubapp/ratelimit`).
-  Scope `app` holds the calls the App JWT signs (installation lookups, token mints, the webhook delivery endpoints) and `installation:<id>` the calls under that installation's token, each for the wait GitHub gave, by the database's clock.
+  Scope `app` holds the calls the App JWT signs (installation lookups and token mints) and `installation:<id>` the calls under that installation's token, each for the wait GitHub gave, by the database's clock.
   GitHub budgets each installation's GraphQL points apart from its REST calls and from every other installation's points, so a GraphQL query's primary limit is held under `graphql:installation:<id>`, the installation whose token met it, and holds that installation's queries alone; a limit met with a token that names no installation is held under `graphql`, which holds every query; a GraphQL secondary limit is held under `installation:<id>`, as GitHub shares it with that installation's REST calls (`githubapp.Client.GraphQL`).
   While one is in force a call under it fails at once with no request:
   the GitHub proxy answers `503 GITHUB_RATE_LIMITED` with `Retry-After` (Routes, below), and a delivery intake read fails and is acknowledged as any failure is and the five-minute reconcile catches up once the limit ends.
@@ -2735,7 +2734,7 @@ A process that finds it held tries again
   GitHub has no feed of what these two would miss.
   A reconcile pass reads the pull request heads first: the rows a write left unread and the rows an older attribution rule judged, never a row a read has stamped on a timer (`delivery.ListStalePullRequestHeads`).
   Beside the head pass it deletes the records of applied GitHub deliveries older than seven days (`delivery.PruneAppliedDeliveries`), since the intake records them whether or not delivery is configured.
-  Both run before the pass reads the settings and outside the deploy repository's permission check (`Reconcile.reconcileTimeline`), the head pass since every deployment compares a recorded result with those heads;
+  Both run before the pass reads the settings and outside the deploy repository's permission check (`Reconcile.runOnce`), the head pass since every deployment compares a recorded result with those heads;
   the optional [close step](#closing-stale-pull-requests) runs next under the same lease, also outside the settings and deploy repository's permission check.
   The repair of the CI-results runs no event brought (below) runs next, once in the pass and still before the pass reads the settings, under a bound of its own.
   Every other step of the pass needs delivery settings and that check, so without the settings only the head refresh, the prune, the close step, if enabled, and the repair run.
@@ -2756,7 +2755,9 @@ A process that finds it held tries again
   That listing moves neither the watermark nor the sweep's resume position, so the listing from the watermark misses no run and the sweep still lists every run of the 72 days in the passes after; its reads count among the pass's 100 (below), and a run it recorded costs the sweep no request when the sweep lists it again.
   It is made once in a process's life for each workflow of each repository: once it finishes no later pass makes it, and one the repair's bound, the pass's context, a rate limit or the cap cut short, or one that failed, is made again at the next pass over the same window until it finishes.
   A failed recent listing is named at WARN, `dispatch delivery: listed no recent CI-results runs of a workflow`.
-  It reads each completed run whose latest attempt no read is recorded of (`spec_check_run_reads`, migration `20261201131239`, Database migrations, below), for the first project by key that defaults to the repository; a run whose read is recorded costs no request.
+
+- **How the repair reads a CI-results run.**
+  The repair reads each completed run whose latest attempt no read is recorded of (`spec_check_run_reads`, migration `20261201131239`, Database migrations, below), for the first project by key that defaults to the repository; a run whose read is recorded costs no request.
   A read is several requests (the run, a push run's caller file, the spec files at the run's commit, the attempt's jobs, and each reporting job's artifacts, its zip and the workflow file it ran), so a pass reads at most 100 runs (`delivery.CIResultsReadsPerPass`), lists nothing more once it has, and leaves the runs past the cap to the next pass.
   A repository that holds no such workflow file (GitHub's 404 for the listing), or whose owner the App is installed on no repository of, lists nothing, and that is no failure.
   A listing or a read that fails otherwise is named at WARN, `dispatch delivery: listed no CI-results runs of a workflow` or `dispatch delivery: did not read a CI-results run; the next pass reads it again`, and noted on the pass's GitHub read (`githubreads`, `delivery_reconcile`), and the repair goes on with the next.
@@ -4759,7 +4760,7 @@ Migration `20261209213309_ci_head_checks` creates four tables for Dispatch's cop
 - `ci_head_statuses`, keyed by repository, head SHA and context, stores the status's state, target URL, description, GitHub creation time and status id, creator login and id, and revision.
 
 - `ci_parity_mismatches`, keyed by issue, check block, repository, head SHA and field, stores both values, first and last seen times and a count.
-  Repeated reads updated that row rather than adding another one; a missing-head or incomplete comparison recorded its outcome as the field.
+  A repeated difference is one row whose count rises, and a missing-head or incomplete comparison is recorded as the field.
   This build writes no row of it: the results read answers from the copy and compares nothing, and the table stays until a later release's migration drops it.
 
 Both evidence tables reference `ci_heads` with `on delete cascade`, so deleting a head removes its check and status rows in the same transaction.
@@ -5073,7 +5074,7 @@ Which writes leave a row unread is listed once, at `delivery.UpsertPullRequestHe
 No write un-merges a merged row.
 The head pass offers open rows an older rule judged before merged ones, at most `delivery.RejudgedHeadsPerPass` (50) a pass, after the unread rows.
 Its limits are stated once, at `delivery.ListStalePullRequestHeads`; among them, a close or a merge whose delivery was lost and that no branch push carries — a close that keeps its head branch, a rebase merge, a pull request a batch merged whose number its base push does not name, and one whose push was lost too — leaves the row open, and its issue's checks held back, until that pull request's next event.
-That head pass runs whether or not the deployment has delivery settings, and before the deploy repository's permission check (`Reconcile.reconcileTimeline`):
+That head pass runs whether or not the deployment has delivery settings, and before the deploy repository's permission check (`Reconcile.runOnce`):
 a recorded result is compared with those heads in every deployment, and behind the settings the pass never ran in one that had none, so a result recorded at a head a later push replaced went on standing at it for ever.
 A failed head pass is logged, and named in `delivery_settings.last_error` beside the other steps' failures when the pass reached them.
 The head pass also takes every merged row that no read of GitHub has reached since its last write, whatever its issue, and every open or merged row an older rule judged, and offers such a row once after each write that left it unread and once per rule version (`20261128191029_pull_request_heads_merged_unread_any_issue` above, `delivery.AttributionRuleVersion`, `20261105070440_pull_request_heads_attribution_rule` below).
@@ -8035,7 +8036,7 @@ Each item below names a path with its method and identity, then its purpose.
   One process of a deployment publishes at a time, so a healthy process may report `false`, and the field never decides `ok` or the status.
   `github` names each GitHub read Dispatch makes under a lease with its newest attempt (`githubreads`, `gitHubReads` in `startup_healthz.go`), and it never decides `ok` or the status:
   a process serves everything but those reads while GitHub fails, so failing the probe would take every server process out of service for an outage each of them serves through.
-  It is `null` where no GitHub App is configured (neither the `DISPATCH_APP_*` settings nor `app.json` name one, `loadAppCredentials`), and otherwise holds `architecture_import` and `delivery_reconcile`, in that order, each `{state, at, cause}`; a row the record holds of any other read, such as `webhook_redelivery` or `ci_reconcile`, which no build writes now, is in no answer:
+  It is `null` where no GitHub App is configured (neither the `DISPATCH_APP_*` settings nor `app.json` name one, `loadAppCredentials`), and otherwise holds `architecture_import` and `delivery_reconcile`, in that order, each `{state, at, cause}`; a row the record holds of any other read, such as `webhook_redelivery` or `ci_reconcile`, which this build does not write, is in no answer:
 
   - `state` is `succeeded` when the newest recorded attempt sent requests to GitHub and noted no failure, `failed` when it noted one, `no_attempt` while the record holds no attempt of the read, `unknown` until this process's first read of the record succeeds, and `off` where this process does not run the read:
     both without the App private key.
@@ -8081,7 +8082,7 @@ Each item below names a path with its method and identity, then its purpose.
   - A failure of the second kind is noted by each loop at each point where it gives up part of the GitHub read the deployment configured it to make, each a point where it already logs or records that failure;
     it counts whatever failed there, since a database error inside such a step ends that read too, and its cause is the loop's own error, which names the repository where there is one:
     the architecture import where a source's sync fails at one of its four steps that read GitHub, `resolve` (the installation token), `Ref`, `Dir` or `DirFiles` (`Importer.syncOnce`), which covers the App not installed on the repository, a missing Contents permission and a branch GitHub does not have, but not where `DirFiles` refuses a note over `notes.MaxFileSize` (`notes.ErrFileTooLarge`);
-    and the delivery reconcile where the deploy repository's permission check fails (`DeliveryPermissions`), where a step that reads GitHub returns an error (`recordRead` in `Reconcile.reconcileTimeline`: the merged, partial and head pull request steps, the close step, both workflows' runs, and the attribution inputs of stored pull requests), where it gives up one row of such a step after the answers it takes as data: a head it cannot re-read (`reconcilePullRequestHeads`), a head attributed without its commit messages (`attributeHead`), a partial pull request it cannot complete (`completePartialPullRequest`, a 403 included) and a stored pull request whose attribution inputs it cannot read (`readAttributionInputs`), and where its repair of CI-results runs fails a listing, a read of a run, or a read of Postgres for them (`readCIResultsRuns`, `readRunsOf`, `readRun`), a listing GitHub answers 404 for excluded.
+    and the delivery reconcile where the deploy repository's permission check fails (`DeliveryPermissions`), where a step that reads GitHub returns an error (`recordRead` in `Reconcile.runOnce`: the merged, partial and head pull request steps, the close step, both workflows' runs, and the attribution inputs of stored pull requests), where it gives up one row of such a step after the answers it takes as data: a head it cannot re-read (`reconcilePullRequestHeads`), a head attributed without its commit messages (`attributeHead`), a partial pull request it cannot complete (`completePartialPullRequest`, a 403 included) and a stored pull request whose attribution inputs it cannot read (`readAttributionInputs`), and where its repair of CI-results runs fails a listing, a read of a run, or a read of Postgres for them (`readCIResultsRuns`, `readRunsOf`, `readRun`), a listing GitHub answers 404 for excluded.
     One failed request can be noted twice, once by the client and once by the loop, and the cause is the first noted.
 
   - These are no failure, and an attempt that meets only them stays `succeeded`:
@@ -9744,7 +9745,7 @@ Each item below names a path with its method and identity, then its purpose.
     A check that carries `ci_repo` is read at that commit in its own repository alone, so a run of another repository there neither decides it nor keeps it from `yes`.
     `state` is `pass`, `fail`, `no_result` or `unread`.
     `case` is the conclusion that decided it — `success` passes, and `failure`, `timed_out`, `action_required`, `startup_failure`, `stale` and a conclusion this list does not name, as GitHub wrote it, fail — or one of the cases of no result:
-    `neutral`, `skipped`, `cancelled`, `not_completed`, `absent` (no run of that name at the head, whose record in Dispatch's copy of intake's CI record is complete), `no_head` (Dispatch holds no open or merged pull request head of the issue, or none in the repository the check's `ci_repo` names, which its `repo` then names) and `not_derived_at` (above), each `no_result`, and `read_failed` (`unread`: the merges cannot be ordered, as above; the copy holds no revision of the head, which the read then enrolls and asks intake to read; the copy's record of the head is not complete and holds no run of that name; or intake holds that run unresolved).
+    `neutral`, `skipped`, `cancelled`, `not_completed`, `absent` (no run of that name at the head, whose record in Dispatch's copy of intake's CI record is complete), `no_head` (Dispatch holds no open or merged pull request head of the issue, or none in the repository the check's `ci_repo` names, which its `repo` then names) and `not_derived_at` (above), each `no_result`, and `read_failed` (`unread`: the merges cannot be ordered, as above; the copy holds no revision of the head, which the read then enrolls for the CI head backfill, which asks intake to read it; the copy's record of the head is not complete and holds no run of that name; or intake holds that run unresolved).
     Each run is read from the copy, never from GitHub; a process of the release before can answer `github_unreadable` (`unread`) during a roll, and clients still accept it.
     The read classes a conclusion (`delivery.ProofOfCheckRun`) as the measures do (`measures.OutcomeOf`), by `cievidence.Conclusion.Class`, which gives each of the 11 conclusions GitHub documents for a check run, a check suite, a job and a workflow run one class: pass, fail, no result, cancelled or not completed.
     `detail` is one sentence naming the case, at most 2,000 runes.

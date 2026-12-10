@@ -193,12 +193,13 @@ func (r *CIRevisions) WithMergeWindow(repos []string, check mergewindow.Approval
 }
 
 // Run reads the revisions until ctx ends, one message at a time, and logs the hour's line
-// ciRevisionsHourLine on the reader's clock (CIHourCounts.Run). It binds the durable the name function gives with natsgo.Bind, which reads the
-// durable and makes none: a bind that fails, an absent durable or one the connection's grant does
-// not let it read, is logged at ERROR with the durable's name and made again after the rebind wait
-// (ciRevisionsRebindAfter, or RebindAfter's). A pull that fails once bound, a durable deleted among
-// the causes, ends that binding, and Run binds again at once under the name the function then
-// gives. It returns once ctx has ended and the message in hand is done with.
+// ciRevisionsHourLine on the reader's clock (CIHourCounts.Run). It binds the durable the name
+// function gives with natsgo.Bind, which reads the durable and makes none: a bind that fails, an
+// absent durable or one the connection's grant does not let it read, is logged at ERROR with the
+// durable's name and made again after the rebind wait (ciRevisionsRebindAfter, or RebindAfter's).
+// A pull that fails once bound, a durable deleted among the causes, ends that binding, and Run
+// binds again at once under the name the function then gives. It returns once ctx has ended and
+// the message in hand is done with.
 func (r *CIRevisions) Run(ctx context.Context) {
 	hours := make(chan struct{})
 	go func() {
@@ -357,10 +358,11 @@ func (r *CIRevisions) Apply(ctx context.Context, rev CIHeadRevision) (CIHeadAppl
 // commit.
 const ciHeadWindowLock = `select pg_advisory_xact_lock(hashtextextended('ci-head-window:' || lower($1) || '@' || $2, 0))`
 
-// openHeadsOfStatement lists the open pull requests whose head row names the head $1, $2, the
-// copy's key of it (pull_request_heads_repo_head), with no lock, in repository and number order.
+// openHeadsOfStatement lists the numbers of the open pull requests whose head row names the head
+// $1, $2, the copy's key of it (pull_request_heads_repo_head), with no lock, in repository and
+// number order.
 const openHeadsOfStatement = `
-	select repo, number from pull_request_heads
+	select number from pull_request_heads
 	where lower(repo) = $1 and head_sha = $2 and state = 'open'
 	order by repo, number`
 
@@ -368,9 +370,9 @@ const openHeadsOfStatement = `
 // head, a head of a repository of the window (WithMergeWindow), in tx, rev's transaction, after the
 // revision is applied: it takes the head's window lock (ciHeadWindowLock), lists those pull
 // requests (openHeadsOfStatement), and records each one's checks from the copy where its newest
-// revision has settled (recordWindowCopy), in repository and number order, keyed by the window's
-// spelling of the repository. It does so whether or not the revision was applied, since a revision
-// delivered again records what the copy holds, as the first delivery did. Where the window's
+// revision has settled (recordArrivedWindowCopy), in repository and number order, keyed by the
+// window's spelling of the repository. It does so whether or not the revision was applied, since a
+// revision delivered again records what the copy holds, as the first delivery did. Where the window's
 // approval check is configured and the view of the copy names a run of its name, it asks the
 // window's reconcile for a read of it (askWindowApprovalCheckRead), under a savepoint: an ask that
 // fails is logged and rolled back alone, and the checks stay recorded. It writes no head row, event,
@@ -390,17 +392,12 @@ func (r *CIRevisions) recordWindowChecks(ctx context.Context, tx pgx.Tx, head CI
 	if err != nil {
 		return fmt.Errorf("list the open pull requests of the head: %w", err)
 	}
-	numbers, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (int, error) {
-		var stored string
-		var number int
-		err := row.Scan(&stored, &number)
-		return number, err
-	})
+	numbers, err := pgx.CollectRows(rows, pgx.RowTo[int])
 	if err != nil {
 		return fmt.Errorf("list the open pull requests of the head: %w", err)
 	}
 	for _, number := range numbers {
-		recorded, err := recordWindowCopy(ctx, tx, CopiedCIRecords{}, true, nil, repo, number, head)
+		recorded, err := recordArrivedWindowCopy(ctx, tx, repo, number, head)
 		if err != nil {
 			return err
 		}
@@ -412,8 +409,7 @@ func (r *CIRevisions) recordWindowChecks(ctx context.Context, tx pgx.Tx, head CI
 			continue
 		}
 		if err := inSavepoint(ctx, tx, func(savepoint pgx.Tx) error {
-			_, err := askWindowApprovalCheckRead(ctx, savepoint, repo, number, head.HeadSHA, r.approvalCheck.Name, run)
-			return err
+			return askWindowApprovalCheckRead(ctx, savepoint, repo, number, head.HeadSHA, r.approvalCheck.Name, run)
 		}); err != nil {
 			r.logger.Warn("dispatch: CI revisions: ask the merge window's reconcile for a read of the approval check; the complete pass reads it",
 				"repo", repo, "number", number, "head", head.HeadSHA, "error", err)

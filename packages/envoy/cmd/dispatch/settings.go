@@ -127,14 +127,14 @@ func refuseRemovedSettings(env settingValues) error {
 	return nil
 }
 
-// unreadSettings are rows of the table the server no longer reads for anything, though a
-// deployment may still set them. Unlike removedSettings they refuse no start: a configuration
-// that still sets one starts, and the start logs one line naming each that is set
-// (noteUnreadSettings), so the configuration can drop it before the image refuses it.
+// unreadSettings are rows of the table the server reads for nothing, though a deployment may
+// still set them. Unlike removedSettings they refuse no start: a configuration that still sets one
+// starts, and the start logs one line naming each that is set (noteUnreadSettings), so the
+// configuration can drop it.
 var unreadSettings = []string{"DISPATCH_VERDICT_APP_ID", "DISPATCH_REVIEWER_APP_ID"}
 
-// noteUnreadSettings logs one WARN line on logger for each of unreadSettings env sets, naming it
-// and saying it is no longer read. prepareStartup runs it once, after the boot config resolves.
+// noteUnreadSettings logs one WARN line on logger for each of unreadSettings env sets, naming it.
+// prepareStartup runs it once, after the boot config resolves.
 func noteUnreadSettings(env settingValues, logger *slog.Logger) {
 	for _, name := range unreadSettings {
 		if env.get(name) != "" {

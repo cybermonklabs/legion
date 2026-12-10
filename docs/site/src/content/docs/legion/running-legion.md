@@ -197,15 +197,15 @@ for the checks the base requires and whether it requires a current branch, since
 whether the conflict needs a merge forward now. It reads no check run and no
 commit status: whether CI is red at a head reaches the daemon as Envoy's settled observation of
 that head's check runs and commit statuses, which is also where it reads whether a required check
-is green on a conflicting head. Dispatch's CI reconcile reads the
-commit statuses of each open head from GitHub where the Envoy App's token holds the Commit statuses
-permission, and the settlement names each one with its state.
+is green on a conflicting head. The settlement names each commit status the record holds with its
+state; Envoy's webhook intake repairs a check a webhook missed, and Dispatch reads CI from its copy
+of intake's record.
 Whether the merge happens is GitHub's to decide, under the rules that repository sets.
 
 The read as the workflow runtime starts and the read after a handoff can bring the record up
 to date when a GitHub webhook is still waiting behind the daemon's GitHub consumer or never
-arrives — GitHub can fail to deliver one, and intake's redelivery sweep gives up after five
-attempts. Here is what those reads apply and what still needs a webhook or a separate read:
+arrives — GitHub can fail to deliver one, and the redelivery sweep of Envoy's webhook intake can
+give up on it. Here is what those reads apply and what still needs a webhook or a separate read:
 
 - **An opened or reopened pull request, in any phase.** An issue whose record holds no open pull
   request of its task has its task's branch, `legion/<KEY>`, looked up. Each open pull request on

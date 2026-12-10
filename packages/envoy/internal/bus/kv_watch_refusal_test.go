@@ -200,15 +200,6 @@ func TestAWatchIsAnsweredByItsOwnCreateAndNotByAnotherConsumersRefusal(t *testin
 			named:   watchRefusalCreate("named", bucketKeys+"allowed"),
 			refused: regexp.MustCompile(`Permissions Violation for Publish to "` + regexp.QuoteMeta(watchRefusalCreate("")) + `[^."]+` + regexp.QuoteMeta("."+bucketKeys+"allowed") + `"`),
 		},
-		{
-			name: "WatchFilteredKeys",
-			call: func(ctx context.Context, kv KeyValue) (jetstream.KeyWatcher, error) {
-				return kv.WatchFilteredKeys(ctx, []string{"allowed.a", "allowed.b"})
-			},
-			own:     watchRefusalCreate("*"),
-			named:   watchRefusalCreate("named"),
-			refused: regexp.MustCompile(`Permissions Violation for Publish to "` + regexp.QuoteMeta(watchRefusalCreate("")) + `[^."]+"`),
-		},
 	} {
 		t.Run(watch.name, func(t *testing.T) {
 			t.Parallel()

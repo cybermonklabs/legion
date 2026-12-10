@@ -70,7 +70,6 @@ func writeWindowCopyRevision(t *testing.T, ctx context.Context, consumer *CIRevi
 func windowCopyReconcile(t *testing.T) *WindowReconcile {
 	t.Helper()
 	r, _ := newWindowTestReconcile(t, &windowTestCI{})
-	r.ci = CopiedCIRecords{}
 	return r
 }
 
@@ -137,8 +136,8 @@ func TestTheWindowRecordsChecksFromIntakesRecord(t *testing.T) {
 			}
 			assertWindowCopyRow(t, ctx, pool, head.SHA, "ci-ok#101=failure", "failed=[ci-ok] passed=[] running=[]", false)
 
-			// The daemon still receives settlements, but their payload is no longer the
-			// window's evidence. Even a higher listener attempt must not replace the copy.
+			// A listener's checks settlement routed here is not the window's evidence: one with a
+			// higher generation leaves the row the copy wrote.
 			payload := fmt.Sprintf(`{"kind":"checks","repo":"acme/widgets","number":"7","sha":%q,"generation":999,"snapshot":"listener-only","check_runs":[{"name":"ci-ok","id":999,"conclusion":"success"}]}`, head.SHA)
 			if _, err := in.route(ctx, nil, &contracts.Envelope{Payload: payload}); err != nil {
 				t.Fatalf("route the listener's settlement: %v", err)
@@ -273,8 +272,8 @@ func storeOldWindowChecksRow(t *testing.T, ctx context.Context, pool *store.Pool
 	}
 }
 
-// The fixture is the stored view after window_facts_test.go's "a later commit status,
-// then an older one" case. Keep its JSON bytes, including null lists and empty identity fields.
+// The fixture is a checks row as the release before stores it: ci-ok's run passed and legacy's
+// commit status failed. Keep its JSON bytes, including null lists and empty identity fields.
 func TestAWindowRowWrittenByTheReleaseBeforeDecodes(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

@@ -160,7 +160,7 @@ type ciResultsCounts struct {
 // when it ended. With no GitHub App there is no reader, and it does nothing.
 //
 // It runs once in each pass, after the head pass, the prune of applied deliveries and the close
-// step, and before the pass reads its delivery settings (reconcileTimeline): its runs are each
+// step, and before the pass reads its delivery settings (runOnce): its runs are each
 // project's default repository's, which no delivery setting names, so it runs with or without
 // delivery settings, and ahead of every step a backlog can make long. Its bound is
 // ReconcileInterval/CIResultsShare on the pass's clock, or the end a test gives in its place
@@ -228,7 +228,7 @@ func (r *Reconcile) readCIResultsRuns(ctx context.Context, c *ciResultsCounts, u
 		}
 		return nil, ""
 	}
-	renames := r.ciResults.Renames()
+	renames := r.ciResults.renames
 	var repositories []ciResultsRepository
 	for _, repository := range namesNow(renames, defaults) {
 		projects, err := specresults.DefaultRepositoryProjects(ctx, r.pool, renames, repository)

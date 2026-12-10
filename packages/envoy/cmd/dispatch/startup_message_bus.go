@@ -85,8 +85,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 
 // dispatchStreamOptions are the options the Dispatch server's publisher connects with, the
 // stream's other owner (bus.ConnectOwningStream): its name, the settings table's lookup for NATS's
-// reach and nkey, and the deployment's replica count and byte limit from boot. Dispatch opens no
-// KV bucket at that count, so its client keeps none (bus.WithKeptBuckets). main and the tests
+// reach and nkey, and the deployment's replica count and byte limit from boot. main and the tests
 // that start Dispatch's stream both take them from here.
 func dispatchStreamOptions(boot bootConfig, env settingValues) []bus.ConnectOption {
 	return []bus.ConnectOption{

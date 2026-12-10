@@ -550,8 +550,6 @@
     "PROJECT_KEY_RULE": "constant",
     "PROJECT_NAME_MAX": "constant",
     "ParsedRoleToken": "type",
-    "PassCounts": "type",
-    "PassRecord": "type",
     "PersonSignInResp": "type",
     "PersonSignInRevokedResponse": "type",
     "PersonSignInsResponse": "type",

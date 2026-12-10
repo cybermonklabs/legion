@@ -2010,7 +2010,7 @@ and key. The component never creates that Secret and the Deployment does not wai
 SecretSync creates it at run time from Secret Manager, so the pod starts once the Secret exists.
 The key is never parsed here; Dispatch checks it at boot (an RSA private key, PKCS#1 or PKCS#8).
 `DispatchPermissions` grants the hub's Dispatch user no subject of `envoy_webhook_redelivery`, the
-NATS bucket of intake's webhook redelivery sweep: Dispatch opens no redelivery bucket
+NATS bucket of the webhook redelivery sweep of Envoy's webhook intake: Dispatch opens no redelivery bucket
 ([Permission sets](#permission-sets)). With either group unset, nothing renders and the app's pod
 template is unchanged.
 

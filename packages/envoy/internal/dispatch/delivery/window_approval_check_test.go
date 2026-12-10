@@ -208,7 +208,7 @@ func requireApprovalCheck(t *testing.T, step string, r *WindowReconcile, number 
 // recordApprovalSettlement applies intake's copied revision through the real consumer with the
 // deployment's approval check configured. The revision holds the required green checks and the
 // approval run, and its read point orders a changed conclusion of that same run.
-func recordApprovalSettlement(t *testing.T, ctx context.Context, pool *store.Pool, number int, head string, run uint64, conclusion string) {
+func recordApprovalSettlement(t *testing.T, ctx context.Context, pool *store.Pool, head string, run uint64, conclusion string) {
 	t.Helper()
 	rev := nextWindowCopyRevision(t, ctx, pool, windowChecks{SHA: head})
 	rev.Checks = slices.Clone(windowGreenRecord)
@@ -368,7 +368,7 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 		ctx := t.Context()
 		seedWindowHead(t, ctx, r.pool, "acme/widgets", 8, "main")
 		recordWindowPayload(t, ctx, r.pool, map[string]any{"kind": "pr", "action": "opened", "number": "8", "head_sha": "head-8", "base_ref": "main", "draft": "false"})
-		recordApprovalSettlement(t, ctx, r.pool, 8, "head-8", 801, "success")
+		recordApprovalSettlement(t, ctx, r.pool, "head-8", 801, "success")
 		pull := windowTestPull(8, "main")
 		pull["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}
 		pull["approvalCheck"] = approvalCheckAnswer("head-8", approvalCheckSuite(check.AppID, "head-8", approvalCheckRun(801, "success")))
@@ -405,7 +405,7 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 		r, fake := newApprovalCheckReconcile(t)
 		ctx := t.Context()
 		// No complete read has given the repository's rules yet, so the settlement asks no read.
-		recordApprovalSettlement(t, ctx, r.pool, 7, "head-7", 702, "success")
+		recordApprovalSettlement(t, ctx, r.pool, "head-7", 702, "success")
 		fake.mu.Lock()
 		fake.pulls = []map[string]any{answer(approvalCheckRun(701, "success"))}
 		fake.mu.Unlock()
@@ -439,7 +439,7 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 		record := func(run uint64) int {
 			t.Helper()
 			before := directReadsOf(fake)
-			recordApprovalSettlement(t, ctx, r.pool, 7, "head-7", run, "success")
+			recordApprovalSettlement(t, ctx, r.pool, "head-7", run, "success")
 			return before
 		}
 		refresh := func(step string, before, reads int) {
@@ -467,7 +467,7 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 		r, fake := newApprovalCheckReconcile(t)
 		ctx := t.Context()
 		// An unsettled copied revision holds run 701 in progress. Complete passes still read it.
-		recordApprovalSettlement(t, ctx, r.pool, 7, "head-7", 701, "")
+		recordApprovalSettlement(t, ctx, r.pool, "head-7", 701, "")
 		fake.mu.Lock()
 		fake.pulls = []map[string]any{answer(approvalCheckRun(701, ""))}
 		fake.mu.Unlock()
@@ -487,7 +487,7 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 		fake.pulls, fake.direct[7] = []map[string]any{done}, done
 		fake.mu.Unlock()
 		before := directReadsOf(fake)
-		recordApprovalSettlement(t, ctx, r.pool, 7, "head-7", 701, "success")
+		recordApprovalSettlement(t, ctx, r.pool, "head-7", 701, "success")
 		if err := r.Refresh(ctx); err != nil {
 			t.Fatalf("Refresh: %v", err)
 		}
@@ -513,7 +513,7 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 		// Another App's run 705 of the check's name settles at head-7. GitHub's filtered read
 		// answers the trusted App's run 701 alone, and the read answers 705.
 		before := directReadsOf(fake)
-		recordApprovalSettlement(t, ctx, r.pool, 7, "head-7", 705, "success")
+		recordApprovalSettlement(t, ctx, r.pool, "head-7", 705, "success")
 		if err := r.Refresh(ctx); err != nil {
 			t.Fatalf("the refresh after run 705's settlement: %v", err)
 		}
@@ -556,7 +556,7 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 		ctx := t.Context()
 		seedWindowHead(t, ctx, r.pool, "acme/widgets", 8, "main")
 		recordWindowPayload(t, ctx, r.pool, map[string]any{"kind": "pr", "action": "opened", "number": "8", "head_sha": "head-8", "base_ref": "main", "draft": "false"})
-		recordApprovalSettlement(t, ctx, r.pool, 8, "head-8", 801, "success")
+		recordApprovalSettlement(t, ctx, r.pool, "head-8", 801, "success")
 		only := func(conclusion string) map[string]any {
 			pull := windowTestPull(8, "main")
 			pull["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}
@@ -575,7 +575,7 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 
 		// Another App's run 805 of the check's name settles at head-8, and the read it asks answers it.
 		before := directReadsOf(fake)
-		recordApprovalSettlement(t, ctx, r.pool, 8, "head-8", 805, "success")
+		recordApprovalSettlement(t, ctx, r.pool, "head-8", 805, "success")
 		if err := r.Refresh(ctx); err != nil {
 			t.Fatalf("the refresh after run 805's settlement: %v", err)
 		}
@@ -624,7 +624,7 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 
 		// The trusted App posts run 702 at head-7, and it fails.
 		failed := answer(approvalCheckRun(702, "failure"))
-		recordApprovalSettlement(t, ctx, r.pool, 7, "head-7", 702, "failure")
+		recordApprovalSettlement(t, ctx, r.pool, "head-7", 702, "failure")
 		requireApprovalCheck(t, "after run 702's settlement, before any read", r, 7, nil, unread)
 
 		fake.mu.Lock()
@@ -674,7 +674,7 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 		ctx := t.Context()
 		seedWindowHead(t, ctx, r.pool, "acme/widgets", 8, "main")
 		recordWindowPayload(t, ctx, r.pool, map[string]any{"kind": "pr", "action": "opened", "number": "8", "head_sha": "head-8", "base_ref": "main", "draft": "false"})
-		recordApprovalSettlement(t, ctx, r.pool, 8, "head-8", 801, "success")
+		recordApprovalSettlement(t, ctx, r.pool, "head-8", 801, "success")
 		answer := func(conclusion string) map[string]any {
 			pull := windowTestPull(8, "main")
 			pull["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}
@@ -695,7 +695,7 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 		fake.mu.Lock()
 		fake.direct[8] = answer("failure")
 		fake.mu.Unlock()
-		recordApprovalSettlement(t, ctx, r.pool, 8, "head-8", 801, "failure")
+		recordApprovalSettlement(t, ctx, r.pool, "head-8", 801, "failure")
 		snapshot, p := approvalCheckPull(t, r, 8)
 		if ready := mergewindow.Ready(p, snapshot.RequiredChecks, snapshot.ApprovalCheck); ready.Ready {
 			t.Fatalf("after run 801's failure settled, before any read: #8 is %+v, ready on the success its run no longer holds", ready)

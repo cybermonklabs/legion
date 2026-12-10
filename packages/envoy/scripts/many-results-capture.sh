@@ -18,8 +18,8 @@
 #                    repo_projects row
 #   branch_commits   the rows of those repositories for each result's commit, each head and each
 #                    merge commit; commit_holds the rows for each result's commit and each head
-#   github_latency   timed GitHub REST reads (no token, no body kept), which the test's GitHub fake
-#                    answers each head at
+#   github_latency   timed GitHub REST reads (no token or body kept in the file), which the test's
+#                    GitHub fake answers each head at
 #
 # The file is production data: it is written with mode 400 under a umask of 077, and nothing from
 # it is committed or staged in a shared build input. The database read is one read-only

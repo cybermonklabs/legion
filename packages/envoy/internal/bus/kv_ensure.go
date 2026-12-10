@@ -90,9 +90,9 @@ func namedRequest(request string, err error) error {
 // until ctx ends or the guard passes.
 //
 // The error names the bucket's stream and the step that drew it:
-// `KV_envoy_webhook_redelivery STREAM.INFO: ...` for the lookup of the bucket, which this call
+// `KV_envoy_sessions STREAM.INFO: ...` for the lookup of the bucket, which this call
 // makes first and makes again while it waits a member out, and
-// `KV_envoy_webhook_redelivery create: ...` for the create. A name is the step and not the
+// `KV_envoy_sessions create: ...` for the create. A name is the step and not the
 // requests inside it, because which requests a send of the create makes depends on the answers it
 // draws (the comment on the create below lists them): a list of them would name requests the
 // server answered and leave out the one it did not (namedRequest). The read of a found bucket's

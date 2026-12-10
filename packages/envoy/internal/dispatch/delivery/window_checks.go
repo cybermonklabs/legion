@@ -161,11 +161,11 @@ func windowChecksOfCopy(copied CopiedHead) windowChecks {
 	for i, status := range copied.Statuses {
 		statuses[i] = windowStatus{Context: status.Context, State: status.State, CreatedAt: status.CreatedAt.UTC().Format(time.RFC3339Nano)}
 	}
-	return windowView(runs, 0, "", failed, cancelled, statuses)
+	return windowView(runs, 0, failed, cancelled, statuses)
 }
 
 // windowRunOfCopy classifies a completed run by the contract's conclusion classes, as the
-// listener's render.classify did. An incomplete run belongs to neither failure group.
+// listener's render.classify does. An incomplete run belongs to neither failure group.
 func windowRunOfCopy(check *CopiedCheck) (windowCheckRun, windowRunClass) {
 	run := windowCheckRun{Name: check.Name, ID: uint64(check.CheckRunID), Conclusion: check.Conclusion}
 	if check.Status != string(cievidence.RunCompleted) {
@@ -306,14 +306,15 @@ func applyWindowChecks(held windowChecks, known map[string]windowRun, in windowC
 	for _, run := range fence {
 		refs = append(refs, run.ref)
 	}
-	return windowView(refs, in.Generation, in.Snapshot,
+	return windowView(refs, in.Generation,
 		decided(kept(in.Failed.Checks, held.Failed.Checks), windowRunFailed),
 		decided(kept(in.Cancelled.Checks, held.Cancelled.Checks), windowRunCancelled),
 		mergeWindowStatuses(held.Statuses, in.Statuses, false))
 }
 
-// windowView is a reduced view: runs sorted by name, each group sorted and each name once.
-func windowView(runs []windowCheckRun, generation uint64, snapshot string, failed, cancelled []string, statuses []windowStatus) windowChecks {
+// windowView is a reduced view: runs sorted by name, each group sorted and each name once. Its
+// Snapshot is empty: no view of the copy has one.
+func windowView(runs []windowCheckRun, generation uint64, failed, cancelled []string, statuses []windowStatus) windowChecks {
 	slices.SortFunc(runs, func(a, b windowCheckRun) int {
 		switch {
 		case a.Name < b.Name:
@@ -331,7 +332,7 @@ func windowView(runs []windowCheckRun, generation uint64, snapshot string, faile
 		}
 		return windowCheckGroup{Count: len(names), Checks: names}
 	}
-	return windowChecks{Kind: "checks", CheckRuns: runs, Generation: generation, Snapshot: snapshot,
+	return windowChecks{Kind: "checks", CheckRuns: runs, Generation: generation,
 		Failed: set(failed), Cancelled: set(cancelled), Statuses: statuses}
 }
 
@@ -502,6 +503,14 @@ func recordWindowCopy(ctx context.Context, tx pgx.Tx, ci CIRecords, settledOnly 
 		}
 		return &in, nil
 	}
+}
+
+// recordArrivedWindowCopy is recordWindowCopy at a head's arrival at the window, a revision of it
+// applied to the copy (CIRevisions.recordWindowChecks) or a head row naming it
+// (recordHeadWindowChecks): it reads the server's copy, records only a settled revision, and marks
+// an existing row unread whenever it was written.
+func recordArrivedWindowCopy(ctx context.Context, tx pgx.Tx, repo string, number int, head CIHead) (*windowChecks, error) {
+	return recordWindowCopy(ctx, tx, CopiedCIRecords{}, true, nil, repo, number, head)
 }
 
 // runOf is s's run of the check named name, and whether s holds one.

@@ -25,8 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// These are independent expectations for the existing repair's bounds. The sweep
-// covers a rerun started on day 30, running 35 days, with a report kept 7 days.
+// The repair's bounds, written apart from the CIResults* constants so that a change of a constant
+// fails a test. The sweep covers a rerun started on day 30, running 35 days, with a report kept 7
+// days.
 const (
 	repairRetention     = 7 * 24 * time.Hour
 	repairRerunLimit    = 30 * 24 * time.Hour
@@ -45,9 +46,9 @@ type repairRequest struct {
 	limited     bool
 }
 
-// repairGitHub adds the original repair tests' windowed, multi-run listing to
-// delivery's App fixture. Reports, spec files, workflow, zip and storage reuse
-// ci_results_test.go and github_runs_test.go rather than a second report format.
+// repairGitHub adds a windowed, multi-run listing of CI-results runs to delivery's App fixture.
+// Reports, spec files, workflow, zip and storage reuse ci_results_test.go and github_runs_test.go
+// rather than a second report format.
 type repairGitHub struct {
 	mu       sync.Mutex
 	runs     map[int64]map[string]any
@@ -277,8 +278,8 @@ func (g *repairGitHub) pages(from int) int {
 	return count
 }
 
-// reads counts completed calls of the run-read endpoint, excluding a rate limit,
-// as the original repair's runsRead counter does. It counts actual HTTP requests.
+// reads counts the completed calls of the run-read endpoint, a rate-limited one apart: the HTTP
+// requests that read a run.
 func (g *repairGitHub) reads(from int) int {
 	count := 0
 	for _, request := range g.since(from) {

@@ -3070,7 +3070,7 @@ func (p publishPath) String() string {
 // failure. The listener's send and publish routes answer it 503 with Retry-After under a prefix of
 // its own that says the message was not sent and may be sent again later (cmd/listener's
 // writeBusUnavailable, contracts.MessageNotSentPrefix), not as a bus that did not answer, since the
-// bus was never asked, and its webhooks answer 503, which intake's redelivery sweep has GitHub
+// bus was never asked, and its webhooks answer 503, which the redelivery sweep of Envoy's webhook intake has GitHub
 // send again.
 var ErrSubjectNotDeployed = errors.New("nothing was sent: the deployed stream does not capture a topic this build stores")
 

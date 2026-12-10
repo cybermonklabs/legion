@@ -157,7 +157,7 @@ func TestEvaluatorPassCountsEachRequest(t *testing.T) {
 				// it refuses.
 				q2 := h.Commit(x.q, "q edits s again", map[string]string{"s.txt": "q2\n"})
 				h.Push(2, q2)
-				h.Settle(2, q2)
+				h.Settle(q2)
 				h.Approve(2, q2)
 				h.GitHub.RefuseWrites(http.MethodPost, http.StatusUnprocessableEntity, 1)
 			},

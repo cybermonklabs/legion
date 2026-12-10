@@ -65,7 +65,7 @@ func (redeliveredRepositories) ResolveRepository(resolved string) (workflow.Reso
 // GitHub sends a pull request opened on an issue's branch while the stream does not capture
 // GitHub's subjects, so Envoy's listener cannot store it and answers 503, which GitHub records as
 // a failed attempt and never retries on its own. Once the stream captures the subjects again,
-// GitHub redelivers the failed attempt, as intake's redelivery sweep asks it to: it re-sends the
+// GitHub redelivers the failed attempt, as the redelivery sweep of Envoy's webhook intake asks it to: it re-sends the
 // original body under the same delivery GUID, the listener stores it, and the daemon's consumer
 // applies it with the workflow's handler: the pull request is recorded on its issue, once, under
 // the delivery's fact id. The listener is the real binary; GitHub is a fake that keeps the App

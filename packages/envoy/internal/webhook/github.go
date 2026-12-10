@@ -60,7 +60,7 @@ const githubMaxBody = 25 << 20
 // budget (BodyBudget) before it is answered 503: half the 10 s GitHub waits for an answer, so a
 // delivery that gets room late still has the other half to be read and answered. A delivery that
 // would have got room between 5 s and GitHub's 10 s was served before the budget had a room wait
-// and is a 503 now. GitHub does not redeliver a failed delivery itself; intake's redelivery sweep
+// and is a 503 now. GitHub does not redeliver a failed delivery itself; the redelivery sweep of Envoy's webhook intake
 // asks again only for the App webhook's failed
 // deliveries, so a delivery from any other GitHub webhook is lost. It is a variable so a test can
 // shorten it.

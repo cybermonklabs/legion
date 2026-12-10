@@ -537,7 +537,7 @@ func KVWrite(bucket string) []string {
 // This set holds no other call on the bucket. A listener that keeps to the calls above needs no
 // other: bus.KeyValue offers no Watch, WatchAll, History, Keys or ListKeys (its doc,
 // internal/bus/kv.go), and none of its GetRevision (a direct get on the stream's bare subject),
-// WatchKeys, WatchFilteredKeys and ReadHistory (a consumer create) or GetFromLeader (a
+// WatchKeys and ReadHistory (a consumer create) or GetFromLeader (a
 // STREAM.MSG.GET with a request body) is among the calls above. So this set holds none of the
 // stream message get, consumer create and delete or flow-control replies KVWrite grants for every
 // bucket of bus.ListenerBuckets, and no direct get of a key outside the three families: every
@@ -706,7 +706,7 @@ func ReadRequestCalls() []string {
 // than the deployment's count, the server refuses its keeper's raise and it logs that the keeper
 // could not raise the bucket at each pass, until a listener whose grant holds the raise raises it.
 // The set holds no subject of the webhook redelivery bucket (bus.WebhookRedeliveryBucket), the
-// state of intake's redelivery sweep: envoy-dispatch opens no redelivery bucket, and its bus
+// state of the redelivery sweep of Envoy's webhook intake: envoy-dispatch opens no redelivery bucket, and its bus
 // client keeps none (bus.WithKeptBuckets).
 //
 // The CI revisions durable is cievidence.DispatchDurable on cievidence.RevisionsStream, which

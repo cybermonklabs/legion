@@ -34,7 +34,7 @@ type AppConfig struct {
 }
 
 // AppPerms mirrors the GitHub Apps permissions object. We surface only the
-// fields dispatch actually inspects; unknown perms round-trip via the JSON
+// fields dispatch inspects or asks an installation token for; unknown perms round-trip via the JSON
 // blob if callers re-serialize. GitHub's installation-permissions response uses
 // snake_case keys (confirmed directly against a real installation response,
 // e.g. `{"contents":"read","actions":"read","pull_requests":"read"}`) --
@@ -42,10 +42,9 @@ type AppConfig struct {
 // response and left the field permanently empty; nothing read it before
 // LEGION-567's delivery package needed a working Actions/Pull-requests check.
 //
-// Statuses is Commit statuses. A minted token's own permissions come in this shape too:
-// githubapp's unexported Client.token decodes them from the
-// access_tokens answer and keeps them beside the token, and
-// githubapp.Client.RepositoryTokenWithStatuses answers from them.
+// Statuses is Commit statuses, which no code inspects: the installation token's mint asks for it
+// at read (githubapp's readPermissions) and checks GitHub's answer against what it asked for as a
+// map of its own (githubapp's pastReads), not in this shape.
 type AppPerms struct {
 	Issues       string `json:"issues,omitempty"`
 	PullRequests string `json:"pull_requests,omitempty"`

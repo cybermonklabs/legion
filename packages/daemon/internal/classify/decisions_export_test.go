@@ -75,7 +75,7 @@ func TestPushesAreSpentOnceTheirMoveIsJudged(t *testing.T) {
 	}
 }
 
-// Intake's redelivery sweep can deliver a push up to three days late, after its head arrived and
+// The redelivery sweep of Envoy's webhook intake can deliver a push up to three days late, after its head arrived and
 // the branch moved on, under a delivery of its own. The push is the move's the record already
 // judged, and it changes nothing: not the moves made or the settlement that stands, and not the
 // pushes the record keeps, recorded once under its two heads. A push so old that the

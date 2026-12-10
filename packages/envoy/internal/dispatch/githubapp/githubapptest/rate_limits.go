@@ -23,9 +23,9 @@ func PassLimits(t testing.TB, database *store.Store) {
 // HoldLimits moves the end of each named scope's recorded rate limit (github_rate_limits.until),
 // or of every recorded limit when it names none, ahead past the database's clock, for a row that
 // reads a request made inside a limit a slow row may outlast before it gets there: GitHub's
-// minute where its answer names no wait, or a sweep's own doubled backoff. ahead is the row's
-// staged state for the database's clock, which judges the limit, and not a wait: the caller's
-// package names it and says why it outlasts any run of the package. The rows stay, strikes and
+// minute where its answer names no wait. ahead is the row's staged state for the database's
+// clock, which judges the limit, and not a wait: the caller's package names it and says why it
+// outlasts any run of the package. The rows stay, strikes and
 // all. A named scope with no recorded limit, or no recorded limit at all when none is named,
 // fails the test. The row reads the wait a limit was recorded with (RecordedWait) before this
 // moves its end.

@@ -34,7 +34,7 @@ func TestAnUnrecordedReplacementCannotHideStaleSuccess(t *testing.T) {
 					create trigger refuse_success_journal before insert or update on merge_window_verdicts
 					for each row execute function refuse_success_journal()`)
 			}
-			h.Settle(2, x.q, "ci-ok")
+			h.Settle(x.q, "ci-ok")
 			h.Pass()
 			unrecorded := requireLatestPublication(t, h, x.p, "success", freeTitle(1))
 			if unrecorded.ID <= first.ID {
@@ -44,7 +44,7 @@ func TestAnUnrecordedReplacementCannotHideStaleSuccess(t *testing.T) {
 				publicationSQL(t, h, `drop trigger refuse_success_journal on merge_window_verdicts; drop function refuse_success_journal()`)
 			}
 			h.Evaluator = replica(h.Evaluator)
-			h.Settle(2, x.q)
+			h.Settle(x.q)
 			h.Pass()
 			repaired := requireLatestPublication(t, h, x.p, "failure", "Held by #2")
 			if repaired.ID <= unrecorded.ID {
@@ -72,14 +72,14 @@ func TestALocallyRefusedReplacementKeepsTheConfirmedRun(t *testing.T) {
 	if err := limits.Record(t.Context(), githubapp.InstallationScope(1), time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	h.Settle(2, x.q, "ci-ok")
+	h.Settle(x.q, "ci-ok")
 	h.Pass()
 	if got := h.GitHub.Attempts(); got != before {
 		t.Fatalf("locally held replacement reached GitHub: %d -> %d", before, got)
 	}
 	requirePublicationAttempts(t, h, before)
 	publicationSQL(t, h, `delete from github_rate_limits`)
-	h.Settle(2, x.q)
+	h.Settle(x.q)
 	h.Pass()
 	latest := requireLatestPublication(t, h, x.p, "failure", "Held by #2")
 	if latest.ID != first.ID || h.GitHub.Attempts() != before {
@@ -131,7 +131,7 @@ func TestALostPublicationLeaseCannotOverwriteItsSuccessor(t *testing.T) {
 			publicationSQL(t, h, `select pg_advisory_lock(1280266064,hashtext('merge-window')); select pg_advisory_unlock(1280266064,hashtext('merge-window'))`)
 			h.Evaluator = replica(old)
 			h.Evaluator.GitHub = h.GitHubClient()
-			h.Settle(2, x.q, "ci-ok")
+			h.Settle(x.q, "ci-ok")
 			h.Pass()
 			successor := requireLatestPublication(t, h, x.p, "success", freeTitle(1))
 			unblock()
@@ -145,7 +145,7 @@ func TestALostPublicationLeaseCannotOverwriteItsSuccessor(t *testing.T) {
 			h.Clock.Advance(mergewindow.PassInterval)
 			h.Pass()
 			requireLatestPublication(t, h, x.p, "success", freeTitle(1))
-			h.Settle(2, x.q)
+			h.Settle(x.q)
 			h.Pass()
 			requireLatestPublication(t, h, x.p, "failure", "Held by #2")
 			requirePublicationAttempts(t, h, h.GitHub.Attempts())

@@ -255,11 +255,11 @@ func TestApprovalCarry(t *testing.T) {
 		x.Issue("ACME-1", "ACME", 2, "A")
 		x.Open(1, "ACME-1", same, "b1", "main")
 		x.Approve(1, same)
-		x.Settle(1, same)
+		x.Settle(same)
 		x.GitHub.SetCommitAccounts(resolved, "bill", "carol")
 		x.GitHub.SetCommitAccounts(secondMerge, "alice", "carol")
 		x.Push(1, composedHead)
-		x.Settle(1, composedHead)
+		x.Settle(composedHead)
 		at := time.Now().UTC().Add(time.Minute)
 		record := func(reviewer, commit, state string, id int64) {
 			x.GitHub.Edit(1, func(p *mergewindowtest.Pull) {
@@ -335,7 +335,7 @@ func TestApprovalCarry(t *testing.T) {
 		// reconstructed from GitHub, not guessed from Bill's latest standing opinion.
 		x.Open(1, "ACME-1", afterEdit, "b1", "main")
 		x.GitHub.SetCommitAccounts(resolved, "bill", "carol")
-		x.Settle(1, afterEdit)
+		x.Settle(afterEdit)
 		at := time.Now().UTC().Add(time.Minute)
 		x.GitHub.Edit(1, func(p *mergewindowtest.Pull) {
 			first := mergewindowtest.Review{Reviewer: "alice", Commit: same, WriteAccess: true, ID: 99, SubmittedAt: at, Dismissed: true}

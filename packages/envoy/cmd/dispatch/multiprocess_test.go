@@ -4069,7 +4069,7 @@ const (
 // by a table lock this test takes - which is the only way two processes' passes are made to
 // overlap on purpose rather than by luck.
 //
-// Four of the fourteen leases are observable here inside a window a test can wait out, and they
+// Four of the fifteen leases are observable here inside a window a test can wait out, and they
 // keep different rules once the hold lets go. block-index and search-term-stats are timer loops
 // whose first pass is immediate, and what this row holds them to is per period: at least one pass
 // across the two processes, and no period served twice.
@@ -4081,7 +4081,7 @@ const (
 // pglisten.Hub wake after its first LISTEN: the process that found the lease held retries (every
 // two seconds, its MinGap) until it runs a pass of its own, because the other's pass may have
 // read before whatever woke it, so after the release each process runs at least one pass and no
-// count is held to one. The other ten are not observable, and this row says so rather than
+// count is held to one. The other eleven are not observable, and this row says so rather than
 // pretending: refs-forms-store is a timer loop whose passes, on a database owing nothing, are
 // a read of each of its three live queues and a count of each, and one pass of its bootstrap queue,
 // which it then stops reading, so whether the two processes' passes meet is luck;
@@ -4103,6 +4103,10 @@ const (
 // milliseconds, so this window holds several of its periods, each served once;
 // server-processes' prune is one delete on server_processes, the table every process's heartbeat
 // writes every five seconds, so a lock that held the prune would hold the registry itself;
+// ci-head-backfill's pass runs on the prune's goroutine after the prune's pass, at each
+// process's start and every WindowReconcileInterval (5 min), and on a database whose results
+// reads enrolled no head it asks nothing and takes milliseconds, so whether the two processes'
+// passes meet is luck;
 // text-tree-fill's first pass is at each process's start, and on a database whose stored texts
 // already carry their trees it takes one candidate scan and ends done; and parent-status-fix is
 // taken only at a boot with DISPATCH_PARENT_STATUS_RULE on, which this row does not set
@@ -4194,6 +4198,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 		{"edit-notices", "a woken loop whose passes take milliseconds here, so its boot passes meet by luck"},
 		{"settlement-resumption", "its period is SettlementResumeInterval (1 min), so the window holds several periods, each served once"},
 		{"server-processes", "its pass is one delete on server_processes, which every process's heartbeat writes, so holding it would hold the heartbeats too"},
+		{"ci-head-backfill", "it runs on the registry prune's goroutine after the prune's pass, and on a database whose results reads enrolled no head its pass asks nothing and takes milliseconds, so whether the two processes' passes meet is luck"},
 		{"text-tree-fill", "its first pass is at each process's start, and on a database whose stored texts already carry their trees it takes one candidate scan and ends done"},
 		{"parent-status-fix", "it is taken only at a boot with DISPATCH_PARENT_STATUS_RULE on, which this row does not set; api.TestTheFixRunsOnceUnderItsLeaseBesideASecondProcess holds its lease"},
 	} {

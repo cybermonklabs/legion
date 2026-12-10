@@ -2377,19 +2377,6 @@ linters:
       - linters: [forbidigo]
         text: Dispatch reaches Envoy's bus only through the operations Envoy publishes, never through the bus client's raw NATS handles
         path: _test\.go$
-      # dispatch://INFRA-7179 deletes the window's cistore reads.
-      - path: ^internal/dispatch/delivery/window_checks\.go$ # cistore: dispatch://INFRA-7179
-        linters: [depguard]
-        text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'
-      - path: ^internal/dispatch/delivery/window_facts\.go$ # cistore: dispatch://INFRA-7179
-        linters: [depguard]
-        text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'
-      - path: ^internal/dispatch/delivery/window_reconcile\.go$ # cistore: dispatch://INFRA-7179
-        linters: [depguard]
-        text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'
-      - path: ^internal/dispatch/mergewindow/mergewindowtest/harness\.go$ # cistore: dispatch://INFRA-7179
-        linters: [depguard]
-        text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'
       # dispatch://INFRA-7347 sends role intents through Envoy's role send and moves the
       # subscriber route onto the filtered queries.
       - path: ^cmd/dispatch/boot_config\.go$ # roles: dispatch://INFRA-7347

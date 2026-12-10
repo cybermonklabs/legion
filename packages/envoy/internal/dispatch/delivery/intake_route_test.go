@@ -588,8 +588,8 @@ func TestTheIntakeRecordsWindowFacts(t *testing.T) {
 }
 
 // The route records reviews and merge groups of window repositories without claiming a delivery
-// fact. The copy consumer records checks independently of the checks envelope, which the route
-// ignores. With no window repositories it records none of these facts.
+// fact. It ignores the checks envelope: only the copy consumer writes the window's checks, so the
+// facts row names no checks. With no window repositories it records none of these facts.
 func TestTheRouteRecordsWindowFacts(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -600,20 +600,13 @@ func TestTheRouteRecordsWindowFacts(t *testing.T) {
 			`{"kind":"checks","repo":"acme/widgets","number":"7","sha":"h1","failed":{"checks":["ci-ok"]}}`,
 			`{"kind":"merge_group","action":"checks_requested","repo":"acme/widgets","head_sha":"group","head_ref":"queue","base_sha":"base"}`,
 		} {
-			if repos != nil && strings.Contains(payload, `"kind":"checks"`) {
-				if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{Repo: "acme/widgets", Number: 7,
-					HeadSHA: "h1", HeadRef: "feature", BaseRef: "main", State: "open", windowRepo: "acme/widgets"}); err != nil {
-					t.Fatal(err)
-				}
-				recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 1, []windowSettledRun{{"ci-ok", 1, "failure"}}))
-			}
 			if handled, err := in.route(ctx, nil, &contracts.Envelope{Payload: payload}); err != nil || handled {
 				t.Fatalf("route(%s) with window repositories %v = %t, %v; want not handled and no error", payload, repos, handled, err)
 			}
 		}
 		want := ""
 		if repos != nil {
-			want = "facts head=h1 draft=<nil> queued=false request=<nil> failed=[ci-ok] checks=h1 stack=/:<nil>/<nil> unread=[state]\ngroup group queue base\nreview alice 12 APPROVED h1"
+			want = "facts head=h1 draft=<nil> queued=false request=<nil> failed=[] checks= stack=/:<nil>/<nil> unread=[state]\ngroup group queue base\nreview alice 12 APPROVED h1"
 		}
 		if got := windowRows(t, ctx, pool); got != want {
 			t.Fatalf("the window's rows with window repositories %v:\n%s\nwant\n%s", repos, got, want)

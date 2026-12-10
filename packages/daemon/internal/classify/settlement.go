@@ -32,7 +32,7 @@ const (
 // head than the recorded one is applied to the fence the pull request remembers for that head, or
 // to an empty one. A check still running is in no settlement at all - the listener settles a
 // commit only once every check it has seen there is terminal - so it is no verdict rather than a
-// failure. A check_run delivery the listener lost reaches it again when the webhook intake's sweep
+// failure. A check_run delivery the listener lost reaches it again when the sweep of Envoy's webhook intake
 // asks GitHub to redeliver each delivery GitHub recorded as failed, or with the check's next run.
 // The listener attributes a check_run with no pull_requests only by its check suite's
 // refs/pull/<n>/head branch. Nothing on the Go path corrects the rest: a deleted check's failure

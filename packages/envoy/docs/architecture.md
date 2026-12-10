@@ -524,7 +524,7 @@ at most its own body. A delivery whose next bytes do not fit waits for room at m
 room wait, in all: Slack 1 s, GitHub 5 s. It is then answered `503` with
 `Retry-After: 1`, the listener logs `webhook body refused path=<route> ...`, and
 `envoy_webhook_body_refused_total{path}` counts it. Slack retries a failed event nearly at once,
-then after one minute and after five. GitHub does not redeliver: intake's redelivery sweep asks
+then after one minute and after five. GitHub does not redeliver: the redelivery sweep of Envoy's webhook intake asks
 again only for the GitHub App webhook's failed deliveries, so a delivery from any other GitHub
 webhook is lost.
 

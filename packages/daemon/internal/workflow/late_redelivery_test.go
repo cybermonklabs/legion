@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Intake's redelivery sweep asks GitHub for a failed delivery again for up to 72 hours, so a
+// The redelivery sweep of Envoy's webhook intake asks GitHub for a failed delivery again for up to 72 hours, so a
 // webhook can reach the daemon that long after the events that followed it. A redelivery of a
 // delivery the daemon applied carries that delivery's id and is dropped as a duplicate; the tests
 // here apply a late event whose newer state came from another delivery, or from the daemon's own

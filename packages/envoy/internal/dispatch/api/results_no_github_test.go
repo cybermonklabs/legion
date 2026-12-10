@@ -19,7 +19,7 @@ import (
 // pass from the copy, and GitHub counts no request during it.
 func TestAResultsReadSendsGitHubNoRequest(t *testing.T) {
 	t.Parallel()
-	rig := newCIRecordRig(t, func(*testServerOptions) {})
+	rig := newCIRecordRig(t)
 	for index, route := range []string{"/api/v1/issues/{key}/results", "/api/v2/issues/{key}/checks"} {
 		t.Run(route, func(t *testing.T) {
 			issue := rig.issue(t, "A results read on "+route)

@@ -613,7 +613,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 	}{
 		{"listener", natsgrant.Listener("m"), "", []string{"_INBOX.>"}},
 		{"listener host", natsgrant.ListenerHost("m"), "", []string{"_INBOX.>"}},
-		// Dispatch's CI revisions reader has moved under the root (DispatchCIRevisionsInbox), and
+		// Dispatch's CI revisions reader is under the root (DispatchCIRevisionsInbox), and
 		// outsideTheRoot passes its subscribe; the row names no prefix, since the grant's role lanes
 		// carry queue groups, which subscribes does not model, and
 		// TestDispatchsGrantBindsTheCIRevisionsDurable holds the grant to that prefix on a server.
@@ -1279,11 +1279,8 @@ func TestNoGrantSubscribesAKeySubject(t *testing.T) {
 // stream every head's subject, interest retention, file storage, DiscardNew, no age limit, a
 // two-minute duplicate window and a finite byte limit; the durable explicit acknowledgement on every
 // head's subject, a two-minute acknowledgement wait and no redelivery limit; one replica, all the
-// test's one server holds. It is an interim fixture of that declaration, the values
-// internal/dispatch/delivery's declaredCIRevisions holds, not a second source: the table's one
-// source, topology.Declared() of github.com/sjawhar/envoy/topology, is not on this change's base,
-// and whichever of this change and that package merges second replaces both helpers with it and
-// removes these values.
+// test's one server holds. It is a fixture of that declaration, the values
+// internal/dispatch/delivery's declaredCIRevisions holds too.
 func declaredCIRevisions() (natsgo.StreamConfig, natsgo.ConsumerConfig) {
 	return natsgo.StreamConfig{
 		Name:       cievidence.RevisionsStream,

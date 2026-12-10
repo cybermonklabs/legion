@@ -61,7 +61,7 @@ const (
 	// deliveryCreate is the delivery durable's filtered consumer create, the permission the
 	// negative control removes.
 	deliveryCreate = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events.>"
-	// webhookRedeliveryPut is the put of a key of the redelivery bucket, intake's sweep's state,
+	// webhookRedeliveryPut is the put of a key of the redelivery bucket, the state of the sweep of Envoy's webhook intake,
 	// that requireWebhookRedeliveryRefused sends as Dispatch's own user.
 	webhookRedeliveryPut = "$KV." + bus.WebhookRedeliveryBucket + ".cursor"
 )
@@ -145,9 +145,8 @@ func TestDispatchPermissionsOnRealServers(t *testing.T) {
 				requireConsumerPushBound(t, live.js, bus.DispatchJobDurable)
 				requireConsumerPushBound(t, live.js, bus.DispatchLegionStateDurable)
 				want := strings.TrimSuffix(deliveryCreate, ">") + "notifications.github.>"
-				refused := [][]string{{"Publish", want}}
 				for _, violation := range violationsOnceLogged(t, live.server, want) {
-					require.Contains(t, refused, violation[1:], "the server refused something else: %s", violation[0])
+					require.Equal(t, []string{"Publish", want}, violation[1:], "the server refused something else: %s", violation[0])
 				}
 				require.Contains(t, live.process.Output.String(), "dispatch delivery: create NATS consumer")
 			})

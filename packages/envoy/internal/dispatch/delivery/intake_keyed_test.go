@@ -233,8 +233,8 @@ func TestAPullRequestHeldOnGitHubHoldsBackOnlyItsOwnMessages(t *testing.T) {
 // With the merge window off, every subject but a pull request's own, a workflow run's and a push
 // of a branch's is acknowledged on its subject alone, with no decode: a comment, a mention, a
 // review and the checks of a pull request, a merge group, an issue, a push of a tag and a job
-// event. The pull request's own message is decoded, once. (A window repository's review, checks
-// and merge group are decoded: TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames.)
+// event. The pull request's own message is decoded, once. (A window repository's review and merge
+// group are decoded: TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames.)
 func TestSubjectsTheIntakeDoesNotWantAreAcknowledgedWithoutADecode(t *testing.T) {
 	// Not parallel: the row replaces the package variable decodeEnvelope, which every intake in
 	// the process decodes with, so another test's intake would count in decodes.
@@ -1071,12 +1071,13 @@ func intakeKeyWithoutWindow(msg *natsgo.Msg) (string, *contracts.Envelope, bool)
 // envelope or a payload that does not decode, or a payload with no repo -- is wanted, since it
 // cannot be judged, and a pull request or a workflow run is keyed as it was keyed before the rule.
 // A push of a branch is wanted under its subject's repository, whether or not its envelope
-// decodes, and a push of a tag is not wanted at all. A pull request's review and checks are keyed
-// with the pull request, for a repository of the merge window's alone, and a merge group by its
-// repository, for a repository of the merge window's or of a merge-group cancel entry's
+// decodes, and a push of a tag is not wanted at all. A pull request's review is keyed with the
+// pull request, for a repository of the merge window's alone, and a merge group by its repository,
+// for a repository of the merge window's or of a merge-group cancel entry's
 // (TestMergeGroupCancelIntake holds the latter; no row here names a cancel entry): with the window
 // off, or for another repository, those subjects are not wanted, and hold none of the intake's
-// in-flight slots. A mention is not wanted.
+// in-flight slots. A pull request's checks settlement is not wanted, the window on or off, since
+// the window reads checks from Dispatch's copy of intake's record; nor is a mention.
 func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1181,11 +1182,7 @@ func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T
 			subject: "notifications.github.cybermonklabs.legion.pr.42.review", payload: prPayload,
 			key: "pr cybermonklabs/legion#42", wanted: true, envelope: true,
 		},
-		{
-			name:    "the checks of a pull request",
-			subject: "notifications.github.cybermonklabs.legion.pr.42.checks", payload: prPayload,
-			key: "pr cybermonklabs/legion#42", wanted: true, envelope: true,
-		},
+		{name: "the checks of a pull request", subject: "notifications.github.cybermonklabs.legion.pr.42.checks", payload: prPayload},
 		{name: "the review under the repository's former name", subject: "notifications.github.sjawhar.legion.pr.42.review", payload: prPayload},
 		{name: "a mention on a pull request", subject: "notifications.github.cybermonklabs.legion.pr.42.mention", payload: prPayload},
 		{

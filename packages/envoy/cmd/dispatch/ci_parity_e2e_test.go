@@ -43,11 +43,8 @@ import (
 // retention, so a revision stays until each of its consumers acknowledges it, file storage,
 // DiscardNew, no age limit, a two-minute duplicate window and a finite byte limit; the durable
 // explicit acknowledgement on every head's subject, a two-minute acknowledgement wait and no
-// redelivery limit; one replica, all the test's one server holds. It is the interim copy of that
-// declaration, the values internal/dispatch/delivery's and natsgrant's declaredCIRevisions hold, not
-// a second source: the table's one source, topology.Declared() of github.com/sjawhar/envoy/topology,
-// is not on this change's base, and the second of INFRA-7399 and INFRA-8492 to merge replaces this
-// copy with topology.Declared() and removes these values.
+// redelivery limit; one replica, all the test's one server holds. It is a copy of that
+// declaration, the values internal/dispatch/delivery's and natsgrant's declaredCIRevisions hold.
 func declaredCIRevisions() (natsgo.StreamConfig, natsgo.ConsumerConfig) {
 	return natsgo.StreamConfig{
 		Name:       cievidence.RevisionsStream,
@@ -275,7 +272,7 @@ func startRevisionsRig(t *testing.T, replacements ...string) *revisionsRig {
 // dispatchGrant is Dispatch's grant (natsgrant.Dispatch) as a user of the test server holds it, with
 // the reader's three calls on each of replacements beside those on its own durable: the info its
 // bind reads, the pull and the acknowledgements. The grant of the fixed consumer-name mode names
-// dispatch-ci-revisions alone, and this base has no grant of the fresh mode's generations, whose
+// dispatch-ci-revisions alone, and natsgrant.Dispatch grants no generation of the fresh mode, whose
 // names a replacement would take, so the rebind row grants the one replacement it makes here.
 func dispatchGrant(replacements ...string) testnats.Grant {
 	permissions := natsgrant.Dispatch(revisionsMachine)

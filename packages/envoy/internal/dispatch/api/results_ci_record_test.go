@@ -2,7 +2,7 @@
 // Dispatch's copy of intake's CI record alone, and GitHub is sent no request for it. A run the
 // copy holds decides the check, with the App slug, the completion time, the URL and the output the
 // copy holds of it; a head the copy holds no revision of is unread for the case read_failed, and
-// the read enrolls it for the copy's backfill and sends no read request of its own; a check with
+// the read enrolls it for the copy's backfill; a check with
 // no run at a head is absent only where the copy's record of that head is complete; a run intake
 // holds unresolved derives no result; and a merged head of any age is answered from the copy. The
 // copy is seeded as intake's consumer writes it (delivery.ApplyCIHeadRevision, writeCIRevision).
@@ -18,15 +18,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go/jetstream"
-
-	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // ciRecordRepo is the repository every pull request of these tests is in, and ciRecordProject the
@@ -129,15 +125,14 @@ type ciRecordRig struct {
 	github   *ciRecordGitHub
 }
 
-// newCIRecordRig is a ciRecordRig on the options configure leaves.
-func newCIRecordRig(t *testing.T, configure func(*testServerOptions)) ciRecordRig {
+// newCIRecordRig is a ciRecordRig.
+func newCIRecordRig(t *testing.T) ciRecordRig {
 	t.Helper()
 	github := &ciRecordGitHub{}
 	options := testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: fixtureAppPEM(t)},
 		githubAPIBase: githubtest.Server(t, githubtest.Spec{Record: github.record, Handle: github.handle}),
 	}
-	configure(&options)
 	handler, database, _, served := newRegisteredTestServer(t, options)
 	issueInRepository(t, handler, ciRecordProject, ciRecordRepo, "The record rig's project")
 	return ciRecordRig{handler: handler, database: database, served: served, github: github}
@@ -161,13 +156,6 @@ func (r ciRecordRig) read(t *testing.T, issue string) model.CheckBlock {
 	return check
 }
 
-// settle waits for the server's background work (awaitBackgroundWrites), which holds each read's
-// enrollment of a head the copy lacks.
-func (r ciRecordRig) settle(t *testing.T) {
-	t.Helper()
-	awaitBackgroundWrites(t, r.served)
-}
-
 // TestACICheckResultIsReadFromIntakesRecord: R3. The copy holds two runs of c1's ci_check at the
 // issue's open head: a failure, and a success of a higher check-run id by another App, completed at
 // a moment of its own, at a URL of its own, with an output title and a summary of 2,500 runes. The
@@ -177,7 +165,7 @@ func (r ciRecordRig) settle(t *testing.T) {
 // sent no request.
 func TestACICheckResultIsReadFromIntakesRecord(t *testing.T) {
 	t.Parallel()
-	rig := newCIRecordRig(t, func(*testServerOptions) {})
+	rig := newCIRecordRig(t)
 	issue := rig.issue(t, "A check CI proves read from intake's record")
 	writeHead(t, rig.database, ciRecordRepo, 7, headCommit, "open", issue)
 	completed := time.Date(2026, time.December, 3, 4, 5, 6, 0, time.UTC)
@@ -213,7 +201,7 @@ func TestACICheckResultIsReadFromIntakesRecord(t *testing.T) {
 // not stand. GitHub is sent no request.
 func TestAFailingRunInIntakesRecordShowsAsFailed(t *testing.T) {
 	t.Parallel()
-	rig := newCIRecordRig(t, func(*testServerOptions) {})
+	rig := newCIRecordRig(t)
 	issue := rig.issue(t, "A failing run in intake's record")
 	writeHead(t, rig.database, ciRecordRepo, 7, headCommit, "open", issue)
 	writeCIRecord(t, rig.database, ciRecordRepo, headCommit, completedRun(51, ciCheckRun, "failure"))
@@ -224,49 +212,6 @@ func TestAFailingRunInIntakesRecordShowsAsFailed(t *testing.T) {
 	if check.PassStands.Answer != model.PassStandsNo {
 		t.Fatalf("c1 pass_stands = %+v, want no", check.PassStands)
 	}
-}
-
-// newCIStore is the CI store a test makes as the listener makes it (the server makes none), on a
-// NATS server of the test's own: the bucket a read request of intake's contract would go to
-// (cievidence.Ask).
-func newCIStore(t *testing.T) jetstream.KeyValue {
-	t.Helper()
-	_, url := testnats.Start(t)
-	intake := testnats.Connect(t, url)
-	t.Cleanup(intake.Close)
-	js, err := jetstream.New(intake, testnats.RequestTimeout(t))
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
-	bucket, err := js.CreateKeyValue(testnats.Context(t), jetstream.KeyValueConfig{Bucket: cievidence.BucketName, History: 1, Storage: jetstream.FileStorage})
-	if err != nil {
-		t.Fatalf("make the CI store %s: %v", cievidence.BucketName, err)
-	}
-	return bucket
-}
-
-// readRequestsIn is the keys of the CI store under ci.ask., one for each read request it holds.
-func readRequestsIn(t *testing.T, bucket jetstream.KeyValue) []string {
-	t.Helper()
-	keys, err := bucket.ListKeysFiltered(testnats.Context(t), "ci.ask.>")
-	if err != nil {
-		t.Fatalf("list the keys of the CI store: %v", err)
-	}
-	var asked []string
-	for key := range keys.Keys() {
-		asked = append(asked, key)
-	}
-	return asked
-}
-
-// enrolledHeads is the rows of ci_heads naming repo@sha, and how many of them hold a revision.
-func enrolledHeads(t *testing.T, database *store.Store, repo, sha string) (rows, revised int) {
-	t.Helper()
-	if err := database.Pool.QueryRow(context.Background(),
-		`select count(*), count(revision) from ci_heads where repo = $1 and head_sha = $2`, repo, sha).Scan(&rows, &revised); err != nil {
-		t.Fatalf("read the rows of ci_heads naming %s@%s: %v", repo, sha, err)
-	}
-	return rows, revised
 }
 
 // wantUnreadForTheCopy fails unless check, c1, is unread for the case read_failed at headCommit in
@@ -289,52 +234,16 @@ func wantUnreadForTheCopy(t *testing.T, what string, check model.CheckBlock) {
 // backfill asks intake for it.
 func TestAHeadIntakeDoesNotHoldIsUnreadAndEnrolledForTheBackfill(t *testing.T) {
 	t.Parallel()
-	rig := newCIRecordRig(t, func(*testServerOptions) {})
+	rig := newCIRecordRig(t)
 	issue := rig.issue(t, "A head intake does not hold")
 	writeHead(t, rig.database, ciRecordRepo, 7, headCommit, "open", issue)
 
 	for read := 1; read <= 3; read++ {
 		what := fmt.Sprintf("read %d of a head the copy holds no revision of", read)
 		wantUnreadForTheCopy(t, what, rig.read(t, issue))
-		rig.settle(t)
-		if rows, revised := enrolledHeads(t, rig.database, ciRecordRepo, headCommit); rows != 1 || revised != 0 {
+		if rows, revised := ciHeadsNamed(t, rig.served, headCommit); rows != 1 || revised != 0 {
 			t.Fatalf("after %s, ci_heads holds %d rows naming %s@%s, %d with a revision; want one row with no revision",
 				what, rows, ciRecordRepo, headCommit, revised)
-		}
-	}
-}
-
-// TestAResultsReadSendsNoReadRequestOfItsOwn: R3. Beside a CI store made as the listener makes it,
-// three issues each have an open head the copy holds no revision of, and each issue's results are
-// read four times. Every read answers c1 unread for the case read_failed and enrolls its head for
-// the copy's backfill, and the CI store holds no read request: the backfill alone asks intake, so
-// the results read puts no key under ci.ask.
-func TestAResultsReadSendsNoReadRequestOfItsOwn(t *testing.T) {
-	t.Parallel()
-	bucket := newCIStore(t)
-	rig := newCIRecordRig(t, func(*testServerOptions) {})
-	heads := map[string]string{}
-	for n, sha := range []string{headCommit, strings.Repeat("b", 40), strings.Repeat("c", 40)} {
-		issue := rig.issue(t, fmt.Sprintf("Unread head %d", n+1))
-		writeHead(t, rig.database, ciRecordRepo, 7+n, sha, "open", issue)
-		heads[issue] = sha
-	}
-
-	for read := 1; read <= 4; read++ {
-		for issue, sha := range heads {
-			check := rig.read(t, issue)
-			if check.CI == nil || check.CI.State != model.CIStateUnread || check.CI.Commit != sha {
-				t.Fatalf("read %d of %s: c1's ci = %+v, want unread at %s", read, issue, check.CI, sha)
-			}
-		}
-	}
-	rig.settle(t)
-	if asked := readRequestsIn(t, bucket); len(asked) != 0 {
-		t.Fatalf("the CI store holds the read requests %q after the results reads, want none: the backfill alone asks intake", asked)
-	}
-	for _, sha := range heads {
-		if rows, revised := enrolledHeads(t, rig.database, ciRecordRepo, sha); rows != 1 || revised != 0 {
-			t.Fatalf("ci_heads holds %d rows naming %s@%s, %d with a revision; want one row with no revision", rows, ciRecordRepo, sha, revised)
 		}
 	}
 }
@@ -346,7 +255,7 @@ func TestAResultsReadSendsNoReadRequestOfItsOwn(t *testing.T) {
 // GitHub a request.
 func TestAnIncompleteRecordShowsNoAbsentRun(t *testing.T) {
 	t.Parallel()
-	rig := newCIRecordRig(t, func(*testServerOptions) {})
+	rig := newCIRecordRig(t)
 	incomplete := rig.issue(t, "An incomplete record")
 	writeHead(t, rig.database, ciRecordRepo, 7, headCommit, "open", incomplete)
 	rev := ciRecordOf(ciRecordRepo, headCommit, completedRun(61, "lint", "success"))
@@ -372,7 +281,7 @@ func TestAnIncompleteRecordShowsNoAbsentRun(t *testing.T) {
 // Once a later revision holds the run resolved, the read answers its pass.
 func TestAnUnresolvedRunInIntakesRecordDerivesNoResult(t *testing.T) {
 	t.Parallel()
-	rig := newCIRecordRig(t, func(*testServerOptions) {})
+	rig := newCIRecordRig(t)
 	issue := rig.issue(t, "An unresolved run in intake's record")
 	writeHead(t, rig.database, ciRecordRepo, 7, headCommit, "open", issue)
 	unresolved := completedRun(81, ciCheckRun, "success")
@@ -392,7 +301,7 @@ func TestAnUnresolvedRunInIntakesRecordDerivesNoResult(t *testing.T) {
 // sent no request.
 func TestAMergedHeadOlderThanSevenDaysIsAnsweredFromTheCopy(t *testing.T) {
 	t.Parallel()
-	rig := newCIRecordRig(t, func(*testServerOptions) {})
+	rig := newCIRecordRig(t)
 	issue := rig.issue(t, "A merged head 30 days old")
 	month := time.Now().UTC().Add(-30 * 24 * time.Hour)
 	writeHead(t, rig.database, ciRecordRepo, 9, headCommit, "merged", issue)

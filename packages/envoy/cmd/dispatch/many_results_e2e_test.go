@@ -72,8 +72,9 @@ const manyResultsCommandBound = 90 * time.Second
 const manyResultsOutputLines = 200
 
 // TestAResultsReadOfAnIssueWithManyResultsAnswersWithinTheDeadline reads the capture
-// DISPATCH_MANY_RESULTS_FIXTURE names, and fails on one below the floors (7 checks, 2,271 recorded
-// results at 1,109 distinct commits), naming each floor it missed. The server, this checkout's
+// DISPATCH_MANY_RESULTS_FIXTURE names, and fails on one below the floors (manyResultsChecksFloor
+// checks, manyResultsResultsFloor recorded results at manyResultsCommitsFloor distinct commits),
+// naming each floor it missed. The server, this checkout's
 // build or the one DISPATCH_MANY_RESULTS_BINARY names, migrates an empty database of its own and
 // stops; the test restores the capture into it
 // (restore) and, for this checkout's build, seeds the copy of intake's record with each head
@@ -81,8 +82,8 @@ const manyResultsOutputLines = 200
 // it reads the rename pairs once, at its start. `dispatch results --issue <key>`, and the same
 // read at the commit of the newest result, each exit 0 within the command's deadline. Each read
 // logs its time and the bytes it printed, the server's line of it and what the GitHub stand-in
-// served while it ran. The delivery reconcile's interval is a day, so no pass of it runs beside
-// the reads.
+// served while it ran. The delivery reconcile's interval is a day and its first pass falls at a
+// random moment within that day, so a pass beside the reads is unlikely.
 //
 // Not parallel: it times two reads against a deadline, which another test's load would stretch.
 func TestAResultsReadOfAnIssueWithManyResultsAnswersWithinTheDeadline(t *testing.T) {
@@ -283,8 +284,8 @@ func readManyResultsCapture(t *testing.T, file string) *manyResultsCapture {
 		}
 	}
 	if len(missed) > 0 {
-		t.Fatalf("%s holds %s: a smaller capture proves nothing of a read of an issue with 7 checks and 2,271 recorded results at 1,109 commits; capture an issue at least that large with scripts/many-results-capture.sh",
-			file, strings.Join(missed, "; "))
+		t.Fatalf("%s holds %s: a smaller capture proves nothing of a read of an issue with %d checks and %d recorded results at %d commits; capture an issue at least that large with scripts/many-results-capture.sh",
+			file, strings.Join(missed, "; "), manyResultsChecksFloor, manyResultsResultsFloor, manyResultsCommitsFloor)
 	}
 
 	seconds := map[string][]float64{}

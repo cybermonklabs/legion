@@ -401,7 +401,7 @@ func TestResolveBootConfigRefusesRemovedSettings(t *testing.T) {
 	}
 }
 
-// A deployment that still sets DISPATCH_VERDICT_APP_ID or DISPATCH_REVIEWER_APP_ID starts: the
+// A deployment that sets DISPATCH_VERDICT_APP_ID or DISPATCH_REVIEWER_APP_ID starts: the
 // server reads neither for anything, so a value that is no App id starts as well as one that is,
 // and the start logs one line for each that is set, naming it and saying it is no longer read.
 func TestABootThatSetsARetiredAppIDStartsAndLogsIt(t *testing.T) {
@@ -420,7 +420,7 @@ func TestABootThatSetsARetiredAppIDStartsAndLogsIt(t *testing.T) {
 	}
 }
 
-// intakeSweepBucket is the bucket intake's sweep of the App webhook's failed deliveries keeps its
+// intakeSweepBucket is the bucket the sweep of Envoy's webhook intake over the App webhook's failed deliveries keeps its
 // cursor and records in, which Dispatch neither opens nor writes.
 const intakeSweepBucket = "envoy_webhook_redelivery"
 
@@ -576,8 +576,8 @@ func lastSequence(t *testing.T, js natsgo.JetStreamContext, bucket string) uint6
 // installation:<id>, and the GraphQL scopes graphql and graphql:installation:<id>. The real
 // binary, with NATS, the delivery settings and a GitHub that answers every request signed with the
 // App's JWT with a secondary limit (403, Retry-After 60), runs for one delivery reconcile
-// interval, whose pass meets that limit and records it under app. A row under any other scope,
-// such as the redelivery sweep's own backoff, redelivery, fails the test, naming the scope.
+// interval, whose pass meets that limit and records it under app. A row under any other scope
+// fails the test, naming the scope.
 func TestNoCallerHoldsTheRedeliveryScope(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

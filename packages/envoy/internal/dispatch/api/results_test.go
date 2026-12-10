@@ -3740,17 +3740,18 @@ func ciRunURL(id int64) string {
 	return fmt.Sprintf("https://github.com/acme/widgets/runs/%d", id)
 }
 
-// ciHeadsNamed is how many rows of ci_heads name sha, once served has ended the background work
-// its reads started (awaitBackgroundWrites), the enrollment of each head the copy holds no
-// revision of among it: a read that reads no head at sha enrolls none there.
-func ciHeadsNamed(t *testing.T, served *server, sha string) int {
+// ciHeadsNamed is the rows of ci_heads naming sha, and how many of them hold a revision, once
+// served has ended the background work its reads started (awaitBackgroundWrites), the enrollment
+// of each head the copy holds no revision of among it: a read that reads no head at sha enrolls
+// none there.
+func ciHeadsNamed(t *testing.T, served *server, sha string) (rows, revised int) {
 	t.Helper()
 	awaitBackgroundWrites(t, served)
-	var rows int
-	if err := served.deps.Store.Pool.QueryRow(context.Background(), `select count(*) from ci_heads where head_sha = $1`, sha).Scan(&rows); err != nil {
+	if err := served.deps.Store.Pool.QueryRow(context.Background(),
+		`select count(*), count(revision) from ci_heads where head_sha = $1`, sha).Scan(&rows, &revised); err != nil {
 		t.Fatalf("count the rows of ci_heads naming %s: %v", sha, err)
 	}
-	return rows
+	return rows, revised
 }
 
 // issueOfProject is a further issue of project with verification as its Verification document.
@@ -3973,7 +3974,7 @@ func TestCIResultReadsAPaddedCICheckAsTheRunItNames(t *testing.T) {
 		t.Fatalf("c1 with a blank ci_check reads ci_check %q, ci %+v and results %+v, want it as written and an ordinary check with none",
 			check.CICheck, check.CI, check.Results)
 	}
-	if enrolled := ciHeadsNamed(t, served, newHeadCommit); enrolled != 0 {
+	if enrolled, _ := ciHeadsNamed(t, served, newHeadCommit); enrolled != 0 {
 		t.Fatalf("a check with a blank ci_check enrolled %s %d times, want never: it reads no head", newHeadCommit, enrolled)
 	}
 }
@@ -4005,9 +4006,9 @@ func TestCIResultIsReadAtTheOpenHeadOverAnOlderMergedOne(t *testing.T) {
 	}
 }
 
-// One answer reads one head's record once, however many checks CI proves at it, each answered
-// from the run of its own name there, and an issue holding no check CI proves reads no head at all,
-// so it enrolls none.
+// However many checks CI proves at one head, one answer answers each from the run of its own name
+// there; the read takes the head's record once, which this test does not count. An issue holding
+// no check CI proves reads no head at all, so it enrolls none.
 func TestCIResultReadsOneHeadOnceAndAnIssueWithoutOneNotAtAll(t *testing.T) {
 	t.Parallel()
 	handler, database, served := resultsCIServed(t)
@@ -4029,7 +4030,7 @@ func TestCIResultReadsOneHeadOnceAndAnIssueWithoutOneNotAtAll(t *testing.T) {
 	if check := checkOf(t, readResults(t, handler, ordinary), "k1"); check.CI != nil {
 		t.Fatalf("an ordinary check carries ci %+v, want none", check.CI)
 	}
-	if enrolled := ciHeadsNamed(t, served, newHeadCommit); enrolled != 0 {
+	if enrolled, _ := ciHeadsNamed(t, served, newHeadCommit); enrolled != 0 {
 		t.Fatalf("an issue holding no check CI proves enrolled its head %s %d times, want never", newHeadCommit, enrolled)
 	}
 }
@@ -4073,7 +4074,7 @@ func TestCIResultIsNoHeadForAnIssueWithNoPullRequest(t *testing.T) {
 		if len(check.Results) != 0 || check.PassStands.Answer == model.PassStandsYes {
 			t.Fatalf("%s: c1 holds %+v and pass_stands %+v, want no result and no pass", what, check.Results, check.PassStands)
 		}
-		if enrolled := ciHeadsNamed(t, served, headCommit); enrolled != 0 {
+		if enrolled, _ := ciHeadsNamed(t, served, headCommit); enrolled != 0 {
 			t.Fatalf("%s: the read enrolled %s %d times, want never: it is no head", what, headCommit, enrolled)
 		}
 	}

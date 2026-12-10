@@ -75,7 +75,7 @@ func TestACheckCIProvesReadAtANamedCommitAnswersFromTheRunsThere(t *testing.T) {
 		if c1.CI == nil || c1.CI.State != model.CIStateNoResult || c1.CI.Case != ciCaseNotDerivedAt || c1.CI.Commit != namedCIBareCommit {
 			t.Fatalf("c1's ci at C is %+v, want not_derived_at at %s", c1.CI, namedCIBareCommit)
 		}
-		if enrolled := ciHeadsNamed(t, served, namedCIBareCommit); enrolled != 0 {
+		if enrolled, _ := ciHeadsNamed(t, served, namedCIBareCommit); enrolled != 0 {
 			t.Fatalf("the read at C enrolled it %d times, want never: Dispatch reads no run at a commit that heads no pull request", enrolled)
 		}
 	})

@@ -80,7 +80,7 @@ const (
 )
 
 // ciRunCompleted is the status of a check run that has concluded.
-const ciRunCompleted = "completed"
+const ciRunCompleted = string(cievidence.RunCompleted)
 
 // ciRun is one check run, as the copy of intake's CI record holds it, with the fields a derived
 // result is made of (ciRunOfCopy).
@@ -276,7 +276,7 @@ func ciAnswerFromRecord(issueKey string, p provedCI, head delivery.NewestHead, r
 	return ciAnswerAtHead(issueKey, p, head, kept.run, job, words)
 }
 
-// ciHeadAt is how an unread answer's detail names head: its commit, as the head of its pull request.
+// ciHeadAt is how a `ci` detail names head: its commit, as the head of its pull request.
 func ciHeadAt(head delivery.NewestHead) string {
 	return fmt.Sprintf("%s, the head of %s#%d", head.HeadSHA, head.Repo, head.Number)
 }
@@ -287,12 +287,13 @@ func ciHeadAt(head delivery.NewestHead) string {
 // enrolled head within the backfill's own bound (delivery.CIHeadBackfill): the results read sends no
 // read request of its own, since each ask costs a whole intake read from the installation's budget
 // and agents read results every few seconds. A head the copy has a row of and no revision is one
-// enrolled before, so it is left as it is, one row, and a read that polls it writes nothing. The run takes ctx detached from its cancellation and its access-log line (detachedFrom), so
-// a read whose client went away still enrolls, on a hold mark of its own
-// (store.ForConcurrentWorker), as every detached run of this server takes one, and its enrollment
-// is bounded by githubapp.LimitRecordTimeout, which bounds the one-statement write of GitHub's rate
-// limit on the same kind of context. A failed enrollment is logged at WARN and changes nothing the
-// read answered.
+// enrolled before, so it is left as it is, one row, and a read that polls it writes nothing. The
+// run takes ctx detached from its cancellation and its access-log line (detachedFrom), so a read
+// whose client went away still enrolls, on a hold mark of its own (store.ForConcurrentWorker), as
+// every detached run of this server takes one, and its enrollment is bounded by
+// githubapp.LimitRecordTimeout, which bounds the one-statement write of GitHub's rate limit on the
+// same kind of context. A failed enrollment is logged at WARN and changes nothing the read
+// answered.
 func (s *server) enrollCIHeads(ctx context.Context, records map[delivery.CIHead]ciHeadRecord) {
 	var enroll []delivery.CIHead
 	for head, record := range records {
@@ -353,7 +354,7 @@ func ciAt(check model.CheckBlock, name, at string, heads []delivery.NewestHead, 
 		if head.HeadSHA == at {
 			return atHead[ciHeadKeyOf(head.Repo, head.HeadSHA)]
 		}
-		derivedAt[index] = fmt.Sprintf("at %s, the head of %s#%d", head.HeadSHA, head.Repo, head.Number)
+		derivedAt[index] = "at " + ciHeadAt(head)
 	}
 	ci := ciUnconcluded(check, name, nil, model.CIStateNoResult, ciCaseNotDerivedAt,
 		fmt.Sprintf("Dispatch holds no result of this check at %s, since it derives the check only %s.", at, joinAnd(derivedAt)), words)
@@ -670,7 +671,7 @@ func withGitHubMessage(reason, body, message string) string {
 // conclusion is the whole job's. words is the rule the pull-request body line keeps the run's name
 // and the check's words by.
 func ciAnswerOf(check model.CheckBlock, name string, head delivery.NewestHead, run *ciRun, recorded bool, words lineWords) (*model.CheckCI, *model.CheckResult) {
-	at := fmt.Sprintf("%s, the head of %s#%d", head.HeadSHA, head.Repo, head.Number)
+	at := ciHeadAt(head)
 	switch {
 	case run == nil:
 		return ciUnconcluded(check, name, &head, model.CIStateNoResult, ciCaseAbsent,

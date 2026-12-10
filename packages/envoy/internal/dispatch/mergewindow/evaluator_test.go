@@ -108,10 +108,10 @@ func newPairWith(t *testing.T, pFile string, settleQ bool) *pair {
 	h.Issue("ACME-2", "ACME", 1, "A")
 	h.Open(1, "ACME-1", x.p, "b1", "main")
 	h.Approve(1, x.p)
-	h.Settle(1, x.p)
+	h.Settle(x.p)
 	h.Open(2, "ACME-2", x.q, "b2", "main")
 	if settleQ {
-		h.Settle(2, x.q)
+		h.Settle(x.q)
 	}
 	return x
 }
@@ -130,7 +130,7 @@ func TestEventsRecomputeTouchedVerdicts(t *testing.T) {
 
 	q2 := h.Commit(x.q, "q edits s again", map[string]string{"s.txt": "q2\n"})
 	h.Push(2, q2)
-	h.Settle(2, q2)
+	h.Settle(q2)
 	h.Pass()
 	w.require(t, "2. a push to Q", create(x.p, "success", freeTitle(1)), create(q2, "success", freeTitle(2)))
 
@@ -170,7 +170,7 @@ func TestEventsRecomputeTouchedVerdicts(t *testing.T) {
 	r := h.Commit(x.base, "r adds a file", map[string]string{"r.txt": "r\n"})
 	h.Issue("ACME-3", "ACME", 2, "Z")
 	h.Open(3, "ACME-3", r, "b3", "main")
-	h.Settle(3, r)
+	h.Settle(r)
 	h.Approve(3, r)
 	h.Pass()
 	w.require(t, "8. an unrelated approval", create(r, "success", freeTitle(3)))
@@ -205,10 +205,10 @@ func TestNoSignalPasses(t *testing.T) {
 	h.Open(1, "ACME-1", p, "priority/hotfix", "main")
 	h.Retitle(1, "[P0] priority hotfix", "priority")
 	h.Approve(1, p)
-	h.Settle(1, p)
+	h.Settle(p)
 	h.Open(2, "ACME-2", q, "b2", "main")
 	h.Approve(2, q)
-	h.Settle(2, q)
+	h.Settle(q)
 	h.GitHub.SetPull(mergewindowtest.Pull{Number: 1, Head: p, HeadRef: "priority/hotfix", BaseRef: "main", Title: "[P0] priority hotfix", Labels: []string{"priority"},
 		Approvals: []mergewindowtest.Review{{Reviewer: "alice", Commit: p, WriteAccess: true}}})
 	h.GitHub.SetPull(mergewindowtest.Pull{Number: 2, Head: q, HeadRef: "b2", BaseRef: "main", Approvals: []mergewindowtest.Review{{Reviewer: "alice", Commit: q, WriteAccess: true}}})
@@ -226,7 +226,7 @@ func TestASummaryChangePatchesTheRun(t *testing.T) {
 	first := w.require(t, "P held by Q", create(x.p, "failure", "Held by #2"), create(x.q, "success", freeTitle(2)))
 	q2 := h.Commit(x.q, "q edits s again", map[string]string{"s.txt": "q2\n"})
 	h.Push(2, q2)
-	h.Settle(2, q2)
+	h.Settle(q2)
 	h.Approve(2, q2)
 	h.Pass()
 	got := w.require(t, "Q at a new head that still conflicts, approved again", patch(x.p), create(q2, "success", freeTitle(2)))
@@ -249,7 +249,7 @@ func TestPostsAreBoundedPerPass(t *testing.T) {
 		head := fmt.Sprintf("%040x", n)
 		h.Open(n, "", head, fmt.Sprintf("b%d", n), "main")
 		h.Approve(n, head)
-		h.Settle(n, head)
+		h.Settle(head)
 	}
 	before := h.Clock.Now()
 	due := h.Pass()
@@ -318,7 +318,7 @@ func TestEvaluatorPostOrderWithinTheHourlyCap(t *testing.T) {
 		}
 		h.Open(n, issue, heads[n], fmt.Sprintf("b%d", n), "main")
 		h.Approve(n, heads[n])
-		h.Settle(n, heads[n])
+		h.Settle(heads[n])
 	}
 	if _, err := h.Store.Pool.Exec(t.Context(), `insert into merge_window_post_attempts (installation, attempted_at)
 		select 'installation:1', $1 from generate_series(1, $2)`, h.Clock.Now().Add(-30*time.Minute), mergewindow.PostsPerHour-4); err != nil {
@@ -1576,11 +1576,11 @@ func TestCompleteSnapshotCannotHideStaleSuccess(t *testing.T) {
 				h.Evaluator = replica(first)
 			}
 			h.GitHub.RefuseWrites(http.MethodPatch, http.StatusBadGateway, 1)
-			h.Settle(2, x.q, "ci-ok")
+			h.Settle(x.q, "ci-ok")
 			h.Pass()
 			w.require(t, "partial G publishes P success", create(x.p, "success", freeTitle(1)))
 			h.Evaluator = first
-			h.Settle(2, x.q)
+			h.Settle(x.q)
 			h.Pass()
 			got := w.since()
 			if !slices.ContainsFunc(got, func(p mergewindowtest.PostedCheckRun) bool {
@@ -1935,7 +1935,7 @@ func TestHeadApprovalConflictMerges(t *testing.T) {
 		h.Open(1, "ACME-1", mine, "b1", "main")
 		h.Approve(1, mine)
 		h.Push(1, resolved)
-		h.Settle(1, resolved)
+		h.Settle(resolved)
 		for i, step := range []struct {
 			author string
 			ready  bool

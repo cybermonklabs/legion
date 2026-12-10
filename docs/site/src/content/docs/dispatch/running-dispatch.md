@@ -562,7 +562,9 @@ The second kind is a part of its read that a loop gives up:
   and PR-checks workflow runs, or the attribution inputs of stored pull requests); or the pass
   gives up one row of such a step: a pull request head it cannot read again, a head it attributes
   without its commit messages, a partial pull request it cannot complete, or a stored pull request
-  whose attribution inputs it cannot read.
+  whose attribution inputs it cannot read; or its repair of CI-results runs fails a listing of a
+  workflow's runs, a read of a run, or a read of Postgres for them (the projects' default
+  repositories, a repository's projects, or whether a run's read is recorded).
 
 At those points a failure counts whatever caused it, a database error inside the step included,
 because that error also ends that part of the read. The cause is the loop's own error, which
@@ -571,7 +573,9 @@ names what failed and where.
 These answers are not failures. The loop takes each one as data and goes on, so the attempt stays
 `succeeded`:
 
-- a delivery that GitHub no longer has (the sweep marks it expired);
+- a listing of a CI-results workflow's runs that GitHub answers `404 Not Found`, in a repository
+  that holds no such workflow, or of an owner on whose repositories the App is not installed (the
+  repair lists no run there);
 - a pull request or a workflow run that GitHub says is gone, or whose repository the App is no
   longer installed on (the delivery reconcile marks it as one it cannot fetch);
 - a pull request head that GitHub no longer has, or of a repository the App cannot read (the
@@ -666,7 +670,7 @@ before. It holds:
   used count is the largest observed in the established window, not necessarily the latest answer.
 - `core_own` and `graphql_own`: the calls this server made on that counter since its last reset,
   by the part of Dispatch that made them. Those are `architecture_import` and `delivery_reconcile`
-  (two of the loops above), `webhook_intake` (the delivery intakes), `api`
+  (the two loops above), `webhook_intake` (the delivery intakes), `api`
   (the API and the GitHub proxy), `rate_reading` (the reading itself) and `other` (anything
   else).
 

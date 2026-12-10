@@ -67,7 +67,8 @@ func (startup *startupState) openLeasePool() {
 	//     the same pace under a lease of its own), the repair of closed and reopened issues' asks
 	//     (api.RunIssueAskRepair, every 10 minutes on a plain ticker, after the boot's own
 	//     unleased pass), the prune of the server process registry (processes.PrunePass, every
-	//     minute, which joinRegistry starts in serve), with the CI head backfill on its ticker,
+	//     minute, which joinRegistry starts in serve: processes.RunPrune, or with NATS
+	//     delivery.CIHeadBackfill.Run around it), with the CI head backfill on its ticker,
 	//     its goroutine and its lease connection where the process has NATS
 	//     (delivery.CIHeadBackfill.Run: a pass at start and every 5 minutes under a lease and a
 	//     period of its own, ci-head-backfill), the keyed writes' maintenance sweep
@@ -182,7 +183,8 @@ func (startup *startupState) reserveLeases() {
 	leases.architectureImport = reserve("architecture import")
 	leases.deliveryReconcile = reserve("delivery reconcile")
 	leases.maintenanceSweep = reserve("maintenance sweep")
-	// The registry's prune (processes.PrunePass), which the registration in serve starts: reserved
+	// The registry's prune (processes.RunPrune, or with NATS processes.PrunePass on
+	// delivery.CIHeadBackfill.Run), which the registration in serve starts: reserved
 	// here so that this process's count is the same whether or not the registry admits it. It is
 	// one caller with two leases: where the process has NATS the CI head backfill runs on the same
 	// goroutine and connection (delivery.CIHeadBackfill.Run), each tick taking the prune's lease and

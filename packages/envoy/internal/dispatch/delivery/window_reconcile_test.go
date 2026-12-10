@@ -35,7 +35,7 @@ import (
 
 // windowTestCI reads the real copy. present arranges a green copied revision for each head the
 // GitHub fixture answers, unless the test already supplied a revision of that head. err injects
-// only a read failure; it never supplies CI evidence instead of the copy.
+// only a read failure; it never supplies CI evidence.
 type windowTestCI struct {
 	mu      sync.Mutex
 	present bool
@@ -76,7 +76,7 @@ func (c *windowTestCI) seed(ctx context.Context, pool *store.Pool, repo string, 
 
 // recordGreenSettlement stores a settled copied revision and lets the revision consumer record
 // the checks row of each open pull request naming that head.
-func recordGreenSettlement(t *testing.T, ctx context.Context, pool *store.Pool, number int, head string) {
+func recordGreenSettlement(t *testing.T, ctx context.Context, pool *store.Pool, head string) {
 	t.Helper()
 	recordWindowSettlement(t, ctx, pool, windowSettlement(head, 1,
 		[]windowSettledRun{{"CodeQL", 2, "success"}, {"ci-ok", 1, "success"}}))
@@ -1165,8 +1165,9 @@ func TestWindowReconcilePreservesCheckFacts(t *testing.T) {
 }
 
 // A merge group GitHub destroyed, and one no queue entry heads for an hour, stays closed for as
-// long as Dispatch's webhook redelivery can bring its checks_requested back (72 hours): a late
-// checks_requested opens neither again. A group destroyed longer ago than that is deleted.
+// long as the redelivery sweep of Envoy's webhook intake can bring its checks_requested back (72
+// hours): a late checks_requested opens neither again. A group destroyed longer ago than that is
+// deleted.
 func TestAPrunedMergeGroupDoesNotOpenAgain(t *testing.T) {
 	t.Parallel()
 	r, _ := newWindowTestReconcile(t, &windowTestCI{present: true})

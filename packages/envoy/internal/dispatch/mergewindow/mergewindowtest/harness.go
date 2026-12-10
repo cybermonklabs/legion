@@ -784,7 +784,7 @@ func (h *Harness) Dismiss(n int) {
 
 // Settle records intake's settled copied revision of head. The consumer records the window's
 // checks of every open pull request naming it; every check not named in failed passed.
-func (h *Harness) Settle(n int, head string, failed ...string) {
+func (h *Harness) Settle(head string, failed ...string) {
 	h.t.Helper()
 	h.CI.Failed(head, failed...)
 }

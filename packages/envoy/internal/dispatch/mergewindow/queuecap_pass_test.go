@@ -35,7 +35,7 @@ func newCapHarness(t *testing.T) (*mergewindowtest.Harness, *writes, map[int]str
 	for n := 1; n <= 3; n++ {
 		h.Open(n, []string{"", "ACME-1", "ACME-2", "ACME-3"}[n], heads[n], []string{"", "b1", "b2", "b3"}[n], "main")
 		h.Approve(n, heads[n])
-		h.Settle(n, heads[n])
+		h.Settle(heads[n])
 	}
 	setting := func(value string) {
 		t.Helper()
@@ -229,7 +229,7 @@ func (x *twoRepositories) open(n int) {
 	x.h.Issue(key, "ACME", min(n-1, 3), fmt.Sprintf("M%d", n))
 	x.h.Open(n, key, x.heads[n], fmt.Sprintf("b%d", n), "main")
 	x.h.Approve(n, x.heads[n])
-	x.h.Settle(n, x.heads[n])
+	x.h.Settle(x.heads[n])
 }
 
 // grow adds an entry to each repository's queue.
@@ -444,7 +444,7 @@ func TestTheEvaluatorPostsEveryFailureBeforeAnySuccess(t *testing.T) {
 		h.Issue(key, "ACME", priority, fmt.Sprintf("M%d", n))
 		h.Open(n, key, heads[n], fmt.Sprintf("b%d", n), "main")
 		h.Approve(n, heads[n])
-		h.Settle(n, heads[n])
+		h.Settle(heads[n])
 	}
 	caps, err := mergewindow.ParseQueueCaps("o/r=1", []string{mergewindowtest.Repo})
 	if err != nil {
@@ -481,7 +481,7 @@ func TestTheEvaluatorPostsTheVerdictOfAPushedHeadWithNoRunWhileItsMoveWaits(t *t
 	pushed := h.Commit(heads[3], "ACME-3 edits its file again", map[string]string{"ACME-3.txt": "again\n"})
 	// The approval's refresh reads the queue, so it comes before the push, whose move then waits.
 	h.Approve(3, pushed)
-	h.Settle(3, pushed)
+	h.Settle(pushed)
 	h.PushUnread(3, pushed)
 	h.Pass()
 	w.require(t, "#3 pushed, approved and settled before a read of the queue", create(pushed, "failure", capTitle(3, 1)))

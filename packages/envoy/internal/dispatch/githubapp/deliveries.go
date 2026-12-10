@@ -612,9 +612,9 @@ func checkResponseAt(status int, header http.Header, body []byte, now time.Time)
 const nextLinkMaxBytes = 2048
 
 // nextLink returns the rel="next" target of an RFC 8288 Link header, refusing one outside the
-// client's API origin, since the next page is fetched with the App's JWT, and one longer than
-// nextLinkMaxBytes. Each refusal names the link as ShownBody shows it, and the error of a link
-// that url.Parse cannot parse as ShownErr shows it, since that error quotes the link again.
+// client's API origin, since the next page is fetched with the caller's credential, and one longer
+// than nextLinkMaxBytes. Each refusal names the link as ShownBody shows it, and the error of a
+// link that url.Parse cannot parse as ShownErr shows it, since that error quotes the link again.
 func nextLink(header, base string) (string, error) {
 	return pageLink(header, base, "next")
 }

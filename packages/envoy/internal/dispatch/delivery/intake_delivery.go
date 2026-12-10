@@ -796,16 +796,16 @@ func (d *intakeDelivery) mayAnswer() bool {
 // shapes can carry a kind route handles: a pull request's own subject, pr.<n>; a workflow run's,
 // workflow.<file>.<action>; a push of a branch's, push.branch.<branch>, whose branch is one
 // segment however many dots or slashes it holds (contracts.GithubPushSubject); for a repository
-// of windowRepos (DISPATCH_MERGE_WINDOW_REPOS) alone, the merge window's pull request review and
-// checks settlement, pr.<n>.review and pr.<n>.checks, keyed with the pull request, so one pull
-// request's events are handled in order; and, for a repository of windowRepos or of cancels
-// (DISPATCH_MERGE_GROUP_CANCELS), either list alone being enough, a merge group's, merge_group,
-// keyed by its repository. Every other subject -- comments and mentions (pr.<n>.comment and
-// pr.<n>.mention carry other kinds, contracts' githubTopic), issues, a push of a tag
-// (push.tag.<tag>), job events, the window's review and checks subjects of any other repository
-// or with the window off, and a merge group of a repository neither list names -- is not wanted,
-// and is decided with no decode at all, so it holds none of the intake's in-flight slots
-// (intakeMaxAckPending).
+// of windowRepos (DISPATCH_MERGE_WINDOW_REPOS) alone, the merge window's pull request review,
+// pr.<n>.review, keyed with the pull request, so one pull request's events are handled in order;
+// and, for a repository of windowRepos or of cancels (DISPATCH_MERGE_GROUP_CANCELS), either list
+// alone being enough, a merge group's, merge_group, keyed by its repository. Every other subject --
+// comments and mentions (pr.<n>.comment and pr.<n>.mention carry other kinds, contracts'
+// githubTopic), issues, a push of a tag (push.tag.<tag>), job events, a checks settlement
+// (pr.<n>.checks), whose checks the window reads from Dispatch's copy of intake's record instead,
+// the window's review subject of any other repository or with the window off, and a merge group of
+// a repository neither list names -- is not wanted, and is decided with no decode at all, so it
+// holds none of the intake's in-flight slots (intakeMaxAckPending).
 //
 // Every wanted message is decoded, and one whose subject names a repository other than the one
 // its payload names is not wanted. That message is the second copy the listener publishes of a
@@ -844,7 +844,7 @@ func intakeKey(msg *natsgo.Msg, windowRepos []string, cancels []cancel.Entry) (k
 		return "", nil, false
 	}
 	window := slices.ContainsFunc(windowRepos, func(repo string) bool { return subjectNamesRepo(tokens, repo) })
-	pullRequest := tokens[4] == "pr" && (len(tokens) == 6 || window && len(tokens) == 7 && (tokens[6] == "review" || tokens[6] == "checks"))
+	pullRequest := tokens[4] == "pr" && (len(tokens) == 6 || window && len(tokens) == 7 && tokens[6] == "review")
 	mergeGroup := tokens[4] == "merge_group" && len(tokens) == 5 &&
 		(window || slices.ContainsFunc(cancels, func(entry cancel.Entry) bool { return subjectNamesRepo(tokens, entry.Repo) }))
 	workflow := tokens[4] == "workflow" && len(tokens) == 7

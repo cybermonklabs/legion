@@ -9,7 +9,7 @@ import (
 
 // githubFailuresKept and githubFailureAge bound the GitHub deliveries a handler remembers having
 // logged as failed: the newest githubFailuresKept, for githubFailureAge after their first logged
-// failure, which is as long as intake's redelivery sweep asks GitHub for a failed delivery again.
+// failure, which is as long as the redelivery sweep of Envoy's webhook intake asks GitHub for a failed delivery again.
 const (
 	githubFailuresKept = 4096
 	githubFailureAge   = 72 * time.Hour
@@ -25,8 +25,8 @@ const (
 const githubDeliveryKeyMax = 64
 
 // failedDeliveries remembers which GitHub deliveries' failures this process has logged, so a
-// delivery that fails on every redelivery pages once. Intake's redelivery sweep asks GitHub for
-// a failed delivery again for 72 hours, about 76 times, and a redelivery carries the same
+// delivery that fails on every redelivery pages once. The redelivery sweep of Envoy's webhook
+// intake asks GitHub for a failed delivery again for 72 hours, and a redelivery carries the same
 // X-GitHub-Delivery: the first failure of a delivery logs `<action> refused` or `<action> failed`,
 // the line the alarms count, and every later one of the same action and result logs
 // `redelivery <delivery>: <action> <result>: <error>`, which no alarm counts. The memory is the

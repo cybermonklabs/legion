@@ -16,9 +16,8 @@ import (
 
 // ci_head_ask.go is Dispatch's one sender of intake's read request (cievidence.ReadRequest): the
 // request that intake read a head from GitHub and answer with a revision of it, which the
-// revisions' reader applies to the copy (ci_head_checks.go). Every caller that asks intake for a
-// head asks through CIHeadReads, the backfill among them (AskForBackfill), so the request has one
-// path from Dispatch into the CI store.
+// revisions' reader applies to the copy (ci_head_checks.go). Its one caller is the backfill
+// (AskForBackfill), so the request has one path from Dispatch into the CI store.
 
 // ciHeadAskTimeout bounds one ask, the open of the CI store's handle included where the ask makes
 // it: the bound jetstream gives a request whose context has none (defaultAPITimeout in nats.go's

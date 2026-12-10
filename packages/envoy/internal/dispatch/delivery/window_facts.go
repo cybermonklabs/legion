@@ -478,9 +478,9 @@ func recordWindowReview(ctx context.Context, pool *store.Pool, e windowEnvelope)
 // newer one asks again, and a run of that name by another App, which no read holds, asks at most
 // once. No read writes approval_check_asked, so a read that stored run still running stops no ask
 // of its completion. The ask moves no updated_at, so it fences off no read in flight, whose write
-// ends only an ask recorded before that read began: this one stays due. It answers whether it asked.
-func askWindowApprovalCheckRead(ctx context.Context, tx pgx.Tx, repo string, number int, head, name string, run windowCheckRun) (bool, error) {
-	tag, err := tx.Exec(ctx, `
+// ends only an ask recorded before that read began: this one stays due.
+func askWindowApprovalCheckRead(ctx context.Context, tx pgx.Tx, repo string, number int, head, name string, run windowCheckRun) error {
+	_, err := tx.Exec(ctx, `
 		with asked as (
 			update pull_request_window_facts f set approval_check_asked = $4, approval_check_asked_at = clock_timestamp()
 			where f.repo = $1 and f.number = $2 and f.head_sha = $3 and $4 > coalesce(f.approval_check_asked, 0)
@@ -490,14 +490,14 @@ func askWindowApprovalCheckRead(ctx context.Context, tx pgx.Tx, repo string, num
 			returning f.repo)
 		select pg_notify($7, repo) from asked`,
 		repo, number, head, int64(run.ID), name, run.Conclusion != "", MergeWindowRefreshChannel)
-	return tag.RowsAffected() > 0, err
+	return err
 }
 
 // recordWindowMergeGroup records a merge group GitHub asked checks of, and marks one GitHub
-// destroyed. The destroyed row stays for as long as intake's webhook redelivery sweep can bring the
-// group's checks_requested back (windowReplayHorizon; WindowReconcile.readQueue deletes it after
-// that), so a queue read older than the event finds the group there and does not record it open
-// again, and checks asked again of a destroyed group do not reopen it.
+// destroyed. The destroyed row stays for as long as the redelivery sweep of Envoy's webhook intake
+// can bring the group's checks_requested back (windowReplayHorizon; WindowReconcile.readQueue
+// deletes it after that), so a queue read older than the event finds the group there and does not
+// record it open again, and checks asked again of a destroyed group do not reopen it.
 func recordWindowMergeGroup(ctx context.Context, pool *store.Pool, e windowEnvelope) (bool, error) {
 	head := e.p["head_sha"]
 	if head == "" {

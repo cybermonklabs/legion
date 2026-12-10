@@ -160,28 +160,30 @@ grep -q ' config --format json' "$root/compose-2.12.calls" || fail 'UNKNOWN: Com
 # Compose's own resolution of the real compose file, through the Compose on PATH and through
 # 2.12.2, the oldest release the deploy scripts are held to, with no shell value to override
 # compose/.env, and with the image tag up-dispatch.sh itself defaults.
-# resolved_dispatch_variable DOCKER NAME LINES is NAME in the dispatch service's environment as
-# DOCKER's Compose resolves it with compose/.env holding LINES, or <absent>; a resolution or a read
-# that fails fails the test by name rather than answering empty.
-resolved_dispatch_variable() {
-  local docker=$1 name=$2 lines=$3 json="$root/dispatch-config.json"
-  up_with "ENVOY_ACCOUNT_GOOGLE_AUDIENCE=envoy-listener${lines:+$'\n'"$lines"}" >/dev/null ||
-    fail "refused to start Dispatch with ${lines:-no App id} in compose/.env"
-  (cd "$root/deploy" && env -u DISPATCH_VERDICT_APP_ID -u DISPATCH_REVIEWER_APP_ID -u ENVOY_VERDICT_APP_ID -u ENVOY_REVIEWER_APP_ID \
-    ENVOY_IMAGE_TAG=local "$docker" compose -f compose/dispatch.compose.yml config --format json >"$json") ||
-    fail "UNKNOWN: $docker's Compose did not resolve the compose file with ${lines:-no App id} in compose/.env"
-  NAME="$name" python3 -c 'import json, os, sys; print(json.load(sys.stdin)["services"]["dispatch"]["environment"].get(os.environ["NAME"], "<absent>"))' <"$json" ||
-    fail "UNKNOWN: could not read $name from $docker's resolution of the compose file"
-}
 # compose/.env holds every App id either program has had a setting for.
 app_ids='DISPATCH_VERDICT_APP_ID=5341240
 DISPATCH_REVIEWER_APP_ID=5341243
 ENVOY_VERDICT_APP_ID=5341240
 ENVOY_REVIEWER_APP_ID=5341243'
+resolved="$root/dispatch-config.json"
+# resolve_with_app_ids DOCKER writes to $resolved the compose file as DOCKER's Compose resolves it
+# with compose/.env holding app_ids; a start or a resolution that fails fails the test by name.
+resolve_with_app_ids() {
+  local docker=$1
+  up_with "ENVOY_ACCOUNT_GOOGLE_AUDIENCE=envoy-listener"$'\n'"$app_ids" >/dev/null ||
+    fail "refused to start Dispatch with every App id in compose/.env"
+  (cd "$root/deploy" && env -u DISPATCH_VERDICT_APP_ID -u DISPATCH_REVIEWER_APP_ID -u ENVOY_VERDICT_APP_ID -u ENVOY_REVIEWER_APP_ID \
+    ENVOY_IMAGE_TAG=local "$docker" compose -f compose/dispatch.compose.yml config --format json >"$resolved") ||
+    fail "UNKNOWN: $docker's Compose did not resolve the compose file with every App id in compose/.env"
+}
 judged=0
 for docker in "$real_docker" "$root/docker-2.12"; do
+  resolve_with_app_ids "$docker"
   for name in DISPATCH_VERDICT_APP_ID DISPATCH_REVIEWER_APP_ID; do
-    got=$(resolved_dispatch_variable "$docker" "$name" "$app_ids")
+    # NAME in the dispatch service's environment, or <absent>; a read that fails fails the test by
+    # name rather than answering empty.
+    got=$(NAME="$name" python3 -c 'import json, os, sys; print(json.load(sys.stdin)["services"]["dispatch"]["environment"].get(os.environ["NAME"], "<absent>"))' <"$resolved") ||
+      fail "UNKNOWN: could not read $name from $docker's resolution of the compose file"
     [[ "$got" == "<absent>" ]] ||
       fail "Compose ($docker) gives Dispatch $name=$got with compose/.env holding every App id, want it absent"
     judged=$((judged + 1))

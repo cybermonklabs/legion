@@ -243,8 +243,7 @@ func markHeadNotStored(err error) error {
 // judged by this build's rule. A test that needs a row of an older rule sets attribution_rule
 // itself, with one update.
 //
-// ci_read_sha (migration 20261130021129) is read and written by no code, and no write here
-// touches it.
+// ci_read_sha (migration 20261130021129) is read and written by no code.
 //
 // A merged pull request's merge commit is recorded as on its base branch, for good, as soon as
 // this row is written: GitHub completing the merge is itself the proof that the branch held
@@ -413,15 +412,15 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 // of the window that a write applied, in tx, the write's transaction, last before its commit: it
 // takes the head's window lock (ciHeadWindowLock), as a revision of the head stored in the copy
 // takes it, so whichever of the two comes second reads what the other committed, and then records
-// the head's checks from the copy where its newest revision has settled (recordWindowCopy), keyed by
-// the window's spelling of the repository. A failure is the write's: the caller answers it as
-// ErrHeadNotStored, so the envelope is delivered again.
+// the head's checks from the copy where its newest revision has settled (recordArrivedWindowCopy),
+// keyed by the window's spelling of the repository. A failure is the write's: the caller answers it
+// as ErrHeadNotStored, so the envelope is delivered again.
 func recordHeadWindowChecks(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
 	copyHead := CIHeadOf(head.Repo, head.HeadSHA)
 	if _, err := tx.Exec(ctx, ciHeadWindowLock, copyHead.Repo, copyHead.HeadSHA); err != nil {
 		return fmt.Errorf("take the window lock of %s@%s: %w", copyHead.Repo, copyHead.HeadSHA, err)
 	}
-	_, err := recordWindowCopy(ctx, tx, CopiedCIRecords{}, true, nil, head.windowRepo, head.Number, copyHead)
+	_, err := recordArrivedWindowCopy(ctx, tx, head.windowRepo, head.Number, copyHead)
 	return err
 }
 
@@ -1561,7 +1560,7 @@ const PullRequestHeadBatch = 200
 // each change GitHub makes to an open pull request — a push is `synchronize`, a close or a merge
 // `closed`, a reopen `reopened`, a new base branch `edited`, and a rename of its head branch
 // closes it — and the intake writes the row from each (recordPullRequestHead). A delivery the
-// listener failed is sent again by intake's redelivery sweep for as long as GitHub keeps it, 72
+// listener failed is sent again by the redelivery sweep of Envoy's webhook intake for as long as GitHub keeps it, 72
 // hours, and the intake's durable keeps what reached the stream while no process consumed it.
 //
 // This list is the one statement of the pass's limits; every other passage cites it. Each of these

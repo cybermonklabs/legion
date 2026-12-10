@@ -200,7 +200,7 @@ func ReadCIHeadCopies(ctx context.Context, q store.Queryer, heads []CIHead, name
 // Dispatch's copy of intake's record holds it, read on q, the caller's transaction or pool, in one
 // statement. Head answers the zero CopiedHead for a head the copy has no row of, Held false for
 // one that holds no revision, and an error for a read that failed.
-// CopiedCIRecords is its one implementation.
+// CopiedCIRecords is the server's implementation.
 type CIRecords interface {
 	Head(ctx context.Context, q store.Queryer, head CIHead) (CopiedHead, error)
 }

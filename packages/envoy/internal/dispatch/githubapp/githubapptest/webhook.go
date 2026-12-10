@@ -64,36 +64,27 @@ func DescribeAuthorization(header string) string {
 // JWTIssuer is the iss of token, an App JWT, and true where the token is an RS256 JWT that
 // verifies against key and whose claims decode; false otherwise.
 func JWTIssuer(token string, key *rsa.PublicKey) (iss string, ok bool) {
-	claims, err := appJWTClaims(token, key)
-	return claims.Iss, err == nil
-}
-
-// appJWT is the claims of an App JWT a fake reads.
-type appJWT struct {
-	Iss string `json:"iss"`
-}
-
-// appJWTClaims is the claims of token after its RS256 signature verifies against key.
-func appJWTClaims(token string, key *rsa.PublicKey) (appJWT, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
-		return appJWT{}, fmt.Errorf("%d segments, want 3", len(parts))
+		return "", false
 	}
 	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
 	if err != nil {
-		return appJWT{}, fmt.Errorf("decode the signature: %w", err)
+		return "", false
 	}
 	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
-	if err := rsa.VerifyPKCS1v15(key, crypto.SHA256, digest[:], signature); err != nil {
-		return appJWT{}, fmt.Errorf("does not verify against the App key: %w", err)
+	if rsa.VerifyPKCS1v15(key, crypto.SHA256, digest[:], signature) != nil {
+		return "", false
 	}
 	claimsJSON, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return appJWT{}, fmt.Errorf("decode the claims: %w", err)
+		return "", false
 	}
-	var claims appJWT
-	if err := json.Unmarshal(claimsJSON, &claims); err != nil {
-		return appJWT{}, fmt.Errorf("parse the claims: %w", err)
+	var claims struct {
+		Iss string `json:"iss"`
 	}
-	return claims, nil
+	if json.Unmarshal(claimsJSON, &claims) != nil {
+		return "", false
+	}
+	return claims.Iss, true
 }

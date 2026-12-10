@@ -1459,8 +1459,8 @@ func TestNilClientAnswersErrNoAppKey(t *testing.T) {
 	if _, err := client.CheckSource(context.Background(), "legion", "arch"); !errors.Is(err, ErrNoAppKey) {
 		t.Fatalf("nil client check: got %v, want ErrNoAppKey", err)
 	}
-	if token, statuses, err := client.RepositoryTokenWithStatuses(context.Background(), "legion", "arch"); token != "" || statuses || !errors.Is(err, ErrNoAppKey) {
-		t.Fatalf("nil client RepositoryTokenWithStatuses: got (%q, %v, %v), want no token, no statuses and ErrNoAppKey", token, statuses, err)
+	if token, err := client.RepositoryToken(context.Background(), "legion", "arch"); token != "" || !errors.Is(err, ErrNoAppKey) {
+		t.Fatalf("nil client RepositoryToken: got (%q, %v), want no token and ErrNoAppKey", token, err)
 	}
 }
 

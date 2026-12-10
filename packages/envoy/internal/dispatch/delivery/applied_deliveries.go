@@ -11,7 +11,7 @@ import (
 )
 
 // A GitHub delivery can reach the intake more than once: NATS hands an envelope back after a
-// handler error, and intake's redelivery sweep asks GitHub to send the deliveries of the last
+// handler error, and the redelivery sweep of Envoy's webhook intake asks GitHub to send the deliveries of the last
 // three days again. applied_deliveries records each effect a delivery applied, keyed by GitHub's
 // delivery id (the envelope's SourceEventID) and the effect's name, in the transaction of the
 // effect: a delivery seen again writes none of the effects it applied, and a failed apply records

@@ -37,9 +37,9 @@ func TestWindowSnapshotConsumesSelectedLayer(t *testing.T) {
 	h.OpenFrom(1, "ACME-1", base, "shared", "main", "")
 	h.OpenFrom(2, "ACME-2", localHead, "shared", "main", mergewindowtest.Repo)
 	h.Approve(1, base)
-	h.Settle(1, base)
+	h.Settle(base)
 	h.Approve(2, localHead)
-	h.Settle(2, localHead)
+	h.Settle(localHead)
 	snapshot, err := delivery.NewAttributor(refs.Renames{}).LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, databaseNow(t, h))
 	if err != nil {
 		t.Fatal(err)
@@ -116,10 +116,10 @@ func TestTheSnapshotHoldsAPullRequestWithAPendingQueueMove(t *testing.T) {
 	head3 := h.Commit(base, "head 3", map[string]string{"t.txt": "three\n"})
 	h.Open(1, "ACME-1", head1, "b1", "main")
 	h.Approve(1, head1)
-	h.Settle(1, head1)
+	h.Settle(head1)
 	h.Open(3, "ACME-3", head3, "b3", "main")
 	h.Approve(3, head3)
-	h.Settle(3, head3)
+	h.Settle(head3)
 	h.Open(2, "ACME-2", head2, "b2", "main")
 	// GitHub queues #2 and sends its enqueued event. Deliver records the event and drives no
 	// refresh (Enqueue, TryQueue, Push and Approve do), and nothing after it reads the queue, so
@@ -203,7 +203,7 @@ func TestAReapprovalNoWritersOnlyReadReturnedLeavesItsHeadNotJudged(t *testing.T
 	h.Open(2, "ACME-2", head, "two", "main")
 	for _, n := range []int{1, 2} {
 		h.Approve(n, head)
-		h.Settle(n, head)
+		h.Settle(head)
 	}
 	judge := func(when string) mergewindow.HeadVerdict {
 		t.Helper()
@@ -267,7 +267,7 @@ func TestAReapprovalNoWritersOnlyReadReturnedLeavesItsHeadNotJudged(t *testing.T
 
 	h.Open(3, "ACME-3", lower, "three", "main")
 	h.Approve(3, lower)
-	h.Settle(3, lower)
+	h.Settle(lower)
 	posted("#3 beside a ready #1", lower, "failure", "Held by #1")
 
 	// alice approves #1 again: GitHub holds her new review, beside her earlier one in the review

@@ -3,22 +3,22 @@ body: |-
   Dispatch no longer runs its CI reconcile pass, its CI verify loop or its webhook redelivery
   sweep: it opens no writer of the listener's CI bucket and writes no CI record, verify mark or
   read-request answer there, and it neither opens nor keeps the bucket `envoy_webhook_redelivery`
-  and asks GitHub for no webhook delivery or redelivery; intake's sweep redelivers the App
-  webhook's failed deliveries. The leases `ci-reconcile`, `ci-verify` and `webhook-redelivery` and
-  their three connections of the lease pool are gone (`store.LeasePoolSize` 30,
-  `store.ConnectionsPerProcess` 121), `/healthz`'s `github` member names no `ci_reconcile` and no
-  `webhook_redelivery`, `GET /api/v1/ci-reconcile/passes` and `GET /api/v2/ci-reconcile-passes`
-  are removed with their OpenAPI entries, and the subcommand `envoy-dispatch redeliver-webhooks` is
-  gone: the server refuses it as an unknown subcommand. No Dispatch caller writes a row of
-  `github_rate_limits` under the scope `redelivery`. The settings
-  `DISPATCH_TEST_CI_RECONCILE_INTERVAL`, `DISPATCH_TEST_CI_RECONCILE_AT_START`,
+  and asks GitHub for no webhook delivery or redelivery; the sweep of Envoy's webhook intake
+  redelivers the App webhook's failed deliveries. A listener with `ENVOY_CI_VERIFY=on` settles a
+  head only once intake answers its verify request. The leases `ci-reconcile`, `ci-verify` and
+  `webhook-redelivery` and their three connections of the lease pool are gone
+  (`store.LeasePoolSize` 30, `store.ConnectionsPerProcess` 121), `/healthz`'s `github` member names
+  no `ci_reconcile` and no `webhook_redelivery`, `GET /api/v1/ci-reconcile/passes` and
+  `GET /api/v2/ci-reconcile-passes` are removed with their OpenAPI entries, and the subcommand
+  `envoy-dispatch redeliver-webhooks` is gone: the server refuses it as an unknown subcommand. The
+  settings `DISPATCH_TEST_CI_RECONCILE_INTERVAL`, `DISPATCH_TEST_CI_RECONCILE_AT_START`,
   `DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE` and `DISPATCH_TEST_REDELIVERY_INTERVAL` are gone.
   `DISPATCH_VERDICT_APP_ID` and `DISPATCH_REVIEWER_APP_ID` are read for nothing: a start that
   finds one set logs one WARN line naming it and starts, whatever its value, so unset both.
   envoy-infra's `gcp:Dispatch` drops its `verdictAppId` input and sizes the app pod for 121
   connections. The table `ci_reconcile_passes`, the `ci_reconcile` and `webhook_redelivery` rows
-  of `github_read_attempts` and the `redelivery` rows of `github_rate_limits` stay, and no build
-  writes them.
+  of `github_read_attempts` and the `redelivery` rows of `github_rate_limits` stay, and this build
+  does not write them.
 time: 2026-12-10T12:00:00Z
 custom:
     Issue: INFRA-7401

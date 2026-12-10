@@ -61,9 +61,9 @@ func newLinkWindow(t *testing.T, tracer pgx.QueryTracer) *linkWindow {
 	h.GitHub.Edit(401, func(p *mergewindowtest.Pull) { p.Title = "feat: " + x.high + " the second work" })
 	h.Open(402, x.other, x.tt, "t-work", "main")
 	h.Approve(401, x.s)
-	h.Settle(401, x.s)
+	h.Settle(x.s)
 	h.Approve(402, x.tt)
-	h.Settle(402, x.tt)
+	h.Settle(x.tt)
 	h.Pass()
 	x.w.require(t, "S and T before the link", windowCreate(x.s, "success", windowFree(401)), windowCreate(x.tt, "failure", "Held by #401"))
 	return x

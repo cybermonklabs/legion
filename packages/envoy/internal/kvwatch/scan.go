@@ -86,24 +86,8 @@ func ScanExistingKeysOn(ctx context.Context, kv bus.KeyValue, keys, what string,
 	return drainScan(watchCtx, watcher, what, idle, idleClock, log, visitLive)
 }
 
-// ScanFilteredKeys is ScanExistingKeys over several key patterns at once, for a caller reading a
-// window of a bucket keyed by time (the webhook redelivery index): one watcher carries every
-// pattern, so the window costs one consumer rather than one per pattern, and the scan is complete
-// only once that watcher has delivered every existing key of all of them. Its one caller answers
-// no request, so this scan holds itself to its idle bound, as a scan under context.Background()
-// does.
-func ScanFilteredKeys(kv bus.KeyValue, keys []string, what string, idle time.Duration, log *slog.Logger, visitLive func(Entry) error, opts ...jetstream.WatchOpt) (KeyScan, error) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	watcher, err := kv.WatchFilteredKeys(ctx, keys, opts...)
-	if err != nil {
-		return KeyScan{}, err
-	}
-	return drainScan(ctx, watcher, what, idle, clock.Real(), log, visitLive)
-}
-
 // drainScan reads watcher to the end of its existing keys, the one place the watcher's two endings
-// above, ctx's end and this scan's own idle bound are told apart, and is what both scans are. ctx
+// above, ctx's end and this scan's own idle bound are told apart. ctx
 // is the watch's own, so a scan it ends has its subscription ending with it. The idle bound's
 // timer runs on idleClock, the caller's (ScanExistingKeysOn). A nil idleClock is the real clock.
 func drainScan(ctx context.Context, watcher jetstream.KeyWatcher, what string, idle time.Duration, idleClock clock.Clock, log *slog.Logger, visitLive func(Entry) error) (KeyScan, error) {

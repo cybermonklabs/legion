@@ -26,7 +26,7 @@ import (
 // while its get fits: a store serves it or skips it, and a reaper removes it.
 //
 // Every read and write goes through the bucket's legacy nats.KeyValue, except these. What
-// nats.go runs as a watcher, a watch of the bucket (WatchKeys, WatchFilteredKeys) and a key's
+// nats.go runs as a watcher, a watch of the bucket (WatchKeys) and a key's
 // history (ReadHistory), goes through the same bucket's jetstream.KeyValue instead.
 // ReadStreamState, tooLarge's read of the bucket's largest value and internal/kvchunk's
 // PurgeMarkers, which purges chunk markers, reach the bucket's stream through the connection's
@@ -88,9 +88,8 @@ const RequestTimeout = 10 * time.Second
 // WithBucketReadTimeout sets the bound the bus arms itself, on the client's clock, in place of
 // RequestTimeout, for a bucket read on the client's connection whose caller holds no deadline of
 // its own. The bound is one send's for a handle's open (wrapKeyValue), ReadStreamState, a read from
-// the stream's leader (leaderMessage) and the stream read behind a too-large write (tooLarge). It is
-// the whole read's for the listing of a bucket's keys and entries (StoredKeys, HeldEntries), whose
-// sends share it. A d of zero or less keeps RequestTimeout. It is for a test build of a program
+// the stream's leader (leaderMessage) and the stream read behind a too-large write (tooLarge). A d
+// of zero or less keeps RequestTimeout. It is for a test build of a program
 // that connects through this package, whose process no clock or option of a test reaches:
 // cmd/listener's main sets it only from its test-build variable (storeRequestWaitBuild), which is
 // empty in every deployed build. A test's own client holds that bound on its clock instead
@@ -228,12 +227,6 @@ func (kv KeyValue) Legacy() nats.KeyValue {
 	return kv.legacy
 }
 
-// Opened reports whether kv is a handle on a bucket rather than the zero value, for a caller that
-// opens its bucket once and keeps it.
-func (kv KeyValue) Opened() bool {
-	return kv.legacy != nil
-}
-
 // WatchHandle is the jetstream handle kv's watches go through.
 func (kv KeyValue) WatchHandle() jetstream.KeyValue {
 	return kv.watch
@@ -277,20 +270,6 @@ func (kv KeyValue) WatchKeys(ctx context.Context, keys string, opts ...jetstream
 	return watcher, kvAnswer(keys, err)
 }
 
-// WatchFilteredKeys is WatchKeys over several key patterns at once, the watch a caller that reads
-// a window of a time-keyed bucket needs: one watcher, one
-// consumer, and the subjects of every pattern on it. Each pattern is checked as WatchKeys checks
-// its own, since each becomes a filter subject of the same create request.
-func (kv KeyValue) WatchFilteredKeys(ctx context.Context, keys []string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
-	for _, key := range keys {
-		if err := kv.check(key, watchOverhead(kv.Bucket())); err != nil {
-			return nil, err
-		}
-	}
-	watcher, err := kv.watchRefused(kv.watchCreate(keys), func() (jetstream.KeyWatcher, error) { return kv.watch.WatchFiltered(ctx, keys, opts...) })
-	return watcher, kvAnswer(keys, err)
-}
-
 // The subjects nats.go builds from a key of bucket, each as the bytes it puts around the key. A put
 // or a delete publishes to `$KV.<bucket>.<key>`; a get is a direct get,
 // `$JS.API.DIRECT.GET.KV_<bucket>.$KV.<bucket>.<key>`; a watch or a history creates a watcher on the
@@ -327,9 +306,8 @@ func (kv KeyValue) write(key string) error {
 // jetstream.ErrInvalidKey on a watch through the jetstream handle) as the ErrInvalidKey it is,
 // naming key. nats.go checks the alphabet before it sends anything (an exact key on a read, write
 // or delete, a search key on a watch), so every call through the handle reads its answer rather
-// than repeat its check. RefusesRead and RefusesWrite are the exceptions: they answer without
-// calling nats.go, so they repeat the check as natsKeyValid, which must follow nats.go's validKeyRe
-// on every upgrade.
+// than repeat its check. RefusesRead is the exception: it answers without calling nats.go, so it
+// repeats the check as natsKeyValid, which must follow nats.go's validKeyRe on every upgrade.
 func invalidKey(key any, err error) error {
 	if errors.Is(err, nats.ErrInvalidKey) || errors.Is(err, jetstream.ErrInvalidKey) {
 		return fmt.Errorf("%w: key %q: %w", ErrInvalidKey, key, err)
@@ -767,35 +745,11 @@ func (kv KeyValue) RefusesRead(key string) error {
 	return nil
 }
 
-// RefusesWrite answers the refusal a Put, PutString, Create or Update of key through this handle
-// would answer before anything is sent, and nil when a write of key would reach the bucket. It
-// sends nothing itself.
-//
-// It is for a caller that builds a key from text it does not control and must know, before it
-// acts, whether this build can ever write that key, rather than meet the refusal partway through
-// its writes, such as a key that holds an id GitHub gave, leaving out the item whose keys the
-// bucket refuses. What it answers is exactly the refusal a write
-// answers before sending, so the two cannot drift silently: the writes' own check first (write),
-// then nats.go's key alphabet (natsKeyValid), as RefusesRead answers for a read. A write's bound
-// is tighter than a read's (watchOverhead against getOverhead), so a key RefusesRead takes may be
-// one RefusesWrite refuses. TestRefusesWriteAnswersTheSameRefusalAPutOfTheKeyAnswers is what pins
-// it, against the refusal a real Put answers.
-func (kv KeyValue) RefusesWrite(key string) error {
-	if err := kv.write(key); err != nil {
-		return err
-	}
-	if !natsKeyValid(key) {
-		return invalidKey(key, nats.ErrInvalidKey)
-	}
-	return nil
-}
-
 // natsKeyValid copies nats.go's keyValid, which every KV call there runs on
 // an exact key, refusing it locally without sending anything: a key is valid when it is not empty,
 // neither starts nor ends in a dot, and holds only `-`, `/`, `_`, `=`, `.`, a letter or a digit
 // (its `validKeyRe`). The copy exists because keyValid is unexported, so a caller that asks
-// what a read or a write would be refused for (RefusesRead, RefusesWrite) cannot ask nats.go
-// itself.
+// what a read would be refused for (RefusesRead) cannot ask nats.go itself.
 func natsKeyValid(key string) bool {
 	if key == "" || key[0] == '.' || key[len(key)-1] == '.' {
 		return false
@@ -1168,8 +1122,8 @@ func (kv KeyValue) ReadHistory(ctx context.Context, key string) ([]jetstream.Key
 
 // firstDelivery reads the first delivery of one watch of the KV key pattern keys (WatchKeys, with
 // opts), handing take each entry it delivers, in order, up to the nil entry nats.go ends that
-// delivery with. It is the one read of a watch's first delivery, ReadHistory's and newestWatched's
-// for HeldEntries, so the rules such a read keeps hold in one place. The watch runs in a context
+// delivery with. It is the one read of a watch's first delivery, ReadHistory's, so the rules such a
+// read keeps hold in one place. The watch runs in a context
 // derived from ctx and cancelled as the read returns, since nats.go parks a goroutine on the
 // watch's context until it ends (WatchKeys). At the nil entry the watch is stopped and read until
 // its updates close (DrainWatcher), on a goroutine of its own so the caller has its answer without
@@ -1201,7 +1155,7 @@ func (kv KeyValue) firstDelivery(ctx context.Context, keys string, take func(jet
 // DrainWatcher reads watcher's updates until nats.go closes them, which it does once the
 // subscription a stop ended has delivered what it held: nats.go's delivery blocks holding the
 // watcher's lock on a full 256-entry buffer, so a watcher stopped and left unread parks its
-// subscription's goroutine for good. firstDelivery (the reads of ReadHistory and HeldEntries),
+// subscription's goroutine for good. firstDelivery (the read of ReadHistory),
 // kvwatch's scans and the watchers kvwatch stops all read theirs through it.
 func DrainWatcher(watcher jetstream.KeyWatcher) {
 	for range watcher.Updates() {

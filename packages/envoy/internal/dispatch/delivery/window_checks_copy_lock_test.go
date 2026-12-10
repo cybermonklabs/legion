@@ -33,8 +33,7 @@ func TestTheWindowReadsTheCopyAfterWaitingForItsChecksRow(t *testing.T) {
 		where repo = 'acme/widgets' and number = 7 and head_sha = 'head-7' for update`); err != nil {
 		t.Fatal(err)
 	}
-	counter := &storetest.StatementCounter{}
-	tracer := &windowChecksQueryPID{QueryTracer: counter, sql: lockWindowChecksStatement, pid: make(chan uint32, 1)}
+	tracer := &windowChecksQueryPID{QueryTracer: &storetest.StatementCounter{}, sql: lockWindowChecksStatement, pid: make(chan uint32, 1)}
 	r.pool = storetest.Traced(t, pool, tracer, nil)
 	repo, err := settingRepo("acme/widgets")
 	if err != nil {

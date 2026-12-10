@@ -233,9 +233,9 @@ const leaseCallTimeout = 5 * time.Second
 // and the rollback a room's batch of browser updates sends on its lock's connection before its
 // unlock (internal/dispatch/docs, appendRoomTx), which must be bounded for the same reason the
 // unlock is (leaseCallTimeout). Statements outside that set also use it to run detached and
-// bounded by leaseCallTimeout: the merge window evaluator's writes of a pass's end
-// (internal/dispatch/mergewindow, finishPass), which may not run on the pass's context, which a
-// shutdown cancels. Its timeout runs on clock.Real().
+// bounded by leaseCallTimeout: the merge window evaluator's writes of a pass's end and of a
+// publication's receipt (internal/dispatch/mergewindow, finishPass and publicationReceipt), which
+// may not run on the pass's context, which a shutdown cancels. Its timeout runs on clock.Real().
 func LeaseCall() (context.Context, context.CancelFunc) {
 	return LeaseCallOn(clock.Real())
 }

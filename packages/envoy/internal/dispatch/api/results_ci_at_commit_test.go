@@ -75,7 +75,7 @@ func TestAReadAtACommitAnswersACheckCIProvesAtThatCommitAlone(t *testing.T) {
 	if atNoHead.PassStands.Answer == model.PassStandsYes {
 		t.Fatalf("the read at a commit no pull request heads answers pass_stands %+v, want no pass standing", atNoHead.PassStands)
 	}
-	if enrolled := ciHeadsNamed(t, served, ciAtCommitNoHead); enrolled != 0 {
+	if enrolled, _ := ciHeadsNamed(t, served, ciAtCommitNoHead); enrolled != 0 {
 		t.Fatalf("the read at %s enrolled it %d times, want never: Dispatch reads no run at a commit that heads no pull request", ciAtCommitNoHead, enrolled)
 	}
 }
