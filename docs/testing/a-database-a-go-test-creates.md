@@ -133,7 +133,7 @@ The next run then makes it again with the new runner.
 Drop the `dispatch_template_…` and `dispatch_test_…` databases that a killed run left in the same way, when no run is going.
 
 Every other template stays the test binary's own: each `OpenFrom` caller's and each `Filled`'s, which `storetest` drops at the binary's end, and the store package's per-version templates (above).
-A package whose tests each need the same rows names a `storetest.Filled`, a key and a `Fill`: its template is a file copy of Open's, as the store package's per-version templates are copies of the nearest one below them, into which `Fill` writes the rows once before the template is closed to connections, and each test that calls `OpenFilled` gets a clone of it, statistics included.
+A package whose tests each need the same rows names a `storetest.Filled`, a key and a `Fill`: its template is a file copy of Open's, or of another `Filled`'s where its `From` names one, as the store package's per-version templates are copies of the nearest one below them, into which `Fill` writes the rows once before the template is closed to connections, and each test that calls `OpenFilled` gets a clone of it, statistics included.
 Under `storetest.Main`, the first test that asks for a template of the binary's own makes it.
 A package whose `TestMain` is `storetest.MainEager(m, filled...)` (or `storetest.RunEager` around another harness's Main) makes each `Filled` template it names in `TestMain`, after Open's, and writes one line to stderr for each (`storetest: template "<key>" made in <d>`).
 The time moves from that test to `TestMain` and is not saved: it stays in the package's time, so a run of one test by name in such a package pays for those templates even where that test opens no database.
@@ -204,12 +204,13 @@ A binary that starts with the directory set writes an `open` line there before a
 
 `apitest.SeedRoleDocumentAsFile` and direct `textversionstest.WriteDifferingSpecVector` calls each record one `seed` span.
 Their `Database` and `Execer` interfaces expose no database name, so these spans have no database attribute and send no discovery SQL.
-`WriteProductionShape` calls the vector write without another span because its outer seed span already includes that work.
+`WriteProductionShape` and `WriteVersionKinds` call the vector write without another span because each one's outer seed span already includes that work.
 
 `legiontest.joinTrees` records the existing `issues.parent_key` update and the full `legion_observations` transaction as one `seed` span with key `legiontest.joinTrees`.
 `SeedOneTree` calls it after the `legiontest.Write` span ends, so the two spans do not overlap.
 
-The seed spans in `deliverytest.Seed`, `openSmallCoverageCorpus`, `legionfacts.seedExec`, `legiontest.Write`, `legiontest.joinTrees`, `legiontest.WriteOneTreeCases` and `textversionstest`'s `SeedProject`, `SeedIssue`, `WriteIssue` and `WriteProductionShape` copy pool configuration for their `db` attribute only after `testdbcost.Start` returns a non-nil span.
+The seed spans in `deliverytest.Seed`, `openSmallCoverageCorpus`, `legionfacts.seedExec`, `legiontest.Write`, `legiontest.joinTrees`, `legiontest.WriteOneTreeCases` and `textversionstest`'s `SeedProject`, `SeedIssue`, `WriteIssue`, `WriteProductionShape`, `WriteVersionKinds` and `WriteHalvedVersion` copy pool configuration for their `db` attribute only after `testdbcost.Start` returns a non-nil span.
+The `textversionstest` writers that take a `Failer` rather than a `testing.TB` start their span through `startSeed`, which starts none where `testdbcost.Recording()` is false, and names no test where the `Failer` is not one, as inside a filled template's Fill.
 The same guard applies to `migrateThrough` in the daemon's and Dispatch's store tests.
 `storetest.migrateWithThisTree` reads its build's name from the URL it is given, with the standard library alone, behind the same guard.
 The updated direct `testdbcost.Migration` callers read a database name from a pool's or connection's configuration only where `testdbcost.Recording()` is true.
