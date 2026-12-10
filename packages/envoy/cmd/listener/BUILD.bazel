@@ -250,6 +250,7 @@ go_test(
         "publish_in_process_reconnect_test.go",
         "publish_in_process_test.go",
         "publish_lanes_test.go",
+        "publish_payload_after_budget_test.go",
         "publish_refusal_answers_test.go",
         "publish_refusal_exception_test.go",
         "reap_copy_behind_test.go",

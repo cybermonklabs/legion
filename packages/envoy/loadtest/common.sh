@@ -20,7 +20,9 @@
 # sql_dispatch PSQL_ARGS... runs psql with PSQL_ARGS on database dispatch of ROOT's stack, at
 # ROOT/stack.json's .ports.postgres, with no ~/.psqlrc and none of this shell's environment, as
 # polls-check.sh and polls-limits.sh read it. pg_bindir selects LOADTEST_PG_BINDIR, else the native
-# installation stack.json records, else /usr/lib/postgresql/18/bin. pg_tool never uses system wrappers.
+# installation stack.json records (recorded_pg_bindir), else /usr/lib/postgresql/18/bin. pg_tool
+# never uses system wrappers. is_pg18_version is the one test that a version string names
+# PostgreSQL 18, for check_pg_data and pg_tool.
 #
 # stack_ports ROOT: the stack's ports for ROOT, "KEY PORT" a line. The defaults follow the root's
 # physical path (port_block, default_port): a root always gets the same block of 10 ports, and two
@@ -140,12 +142,29 @@ resolve_paths() {
   DISPATCH_SRC=${LOADTEST_DISPATCH_SRC:-$SRC}
 }
 
-# pg_bindir: the native installation setup selects and records, reused with the override unset.
+# recorded_pg_bindir: the native installation ROOT/stack.json records as pg_bindir (setup writes
+# it), or nothing when it records none; dies when the file cannot be read. The caller checks that
+# the file exists, and settles a root that records none itself: pg_bindir and stack.sh's
+# POSTGRES_BINARY each fall back to a path of their own, and check_pg_data refuses such a root
+# when it holds data.
+recorded_pg_bindir() {
+  jq -r '.pg_bindir // empty' "$ROOT/stack.json" || die "cannot read $ROOT/stack.json"
+}
+
+# is_pg18_version VERSION: VERSION names PostgreSQL 18, at any minor. VERSION is what a program of
+# the installation prints for --version ("postgres (PostgreSQL) 18.1", "PostgreSQL 18.1" from
+# pg_config) or the postgres_version stack.json records from it.
+is_pg18_version() {
+  [[ $1 =~ PostgreSQL\)?[[:space:]]+18([.[:space:]]|$) ]]
+}
+
+# pg_bindir: the native installation setup selects and records, reused with the override unset:
+# LOADTEST_PG_BINDIR, else stack.json's (recorded_pg_bindir), else /usr/lib/postgresql/18/bin.
 # Resolve a directory's physical path so /proc/<pid>/exe and the persisted path agree.
 pg_bindir() {
   local bin=${LOADTEST_PG_BINDIR:-}
   if [ -z "$bin" ] && [ -f "$ROOT/stack.json" ]; then
-    bin=$(jq -r '.pg_bindir // empty' "$ROOT/stack.json") || die "cannot read $ROOT/stack.json"
+    bin=$(recorded_pg_bindir) || exit 1
   fi
   bin=${bin:-/usr/lib/postgresql/18/bin}
   if [ -d "$bin" ]; then
@@ -156,7 +175,10 @@ pg_bindir() {
 }
 
 # check_pg_data BINDIR: refuse an old major or another installation before setup or a database
-# command changes anything. A patch upgrade within PostgreSQL 18 at the recorded path is allowed.
+# command changes anything: data of another major, a stack.json whose postgres_version is not
+# PostgreSQL 18 (is_pg18_version), a root holding data whose stack.json records no installation
+# (recorded_pg_bindir), and a BINDIR that is not the recorded one. A patch upgrade within
+# PostgreSQL 18 at the recorded path is allowed.
 # stop/status do not call this: they must still identify and stop an old stack by its pid.
 check_pg_data() {
   local bin=$1 data=$ROOT/pg/data recorded="" version="" major
@@ -167,9 +189,9 @@ check_pg_data() {
       die "$data holds PostgreSQL $major data, but this stack requires PostgreSQL 18. $transition"
   fi
   [ -f "$ROOT/stack.json" ] || return 0
-  recorded=$(jq -r '.pg_bindir // empty' "$ROOT/stack.json") || die "cannot read $ROOT/stack.json"
+  recorded=$(recorded_pg_bindir) || exit 1
   version=$(jq -r '.postgres_version // empty' "$ROOT/stack.json") || die "cannot read $ROOT/stack.json"
-  if [ -n "$version" ] && ! [[ $version =~ PostgreSQL\)?[[:space:]]+18([.[:space:]]|$) ]]; then
+  if [ -n "$version" ] && ! is_pg18_version "$version"; then
     die "$ROOT/stack.json records $version, not PostgreSQL 18. $transition"
   fi
   if [ -z "$recorded" ]; then
@@ -184,13 +206,14 @@ check_pg_data() {
 
 # pg_tool BINDIR NAME: a PostgreSQL 18 executable from BINDIR, never PATH or /usr/bin.
 # The caller checks the data and installation identity before database work (check_pg_data).
-# Check each client's major too: a copied client or a wrapper must not select a different major.
+# Check each client's major too (is_pg18_version): a copied client or a wrapper must not select a
+# different major.
 pg_tool() {
   local bin=$1 tool=$2 version
   [ -x "$bin/$tool" ] ||
     die "no executable $bin/$tool. Install native PostgreSQL 18 with its clients, vector, btree_gin and pg_textsearch 1.5.1, or set LOADTEST_PG_BINDIR before setup. No system-client fallback is used."
   version=$("$bin/$tool" --version) || die "cannot read the version of $bin/$tool"
-  [[ $version =~ PostgreSQL\)?[[:space:]]+18([.[:space:]]|$) ]] ||
+  is_pg18_version "$version" ||
     die "$bin/$tool reports '$version', not PostgreSQL 18. Select one PostgreSQL 18 installation for the server and all clients."
   printf '%s\n' "$bin/$tool"
 }

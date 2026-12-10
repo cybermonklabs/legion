@@ -168,6 +168,7 @@ go_test(
         "publish_ended_context_test.go",
         "publish_not_stored_test.go",
         "publish_only_test.go",
+        "publish_physical_payload_test.go",
         "publish_too_large_test.go",
         "publish_unacknowledged_test.go",
         "publisher_stalled_write_test.go",

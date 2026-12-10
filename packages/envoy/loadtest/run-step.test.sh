@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # packages/envoy/loadtest/run-step.test.sh
 #
-# Proves that one LOADTEST_ROOT runs one step or series at a time, without a real stack: fakes `go`
-# on PATH and supplies PostgreSQL 18 prerequisite metadata in a fake bin directory.
+# Proves, without a real stack, what run-step.sh, run-series.sh, restart-step.sh and stack.sh
+# refuse and do on a LOADTEST_ROOT: one step or series at a time per root, each step's refusals
+# before its build, the quiet-box gate, --before-window, and stack.sh's refusal of an old Postgres
+# root and its stop of that root's own postgres alone. It fakes `go` on PATH and supplies
+# PostgreSQL 18 prerequisite metadata in a fake bin directory.
 # The fake `go` records each call with the name of the run that made it, and the
 # first run's call blocks on a FIFO, so the first run stays inside `stack.sh setup` while the test
 # starts a second run on the same root.
@@ -45,7 +48,13 @@
 # run loadgen run on the list auto gives, while with no quota an unset list stays unset; (r) a
 # --before-window script that exits 1 stops the step after reset and before loadgen run (which it
 # never calls), stopping dispatch and failing naming the script, while one that exits 0 lets
-# loadgen run follow.
+# loadgen run follow; and on stack.sh itself, (s) `stack.sh start` on a root whose data directory
+# holds PostgreSQL 16 data exits non-zero, naming that data and a fresh LOADTEST_ROOT, and leaves
+# the root's PG_VERSION and stack.json as they were; with a link to bash as the root's recorded
+# postgres, (t) `stack.sh stop postgres` on a root whose pidfile names another root's postgres
+# (the recorded executable, with another -D) exits 0 and leaves that process running; (u) `stack.sh
+# stop` on a root whose pidfile names its own postgres (the recorded executable, with -D the root's
+# pg/data) exits 0, and that process is gone.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -669,8 +678,7 @@ if ((rc != 0)) || [[ ! -f "${relay_root}/loadgen-run-args" ]] || [[ ! -f "${rela
 fi
 printf 'PASS: a --before-window script exiting 0 runs after reset with the step directory and lets loadgen run follow\n'
 
-# A root from an older Postgres must be refused without changing its data. A stale pidfile
-# must not make stop signal a different root's process using the same native executable.
+# (s) A root from an older Postgres must be refused without changing its data.
 native_root="${temporary_dir}/native-pg/root"
 native_bin="${temporary_dir}/native-pg/install/bin"
 mkdir -p "$native_bin" "$native_root/pg/data"
@@ -684,6 +692,8 @@ if ((rc == 0 || rc == 124)) || [[ $out != *"holds PostgreSQL 16 data"* || $out !
   printf 'FAIL: a mismatched root was not refused unchanged: %s\n' "$out" >&2
   exit 1
 fi
+# (t) A stale pidfile must not make stop signal a different root's process using the same native
+# executable.
 ln -s "$(type -P bash)" "$native_bin/postgres"
 mkfifo "${temporary_dir}/native-pg/hold"
 "$native_bin/postgres" -c 'read -r _ <"$1"' _ "${temporary_dir}/native-pg/hold" -D "${temporary_dir}/native-pg/other-data" &
@@ -700,3 +710,45 @@ if ((rc != 0)) || [[ $alive_exe != "$(readlink -f "$native_bin/postgres")" ]]; t
   exit 1
 fi
 printf 'PASS: old Postgres data is refused unchanged and stop leaves another root alone\n'
+
+# (u) The positive control of (t): stop still stops this root's own postgres, a process of the
+# recorded executable whose -D is this root's data directory, which pid_of requires of both. The
+# fake writes its pid into the pidfile as its first act, so stop runs only once the process's
+# command line is the fake's. A subshell starts it and waits on it, so SIGINT, stack.sh's stop
+# signal for postgres, ends a process that its parent reaps at once and /proc no longer holds when
+# stop_one looks; the subshell first restores SIGINT's default, which an asynchronous command
+# ignores.
+own_data="$(cd "$native_root" && pwd -P)/pg/data"
+own_pidfile="$native_root/run/postgres.pid"
+mkfifo "${temporary_dir}/native-pg/own-hold"
+(
+  trap - INT
+  # shellcheck disable=SC2016 # $$, $1 and $2 belong to the fake's bash, which expands them.
+  "$native_bin/postgres" -c 'printf "%s\n" "$$" >"$1"; read -r _ <"$2"' _ "$own_pidfile" \
+    "${temporary_dir}/native-pg/own-hold" -D "$own_data"
+) &
+own_parent=$!
+own_pid=""
+for ((i = 0; i < 50; i++)); do
+  own_pid=$(cat "$own_pidfile" 2>/dev/null || true)
+  [[ $own_pid =~ ^[0-9]+$ ]] && break
+  sleep 0.1
+done
+if ! [[ $own_pid =~ ^[0-9]+$ ]]; then
+  printf 'FAIL: the fake postgres of this root wrote no pid into %s within 5 s\n' "$own_pidfile" >&2
+  exit 1
+fi
+rc=0
+out=$(timeout 5 env -u LOADTEST_PG_BINDIR LOADTEST_ROOT="$native_root" bash "$here/stack.sh" stop 2>&1) || rc=$?
+if [[ -d "/proc/$own_pid" ]]; then
+  kill -TERM "$own_pid" 2>/dev/null || true
+  wait "$own_parent" 2>/dev/null || true
+  printf 'FAIL: stop (exit %d) left this root'"'"'s own postgres (pid %s, -D %s) running: %s\n' "$rc" "$own_pid" "$own_data" "$out" >&2
+  exit 1
+fi
+wait "$own_parent" 2>/dev/null || true
+if ((rc != 0)); then
+  printf 'FAIL: stop ended this root'"'"'s own postgres (pid %s) but exited %d: %s\n' "$own_pid" "$rc" "$out" >&2
+  exit 1
+fi
+printf 'PASS: stop stops this root'"'"'s own postgres\n'

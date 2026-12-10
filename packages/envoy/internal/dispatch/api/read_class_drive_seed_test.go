@@ -561,13 +561,14 @@ func (w *driveWorld) seed(t *testing.T) {
 
 	// The merge window's facts of the repository it serves, as its reconcile records them, which
 	// the tail row plans from: a complete read of the repository and a read of its queue, one entry
-	// being built and two behind it, which the plan removes. Both reads are stamped at the end of
-	// the run (runLeft), since the window holds a read older than 15 minutes as not read, and the
-	// plan then lists however late in the run the drive reads it.
+	// being built and two behind it, which the plan removes. The recorded base-branch required checks
+	// include the exact name merge-window, so the configured cap applies. Both reads are stamped at
+	// the end of the run (runLeft), since the window holds a read older than 15 minutes as not read,
+	// and the plan then lists however late in the run the drive reads it.
 	if _, err := w.raw.Pool.Exec(context.Background(), `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', 'base', '{}', now() + make_interval(secs => $2));
-		`, driveWindowRepo, runLeft(t).Seconds()); err != nil {
+		values ($1, 'main', 'base', $3, now() + make_interval(secs => $2));
+		`, driveWindowRepo, runLeft(t).Seconds(), []string{mergewindow.CheckRunName}); err != nil {
 		t.Fatalf("record the merge window's read of %s: %v", driveWindowRepo, err)
 	}
 	if _, err := w.raw.Pool.Exec(context.Background(), `

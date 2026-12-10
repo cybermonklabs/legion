@@ -246,8 +246,10 @@ harness_test(
 )
 
 # Job test: the CI image check. Its last case runs the package mode over this repository's own
-# image list, whose built row it holds to the recipe ci_images.recipe_sha256 hashes: every file of
-# .github/docker and the build workflow.
+# image list, whose built rows it holds each to the recipe ci_images.recipe_sha256 hashes: every
+# file of that row's Dockerfile directory (.github/docker for the browser image,
+# .github/pgvector-textsearch for the pgvector-textsearch image) and
+# .github/workflows/ci-image-build.yaml, the build workflow.
 harness_test(
     name = "check_ci_images_test",
     src = "check-ci-images.test.sh",
@@ -263,7 +265,8 @@ harness_test(
     ],
 )
 
-# Job test: the CI image mirror. A case hashes this repository's recipe as the check above does.
+# Job test: the CI image mirror. A case hashes this repository's recipes as the check above does:
+# both Dockerfile directories and the build workflow.
 harness_test(
     name = "mirror_ci_images_test",
     src = "mirror-ci-images.test.sh",
@@ -1131,8 +1134,10 @@ harness_test(
 # Job ci-images: "Check the package holds every row of .github/ci-images.yaml", whose bazel-test
 # step runs this target, `.github/scripts/check-ci-images.sh package`. It asks the
 # package (ghcr.io) for each row with crane, which the job's install-crane puts on PATH, and holds
-# the built row to the recipe ci_images.recipe_sha256 hashes: every file of .github/docker and the
-# browser image's workflow. The job's other two steps copy into the package, outside Bazel.
+# each built row to the recipe ci_images.recipe_sha256 hashes: every file of that row's Dockerfile
+# directory (.github/docker for the browser image, .github/pgvector-textsearch for the
+# pgvector-textsearch image) and .github/workflows/ci-image-build.yaml, the build workflow. The
+# job's other two steps copy into the package, outside Bazel.
 harness_test(
     name = "check_ci_images_package",
     src = "check-ci-images.sh",

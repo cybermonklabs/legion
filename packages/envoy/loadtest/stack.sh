@@ -147,12 +147,13 @@ PGDIR=$ROOT/pg
 PGDATA=$PGDIR/data
 STACK=$ROOT/stack.json
 PGBIN=$(pg_bindir)
-# Identify the recorded server once, even when an override selects another installation.
-# A root without pg_bindir uses the old wheel path for stop/status cleanup only.
+# Identify the server stack.json records (common.sh's recorded_pg_bindir) once, even when an
+# override selects another installation. A root whose stack.json records no pg_bindir uses the old
+# wheel path for stop/status cleanup only.
 POSTGRES_BINARY=$(
   bin=$PGBIN
   if [ -f "$STACK" ]; then
-    bin=$(jq -r '.pg_bindir // empty' "$STACK") || die "cannot read $STACK"
+    bin=$(recorded_pg_bindir) || exit 1
     bin=${bin:-$PGDIR/venv/lib/python3.12/site-packages/pgserver/pginstall/bin}
   fi
   # A native installation can expose the executable through a symlink.
