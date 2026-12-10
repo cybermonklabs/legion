@@ -233,7 +233,10 @@ func (m *sessionDelivery) deleteConsumer(ctx context.Context, d *listenerDeps, s
 // failed attempt writing its line. A rewrite that has not landed when ctx ends, at its deadline
 // or at the stop's cancel of the key-value loops' context, goes to the listener's pending
 // rewrites (sessionRewrites), which go on trying it on a context of their own, and which the
-// ordered stop waits for before the main client's drain.
+// ordered stop waits for before the main client's drain. So does one whose attempt failed
+// because the connection is closed (nats.ErrConnectionClosed): no attempt on it can land, and
+// trying again at once would spin until ctx ends, a line for each attempt, where the pending
+// rewrites try again on their backoff.
 func (m *sessionDelivery) rewriteAfterDelete(ctx context.Context, d *listenerDeps, sessionID string) {
 	for ctx.Err() == nil {
 		_, outcome, err := d.sessions.RewriteUnchanged(ctx, sessionID, m.checkCounters.SessionConsumerRepairRewrites)
@@ -241,6 +244,9 @@ func (m *sessionDelivery) rewriteAfterDelete(ctx context.Context, d *listenerDep
 			return
 		}
 		logRewriteFailed(m.logger, sessionID, outcome, err)
+		if errors.Is(err, nats.ErrConnectionClosed) {
+			break
+		}
 	}
 	m.rewrites.ask(sessionID)
 }
