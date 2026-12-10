@@ -670,7 +670,7 @@ func (socket *relaySocket) publish(frame relayClientFrame) {
 		return
 	}
 	conn := socket.sockets.client.Connection()
-	if err := conn.Publish(frame.Subject, frame.Data); err != nil {
+	if err := conn.Publish(frame.Subject, []byte(relayReplyNak)); err != nil {
 		socket.endNATS("publish a receipt", err)
 		return
 	}
