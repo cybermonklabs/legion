@@ -269,8 +269,8 @@ export interface AsyncJobDelivery {
  * Read out of Oh My Pi 18.16.0-sami.20261105-032528 (the fork's build of 2026-11-05), which builds
  * the extension context with `getContextUsage: () => this.#d()` over a session method answering
  * `{tokens: usedTokens, contextWindow, percent: usedTokens / contextWindow * 100}`. The pinned
- * build (18.18.6-sami.20261209-063202, `.omp-pin`) returns undefined before the runner binds
- * the host's context actions. After binding, `SessionStats.getContextUsage` returns
+ * build (18.18.6-sami.20261210-091943, `.omp-pin`) returns undefined before the runner binds
+ * the host's context actions. After binding, `SessionStatsTracker.getContextUsage` returns
  * `contextWindow: 0` if there is no model or its window is not positive and finite.
  * `percent` is nullable because the older build's status-line startup wiring answered
  * `{tokens: 0, contextWindow, percent: null}`: a reader of these figures handles a host that
@@ -357,7 +357,7 @@ export interface AgentEndMessage {
   readonly errorMessage?: string;
   /** The HTTP status of the provider request an `error` stop failed on, where the provider gave
    * one (`AssistantMessage.errorStatus`, `packages/ai/src/types.ts:1580-1581` of
-   * cybermonklabs/oh-my-pi at the pinned tag `v18.18.6-sami.20261209-063202`). The host copies it
+   * cybermonklabs/oh-my-pi at the pinned tag `v18.18.6-sami.20261210-091943`). The host copies it
    * to `prompt_result.error.httpStatus` (`rpc-prompt-results.ts`'s `promptError` at that tag).
    * The outcome of a refused turn carries it if valid (`packages/pi-legion/src/turn-outcome.ts`). */
   readonly errorStatus?: number;
@@ -505,7 +505,7 @@ export interface ToolCallEventResult {
  * (`src/stall-watchdog.ts`). The payload names the call and its tool, and carries the call's
  * arguments under `args`, where `tool_call` and `tool_result` carry them under `input`
  * (`extensibility/extensions/lifecycle-mirror.ts:154-162` of Oh My Pi at the pinned tag
- * `v18.18.6-sami.20261209-063202`). The host types them `unknown`. The watch reads a call's
+ * `v18.18.6-sami.20261210-091943`). The host types them `unknown`. The watch reads a call's
  * arguments from `tool_call` rather than from here, because that is the one event the host fires
  * before the call can run at all; a start whose `tool_call` it never saw opens the call from these.
  *
