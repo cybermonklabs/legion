@@ -720,7 +720,7 @@
         "a ?machine= no live session reports hides every row honestly, and the Machine control it is shown in clears it": 2.74,
         "a search shows a matching session a group the reader closed holds, and clearing it hands the groups back as they were": 2.31,
         "the query survives a reload through the page's address, / focuses the box instead of opening the Dispatch-wide search dialog, and Control+K still opens that dialog": 2.95,
-        "the search box narrows by a word in the title, directory, machine, session id or issue key, every typed word required wherever it appears, and clears back to every session @pr": 2.88
+        "the search box narrows by a word in the title, directory, machine, session id or issue key, every typed word required wherever it appears, and clears back to every session": 2.88
       },
       "agents-window.e2e.ts": {
         "a draft survives a scroll that takes its row out of the window and back": 2.49,
@@ -1384,7 +1384,7 @@
         "a comment on words that run across two paragraphs keeps its anchor": 9.64,
         "a comment whose mark another writer's edit removed re-anchors to the same text": 3.69,
         "a comment whose own paragraph lost the words is not moved to another paragraph": 2.91,
-        "a comment whose selected text another writer deleted says so and keeps its draft @pr": 3.27,
+        "a comment whose selected text another writer deleted says so and keeps its draft": 3.27,
         "a comment written across a socket reconnect keeps its anchor": 8.34,
         "a comment written for longer than the unrecorded-mark TTL keeps its anchor": 8.37,
         "a comment written while its author is offline past the TTL keeps its anchor": 10.2,
@@ -1902,7 +1902,7 @@
         "an approval whose Verification changed since its request is approved from the Inbox @phone": 2.83,
         "an approval whose document changed after the Inbox drew it stores no review @phone": 2.96,
         "an approval whose spec changed since its request is approved from the Inbox @phone": 2.74,
-        "an options-only answer the server refuses keeps its question in the column, with a Retry @pr": 4.86,
+        "an options-only answer the server refuses keeps its question in the column, with a Retry": 4.86,
         "picker keeps a pick on screen: the priority on an Inbox row, over a read that answers while its save is out": 6.12,
         "the Inbox shows a decision block in the reading pane and answers it in two taps": 6.3,
         "the reading pane approves a version and marks what changed since the last approval": 4.18

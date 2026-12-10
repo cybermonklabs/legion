@@ -389,3 +389,84 @@ for (const helper of ["clickWithRendererDiagnosis", "clickExpandedControl"] as c
     await expect(button).toHaveAttribute("data-clicks", "0");
   });
 }
+
+for (const helper of ["clickWithRendererDiagnosis", "clickExpandedControl"] as const) {
+  // SLOW(>=2s): A real 15 s pre-dispatch timeout precedes a retry whose handler holds the renderer for 50 s.
+  test(`${helper} keeps its post-trial deadline when a held control's retry wedges the renderer @pr`, async ({
+    page,
+  }) => {
+    await drawDetails(page, { blockForMs: 50_000 });
+    const button = page.getByRole("button", { exact: true, name: "Details" });
+    const click = button.click.bind(button);
+    let trialPassedAt: number | undefined;
+    let attempts = 0;
+    button.click = async (options) => {
+      if (!options?.trial) attempts += 1;
+      await click(options);
+      if (!options?.trial) return;
+      trialPassedAt = Date.now();
+      await button.evaluate((element) => {
+        element.setAttribute("disabled", "");
+        setTimeout(() => element.removeAttribute("disabled"), 16_000);
+      });
+    };
+
+    await expect(
+      helper === "clickWithRendererDiagnosis"
+        ? clickWithRendererDiagnosis("Details", button)
+        : clickExpandedControl("Details", button, "open")
+    ).rejects.toThrow("the renderer stopped answering after its click did not finish");
+    expect(trialPassedAt).toBeDefined();
+    expect(Date.now() - (trialPassedAt ?? Number.NaN)).toBeLessThan(45_000);
+    expect(attempts).toBe(2);
+  });
+}
+
+// SLOW(>=2s): Two real click timeouts and two 10 s renderer probes formerly accumulated past 45 s.
+test("a held control with slow answering probes keeps the generic helper's post-trial deadline @pr", async ({
+  page,
+}) => {
+  await drawDetails(page);
+  const button = page.getByRole("button", { exact: true, name: "Details" });
+  const click = button.click.bind(button);
+  let trialPassedAt: number | undefined;
+  button.click = async (options) => {
+    await click(options);
+    if (!options?.trial) return;
+    trialPassedAt = Date.now();
+    await button.evaluate((element) => element.setAttribute("disabled", ""));
+  };
+
+  const originalEvaluate = page.evaluate;
+  const evaluate = page.evaluate.bind(page);
+  const probeDurations: number[] = [];
+  page.evaluate = (async (...args: Parameters<Page["evaluate"]>) => {
+    if (trialPassedAt === undefined) return evaluate(...args);
+    const started = Date.now();
+    // Queue real renderer work ahead of the actual probe, rather than delaying or inventing its answer.
+    void evaluate(() => {
+      const until = performance.now() + 10_000;
+      while (performance.now() < until) {
+        // The renderer is busy, but answers the queued probe inside its 15 s silence bound.
+      }
+    }).catch(() => undefined);
+    const answer = await evaluate(...args);
+    probeDurations.push(Date.now() - started);
+    return answer;
+  }) as Page["evaluate"];
+  try {
+    await expect(clickWithRendererDiagnosis("Details", button)).rejects.toThrow(
+      /the renderer answers, but the click did not finish.*after one retry/
+    );
+    expect(trialPassedAt).toBeDefined();
+    expect(Date.now() - (trialPassedAt ?? Number.NaN)).toBeLessThan(45_000);
+    expect(probeDurations.length).toBeGreaterThan(0);
+    for (const duration of probeDurations) {
+      expect(duration).toBeGreaterThan(9_000);
+      expect(duration).toBeLessThan(15_000);
+    }
+  } finally {
+    page.evaluate = originalEvaluate;
+  }
+  await expect(button).toHaveAttribute("data-clicks", "0");
+});
