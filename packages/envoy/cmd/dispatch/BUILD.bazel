@@ -262,6 +262,7 @@ go_test(
         "ratereading_test.go",
         "read_cost_test.go",
         "rebuild_refs_origins_test.go",
+        "recipients_live_test.go",
         "redeliver_report_test.go",
         "registry_test.go",
         "repo_rename_pass_test.go",
@@ -439,6 +440,7 @@ go_test(
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
+        "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
@@ -469,6 +471,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
         "@com_github_reearth_ygo//crdt",
         "@com_github_reearth_ygo//encoding",
         "@com_github_reearth_ygo//sync",
@@ -544,15 +547,17 @@ filegroup(
 )
 
 # The commands built through cmdtest.BuildCommand with the host go: cmd/dev-oidc-issuer
-# (served_addresses_e2e_test.go) and cmd/github-native-cost (native_receipts_test.go).
+# (served_addresses_e2e_test.go), cmd/github-native-cost (native_receipts_test.go) and
+# cmd/listener (recipients_live_test.go, through listenertest.Binary).
 # These are their sources (bazel/go:srcs.bzl), not Bazel-built binaries, so dispatch_test's
-# Bazel build compiles neither command.
+# Bazel build compiles none of these commands.
 # keep
 go_srcs(
     name = "commands_go_srcs",
     deps = [
         "//packages/envoy/cmd/dev-oidc-issuer",
         "//packages/envoy/cmd/github-native-cost",
+        "//packages/envoy/cmd/listener",
     ],
 )
 
