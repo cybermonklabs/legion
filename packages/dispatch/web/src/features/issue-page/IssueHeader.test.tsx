@@ -32,7 +32,7 @@ import {
   decisionsAndReadMarkHandlers,
 } from "../../__tests__/proof-document";
 import { installResizeObserver } from "../../__tests__/scroll-box";
-import { answerIssuePatches } from "../../__tests__/send-answers";
+import { answerArtifactReviews, answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -1123,9 +1123,7 @@ test("the approval chip's keys press its own actions, and only while those take 
     open_asks: [approvalAsk()],
   });
   const answered = Promise.withResolvers<ArtifactReview>();
-  const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-    () => answered.promise
-  );
+  const createArtifactReview = answerArtifactReviews().mockImplementation(() => answered.promise);
   const view = renderHeader();
   // Whether each of the two keys applies now, as the key card reads it (`appKeymap.describe`).
   const bothApply = () =>
@@ -1394,7 +1392,7 @@ function answerChangeRequest(landing: Promise<void> = Promise.resolve()): {
   let read = awaitingApprovalIssue();
   const restoreHeader = stubHeader(read);
   const getIssue = spyOn(api, "getIssue").mockImplementation(async () => read);
-  const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(async () => {
+  const createArtifactReview = answerArtifactReviews().mockImplementation(async () => {
     await landing;
     read = answeredApprovalIssue("changes_requested");
     stubbedIssue = read;

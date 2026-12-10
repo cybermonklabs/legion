@@ -6,12 +6,13 @@
 // together as one Legion pane against a stand-in daemon and listener. The profile format, the
 // flags and the RPC stream are the Oh My Pi pin's (the repository's .omp-pin), so a pin bump that
 // changes one is fixed here once.
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { deliverSubject, type RelayReply } from "@legion/envoy-client/consumer-delivery";
+import type { InboundSubscription } from "@legion/envoy-client/inbound-connection";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
@@ -241,7 +242,7 @@ function isRequestTimeout(error: unknown): boolean {
 
 /** The header set one send of `frame` carries: the stored subject, sequence, stream, delivery and
  *  time (`decodeRelayFrame`). */
-function relayFrameHeaders(frame: RelayFrame): RelayFrameHeaders {
+function relayFrameHeaders(frame: Omit<RelayFrame, "connection">): RelayFrameHeaders {
   const headers = frame.newHeaders();
   headers.set(RelayHeader.subject, frame.subject);
   headers.set(RelayHeader.streamSeq, String(frame.seq));
@@ -253,7 +254,7 @@ function relayFrameHeaders(frame: RelayFrame): RelayFrameHeaders {
 
 /** `answered`, the session's first word to `frame`, as the take it is; a word that takes no frame
  *  throws, naming what it means (`relayFirstAnswers`). */
-function relayTake(frame: RelayFrame, answered: string): RelayTake {
+function relayTake(frame: Pick<RelayFrame, "sessionID" | "subject">, answered: string): RelayTake {
   if (relayTakes(answered)) return answered;
   const means = relayAnswerMeaning(answered)?.means ?? "a word the relay protocol does not hold";
   throw new Error(
@@ -381,6 +382,87 @@ async function sendRelayFrameWithin(frame: RelayFrame, within: number): Promise<
       continue;
     }
     return relayTake(frame, answered);
+  }
+}
+
+/** Terminal relay words that end a held frame's life on the session consumer. */
+export type RelayTerminalAnswer = "done" | "nak";
+
+/**
+ * The full answer sequence a session sent for one relayed frame: its first take word (`received`),
+ * its terminal settlement word (`done` or `nak`), and every word received on the frame's reply
+ * subject in order (including any intermediate `progress`).
+ */
+export interface RelaySettlement {
+  readonly first: RelayTake;
+  readonly final: RelayTerminalAnswer;
+  readonly answers: readonly string[];
+}
+
+/** What observing a relay frame's full reply stream needs of a NATS connection; `nats`'s
+ *  `NatsConnection` is one. */
+export interface RelaySettlementConnection {
+  subscribe(subject: string): InboundSubscription;
+  publish(
+    subject: string,
+    payload: Uint8Array,
+    options?: { readonly reply?: string; readonly headers?: RelayFrameHeaders }
+  ): void;
+  flush(): Promise<void>;
+}
+
+/** One frame of the stand-in stream whose terminal settlement `sendRelayFrameSettled` observes. */
+export interface RelaySettlementFrame extends Omit<RelayFrame, "connection" | "withinMs"> {
+  readonly connection: RelaySettlementConnection;
+}
+
+/**
+ * Relays one frame to an already-subscribed session, observing both its initial `received` and its
+ * final `done` or `nak`. Unlike `sendRelayFrame`'s single-reply request, this keeps the reply inbox
+ * open through intermediate `progress` replies. The caller waits for the session's registration
+ * before sending; this observer never resends a frame.
+ */
+export async function sendRelayFrameSettled(frame: RelaySettlementFrame): Promise<RelaySettlement> {
+  const inbox = `_INBOX.relay-settled.${randomUUID()}`;
+  const sub = frame.connection.subscribe(inbox);
+  const answers: string[] = [];
+  let subError: unknown;
+  const decoder = new TextDecoder();
+  const reading = (async () => {
+    try {
+      for await (const message of sub) answers.push(decoder.decode(message.data));
+    } catch (error: unknown) {
+      subError = error;
+    }
+  })();
+  try {
+    await frame.connection.flush();
+    frame.connection.publish(deliverSubject(frame.sessionID), frame.payload, {
+      reply: inbox,
+      headers: relayFrameHeaders(frame),
+    });
+    const first = relayTake(
+      frame,
+      await until(`${frame.sessionID} to answer a relay frame on ${frame.subject}`, () => {
+        if (frame.stopped?.error !== undefined) throw frame.stopped.error;
+        if (subError !== undefined) throw subError;
+        return answers[0];
+      })
+    );
+    const final = await until(
+      `${frame.sessionID} to settle a relay frame on ${frame.subject}`,
+      () => {
+        if (frame.stopped?.error !== undefined) throw frame.stopped.error;
+        if (subError !== undefined) throw subError;
+        return answers.find(
+          (word): word is RelayTerminalAnswer => word === "done" || word === "nak"
+        );
+      }
+    );
+    return { first, final, answers: [...answers] };
+  } finally {
+    sub.unsubscribe();
+    await reading;
   }
 }
 
@@ -935,7 +1017,7 @@ export interface Refusal {
   /** Text the model streamed before the refusal, committed by the time it came. The host sends a
    * refusal that follows no output to the same model up to two more times and then walks its own
    * fallback chain, and ends the turn where it is for one that follows text
-   * (`coding-agent/src/session/turn-recovery.ts:2354-2388` and `:3747-3757` at the pinned tag:
+   * (`coding-agent/src/session/turn-recovery.ts:2390-2424` and `:3783-3793` at the pinned tag:
    * committed text is replay-unsafe), so this is the one thing that decides which of the two
    * walks a case proves. */
   readonly text?: string;

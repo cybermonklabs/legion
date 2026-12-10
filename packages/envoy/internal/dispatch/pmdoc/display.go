@@ -632,7 +632,7 @@ func displayTypedValues(directive *typedDirective) (Attrs, bool) {
 		if !definition.InMarkdown() {
 			continue
 		}
-		value, err := parseTypedAttributeValue(name, definition, raw)
+		value, err := parseTypedAttributeValue(directive.Name, name, definition, raw)
 		if err != nil {
 			return Attrs{}, false
 		}
