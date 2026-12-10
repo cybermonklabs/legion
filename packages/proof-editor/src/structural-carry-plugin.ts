@@ -16,6 +16,9 @@
  *
  * Keep every client id Yjs gives this open page. Restored edits from an earlier page are not
  * owned by this page, even when they were restored from its pending-edit store.
+ *
+ * An error in the reading of a transaction never reaches the Yjs apply that runs the listener:
+ * the page carries nothing for that transaction and says so in one `console.warn` line.
  */
 
 import type { Attrs, Mark, Node as ProseMirrorNode, Schema } from "@milkdown/kit/prose/model";
@@ -24,14 +27,8 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import { ySyncPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids";
-import {
-  type IdRange,
-  isPromotionRange,
-  PROMOTION_META,
-  PROMOTION_YIELD_META,
-  type PromotionRange,
-  PromotionYield,
-} from "./promotion-yield";
+import { deleteItemRanges, type ItemId, type ItemRange } from "./item-ranges";
+import { addPromotionRange, PROMOTION_YIELD_META, PromotionYield } from "./promotion-yield";
 import { dispatchAsOwnUndoStep } from "./shared-undo";
 import {
   type AttributeCarry,
@@ -40,18 +37,16 @@ import {
   type CarryDelete,
   type CarryDeleteKind,
   type CarryPlan,
-  forEachNewStruct,
-  type ItemId,
   type Marks,
   planCarry,
-  writtenBlockId,
 } from "./structural-carry";
-import { type DeletedItems, DeliberateDeleteLog, PendingMoveStore } from "./structural-carry-log";
+import { ALIGNMENT_BOUND } from "./structural-carry-alignment";
+import { DeliberateDeleteLog, PendingMoveStore } from "./structural-carry-log";
 
 /**
  * The meta a carry's writes carry: on the ProseMirror transaction of its inserts `true`, which the
- * row hold reads; on each Yjs transaction it writes, the `DeletedItems` the write deleted, which
- * the log of deliberate deletes leaves out.
+ * row hold reads; on each Yjs transaction it writes, the `ItemRange`s the write deleted, which the
+ * log of deliberate deletes leaves out.
  */
 export const STRUCTURAL_CARRY_META = "structuralCarry";
 
@@ -61,17 +56,24 @@ export const STRUCTURAL_CARRY_META = "structuralCarry";
  */
 export const PROMOTION_TR_META = "proof-editor:promotion";
 
-/** The case a compensating delete reports: a fresh character of another writer, or a paste. */
-export type DeliberateDeleteCase = CarryDeleteKind;
+/**
+ * The case a report names: a fresh character of another writer or a paste that the page's log of
+ * deliberate deletes deleted, or a remote transaction the alignment's size bound skipped.
+ */
+export type DeliberateDeleteCase = CarryDeleteKind | "alignment-skip";
 
 /**
  * The host's report of each compensating delete the page makes through its log of deliberate
- * deletes. `enabled` is asked first, and when it answers false nothing more is built or called.
- * `report` is told the case alone: no document text, no block id and no item id.
+ * deletes, and of each remote transaction the alignment's size bound skips. `enabled` is asked
+ * first, and when it answers false nothing more is built or called. `report` is told the case
+ * and, for a skip, the characters of the element over the bound and of its target: no document
+ * text, no block id and no item id.
  */
 export interface DeliberateDeleteReporter {
   enabled(): boolean;
-  report(kind: DeliberateDeleteCase): void;
+  report(
+    ...report: [kind: CarryDeleteKind] | [kind: "alignment-skip", lengths: [number, number]]
+  ): void;
 }
 
 /** The structural carry of each editor's view, for the marker bridge and for tests. */
@@ -260,9 +262,27 @@ export class StructuralCarry {
     if (blockId !== null) this.carets.set(transaction, { blockId, offset: $head.parentOffset });
   };
 
+  /**
+   * Reads each transaction of the document. Nothing it throws reaches the Yjs apply or the
+   * listeners after it: the page carries nothing for that transaction, with one `console.warn`
+   * line naming the transaction's origin.
+   */
   private readonly afterTransaction = (transaction: Y.Transaction): void => {
-    this.ownClients.add(this.doc.clientID);
-    this.readPromotions(transaction);
+    try {
+      this.ownClients.add(this.doc.clientID);
+      this.read(transaction);
+    } catch (error) {
+      const { origin } = transaction;
+      const name = typeof origin === "string" ? origin : (origin?.constructor?.name ?? `${origin}`);
+      const reason = error instanceof Error ? error.message : String(error);
+      console.warn(
+        `structural carry: carried nothing for a transaction of origin ${name}, whose reading failed: ${reason}`
+      );
+    }
+  };
+
+  private read(transaction: Y.Transaction): void {
+    this.promotions.onTransaction(transaction);
     if (transaction.local) {
       this.log.recordLocalDeletes(transaction, excludedItems(transaction));
       return;
@@ -271,31 +291,26 @@ export class StructuralCarry {
     this.carets.delete(transaction);
     const plan = planCarry(transaction, this.ownClients, this.log, this.pendingMoves);
     if (plan === undefined) return;
+    if ("skipped" in plan) {
+      const [element, target] = plan.skipped;
+      console.warn(
+        `structural carry: carried nothing from a remote transaction, as at main: aligning an element of ${element} characters with its target of ${target} needs more than ${ALIGNMENT_BOUND} table entries, or a table the page could not allocate`
+      );
+      if (this.reporter?.enabled() === true) {
+        this.reporter.report("alignment-skip", [element, target]);
+      }
+      return;
+    }
     this.pendingMoves.settle(plan);
     const { attributes, blocks, deletes, units } = plan;
     if (units.length + attributes.length + blocks.length + deletes.length === 0) return;
-    this.queue.push({ deletes, work: workOf(transaction, plan, caret) });
+    this.queue.push({ deletes, work: workOf(plan, caret) });
     if (this.flushQueued) return;
     this.flushQueued = true;
     queueMicrotask(() => {
       this.flushQueued = false;
       this.flush();
     });
-  };
-
-  /**
-   * Hands `transaction` to the promotion yield. A promotion marked inside an open transaction that
-   * another promotion's write had already marked names each one's clocks in a list, recorded here.
-   */
-  private readPromotions(transaction: Y.Transaction): void {
-    const marker: unknown = transaction.meta.get(PROMOTION_META);
-    if (transaction.local && Array.isArray(marker)) {
-      for (const range of marker as PromotionRange[]) {
-        this.promotions.recordPromotion(transaction, range);
-      }
-      return;
-    }
-    this.promotions.onTransaction(transaction);
   }
 
   private delete(deletes: readonly CarryDelete[]): void {
@@ -309,48 +324,27 @@ export class StructuralCarry {
   /**
    * Deletes the items `deletes` names, by id, in one Yjs transaction the binding draws: origin
    * `ySyncPluginKey`, meta `addToHistory` false, so neither Undo brings back a character the person
-   * deleted, and `STRUCTURAL_CARRY_META` naming what it deleted. Splits at both ends of each range
-   * and deletes only live text and elements, as Yjs's UndoManager does, and clears the search
-   * markers of each type it deleted from (yjs `UndoManager.js`, `popStackItem`). Reports each
-   * delete it made to the host.
+   * deleted, and `STRUCTURAL_CARRY_META` naming what it deleted. Deletes only live text and
+   * elements, through `deleteItemRanges`. Reports each delete it made to the host.
    */
   private applyDeletes(deletes: readonly CarryDelete[]): void {
     if (deletes.length === 0) return;
     const reporter = this.reporter?.enabled() === true ? this.reporter : undefined;
-    const made: CarryDeleteKind[] | undefined = reporter === undefined ? undefined : [];
+    const made = reporter === undefined ? undefined : new Set<CarryDelete>();
     const fresh = this.doc._transaction === null;
     this.marker.mark("carry", () => {
       this.doc.transact((transaction) => {
         if (fresh) transaction.meta.set("addToHistory", false);
-        const parents = new Set<Y.AbstractType<unknown>>();
-        for (const { id, kind, length } of deletes) {
-          const range = Y.createDeleteSet();
-          range.clients.set(id.client, [{ clock: id.clock, len: length }]);
-          let deleted = false;
-          Y.iterateDeletedStructs(transaction, range, (struct) => {
-            if (
-              !(struct instanceof Y.Item) ||
-              struct.deleted ||
-              !(
-                struct.content instanceof Y.ContentString || struct.content instanceof Y.ContentType
-              )
-            ) {
-              return;
-            }
-            struct.delete(transaction);
-            deleted = true;
-            if (struct.parent instanceof Y.AbstractType) parents.add(struct.parent);
-          });
-          if (deleted) made?.push(kind);
-        }
-        for (const parent of parents) {
-          if (parent._searchMarker !== null) parent._searchMarker.length = 0;
-        }
+        deleteItemRanges(
+          transaction,
+          deletes,
+          ({ content }) => content instanceof Y.ContentString || content instanceof Y.ContentType,
+          (_item, range) => made?.add(range)
+        );
       }, ySyncPluginKey);
     });
-    if (made !== undefined && reporter !== undefined) {
-      for (const kind of made) reporter.report(kind);
-    }
+    if (made === undefined || reporter === undefined) return;
+    for (const each of deletes) if (made.has(each)) reporter.report(each.kind);
   }
 
   /**
@@ -517,7 +511,7 @@ class WriteMarker {
     if (kind === "promotion") {
       const client = this.doc.clientID;
       const range = { client, from: transaction.beforeState.get(client) ?? 0, to: 0 };
-      transaction.meta.set(PROMOTION_META, range);
+      addPromotionRange(transaction, range);
       // The transaction began inside the write and ends inside it: every clock it gives the
       // page's client is the write's.
       this.filling.set(transaction, ({ afterState }) => {
@@ -525,7 +519,7 @@ class WriteMarker {
       });
       return;
     }
-    const items: DeletedItems[] = [];
+    const items: ItemRange[] = [];
     transaction.meta.set(STRUCTURAL_CARRY_META, items);
     this.filling.set(transaction, ({ deleteSet }) => {
       for (const [client, ranges] of deleteSet.clients) {
@@ -553,8 +547,8 @@ function deleteCounts(deleteSet: Y.Transaction["deleteSet"]): Map<number, number
 function deletedSince(
   deleteSet: Y.Transaction["deleteSet"],
   counts: ReadonlyMap<number, number>
-): DeletedItems[] {
-  const items: DeletedItems[] = [];
+): ItemRange[] {
+  const items: ItemRange[] = [];
   for (const [client, ranges] of deleteSet.clients) {
     for (const { clock, len } of ranges.slice(counts.get(client) ?? 0)) {
       items.push({ id: { client, clock }, length: len });
@@ -563,96 +557,34 @@ function deletedSince(
   return items;
 }
 
-function addCarryItems(transaction: Y.Transaction, items: readonly DeletedItems[]): void {
-  const known: unknown = transaction.meta.get(STRUCTURAL_CARRY_META);
-  if (Array.isArray(known)) (known as DeletedItems[]).push(...items);
-  else transaction.meta.set(STRUCTURAL_CARRY_META, [...items]);
-}
-
-/**
- * Names `range` in `transaction`'s promotion marker: alone, or beside a range another promotion
- * marked in the same open transaction. A marker of `true` already names every clock.
- */
-function addPromotionRange(transaction: Y.Transaction, range: PromotionRange): void {
-  const known: unknown = transaction.meta.get(PROMOTION_META);
-  if (known === undefined) transaction.meta.set(PROMOTION_META, range);
-  else if (isPromotionRange(known)) transaction.meta.set(PROMOTION_META, [known, range]);
-  else if (Array.isArray(known)) (known as PromotionRange[]).push(range);
+function addCarryItems(transaction: Y.Transaction, items: readonly ItemRange[]): void {
+  const known: ItemRange[] | undefined = transaction.meta.get(STRUCTURAL_CARRY_META);
+  if (known === undefined) transaction.meta.set(STRUCTURAL_CARRY_META, [...items]);
+  else known.push(...items);
 }
 
 /** The items a local transaction's writes deleted by id, which the log leaves out. */
-function excludedItems(transaction: Y.Transaction): DeletedItems[] {
-  const items: DeletedItems[] = [];
-  const carried: unknown = transaction.meta.get(STRUCTURAL_CARRY_META);
-  if (Array.isArray(carried)) items.push(...(carried as DeletedItems[]));
-  const yielded: unknown = transaction.meta.get(PROMOTION_YIELD_META);
-  if (Array.isArray(yielded)) {
-    for (const { client, clock, length } of yielded as IdRange[]) {
-      items.push({ id: { client, clock }, length });
-    }
-  }
-  return items;
+function excludedItems(transaction: Y.Transaction): ItemRange[] {
+  const carried: readonly ItemRange[] = transaction.meta.get(STRUCTURAL_CARRY_META) ?? [];
+  const yielded: readonly ItemRange[] = transaction.meta.get(PROMOTION_YIELD_META) ?? [];
+  return [...carried, ...yielded];
 }
 
-/** The work of `plan`, its runs anchored to the targets as `transaction` left them. */
-function workOf(transaction: Y.Transaction, plan: CarryPlan, caret: Caret | undefined): CarryWork {
-  const targets = targetsOf(transaction, new Set(plan.units.map((unit) => unit.targetBlockId)));
+/** The work of `plan`, its runs anchored to the targets the plan resolved, as they stand now. */
+function workOf(plan: CarryPlan, caret: Caret | undefined): CarryWork {
   return {
     attributes: plan.attributes,
     blocks: plan.blocks,
     caret,
-    units: plan.units.map(({ runs, targetBlockId }) => {
-      const target = targets.get(targetBlockId);
-      return {
-        runs: runs.map(({ content, offset }) => ({
-          anchor: target === undefined ? undefined : anchorAt(target, offset),
-          content,
-          offset,
-        })),
-        targetBlockId,
-      };
-    }),
+    units: plan.units.map(({ runs, target, targetBlockId }) => ({
+      runs: runs.map(({ content, offset }) => ({
+        anchor: anchorAt(target, offset),
+        content,
+        offset,
+      })),
+      targetBlockId,
+    })),
   };
-}
-
-/**
- * The live elements holding `wanted`'s block ids after `transaction`, found as the plan finds a
- * target: one whose `blockId` the transaction wrote first, the lowest entry id of two, then the
- * first in the document's order.
- */
-function targetsOf(transaction: Y.Transaction, wanted: ReadonlySet<string>) {
-  const targets = new Map<string, Y.XmlElement>();
-  if (wanted.size === 0) return targets;
-  const written = new Map<string, Y.Item>();
-  forEachNewStruct(transaction, (struct) => {
-    const blockId = writtenBlockId(struct);
-    if (blockId === undefined || !wanted.has(blockId) || !(struct instanceof Y.Item)) return false;
-    const known = written.get(blockId)?.id;
-    const lower =
-      known === undefined ||
-      struct.id.client < known.client ||
-      (struct.id.client === known.client && struct.id.clock < known.clock);
-    if (lower) written.set(blockId, struct);
-    return false;
-  });
-  for (const [blockId, entry] of written) {
-    if (entry.parent instanceof Y.XmlElement) targets.set(blockId, entry.parent);
-  }
-  if (targets.size === wanted.size) return targets;
-  const visit = (type: Y.XmlFragment): void => {
-    for (let item = type._start; item !== null; item = item.right) {
-      if (item.deleted || !(item.content instanceof Y.ContentType)) continue;
-      const child = item.content.type;
-      if (!(child instanceof Y.XmlElement)) continue;
-      const blockId: unknown = child.getAttribute(BLOCK_ID_ATTR);
-      if (typeof blockId === "string" && wanted.has(blockId) && !targets.has(blockId)) {
-        targets.set(blockId, child);
-      }
-      visit(child);
-    }
-  };
-  visit(transaction.doc.getXmlFragment("prosemirror"));
-  return targets;
 }
 
 /**

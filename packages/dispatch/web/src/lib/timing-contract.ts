@@ -1,4 +1,5 @@
 import { DISPATCH_TIMING_POST_ROUTES } from "@legion/contracts/dispatch-api-limits";
+import type { DeliberateDeleteCase } from "@legion/proof-editor";
 
 export const TIMING_MARK = {
   firstScreen: "dispatch.first-screen",
@@ -20,8 +21,9 @@ export const TIMING_ACTION = {
 export const RUM_MARKS = Object.values(TIMING_MARK);
 export type TimingMarkName = (typeof RUM_MARKS)[number];
 
-/** This action counts deletes rather than measuring time. Keep it outside `RUM_MARKS`, which
- *  expert-path uses both to query Datadog and to project timing events. */
+/** This action counts the editor's deliberate deletes of another writer's content and its skips
+ *  of an alignment over its size bound rather than measuring time. Keep it outside `RUM_MARKS`,
+ *  which expert-path uses both to query Datadog and to project timing events. */
 export const DELIBERATE_DELETE_MARK = "dispatch.editor.deliberate-delete";
 
 export const TIMED_WRITE_ROUTES = {
@@ -182,11 +184,18 @@ type TimingMarkContexts = Record<
   [TIMING_MARK.display]: DisplaySample & RenderTiming;
   [TIMING_MARK.displayMissing]: { count: 1; reason: DisplayMissingReason };
 };
-/** The two kinds of another writer's content removed by the deliberate-delete log. */
-export type DeliberateDeleteCase = "fresh-character" | "paste";
+/** The deliberate-delete mark's context, typed by the editor's own cases: the case alone, and for
+ *  a skip of the alignment's size bound the characters of the element over it and of its target.
+ *  No document text, no block ID and no item ID. */
+type DeliberateDeleteContext =
+  | { case: Exclude<DeliberateDeleteCase, "alignment-skip"> }
+  | {
+      case: Extract<DeliberateDeleteCase, "alignment-skip">;
+      element_length: number;
+      target_length: number;
+    };
 type CountMarkContexts = {
-  // The case alone: no document text, no block ID and no item ID.
-  [DELIBERATE_DELETE_MARK]: { case: DeliberateDeleteCase };
+  [DELIBERATE_DELETE_MARK]: DeliberateDeleteContext;
 };
 /** Every mark `rumMark` sends, with its context. */
 export type RumMarkContexts = TimingMarkContexts & CountMarkContexts;

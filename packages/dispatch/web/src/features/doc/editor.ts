@@ -97,7 +97,8 @@ export const createEditor: CreateEditor = async (root, options) => {
       options.beforeBuild?.(view);
     },
     // Each delete the editor's log of deliberate deletes makes of another writer's character or
-    // pasted item is a browser-monitoring action, sent only while the monitoring tracks the page.
+    // pasted item, and each remote edit its alignment bound skips, is a browser-monitoring action,
+    // sent only while the monitoring tracks the page.
     deliberateDeleteReporter: createDeliberateDeleteReporter(),
     drawMermaid: requestMermaidDrawing,
     highlightCode: requestCodeHighlighting,

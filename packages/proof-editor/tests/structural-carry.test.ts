@@ -32,19 +32,21 @@ import {
   ySyncPluginKey,
 } from "y-prosemirror";
 import * as Y from "yjs";
+import type { ItemId } from "../src/item-ranges";
 import { createHeadlessProof, withBlockIds } from "../src/lib-headless";
 import { moveOutlineRange, moveSelectedOutline } from "../src/outliner-structure";
 import {
   type CarriedNode,
   type CarryPlan,
+  type CarrySkip,
   carryWork,
   type DeletionLog,
-  type ItemId,
   type PendingMoveRecord,
   type PendingMoves,
   planCarry,
   resetCarryWork,
 } from "../src/structural-carry";
+import { ALIGNMENT_BOUND } from "../src/structural-carry-alignment";
 import {
   DELETION_LOG_BOUND,
   DeliberateDeleteLog,
@@ -52,6 +54,18 @@ import {
   PendingMoveStore,
 } from "../src/structural-carry-log";
 import { runTableAction, tableItemTransaction } from "../src/table-commands";
+import {
+  applyInRoom,
+  type Change,
+  contentOf,
+  elementById,
+  type Piece,
+  positionIn,
+  retypeList,
+  textblockId,
+  textOf,
+  writeAsBinding,
+} from "./carry-documents";
 import { pressKey, typeText } from "./marks-editor";
 import { placeCaret } from "./paste";
 import { bytes, readCapture, replay } from "./structural-carry-fixture";
@@ -125,7 +139,7 @@ function watchCarry(doc: Y.Doc, books?: Books): Watch {
     const log = books?.log ?? NO_LOG;
     const plan = planCarry(transaction, watch.own, log, books?.pending ?? NO_PENDING);
     if (!Buffer.from(state).equals(Buffer.from(Y.encodeStateAsUpdate(doc)))) watch.mutated = true;
-    if (plan === undefined) return;
+    if (plan === undefined || "skipped" in plan) return;
     books?.pending.settle(plan);
     watch.kept.push(...plan.pending);
     const { attributes, blocks, deletes, units } = plan;
@@ -140,59 +154,6 @@ function documentOf(state: Uint8Array): Y.Doc {
   const doc = new Y.Doc();
   Y.applyUpdate(doc, state);
   return doc;
-}
-
-/** The live element of `doc` that holds `blockId`, the first in document order. */
-function elementById(doc: Y.Doc, blockId: string): Y.XmlElement {
-  const find = (parent: Y.XmlFragment): Y.XmlElement | undefined => {
-    for (const child of parent.toArray()) {
-      if (!(child instanceof Y.XmlElement)) continue;
-      if (child.getAttribute("blockId") === blockId) return child;
-      const inner = find(child);
-      if (inner !== undefined) return inner;
-    }
-  };
-  const found = find(doc.getXmlFragment("prosemirror"));
-  if (found === undefined) throw new Error(`no live element holds ${blockId}`);
-  return found;
-}
-
-type Piece = { readonly text: string; readonly marks: Record<string, unknown> } | { node: string };
-
-function marksKey(marks: Record<string, unknown>): string {
-  return JSON.stringify(Object.entries(marks).sort(([a], [b]) => (a < b ? -1 : 1)));
-}
-
-/** A textblock's content: its text in runs of equal marks, and its inline nodes by name. */
-function contentOf(element: Y.XmlElement): Piece[] {
-  const pieces: Piece[] = [];
-  for (const child of element.toArray()) {
-    if (child instanceof Y.XmlElement) {
-      pieces.push({ node: child.nodeName });
-      continue;
-    }
-    if (!(child instanceof Y.XmlText)) continue;
-    for (const op of child.toDelta() as {
-      insert: unknown;
-      attributes?: Record<string, unknown>;
-    }[]) {
-      if (typeof op.insert !== "string") throw new Error("a text holds an embed");
-      const marks = op.attributes ?? {};
-      const last = pieces.at(-1);
-      if (last !== undefined && "text" in last && marksKey(last.marks) === marksKey(marks)) {
-        pieces[pieces.length - 1] = { marks, text: last.text + op.insert };
-      } else {
-        pieces.push({ marks, text: op.insert });
-      }
-    }
-  }
-  return pieces;
-}
-
-function textOf(element: Y.XmlElement): string {
-  return contentOf(element)
-    .map((piece) => ("text" in piece ? piece.text : `<${piece.node}>`))
-    .join("");
 }
 
 /** The ops of `text`'s delta from `from` on. */
@@ -369,19 +330,6 @@ function seed(markdown: string): Seed {
   return { doc, update };
 }
 
-/** The block id of the textblock of `doc` that reads `text`. */
-function textblockId(doc: Node, text: string): string {
-  let found: string | undefined;
-  doc.descendants((node) => {
-    if (found === undefined && node.isTextblock && node.textContent === text) {
-      found = node.attrs.blockId;
-    }
-    return found === undefined;
-  });
-  if (found === undefined) throw new Error(`no textblock reads ${text}`);
-  return found;
-}
-
 /** The block id of the list item whose first textblock reads `text`. */
 function itemId(doc: Node, text: string): string {
   let found: string | undefined;
@@ -399,25 +347,10 @@ function itemId(doc: Node, text: string): string {
   return found;
 }
 
-/** The position in the textblock with `blockId` at content offset `offset`, its end by default. */
-function positionIn(doc: Node, blockId: string, offset?: number): number {
-  let found = -1;
-  doc.descendants((node, pos) => {
-    if (found < 0 && node.isTextblock && node.attrs.blockId === blockId) {
-      found = pos + 1 + (offset ?? node.content.size);
-    }
-    return found < 0;
-  });
-  if (found < 0) throw new Error(`no textblock holds ${blockId}`);
-  return found;
-}
-
 function caretIn(state: EditorState, blockId: string, offset?: number): EditorState {
   const selection = TextSelection.create(state.doc, positionIn(state.doc, blockId, offset));
   return state.apply(state.tr.setSelection(selection));
 }
-
-type Change = (state: EditorState) => Node;
 
 const typing =
   (blockId: string, text: string, offset?: number): Change =>
@@ -489,13 +422,10 @@ class Writer {
    * `history`, the write says `addToHistory`, so the shared Undo (`sharedUndo`) captures it.
    */
   write(change: Change, history = false): this {
-    const fragment = this.doc.getXmlFragment("prosemirror");
-    const { doc, meta } = initProseMirrorDoc(fragment, schema);
-    const next = withBlockIds(change(EditorState.create({ doc, schema })));
-    this.doc.transact((transaction) => {
+    writeAsBinding(this.doc, schema, change, (transaction, diff) => {
       if (history) transaction.meta.set("addToHistory", true);
-      updateYFragment(this.doc, fragment, next, meta);
-    }, ySyncPluginKey);
+      diff();
+    });
     return this;
   }
 
@@ -545,15 +475,9 @@ class Writer {
 /** What a room's own `update` events write while it applies `update` in one transaction. */
 function reencode(room: Writer, update: Uint8Array): Uint8Array[] {
   const written: Uint8Array[] = [];
-  const keep = (bytes: Uint8Array): void => {
+  applyInRoom(room.doc, update, RELAY, (bytes) => {
     written.push(bytes);
-  };
-  room.doc.on("update", keep);
-  try {
-    Y.applyUpdate(room.doc, update, RELAY);
-  } finally {
-    room.doc.off("update", keep);
-  }
+  });
   return written;
 }
 
@@ -737,16 +661,6 @@ const dragTo =
     expect(moveOutlineRange(tr, pos, pos + node.nodeSize, destination)).toBe(true);
     return tr;
   };
-
-/** The first list as an ordered list whose items keep their block ids: the retype of R4. */
-const retypeList: Change = (state) => {
-  const list = state.doc.child(0);
-  const ordered = schema.nodes.ordered_list.create(
-    { ...list.attrs, blockId: "a-new-list" },
-    list.content
-  );
-  return state.doc.copy(state.doc.content.replaceChild(0, ordered));
-};
 
 /** The live characters of the textblock with `blockId`, each with its item id. */
 function liveCharacters(doc: Y.Doc, blockId: string): { text: string; id: ItemId }[] {
@@ -1889,7 +1803,7 @@ describe("no work for an ordinary transaction", () => {
   /** A page that plans each remote transaction with `log`, and the transactions it planned. */
   function ordinaryPage(list: Seed, log: DeletionLog = NO_LOG) {
     const page = new Writer(PAGE, list);
-    const plans: (CarryPlan | undefined)[] = [];
+    const plans: (CarryPlan | CarrySkip | undefined)[] = [];
     page.doc.on("afterTransaction", (transaction: Y.Transaction) => {
       if (!transaction.local) plans.push(planCarry(transaction, new Set([PAGE]), log, NO_PENDING));
     });
@@ -2297,6 +2211,38 @@ describe("the page's own deletes", () => {
     expect(watch.plans).toHaveLength(1);
     expect(holders(page.doc, cItem)).toBe(1);
   });
+
+  /**
+   * The page lifts N out of X with Shift-Tab, types into N, then deletes X; 30 s later a writer
+   * that saw neither edit replaces the list that holds them, so its copy of X holds a copy of N.
+   * The paste guard deletes only what the page deleted: the copy of X stays, as at `main`, and N
+   * with it keeps its text and the page's typing after the lift.
+   */
+  const STALE_REPLACEMENTS: readonly (readonly [string, (p: string) => Change])[] = [
+    ["a Tab of P", (p) => tab(p)],
+    ["a retype of the list", () => retypeList],
+  ];
+  for (const [name, replace] of STALE_REPLACEMENTS) {
+    test(`a copy of a deleted item holding an item the page lifted out of it is left, the lifted item with it, after ${name}`, () => {
+      const list = seed("- A\n- P\n  - X\n    - N\n");
+      const [p, x, n] = ["P", "X", "N"].map((text) => textblockId(list.doc, text));
+      const [xItem, nItem] = ["X", "N"].map((text) => itemId(list.doc, text));
+      const { books, page, watch } = bookedPage(list);
+      const alice = new Writer(ALICE, list);
+      page.write(shiftTab(n));
+      page.write(typing(n, "MORE"));
+      page.write(deleteItem(x));
+      expect(books.log.element(xItem)).toEqual({ at: 0, blockId: xItem });
+      expect(books.log.element(nItem)).toBeUndefined();
+      alice.write(replace(p));
+      books.time = 30_000;
+      page.receive(alice.flush());
+      const result = carried(onlyPlan(watch));
+      expect(holders(result, nItem)).toBe(1);
+      expect(textOf(elementById(result, n))).toBe("NMORE");
+      expect(holders(result, xItem)).toBe(1);
+    });
+  }
 
   test("a seeded body row the page deliberately deleted while another page's header delete promoted it plans nothing, and its text stays the header's (decision D11)", () => {
     const table = seed("Peer\n\n| H1 | H2 |\n| --- | --- |\n| A1 | A2 |\n| B1 | B2 |");
@@ -2919,6 +2865,40 @@ describe("the log's bound", () => {
       const planned = onlyPlan(watch);
       expect(planned.plan.deletes).toEqual([{ id: copied, kind: "fresh-character", length: 1 }]);
       expect(textOf(elementById(carried(planned), "para-azb"))).toBe("ab");
+    });
+  }
+});
+
+describe("the alignment table's size bound", () => {
+  for (const [m, n, entries] of [
+    [1_999, 1_999, ALIGNMENT_BOUND],
+    [9, 399_999, ALIGNMENT_BOUND],
+    [2, 1_333_332, ALIGNMENT_BOUND - 1],
+    [1_998, 1_999, ALIGNMENT_BOUND - 2_000],
+  ] as const) {
+    test(`${m} by ${n} characters: ${entries} entries carries`, () => {
+      expect((m + 1) * (n + 1)).toBe(entries);
+      const base = "a".repeat(m - 1);
+      const added = "q".repeat(n - base.length);
+      const list = seed(`- first\n- ${base}\n`);
+      const unit = textblockId(list.doc, base);
+      const page = new Writer(PAGE, list);
+      const alice = new Writer(ALICE, list);
+      const watch = watchCarry(page.doc);
+      page.write(typing(unit, "K"));
+      alice.write((state) => {
+        const typed = typing(unit, added)(state);
+        return tab(unit)(EditorState.create({ doc: typed, schema }));
+      });
+      resetCarryWork();
+      const lines = warnings(() => {
+        expect(() => page.receive(alice.flush())).not.toThrow();
+      });
+      expect(lines).toEqual([]);
+      expect(carryWork.alignments).toBe(1);
+      const planned = onlyPlan(watch);
+      expect(textOf(elementById(documentOf(planned.state), unit))).toBe(base + added);
+      expect(textOf(elementById(carried(planned), unit))).toBe(`${base}K${added}`);
     });
   }
 });

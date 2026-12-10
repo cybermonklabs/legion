@@ -15,23 +15,26 @@ import { afterEach, beforeAll, describe, expect, setSystemTime, spyOn, test } fr
 import { schemaCtx } from "@milkdown/kit/core";
 import { Clock, Container, Ctx } from "@milkdown/kit/ctx";
 import type { Node, Schema } from "@milkdown/kit/prose/model";
-import { type Command, EditorState, TextSelection } from "@milkdown/kit/prose/state";
+import { type Command, type EditorState, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { liftListItem, sinkListItem } from "@milkdown/prose/schema-list";
-import {
-  initProseMirrorDoc,
-  prosemirrorToYXmlFragment,
-  updateYFragment,
-  ySyncPluginKey,
-} from "y-prosemirror";
+import { prosemirrorToYXmlFragment, ySyncPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 import { createProofEditor } from "../src/lib";
-import { createHeadlessProof, withBlockIds } from "../src/lib-headless";
+import { createHeadlessProof } from "../src/lib-headless";
 import { endOfTask } from "../src/progressive-build";
 import { promotionYieldWork, resetPromotionYieldWork } from "../src/promotion-yield";
 import { carryWork, resetCarryWork } from "../src/structural-carry";
 import { type StructuralCarry, structuralCarryOf } from "../src/structural-carry-plugin";
 import { runTableAction, tableItemTransaction } from "../src/table-commands";
+import {
+  type Change,
+  itemOf,
+  nodeById,
+  positionIn,
+  textblockId,
+  writeAsBinding,
+} from "./carry-documents";
 import { withDomWindow } from "./dom-window";
 import { typeText } from "./marks-editor";
 import { placeInCell, tableContext } from "./table-actions";
@@ -54,8 +57,6 @@ const RELAY = "relay";
 // ---------------------------------------------------------------------------------------------
 // A page and a peer.
 
-type Change = (state: EditorState) => Node;
-
 /** A peer's bare document, which writes as an editor's binding does, and what it wrote. */
 class Peer {
   readonly doc = new Y.Doc();
@@ -68,16 +69,9 @@ class Peer {
     });
   }
 
-  /**
-   * Writes `change` of the document as the binding writes an editor's transaction, a diff of the
-   * document with y-prosemirror's origin, after the block-id plugin has given a block a command
-   * made without one (a Tab's new list) its id.
-   */
+  /** Writes `change` as the editor's binding writes a ProseMirror transaction. */
   write(change: Change): void {
-    const fragment = this.doc.getXmlFragment("prosemirror");
-    const { doc, meta } = initProseMirrorDoc(fragment, schema);
-    const next = withBlockIds(change(EditorState.create({ doc, schema })));
-    this.doc.transact(() => updateYFragment(this.doc, fragment, next, meta), ySyncPluginKey);
+    writeAsBinding(this.doc, schema, change);
   }
 
   /** Types `text` at the end of the top-level paragraph at `index`, as one keystroke's write. */
@@ -172,46 +166,6 @@ async function withRoom(markdown: string, run: (room: Room) => Promise<void>): P
 
 // ---------------------------------------------------------------------------------------------
 // Reading a document and writing into it.
-
-/** The block id of the textblock of `doc` that reads `text`. */
-function textblockId(doc: Node, text: string): string {
-  let found: string | undefined;
-  doc.descendants((node) => {
-    if (found === undefined && node.isTextblock && node.textContent === text) {
-      found = node.attrs.blockId;
-    }
-    return found === undefined;
-  });
-  if (found === undefined) throw new Error(`no textblock reads ${text}`);
-  return found;
-}
-
-/** The first node of `doc` that holds `blockId`, and where it starts. */
-function nodeById(doc: Node, blockId: string): { node: Node; pos: number } {
-  let found: { node: Node; pos: number } | undefined;
-  doc.descendants((node, pos) => {
-    if (found === undefined && node.attrs.blockId === blockId) found = { node, pos };
-    return found === undefined;
-  });
-  if (found === undefined) throw new Error(`no node holds ${blockId}`);
-  return found;
-}
-
-/** The position in the textblock with `blockId` at content offset `offset`, its end by default. */
-function positionIn(doc: Node, blockId: string, offset?: number): number {
-  const { node, pos } = nodeById(doc, blockId);
-  return pos + 1 + (offset ?? node.content.size);
-}
-
-/** The list item of `doc` whose first textblock holds `blockId`, and where it starts. */
-function itemOf(doc: Node, blockId: string): { node: Node; pos: number } {
-  const $pos = doc.resolve(nodeById(doc, blockId).pos);
-  for (let depth = $pos.depth; depth > 0; depth -= 1) {
-    const node = $pos.node(depth);
-    if (node.type.name === "list_item") return { node, pos: $pos.before(depth) };
-  }
-  throw new Error(`no list item holds ${blockId}`);
-}
 
 function textOf(view: EditorView, blockId: string): string {
   return nodeById(view.state.doc, blockId).node.textContent;

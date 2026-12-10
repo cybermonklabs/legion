@@ -17,21 +17,19 @@ import { beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { schemaCtx } from "@milkdown/kit/core";
 import { Clock, Container, Ctx } from "@milkdown/kit/ctx";
 import type { Node, Schema } from "@milkdown/kit/prose/model";
-import { EditorState, TextSelection } from "@milkdown/kit/prose/state";
+import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import {
-  initProseMirrorDoc,
   prosemirrorToYXmlFragment,
-  updateYFragment,
   ySyncPluginKey,
   yXmlFragmentToProseMirrorRootNode,
 } from "y-prosemirror";
 import * as Y from "yjs";
-import { createHeadlessProof, withBlockIds } from "../src/lib-headless";
+import type { ItemRange } from "../src/item-ranges";
+import { createHeadlessProof } from "../src/lib-headless";
 import {
+  addPromotionRange,
   attachPromotionYield,
-  type IdRange,
-  PROMOTION_META,
   PROMOTION_RECORD_BOUND,
   PROMOTION_YIELD_META,
   type PromotionRun,
@@ -43,6 +41,7 @@ import {
 } from "../src/promotion-yield";
 import { structuralCarryOf } from "../src/structural-carry-plugin";
 import { runTableAction, tableItemTransaction } from "../src/table-commands";
+import { applyInRoom, type Change, marksKey, writeAsBinding } from "./carry-documents";
 import { pressKey, typeText } from "./marks-editor";
 import { placeCaret } from "./paste";
 import {
@@ -89,10 +88,6 @@ const HEADER_ROWS = ["table_header_row", "table_row"];
 interface Piece {
   readonly text: string;
   readonly marks: Record<string, unknown>;
-}
-
-function marksKey(marks: Record<string, unknown>): string {
-  return JSON.stringify(Object.entries(marks).sort(([a], [b]) => (a < b ? -1 : 1)));
 }
 
 /** A paragraph's text in runs of equal marks. */
@@ -162,10 +157,10 @@ function isLive(doc: Y.Doc, client: number, clock: number): boolean {
 }
 
 /** Every character id of `ranges`, as `client:clock`, sorted. */
-function idsOf(ranges: readonly IdRange[]): string[] {
+function idsOf(ranges: readonly ItemRange[]): string[] {
   const ids: string[] = [];
-  for (const { client, clock, length } of ranges) {
-    for (let k = 0; k < length; k++) ids.push(`${client}:${clock + k}`);
+  for (const { id, length } of ranges) {
+    for (let k = 0; k < length; k++) ids.push(`${id.client}:${id.clock + k}`);
   }
   return ids.sort();
 }
@@ -173,8 +168,7 @@ function idsOf(ranges: readonly IdRange[]): string[] {
 function idsOfRuns(runs: readonly PromotionRun[]): string[] {
   return idsOf(
     runs.map(({ start, characters }) => ({
-      client: start.client,
-      clock: start.clock,
+      id: { client: start.client, clock: start.clock },
       length: characters.length,
     }))
   );
@@ -207,12 +201,12 @@ interface YieldWrite {
 function logYields(doc: Y.Doc): YieldWrite[] {
   const writes: YieldWrite[] = [];
   doc.on("afterTransaction", (transaction: Y.Transaction) => {
-    const reported = transaction.meta.get(PROMOTION_YIELD_META) as IdRange[] | undefined;
+    const reported = transaction.meta.get(PROMOTION_YIELD_META) as ItemRange[] | undefined;
     if (reported === undefined) return;
     let textOnly = true;
-    const deleted: IdRange[] = [];
+    const deleted: ItemRange[] = [];
     transaction.deleteSet.clients.forEach((ranges, client) => {
-      for (const { clock, len } of ranges) deleted.push({ client, clock, length: len });
+      for (const { clock, len } of ranges) deleted.push({ id: { client, clock }, length: len });
     });
     Y.iterateDeletedStructs(transaction, transaction.deleteSet, (struct) => {
       if (!(struct instanceof Y.Item) || !(struct.content instanceof Y.ContentString)) {
@@ -243,8 +237,6 @@ function expectYielded(writes: readonly YieldWrite[], ids: readonly string[]): v
 
 // ---------------------------------------------------------------------------------------------
 // Writing a document as the binding does.
-
-type Change = (state: EditorState) => Node;
 
 /** Where the content of the paragraph of cell (`row`, `column`) of table `table` starts. */
 function cellStart(doc: Node, row: number, column: number, table = 0): number {
@@ -339,15 +331,22 @@ class Writer {
     return idsOfRuns(this.runs);
   }
 
-  /** Writes `change` as the binding writes a ProseMirror transaction, a promotion with its marker. */
+  /**
+   * Writes `change` as the binding writes a ProseMirror transaction; a promotion's write carries
+   * the marker the page's header-row delete puts on it, the range of the clocks it wrote.
+   */
   write(change: Change, promotes = false): this {
-    const fragment = this.doc.getXmlFragment("prosemirror");
-    const { doc, meta } = initProseMirrorDoc(fragment, schema);
-    const next = withBlockIds(change(EditorState.create({ doc, schema })));
-    this.doc.transact((transaction) => {
-      if (promotes) transaction.meta.set(PROMOTION_META, true);
-      updateYFragment(this.doc, fragment, next, meta);
-    }, ySyncPluginKey);
+    writeAsBinding(this.doc, schema, change, (transaction, diff) => {
+      if (!promotes) {
+        diff();
+        return;
+      }
+      const { client, doc } = this;
+      const range = { client, from: Y.getState(doc.store, client), to: 0 };
+      addPromotionRange(transaction, range);
+      diff();
+      range.to = Y.getState(doc.store, client);
+    });
     return this;
   }
 
@@ -360,19 +359,7 @@ class Writer {
 
   /** One promotion of each table of `tables`, each its own write, as a reader makes them. */
   promoteEach(tables: readonly number[]): this {
-    const fragment = this.doc.getXmlFragment("prosemirror");
-    const { doc, meta } = initProseMirrorDoc(fragment, schema);
-    let current = doc;
-    for (const table of tables) {
-      const from = Y.getState(this.doc.store, this.client);
-      const next = withBlockIds(promotion(table)(EditorState.create({ doc: current, schema })));
-      this.doc.transact((transaction) => {
-        transaction.meta.set(PROMOTION_META, true);
-        updateYFragment(this.doc, fragment, next, meta);
-      }, ySyncPluginKey);
-      this.runs.push(...ownRuns(this.doc, this.client, from));
-      current = next;
-    }
+    for (const table of tables) this.promote(table);
     return this;
   }
 }
@@ -424,15 +411,9 @@ class BareRoom {
   private take(update: Uint8Array, from: Writer | undefined): void {
     const reencoded: Uint8Array[] = [];
     const own: Uint8Array[] = [];
-    const keep = (bytes: Uint8Array, origin: unknown): void => {
+    applyInRoom(this.server, update, RELAY, (bytes, origin) => {
       (origin === RELAY ? reencoded : own).push(bytes);
-    };
-    this.server.on("update", keep);
-    try {
-      Y.applyUpdate(this.server, update, RELAY);
-    } finally {
-      this.server.off("update", keep);
-    }
+    });
     const relayed = this.relay === "room" ? reencoded : [update];
     for (const writer of this.open()) {
       if (writer !== from) writer.inbox.push(...relayed);
@@ -809,11 +790,17 @@ describe("two pages' promotions leave A1 and A2", () => {
         const doc = replay(capture, name, (seeded) => {
           const promotions = attachPromotionYield(seeded);
           yields = logYields(seeded);
-          // A replay's local transactions are the page's own frames, and Yjs's format cleanup,
-          // which inserts nothing and so records nothing.
+          // A replay's local transactions are the page's own frames, each recorded with the clocks
+          // it gave the page's client, and Yjs's format cleanup, which inserts nothing and so
+          // records nothing.
           seeded.on("afterTransaction", (transaction: Y.Transaction) => {
             if (transaction.local && !transaction.meta.has(PROMOTION_YIELD_META)) {
-              promotions.recordPromotion(transaction);
+              const own = seeded.clientID;
+              promotions.recordPromotion(transaction, {
+                client: own,
+                from: transaction.beforeState.get(own) ?? 0,
+                to: transaction.afterState.get(own) ?? 0,
+              });
             }
           });
         });

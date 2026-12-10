@@ -9,7 +9,7 @@
  * editors, both documents and the server read the same.
  */
 
-import { afterEach, beforeAll, describe, expect, mock, setSystemTime, test } from "bun:test";
+import { afterEach, beforeAll, describe, expect, mock, setSystemTime, spyOn, test } from "bun:test";
 import type { Node, Schema } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
@@ -22,6 +22,7 @@ import {
 } from "y-prosemirror";
 import * as Y from "yjs";
 import { holdEditsToBlock } from "../src/block-edit-hold";
+import type { ItemRange } from "../src/item-ranges";
 import {
   constructProofEditor,
   type DeliberateDeleteReporter,
@@ -37,13 +38,25 @@ import {
   type PromotionRun,
   readPromotionRuns,
 } from "../src/promotion-yield";
-import type { DeletedItems } from "../src/structural-carry-log";
+import * as carryPlanner from "../src/structural-carry";
+import * as alignment from "../src/structural-carry-alignment";
 import { STRUCTURAL_CARRY_META, structuralCarryOf } from "../src/structural-carry-plugin";
 import {
   runTableAction,
   run as runTableTransaction,
   tableItemTransaction,
 } from "../src/table-commands";
+import {
+  applyInRoom,
+  contentOf,
+  elementById,
+  findElement,
+  itemOf,
+  nodeById,
+  positionIn,
+  textblockId,
+  textOf,
+} from "./carry-documents";
 import { withDomWindow } from "./dom-window";
 import { pressKey, typeText } from "./marks-editor";
 import { placeInCell, tableContext } from "./table-actions";
@@ -158,15 +171,9 @@ async function withRoom(
     }
     // The room's own encoding of what it applied, as a room re-encodes a frame.
     const written: Uint8Array[] = [];
-    const keep = (bytes: Uint8Array): void => {
+    applyInRoom(server, update, RELAY, (bytes) => {
       written.push(bytes);
-    };
-    server.on("update", keep);
-    try {
-      Y.applyUpdate(server, update, RELAY);
-    } finally {
-      server.off("update", keep);
-    }
+    });
     for (const page of pages) {
       if (!page.online || page.doc === from) continue;
       for (const bytes of written) Y.applyUpdate(page.doc, bytes, RELAY);
@@ -286,68 +293,12 @@ async function withRoom(
 // ---------------------------------------------------------------------------------------------
 // Reading a document.
 
-type Piece = { readonly text: string; readonly marks: Record<string, unknown> } | { node: string };
-
-function marksKey(marks: Record<string, unknown>): string {
-  return JSON.stringify(Object.entries(marks).sort(([a], [b]) => (a < b ? -1 : 1)));
-}
-
-/** A textblock's content: its text in runs of equal marks, and its inline nodes by name. */
-function contentOf(element: Y.XmlElement): Piece[] {
-  const pieces: Piece[] = [];
-  for (const child of element.toArray()) {
-    if (child instanceof Y.XmlElement) {
-      pieces.push({ node: child.nodeName });
-      continue;
-    }
-    if (!(child instanceof Y.XmlText)) continue;
-    for (const op of child.toDelta() as {
-      insert: string;
-      attributes?: Record<string, unknown>;
-    }[]) {
-      const marks = op.attributes ?? {};
-      const last = pieces.at(-1);
-      if (last !== undefined && "text" in last && marksKey(last.marks) === marksKey(marks)) {
-        pieces[pieces.length - 1] = { marks, text: last.text + op.insert };
-      } else {
-        pieces.push({ marks, text: op.insert });
-      }
-    }
-  }
-  return pieces;
-}
-
-function textOf(element: Y.XmlElement): string {
-  return contentOf(element)
-    .map((piece) => ("text" in piece ? piece.text : `<${piece.node}>`))
-    .join("");
-}
-
-/** The live element of `doc` that holds `blockId`, the first in document order. */
-function elementById(doc: Y.Doc, blockId: string): Y.XmlElement | undefined {
-  const find = (parent: Y.XmlFragment): Y.XmlElement | undefined => {
-    for (const child of parent.toArray()) {
-      if (!(child instanceof Y.XmlElement)) continue;
-      if (child.getAttribute("blockId") === blockId) return child;
-      const inner = find(child);
-      if (inner !== undefined) return inner;
-    }
-  };
-  return find(doc.getXmlFragment("prosemirror"));
-}
-
-function liveElement(doc: Y.Doc, blockId: string): Y.XmlElement {
-  const element = elementById(doc, blockId);
-  if (element === undefined) throw new Error(`no live element holds ${blockId}`);
-  return element;
-}
-
 /**
  * What a textblock holds and, where a list item holds it, the item's `checked` and the blocks in
  * it: what the carry must bring back.
  */
 function readUnit(doc: Y.Doc, unitId: string) {
-  const unit = liveElement(doc, unitId);
+  const unit = elementById(doc, unitId);
   const parent = unit.parent;
   const item = parent instanceof Y.XmlElement && parent.nodeName === "list_item" ? parent : null;
   return {
@@ -369,47 +320,6 @@ function readUnit(doc: Y.Doc, unitId: string) {
             checked: item.getAttribute("checked") ?? null,
           },
   };
-}
-
-/** The block id of the textblock of `doc` that reads `text`. */
-function textblockId(doc: Node, text: string): string {
-  let found: string | undefined;
-  doc.descendants((node) => {
-    if (found === undefined && node.isTextblock && node.textContent === text) {
-      found = node.attrs.blockId;
-    }
-    return found === undefined;
-  });
-  if (found === undefined) throw new Error(`no textblock reads ${text}`);
-  return found;
-}
-
-/** The node of `doc` that holds `blockId`, and where it starts. */
-function nodeById(doc: Node, blockId: string): { node: Node; pos: number } {
-  let found: { node: Node; pos: number } | undefined;
-  doc.descendants((node, pos) => {
-    if (found === undefined && node.attrs.blockId === blockId) found = { node, pos };
-    return found === undefined;
-  });
-  if (found === undefined) throw new Error(`no node holds ${blockId}`);
-  return found;
-}
-
-/** The list item of `doc` whose first textblock holds `unitId`. */
-function itemOf(doc: Node, unitId: string): { node: Node; pos: number } {
-  const { pos } = nodeById(doc, unitId);
-  const $pos = doc.resolve(pos);
-  for (let depth = $pos.depth; depth > 0; depth -= 1) {
-    const node = $pos.node(depth);
-    if (node.type.name === "list_item") return { node, pos: $pos.before(depth) };
-  }
-  throw new Error(`no list item holds ${unitId}`);
-}
-
-/** The position in the textblock with `blockId` at content offset `offset`, its end by default. */
-function positionIn(doc: Node, blockId: string, offset?: number): number {
-  const { node, pos } = nodeById(doc, blockId);
-  return pos + 1 + (offset ?? node.content.size);
 }
 
 function caretAt(view: EditorView, pos: number): void {
@@ -673,7 +583,7 @@ async function carryATab(room: Room, delivery?: Delivery): Promise<string> {
   room.sync();
   if (delivery === "a reconnect") room.reconnect(room.bob);
   await room.settle();
-  expect(textOf(liveElement(room.alice.doc, unitId))).toBe("KKEPTTARGET");
+  expect(textOf(elementById(room.alice.doc, unitId))).toBe("KKEPTTARGET");
   return unitId;
 }
 
@@ -689,7 +599,7 @@ describe("one Undo removes the carried text, on the shared and on the local surf
           await room.settle();
           expectConverged(room);
           for (const doc of [room.alice.doc, room.bob.doc, room.server]) {
-            expect(textOf(liveElement(doc, unitId))).toBe("KTARGET");
+            expect(textOf(elementById(doc, unitId))).toBe("KTARGET");
           }
         });
       });
@@ -717,7 +627,7 @@ describe("the caret follows the carried text", () => {
           await room.settle();
           expectConverged(room);
           for (const doc of [room.alice.doc, bob.doc, room.server]) {
-            expect(textOf(liveElement(doc, unitId))).toBe("KKEPTONTARGET");
+            expect(textOf(elementById(doc, unitId))).toBe("KKEPTONTARGET");
           }
         }
       );
@@ -791,13 +701,13 @@ describe("carries during the progressive build", () => {
           if (delivery === "a reconnect") room.reconnect(bob);
           await room.settle();
           // The build skips a write with y-prosemirror's origin: the delete waits.
-          expect(textOf(liveElement(bob.doc, unitId))).toBe("azb");
+          expect(textOf(elementById(bob.doc, unitId))).toBe("azb");
           held.release();
           await bob.bound;
           await room.settle();
           expectConverged(room);
           for (const doc of [alice.doc, bob.doc, room.server]) {
-            expect(textOf(liveElement(doc, unitId))).toBe("ab");
+            expect(textOf(elementById(doc, unitId))).toBe("ab");
           }
         }
       );
@@ -892,7 +802,7 @@ describe("the page's own deletes", () => {
             const unitId = await deleteBesideATab(room, deletesTheZ, "azb", delivery, order);
             expectConverged(room);
             for (const doc of [room.alice.doc, room.bob.doc, room.server]) {
-              expect(textOf(liveElement(doc, unitId))).toBe("ab");
+              expect(textOf(elementById(doc, unitId))).toBe("ab");
             }
           }
         );
@@ -913,9 +823,9 @@ describe("a copy of a deliberately deleted list item stays deleted", () => {
             expectConverged(room);
             for (const page of room.pages) {
               expect(markdownOf(page)).not.toContain("azb");
-              expect(elementById(page.doc, unitId)).toBeUndefined();
+              expect(findElement(page.doc, unitId)).toBeUndefined();
             }
-            expect(elementById(room.server, unitId)).toBeUndefined();
+            expect(findElement(room.server, unitId)).toBeUndefined();
           }
         );
       });
@@ -942,7 +852,7 @@ describe("the carry's own deletes do not enter the log", () => {
         room.sync();
         if (delivery === "a reconnect") room.reconnect(bob);
         await room.settle();
-        expect(textOf(liveElement(bob.doc, unitId))).toBe("ab");
+        expect(textOf(elementById(bob.doc, unitId))).toBe("ab");
         expect(log.characters(unitId)).toEqual([logged]);
         expect(log.size).toBe(1);
       });
@@ -965,7 +875,7 @@ describe("the carry's own deletes do not enter the log", () => {
         room.sync();
         if (delivery === "a reconnect") room.reconnect(bob);
         await room.settle();
-        expect(elementById(bob.doc, unitId)).toBeUndefined();
+        expect(findElement(bob.doc, unitId)).toBeUndefined();
         expect(log.element(itemId)).toEqual(logged);
         expect(log.size).toBe(1);
       });
@@ -978,11 +888,11 @@ describe("the carry's own deletes do not enter the log", () => {
 
 /** A local transaction of a page's document that changed it, with the classes its meta names. */
 interface Written {
-  readonly carry: DeletedItems[] | undefined;
-  readonly promotion: unknown;
+  readonly carry: ItemRange[] | undefined;
+  readonly promotion: readonly PromotionRange[] | undefined;
   readonly yielded: unknown;
   readonly inserted: number;
-  readonly deleted: DeletedItems[];
+  readonly deleted: ItemRange[];
 }
 
 /** Records each local transaction of `doc` that changes it, as the listener reads its meta. */
@@ -993,7 +903,7 @@ function recordWrites(doc: Y.Doc): Written[] {
     const client = doc.clientID;
     const inserted =
       (transaction.afterState.get(client) ?? 0) - (transaction.beforeState.get(client) ?? 0);
-    const deleted: DeletedItems[] = [];
+    const deleted: ItemRange[] = [];
     for (const [owner, ranges] of transaction.deleteSet.clients) {
       for (const { clock, len } of ranges)
         deleted.push({ id: { client: owner, clock }, length: len });
@@ -1160,7 +1070,7 @@ describe("the listener classifies each local transaction", () => {
           expect(writes.map(classOf)).toEqual(["ordinary"]);
           await room.settle();
           expectConverged(room);
-          expect(textOf(liveElement(alice.doc, unitId))).toBe("abK");
+          expect(textOf(elementById(alice.doc, unitId))).toBe("abK");
         });
       });
 
@@ -1226,11 +1136,13 @@ describe("the listener classifies each local transaction", () => {
           ).toBe(true);
           const promotions = writes.filter((write) => write.promotion !== undefined);
           expect(promotions.map(classOf)).toEqual(["promotion"]);
-          expect(promotions[0].promotion).toEqual({
-            client,
-            from,
-            to: Y.getState(bob.doc.store, client),
-          });
+          expect(promotions[0].promotion).toEqual([
+            {
+              client,
+              from,
+              to: Y.getState(bob.doc.store, client),
+            },
+          ]);
           expect(structuralCarryOf(bob.view)?.promotions.size).toBe(1);
           writes.length = 0;
           // Alice promotes unseen: the higher client's run is yielded on Bob's page.
@@ -1286,7 +1198,7 @@ describe("the listener classifies each local transaction", () => {
             typeText(bob.view, "Z");
           });
           expect(writes.map(classOf)).toEqual(["promotion"]);
-          const range = writes[0].promotion as PromotionRange;
+          const [range] = writes[0].promotion ?? [];
           expect(range).toEqual({ client, from, to });
           const typed = headerTextIds(bob.doc, client).filter(
             (id) => Number(id.split(":")[1]) >= to
@@ -1315,10 +1227,10 @@ describe("the listener classifies each local transaction", () => {
           deletesTheZ(bob.view, unitId);
           expect(log.characters(unitId)).toHaveLength(1);
           expect(pressKey(bob.view, "Mod-z").defaultPrevented).toBe(true);
-          expect(textOf(liveElement(bob.doc, unitId))).toBe("azb");
+          expect(textOf(elementById(bob.doc, unitId))).toBe("azb");
           expect(log.characters(unitId)).toHaveLength(0);
           expect(pressKey(bob.view, "Mod-Shift-z").defaultPrevented).toBe(true);
-          expect(textOf(liveElement(bob.doc, unitId))).toBe("ab");
+          expect(textOf(elementById(bob.doc, unitId))).toBe("ab");
           expect(log.characters(unitId)).toHaveLength(1);
           expect(writes.map(classOf)).toEqual(["ordinary", "ordinary", "ordinary"]);
           room.sync();
@@ -1347,7 +1259,7 @@ describe("the carry deletes by item id", () => {
         caretAt(carol.view, positionIn(carol.view.state.doc, unitId, 2));
         typeText(carol.view, "z");
         room.sync();
-        const copy = liveElement(alice.doc, unitId);
+        const copy = elementById(alice.doc, unitId);
         const zs = (copy.get(0) as Y.XmlText).toDelta() as { insert: string }[];
         expect(zs.map(({ insert }) => insert).join("")).toBe("azzb");
         const copyZ = charId(alice.doc, unitId, alice.doc.clientID, "z");
@@ -1361,7 +1273,7 @@ describe("the carry deletes by item id", () => {
         expect(carried[0].carry).toEqual([{ id: copyZ, length: 1 }]);
         expectConverged(room);
         for (const doc of [alice.doc, bob.doc, room.server]) {
-          expect(textOf(liveElement(doc, unitId))).toBe("azb");
+          expect(textOf(elementById(doc, unitId))).toBe("azb");
           expect(charId(doc, unitId, carol.doc.clientID, "z")).toEqual(typedZ);
         }
       });
@@ -1371,7 +1283,7 @@ describe("the carry deletes by item id", () => {
 
 /** The id of the live character `text` that `client` wrote in the textblock with `blockId`. */
 function charId(doc: Y.Doc, blockId: string, client: number, text: string) {
-  const element = liveElement(doc, blockId);
+  const element = elementById(doc, blockId);
   for (const child of element.toArray()) {
     if (!(child instanceof Y.XmlText)) continue;
     for (let item = child._start; item !== null; item = item.right) {
@@ -1397,7 +1309,7 @@ describe("the promoter's Undo of its header delete leaves the carried text in th
         room.sync();
         if (delivery === "a reconnect") room.reconnect(bob);
         await room.settle();
-        expect(textOf(liveElement(alice.doc, unitId))).toBe("AKEPT1");
+        expect(textOf(elementById(alice.doc, unitId))).toBe("AKEPT1");
         expect(pressKey(alice.view, "Mod-z").defaultPrevented).toBe(true);
         await room.settle();
         expectConverged(room);
@@ -1437,7 +1349,7 @@ describe("typing restored after a reload into a replaced element is not carried"
         await room.settle();
         expectConverged(room);
         for (const doc of [room.alice.doc, bob.doc, room.server]) {
-          expect(textOf(liveElement(doc, unitId))).toBe("KTARGET");
+          expect(textOf(elementById(doc, unitId))).toBe("KTARGET");
         }
       });
     });
@@ -1448,7 +1360,7 @@ describe("the report of a compensating delete (R8)", () => {
   /** A reporter whose monitoring is on or off, recording each call. */
   function spyReporter(tracking: boolean) {
     const enabled = mock(() => tracking);
-    const report = mock((_kind: "fresh-character" | "paste") => {});
+    const report = mock<DeliberateDeleteReporter["report"]>((..._report) => {});
     return { enabled, report, reporter: { enabled, report } satisfies DeliberateDeleteReporter };
   }
 
@@ -1488,7 +1400,7 @@ describe("the report of a compensating delete (R8)", () => {
           delivery,
           "the typing first"
         );
-        expect(textOf(liveElement(room.bob.doc, unitId))).toBe("ab");
+        expect(textOf(elementById(room.bob.doc, unitId))).toBe("ab");
         expect(spy.enabled).toHaveBeenCalledTimes(1);
         expect(spy.report).not.toHaveBeenCalled();
       });
@@ -1504,7 +1416,7 @@ describe("the report of a compensating delete (R8)", () => {
           "the typing first"
         );
         expectConverged(room);
-        expect(elementById(room.bob.doc, unitId)).toBeUndefined();
+        expect(findElement(room.bob.doc, unitId)).toBeUndefined();
       });
     });
 
@@ -1522,4 +1434,146 @@ describe("the report of a compensating delete (R8)", () => {
       });
     });
   }
+});
+
+describe("an alignment skip leaves the update applied", () => {
+  for (const [m, n, entries] of [
+    [40, 97_560, alignment.ALIGNMENT_BOUND + 1],
+    [2_000, 2_000, 4_004_001],
+  ] as const) {
+    test(`${m} by ${n} characters: ${entries} entries skips and reports once`, async () => {
+      const base = "a".repeat(m - 1);
+      const added = "q".repeat(n - base.length);
+      const report = mock<DeliberateDeleteReporter["report"]>((..._report) => {});
+      const enabled = mock(() => true);
+      await withRoom(
+        `- first\n- ${base}\n`,
+        { bob: { reporter: { enabled, report } }, relay: "room" },
+        async (room) => {
+          expect((m + 1) * (n + 1)).toBe(entries);
+          const { alice, bob } = room;
+          const unit = textblockId(bob.view.state.doc, base);
+          room.disconnect(bob);
+          caretAt(bob.view, positionIn(bob.view.state.doc, unit));
+          typeText(bob.view, "K");
+          caretAt(alice.view, positionIn(alice.view.state.doc, unit));
+          typeText(alice.view, added);
+          alicePresses("Tab")(room, unit);
+          room.send(alice);
+          carryPlanner.resetCarryWork();
+          const warn = spyOn(console, "warn").mockImplementation(() => {});
+          try {
+            expect(() => room.reconnect(bob)).not.toThrow();
+            expect(warn).toHaveBeenCalledTimes(1);
+          } finally {
+            warn.mockRestore();
+          }
+          expect(carryPlanner.carryWork.alignments).toBe(0);
+          expect(enabled).toHaveBeenCalledTimes(1);
+          expect(report.mock.calls).toEqual([["alignment-skip", [m, n]]]);
+          await room.settle();
+          expectConverged(room);
+          expect(textOf(elementById(bob.doc, unit))).toBe(base + added);
+        }
+      );
+    });
+  }
+
+  test("one oversized element and a small one in one transaction carry neither", async () => {
+    const base = "a".repeat(1_999);
+    const report = mock<DeliberateDeleteReporter["report"]>((..._report) => {});
+    await withRoom(
+      `- first\n- ${base}\n- small\n`,
+      { bob: { reporter: { enabled: () => true, report } }, relay: "room" },
+      async (room) => {
+        const { alice, bob } = room;
+        const big = textblockId(bob.view.state.doc, base);
+        const small = textblockId(bob.view.state.doc, "small");
+        room.disconnect(bob);
+        for (const unit of [big, small]) {
+          caretAt(bob.view, positionIn(bob.view.state.doc, unit));
+          typeText(bob.view, "K");
+        }
+        caretAt(alice.view, positionIn(alice.view.state.doc, big));
+        typeText(alice.view, "q");
+        aliceNumbersTheList(room);
+        room.send(alice);
+        carryPlanner.resetCarryWork();
+        const warn = spyOn(console, "warn").mockImplementation(() => {});
+        try {
+          expect(() => room.reconnect(bob)).not.toThrow();
+          expect(warn).toHaveBeenCalledTimes(1);
+        } finally {
+          warn.mockRestore();
+        }
+        expect(carryPlanner.carryWork.alignments).toBe(0);
+        expect(report.mock.calls).toEqual([["alignment-skip", [2_000, 2_000]]]);
+        await room.settle();
+        expectConverged(room);
+        expect(textOf(elementById(bob.doc, big))).toBe(`${base}q`);
+        expect(textOf(elementById(bob.doc, small))).toBe("small");
+      }
+    );
+  });
+
+  test("an allocation failure below the bound skips the transaction and reports its lengths", async () => {
+    const report = mock<DeliberateDeleteReporter["report"]>((..._report) => {});
+    await withRoom(
+      "- first\n- target\n",
+      { bob: { reporter: { enabled: () => true, report } }, relay: "room" },
+      async (room) => {
+        const { bob } = room;
+        const unit = textblockId(bob.view.state.doc, "target");
+        caretAt(bob.view, positionIn(bob.view.state.doc, unit));
+        typeText(bob.view, "K");
+        alicePresses("Tab")(room, unit);
+        const fail = spyOn(alignment, "alignTokens").mockImplementation(() => {
+          throw new RangeError("allocation refused");
+        });
+        const warn = spyOn(console, "warn").mockImplementation(() => {});
+        try {
+          expect(() => room.send(room.alice)).not.toThrow();
+          expect(warn).toHaveBeenCalledTimes(1);
+        } finally {
+          warn.mockRestore();
+          fail.mockRestore();
+        }
+        expect(report.mock.calls).toEqual([["alignment-skip", [7, 6]]]);
+        await room.settle();
+        expectConverged(room);
+        expect(textOf(elementById(bob.doc, unit))).toBe("target");
+      }
+    );
+  });
+});
+
+test("a thrown planner error leaves the update applied, the document intact and later listeners running", async () => {
+  await withRoom(TAB_LIST, { relay: "room" }, async (room) => {
+    const { bob } = room;
+    const unit = textblockId(bob.view.state.doc, "KTARGET");
+    typesKept(bob.view, unit);
+    alicePresses("Tab")(room, unit);
+    let applied = false;
+    const later = (transaction: Y.Transaction) => {
+      if (!transaction.local) applied = true;
+    };
+    bob.doc.on("afterTransaction", later);
+    const fail = spyOn(carryPlanner, "planCarry").mockImplementation(() => {
+      throw new Error("planner refused");
+    });
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(() => room.send(room.alice)).not.toThrow();
+      expect(applied).toBe(true);
+      expect(warn.mock.calls).toEqual([[expect.stringContaining("origin relay")]]);
+      expect(String(warn.mock.calls[0][0])).toContain("planner refused");
+    } finally {
+      warn.mockRestore();
+      fail.mockRestore();
+      bob.doc.off("afterTransaction", later);
+    }
+    await room.settle();
+    expectConverged(room);
+    expect(textOf(elementById(bob.doc, unit))).toBe("KTARGET");
+  });
 });

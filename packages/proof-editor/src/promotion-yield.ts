@@ -26,15 +26,16 @@
 import { ySyncPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
+import { deleteItemRanges, type ItemRange } from "./item-ranges";
 
 /**
- * The Yjs transaction meta a promotion's write carries: `true` names every clock the transaction
- * gave the page's own client, and a `PromotionRange` names those clocks itself.
+ * The Yjs transaction meta of a write that holds header-row deletes: the `PromotionRange` of
+ * each, in the order they were written (`addPromotionRange`).
  */
 export const PROMOTION_META = "promotion";
 
 /**
- * The Yjs transaction meta of a yield's write: the `IdRange`s it deleted, so a reader of the
+ * The Yjs transaction meta of a yield's write: the `ItemRange`s it deleted, so a reader of the
  * transaction's delete set can tell those ids from any other delete.
  */
 export const PROMOTION_YIELD_META = "promotionYield";
@@ -49,11 +50,14 @@ export interface PromotionRange {
   readonly to: number;
 }
 
-/** The characters `(client, clock)` to `(client, clock + length - 1)`, one UTF-16 unit each. */
-export interface IdRange {
-  readonly client: number;
-  readonly clock: number;
-  readonly length: number;
+/**
+ * Names `range`, the clocks of one header-row delete's write, in `transaction`'s promotion marker,
+ * after the ranges of any promotion written before it in the same transaction.
+ */
+export function addPromotionRange(transaction: Y.Transaction, range: PromotionRange): void {
+  const known: PromotionRange[] | undefined = transaction.meta.get(PROMOTION_META);
+  if (known === undefined) transaction.meta.set(PROMOTION_META, [range]);
+  else known.push(range);
 }
 
 /**
@@ -293,7 +297,7 @@ export function planPromotionYield(
   transaction: Y.Transaction,
   runs: readonly PromotionRun[],
   own: ReadonlySet<number>
-): IdRange[] {
+): ItemRange[] {
   const { store } = transaction.doc;
   const byParagraph = new Map<Y.XmlElement, PromotionRun[]>();
   for (const run of runs) {
@@ -301,7 +305,7 @@ export function planPromotionYield(
     if (listed === undefined) byParagraph.set(run.paragraph, [run]);
     else listed.push(run);
   }
-  const deletes = new Map<string, IdRange>();
+  const deletes = new Map<string, ItemRange>();
   for (const [paragraph, paragraphRuns] of byParagraph) {
     if (paragraph._item?.deleted) continue;
     promotionYieldWork.reads += 1;
@@ -318,9 +322,9 @@ export function planPromotionYield(
           if (!matchesFrom(store, run, client, clock)) continue;
           const higher =
             client > run.start.client
-              ? { client, clock, length }
-              : { client: run.start.client, clock: run.start.clock, length };
-          deletes.set(`${higher.client}:${higher.clock}:${higher.length}`, higher);
+              ? { id: { client, clock }, length }
+              : { id: { client: run.start.client, clock: run.start.clock }, length };
+          deletes.set(`${higher.id.client}:${higher.id.clock}:${length}`, higher);
         }
       }
     }
@@ -329,76 +333,41 @@ export function planPromotionYield(
 }
 
 /**
- * Deletes the live text characters `deletes` names, and nothing else, in one transaction with
- * y-prosemirror's origin, so the binding draws it: meta `addToHistory` false keeps it out of the
- * shared Undo (./shared-undo.ts), and meta `promotionYield` holds the ranges it deleted. Answers
- * those ranges. Splits at both ends of each range as Yjs's UndoManager does, and clears the
- * search markers of each text it deleted from, which a local transaction does not do
- * (yjs `UndoManager.js`, `popStackItem`).
+ * Deletes the live text characters `deletes` names, and nothing else, through `deleteItemRanges`,
+ * in one transaction with y-prosemirror's origin, so the binding draws it: meta `addToHistory`
+ * false keeps it out of the shared Undo (./shared-undo.ts), and meta `promotionYield` holds the
+ * ranges it deleted. Answers those ranges.
  */
-export function applyYield(ydoc: Y.Doc, deletes: readonly IdRange[]): IdRange[] {
+export function applyYield(ydoc: Y.Doc, deletes: readonly ItemRange[]): ItemRange[] {
   if (deletes.length === 0) return [];
-  const named = Y.createDeleteSet();
-  for (const { client, clock, length } of deletes) {
-    const ranges = named.clients.get(client);
-    if (ranges === undefined) named.clients.set(client, [{ clock, len: length }]);
-    else ranges.push({ clock, len: length });
-  }
-  // Sorted and merged, as `iterateDeletedStructs` reads a client's ranges in clock order.
-  const sorted = Y.mergeDeleteSets([named]);
-  const deleted: IdRange[] = [];
+  const deleted: ItemRange[] = [];
   ydoc.transact((transaction) => {
     transaction.meta.set("addToHistory", false);
     transaction.meta.set(PROMOTION_YIELD_META, deleted);
-    const texts = new Set<Y.AbstractType<unknown>>();
-    Y.iterateDeletedStructs(transaction, sorted, (struct) => {
-      if (
-        !(struct instanceof Y.Item) ||
-        struct.deleted ||
-        !(struct.content instanceof Y.ContentString)
-      ) {
-        return;
+    deleteItemRanges(
+      transaction,
+      deletes,
+      ({ content }) => content instanceof Y.ContentString,
+      ({ id, length }) => {
+        deleted.push({ id: { client: id.client, clock: id.clock }, length });
       }
-      struct.delete(transaction);
-      deleted.push({ client: struct.id.client, clock: struct.id.clock, length: struct.length });
-      texts.add(struct.parent as Y.AbstractType<unknown>);
-    });
-    for (const text of texts) {
-      if (text._searchMarker !== null) text._searchMarker.length = 0;
-    }
+    );
   }, ySyncPluginKey);
   return deleted;
 }
 
-/** Whether `value` is a `PromotionRange`, as a promotion marker may hold one. */
-export function isPromotionRange(value: unknown): value is PromotionRange {
-  if (typeof value !== "object" || value === null) return false;
-  const { client, from, to } = value as Record<string, unknown>;
-  return typeof client === "number" && typeof from === "number" && typeof to === "number";
-}
-
-/** Every clock `transaction` gave its document's own client. */
-function ownClocksOf(transaction: Y.Transaction): PromotionRange {
-  const { doc } = transaction;
-  const client = doc.clientID;
-  return {
-    client,
-    from: transaction.beforeState.get(client) ?? 0,
-    to: transaction.afterState.get(client) ?? Y.getState(doc.store, client),
-  };
-}
-
 /**
  * A page's records of its own promotions, and the yields they make. `onTransaction` reads every
- * transaction of the document: it records a local one that carries `PROMOTION_META`, and for any
- * other that changed a paragraph with a record, it writes the deletes `planPromotionYield` gives.
+ * transaction of the document: it records each promotion a local one names in `PROMOTION_META`,
+ * and for any other that changed a paragraph with a record, it writes the deletes
+ * `planPromotionYield` gives.
  */
 export class PromotionYield {
   private readonly records: PromotionRecord[] = [];
   private readonly runsByParagraph = new Map<Y.XmlElement, PromotionRun[]>();
   /** Every client id the document has had: Yjs gives it a new one while it stays open. */
   private readonly own = new Set<number>();
-  private waiting: IdRange[] = [];
+  private waiting: ItemRange[] = [];
   private attached = false;
   private readonly listener = (transaction: Y.Transaction): void => {
     this.onTransaction(transaction);
@@ -417,7 +386,7 @@ export class PromotionYield {
   }
 
   /** The deletes waiting for the binding to adopt the document. */
-  get waitingDeletes(): readonly IdRange[] {
+  get waitingDeletes(): readonly ItemRange[] {
     return this.waiting;
   }
 
@@ -432,15 +401,11 @@ export class PromotionYield {
 
   /**
    * Records the runs `transaction`, a local write of the page's promotion, inserted into header
-   * paragraphs within `range`: by default every clock the transaction gave the page's client.
-   * Answers the record, or undefined where the promotion inserted no header text. Past
-   * `PROMOTION_RECORD_BOUND` records the oldest is dropped, with a warning: a promotion racing it
-   * keeps both runs.
+   * paragraphs within `range`. Answers the record, or undefined where the promotion inserted no
+   * header text. Past `PROMOTION_RECORD_BOUND` records the oldest is dropped, with a warning: a
+   * promotion racing it keeps both runs.
    */
-  recordPromotion(
-    transaction: Y.Transaction,
-    range: PromotionRange = ownClocksOf(transaction)
-  ): PromotionRecord | undefined {
+  recordPromotion(transaction: Y.Transaction, range: PromotionRange): PromotionRecord | undefined {
     this.own.add(range.client);
     const runs = readPromotionRuns(transaction.doc, range);
     if (runs.length === 0) return undefined;
@@ -465,9 +430,9 @@ export class PromotionYield {
   onTransaction(transaction: Y.Transaction): void {
     this.own.add(this.doc.clientID);
     if (transaction.meta.has(PROMOTION_YIELD_META)) return;
-    const marker = transaction.meta.get(PROMOTION_META);
-    if (transaction.local && (marker === true || isPromotionRange(marker))) {
-      this.recordPromotion(transaction, marker === true ? undefined : marker);
+    const promotions: readonly PromotionRange[] | undefined = transaction.meta.get(PROMOTION_META);
+    if (transaction.local && promotions !== undefined) {
+      for (const range of promotions) this.recordPromotion(transaction, range);
       return;
     }
     if (this.runsByParagraph.size === 0) return;
@@ -491,7 +456,7 @@ export class PromotionYield {
    * Writes the deletes that waited for the binding to adopt the document, and answers the ranges
    * it deleted. The binding calls it once it adopts the document.
    */
-  adopted(): IdRange[] {
+  adopted(): ItemRange[] {
     const deletes = this.waiting;
     this.waiting = [];
     return applyYield(this.doc, deletes);

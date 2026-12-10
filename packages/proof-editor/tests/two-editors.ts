@@ -9,6 +9,7 @@ import {
   type ProofEditorHandle,
 } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless.js";
+import { applyInRoom } from "./carry-documents";
 import { withDomWindow } from "./dom-window";
 
 const RELAY = "relay";
@@ -93,15 +94,9 @@ export async function withTwoEditors(
   /** What the server's own `update` events wrote while it applied `update`. */
   const reencode = (update: Uint8Array): Uint8Array[] => {
     const written: Uint8Array[] = [];
-    const keep = (bytes: Uint8Array): void => {
+    applyInRoom(server, update, RELAY, (bytes) => {
       written.push(bytes);
-    };
-    server.on("update", keep);
-    try {
-      Y.applyUpdate(server, update, RELAY);
-    } finally {
-      server.off("update", keep);
-    }
+    });
     return written;
   };
   const sync = (): void => {

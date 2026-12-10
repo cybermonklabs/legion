@@ -15,11 +15,21 @@
  * The page writes the plan itself (inserts as a ProseMirror transaction, deletes by item id) in a
  * transaction of its own after this one ends; this module only reads. The books it reads between
  * transactions, the log of the page's deliberate deletes and the pending records of a move in two
- * transactions, are kept by ./structural-carry-log.ts.
+ * transactions, are kept by ./structural-carry-log.ts, and the token alignment it runs on what it
+ * read is ./structural-carry-alignment.ts.
  */
 
 import * as Y from "yjs";
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
+import type { ItemId, ItemRange } from "./item-ranges";
+import {
+  ALIGNMENT_BOUND,
+  alignTokens,
+  explainLogged,
+  type TargetToken,
+  type UnitToken,
+  WILDCARD,
+} from "./structural-carry-alignment";
 
 /**
  * The elements whose replacement carries the text under them: a list item, a table row and a
@@ -34,18 +44,6 @@ const CONTAINERS: Readonly<Record<string, true>> = {
 /** Whether `element` is a list item, a table row or a header row (decision D4's containers). */
 export function isCarryContainer(element: Y.XmlElement): boolean {
   return CONTAINERS[element.nodeName] === true;
-}
-
-/**
- * The key of a target character that arrived as a collected tombstone (`ContentDeleted`): its
- * content is gone, so it matches any character. No character's key is empty.
- */
-const WILDCARD = "";
-
-/** A Yjs item id, kept as numbers: an `Item` can be merged into its left neighbour at any time. */
-export interface ItemId {
-  readonly client: number;
-  readonly clock: number;
 }
 
 /** A run's formatting as Yjs writes it: each format key (a mark's name) and its value. */
@@ -71,9 +69,13 @@ export interface CarryRun {
   readonly content: readonly CarriedNode[];
 }
 
-/** The runs to insert into the live textblock that holds a replaced unit's block id. */
+/**
+ * The runs to insert into the live textblock that holds a replaced unit's block id: `target`, the
+ * element the plan resolved it to, whose content the runs' offsets count.
+ */
 export interface UnitCarry {
   readonly targetBlockId: string;
+  readonly target: Y.XmlElement;
   readonly runs: readonly CarryRun[];
 }
 
@@ -100,10 +102,8 @@ export interface BlockCarry {
  */
 export type CarryDeleteKind = "fresh-character" | "paste";
 
-/** One item to delete by its id: one character (`length` UTF-16 code units) or one element. */
-export interface CarryDelete {
-  readonly id: ItemId;
-  readonly length: number;
+/** One item to delete by its id, one character (`length` UTF-16 code units) or one element. */
+export interface CarryDelete extends ItemRange {
   readonly kind: CarryDeleteKind;
 }
 
@@ -118,6 +118,16 @@ export interface CarryPlan {
   readonly pending: readonly PendingMoveRecord[];
   /** The unit block ids of the pending records this transaction's paste took. */
   readonly taken: readonly string[];
+}
+
+/**
+ * A remote transaction the alignment's size bound skips: one of its replaced elements and its
+ * target would need a table above `ALIGNMENT_BOUND` entries, or one the platform cannot
+ * allocate, so the page aligns nothing in it and carries nothing from it, as at `main`.
+ */
+export interface CarrySkip {
+  /** The characters of that element, and of its target. */
+  readonly skipped: readonly [number, number];
 }
 
 /** A list item or row the page deleted deliberately, and when. */
@@ -204,16 +214,16 @@ export function resetCarryWork(): void {
  * Plans the carry of `transaction`, a remote transaction, read inside `afterTransaction` before
  * Yjs collects what it deleted. `ownClients` holds every client id the page's document has had,
  * since Yjs gives a document a new one while it stays open. Answers undefined when the
- * transaction took nothing from the page and touched none of its books; a plan whose `pending`
- * or `taken` is not empty changes the pending records (`PendingMoveStore.settle`) even when it
- * carries nothing.
+ * transaction took nothing from the page and touched none of its books, and a `CarrySkip` when
+ * the alignment's size bound skips it; a plan whose `pending` or `taken` is not empty changes the
+ * pending records (`PendingMoveStore.settle`) even when it carries nothing.
  */
 export function planCarry(
   transaction: Y.Transaction,
   ownClients: ReadonlySet<number>,
   deletionLog: DeletionLog,
   pendingMoves: PendingMoves
-): CarryPlan | undefined {
+): CarryPlan | CarrySkip | undefined {
   if (transaction.local) return undefined;
   let deletesOwn = false;
   for (const client of ownClients) {
@@ -351,39 +361,28 @@ function stableJson(value: unknown): string {
   );
 }
 
-/** A character or inline node of a unit as it stood before the transaction. */
-interface UnitToken {
-  readonly key: string;
-  readonly client: number;
-  readonly clock: number;
-  readonly length: number;
-  readonly own: boolean;
+/** A character or inline node of a unit as it stood before the transaction, with what it is. */
+interface UnitCharacter extends UnitToken {
   readonly node: CarriedNode;
 }
 
-/**
- * A character or inline node of a target after the transaction: live, or inserted by this
- * transaction and deleted by it (a ghost, with its content, or a wildcard where it arrived
- * collected). `offset` is where it stands in the target's content; a ghost takes no room.
- */
-interface TargetToken {
-  readonly key: string;
-  readonly client: number;
-  readonly clock: number;
-  readonly length: number;
-  readonly offset: number;
-  readonly live: boolean;
-  readonly fresh: boolean;
-}
-
-/** A replaced unit, its target's sequence, the writer of the copy and their alignment. */
-interface AlignedUnit {
+/** What one alignment reads: a replaced unit, its target's sequence and the writer of the copy. */
+interface AlignmentInput {
   /** The deleted textblock, or undefined for a unit a pending record of a cut stands for. */
   readonly element: Y.XmlElement | undefined;
+  /** The pending record a paste of this transaction takes, for a unit it stands for. */
+  readonly record: PendingMoveRecord | undefined;
   readonly targetBlockId: string;
+  readonly target: Y.XmlElement;
   readonly replacer: number | undefined;
-  readonly tokens: readonly UnitToken[];
+  readonly tokens: readonly UnitCharacter[];
   readonly targetTokens: readonly TargetToken[];
+  /** The page's logged deletes of characters in the unit. */
+  readonly logged: readonly LoggedCharacter[];
+}
+
+/** A replaced unit and its alignment. */
+interface AlignedUnit extends AlignmentInput {
   /** For each unit token, the index of the target token it is matched to, or -1. */
   readonly matches: Int32Array;
   /** The copy's clock: the highest clock of the replacer that makes up the copy of this unit. */
@@ -392,11 +391,9 @@ interface AlignedUnit {
   readonly deletes: readonly CarryDelete[];
 }
 
-/** A pending record a paste of this transaction took, the unit it stands for and its target. */
-interface Paste {
+/** A unit a paste of this transaction brings back, with the pending record it takes. */
+interface Paste extends AlignedUnit {
   readonly record: PendingMoveRecord;
-  readonly unit: AlignedUnit;
-  readonly target: Y.XmlElement;
 }
 
 /** An item of an own client `client` at `clock` that the replacer held from `replacerClock` on. */
@@ -416,8 +413,9 @@ interface Write {
 /** The reading of one transaction. */
 class Carry {
   private writeList: Write[] | undefined;
-  private readonly written = new Map<string, { element: Y.XmlElement; entry: Y.Item }>();
-  private writtenRead = false;
+  private written: Map<string, Y.XmlElement> | undefined;
+  private deletedPasteSet: Set<Y.XmlElement> | undefined;
+  private readonly holdsUnloggedCache = new Map<Y.XmlElement, boolean>();
   private readonly documents = new Map<Y.XmlFragment, Map<string, Y.XmlElement>>();
   private readonly liveIds = new Map<Y.XmlFragment, Set<string>>();
   private readonly evidence = new Map<number, Evidence[]>();
@@ -429,19 +427,32 @@ class Carry {
     private readonly pending: PendingMoves
   ) {}
 
-  plan(): CarryPlan | undefined {
+  plan(): CarryPlan | CarrySkip | undefined {
     const { units, holders, blocks } = this.ownDeletions();
     for (const unit of this.loggedUnits()) units.add(unit);
-    const aligned: AlignedUnit[] = [];
+    const inputs: AlignmentInput[] = [];
     const pending: PendingMoveRecord[] = [];
     for (const element of units) {
-      const unit = this.align(element);
-      const record = unit === undefined ? this.pendingRecord(element) : undefined;
-      if (unit !== undefined) aligned.push(unit);
+      const input = this.unitInput(element);
+      const record = input === undefined ? this.pendingRecord(element) : undefined;
+      if (input !== undefined) inputs.push(input);
       if (record !== undefined) pending.push(record);
     }
-    const pastes = this.pastes();
-    for (const { unit } of pastes) aligned.push(unit);
+    inputs.push(...this.pasteInputs());
+    // Every alignment's size is known before any table is allocated. One over the bound skips the
+    // whole transaction: the other units' boundaries would read evidence its alignment gives.
+    const over = inputs.find(
+      ({ targetTokens, tokens }) =>
+        (tokens.length + 1) * (targetTokens.length + 1) > ALIGNMENT_BOUND
+    );
+    if (over !== undefined) return { skipped: [over.tokens.length, over.targetTokens.length] };
+    const aligned: AlignedUnit[] = [];
+    for (const input of inputs) {
+      const unit = this.align(input);
+      if (unit === undefined) return { skipped: [input.tokens.length, input.targetTokens.length] };
+      aligned.push(unit);
+    }
+    const pastes = aligned.filter((unit): unit is Paste => unit.record !== undefined);
     this.gatherEvidence(aligned, holders, blocks, pastes);
     const plan: CarryPlan = {
       attributes: [...this.attributes(holders, aligned), ...this.pastedAttributes(pastes)],
@@ -451,7 +462,8 @@ class Carry {
       taken: pastes.map(({ record }) => record.unitBlockId),
       units: aligned.flatMap((unit) => {
         const runs = this.lostRuns(unit);
-        return runs.length > 0 ? [{ runs, targetBlockId: unit.targetBlockId }] : [];
+        const { target, targetBlockId } = unit;
+        return runs.length > 0 ? [{ runs, target, targetBlockId }] : [];
       }),
     };
     const { attributes, blocks: added, deletes, taken, units: carried } = plan;
@@ -561,34 +573,45 @@ class Carry {
   /**
    * The live elements whose `blockId` this transaction wrote, by block id: the elements it
    * inserted and the existing ones it gave a block id (a promotion's header row). For two that
-   * hold one id, the one whose entry has the lowest id.
+   * hold one id, the one whose entry has the lowest id. An element the plan deletes with a paste
+   * (`deletedPastes`) holds none.
    */
-  private writtenElements(): Map<string, { element: Y.XmlElement; entry: Y.Item }> {
-    if (this.writtenRead) return this.written;
-    this.writtenRead = true;
+  private writtenElements(): Map<string, Y.XmlElement> {
+    if (this.written !== undefined) return this.written;
+    const entries = new Map<string, Y.Item>();
     for (const { blockId, element, entry } of this.writes()) {
-      const known = this.written.get(blockId);
+      if (this.goesWithAPaste(element)) continue;
+      const known = entries.get(blockId)?.id;
       const { client, clock } = entry.id;
       if (
         known === undefined ||
-        client < known.entry.id.client ||
-        (client === known.entry.id.client && clock < known.entry.id.clock)
+        client < known.client ||
+        (client === known.client && clock < known.clock)
       ) {
-        this.written.set(blockId, { element, entry });
+        entries.set(blockId, entry);
       }
     }
-    return this.written;
+    const written = new Map<string, Y.XmlElement>();
+    for (const [blockId, entry] of entries) {
+      if (entry.parent instanceof Y.XmlElement) written.set(blockId, entry.parent);
+    }
+    this.written = written;
+    return written;
   }
 
-  /** Every live element under `root` by block id, the first in document order for a repeat. */
+  /**
+   * Every live element under `root` by block id, the first in document order for a repeat,
+   * leaving out each paste the plan deletes and everything inside it.
+   */
   private documentElements(root: Y.XmlFragment): Map<string, Y.XmlElement> {
     const known = this.documents.get(root);
     if (known !== undefined) return known;
     const elements = new Map<string, Y.XmlElement>();
+    const deleted = this.deletedPastes();
     const visit = (type: Y.XmlFragment): void => {
       for (let item = type._start; item !== null; item = item.right) {
         const child = liveElementOf(item);
-        if (child === undefined) continue;
+        if (child === undefined || deleted.has(child)) continue;
         const blockId: unknown = child.getAttribute(BLOCK_ID_ATTR);
         if (typeof blockId === "string" && !elements.has(blockId)) elements.set(blockId, child);
         visit(child);
@@ -601,12 +624,21 @@ class Carry {
 
   /**
    * The live element that holds `blockId`: one whose block id this transaction wrote comes
-   * first, then the rest of `from`'s document.
+   * first, then the rest of `from`'s document. No element the plan deletes is one: content
+   * carried into it would go with it.
    */
   private twin(blockId: string, from: Y.XmlFragment): Y.XmlElement | undefined {
-    const written = this.writtenElements().get(blockId);
-    if (written !== undefined) return written.element;
-    return this.documentElements(rootOf(from)).get(blockId);
+    return this.writtenElements().get(blockId) ?? this.documentElements(rootOf(from)).get(blockId);
+  }
+
+  /** Whether `element` is, or lies inside, a paste the plan deletes. */
+  private goesWithAPaste(element: Y.XmlElement): boolean {
+    const deleted = this.deletedPastes();
+    if (deleted.size === 0) return false;
+    for (let type: unknown = element; type instanceof Y.XmlElement; type = type._item?.parent) {
+      if (deleted.has(type)) return true;
+    }
+    return false;
   }
 
   /**
@@ -650,11 +682,11 @@ class Carry {
   }
 
   /**
-   * The alignment of `element`, a textblock this transaction deleted, with its live twin, where
-   * a list item, a table row or a header row this transaction replaced held it and it held a
-   * character of the page's own or one the page deliberately deleted.
+   * What the alignment of `element`, a textblock this transaction deleted, with its live twin
+   * reads, where a list item, a table row or a header row this transaction replaced held it and it
+   * held a character of the page's own or one the page deliberately deleted.
    */
-  private align(element: Y.XmlElement): AlignedUnit | undefined {
+  private unitInput(element: Y.XmlElement): AlignmentInput | undefined {
     if (!this.replaced(element)) return undefined;
     const targetBlockId = this.blockIdBefore(element);
     if (targetBlockId === undefined) return undefined;
@@ -663,24 +695,38 @@ class Carry {
     const tokens = this.unitTokens(element);
     const logged = this.log.characters(targetBlockId);
     if (tokens === undefined || (!tokens.some(({ own }) => own) && logged.length === 0)) return;
-    return this.alignWith(element, targetBlockId, tokens, target, logged);
+    return this.input(element, undefined, targetBlockId, tokens, target, logged);
+  }
+
+  /** An alignment's input: the unit's tokens, and the target's after the transaction. */
+  private input(
+    element: Y.XmlElement | undefined,
+    record: PendingMoveRecord | undefined,
+    targetBlockId: string,
+    tokens: readonly UnitCharacter[],
+    target: Y.XmlElement,
+    logged: readonly LoggedCharacter[]
+  ): AlignmentInput {
+    const targetTokens = this.targetTokens(target);
+    const replacer = this.replacer(target);
+    return { element, logged, record, replacer, target, targetBlockId, targetTokens, tokens };
   }
 
   /**
-   * The alignment of a unit's characters as they stood before it was replaced, `tokens`, with
-   * `target`'s, then of the page's logged deletes in the unit with the replacer's characters the
-   * first alignment left over (section "The boundary and the alignment").
+   * The alignment of a unit's characters as they stood before it was replaced with its target's,
+   * then of the page's logged deletes in the unit with the replacer's characters the first
+   * alignment left over (section "The boundary and the alignment"). Undefined where the platform
+   * cannot allocate the table, which the size bound let through.
    */
-  private alignWith(
-    element: Y.XmlElement | undefined,
-    targetBlockId: string,
-    tokens: readonly UnitToken[],
-    target: Y.XmlElement,
-    logged: readonly LoggedCharacter[]
-  ): AlignedUnit {
-    const targetTokens = this.targetTokens(target);
-    const replacer = this.replacer(target);
-    const matches = alignTokens(tokens, targetTokens, replacer);
+  private align(input: AlignmentInput): AlignedUnit | undefined {
+    const { logged, replacer, target, targetTokens, tokens } = input;
+    carryWork.alignments += 1;
+    let matches: Int32Array;
+    try {
+      matches = alignTokens(tokens, targetTokens, replacer);
+    } catch {
+      return undefined;
+    }
     let copyClock = this.elementClock(target, replacer);
     for (const index of matches) {
       const matched = index < 0 ? undefined : targetTokens[index];
@@ -688,8 +734,10 @@ class Carry {
         copyClock = Math.max(copyClock, matched.clock + matched.length - 1);
       }
     }
-    const deletes = explainLogged(tokens, targetTokens, matches, replacer, logged);
-    return { copyClock, deletes, element, matches, replacer, targetBlockId, targetTokens, tokens };
+    const deletes = explainLogged(tokens, targetTokens, matches, replacer, logged).map(
+      ({ id, length }): CarryDelete => ({ id, kind: "fresh-character", length })
+    );
+    return { ...input, copyClock, deletes, matches };
   }
 
   /**
@@ -743,20 +791,18 @@ class Carry {
   }
 
   /**
-   * The pending records this transaction's paste takes: it gives a live list item or row the
-   * record's container id together with a textblock inside it the unit's id. A lone paragraph
-   * with the unit's id, or one inside a container of another id, takes none. Each is aligned
-   * against the textblock as a replaced unit is against its twin.
+   * What the alignments of the pending records this transaction's paste takes read: it gives a
+   * live list item or row the record's container id together with a textblock inside it the
+   * unit's id. A lone paragraph with the unit's id, or one inside a container of another id, takes
+   * none. Each is aligned against the textblock as a replaced unit is against its twin.
    */
-  private pastes(): Paste[] {
-    const pastes: Paste[] = [];
-    if (this.pending.size === 0) return pastes;
-    for (const [unitBlockId, { element }] of this.writtenElements()) {
+  private pasteInputs(): AlignmentInput[] {
+    const inputs: AlignmentInput[] = [];
+    if (this.pending.size === 0) return inputs;
+    const written = this.writtenElements();
+    for (const [unitBlockId, element] of written) {
       const record = this.pending.record(unitBlockId);
-      const container =
-        record === undefined
-          ? undefined
-          : this.writtenElements().get(record.containerBlockId)?.element;
+      const container = record === undefined ? undefined : written.get(record.containerBlockId);
       if (record === undefined || container === undefined || !isCarryContainer(container)) {
         continue;
       }
@@ -772,10 +818,9 @@ class Carry {
         own: this.own.has(id.client),
       }));
       const logged = this.log.characters(unitBlockId);
-      const unit = this.alignWith(undefined, unitBlockId, tokens, target, logged);
-      pastes.push({ record, target, unit });
+      inputs.push(this.input(undefined, record, unitBlockId, tokens, target, logged));
     }
-    return pastes;
+    return inputs;
   }
 
   /**
@@ -784,12 +829,12 @@ class Carry {
    */
   private pastedAttributes(pastes: readonly Paste[]): AttributeCarry[] {
     const attributes: AttributeCarry[] = [];
-    for (const { record, target, unit } of pastes) {
-      for (const { blockId, id, key, value } of record.attributes) {
-        const twin = this.own.has(id.client) ? this.twin(blockId, target) : undefined;
+    for (const paste of pastes) {
+      for (const { blockId, id, key, value } of paste.record.attributes) {
+        const twin = this.own.has(id.client) ? this.twin(blockId, paste.target) : undefined;
         if (twin === undefined) continue;
         const replacer = this.replacer(twin);
-        const unitClock = unit.replacer === replacer ? unit.copyClock : -1;
+        const unitClock = paste.replacer === replacer ? paste.copyClock : -1;
         const copyClock = Math.max(this.elementClock(twin, replacer), unitClock);
         if (id.clock <= this.boundary(replacer, copyClock, id.client)) continue;
         if (stableJson(twin.getAttribute(key)) === stableJson(value)) continue;
@@ -799,16 +844,35 @@ class Carry {
     return attributes;
   }
 
+  /** The compensating deletes of the pastes the plan deletes (`deletedPastes`), by element id. */
+  private pasteDeletes(): CarryDelete[] {
+    const deletes: CarryDelete[] = [];
+    for (const element of this.deletedPastes()) {
+      const id = element._item?.id;
+      if (id !== undefined) {
+        deletes.push({ id: { client: id.client, clock: id.clock }, kind: "paste", length: 1 });
+      }
+    }
+    return deletes;
+  }
+
   /**
    * The list items and rows the page deliberately deleted whose block id this transaction gives
    * a new element, to delete in that element: a paste, a peer's Undo or a stale copy within the
    * entry's window. The guard: none where a live element held that block id before the
    * transaction (leaving out every element it inserted or gave that id), and none for an
    * existing element given the id, as a promotion gives a body row's to the header row (decision
-   * D11). An element inside another one deleted here goes with it.
+   * D11). A delete takes everything inside the element, so none of an element that holds a list
+   * item or row whose block id the log does not hold, which the page never deleted (an item it
+   * lifted out of the deleted one first): that copy is left as `main` leaves it, and a copy inside
+   * it that holds no such item is deleted alone. An element inside another one deleted here goes
+   * with it.
    */
-  private pasteDeletes(): CarryDelete[] {
-    if (this.log.size === 0) return [];
+  private deletedPastes(): ReadonlySet<Y.XmlElement> {
+    if (this.deletedPasteSet !== undefined) return this.deletedPasteSet;
+    const deleted = new Set<Y.XmlElement>();
+    this.deletedPasteSet = deleted;
+    if (this.log.size === 0) return deleted;
     const pasted = new Set<Y.XmlElement>();
     for (const { blockId, element } of this.writes()) {
       const item = element._item;
@@ -817,19 +881,34 @@ class Carry {
       if (this.log.element(blockId) === undefined) continue;
       if (!this.liveBefore(rootOf(element)).has(blockId)) pasted.add(element);
     }
-    const deletes: CarryDelete[] = [];
-    for (const element of pasted) {
+    const deletable = new Set([...pasted].filter((element) => !this.holdsUnlogged(element)));
+    for (const element of deletable) {
       let inside = false;
       for (let parent = element._item?.parent; parent instanceof Y.XmlElement; ) {
-        inside ||= pasted.has(parent);
+        inside ||= deletable.has(parent);
         parent = parent._item?.parent;
       }
-      const id = element._item?.id;
-      if (!inside && id !== undefined) {
-        deletes.push({ id: { client: id.client, clock: id.clock }, kind: "paste", length: 1 });
-      }
+      if (!inside) deleted.add(element);
     }
-    return deletes;
+    return deleted;
+  }
+
+  /** Whether a live list item or row under `element` holds a block id the log holds no element of. */
+  private holdsUnlogged(element: Y.XmlElement): boolean {
+    const known = this.holdsUnloggedCache.get(element);
+    if (known !== undefined) return known;
+    let holds = false;
+    for (let item = element._start; item !== null && !holds; item = item.right) {
+      const child = liveElementOf(item);
+      if (child === undefined) continue;
+      const blockId: unknown = child.getAttribute(BLOCK_ID_ATTR);
+      holds =
+        (isCarryContainer(child) &&
+          (typeof blockId !== "string" || this.log.element(blockId) === undefined)) ||
+        this.holdsUnlogged(child);
+    }
+    this.holdsUnloggedCache.set(element, holds);
+    return holds;
   }
 
   /** The block ids the elements under `root` held before the transaction, while they were live. */
@@ -855,8 +934,8 @@ class Carry {
    * `element`'s characters and inline nodes as they stood before the transaction, or undefined
    * for an element that holds a block (every block holds a block id), which is no textblock.
    */
-  private unitTokens(element: Y.XmlElement): UnitToken[] | undefined {
-    const tokens: UnitToken[] = [];
+  private unitTokens(element: Y.XmlElement): UnitCharacter[] | undefined {
+    const tokens: UnitCharacter[] = [];
     const read = this.contentBefore(
       element,
       (text, client, clock, marks) => {
@@ -1306,83 +1385,6 @@ function liveElementOf(item: Y.Item): Y.XmlElement | undefined {
 }
 
 /**
- * The replacer's characters the page's logged deletes in a unit explain, aligned once every
- * visible character is: a logged character stands where its neighbours put it among the unit's
- * characters, or anywhere in the run of characters equal to it there, which no reader can tell
- * apart. It explains one live character the replacer inserted that the first alignment left
- * over, between the counterparts of the nearest matched characters on either side, and that
- * character is deleted by its id (case 8). A character the update kept explains nothing (case
- * 7), and a copy that already lacks the logged character leaves nothing over to explain.
- */
-function explainLogged(
-  unit: readonly UnitToken[],
-  target: readonly TargetToken[],
-  matches: Int32Array,
-  replacer: number | undefined,
-  logged: readonly LoggedCharacter[]
-): CarryDelete[] {
-  if (logged.length === 0 || replacer === undefined) return [];
-  const count = unit.length;
-  const index = new Map(
-    unit.map(({ client, clock }, at): [string, number] => [`${client}:${clock}`, at])
-  );
-  const used = new Uint8Array(target.length);
-  for (const matched of matches) if (matched >= 0) used[matched] = 1;
-  // For each gap between unit characters, the counterpart of the nearest matched character
-  // before it, and of the nearest one after it.
-  const before = new Int32Array(count + 1).fill(-1);
-  for (let gap = 1; gap <= count; gap++) {
-    before[gap] = matches[gap - 1] >= 0 ? matches[gap - 1] : before[gap - 1];
-  }
-  const after = new Int32Array(count + 1).fill(target.length);
-  for (let gap = count - 1; gap >= 0; gap--) {
-    after[gap] = matches[gap] >= 0 ? matches[gap] : after[gap + 1];
-  }
-  const placed = logged
-    .flatMap((character, order) => {
-      const gap = gapOf(character, index, count);
-      return gap === undefined ? [] : [{ character, gap, order }];
-    })
-    .sort((a, b) => a.gap - b.gap || a.order - b.order);
-  const deletes: CarryDelete[] = [];
-  for (const { character, gap } of placed) {
-    let low = gap;
-    let high = gap;
-    while (low > 0 && unit[low - 1].key === character.content) low--;
-    while (high < count && unit[high].key === character.content) high++;
-    for (let at = before[low] + 1; at < after[high]; at++) {
-      const token = target[at];
-      if (used[at] === 1 || !token.live || !token.fresh || token.client !== replacer) continue;
-      if (token.key !== character.content) continue;
-      used[at] = 1;
-      const id = { client: token.client, clock: token.clock };
-      deletes.push({ id, kind: "fresh-character", length: token.length });
-      break;
-    }
-  }
-  return deletes;
-}
-
-/**
- * The gap among a unit's characters, `index` by id, where a logged character stood: after the
- * neighbour before it, or before the one after it, or at the unit's start or end where it stood
- * there. Undefined where neither neighbour is in the unit any longer.
- */
-function gapOf(
-  character: LoggedCharacter,
-  index: ReadonlyMap<string, number>,
-  count: number
-): number | undefined {
-  const { before, after } = character;
-  const left = before === null ? undefined : index.get(`${before.client}:${before.clock}`);
-  if (left !== undefined) return left + 1;
-  const right = after === null ? undefined : index.get(`${after.client}:${after.clock}`);
-  if (right !== undefined) return right;
-  if (before === null) return 0;
-  return after === null ? count : undefined;
-}
-
-/**
  * An element's attributes after the transaction: the live ones, or for an element this
  * transaction inserted and deleted, the entries it wrote, whose content GC has not taken yet.
  */
@@ -1409,123 +1411,4 @@ function appendNode(nodes: CarriedNode[], text: string, marks: Marks): void {
   } else {
     nodes.push({ kind: "text", marks, text });
   }
-}
-
-/** Which of the three moves a cell of the alignment took. */
-const UP = 1;
-const LEFT = 2;
-const DIAGONAL = 3;
-
-/**
- * The longest common subsequence of `unit` and `target` by content, a wildcard matching any
- * character, scored in this order: the most matched characters; then the most matched
- * characters of other clients than the page's; then the page's own characters matched with the
- * lowest clocks; then the replacer's characters matched with the lowest clocks. Among equal
- * alignments it matches each character as early in the unit as it can. Answers, for each unit
- * token, the index of the target token it is matched to, or -1.
- */
-function alignTokens(
-  unit: readonly UnitToken[],
-  target: readonly TargetToken[],
-  replacer: number | undefined
-): Int32Array {
-  carryWork.alignments += 1;
-  const width = target.length + 1;
-  const moves = new Uint8Array((unit.length + 1) * width);
-  const row = () => ({
-    copy: new Float64Array(width),
-    count: new Float64Array(width),
-    others: new Float64Array(width),
-    own: new Float64Array(width),
-  });
-  let previous = row();
-  let current = row();
-  for (let i = 1; i <= unit.length; i++) {
-    const token = unit[i - 1];
-    current.count[0] = 0;
-    current.others[0] = 0;
-    current.own[0] = 0;
-    current.copy[0] = 0;
-    for (let j = 1; j <= target.length; j++) {
-      let move = UP;
-      let count = previous.count[j];
-      let others = previous.others[j];
-      let own = previous.own[j];
-      let copy = previous.copy[j];
-      if (
-        outscores(
-          current.count[j - 1],
-          current.others[j - 1],
-          current.own[j - 1],
-          current.copy[j - 1],
-          count,
-          others,
-          own,
-          copy
-        )
-      ) {
-        move = LEFT;
-        count = current.count[j - 1];
-        others = current.others[j - 1];
-        own = current.own[j - 1];
-        copy = current.copy[j - 1];
-      }
-      const matched = target[j - 1];
-      if (matched.key === WILDCARD || matched.key === token.key) {
-        const c = previous.count[j - 1] + 1;
-        const o = previous.others[j - 1] + (token.own ? 0 : 1);
-        const w = previous.own[j - 1] + (token.own ? token.clock : 0);
-        const p =
-          previous.copy[j - 1] + (matched.fresh && matched.client === replacer ? matched.clock : 0);
-        if (outscores(c, o, w, p, count, others, own, copy)) {
-          move = DIAGONAL;
-          count = c;
-          others = o;
-          own = w;
-          copy = p;
-        }
-      }
-      current.count[j] = count;
-      current.others[j] = others;
-      current.own[j] = own;
-      current.copy[j] = copy;
-      moves[i * width + j] = move;
-    }
-    [previous, current] = [current, previous];
-  }
-  const matches = new Int32Array(unit.length).fill(-1);
-  for (let i = unit.length, j = target.length; i > 0 && j > 0; ) {
-    const move = moves[i * width + j];
-    if (move === DIAGONAL) {
-      matches[i - 1] = j - 1;
-      i--;
-      j--;
-    } else if (move === UP) {
-      i--;
-    } else {
-      j--;
-    }
-  }
-  return matches;
-}
-
-/**
- * Whether the score (matched, of other clients, sum of own clocks, sum of the replacer's clocks)
- * beats the second: more matched, then more of other clients, then lower own clocks, then lower
- * clocks of the replacer.
- */
-function outscores(
-  count: number,
-  others: number,
-  own: number,
-  copy: number,
-  bestCount: number,
-  bestOthers: number,
-  bestOwn: number,
-  bestCopy: number
-): boolean {
-  if (count !== bestCount) return count > bestCount;
-  if (others !== bestOthers) return others > bestOthers;
-  if (own !== bestOwn) return own < bestOwn;
-  return copy < bestCopy;
 }

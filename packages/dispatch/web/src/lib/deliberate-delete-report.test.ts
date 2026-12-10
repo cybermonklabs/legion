@@ -1,27 +1,33 @@
 import { expect, mock, spyOn, test } from "bun:test";
+import type { DeliberateDeleteReporter } from "@legion/proof-editor";
 
-import {
-  createDeliberateDeleteReporter,
-  DELIBERATE_DELETE_MARK,
-  type DeliberateDeleteCase,
-  type DeliberateDeleteReporter,
-} from "./deliberate-delete-report";
+import { createDeliberateDeleteReporter, DELIBERATE_DELETE_MARK } from "./deliberate-delete-report";
 import * as rum from "./rum";
 import { RUM_MARKS } from "./timing-contract";
 
-const cases: readonly DeliberateDeleteCase[] = ["fresh-character", "paste"];
+type Report = Parameters<DeliberateDeleteReporter["report"]>;
+const DELETES: readonly Report[] = [["fresh-character"], ["paste"]];
+const SKIP: Report = ["alignment-skip", [2_000, 2_000]];
 type ContextBuilder = NonNullable<Parameters<typeof createDeliberateDeleteReporter>[0]>;
 
-/** The same off-path assertion tests the real reporter and rejects an eager-context mutant. */
-function assertOffPath(makeReporter: (buildContext: ContextBuilder) => DeliberateDeleteReporter) {
+/**
+ * The same off-path assertion tests the real reporter and rejects an eager-context mutant: with
+ * tracking off, each of `reports` asks tracking once and builds and sends nothing.
+ */
+function assertOffPath(
+  makeReporter: (buildContext: ContextBuilder) => DeliberateDeleteReporter,
+  reports: readonly Report[]
+) {
   const calls: string[] = [];
   const tracking = spyOn(rum, "rumTracking").mockImplementation(() => {
     calls.push("enabled");
     return false;
   });
-  const context = mock((kind: DeliberateDeleteCase) => {
+  const context = mock<ContextBuilder>((...[kind]) => {
     calls.push("context");
-    return { case: kind };
+    return kind === "alignment-skip"
+      ? { case: kind, element_length: 0, target_length: 0 }
+      : { case: kind };
   });
   const mark = spyOn(rum, "rumMark").mockImplementation(() => {
     calls.push("rumMark");
@@ -29,10 +35,27 @@ function assertOffPath(makeReporter: (buildContext: ContextBuilder) => Deliberat
   try {
     const reporter = makeReporter(context);
     expect(calls).toEqual([]);
-    for (const kind of cases) reporter.report(kind);
+    for (const report of reports) reporter.report(...report);
     expect(context).not.toHaveBeenCalled();
     expect(mark).not.toHaveBeenCalled();
-    expect(calls).toEqual(["enabled", "enabled"]);
+    expect(calls).toEqual(reports.map(() => "enabled"));
+  } finally {
+    mark.mockRestore();
+    tracking.mockRestore();
+  }
+}
+
+/** The marks the reporter sends for `reports` while tracking is on. */
+function trackedMarks(reports: readonly Report[]) {
+  const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
+  const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+  try {
+    const reporter = createDeliberateDeleteReporter();
+    for (const report of reports) {
+      expect(reporter.enabled()).toBeTrue();
+      reporter.report(...report);
+    }
+    return mark.mock.calls;
   } finally {
     mark.mockRestore();
     tracking.mockRestore();
@@ -40,22 +63,19 @@ function assertOffPath(makeReporter: (buildContext: ContextBuilder) => Deliberat
 }
 
 test("each tracked delete sends the contract mark with the case as its only field", () => {
-  const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
-  const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
-  try {
-    const reporter = createDeliberateDeleteReporter();
-    for (const kind of cases) {
-      expect(reporter.enabled()).toBeTrue();
-      reporter.report(kind);
-    }
-    expect(mark.mock.calls).toStrictEqual([
-      ["dispatch.editor.deliberate-delete", { case: "fresh-character" }],
-      ["dispatch.editor.deliberate-delete", { case: "paste" }],
-    ]);
-  } finally {
-    mark.mockRestore();
-    tracking.mockRestore();
-  }
+  expect(trackedMarks(DELETES)).toStrictEqual([
+    ["dispatch.editor.deliberate-delete", { case: "fresh-character" }],
+    ["dispatch.editor.deliberate-delete", { case: "paste" }],
+  ]);
+});
+
+test("a tracked alignment skip sends one contract mark with the case and the two lengths alone", () => {
+  expect(trackedMarks([["alignment-skip", [40, 97_560]]])).toStrictEqual([
+    [
+      "dispatch.editor.deliberate-delete",
+      { case: "alignment-skip", element_length: 40, target_length: 97_560 },
+    ],
+  ]);
 });
 
 test("enabled reads the current tracking state rather than the state at construction", () => {
@@ -73,20 +93,21 @@ test("enabled reads the current tracking state rather than the state at construc
 });
 
 test("with tracking off, the reporter checks tracking first, builds no context and sends nothing", () => {
-  assertOffPath(createDeliberateDeleteReporter);
+  assertOffPath(createDeliberateDeleteReporter, [...DELETES, SKIP]);
 });
 
-test("negative control: the off-path assertion rejects building context before checking tracking", () => {
-  expect(() =>
-    assertOffPath((buildContext) => ({
-      enabled: () => rum.rumTracking(),
-      report(kind) {
-        const context = buildContext(kind);
-        if (!rum.rumTracking()) return;
-        rum.rumMark(DELIBERATE_DELETE_MARK, context);
-      },
-    }))
-  ).toThrow();
+test("negative control: the off-path assertion rejects building context before checking tracking, for a delete and for a skip", () => {
+  const eager = (buildContext: ContextBuilder): DeliberateDeleteReporter => ({
+    enabled: () => rum.rumTracking(),
+    report(...report) {
+      const context = buildContext(...report);
+      if (!rum.rumTracking()) return;
+      rum.rumMark(DELIBERATE_DELETE_MARK, context);
+    },
+  });
+  for (const report of [...DELETES, SKIP]) {
+    expect(() => assertOffPath(eager, [report])).toThrow();
+  }
 });
 
 test("the delete action stays outside the expert-path timing marks", () => {

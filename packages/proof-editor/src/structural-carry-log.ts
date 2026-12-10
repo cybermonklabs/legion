@@ -15,13 +15,13 @@
 
 import * as Y from "yjs";
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
+import type { ItemId, ItemRange } from "./item-ranges";
 import {
   addedBy,
   blockIdBefore,
   type CarryPlan,
   type DeletionLog,
   forEachNewStruct,
-  type ItemId,
   isCarryContainer,
   type LoggedCharacter,
   type LoggedElement,
@@ -39,18 +39,8 @@ export const PENDING_MOVE_WINDOW_MS = 60_000;
 /** How many pending records the page keeps. */
 export const PENDING_MOVE_BOUND = 200;
 
-/**
- * Items a write deleted by id, `length` UTF-16 code units from `id` on (one for an element): the
- * deletes of the carry (`CarryPlan.deletes`) and of the promotion yield, which their write's
- * marker names.
- */
-export interface DeletedItems {
-  readonly id: ItemId;
-  readonly length: number;
-}
-
 /** Whether `ranges` holds the code unit of `client` at `clock`. */
-function holdsItem(ranges: readonly DeletedItems[], client: number, clock: number): boolean {
+function holdsItem(ranges: readonly ItemRange[], client: number, clock: number): boolean {
   return ranges.some(
     ({ id, length }) => id.client === client && clock >= id.clock && clock < id.clock + length
   );
@@ -156,14 +146,18 @@ export class DeliberateDeleteLog implements DeletionLog {
    * of an element whose block id the transaction writes onto a live element again (the paste of
    * the page's own outliner move, an Undo or a Redo), and of a character it restores, found by
    * unit, content and neighbours since a restore gets a new id; a character it deletes and
-   * inserts again at the same place in the same transaction is no delete. Past 10,000 entries it
-   * drops the oldest, with one `console.warn` line that says how many. A remote transaction
-   * records nothing.
+   * inserts again at the same place in the same transaction is no delete. A textblock where the
+   * transaction only inserted, and whose block id holds no logged character, is not read: there
+   * is nothing to log or retire in it, so typing costs no read of its paragraph. Past 10,000
+   * entries it drops the oldest, with one `console.warn` line that says how many. A remote
+   * transaction records nothing.
    */
-  recordLocalDeletes(transaction: Y.Transaction, excluded: readonly DeletedItems[] = []): void {
+  recordLocalDeletes(transaction: Y.Transaction, excluded: readonly ItemRange[] = []): void {
     this.prune();
     if (!transaction.local) return;
-    const { written, elements, units } = readLocalTransaction(transaction, excluded);
+    const { written, elements, units } = readLocalTransaction(transaction, excluded, (blockId) =>
+      this.characterEntries.has(blockId)
+    );
     for (const blockId of written) {
       const number = this.elements.get(blockId);
       if (number !== undefined) this.remove(number);
@@ -258,15 +252,29 @@ function restores(character: Restored, deleted: Deleted): boolean {
 /**
  * What a local transaction wrote and deleted: the block ids it wrote onto live elements, the
  * block ids of the list items and rows it deleted that it wrote onto no other element, and, for
- * each textblock it kept under a list item or row, the characters it deleted and inserted.
+ * each textblock it kept under a list item or row, the characters it deleted and inserted. A
+ * textblock where it deleted no text is read only where `holdsCharacters` says the log holds a
+ * character of its block id, which an insert may restore.
  */
-function readLocalTransaction(transaction: Y.Transaction, excluded: readonly DeletedItems[]) {
+function readLocalTransaction(
+  transaction: Y.Transaction,
+  excluded: readonly ItemRange[],
+  holdsCharacters: (blockId: string) => boolean
+) {
   const { deleteSet, doc } = transaction;
   const written = new Set<string>();
-  const textblocks = new Map<Y.XmlElement, { readonly blockId: string; readonly unit: ItemId }>();
-  const keptTextblock = (text: unknown): void => {
+  const textblocks = new Map<
+    Y.XmlElement,
+    { readonly blockId: string; readonly unit: ItemId; deleted: boolean }
+  >();
+  const keptTextblock = (text: unknown, deleted: boolean): void => {
     const owner = text instanceof Y.XmlText ? text._item?.parent : undefined;
     if (!(owner instanceof Y.XmlElement) || owner._item === null || owner._item.deleted) return;
+    const known = textblocks.get(owner);
+    if (known !== undefined) {
+      known.deleted ||= deleted;
+      return;
+    }
     const entry = owner._map.get(BLOCK_ID_ATTR);
     if (addedBy(transaction, owner._item) || entry === undefined || entry.deleted) return;
     const blockId: unknown = owner.getAttribute(BLOCK_ID_ATTR);
@@ -274,7 +282,7 @@ function readLocalTransaction(transaction: Y.Transaction, excluded: readonly Del
     for (let parent: unknown = owner._item.parent; parent instanceof Y.XmlElement; ) {
       if (isCarryContainer(parent)) {
         const { client, clock } = owner._item.id;
-        textblocks.set(owner, { blockId, unit: { client, clock } });
+        textblocks.set(owner, { blockId, deleted, unit: { client, clock } });
         return;
       }
       parent = parent._item?.parent;
@@ -284,7 +292,7 @@ function readLocalTransaction(transaction: Y.Transaction, excluded: readonly Del
     const blockId = writtenBlockId(struct);
     if (blockId !== undefined) written.add(blockId);
     else if (struct instanceof Y.Item && struct.content instanceof Y.ContentString) {
-      if (!struct.deleted) keptTextblock(struct.parent);
+      if (!struct.deleted) keptTextblock(struct.parent, false);
     }
     return false;
   });
@@ -299,7 +307,7 @@ function readLocalTransaction(transaction: Y.Transaction, excluded: readonly Del
         if (!(struct instanceof Y.Item) || addedBy(transaction, struct)) continue;
         const { content } = struct;
         if (content instanceof Y.ContentString) {
-          keptTextblock(struct.parent);
+          keptTextblock(struct.parent, true);
           continue;
         }
         if (!(content instanceof Y.ContentType) || !(content.type instanceof Y.XmlElement))
@@ -311,7 +319,8 @@ function readLocalTransaction(transaction: Y.Transaction, excluded: readonly Del
       }
     }
   }
-  const units = [...textblocks].flatMap(([textblock, { blockId, unit }]) => {
+  const units = [...textblocks].flatMap(([textblock, { blockId, deleted, unit }]) => {
+    if (!deleted && !holdsCharacters(blockId)) return [];
     const reading = readTextblock(transaction, textblock, blockId, unit, excluded);
     return reading.deleted.length + reading.restored.length > 0 ? [reading] : [];
   });
@@ -334,7 +343,7 @@ function readTextblock(
   textblock: Y.XmlElement,
   blockId: string,
   unit: ItemId,
-  excluded: readonly DeletedItems[]
+  excluded: readonly ItemRange[]
 ): UnitReading {
   const tokens: Token[] = [];
   for (let child = textblock._start; child !== null; child = child.right) {
