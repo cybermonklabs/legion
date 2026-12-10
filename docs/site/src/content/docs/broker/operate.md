@@ -2912,9 +2912,13 @@ A refusal of the airlock's proxy port has more fields:
 The proxy port's `method`, `path`, `host`, `reason` and `correlation_id` are the command's own
 text, and each has a placeholder in it written as `[placeholder]` (below).
 
-The proxy answers `403 APP_TOKEN_REFUSED` when a request spends an App token placeholder
-outside the allowed host, methods or paths. The rule allows only `GET` and `HEAD` at or under
-`/app` on `api.github.com`. A refused call does not reach GitHub.
+The proxy answers `403 APP_TOKEN_REFUSED` when a request spends an App token placeholder outside its selected scope.
+The default allows only `GET` and `HEAD` at or under `/app` on the configured GitHub API host, normally `api.github.com`.
+With `github.operations: webhook-deliveries`, only `GET /app/hook/deliveries` and bodyless `POST /app/hook/deliveries/<decimal-id>/attempts` are allowed.
+The list accepts only `per_page`, `cursor` and `status` query keys.
+The POST accepts no query.
+Other methods and paths, a body on the POST, unrecognized query keys, malformed queries and method overrides are refused before GitHub.
+The selector replaces the default scope rather than extending it.
 
 A call the proxy carried, or could not carry, writes `airlock proxy: a call to a bound host` at
 INFO, with `answer_id`, `enrollment`, `grant`, `secret`, `issue`, `host`, `method`, `path`
