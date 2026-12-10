@@ -2,7 +2,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import { issueSidebar, sidebarFold } from "./issue-page";
-import { settledState } from "./settled";
+import { setExpanded, settledState, waitBeforeClick } from "./settled";
 
 /**
  * The properties of an issue a reader does not act on in the header stand in the page's own
@@ -25,20 +25,18 @@ export async function openIssueDetails(page: Page): Promise<Locator> {
   // `SidebarFold`). A read taken in the frame a load or a resize lands in finds neither - the
   // page is still drawing - and a helper that acted on that answer would press nothing and
   // leave the row waiting out its whole timeout on groups nobody opened
-  // (`table-controls.e2e.ts`'s R8 rows, which call this straight after a `page.goto`).
-  const shape = await settledState("the issue page's sidebar", [
-    ["its groups", sidebar],
-    ["the fold over them", fold],
-  ]);
-  if (shape === "the fold over them") {
-    // The fold draws its own state with the page, and no read of this helper's changes it, so
-    // one answer says whether the groups already stand open behind the line. A probe of
-    // 2026-12-05 read the fold at 1024x768 `aria-expanded="false"` with its slot hidden, after
-    // a resize from 1440 px and after a load at that width alike, and the groups drawn with
-    // `"true"` once it was pressed.
-    const expanded = await fold.getAttribute("aria-expanded");
-    if (expanded !== "true") await fold.click();
-  }
+  // (`table-controls.e2e.ts`'s R8 rows, which call this straight after a `page.goto`). The read
+  // is bounded as the fold's own state read is (`waitBeforeClick`), so a page that stops
+  // answering before it fails here, naming the stopped renderer.
+  const shape = await waitBeforeClick(
+    "the issue page's sidebar",
+    page,
+    settledState("the issue page's sidebar", [
+      ["its groups", sidebar],
+      ["the fold over them", fold],
+    ])
+  );
+  if (shape === "the fold over them") await setExpanded("the sidebar's fold", fold, "open");
   await expect(sidebar, "the sidebar's groups did not open").toBeVisible();
   return sidebar;
 }

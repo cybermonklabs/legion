@@ -2802,7 +2802,11 @@ const TITLE_160 = `${"The mirror's nightly window over the ledger's eastern cap 
 /** How a head or a phone's strip draws an issue: the title's box, whether it is cut, its
  *  tooltip, and the key beside it with whether that key is cut. `unit` is the issue as one
  *  unit - the card head's `[data-issue-unit]`, or the link the reading view's strip carries -
- *  whose last element is the title itself and whose element before it is the key. */
+ *  whose last element is the title itself and whose element before it is the key. A key is cut
+ *  where its own box clips its words, or where its box stands past the link's right edge, above
+ *  its top or below its foot: the strip's link is a wrapping line that clips each line it wraps
+ *  onto past its own box (`strip-text.tsx`'s `stripTextLine`), so a key moved there is in the
+ *  page and drawn nowhere. */
 async function titleOf(unit: Locator) {
   return unit.evaluate((element) => {
     const link = element.querySelector("a") ?? element;
@@ -2822,7 +2826,9 @@ async function titleOf(unit: Locator) {
           : {
               cut:
                 keyNode.scrollWidth > keyNode.clientWidth + 1 ||
-                keyNode.getBoundingClientRect().right > link.getBoundingClientRect().right + 1,
+                keyNode.getBoundingClientRect().right > link.getBoundingClientRect().right + 1 ||
+                keyNode.getBoundingClientRect().top < link.getBoundingClientRect().top - 1 ||
+                keyNode.getBoundingClientRect().bottom > link.getBoundingClientRect().bottom + 1,
               text: (keyNode.textContent ?? "").trim(),
             },
       line: Number.isNaN(line) ? 24 : line,
@@ -3519,6 +3525,33 @@ test("row 22: a settled ask names its state once and draws one body @phone", asy
         );
       }
     }
+    // The declined question once more, in a host whose head snoozes. The Inbox opens each
+    // settled ask above from its Reply row, whose card `ThreadPane` draws with a head that is
+    // handed no `snoozes` (`sections.ts`: nothing snoozes a thread), so "no Snooze" there holds
+    // whatever the head's own gate says of a settled ask. Threads hands its head `snoozes`
+    // (`ThreadRecord.tsx`) and draws Snooze on an open question there ("Threads draws a
+    // question as the card"), so on its record the head's own gate is what keeps Snooze off a
+    // settled ask (CR-5).
+    const record = `the declined question on its Threads record ${where}`;
+    await page.goto(
+      `/issues/${seeds.declined.issueKey}/threads/${seeds.declined.askId}?issue_page=new`
+    );
+    await expect(
+      page.locator("[data-thread-record]").first(),
+      `${record}: the record`
+    ).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    const recordHead = page
+      .locator(`[data-thread-record] [data-ask-card="${seeds.declined.askId}"]`)
+      .filter({ visible: true })
+      .first()
+      .locator("[data-ask-card-head]")
+      .first();
+    await expect(
+      recordHead.locator("[data-ask-state]").first(),
+      `${record}: the head names its state`
+    ).toHaveText(ASK_SHARED_WORDS.resolution.declined);
+    await expect(recordHead.locator("[data-inbox-snooze]"), `${record}: no Snooze`).toHaveCount(0);
     // The answered question's picked option: its ✓ alone, with no box and no fill (CR-3), and
     // Change answer as a quiet control in the ink (CR-6).
     const answered = await openCard(
@@ -3937,10 +3970,11 @@ interface Landmark {
 /** One surface the audits read: how it is opened, its landmarks at a width, and the rows of the
  *  Inbox it draws there. */
 interface Surface {
-  /** Whether the glue check alone reads this surface: the Dashboard of real length is here for
-   *  the words its own control glues (the triage's item 24), and the parts the other audits
-   *  read - a card's head, a control's height, a box's content - they read on R1's fourteen
-   *  surfaces and the Inbox's two more lists, where each is this part's to answer for. */
+  /** Whether the glue check alone reads this surface: the Dashboard of real length, as it opens
+   *  and with its next five shown, is here for the words its control and its approval link glue
+   *  (the triage's item 24), and the parts the other audits read - a card's head, a control's
+   *  height, a box's content - they read on R1's fourteen surfaces and the Inbox's two more
+   *  lists, where each is this part's to answer for. */
   glueOnly?: boolean;
   landmarks: (width: number) => Landmark[];
   name: string;
@@ -4136,14 +4170,36 @@ function surfaces(page: Page, seeds: R1Seeds): Surface[] {
       // A Dashboard of real length, as INFRA-481's own is: more waits on the reader there than
       // the list draws at once (`seedApprovalOnALongDashboard` hands its eight questions to
       // her), so it draws "Show the next five · N left" under the items. That control and the
-      // approval link above it are the two places of these surfaces where the page's own words
-      // meet a value, and below 80 rem under a finger their edge spaces were drawn as none
-      // (the triage's item 24), which the glue check reads here. The control itself is the
-      // landmark: without it the surface holds nothing this check is here for.
+      // approval link are the two places of these surfaces where the page's own words meet a
+      // value, and below 80 rem under a finger their edge spaces were drawn as none (the
+      // triage's item 24), which the glue check reads here and on the surface after this one.
+      // The control itself is the landmark: without it the surface holds nothing this check is
+      // here for.
       glueOnly: true,
       landmarks: () => [{ selector: "[data-dashboard-more]" }],
       name: "a Dashboard of real length",
       open: () => gotoIssuePage(page, `/issues/${longDashboard.issueKey}/dashboard?issue_page=new`),
+    },
+    {
+      // The same Dashboard with its next five shown, for the approval link, "spec.md, version
+      // 1": the request is the oldest of the nine items the list draws newest first
+      // (`dashboard/useWaitingItems.ts`), so the first five leave it out. Only a card inside
+      // `NoTooltips` draws the document's name and its number each in an element of its own
+      // (`ask-body/ask-text.tsx`'s `authored`), so only there can the link's flex box drop the
+      // space after ", version"; elsewhere the three are text beside each other, and this
+      // request is the one approval these surfaces draw inside `NoTooltips`. The link itself is
+      // the landmark.
+      glueOnly: true,
+      landmarks: () => [
+        {
+          selector: `[data-testid="dashboard-item-approval-${longDashboard.askId}"] [data-ask-approval-link]`,
+        },
+      ],
+      name: "a Dashboard of real length, its next five shown",
+      open: async () => {
+        await gotoIssuePage(page, `/issues/${longDashboard.issueKey}/dashboard?issue_page=new`);
+        await page.locator("[data-dashboard-more]").first().click();
+      },
     },
     {
       landmarks: () => [{ selector: `${block} [data-ask-card]` }],
@@ -4169,7 +4225,7 @@ async function settle(page: Page, surface: Surface): Promise<void> {
 const LANDMARK_WAIT = 3_000;
 
 test("audit: the audits open every surface of R1 @phone", async ({ page }) => {
-  // Seventeen surfaces at each of three widths, each loaded and let go quiet, and each landmark a
+  // Eighteen surfaces at each of three widths, each loaded and let go quiet, and each landmark a
   // build has still to draw waits LANDMARK_WAIT: five times the work of a row of the budget.
   test.setTimeout(300_000);
   const seeds = await seedR1Shapes();
@@ -4891,7 +4947,7 @@ for (const width of WIDTHS) {
     page,
   }) => {
     // R1's fourteen surfaces and the Inbox's two more lists, each loaded and let go quiet before
-    // it is read; the glue check's own seventeenth is not one of them (`Surface.glueOnly`).
+    // it is read; the glue check's own two more are not among them (`Surface.glueOnly`).
     test.slow();
     const seeds = await seedR1Shapes();
     await at(page, width);
@@ -4930,8 +4986,8 @@ for (const width of WIDTHS) {
 
   for (const [title, check] of SCRIPT_CHECKS) {
     test(`${title} at ${width}${tags}`, async ({ page }) => {
-      // R1's fourteen surfaces and the Inbox's two more lists, and for the glue check the
-      // seventeenth beside them, each loaded and let go quiet before it is read.
+      // R1's fourteen surfaces and the Inbox's two more lists, and for the glue check its own two
+      // more beside them, each loaded and let go quiet before it is read.
       test.slow();
       const seeds = await seedR1Shapes();
       await at(page, width);
@@ -7973,6 +8029,15 @@ test("a swipe on an opened item opens the next or the previous item @phone", asy
         })),
         `${named}: neither the root nor the item's scroller passes a sideways swipe to the browser`
       ).toEqual({ root: "none", scroller: "none" });
+      // The scroller's own `touch-action` is the guard that holds the browser off before the
+      // finger has travelled far enough across for the page to read the move as a swipe
+      // (`swipe-between-items.ts`'s `SWIPE_READ`). Each swipe below passes that in its first
+      // move, which the page then takes from the browser with or without the guard, so the
+      // guard is read here as it stands.
+      expect(
+        await paneScroller(page).evaluate((scroller) => getComputedStyle(scroller).touchAction),
+        `${named}: the item's scroller leaves no sideways pan to the browser`
+      ).toBe("pan-y pinch-zoom");
       await swipeTo("left", "a swipe to the left opens the next item", fourth);
       await swipeTo("left", "a second swipe to the left opens the item after it", fifth);
       await swipeTo("right", "a swipe to the right opens the previous item", fourth);
@@ -12939,6 +13004,10 @@ test("row 69: at 390 px the reading view's strip draws the issue's key whole and
     const runs = [...(unit?.querySelectorAll("span") ?? [])].map((part) =>
       (part.textContent ?? "").trim()
     );
+    // The boxes of the parts the unit draws - its status, its key and its title - in its order.
+    const parts = [...(unit?.children ?? [])]
+      .map((part) => part.getBoundingClientRect())
+      .filter((box) => box.width > 0);
     return {
       head:
         head === null
@@ -12972,19 +13041,36 @@ test("row 69: at 390 px the reading view's strip draws the issue's key whole and
               box: boxOf(unit),
               // The runs of words the unit draws, the key's among them.
               runs,
-              // One box a line: the unit's parts never stack into a column of their own.
-              lines: [...new Set([...unit.getClientRects()].map((box) => Math.round(box.top)))]
-                .length,
+              // One line: the unit is a wrapping line (`strip-text.tsx`'s `stripTextLine`), and
+              // a part it cannot hold moves onto a line of its own above the one it draws. Two
+              // parts share a line where their boxes overlap down the page, as the status's 16 px
+              // mark beside 20 px words does; a part that overlaps none before it starts a line.
+              // The link's own client rects are one flex box's one rect, whatever its parts do.
+              lines: parts.filter(
+                (box, index) =>
+                  !parts
+                    .slice(0, index)
+                    .some((other) => box.top < other.bottom - 1 && other.top < box.bottom - 1)
+              ).length,
+              what: [...unit.children].map(
+                (part) =>
+                  `${(part.textContent ?? "").trim().slice(0, 20) || "·"} ${boxOf(part)} from ${Math.round(part.getBoundingClientRect().top)}`
+              ),
               width: round(unit.getBoundingClientRect().width),
             },
       window: document.documentElement.clientWidth,
     };
   });
-  const drawn = `the strip drew ${JSON.stringify(read.strip)} and the head ${JSON.stringify(read.head)}`;
+  // The key as the strip draws it: its own box against the issue's, as row 16 reads it
+  // (`titleOf`). Its words stand in the unit's runs whether the strip draws them or clips them.
+  const { key } = await titleOf(page.locator("[data-inbox-reading-title]").first());
+  const drawn = `the strip drew ${JSON.stringify(read.strip)}, the issue ${JSON.stringify(read.unit?.what)} and the head ${JSON.stringify(read.head)}`;
   expect(read.unit, `the strip draws the open item's issue; ${drawn}`).not.toBeNull();
   expect(read.unit?.runs, `the strip draws the issue's key whole; ${drawn}`).toContain(
     seed.issueKey
   );
+  expect(key?.text, `the strip draws the issue's key whole; ${drawn}`).toBe(seed.issueKey);
+  expect(key?.cut, `the strip draws the issue's key whole; ${drawn}`).toBe(false);
   expect(read.unit?.lines, `the issue stands on one line of the strip; ${drawn}`).toBe(1);
   expect(read.head?.rows.length, `the card's head stands on one row; ${drawn}`).toBe(1);
 });

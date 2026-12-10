@@ -1,11 +1,13 @@
 kind: Added
 body: |-
-  `GET /api/v1/me/answers` and `GET /api/v2/me/answers` carry, on each row, what the Inbox narrows
-  an ask by: `priority`, `resolved_priority`, `priority_from`, `urgency`, `waiting_on_person` and
-  `block_id`, read as the Inbox's own read reads them, so the Inbox's Done narrows an answered ask
-  as it narrows an ask row. `GET /api/v1/me/replies` gives each reply's issue its `status`, as the
-  Inbox read does, so a reply row draws the issue's status mark. Each field is optional and left
-  out where it holds nothing, so a reader written before them reads the row as it did.
+  `GET /api/v1/me/answers` carries, on each row, what the Inbox narrows an ask by: `priority`,
+  `resolved_priority`, `priority_from`, `urgency`, `waiting_on_person` and `block_id`, read as the
+  Inbox's own read reads them, so the Inbox's Done narrows an answered ask as it narrows an ask
+  row. `GET /api/v1/me/replies` gives each reply's issue its `status`, as the Inbox read does, so a
+  reply row draws the issue's status mark. Each field is optional and left out where it holds
+  nothing, so a reader written before them reads the row as it did. `GET /api/v2/me/answers` keeps
+  its existing closed row and carries none of the six answer fields, so a v2 reader that refuses
+  an unknown property still reads it.
 time: 2026-12-05T20:47:20Z
 custom:
     Issue: INFRA-6758

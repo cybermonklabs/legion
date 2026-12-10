@@ -15,23 +15,24 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func getMyReplies(t *testing.T, handler http.Handler, login, query string) model.MyRepliesResponse {
+func getMyReplies(t *testing.T, handler http.Handler, login, query string) displaymodel.MyRepliesResponse {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/me/replies"+query, nil, login)
 	if response.Code != http.StatusOK {
 		t.Fatalf("list my replies%s: status=%d body=%s", query, response.Code, response.Body.String())
 	}
-	return decodeBody[model.MyRepliesResponse](t, response)
+	return decodeBody[displaymodel.MyRepliesResponse](t, response)
 }
 
 // replyRow is the row for threadID, failing the test when the page does not list it.
-func replyRow(t *testing.T, page model.MyRepliesResponse, threadID string) model.MyReplyRow {
+func replyRow(t *testing.T, page displaymodel.MyRepliesResponse, threadID string) displaymodel.MyReplyRow {
 	t.Helper()
 	for _, row := range page.Rows {
 		if row.ThreadID == threadID {
@@ -39,10 +40,10 @@ func replyRow(t *testing.T, page model.MyRepliesResponse, threadID string) model
 		}
 	}
 	t.Fatalf("thread %s is not on the page: %#v", threadID, page.Rows)
-	return model.MyReplyRow{}
+	return displaymodel.MyReplyRow{}
 }
 
-func listsThread(page model.MyRepliesResponse, threadID string) bool {
+func listsThread(page displaymodel.MyRepliesResponse, threadID string) bool {
 	for _, row := range page.Rows {
 		if row.ThreadID == threadID {
 			return true
@@ -149,7 +150,7 @@ func TestMyRepliesCarryTheIssueStatus(t *testing.T) {
 		t.Fatalf("the replies read made %d round trips, want the %d it made at the merge base:\n%s",
 			len(counted), repliesReadRoundTripsAtMergeBase, strings.Join(roundTripLines(counted), "\n"))
 	}
-	page := decodeBody[model.MyRepliesResponse](t, response)
+	page := decodeBody[displaymodel.MyRepliesResponse](t, response)
 	if row := replyRow(t, page, root.ID); row.Issue == nil || row.Issue.Status != model.IssueStatusTriage {
 		t.Fatalf("issue on the row = %#v, want status %q", row.Issue, model.IssueStatusTriage)
 	}
@@ -192,7 +193,7 @@ func TestMyRepliesCarryTheFirstLineTree(t *testing.T) {
 	}).ID, "")
 
 	// read is one counted read of the page as alice, with the header where trees is true.
-	read := func(trees bool) (*httptest.ResponseRecorder, model.MyRepliesResponse) {
+	read := func(trees bool) (*httptest.ResponseRecorder, displaymodel.MyRepliesResponse) {
 		t.Helper()
 		ctx := context.WithValue(context.Background(), countedRead{}, true)
 		request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/me/replies", nil)
@@ -211,7 +212,7 @@ func TestMyRepliesCarryTheFirstLineTree(t *testing.T) {
 			t.Fatalf("the replies read (trees=%v) made %d round trips, want the %d it made at the merge base:\n%s",
 				trees, len(counted), repliesReadRoundTripsAtMergeBase, strings.Join(roundTripLines(counted), "\n"))
 		}
-		page := decodeBody[model.MyRepliesResponse](t, response)
+		page := decodeBody[displaymodel.MyRepliesResponse](t, response)
 		if len(page.Rows) != 3 {
 			t.Fatalf("the replies read (trees=%v) answered %d rows, want the three threads: %s", trees, len(page.Rows), response.Body.String())
 		}
@@ -263,7 +264,7 @@ func TestMyRepliesCarryTheFirstLineTree(t *testing.T) {
 	}, "bob"); answered.Code != http.StatusOK {
 		t.Fatalf("bob's answer: status=%d body=%s", answered.Code, answered.Body.String())
 	}
-	answer := replyRow(t, decodeBody[model.MyRepliesResponse](t, treesRequest(t, handler, "/api/v1/me/replies", true)), ask.ID).Reply
+	answer := replyRow(t, decodeBody[displaymodel.MyRepliesResponse](t, treesRequest(t, handler, "/api/v1/me/replies", true)), ask.ID).Reply
 	if answer.Kind != "answer" || answer.FirstLine == "" || answer.FirstLineTree == nil {
 		t.Fatalf("the ask's reply = %+v, want bob's answer with its line's tree", answer)
 	}
@@ -480,7 +481,7 @@ func TestMyRepliesListsDocumentAndMessageThreads(t *testing.T) {
 	if own.Code != http.StatusOK {
 		t.Fatalf("Alice's own token reading her reply page: status=%d body=%s", own.Code, own.Body.String())
 	}
-	if read := decodeBody[model.MyRepliesResponse](t, own); read.Total != 3 {
+	if read := decodeBody[displaymodel.MyRepliesResponse](t, own); read.Total != 3 {
 		t.Fatalf("Alice's own token read %d threads, want her three", read.Total)
 	}
 }

@@ -1,7 +1,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { hasReadingPane } from "./reading-pane";
-import { expandedState, settledState } from "./settled";
+import { setExpanded, settledState } from "./settled";
 
 /**
  * The Inbox's reading column and, below the split width, its phone layout's reading view, for
@@ -168,11 +168,7 @@ export async function openPageLink(page: Page): Promise<Locator> {
 /** The same **Open page**, with its menu pressed open, for a row that follows it. */
 export async function openPageControl(page: Page): Promise<Locator> {
   const head = await headControls(page);
-  const more = head.locator("[data-ask-more]").first();
-  if ((await expandedState("the frame head's menu", more)) === "shut") {
-    await more.click();
-  }
-  await expect(more).toHaveAttribute("aria-expanded", "true");
+  await setExpanded("the frame head's menu", head.locator("[data-ask-more]").first(), "open");
   return head.getByRole("link", { exact: true, name: "Open page" });
 }
 

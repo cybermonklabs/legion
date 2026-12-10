@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, test as bunTest, expect, spyOn } from "bun:test";
+import { afterEach, beforeAll, beforeEach, test as bunTest, expect, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -40,11 +40,23 @@ beforeAll(async () => {
 /** Every API mock a test installed, restored after it. */
 const restores: { mockRestore: () => void }[] = [];
 
+/** Where the page stood as each row began, which `afterEach` puts back. A thread opened at its
+ *  first unread message is placed in each box that scrolls it, the page last (`placeInView`), and
+ *  happy-dom keeps whatever offset the page is asked for, where a browser holds a page no taller
+ *  than its window at 0: left there, the page stands scrolled for every later file in the
+ *  process, and a row there that reads the page's offset reads this file's. */
+let pageTop = 0;
+
+beforeEach(() => {
+  pageTop = window.scrollY;
+});
+
 afterEach(() => {
   for (const mock of restores.splice(0)) {
     mock.mockRestore();
   }
   window.localStorage.clear();
+  window.scrollTo({ top: pageTop });
 });
 
 /**

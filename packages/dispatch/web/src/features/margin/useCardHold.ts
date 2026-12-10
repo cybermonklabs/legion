@@ -9,6 +9,9 @@ function cardInMargin(container: HTMLElement, id: string): HTMLElement | null {
   return container.querySelector<HTMLElement>(`[data-margin-item="${CSS.escape(id)}"]`);
 }
 
+/** The column the anchored cards stand in, each placed against its mark (`ThreadList.tsx`). */
+const MARGIN_CARDS_SELECTOR = "[data-margin-cards]";
+
 /**
  * Whether the element sits inside the margin's scrollport. An element taller than the port counts
  * once it fills it: no scroll position shows more of it.
@@ -92,10 +95,14 @@ export const RELAYOUT_SETTLES_FRAMES = 3;
  * takes it (`focusin` on a TEXTAREA inside the margin), and on a phone `useDialog` focuses the
  * review sheet's first control as it expands - the same moment the hold arms. A `focusin` rule
  * would end every landing before it began.
+ *
+ * With no `id` the hold is of no card but of the column the cards stand in: each pass scrolls
+ * the room over that column out of the way, so every card stands at its mark, and centres
+ * nothing (`keepColumnAtMarks`).
  */
 function keepCardInView(
   margin: RefObject<HTMLElement | null>,
-  id: string,
+  id: string | undefined,
   placed: RefObject<boolean>,
   onReaderTakeover: () => void
 ): () => void {
@@ -175,8 +182,7 @@ function keepCardInView(
    *  tabs. A card is placed against its mark from the top of this scrollport
    *  (`card-stack.ts`'s `marginScrollport`), so the column stands at its marks once the margin is
    *  scrolled by that much, and not before. */
-  const roomOverTheCards = (card: HTMLElement, containerBounds: DOMRect): number => {
-    const column = card.closest<HTMLElement>("[data-margin-cards]");
+  const roomOverTheCards = (column: HTMLElement | null, containerBounds: DOMRect): number => {
     if (column === null) return 0;
     return Math.max(
       0,
@@ -185,18 +191,26 @@ function keepCardInView(
   };
   const attempt = () => {
     frame = undefined;
-    const card = cardInMargin(container, id);
-    if (card === null) {
+    // The card the hold is of; with none named, the hold is of the cards' column alone.
+    const card = id === undefined ? null : cardInMargin(container, id);
+    if (id !== undefined && card === null) {
       return;
     }
+    const column =
+      card === null
+        ? container.querySelector<HTMLElement>(MARGIN_CARDS_SELECTOR)
+        : card.closest<HTMLElement>(MARGIN_CARDS_SELECTOR);
     // The landing scrolls that room out of the way first, so the linked card stands at its
     // mark rather than that far below it. The room is read from the column's place with the
     // margin's own scroll taken back out, so the answer is the same at every scroll and a
     // second pass asks for the same place.
-    const room = roomOverTheCards(card, container.getBoundingClientRect());
+    const room = roomOverTheCards(column, container.getBoundingClientRect());
     if (room > 1 && Math.abs(container.scrollTop - room) > 1) {
       putTheBoxAt(container, room);
       appliedTop = container.scrollTop;
+    }
+    if (card === null) {
+      return;
     }
     const cardBounds = card.getBoundingClientRect();
     const containerBounds = container.getBoundingClientRect();
@@ -233,6 +247,20 @@ function keepCardInView(
   }
   attempt();
   return stop;
+}
+
+/**
+ * Holds the margin's cards' column at its marks until the reader takes over, by the rule
+ * `keepCardInView` holds a linked card by: the room over the column is scrolled out of the way
+ * on every relayout of the margin, and the cards' column that is not drawn yet - a document's
+ * first thread, which arrives once its send lands - is placed the pass it arrives. Returns the
+ * teardown.
+ */
+export function keepColumnAtMarks(
+  margin: RefObject<HTMLElement | null>,
+  placed: RefObject<boolean>
+): () => void {
+  return keepCardInView(margin, undefined, placed, () => {});
 }
 
 interface CardHold {

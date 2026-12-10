@@ -417,13 +417,13 @@ container a pid 1 that reaps the browsers' orphans, which four stacks of them ma
 
 This job runs no `go` command, directly or through a script: the binaries job builds every binary
 the suite's scripts would have built and hands them over in one artifact. This job pins no
-`defaults.run.shell`. Its target-by-name browser step explicitly uses Bash for `${LANE//-/_}`;
-the alone job's corresponding step does the same for `${PROJECT//-/_}`. Other native `run:`
-steps use the container default, `sh -e {0}`, and must stay POSIX. The Bazel composite actions
-declare Bash for their own commands. A script a step or target calls runs in the shell its own
-first line names: the suite's, PostgreSQL's and the record's scripts carry `#!/usr/bin/env bash`. The
-file store's wait script and the one-collection.sh it runs carry `#!/bin/sh` and begin with
-`set -eu`.
+`defaults.run.shell`, so a `run:` that names no `shell:` is executed by `sh -e {0}`, not bash, as
+each step's log shows, and must stay POSIX. The one step that names one is the step that tests the
+leg's target by name: its `shell: bash` lets it build the label with bash's `${VAR//-/_}`, which
+`sh` refuses as a bad substitution (the alone job's step of that name does the same). A script a
+step calls runs in the shell its own first line names, out of reach of that `-e`: the suite's,
+PostgreSQL's and the record's scripts carry `#!/usr/bin/env bash`. The file store's wait script
+and the one-collection.sh it runs carry `#!/bin/sh` and begin with `set -eu`.
 
 The stacks' PostgreSQL binaries and the Playwright worker count are set inside
 `.github/scripts/dispatch-browser-shard-suite.sh`. Bazel's shard targets pass its shard number,
@@ -815,8 +815,8 @@ port opened. 66.2 s plus 15 per cent is 76.1 s, rounded up to the next whole min
 minutes, which is also the rule's floor. The readiness object's wait keeps its 60 s: it starts
 once prepare has seen the volume server registered. With prepare's own bounds
 (one-collection.sh's head says how) the script could run 11 minutes on a store that answers
-some requests and not others; the step's 3 minutes end it first, well before the job's 56.
-The wait script is POSIX sh.
+some requests and not others; the step's 3 minutes end it first, well before the job's 56. The
+script is POSIX sh, as this job's steps that name no `shell:` are.
 
 ## Shard browser budget
 

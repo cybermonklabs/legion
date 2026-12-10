@@ -33,7 +33,7 @@ import {
   type ReviewSeed,
   reviewRoutes,
 } from "./review-routes";
-import { settledValue } from "./settled";
+import { clickWithRendererDiagnosis, settledValue } from "./settled";
 import { answerTo, type LiveClientFrame } from "./stub/live-frames";
 import type { WalkRoutePath } from "./two-builds-routes";
 
@@ -153,7 +153,7 @@ export async function openCappedGroups(
     // The control's own attribute, read once to find the group this one press opens.
     const opened = await control.getAttribute("aria-controls");
     await eachPress(async () => {
-      await control.click();
+      await clickWithRendererDiagnosis("the capped group's +N", control);
       await scope
         .locator(`[id=${JSON.stringify(opened ?? "")}][data-layout-open]`)
         .waitFor({ state: "attached" });

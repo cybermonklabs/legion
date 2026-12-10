@@ -1,11 +1,12 @@
 kind: Added
 body: |-
-  `GET /api/v1/me/answers` and `GET /api/v2/me/answers` carry, on each row, what the Inbox narrows
-  an ask by: `priority`, `resolved_priority` and `priority_from`, the ask's issue's own, resolved
-  and source priority as the Inbox's ask row carries them; `urgency`, the ask's own;
-  `waiting_on_person`, the person the ask waits on; and `block_id`, the decision block it was asked
-  in. Each is optional and left out where it holds nothing, so a reader written before them reads
-  the row as it did. The Inbox's Done narrows an answered ask by them.
+  `GET /api/v1/me/answers` carries, on each row, what the Inbox narrows an ask by: `priority`,
+  `resolved_priority` and `priority_from`, the ask's issue's own, resolved and source priority as
+  the Inbox's ask row carries them; `urgency`, the ask's own; `waiting_on_person`, the person the
+  ask waits on; and `block_id`, the decision block it was asked in. Each is optional and left out
+  where it holds nothing, so a reader written before them reads the row as it did. The Inbox's
+  Done narrows an answered ask by them. `GET /api/v2/me/answers` keeps its existing closed
+  `MyAnswerRow` (`additionalProperties: false`), which carries none of them.
 time: 2026-12-05T12:00:00Z
 custom:
     Issue: INFRA-6758

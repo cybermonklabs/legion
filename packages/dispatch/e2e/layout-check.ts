@@ -175,15 +175,25 @@ function addLayoutSheet({ id, sheet }: { id: string; sheet: string }): void {
 /** Fails unless every pinned face loaded in the page's current document. A route that stopped
  *  answering, or a sheet that never reached the page, would leave the text in the host's own
  *  faces, which only a host with other fonts than CI's would show; `document.fonts.ready`
- *  resolves either way, so each face is asked for by its family and weight. */
+ *  resolves either way. Load and check the declared faces themselves, including both families
+ *  that share each DejaVu Mono source, rather than relying on a family query's matched faces. */
 async function expectPinnedFacesLoaded(page: Page): Promise<void> {
   const wanted = PINNED_FACES.map(({ family, weight }) => ({ family, weight }));
   const unloaded = await page.evaluate(async (faces) => {
     const missing: string[] = [];
+    const declared = Array.from(document.fonts);
     for (const { family, weight } of faces) {
+      const matching = declared.filter(
+        (face) =>
+          face.family.replace(/^["']|["']$/g, "") === family && face.weight === String(weight)
+      );
+      if (matching.length === 0) {
+        missing.push(`${family} ${weight}`);
+        continue;
+      }
       try {
-        const loaded = await document.fonts.load(`${weight} 16px ${JSON.stringify(family)}`);
-        if (loaded.length === 0 || loaded.some((face) => face.status !== "loaded")) {
+        await Promise.all(matching.map((face) => face.load()));
+        if (matching.some((face) => face.status !== "loaded")) {
           missing.push(`${family} ${weight}`);
         }
       } catch {

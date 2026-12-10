@@ -34,7 +34,7 @@ import {
   ProofDocument,
   type ProofDocumentProps,
 } from "../doc/ProofDocument";
-import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
+import { moveTheBox, putTheBoxAt, thePageLeftItThere } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
 import { holdSection, type SectionHold } from "./pane-placement";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
@@ -279,11 +279,14 @@ function useDocumentAtBlock({
   // document is drawn. A document that holds no such block is an anchor the column cannot
   // place, which is what its host falls back from.
   const [blockFound, setBlockFound] = useState<boolean | undefined>(undefined);
-  // This column's placement, while one is on: the hold on the column, and the item it was armed
-  // for. The reading effect below arms one for each item the reader opens, the effect after it
-  // lets it go, and "Skip to the answer" - a placement of the reader's own, pressed in the head
-  // rather than in the column - lets it go early.
-  const placement = useRef<{ hold: SectionHold; item: string } | undefined>(undefined);
+  // This column's placement, while one is on: the hold on the column, the item it was armed
+  // for, and whether it has opened the column at the document's start yet, which a block before
+  // any heading asks of it. The reading effect below arms one for each item the reader opens, the
+  // effect after it lets it go, and "Skip to the answer" - a placement of the reader's own,
+  // pressed in the head rather than in the column - lets it go early.
+  const placement = useRef<{ hold: SectionHold; item: string; opened: boolean } | undefined>(
+    undefined
+  );
   const settled = useSettledOnDocument(artifactId);
 
   const user = useQuery(whoAmIQuery()).data;
@@ -337,12 +340,13 @@ function useDocumentAtBlock({
     // for each item the reader opens, and no document of that item's is placed twice.
     if (placement.current?.item !== item) {
       placement.current?.hold.release();
-      placement.current = { hold: holdSection(column), item };
+      placement.current = { hold: holdSection(column), item, opened: false };
     }
     const place = () => {
       // The ref owns the hold, so each pass reads it rather than closing over one: an item the
       // reader has moved on from leaves no hold here to write this column with.
-      const hold = placement.current?.hold;
+      const placing = placement.current;
+      const hold = placing?.hold;
       const block = blockElement(drawn, blockId);
       if (block === null) {
         // A document still being drawn says nothing about the block: the editor builds it a
@@ -372,14 +376,31 @@ function useDocumentAtBlock({
       // or not the scroll has got there yet: it is what the head's "Open page" opens at. The
       // bar below it is drawn for as long as the document is, placement or none.
       setSectionBlockId(headingId);
-      if (hold?.writes() === true && (headingId === undefined || heading !== null)) {
+      if (
+        placing !== undefined &&
+        placing.hold.writes() &&
+        (headingId === undefined || heading !== null)
+      ) {
         // A block before any heading has no section, so the column opens at the document's
         // start. That write stays for a document the column already shows: the scroller is one
         // element that outlives the row, so a second question of it would otherwise open at the
         // offset the question before it left. A section whose own heading is not drawn is
         // written not at all, as it is not today: the start of the document is not where it is.
+        //
+        // The start is opened once for the item. What the editor draws after it lands below the
+        // column's top and moves nothing there, so a later pass puts the column back at the start
+        // only where the page's own place-keeping moved it (`thePageLeftItThere`). A move of
+        // anybody else's - the browser's find, an assistive technology, a script's
+        // `scrollIntoView` - is the reader's, whose column this is (`pane-placement.ts`), and is
+        // left where it went. The pane's own head and the thread drawn in the document can leave
+        // a short document's foot below the column's first screen, so such a move is how a
+        // reader reaches it, and a pass that wrote the start back would move the words they had
+        // brought into view out from under their next press.
         if (heading === null) {
-          putTheBoxAt(column, 0);
+          if (!placing.opened || thePageLeftItThere(column)) {
+            putTheBoxAt(column, 0);
+          }
+          placing.opened = true;
         } else {
           scrollElementToTop(heading, column);
         }

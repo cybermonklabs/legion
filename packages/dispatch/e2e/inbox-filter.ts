@@ -3,7 +3,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { CONTROL } from "../web/src/components/control-names";
 import { control, openDisplayMenu, openFilterPanel, rowControls } from "./filters";
 import { hasReadingPane } from "./reading-pane";
-import { expandedState, settledState } from "./settled";
+import { clickWithRendererDiagnosis, expandedState, setExpanded, settledState } from "./settled";
 
 /**
  * The Inbox's `?assignee=` control (the Assignee field `features/inbox/Inbox.tsx` draws), one of
@@ -40,7 +40,7 @@ export function assigneeOptions(page: Page): Locator {
 export async function showPhoneOptions(page: Page): Promise<void> {
   if (hasReadingPane(page)) return;
   const trigger = page.getByRole("button", { exact: true, name: "Inbox options" });
-  if ((await expandedState("the Inbox's options", trigger)) === "shut") await trigger.click();
+  await setExpanded("the Inbox's options", trigger, "open");
   await expect(phoneOptions(page)).toBeVisible();
 }
 
@@ -49,7 +49,7 @@ export async function showPhoneOptions(page: Page): Promise<void> {
 export async function hidePhoneOptions(page: Page): Promise<void> {
   if (hasReadingPane(page)) return;
   const trigger = page.getByRole("button", { exact: true, name: "Inbox options" });
-  if ((await expandedState("the Inbox's options", trigger)) === "open") await trigger.click();
+  await setExpanded("the Inbox's options", trigger, "shut");
   await expect(phoneOptions(page)).toHaveCount(0);
 }
 
@@ -134,7 +134,7 @@ export async function typeFilterCount(
 ): Promise<number> {
   const panel = await openFilterFields(page, within);
   const trigger = page.getByRole("button", { name: "Filter by type" });
-  if ((await expandedState("the Type filter", trigger)) === "shut") await trigger.click();
+  await setExpanded("the Type filter", trigger, "open");
   const options = page.getByRole("listbox", { name: "Type options" });
   const label =
     (await options
@@ -151,9 +151,7 @@ export async function typeFilterCount(
 export async function openAssigneeFilter(page: Page): Promise<void> {
   await openFilterFields(page);
   const trigger = assigneeFilter(page);
-  if ((await expandedState("the assignee filter", trigger)) === "shut") {
-    await trigger.click();
-  }
+  await setExpanded("the assignee filter", trigger, "open");
   await expect(assigneeOptions(page)).toHaveCount(1);
 }
 
@@ -189,7 +187,7 @@ export async function searchInbox(page: Page, text: string): Promise<void> {
       ["open", inboxSearchBox(page)],
       ["shut", search],
     ]);
-    if (state === "shut") await search.click();
+    if (state === "shut") await clickWithRendererDiagnosis("the Inbox's search", search);
   }
   await inboxSearchBox(page).fill(text);
 }

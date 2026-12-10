@@ -162,6 +162,23 @@ export interface MarginSheetModel {
  *  `styles.css` docks the editor's selection bar by. */
 const SHEET_EXPANDED_ATTRIBUTE = "data-margin-sheet-expanded";
 
+/**
+ * The places the compact sheet gives its cards: none, so its cards stack from the top of their
+ * column in the margin's own order rather than each wanting its mark's height (`useCardStack`).
+ *
+ * Below `xl` the sheet is a modal at the foot of the screen, over the document rather than
+ * beside it, so no card of it stands beside its mark. And it is as tall as what it holds, up to
+ * 85dvh, with its foot fixed to the screen's: a card placed against its mark from the sheet is
+ * placed from a top that the card's own place moves, since that place sets the column's height,
+ * the column's height the sheet's, and the sheet's height its top. Each placement asks for the
+ * next, one render after another. Where a card's height leaves the sheet's growth and its
+ * shrinking near even - one line fewer as its window widens - each pass moves it a few pixels,
+ * the passes run past the renders React allows in a row (its error #185), and the margin stops
+ * drawing. The column from `xl` up, and Details, have boxes their content does not size, and
+ * keep their placements.
+ */
+const STACKED: ReadonlyMap<string, MarkPlacement> = new Map();
+
 interface MarginSheetProps {
   /** The desktop margin is collapsed to its rail: the sheet stays mounted, hidden, holding only
    *  its composer. */
@@ -532,8 +549,8 @@ export function MarginSheet({
               hoveredMarkId={selection.hoveredMarkId}
               isClosed={isClosed}
               owner={owner}
-              markPlacements={placement.markPlacements}
-              blockPlacements={placement.blockPlacements}
+              markPlacements={compactSheet ? STACKED : placement.markPlacements}
+              blockPlacements={compactSheet ? STACKED : placement.blockPlacements}
               needsYou={needsYou}
               onAction={actions.onAction}
               onEdit={actions.onEdit}

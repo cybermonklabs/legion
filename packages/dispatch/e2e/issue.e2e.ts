@@ -65,8 +65,7 @@ test("database reset clears fake Envoy subscribers before the next issue", async
   }
 });
 
-// @pr: Create through answer to close: the header's own Close, and the Reopen that puts the issue back into Backlog.
-test("issue header closes an issue and reopens it into Backlog @pr", async ({ browser }) => {
+test("issue header closes an issue and reopens it into Backlog", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Close from the header" });
 

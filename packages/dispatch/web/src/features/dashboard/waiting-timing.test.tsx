@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { displayTree } from "../../__tests__/display-trees";
 import { answerArtifactReviews, answerAskAnswers } from "../../__tests__/send-answers";
 import { asksWithNoReplies } from "../../__tests__/waiting-reads";
 import { ApiError, api } from "../../api/client";
@@ -12,6 +13,7 @@ import { legionIssueQuery } from "../../api/legion-issue";
 import { handoffsQuery, myRepliesKey } from "../../api/queries";
 import type {
   Comment,
+  DecisionEntry,
   HandoffSummary,
   IssueAskRow,
   IssueCoverage,
@@ -691,6 +693,141 @@ test("a Dashboard mount sends one read of the issue's asks, all of them", async 
     );
     expect(api.listIssueAsks).toHaveBeenCalledTimes(1);
     expect(api.listIssueAsks).toHaveBeenCalledWith(KEY, "all");
+  } finally {
+    view.unmount();
+  }
+});
+
+/** What `written` gives a decision: its block, `like`'s own where none is given, its heading and
+ *  its words, and the time and the document version in which they last changed. */
+interface Written {
+  readonly at: string;
+  readonly block?: string;
+  readonly heading: string;
+  readonly version: number;
+  readonly words: string;
+}
+
+/** The decision of the spec that `change` describes, as the decisions read answers it, made as
+ *  `like` is, an agent's decision of the decisions fixture: its links, its decider and its wait
+ *  for review are `like`'s, and its reading is the one the server sends of its text
+ *  (`displayTree`). `warmMarkdownRenderer` must have resolved. */
+function written(like: DecisionEntry, change: Written): DecisionEntry {
+  const block = change.block ?? decisionBlockId(like);
+  const spec = like.document;
+  if (block === undefined || spec === null) throw new Error("the decision names no block");
+  const text = `:::decision{#${block}}\n## ${change.heading}\n\n${change.words}\n:::\n`;
+  const tree = displayTree(text);
+  if (tree === undefined) throw new Error(`the engine read no tree of ${block}'s text`);
+  return {
+    ...like,
+    changed_at: change.at,
+    changed_version: change.version,
+    document: { ...spec, block: `${KEY}/spec#${block}`, block_id: block },
+    node: { id: `${KEY}/spec#${block}`, kind: "block" },
+    ref: `dispatch://${KEY}/spec#b-${block}`,
+    text,
+    text_sha256: `${block}@${change.version}`,
+    text_tree: tree,
+  };
+}
+
+// The decisions read can answer its entries in another order than the answer before it, as when
+// an agent's edit of one decision moves that decision after the others. A decision the next answer
+// holds unchanged is drawn from the entry the page held, wherever the answer places it, so its
+// card, its heading and its body keep the nodes they painted. A table's sideways scroll, a
+// selection or a link's focus in them survives while the card's nodes stay in place in the page,
+// with no removal and reinsertion; the page does not promise to keep them through a redraw that
+// moves those nodes. The new answer below moves the card, so the test checks only that it keeps
+// its nodes. A decision whose words changed draws its new words, one the answer no longer holds
+// leaves, and one it holds for the first time is drawn. Each answer is a copy of its own, as a
+// server's is.
+test("a decision the next decisions read answers unchanged at another place keeps its card's, heading's and body's nodes, while another draws its new words, one leaves and one comes", async () => {
+  const store = fixtures();
+  store.asks = [];
+  store.changes = [];
+  store.replies = { ...store.replies, rows: [] };
+  store.issue = {
+    ...store.issue,
+    artifacts: (store.issue.artifacts ?? []).map((artifact) => ({
+      ...artifact,
+      approval: undefined,
+    })),
+  };
+  const entries = store.decisions.entries ?? [];
+  // The fixture's two decisions that wait for review, the older first, and its three that do
+  // not: a kept one, a person's and a replaced one, in the read's order.
+  const [drawFive, countWaits] = entries.filter((entry) => entry.waiting_review);
+  const others = entries.filter((entry) => !entry.waiting_review);
+  if (drawFive === undefined || countWaits === undefined) {
+    throw new Error("the decisions fixture holds no two decisions to review");
+  }
+  const gone = written(countWaits, {
+    at: "2026-11-25T23:00:00Z",
+    block: "d-gone",
+    heading: "Count each thread once",
+    version: 3,
+    words: "Chosen so a thread with two unread replies is one item.",
+  });
+  store.decisions = structuredClone({ ...store.decisions, entries: [...entries, gone] });
+  const testId = (entry: DecisionEntry) => `dashboard-item-decision-${decisionBlockId(entry)}`;
+  const oldWords = "Chosen so the first screen holds the newest five.";
+  const newWords = "Chosen so the first screen holds the five newest items.";
+  const unchangedWords = "Chosen so the count and the list agree.";
+  const { client, view } = draw(store);
+  try {
+    await expectCount(3);
+    expect(drawnIds()).toEqual([testId(gone), testId(countWaits), testId(drawFive)]);
+    const olderCard = screen.getByTestId(testId(drawFive));
+    expect(await within(olderCard).findByText(oldWords, { exact: false })).toBeDefined();
+    const card = screen.getByTestId(testId(countWaits));
+    const heading = await within(card).findByText("Count what waits by its items");
+    const body = await within(card).findByText(unchangedWords, { exact: false });
+
+    // The agent edits the spec: it gives the older decision new words, which the read now
+    // answers after the others, takes one decision out and writes a new one. The decision the
+    // card above draws is answered as it was, at another place in the read.
+    const edited = written(drawFive, {
+      at: "2026-11-26T10:00:00Z",
+      heading: "Draw five items at a time",
+      version: 4,
+      words: `${newWords} Shapes dispatch://ACME-1/spec#b-r1 and dispatch://ACME-1/spec#b-r3.`,
+    });
+    const added = written(countWaits, {
+      at: "2026-11-26T09:00:00Z",
+      block: "d-added",
+      heading: "Count a stale approval once",
+      version: 4,
+      words: "Chosen so a stale approval and the request that covers it are one item.",
+    });
+    store.decisions = structuredClone({
+      ...store.decisions,
+      entries: [...others, countWaits, edited, added],
+    });
+    await refresh(client, ["decisions", KEY]);
+    await waitFor(() =>
+      expect(drawnIds()).toEqual([testId(edited), testId(added), testId(countWaits)])
+    );
+    // The edited decision's new words are painted in the commit that draws the new answer, the
+    // commit in which a new paint of the unchanged decision's heading or body would have
+    // replaced their nodes.
+    const editedCard = screen.getByTestId(testId(edited));
+    expect(await within(editedCard).findByText(newWords, { exact: false })).toBeDefined();
+    expect(within(editedCard).queryByText(oldWords, { exact: false })).toBeNull();
+    expect(
+      screen.getByTestId(testId(countWaits)),
+      "the new answer replaced the card of a decision it answered unchanged"
+    ).toBe(card);
+    expect(
+      within(card).getByText("Count what waits by its items"),
+      "the new answer replaced the nodes of an unchanged decision's heading"
+    ).toBe(heading);
+    expect(
+      within(card).getByText(unchangedWords, { exact: false }),
+      "the new answer replaced the nodes of an unchanged decision's body"
+    ).toBe(body);
+    await expectCount(3);
+    expect(mismatches).toEqual([]);
   } finally {
     view.unmount();
   }

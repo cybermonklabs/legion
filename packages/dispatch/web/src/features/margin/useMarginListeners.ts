@@ -3,7 +3,7 @@ import { type RefObject, useEffect, useMemo, useRef } from "react";
 import type { Artifact } from "../../api/types";
 import { COMPACT_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import type { MarginComposer } from "./CommentsTab";
-import { scrollMarginTo, useCardHold } from "./useCardHold";
+import { keepColumnAtMarks, scrollMarginTo, useCardHold } from "./useCardHold";
 import type { MarginTab } from "./useMarginItems";
 
 interface UseMarginListenersOptions {
@@ -11,6 +11,8 @@ interface UseMarginListenersOptions {
    *  the open one brought back for a selection-bar action that had to wait (`turnedAway`), or a
    *  held one the reader came back to - is shown. */
   composer: MarginComposer | undefined;
+  /** Whether the margin is the new issue page's Details drawer rather than a column or a sheet. */
+  drawer: boolean;
   focus: { itemId: string; seq: number } | undefined;
   margin: RefObject<HTMLElement | null>;
   onSelectCard: (id: string, blockID?: string) => void;
@@ -32,6 +34,7 @@ interface UseMarginListenersOptions {
 
 export function useMarginListeners({
   composer,
+  drawer,
   focus,
   margin,
   onSelectCard,
@@ -115,6 +118,34 @@ export function useMarginListeners({
       scrollMarginTo(container, slot.getBoundingClientRect(), container.getBoundingClientRect());
     }
   }, [composer, isCompactViewport, margin, sheetExpanded, tab]);
+
+  // A compose ends - its Send, its Close - with the margin where the scroll above left it, as far
+  // as the margin's content then let it go. Beside the document the margin places each card
+  // against its mark from the top of its own scrollport, and today's issue page draws the
+  // sidebar's groups over the cards in that same scroll (the design's 11.2), so the cards stand
+  // at their marks only once that room is scrolled out of the way (`card-stack.ts`): left where
+  // the compose put it, the thread the reader had just written stood off its words by whatever
+  // of the room the margin had not scrolled. So once the compose on the open document ends, the
+  // margin holds its cards' column at their marks, as a landing holds a linked card, until the
+  // reader takes over, and each thread stands beside its node (R83). The sheet below `xl` and
+  // Details stand no sidebar groups over the cards, and are left where they are.
+  const shownComposer = useRef(composer);
+  const visibleArtifactId = visibleArtifact?.id;
+  useEffect(() => {
+    const ended = shownComposer.current;
+    shownComposer.current = composer;
+    if (
+      composer !== undefined ||
+      ended === undefined ||
+      drawer ||
+      isCompactViewport ||
+      tab !== "comments" ||
+      ended.anchor.artifact !== visibleArtifactId
+    ) {
+      return;
+    }
+    return keepColumnAtMarks(margin, placed);
+  }, [composer, drawer, isCompactViewport, margin, tab, visibleArtifactId]);
 
   // The margin sheet stays mounted while comments change, so listeners must re-attach when the
   // tab or artifact changes; the ref itself is not reactive.

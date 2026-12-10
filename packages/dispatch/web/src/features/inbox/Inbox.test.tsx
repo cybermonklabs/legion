@@ -15663,6 +15663,11 @@ function openDismissed(
     : where === "page"
       ? widenToReadingPane()
       : undefined;
+  // Where the page stood, which `close` puts back for every layout: a page-scrolled layout starts
+  // at the page's top, and in the others a step's landing still scrolls the page last, after the
+  // box that carries the rows. happy-dom keeps whatever offset the page is asked for, where a
+  // browser holds a page no taller than its window at 0, so the page would stand scrolled for
+  // every later row and file in the process.
   const pageTop = window.scrollY;
   if (pageScroll) window.scrollTo({ top: 0 });
   const boxId = where === "drawer" ? "inbox-drawer" : "inbox-list";
@@ -15705,7 +15710,7 @@ function openDismissed(
       listReplies.mockRestore();
       for (const read of reads) read.mockRestore();
       restoreLayout();
-      if (pageScroll) window.scrollTo({ top: pageTop });
+      window.scrollTo({ top: pageTop });
       restoreViewport?.();
     },
   };

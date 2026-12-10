@@ -10,7 +10,6 @@ import {
   decisionPlace,
   excerptWords,
   fromEntry,
-  textBelowHeading,
   withStatementTexts,
 } from "../decision-card/adapters";
 import { decisionDocumentId } from "../decision-card/change-anchor";
@@ -18,10 +17,12 @@ import {
   type CardPalette,
   DecisionCard,
   type DecisionCardProps,
+  type DecisionText,
 } from "../decision-card/DecisionCard";
+import { useTextBelowHeading } from "../decision-card/useTextBelowHeading";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { ApprovalChip } from "../doc/ApprovalChip";
-import { decisionHeading, useDecisionHeadingWords } from "../issue/decision-heading";
+import { useDecisionHeadingWords } from "../issue/decision-heading";
 import { ISSUE_SIDEBAR_ATTRIBUTE } from "../issue/IssueSidebar";
 import type { PriorityUrgentMark } from "../issue/PriorityControl";
 import { authorText, pageChrome } from "../issue/text-marks";
@@ -35,7 +36,7 @@ import {
 } from "../issue-page/page-words";
 import { RowText } from "../issue-page/RowText";
 import { buildDispatchReference } from "../refs/routes";
-import { textSourceOf } from "../refs/text-references";
+import { type TextSource, textSourceOf } from "../refs/text-references";
 import { textMarks } from "./row-text";
 import { ThreadItem } from "./ThreadItem";
 import type { DashboardNames } from "./useDashboardNames";
@@ -151,6 +152,26 @@ function StaleItem({
   );
 }
 
+/** The Waiting list's renderer of a decision's text: the text below the heading the card draws,
+ *  by `RowText`, so neither a heading of the text nor the plain block that names it is drawn
+ *  again (`textBelowHeading`, as the margin's renderer reads it). The card hands its renderer a
+ *  new text object on each of its renders, and the list draws each item again whenever
+ *  Dashboard draws it, so the body is made again only when the words, their reading or the name
+ *  change: a body made from a reading holds a new copy of it (`tree`), which paints the text
+ *  again and replaces the nodes a reader has scrolled, selected or focused in. */
+function WaitingDecisionText({
+  name,
+  source,
+  text,
+}: {
+  readonly name: string | undefined;
+  readonly source: TextSource | undefined;
+  readonly text: DecisionText;
+}): ReactNode {
+  const body = useTextBelowHeading(text, name);
+  return <RowText markdown={body.markdown} source={source} tabStops tree={body.tree} />;
+}
+
 /** A decision to review, by the decision card with its author line and level word on (R5), its
  *  text and heading drawn by `RowText`, in the palette of the page it is drawn on. A statement
  *  it shaped is drawn by the words the batched name read gives it, so the card reads no
@@ -169,29 +190,30 @@ function DecisionItem({
   const documentId = decisionDocumentId(issue, decision);
   const source = textSourceOf("artifact", documentId, issue.key);
   const { reads, tree: headingTree, words: name } = useDecisionHeadingWords(decision, source);
+  // The card is made from the entry alone, and the statements' names are put in after, so a new
+  // names object leaves the text's reading the same object and the body is not painted again
+  // (`WaitingDecisionText`). `useDashboardNames` returns a new object whenever its read answers
+  // or what Dashboard cites changes.
+  const card = useMemo(() => fromEntry(decision), [decision]);
   const shown = useMemo(
     () =>
       // The words of the stored excerpt, and where the server cut it at its cap, ending after a
       // whole word with "…" (`excerptWords`): the statement read "…three routes o" on today's
       // Dashboard, cut inside a word with no ellipsis (the triage's item 18; the design's Part
       // 5, 21.2 rule 4).
-      withStatementTexts(fromEntry(decision), (reference) => ({
+      withStatementTexts(card, (reference) => ({
         text: excerptWords(names.excerptOf(reference)),
       })),
-    [decision, names]
+    [card, names]
   );
+  // The heading's reading as the card's heading draws it, made again only for a new reading:
+  // a new copy paints the heading again and replaces its nodes.
+  const headingReading = useMemo(() => headingWords(headingTree), [headingTree]);
   const props: DecisionCardProps = {
     authorLine: true,
     decision: shown,
     heading: {
-      node: (
-        <RowText
-          markdown={decisionHeading(decision)}
-          source={source}
-          tabStops
-          tree={headingWords(headingTree)}
-        />
-      ),
+      node: <RowText markdown={card.heading} source={source} tabStops tree={headingReading} />,
       words: name,
     },
     marks: textMarks,
@@ -199,13 +221,13 @@ function DecisionItem({
     // The decision's own place: the frame head's "⋯" opens it, and the heading links it (the
     // design's Part 2, 9.7 row 1), as the comments margin's card already draws it.
     paths: { ...cardPaths(issue.key, primarySpec(issue)), decision: decisionPlace(decision) },
-    renderText: (text) => {
-      // The card draws the decision's heading above the text, so neither the text's own heading
-      // nor the plain block that names it is drawn again, as the margin leaves them out
-      // (`textBelowHeading`).
-      const body = textBelowHeading(text, decision.question === null ? shown.heading : undefined);
-      return <RowText markdown={body.markdown} source={source} tabStops tree={body.tree} />;
-    },
+    renderText: (text) => (
+      <WaitingDecisionText
+        name={decision.question === null ? shown.heading : undefined}
+        source={source}
+        text={text}
+      />
+    ),
   };
   return (
     <>

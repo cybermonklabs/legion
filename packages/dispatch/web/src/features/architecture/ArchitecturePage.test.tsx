@@ -998,7 +998,9 @@ const WINDOW_HEIGHT = 800;
 
 test("the opened component's details being brought into view is the page's own move", async () => {
   const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
-  const innerHeight = window.innerHeight;
+  // Put back as the row found it, not by assignment: an own `innerHeight` left on the window hides
+  // the height every later `happyDOM.setViewport` gives it, in this file and the files after it.
+  const innerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
   const scrollBy = window.scrollBy;
   let scrolled = 0;
   Object.defineProperty(window, "scrollY", { configurable: true, get: () => scrolled });
@@ -1044,7 +1046,11 @@ test("the opened component's details being brought into view is the page's own m
     pane.restore();
     rect.mockRestore();
     window.scrollBy = scrollBy;
-    window.innerHeight = innerHeight;
+    if (innerHeight === undefined) {
+      Reflect.deleteProperty(window, "innerHeight");
+    } else {
+      Object.defineProperty(window, "innerHeight", innerHeight);
+    }
     if (pagePort === undefined) {
       Reflect.deleteProperty(document.documentElement, "clientHeight");
     } else {

@@ -137,21 +137,15 @@ const READ_PLACES: readonly Place[] = [
         .getByRole("textbox", { name: "Document editor" });
       await expect(editor).toContainText(FIRST);
       await expect(editor).toHaveAttribute("contenteditable", "false");
-      // The reply's thread stands inside the document, in a slot of the editor's own DOM, and
-      // the pane marks it read once its newest message has been on the screen for a second
-      // (`useDwell`, `useMarkThreadRead`): the answer to that write draws the thread again
-      // without its unread mark. ProseMirror reads the page's selection on any change inside its
-      // DOM (its `DOMObserver` flushes on each mutation), so that redraw, landing between a
-      // row's gesture and its read of the selections, reads the selection a row holds back from
-      // ProseMirror. The rows act once the mark has landed.
-      await expect(
-        editor.locator("[data-inbox-thread-turn]"),
-        "the thread's two messages, drawn in the document"
-      ).toHaveCount(2);
-      await expect(
-        editor.locator("[data-inbox-thread-unread]"),
-        "the thread's unread mark, which the pane's read mark takes away"
-      ).toHaveCount(0);
+      // The pane draws the selected thread inside the document's own DOM, below its block
+      // (`anchoredThread` in web/src/features/doc/ProofDocument.tsx), and marks it read once its
+      // newest reply has been on the screen for a second (`useMarkThreadRead`). The answer redraws
+      // the thread without its unread marks, and prosemirror-view's DOM observer answers any change
+      // inside the editor's DOM by reading the page's selection (`DOMObserver.flush`). So the row
+      // waits for the mark before its gestures: a redraw between a gesture and the row's read of
+      // ProseMirror's selection would be a read of the page the row did not make.
+      await expect(editor.locator("[data-inbox-thread-turn]").first()).toBeVisible();
+      await expect(editor.locator("[data-inbox-thread-unread]")).toHaveCount(0);
       return editor;
     },
   },
@@ -555,7 +549,7 @@ const EDITED_BLOCKS = [
   { defined: "harbour crane", landsAfter: "the tide", stored: "the tidexyz turns." },
   { defined: "night pilot", landsAfter: "the barge", stored: "the bargexyz past" },
 ] as const;
-
+// SLOW(>=2s): a seeded spec, two definitions, Escape, clicks and stored typing across two blocks.
 test("after Escape closes Define in the editable live spec, one click puts the caret where it lands and typing goes there, in two blocks", async ({
   page,
 }) => {
@@ -665,6 +659,8 @@ for (const place of READ_PLACES) {
     });
   });
 
+  // SLOW(>=2s): a seeded issue opened in its place and, in the Inbox, its thread's read mark
+  // waited for, a definition, Escape, a click, a Shift-click and a second definition.
   test(`after Escape closes Define in ${place.name}, a click inside the defined words and a Shift-click past them select the words between`, async ({
     page,
   }) => {
