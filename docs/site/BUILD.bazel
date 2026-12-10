@@ -102,7 +102,6 @@ exports_files(
     [
         "src/content/docs/legion/concepts.md",
         "src/content/docs/legion/troubleshooting.md",
-        "src/content/docs/legion/walkthrough.md",
     ],
     visibility = [
         "//packages/pi-legion:__pkg__",
