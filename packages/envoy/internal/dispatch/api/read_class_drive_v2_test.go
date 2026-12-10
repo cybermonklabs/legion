@@ -36,7 +36,6 @@ func init() {
 	copyRead("/artifacts/{id}/comments", "/artifacts/{id}/comments", "")
 	copyRead("/artifacts/{id}/references", "/artifacts/{id}/references", "/artifacts/$spec/references?direction=out")
 	copyRead("/block-schema", "/schema/blocks", "/block-schema")
-	copyRead("/ci-reconcile-passes", "/ci-reconcile/passes", "/ci-reconcile-passes")
 	copyRead("/comments/{id}", "/comments/{id}", "/comments/$comment?include=blocks")
 	// The body read sends the blocks read's one statement (itemBlockRowsQueries), which joins
 	// comment_block_state.

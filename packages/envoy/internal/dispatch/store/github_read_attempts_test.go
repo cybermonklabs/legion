@@ -26,8 +26,8 @@ func TestGitHubReadAttemptsKeepOneRowPerReadWithTheNewestValues(t *testing.T) {
 	if err := attempts.Record(ctx, githubreads.WebhookRedelivery, false, cause); err != nil {
 		t.Fatalf("record the failed attempt: %v", err)
 	}
-	if err := attempts.Record(ctx, githubreads.CIReconcile, true, ""); err != nil {
-		t.Fatalf("record the CI reconcile's attempt: %v", err)
+	if err := attempts.Record(ctx, githubreads.DeliveryReconcile, true, ""); err != nil {
+		t.Fatalf("record the delivery reconcile's attempt: %v", err)
 	}
 	failed := readAttempts(t, attempts)
 	if got := failed[githubreads.WebhookRedelivery]; got.Succeeded || got.Cause != cause || got.At.IsZero() {
@@ -45,7 +45,7 @@ func TestGitHubReadAttemptsKeepOneRowPerReadWithTheNewestValues(t *testing.T) {
 	if !got.Succeeded || got.Cause != "" || got.At.Before(failed[githubreads.WebhookRedelivery].At) {
 		t.Fatalf("the newest attempt reads %+v, want succeeded with no cause, no earlier than %s", got, failed[githubreads.WebhookRedelivery].At)
 	}
-	if other := newest[githubreads.CIReconcile]; !other.Succeeded || other.Cause != "" {
+	if other := newest[githubreads.DeliveryReconcile]; !other.Succeeded || other.Cause != "" {
 		t.Fatalf("the other read's row reads %+v, want it as it was recorded", other)
 	}
 }
@@ -67,8 +67,8 @@ func readAttempts(t *testing.T, attempts *GitHubReadAttempts) map[githubreads.Re
 	return keyed
 }
 
-// The table holds a row to what GET /healthz may answer: one of the four reads, a cause of at most
-// 1,024 bytes, a cause exactly when the attempt failed.
+// The table holds a row to what GET /healthz may answer: one of the reads its check names, a cause
+// of at most 1,024 bytes, a cause exactly when the attempt failed.
 func TestTheGitHubReadAttemptsTableRefusesARowHealthCannotAnswer(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -101,7 +101,7 @@ func TestTheGitHubReadAttemptsTableRefusesARowHealthCannotAnswer(t *testing.T) {
 		read:       string(githubreads.ArchitectureImport),
 		constraint: "github_read_attempts_cause_when_failed",
 	}, {
-		name:       "a read that is none of the four",
+		name:       "a read the table's check does not name",
 		read:       "intake",
 		succeeded:  true,
 		constraint: "github_read_attempts_read_check",
@@ -139,8 +139,8 @@ func TestRecordingAGitHubReadAttemptNotifiesItsChannel(t *testing.T) {
 		succeeded bool
 		cause     string
 	}{
-		{"the first attempt of a read", githubreads.CIReconcile, false, "GraphQL: status 502"},
-		{"the next attempt of the same read", githubreads.CIReconcile, true, ""},
+		{"the first attempt of a read", githubreads.DeliveryReconcile, false, "GraphQL: status 502"},
+		{"the next attempt of the same read", githubreads.DeliveryReconcile, true, ""},
 		{"the first attempt of another read", githubreads.ArchitectureImport, true, ""},
 	} {
 		if err := attempts.Record(ctx, write.read, write.succeeded, write.cause); err != nil {

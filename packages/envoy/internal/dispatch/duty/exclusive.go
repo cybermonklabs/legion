@@ -83,9 +83,9 @@ const leaseHeld = `
 		  and classid = $1::oid and objid = hashtext($2)::oid)`
 
 // LeaseHeld reports whether some session of the database holds name's lease right now. It is the
-// read a diagnostic makes of a loop that holds its lease for as long as its pass runs: the CI
-// reconcile's record of its passes reads a row with no end time as a pass still running only
-// while this answers true, among other things (cireconcile.RecentPasses).
+// read a caller makes of a loop that holds its lease for as long as its pass runs: the boot's
+// one-time parent status fix reads it before it takes the lease, and waits while another
+// process's pass holds it (api.RunParentStatusFixAtBoot).
 //
 // It is a snapshot and never a guard. The lease can be taken or given back the moment after the
 // read, and nothing here reserves it: a caller that needs the lease takes it with Exclusive,
@@ -232,11 +232,10 @@ const leaseCallTimeout = 5 * time.Second
 // concurrent build's connection before it closes it (internal/dispatch/store, freeKeyThenClose),
 // and the rollback a room's batch of browser updates sends on its lock's connection before its
 // unlock (internal/dispatch/docs, appendRoomTx), which must be bounded for the same reason the
-// unlock is (leaseCallTimeout). Three statements outside that set also use it to run detached and
-// bounded by leaseCallTimeout: a CI reconcile pass's start write
-// (internal/dispatch/cireconcile, beginPass), and its end write and the prune of old rows that
-// follows it on the same context (endPass). None may run on the pass's context, which a shutdown
-// cancels. Its timeout runs on clock.Real().
+// unlock is (leaseCallTimeout). Statements outside that set also use it to run detached and
+// bounded by leaseCallTimeout: the merge window evaluator's writes of a pass's end
+// (internal/dispatch/mergewindow, finishPass), which may not run on the pass's context, which a
+// shutdown cancels. Its timeout runs on clock.Real().
 func LeaseCall() (context.Context, context.CancelFunc) {
 	return LeaseCallOn(clock.Real())
 }

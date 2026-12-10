@@ -89,9 +89,9 @@ func (startup *startupState) openDatabase() {
 		slog.Info("dispatch: moved the delivery changes left pending into the change log", "moved", moved)
 	}
 
-	// The rename pairs are read once, here, before any part that reads them is built: the API,
-	// the delivery reconcile and intakes and the CI reconcile are each given this one value
-	// (refs.Renames). The delivery reconcile, the intakes and the merge window share the one
+	// The rename pairs are read once, here, before any part that reads them is built: the API and
+	// the delivery reconcile and intakes are each given this one value (refs.Renames). The
+	// delivery reconcile, the intakes and the merge window share the one
 	// Attributor built of it here (delivery.NewAttributor), and the API builds its own of the same
 	// pairs (api.NewDeps).
 	// A read that fails does not stop the boot: it is logged, it is one failure in the rename

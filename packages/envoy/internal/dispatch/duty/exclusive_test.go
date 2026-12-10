@@ -699,12 +699,12 @@ func recordedPasses(t *testing.T, database *store.Store, name string) int {
 // LeaseHeld answers for the database it is asked on and no other. pg_locks holds every lock of
 // every database of the server, while an advisory lock is taken within one database, so a read
 // that did not say which database would report a lease as held because another database's
-// session holds one of that name: a CI reconcile pass that ended would read as running for as
-// long as a pass of another deployment on the same server held the lease
-// (cireconcile.RecentPasses).
+// session holds one of that name: the boot's parent status fix would wait on a pass of another
+// deployment on the same server for as long as that pass held the lease
+// (api.RunParentStatusFixAtBoot).
 func TestALeaseHeldInAnotherDatabaseIsNotHeldHere(t *testing.T) {
 	t.Parallel()
-	const name = "ci-reconcile"
+	const name = "parent-status-fix"
 	database := storetest.Open(t)
 	elsewhere := storetest.Open(t)
 	elsewhereLeases := leasesOf(t, elsewhere)

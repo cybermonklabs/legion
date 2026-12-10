@@ -111,7 +111,7 @@ const LimitRecordTimeout = 5 * time.Second
 // under: the caller's values without its deadline or its cancel, bounded by LimitRecordTimeout on
 // the client's limitClock, the real clock in a deployment.
 // GitHub's answer is a fact about the App's budget whatever time its caller has left. A caller
-// out of time -- a CI reconcile pass at its own bound -- would otherwise cut the write off, and
+// out of time -- a pass at its own bound -- would otherwise cut the write off, and
 // every process would go on asking GitHub inside the limit GitHub had just named.
 //
 // It keeps the caller's values, so a keyed request's commit step (store.WithBeforeCommit, which
@@ -390,8 +390,8 @@ func WithLimits(limits Limits) Option {
 // call made with that token is counted under that installation and the caller kind its context
 // carries (githubrate.WithCaller). A transport alone could not do the second half, since only the
 // mint knows whose token it is. Every client of one process that calls with installation tokens
-// takes the one Counter, as Dispatch's three do (the API's, which the architecture importer and
-// the delivery intakes and reconcile share, the CI reconcile's, and the merge-group cancel App's),
+// takes the one Counter, as Dispatch's two do (the API's, which the architecture importer and
+// the delivery intakes and reconcile share, and the merge-group cancel App's),
 // because GitHub budgets the installation and the reading reports what the process spent of it,
 // whichever client spent it. A nil counter counts nothing, which is a client built without the
 // option.
@@ -458,10 +458,9 @@ type Client struct {
 	// clock.Real() unless WithRateLimitClock replaces it. It is apart from now, which signs the
 	// App's JWT (appJWT) and ages the token and installation caches (token, ttlCache), so that a
 	// test's fake moves the wait and the write's bound and nothing else: the token cache compares
-	// now with the expiry GitHub answered, which cireconcile's stand-in for GitHub stamps on the
-	// wall clock and not on its fake, and an installation cache entry lapses installationsCacheTTL
-	// after its fetch, a span cireconcile's recheck row moves its fake past when it moves it by
-	// AbsentAppRecheck.
+	// now with the expiry GitHub answered, which a stand-in for GitHub stamps on the wall clock
+	// and not on a test's fake, and an installation cache entry lapses installationsCacheTTL after
+	// its fetch.
 	limitClock clock.Clock
 	// appScope is the scope every call this client signs with its App's JWT is held and recorded
 	// under: AppScope, but for a cancel client's AppIDScope (NewCancelClient).
@@ -906,9 +905,8 @@ func (c *Client) RepositoryToken(ctx context.Context, owner, repo string) (strin
 // token are decoded and kept beside it, so a token is never paired with another mint's grant.
 //
 // The installation's permissions are remembered separately and can change while a token lives.
-// The token's own permissions decide whether CI reconcile reads commit statuses. A grant taken
-// away while a token lives can still cause a refused status read, costing the head its statuses
-// alone.
+// The token's own permissions decide whether a caller reads commit statuses. A grant taken away
+// while a token lives can still cause a refused status read.
 func (c *Client) RepositoryTokenWithStatuses(ctx context.Context, owner, repo string) (string, bool, error) {
 	if c == nil {
 		return "", false, ErrNoAppKey
@@ -1756,7 +1754,7 @@ func noteFailure(ctx context.Context, err error) {
 //
 // It is not the only note of a limit. A limit github_rate_limits already holds is noted as its own
 // held *RateLimitError (send, and GraphQL for each of its two GraphQL scopes), and a loop that a
-// limit stops notes words of its own: the CI reconcile's stop.ended, and the redelivery sweep's
+// limit stops notes words of its own: the redelivery sweep's
 // "a GitHub rate limit stopped the webhook redelivery sweep" (Sweeper.sweepAndReport).
 type failedAnswer[Detail string | []byte] struct {
 	method, target string

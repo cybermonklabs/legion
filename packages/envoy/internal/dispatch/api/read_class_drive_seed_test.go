@@ -547,8 +547,7 @@ func (w *driveWorld) seed(t *testing.T) {
 	w.seedWrites(t)
 	w.values["answersSince"] = url.QueryEscape(databaseNow(t, w.raw.Pool).UTC().Truncate(time.Second).Add(-time.Hour).Format(time.RFC3339))
 
-	// A CI reconcile pass, and the near-copy gate's answer to a drive project create.
-	openCIPass(t, w.raw, uuid.NewString(), time.Minute)
+	// The near-copy gate's answer to a drive project create.
 	var nearCopy string
 	if err := w.raw.Pool.QueryRow(context.Background(), `
 		select id::text from near_copy_checks where project_key = $1 order by created_at limit 1

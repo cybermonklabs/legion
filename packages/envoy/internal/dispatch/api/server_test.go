@@ -35,7 +35,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -166,7 +165,7 @@ type testServerOptions struct {
 	githubAPIBase string
 	// ciHeadReads is the server's Deps.CIHeadReads, the sender a results read asks intake to read
 	// a head through; nil is the deployment with no NATS, which asks nothing.
-	ciHeadReads *delivery.CIHeadReads
+	ciHeadReads CIHeadAsker
 	// settle is the document closer delay. The default keeps settlement-dependent
 	// tests fast; a test that holds an issue row lock across the seeded spec's
 	// settlement passes a delay that cannot fire before it finishes, because that
@@ -340,12 +339,6 @@ type testServerOptions struct {
 	// that notes each target and returns production's bound
 	// (TestAListenerThatAnswersNoLookupDelaysARoutedCommentByOneTimeoutAtMost).
 	mentionLookupBound func(target string) time.Duration
-	// processLiveWindow is the live window the CI reconcile passes routes judge a pass's process
-	// by (server.processLiveWindow); zero keeps production's processes.LiveWindow. A case that
-	// reads a pass as running passes pastTheRun, so a heartbeat it wrote at its start still counts
-	// as live however long a loaded machine takes to reach the read; production's fifteen seconds
-	// would read a slow run's process as gone.
-	processLiveWindow time.Duration
 	// afterIssueLoad is the hold writeIssue runs once it has read the issue it writes under that
 	// issue's owner lock (server.afterIssueLoad); nil holds nothing, as every server the
 	// deployment builds does.
@@ -646,7 +639,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served.claimWalkStatement = options.claimWalkStatement
 	served.claimWalkBound = options.claimWalkBound
 	served.mentionLookupBound = options.mentionLookupBound
-	served.processLiveWindow = options.processLiveWindow
 	served.afterIssueLoad = options.afterIssueLoad
 	if options.questionBlocksCache != nil {
 		served.questionBlocksCache = options.questionBlocksCache

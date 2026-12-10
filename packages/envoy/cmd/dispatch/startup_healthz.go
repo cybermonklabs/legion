@@ -68,7 +68,7 @@ type issuers struct {
 	serviceTokens *oidc.LazyVerifier
 }
 
-// gitHubReads is what /healthz names the GitHub reads from (githubreads): which of the four this
+// gitHubReads is what /healthz names the GitHub reads from (githubreads): which of them this
 // process runs, and its copy of the record of each read's newest attempt. main builds it only
 // where a GitHub App is configured, and nil names none (`github: null`).
 type gitHubReads struct {
@@ -135,11 +135,10 @@ type gitHubReadsMember struct {
 	WebhookRedelivery  gitHubReadEntry `json:"webhook_redelivery"`
 	ArchitectureImport gitHubReadEntry `json:"architecture_import"`
 	DeliveryReconcile  gitHubReadEntry `json:"delivery_reconcile"`
-	CIReconcile        gitHubReadEntry `json:"ci_reconcile"`
 }
 
 // member is the github member of one answer, nil where no App is configured. It reads the copy
-// once, so the four entries come from one load, and reads nothing else.
+// once, so every entry comes from one load, and reads nothing else.
 func (g *gitHubReads) member() *gitHubReadsMember {
 	if g == nil {
 		return nil
@@ -152,7 +151,6 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 		WebhookRedelivery:  entry(githubreads.WebhookRedelivery),
 		ArchitectureImport: entry(githubreads.ArchitectureImport),
 		DeliveryReconcile:  entry(githubreads.DeliveryReconcile),
-		CIReconcile:        entry(githubreads.CIReconcile),
 	}
 }
 
@@ -191,14 +189,15 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 // sign-in asserts `signin: true` itself.
 //
 // Where a GitHub App is configured, `github` names each GitHub read Dispatch makes under a lease
-// (githubreads), `webhook_redelivery`, `architecture_import`, `delivery_reconcile` and
-// `ci_reconcile` in that order, each with its newest attempt's `state`, `at` and `cause`; with no
-// App it is null. The state is `succeeded` when that attempt sent GitHub requests and noted no
-// failure, `failed` when it noted one, `no_attempt` while the record holds none, `unknown` before
-// this process has read the record, and `off` where this process does not run the read (no App
-// private key, or no NATS for the redelivery sweep and the CI reconcile). `at` is when a
-// succeeded or failed attempt was recorded, by the database's clock, and `cause` a failed one's
-// first failure, cut to githubreads.CauseLimit bytes; each is null where the state carries none.
+// (githubreads), `webhook_redelivery`, `architecture_import` and `delivery_reconcile` in that
+// order, each with its newest attempt's `state`, `at` and `cause`; with no App it is null. A row
+// of the record of a read this build does not make is in no answer. The state is `succeeded`
+// when that attempt sent GitHub requests and noted no failure, `failed` when it noted one,
+// `no_attempt` while the record holds none, `unknown` before this process has read the record,
+// and `off` where this process does not run the read (no App private key, or no NATS for the
+// redelivery sweep). `at` is when a succeeded or failed attempt was recorded, by the database's
+// clock, and `cause` a failed one's first failure, cut to githubreads.CauseLimit bytes; each is
+// null where the state carries none.
 // It never decides `ok` or the status: a process serves everything but GitHub's own reads while
 // GitHub fails, so failing the probe would take every server process out of service for an outage
 // each of them serves through. It is read from this process's copy of the record

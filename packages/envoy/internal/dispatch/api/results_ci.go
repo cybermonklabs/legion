@@ -291,6 +291,15 @@ func newCIHeadAsks() *ratelimit.Keyed {
 	return ratelimit.NewKeyed(ratelimit.Limit{Every: delivery.ReconcileInterval, Burst: 1})
 }
 
+// CIHeadAsker asks intake to read head (delivery.CIHeadReads.Ask): Dispatch's one sender of intake's
+// read request, which a results read asks through (Deps.CIHeadReads). It answers whether the ask
+// put a request, and the error that kept it from being sent. The boot hands the server
+// *delivery.CIHeadReads through routes.AppContext.AskCIHeadsThrough, which names this type, so the
+// routes package names no delivery type.
+type CIHeadAsker interface {
+	Ask(ctx context.Context, head delivery.CIHead, reason string, now time.Time) (bool, error)
+}
+
 // askForCIHeads hands each head of records that the copy holds no revision of to one run on the
 // server's background work, which shutdown waits for, so the read waits on neither its write nor
 // its asks. The run enrolls every such head in the copy (delivery.EnrollCIHeads), so the backfill

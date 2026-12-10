@@ -6,7 +6,6 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/json"
 	"encoding/pem"
 	"log/slog"
 	"net/http"
@@ -15,16 +14,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
-	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
@@ -119,66 +113,9 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("not an integer: err = %v, want a refusal naming DISPATCH_APP_ID", err)
 		}
 	},
-	"DISPATCH_REVIEWER_APP_ID": func(t *testing.T) {
-		boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": " 05341243 "})
-		if boot.VerdictAppID != "5341243" {
-			t.Errorf("legacy VerdictAppID = %q, want %q", boot.VerdictAppID, "5341243")
-		}
-		var logged cmdtest.LockedBuffer
-		logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
-		for _, value := range []string{"x", "0", "-1", "5341243x", "5 341 243"} {
-			start := len(logged.String())
-			if boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": value}); boot.VerdictAppID != value {
-				t.Errorf("legacy %q: VerdictAppID = %q, want an unmatched value", value, boot.VerdictAppID)
-			}
-			var warning struct {
-				Level   string `json:"level"`
-				Message string `json:"msg"`
-				Value   string `json:"value"`
-			}
-			if err := json.Unmarshal([]byte(logged.String()[start:]), &warning); err != nil || warning.Level != "WARN" || warning.Value != value || !strings.Contains(warning.Message, "DISPATCH_REVIEWER_APP_ID") {
-				t.Errorf("invalid legacy value %q: warning = %+v, decode error = %v", value, warning, err)
-			}
-		}
-		// The former setting supplies the same verdict App ID as the current setting.
-		_, url := testnats.Start(t)
-		_, pemText := githubapptest.Key(t)
-		reconciler, err := ciReconciler(startDispatchStream(t, []string{url}, nil), &store.Store{},
-			&auth.AppConfig{ClientID: "Iv1.reviewer", PEM: pemText}, "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, nil, newCIVerifyWatch())
-		if err != nil || reconciler == nil {
-			t.Fatalf("build the CI reconcile pass: %+v, %v", reconciler, err)
-		}
-		if reconciler.VerdictAppID != "5341243" {
-			t.Errorf("the pass's VerdictAppID = %q, want %q", reconciler.VerdictAppID, "5341243")
-		}
-	},
-	"DISPATCH_VERDICT_APP_ID": func(t *testing.T) {
-		if boot := resolveWith(t, nil); boot.VerdictAppID != "" {
-			t.Errorf("unset: VerdictAppID = %q, want empty, which leaves no verdict App's suites out by name", boot.VerdictAppID)
-		}
-		if boot := resolveWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": "  "}); boot.VerdictAppID != "" {
-			t.Errorf("blank: VerdictAppID = %q, want empty", boot.VerdictAppID)
-		}
-		boot := resolveWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": " 5341240 ", "DISPATCH_REVIEWER_APP_ID": "5341243"})
-		if boot.VerdictAppID != "5341240" {
-			t.Errorf("VerdictAppID = %q, want %q", boot.VerdictAppID, "5341240")
-		}
-		for _, value := range []string{"x", "0", "-1", "5341240x", "5 341 240"} {
-			refusedWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": value}, "DISPATCH_VERDICT_APP_ID")
-		}
-		refusedWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": "x", "DISPATCH_REVIEWER_APP_ID": "5341243"}, "DISPATCH_VERDICT_APP_ID")
-		// Its reader: the pass main starts, which leaves that App's suites out of the record.
-		_, url := testnats.Start(t)
-		_, pemText := githubapptest.Key(t)
-		reconciler, err := ciReconciler(startDispatchStream(t, []string{url}, nil), &store.Store{},
-			&auth.AppConfig{ClientID: "Iv1.verdict", PEM: pemText}, "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, nil, newCIVerifyWatch())
-		if err != nil || reconciler == nil {
-			t.Fatalf("build the CI reconcile pass: %+v, %v", reconciler, err)
-		}
-		if reconciler.VerdictAppID != "5341240" {
-			t.Errorf("the pass's VerdictAppID = %q, want %q", reconciler.VerdictAppID, "5341240")
-		}
-	},
+	// Neither App id is read for anything: each reaches only the start's notice that it is set.
+	"DISPATCH_REVIEWER_APP_ID": func(t *testing.T) { requireUnreadSettingNoted(t, "DISPATCH_REVIEWER_APP_ID") },
+	"DISPATCH_VERDICT_APP_ID":  func(t *testing.T) { requireUnreadSettingNoted(t, "DISPATCH_VERDICT_APP_ID") },
 	"DISPATCH_APP_SLUG": func(t *testing.T) {
 		app, _, err := loadAppCredentials(envGetter(map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.env", "DISPATCH_APP_SLUG": "table-slug"}), t.TempDir())
 		if err != nil || app.Slug != "table-slug" {
@@ -271,4 +208,27 @@ func loadApp(t *testing.T, values map[string]string) (string, string, error) {
 		return "", "", err
 	}
 	return app.ClientID, source.String(), nil
+}
+
+// requireUnreadSettingNoted holds name, which the server no longer reads, to the start's notice of
+// it (noteUnreadSettings): set, whatever its value, the boot config resolves and the notice is one
+// WARN line naming it and saying it is no longer read; unset, the notice logs nothing.
+// TestABootThatSetsARetiredAppIDStartsAndLogsIt starts a server that sets both App ids.
+func requireUnreadSettingNoted(t *testing.T, name string) {
+	t.Helper()
+	noted := func(values map[string]string) string {
+		resolveWith(t, values)
+		var logged strings.Builder
+		noteUnreadSettings(bootEnvironment(values), slog.New(slog.NewTextHandler(&logged, nil)))
+		return logged.String()
+	}
+	for _, value := range []string{"5341243", "not an App id"} {
+		lines := noted(map[string]string{name: value})
+		if strings.Count(lines, "\n") != 1 || !strings.Contains(lines, "level=WARN") || !strings.Contains(lines, "setting="+name) || !strings.Contains(lines, "no longer read") {
+			t.Errorf("%s=%q: the notice logged %q, want one WARN line naming it and saying it is no longer read", name, value, lines)
+		}
+	}
+	if lines := noted(nil); lines != "" {
+		t.Errorf("%s unset: the notice logged %q, want nothing", name, lines)
+	}
 }

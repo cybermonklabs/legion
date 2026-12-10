@@ -4,7 +4,6 @@ import (
 	"net/netip"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
@@ -40,11 +39,6 @@ type bootConfig struct {
 	SpecRoots     string
 	EnvoyURL      string
 	GitHubAPIBase string
-	// VerdictAppID is DISPATCH_VERDICT_APP_ID or, when it is blank, DISPATCH_REVIEWER_APP_ID.
-	// Configure the same App as the listener's ENVOY_VERDICT_APP_ID to keep its suites out of CI.
-	// Set or empty, the CI reconcile pass records only the suites whose App can hold a head
-	// (contracts.GithubSuiteCanHold).
-	VerdictAppID string
 	// ClosePullRequests is true only when DISPATCH_CLOSE_PULL_REQUESTS is set to on.
 	ClosePullRequests bool
 	// MergeWindowRepos is DISPATCH_MERGE_WINDOW_REPOS, the repositories whose merge window facts
@@ -123,18 +117,6 @@ type bootConfig struct {
 	// before its edit notice goes, zero for the document service's own 30 s; only
 	// DISPATCH_TEST_EDIT_NOTICE_QUIET, under the test hooks, sets it.
 	EditNoticeQuiet time.Duration
-	// CIReconcileInterval is how often the CI reconcile pass runs, zero for cireconcile.Interval's
-	// five minutes; only DISPATCH_TEST_CI_RECONCILE_INTERVAL, under the test hooks, sets it, since
-	// no process-level test can wait five minutes for a pass.
-	CIReconcileInterval time.Duration
-	// CIReconcileAtStart makes the CI reconcile loop tick at startup instead of waiting one
-	// interval. Only DISPATCH_TEST_CI_RECONCILE_AT_START=1, under the test hooks, sets it.
-	CIReconcileAtStart bool
-	// CIReconcilePassDeadline replaces each pass's interval bound with a test's give-up moment
-	// (cireconcile.Reconciler.PassDeadline). Its zero value keeps the interval bound.
-	// Only DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE, under the test hooks, sets it.
-	// The loop's period stays CIReconcileInterval, even when a test allows a longer pass.
-	CIReconcilePassDeadline clock.Deadline
 	// RedeliveryInterval is how often the webhook redelivery sweep runs, zero for
 	// redeliver.Interval's two minutes; only DISPATCH_TEST_REDELIVERY_INTERVAL, under the test
 	// hooks, sets it, since no process-level test can wait two minutes for a sweep.

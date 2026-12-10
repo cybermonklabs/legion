@@ -397,6 +397,25 @@ func TestResolveBootConfigRefusesRemovedSettings(t *testing.T) {
 	}
 }
 
+// A deployment that still sets DISPATCH_VERDICT_APP_ID or DISPATCH_REVIEWER_APP_ID starts: the
+// server reads neither for anything, so a value that is no App id starts as well as one that is,
+// and the start logs one line for each that is set, naming it and saying it is no longer read.
+func TestABootThatSetsARetiredAppIDStartsAndLogsIt(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: map[string]string{
+		"DISPATCH_VERDICT_APP_ID":  "not an App id",
+		"DISPATCH_REVIEWER_APP_ID": "5341243",
+	}})
+	process.waitHealthy(t)
+	for _, name := range []string{"DISPATCH_VERDICT_APP_ID", "DISPATCH_REVIEWER_APP_ID"} {
+		lines := process.logLines(name)
+		if len(lines) != 1 || !strings.Contains(lines[0], "no longer read") {
+			t.Errorf("the start logged %d lines naming %s (%q), want one saying it is no longer read:\n%s", len(lines), name, lines, process.Output.String())
+		}
+	}
+}
+
 func TestResolveBootConfigFencesHeaderIdentityToTrustedLocalHarnesses(t *testing.T) {
 	t.Parallel()
 	withoutAcknowledgement := headerIdentityEnvironment(map[string]string{
@@ -1203,25 +1222,26 @@ func TestHealthzReportsAnUnstampedCommitAsNull(t *testing.T) {
 // this process does not run, whatever the record holds of it; unknown before the copy of the
 // record has loaded; no_attempt for a read the record holds no attempt of; and succeeded or failed
 // from the attempt it holds, with that attempt's time in UTC, and the cause of a failed one. `at`
-// and `cause` are present and null wherever the state carries neither, and the four keys come in
-// githubreads.Reads' order. A failed read leaves the status 200 and `ok` true, and a database that
-// does not answer leaves the entries as the copy has them beside its 503.
+// and `cause` are present and null wherever the state carries neither, and the keys come in
+// githubreads.Reads' order. A row of a read this build does not make, the CI reconcile's
+// `ci_reconcile` among them, is in no answer. A failed read leaves the status 200 and `ok` true,
+// and a database that does not answer leaves the entries as the copy has them beside its 503.
 func TestHealthzNamesEachStateOfAGitHubReadFromItsCopy(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	succeededAt := time.Date(2026, 11, 18, 3, 4, 5, 678901000, time.FixedZone("UTC+2", 2*60*60))
 	failedAt := succeededAt.Add(90 * time.Second)
 	cause := "GET https://api.github.com/repos/acme/deploy/installation: status 503: unavailable"
+	const unmade = "ci_reconcile"
 	recorded := loadedGitHubReadCopy(t, []githubreads.Recorded{
 		{Read: githubreads.ArchitectureImport, At: succeededAt, Succeeded: true},
 		{Read: githubreads.DeliveryReconcile, At: failedAt, Cause: cause},
-		{Read: githubreads.CIReconcile, At: failedAt, Cause: "a read this process does not run"},
+		{Read: githubreads.Read(unmade), At: failedAt, Cause: "a read this build does not make"},
 	})
 	reads := &gitHubReads{recordCopy: recorded, runs: map[githubreads.Read]bool{
 		githubreads.WebhookRedelivery:  true,
 		githubreads.ArchitectureImport: true,
 		githubreads.DeliveryReconcile:  true,
-		githubreads.CIReconcile:        false,
 	}}
 	// entry is an entry as written: at in RFC 3339 UTC, and at and cause null where nil.
 	entry := func(state string, at *time.Time, failure *string) map[string]any {
@@ -1234,11 +1254,17 @@ func TestHealthzNamesEachStateOfAGitHubReadFromItsCopy(t *testing.T) {
 		}
 		return answer
 	}
+	// requireNoUnmadeRead requires github to name no entry for the read this build does not make.
+	requireNoUnmadeRead := func(when string, github json.RawMessage) {
+		t.Helper()
+		if keys := jsonObjectKeys(t, github); slices.Contains(keys, unmade) {
+			t.Errorf("healthz %s: github keys %q name %s, a read this build does not make", when, keys, unmade)
+		}
+	}
 	fromTheCopy := map[string]map[string]any{
 		"webhook_redelivery":  entry("no_attempt", nil, nil),
 		"architecture_import": entry("succeeded", &succeededAt, nil),
 		"delivery_reconcile":  entry("failed", &failedAt, &cause),
-		"ci_reconcile":        entry("off", nil, nil),
 	}
 
 	status, health := probeGitHubReads(t, database, reads)
@@ -1246,21 +1272,36 @@ func TestHealthzNamesEachStateOfAGitHubReadFromItsCopy(t *testing.T) {
 		t.Fatalf("healthz with a failed GitHub read = %d, ok %t, db %t; want 200 with ok and db true", status, health.OK, health.DB)
 	}
 	requireGitHubReads(t, "with the copy loaded", health.GitHub, fromTheCopy)
+	requireNoUnmadeRead("with the copy loaded", health.GitHub)
 
 	status, health = probeGitHubReads(t, nil, reads)
 	if status != http.StatusServiceUnavailable || health.OK || health.DB {
 		t.Fatalf("healthz with no database = %d, ok %t, db %t; want 503 with ok and db false", status, health.OK, health.DB)
 	}
 	requireGitHubReads(t, "with no database", health.GitHub, fromTheCopy)
+	requireNoUnmadeRead("with no database", health.GitHub)
 
-	unloaded := &gitHubReads{recordCopy: &githubreads.Copy{}, runs: reads.runs}
+	// A read this process does not run is off, though the record holds a failed attempt of it.
+	notRun := &gitHubReads{recordCopy: recorded, runs: map[githubreads.Read]bool{
+		githubreads.WebhookRedelivery:  true,
+		githubreads.ArchitectureImport: true,
+	}}
+	_, health = probeGitHubReads(t, database, notRun)
+	requireGitHubReads(t, "with the delivery reconcile not run", health.GitHub, map[string]map[string]any{
+		"webhook_redelivery":  entry("no_attempt", nil, nil),
+		"architecture_import": entry("succeeded", &succeededAt, nil),
+		"delivery_reconcile":  entry("off", nil, nil),
+	})
+	requireNoUnmadeRead("with the delivery reconcile not run", health.GitHub)
+
+	unloaded := &gitHubReads{recordCopy: &githubreads.Copy{}, runs: notRun.runs}
 	_, health = probeGitHubReads(t, database, unloaded)
 	requireGitHubReads(t, "before the copy has loaded", health.GitHub, map[string]map[string]any{
 		"webhook_redelivery":  entry("unknown", nil, nil),
 		"architecture_import": entry("unknown", nil, nil),
-		"delivery_reconcile":  entry("unknown", nil, nil),
-		"ci_reconcile":        entry("off", nil, nil),
+		"delivery_reconcile":  entry("off", nil, nil),
 	})
+	requireNoUnmadeRead("before the copy has loaded", health.GitHub)
 }
 
 // loadedGitHubReadCopy is a copy of the record of GitHub reads whose first load read rows, as
@@ -1297,7 +1338,7 @@ func probeGitHubReads(t *testing.T, database *store.Store, reads *gitHubReads) (
 	return response.Code, health
 }
 
-// requireGitHubReads requires github to hold the four reads in githubreads.Reads' order, each
+// requireGitHubReads requires github to hold each read in githubreads.Reads' order, each
 // entry exactly the want of its key: its state, and its at and cause, present when null.
 func requireGitHubReads(t *testing.T, when string, github json.RawMessage, want map[string]map[string]any) {
 	t.Helper()

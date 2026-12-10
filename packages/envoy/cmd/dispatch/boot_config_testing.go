@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
@@ -29,7 +28,6 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 		{"DISPATCH_TEST_HORIZON_STALL_AFTER", &boot.HorizonStallAfter},
 		{"DISPATCH_TEST_HORIZON_WARN_EVERY", &boot.HorizonWarnEvery},
 		{"DISPATCH_TEST_EDIT_NOTICE_QUIET", &boot.EditNoticeQuiet},
-		{"DISPATCH_TEST_CI_RECONCILE_INTERVAL", &boot.CIReconcileInterval},
 		{"DISPATCH_TEST_REDELIVERY_INTERVAL", &boot.RedeliveryInterval},
 		{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", &boot.DeliveryReconcileInterval},
 		{"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", &boot.MaintenanceSweepInterval},
@@ -50,9 +48,6 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 		if err := testHookDuration(env, setting.name, boot.TestHooksEnabled, setting.target); err != nil {
 			return bootConfig{}, err
 		}
-	}
-	if err := testHookDeadline(env, "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", boot.TestHooksEnabled, &boot.CIReconcilePassDeadline); err != nil {
-		return bootConfig{}, err
 	}
 	if err := testHookPath(env, "DISPATCH_TEST_CI_REVISIONS_DURABLE_FILE", boot.TestHooksEnabled, &boot.CIRevisionsDurableFile); err != nil {
 		return bootConfig{}, err
@@ -125,22 +120,6 @@ func testHookDuration(env settingValues, name string, testHooksEnabled bool, tar
 		return fmt.Errorf("%s=%q (expected a positive Go duration)", name, raw)
 	}
 	*target = value
-	return nil
-}
-
-func testHookDeadline(env settingValues, name string, testHooksEnabled bool, target *clock.Deadline) error {
-	raw := strings.TrimSpace(env.get(name))
-	if raw == "" {
-		return nil
-	}
-	if !testHooksEnabled {
-		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
-	}
-	deadline, err := clock.ParseDeadline(raw)
-	if err != nil {
-		return fmt.Errorf("%s=%q (expected an RFC 3339 moment, or none for no end)", name, raw)
-	}
-	*target = deadline
 	return nil
 }
 

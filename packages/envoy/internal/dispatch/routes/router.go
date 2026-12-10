@@ -43,7 +43,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -462,7 +461,7 @@ func (ctx *AppContext) APIDeps() api.Deps {
 // (api.Deps.CIHeadReads). The boot builds the sender once the CI revisions reader's connection is
 // open, after BuildAppContext, and calls this before New, which registers the routes on the deps it
 // holds then; a call after New reaches no route.
-func (ctx *AppContext) AskCIHeadsThrough(reads *delivery.CIHeadReads) {
+func (ctx *AppContext) AskCIHeadsThrough(reads api.CIHeadAsker) {
 	ctx.apiDeps.CIHeadReads = reads
 }
 

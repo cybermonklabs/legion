@@ -15,7 +15,6 @@ internal/dispatch/benchtime internal/dispatch/answerswindow dispatch-module-orde
 internal/dispatch/cipher internal/cipher/oauthwire dispatch-cipher-published-only INFRA-6724
 internal/dispatch/cipher internal/cipher/wire dispatch-cipher-published-only INFRA-6724
 internal/dispatch/cipher internal/ciphertoken dispatch-cipher-published-only INFRA-6724
-internal/dispatch/cireconcile internal/dispatch/delivery dispatch-module-order-checks INFRA-7508
 internal/dispatch/decisionread internal/dispatch/model dispatch-module-order-graph INFRA-7499
 internal/dispatch/delivery internal/cipher/oauthwire dispatch-cipher-published-only INFRA-6724
 internal/dispatch/delivery internal/dispatch/model dispatch-module-order-deploys INFRA-7505

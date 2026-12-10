@@ -96,7 +96,7 @@ func TestCauseLeavesOutWholeAMultibyteCharacterAcrossTheCut(t *testing.T) {
 // sent request is marked apart from the failures, and a context with no attempt takes every note
 // and changes nothing.
 func TestTheCauseIsTheFirstFailureNoted(t *testing.T) {
-	ctx, attempt := Begin(context.Background(), CIReconcile)
+	ctx, attempt := Begin(context.Background(), DeliveryReconcile)
 	if sent, failed, cause := attempt.Outcome(); sent || failed || cause != "" {
 		t.Fatalf("a new attempt: sent %v, failed %v, cause %q; want nothing", sent, failed, cause)
 	}
@@ -130,7 +130,7 @@ func TestTheCauseIsTheFirstFailureNoted(t *testing.T) {
 func TestAHeldScopesNotesReachTheAttemptOnlyWhenKept(t *testing.T) {
 	failure := errors.New("POST https://api.github.com/graphql: status 502: bad gateway")
 	t.Run("kept", func(t *testing.T) {
-		ctx, attempt := Begin(context.Background(), CIReconcile)
+		ctx, attempt := Begin(context.Background(), DeliveryReconcile)
 		held, scope := Hold(ctx)
 		NoteSent(held)
 		NoteFailure(held, failure)
@@ -143,7 +143,7 @@ func TestAHeldScopesNotesReachTheAttemptOnlyWhenKept(t *testing.T) {
 		}
 	})
 	t.Run("dropped", func(t *testing.T) {
-		ctx, attempt := Begin(context.Background(), CIReconcile)
+		ctx, attempt := Begin(context.Background(), DeliveryReconcile)
 		held, scope := Hold(ctx)
 		NoteSent(held)
 		NoteFailure(held, failure)
@@ -156,7 +156,7 @@ func TestAHeldScopesNotesReachTheAttemptOnlyWhenKept(t *testing.T) {
 		}
 	})
 	t.Run("a note after Keep goes straight on", func(t *testing.T) {
-		ctx, attempt := Begin(context.Background(), CIReconcile)
+		ctx, attempt := Begin(context.Background(), DeliveryReconcile)
 		held, scope := Hold(ctx)
 		scope.Keep()
 		NoteFailure(held, failure)
@@ -165,7 +165,7 @@ func TestAHeldScopesNotesReachTheAttemptOnlyWhenKept(t *testing.T) {
 		}
 	})
 	t.Run("a failure that reached the attempt first stays the cause", func(t *testing.T) {
-		ctx, attempt := Begin(context.Background(), CIReconcile)
+		ctx, attempt := Begin(context.Background(), DeliveryReconcile)
 		held, scope := Hold(ctx)
 		NoteFailure(held, failure)
 		NoteFailure(ctx, errors.New("the loop's own, noted first on the attempt"))
@@ -175,7 +175,7 @@ func TestAHeldScopesNotesReachTheAttemptOnlyWhenKept(t *testing.T) {
 		}
 	})
 	t.Run("nested", func(t *testing.T) {
-		ctx, attempt := Begin(context.Background(), CIReconcile)
+		ctx, attempt := Begin(context.Background(), DeliveryReconcile)
 		outer, outerScope := Hold(ctx)
 		inner, innerScope := Hold(outer)
 		NoteSent(inner)
@@ -189,7 +189,7 @@ func TestAHeldScopesNotesReachTheAttemptOnlyWhenKept(t *testing.T) {
 			t.Fatalf("both kept: failed %v, cause %q; want the inner scope's failure", failed, cause)
 		}
 
-		ctx, attempt = Begin(context.Background(), CIReconcile)
+		ctx, attempt = Begin(context.Background(), DeliveryReconcile)
 		outer, outerScope = Hold(ctx)
 		inner, innerScope = Hold(outer)
 		NoteFailure(inner, failure)
@@ -210,7 +210,7 @@ func TestAHeldScopesNotesReachTheAttemptOnlyWhenKept(t *testing.T) {
 func TestAHeldScopeReachedGitHubBySendingOrByAFailure(t *testing.T) {
 	failure := errors.New("GitHub rate limit on installation:7 recorded at 2026-11-18T08:00:00Z is in force; the request was not sent")
 	t.Run("a request sent in a nested scope", func(t *testing.T) {
-		ctx, _ := Begin(context.Background(), CIReconcile)
+		ctx, _ := Begin(context.Background(), DeliveryReconcile)
 		outer, outerScope := Hold(ctx)
 		inner, innerScope := Hold(outer)
 		_, sibling := Hold(outer)
@@ -225,7 +225,7 @@ func TestAHeldScopeReachedGitHubBySendingOrByAFailure(t *testing.T) {
 		}
 	})
 	t.Run("a failure with no request", func(t *testing.T) {
-		ctx, _ := Begin(context.Background(), CIReconcile)
+		ctx, _ := Begin(context.Background(), DeliveryReconcile)
 		outer, outerScope := Hold(ctx)
 		inner, innerScope := Hold(outer)
 		NoteFailure(inner, failure)
@@ -237,7 +237,7 @@ func TestAHeldScopeReachedGitHubBySendingOrByAFailure(t *testing.T) {
 			t.Fatal("the inner scope kept its failure: the outer scope did not reach GitHub")
 		}
 
-		ctx, _ = Begin(context.Background(), CIReconcile)
+		ctx, _ = Begin(context.Background(), DeliveryReconcile)
 		outer, outerScope = Hold(ctx)
 		inner, innerScope = Hold(outer)
 		NoteFailure(inner, failure)
@@ -247,7 +247,7 @@ func TestAHeldScopeReachedGitHubBySendingOrByAFailure(t *testing.T) {
 		}
 	})
 	t.Run("a note after the attempt's first failure", func(t *testing.T) {
-		ctx, _ := Begin(context.Background(), CIReconcile)
+		ctx, _ := Begin(context.Background(), DeliveryReconcile)
 		NoteFailure(ctx, failure)
 		held, scope := Hold(ctx)
 		NoteFailure(held, errors.New("a later failure"))
@@ -256,7 +256,7 @@ func TestAHeldScopeReachedGitHubBySendingOrByAFailure(t *testing.T) {
 		}
 	})
 	t.Run("nothing", func(t *testing.T) {
-		ctx, _ := Begin(context.Background(), CIReconcile)
+		ctx, _ := Begin(context.Background(), DeliveryReconcile)
 		if _, scope := Hold(ctx); scope.Reached() {
 			t.Fatal("a scope nothing was sent or noted in reached GitHub")
 		}
@@ -283,7 +283,7 @@ func (e *countedError) Error() string {
 func TestANoteThatCannotBeTheCauseMakesNoText(t *testing.T) {
 	const first = "GET https://api.github.com/app/hook/deliveries: status 503: first"
 	t.Run("outside a held scope", func(t *testing.T) {
-		ctx, attempt := Begin(context.Background(), CIReconcile)
+		ctx, attempt := Begin(context.Background(), DeliveryReconcile)
 		NoteFailure(ctx, errors.New(first))
 		late := &countedError{}
 		NoteFailure(ctx, late)
@@ -293,7 +293,7 @@ func TestANoteThatCannotBeTheCauseMakesNoText(t *testing.T) {
 		}
 	})
 	t.Run("inside a held scope", func(t *testing.T) {
-		ctx, attempt := Begin(context.Background(), CIReconcile)
+		ctx, attempt := Begin(context.Background(), DeliveryReconcile)
 		held, scope := Hold(ctx)
 		NoteFailure(ctx, errors.New(first))
 		late := &countedError{}
@@ -305,7 +305,7 @@ func TestANoteThatCannotBeTheCauseMakesNoText(t *testing.T) {
 		}
 	})
 	t.Run("a note a held scope forgets", func(t *testing.T) {
-		ctx, attempt := Begin(context.Background(), CIReconcile)
+		ctx, attempt := Begin(context.Background(), DeliveryReconcile)
 		held, scope := Hold(ctx)
 		NoteFailure(held, errors.New(first))
 		late := &countedError{}
@@ -324,7 +324,7 @@ func TestANoteThatCannotBeTheCauseMakesNoText(t *testing.T) {
 		}
 	})
 	t.Run("NoteFailuref where its note can be the cause", func(t *testing.T) {
-		ctx, attempt := Begin(context.Background(), CIReconcile)
+		ctx, attempt := Begin(context.Background(), DeliveryReconcile)
 		NoteFailuref(ctx, "re-read the head of %s PR #%d: %w", "acme/web", 7, errors.New("status 502"))
 		if _, failed, cause := attempt.Outcome(); !failed || cause != "re-read the head of acme/web PR #7: status 502" {
 			t.Fatalf("failed %v, cause %q; want the formatted note", failed, cause)
@@ -356,18 +356,18 @@ func TestFinishRecordsTheAttemptsOutcome(t *testing.T) {
 		name:   "sent and nothing failed",
 		note:   NoteSent,
 		record: true,
-		want:   &recorded{read: CIReconcile, succeeded: true, deadline: true},
+		want:   &recorded{read: DeliveryReconcile, succeeded: true, deadline: true},
 	}, {
 		name:   "sent and a failure noted",
 		note:   func(ctx context.Context) { NoteSent(ctx); NoteFailure(ctx, failure) },
 		record: true,
-		want:   &recorded{read: CIReconcile, cause: failure.Error(), deadline: true},
+		want:   &recorded{read: DeliveryReconcile, cause: failure.Error(), deadline: true},
 	}, {
 		// A request a recorded limit held is noted though nothing was sent.
 		name:   "a failure noted with nothing sent",
 		note:   func(ctx context.Context) { NoteFailure(ctx, failure) },
 		record: true,
-		want:   &recorded{read: CIReconcile, cause: failure.Error(), deadline: true},
+		want:   &recorded{read: DeliveryReconcile, cause: failure.Error(), deadline: true},
 	}, {
 		name:   "nothing sent and nothing noted",
 		note:   func(context.Context) {},
@@ -385,7 +385,7 @@ func TestFinishRecordsTheAttemptsOutcome(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			caller, end := context.WithCancel(context.Background())
 			defer end()
-			ctx, attempt := Begin(caller, CIReconcile)
+			ctx, attempt := Begin(caller, DeliveryReconcile)
 			tc.note(ctx)
 			if tc.ended {
 				end()

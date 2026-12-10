@@ -24,15 +24,6 @@ Go resumes no parallel top-level test until every serial one has run.
 Seven of its tests stay serial, each with its comment:
 the grammar re-index's xid window (`Measure` needs the process to itself), the statement timings, the excerpt statement plans, three resolver tests that replace the default logger, and `TestAKindComparesTheAuthorOrTheCredentialItsEntryStates` (`visibility_comparison_test.go`), which adds two kinds to the process's node registry.
 
-`internal/dispatch/cireconcile` also runs 4 at once through `storetest.SetDefaultParallel`.
-Each harness has its own database, GitHub stand-in and NATS account on the package's shared server.
-A test that needs to advance a pass deadline gives the reconciler a `clocktest.Fake` through its unexported `passClock` (`clock.Clock`) field.
-The harness's wrapper checks the configured `PassTimeout`; the fake preserves `context.DeadlineExceeded`.
-The listener's summary loop runs on the harness's `ciClock` at `cmd/listener`'s 5 s debounce and 1 s tick, and a test that waits for what the loop writes moves that clock (`driveLoop`, `drivenUntil`).
-Settlement tests wait for a scheduling decision from a completed pass that matches each durable record of the pull request's subject, which the witness lists through `subjectRecords` over `bus.KeyValue.HeldEntries` (nats.go's `Keys` can leave out a key written again while it lists), then check NATS.
-Filing alone precedes verify-mode publication and is not an absence witness.
-Every test of the package runs in parallel beside the others.
-
 `cmd/dispatch` follows the same rule for the tests of its untagged files, which envoy-go leg 3 runs, and runs 8 at once: its `TestMain` sets `-test.parallel` to `dispatchTestParallelism` when the command names none.
 A test there that starts Dispatch processes holds one process slot for each (`dispatchSlots`, at most `testlimits.MaxProcessesAtOnce`), and a parallel test that runs several at once reserves them before its first start (`dispatchSlots.reserve`).
 

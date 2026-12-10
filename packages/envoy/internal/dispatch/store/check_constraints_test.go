@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -74,7 +73,7 @@ var checkKinds = map[string]checkClass{
 	"artifacts.artifacts_role_check":                                           reserving(words("model.ArtifactRoles", goWords(&model.ArtifactRoles), true), "Earlier builds write decisions documents. Their stored role remains until retirement.", "decisions"), // kept for one release: check-narrowings
 	"ask_rewrites.ask_rewrites_state_check":                                    words("model.RewriteStates", goWords(&model.RewriteStates), false),
 	"asks.asks_state_check":                                                    words("asks.States", goWords(&asks.States), false),
-	"ci_reconcile_passes.ci_reconcile_passes_outcome_check":                    words("cireconcile.PassOutcomes", goWords(&cireconcile.PassOutcomes), true),
+	"ci_reconcile_passes.ci_reconcile_passes_outcome_check":                    words("the outcomes of a CI reconcile pass, which no build writes now", func() []string { return []string{"complete", "deadline", "rate_limit", "cancelled"} }, true),
 	"comment_deliveries.comment_deliveries_state_check":                        words("model.DeliveryStates", goWords(&model.DeliveryStates), false),
 	"delivery_changes.delivery_changes_kind_check":                             changeWords("delivery.ChangeKinds", &delivery.ChangeKinds),
 	"delivery_changes_pending.delivery_changes_pending_kind_check":             changeWords("delivery.PendingChangeKinds", &delivery.PendingChangeKinds),
@@ -83,7 +82,7 @@ var checkKinds = map[string]checkClass{
 	"delivery_runs.delivery_runs_kind_check":                                   words("delivery.DeliveryRunKinds", goWords(&delivery.DeliveryRunKinds), false),
 	"design_gates.design_gates_step_check":                                     reserving(words("model.GatedStepsKnown", goWords(&model.GatedStepsKnown), false), "The decisions step leaves retired design_gates rows in place. This build's reads ignore them.", "decisions"), // kept for one release: check-narrowings
 	"embedding_window_states.embedding_window_states_kind_check":               words("embedqueue.WindowCoverageKinds", embedqueue.WindowCoverageKinds, false),
-	"github_read_attempts.github_read_attempts_read_check":                     words("githubreads.Reads", func() []string { return stringsOf(githubreads.Reads()) }, false),
+	"github_read_attempts.github_read_attempts_read_check":                     reserving(words("githubreads.Reads", func() []string { return stringsOf(githubreads.Reads()) }, false), "No build records the CI reconcile's read; its rows stay stored, and githubreads.Copy and GET /healthz name none of them.", "ci_reconcile"),
 	"issue_filings.issue_filings_class_check":                                  words("metrics.FilingClasses", metrics.FilingClasses, false),
 	"legion_reads.legion_reads_kind_check":                                     words("legion.ReadKinds", goWords(&legion.ReadKinds), false),
 	"merge_group_cancel_calls.merge_group_cancel_calls_state_check":            words("cancel.CallStates", goWords(&cancel.CallStates), false),

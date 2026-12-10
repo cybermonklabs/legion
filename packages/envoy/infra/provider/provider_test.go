@@ -271,11 +271,8 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	for _, input := range []string{"appClientId", "appId", "appPrivateKeySecretName", "appPrivateKeySecretKey"} {
 		require.False(t, dispatch.InputProperties[input].Secret, input)
 	}
-	// The verdict App's id, DISPATCH_VERDICT_APP_ID, is an optional plain string, named as the
-	// listener's own input (aws:WebhookListener's verdictAppId).
-	require.Equal(t, "string", dispatch.InputProperties["verdictAppId"].Type)
-	require.False(t, dispatch.InputProperties["verdictAppId"].Secret)
-	require.NotContains(t, dispatch.RequiredInputs, "verdictAppId")
+	// gcp:Dispatch takes no verdict App id: Dispatch reads none.
+	require.NotContains(t, dispatch.InputProperties, "verdictAppId")
 	// natsAudience, the audience of the projected token each of Dispatch's pods presents to the
 	// NATS auth service in natsSeedSecret's place, is an optional plain string and no secret: the
 	// broker and the kubelet both read it, and it admits nothing by itself.

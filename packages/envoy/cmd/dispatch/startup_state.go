@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"sync/atomic"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -13,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -97,8 +95,6 @@ type startupState struct {
 	recordGitHubRead githubreads.Recorder
 	gitHubReadCopy   *githubreads.Copy
 	sweeper          *redeliver.Sweeper
-	ciInstance       *registeredInstance
-	reconciler       *cireconcile.Reconciler
 	reconcile        *delivery.Reconcile
 	// ciHeadBackfill is the CI head backfill startDelivery builds on the CI revisions reader's
 	// connection, which joinRegistry runs beside the registry prune; nil without NATS.
@@ -115,8 +111,6 @@ type startupState struct {
 	background       api.Background
 	routesHandler    http.Handler
 	serving          chan struct{}
-	// exitDeadline is serveUntilStopped's exit deadline, zero until serving stops.
-	exitDeadline time.Time
 }
 
 type startupLeases struct {
@@ -129,10 +123,8 @@ type startupLeases struct {
 	refsForms               duty.Leases
 	issueAskRepair          duty.Leases
 	redeliver               duty.Leases
-	ciReconcile             duty.Leases
 	windowReconcile         duty.Leases
 	mergeWindow             duty.Leases
-	ciVerify                duty.Leases
 	architectureImport      duty.Leases
 	deliveryReconcile       duty.Leases
 	maintenanceSweep        duty.Leases

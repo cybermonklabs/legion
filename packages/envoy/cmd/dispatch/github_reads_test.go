@@ -33,7 +33,7 @@ const gitHubReadsSigningKey = "github-reads-signing-key"
 // listing 503 with a body of about 4 KiB, the entry reads failed, with its time and its first
 // failure: the client's own text of that answer, cut to 1,024 bytes on a rune boundary though a
 // three-byte character straddles byte 1,024 of it, and ended with how long it was. The probe still
-// answers 200 with ok true, and the three reads that sent nothing (no architecture source, no
+// answers 200 with ok true, and the two reads that sent nothing (no architecture source, no
 // delivery settings, no project's default repository) read no_attempt. Once GitHub answers the
 // listing, the entry reads succeeded, with no cause and a later time. A process of the same
 // binary on the same database with no GitHub App names no read: github is null.
@@ -104,7 +104,7 @@ func TestHealthzNamesAFailedGitHubReadAndItsCause(t *testing.T) {
 		t.Fatalf("cause %q is %d bytes, valid UTF-8 %t; want at most %d bytes of valid UTF-8 starting %q and ending %q",
 			cause, len(cause), utf8.ValidString(cause), githubreads.CauseLimit, prefix, marker)
 	}
-	for _, read := range []githubreads.Read{githubreads.ArchitectureImport, githubreads.DeliveryReconcile, githubreads.CIReconcile} {
+	for _, read := range []githubreads.Read{githubreads.ArchitectureImport, githubreads.DeliveryReconcile} {
 		if entry := failed.reads[string(read)]; entry.State != "no_attempt" || entry.At != nil || entry.Cause != nil {
 			t.Errorf("%s of a read that sent nothing is not no_attempt with at and cause null: %s", read, failed.body)
 		}
@@ -134,20 +134,19 @@ func TestHealthzNamesAFailedGitHubReadAndItsCause(t *testing.T) {
 	}
 }
 
-// startup_github_loops.go and startup_delivery.go give each of the four loops that read GitHub under a lease its recorder, and each its
-// own read's name: the real binary, with NATS, the App's settings and a loopback GitHub that
-// answers every request 503, and a database holding what makes each loop send a request (an open
-// pull request's head no CI pass has taken up and the CI state bucket, the delivery settings, and
-// one enabled architecture source), names all four failed, each with a cause that names a request
-// of its own loop. A loop left without its recorder leaves its entry no_attempt, and two loops
-// given each other's names put a cause under the wrong key; either fails naming the entry.
+// startup_github_loops.go and startup_delivery.go give each of the three loops that read GitHub
+// under a lease its recorder, and each its own read's name: the real binary, with NATS, the App's
+// settings and a loopback GitHub that answers every request 503, and a database holding what makes
+// each loop send a request (the delivery settings and one enabled architecture source), names all
+// three failed, each with a cause that names a request of its own loop. A loop left without its
+// recorder leaves its entry no_attempt, and two loops given each other's names put a cause under
+// the wrong key; either fails naming the entry.
 //
-// The test settings shorten the sweep's and CI reconcile's intervals and make the CI reconcile,
-// delivery reconcile and architecture import tick at startup.
+// The test settings shorten the sweep's interval and make the delivery reconcile and
+// architecture import tick at startup.
 func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	seedCIReconcileHead(t, database)
 	seedDeliverySettings(t, database)
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into projects (key, name, default_assignee) values ('ARCH', 'ARCH', 'alice');
@@ -157,7 +156,6 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 		t.Fatalf("seed the architecture source: %v", err)
 	}
 	_, natsURL := testnats.Start(t)
-	makeCIStateBucket(t, natsURL)
 	github := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = io.WriteString(w, `{"message":"Service Unavailable"}`)
@@ -166,8 +164,6 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	env := githubAppEnv(t, github.URL)
 	env["DISPATCH_TEST_HOOKS"] = "1"
 	env["DISPATCH_TEST_REDELIVERY_INTERVAL"] = "1s"
-	env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "1s"
-	env["DISPATCH_TEST_CI_RECONCILE_AT_START"] = "1"
 	env["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
 	env["DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START"] = "1"
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
@@ -186,14 +182,13 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	if answer.status != http.StatusOK || !answer.OK {
 		t.Fatalf("/healthz with every GitHub read failed = %d %s, want 200 with ok true", answer.status, answer.body)
 	}
-	// What a request of each loop names: the sweep's listing, the repository of the CI reconcile's
-	// unread head, the delivery settings' deploy repository, and the architecture source's
-	// repository or its installation's token mint, whichever the import's resolve sends first.
+	// What a request of each loop names: the sweep's listing, the delivery settings' deploy
+	// repository, and the architecture source's repository or its installation's token mint,
+	// whichever the import's resolve sends first.
 	names := map[githubreads.Read][]string{
 		githubreads.WebhookRedelivery:  {"/app/hook/deliveries"},
 		githubreads.ArchitectureImport: {"acme/arch", "/app/installations/1/access_tokens"},
 		githubreads.DeliveryReconcile:  {"acme/deploy"},
-		githubreads.CIReconcile:        {ciReconcileRepository},
 	}
 	for _, read := range githubreads.Reads() {
 		cause := *answer.reads[string(read)].Cause

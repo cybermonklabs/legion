@@ -29,7 +29,7 @@ func (h *repairRig) limitedClient(handle func(http.ResponseWriter, *http.Request
 	return limits
 }
 
-// repairDeadlineClock moves through each requested pause, as pacedPassClock in cireconcile does.
+// repairDeadlineClock moves through each requested pause.
 // At the independently expected minute it observes the repair context before doing anything else.
 // If that context is still live, it cancels only the test's pass so the missing production bound
 // produces an assertion failure, not a wait for the test binary's timeout. A correctly bounded

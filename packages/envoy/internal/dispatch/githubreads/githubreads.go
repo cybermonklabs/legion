@@ -33,17 +33,17 @@ import (
 // GET /healthz spell it.
 type Read string
 
-// The four reads, one for each loop that reads GitHub under a lease.
+// The three reads, one for each loop that reads GitHub under a lease. A row the table holds of
+// any other read is kept by Copy and named in no answer of GET /healthz.
 const (
 	WebhookRedelivery  Read = "webhook_redelivery"
 	ArchitectureImport Read = "architecture_import"
 	DeliveryReconcile  Read = "delivery_reconcile"
-	CIReconcile        Read = "ci_reconcile"
 )
 
-// Reads returns the four reads in the order GET /healthz names them.
+// Reads returns the three reads in the order GET /healthz names them.
 func Reads() []Read {
-	return []Read{WebhookRedelivery, ArchitectureImport, DeliveryReconcile, CIReconcile}
+	return []Read{WebhookRedelivery, ArchitectureImport, DeliveryReconcile}
 }
 
 // CauseLimit is the most bytes a recorded cause holds, which the table's check holds it to too. A

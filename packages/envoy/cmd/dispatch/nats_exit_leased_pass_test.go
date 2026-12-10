@@ -10,26 +10,26 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// passOutlastsItsBound is how long a CI reconcile pass must run on with the publisher's write
-// stalled to be waiting for the connection lock: longer than its KV bind's own request bound.
+// passOutlastsItsBound is how long a leased pass must run on with the publisher's write stalled
+// to be waiting for the connection lock: longer than its KV bind's own request bound.
 const passOutlastsItsBound = bus.RequestTimeout + 5*time.Second
 
-// A leased pass holds its lease's database connection for the whole pass (duty.Exclusive), and the
-// CI reconcile pass first binds its CI record writer on the publisher's own connection
-// (ciReconciler's open, cistore.OpenWriter), a KV bind that waits for nats.go's connection lock. A
-// pass that starts while a socket write of the publisher takes no byte waits behind that write with
+// leasedPassLease is the lease the test's pass runs under, the delivery reconcile's, taken on the
+// lease connection the server reserves for that loop.
+const leasedPassLease = "delivery-reconcile"
+
+// A leased pass holds its lease's database connection for the whole pass (duty.Exclusive). A pass
+// that binds a KV handle on the publisher's own connection waits for nats.go's connection lock, so
+// one that starts while a socket write of the publisher takes no byte waits behind that write with
 // the lease connection held, and the pool's close at shutdown (closePool) waits for every
 // connection in use for as long as the database answers. The shutdown must still end by its exit
 // deadline, so the two NATS closes fit inside stopGrace.
@@ -38,7 +38,6 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 	testnats.RequireSocketQueues(t)
 	database := storetest.Open(t)
 	_, url := testnats.Start(t)
-	makeCIStateBucket(t, url)
 	hold := testnats.StartHandshakeHold(t, url)
 	start := connectDispatchStream(t, []string{hold.URL()}, nil)
 	start.awaitReconciled(t)
@@ -47,9 +46,9 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 	if err != nil {
 		t.Fatalf("open the lease pool: %v", err)
 	}
-	ciReconcileLeases, err := leaseCallers.For("CI reconcile")
+	passLeases, err := leaseCallers.For("delivery reconcile")
 	if err != nil {
-		t.Fatalf("reserve the CI reconcile pass's lease connection: %v", err)
+		t.Fatalf("reserve the delivery reconcile's lease connection: %v", err)
 	}
 	hold.HoldStalledWrite(t, publisher.Connection())
 	if t.Failed() {
@@ -59,29 +58,29 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 	// The signal's context: main runs its leased loops and its serving on one.
 	ctx, signal := context.WithCancel(t.Context())
 	defer signal()
-	logger := logging.New("ci-reconcile")
 	passes, passed := make(chan uint64, 1), make(chan struct{})
 	go func() {
 		defer close(passed)
-		duty.Exclusive(ctx, nil, ciReconcileLeases, cireconcile.Lease, time.Now(), time.Minute, func(context.Context) {
+		duty.Exclusive(ctx, nil, passLeases, leasedPassLease, time.Now(), time.Minute, func(context.Context) {
 			passes <- goroutinetest.ID()
-			// What ciReconciler's open does at the start of every pass.
-			_, _ = cistore.OpenWriter(publisher.Connection(), publisher.JS(), logger, cistore.NewVerifyWatch(logger))
+			// A KV bind on the publisher's own JetStream context, which sends its stream info
+			// request on the publisher's connection.
+			_, _ = publisher.JS().KeyValue(bus.RoleClaimBucket)
 		})
 	}()
-	pass := testwait.Receive(t, "the CI reconcile pass to start under its lease", passes)
+	pass := testwait.Receive(t, "the leased pass to start under its lease", passes)
 	// A bind that lacks only its answer gives up within the KV request's bound (bus.RequestTimeout),
 	// so a pass still running past passOutlastsItsBound waits for the lock the stalled write holds.
 	select {
 	case <-passed:
-		t.Fatal("the CI reconcile pass returned with the publisher's write still stalled")
+		t.Fatal("the leased pass returned with the publisher's write still stalled")
 	case <-time.After(passOutlastsItsBound):
 	}
 	testnats.RequireLockHeld(t, publisher.Connection())
-	if held, err := duty.LeaseHeld(t.Context(), database.Pool, cireconcile.Lease); err != nil || !held {
-		t.Fatalf("the CI reconcile pass's lease held = %t, %v; want it held while the pass runs", held, err)
+	if held, err := duty.LeaseHeld(t.Context(), database.Pool, leasedPassLease); err != nil || !held {
+		t.Fatalf("the leased pass's lease held = %t, %v; want it held while the pass runs", held, err)
 	}
-	t.Logf("the CI reconcile pass waits behind the stalled write under its lease:\n%s", traceOf(pass))
+	t.Logf("the leased pass waits behind the stalled write under its lease:\n%s", traceOf(pass))
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -95,13 +94,15 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 		err      error
 		at       time.Time
 	}
-	ids, returned := make(chan uint64, 1), make(chan stopped, 1)
+	ids, armed, returned := make(chan uint64, 1), make(chan time.Time, 1), make(chan stopped, 1)
 	signal()
 	go func() {
 		ids <- goroutinetest.ID()
-		deadline, err := serveUntilStopped(ctx, signal, server, listener, service, database.Pool,
-			func(time.Time) {}, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0))
-		returned <- stopped{deadline, err, time.Now()}
+		// serveUntilStopped arms its exit deadline (armExit) before it returns, so armed holds it.
+		err := serveUntilStopped(ctx, signal, server, listener, service, database.Pool,
+			func(deadline time.Time) { armed <- deadline }, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0))
+		at := time.Now()
+		returned <- stopped{<-armed, err, at}
 	}()
 	shutdown := testwait.Receive(t, "the shutdown to start", ids)
 	bound := stopGrace - shutdownExitReserve + time.Second
@@ -114,7 +115,7 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 			t.Fatalf("the shutdown returned %s after its exit deadline, leaving the NATS closes less than their reserve", late.Round(time.Millisecond))
 		}
 	case <-time.After(bound):
-		t.Fatalf("the shutdown had not returned %s after the signal with a CI reconcile pass waiting on the stalled publisher under its lease: "+
+		t.Fatalf("the shutdown had not returned %s after the signal with a leased pass waiting on the stalled publisher under its lease: "+
 			"the NATS closes then run past stopGrace (%s), when the runtime kills Dispatch. The shutdown waits in:\n%s", bound, stopGrace, traceOf(shutdown))
 	}
 }

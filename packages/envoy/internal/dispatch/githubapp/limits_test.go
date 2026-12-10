@@ -530,7 +530,7 @@ func TestEveryRateLimitARequestMeetsIsNotedOnItsAttempt(t *testing.T) {
 		absent:  []string{dataMarker},
 	}, {
 		// The data of the answer is what a private repository's pull requests or check runs are
-		// to delivery_reconcile and ci_reconcile, which no cause may carry to GET /healthz. Its
+		// to delivery_reconcile, which no cause may carry to GET /healthz. Its
 		// envelope holds no error, so the headers that say the budget is spent name the limit.
 		name: "a query GitHub answers 200 with its data and its last point spent",
 		prepare: func(_ *testing.T, _ *ratelimit.Store, fake *limitGitHub) {
@@ -582,7 +582,7 @@ func TestEveryRateLimitARequestMeetsIsNotedOnItsAttempt(t *testing.T) {
 			tc.prepare(t, limits, fake)
 			requests := fake.count()
 
-			ctx, attempt := githubreads.Begin(context.Background(), githubreads.CIReconcile)
+			ctx, attempt := githubreads.Begin(context.Background(), githubreads.DeliveryReconcile)
 			err = tc.request(ctx, client, token)
 			sentRequests := 0
 			if tc.sent {
@@ -703,14 +703,14 @@ func TestARateLimitErrorAt2xxPrintsNoBodyWhoeverBuildsIt(t *testing.T) {
 				t.Fatalf("the limit reads %q, want %q, which holds no 2xx body", text, want)
 			}
 
-			ctx, attempt := githubreads.Begin(context.Background(), githubreads.CIReconcile)
+			ctx, attempt := githubreads.Begin(context.Background(), githubreads.DeliveryReconcile)
 			githubreads.NoteFailure(ctx, limited)
 			if _, failed, cause := attempt.Outcome(); !failed || cause != want || strings.Contains(cause, marker) {
 				t.Fatalf("the attempt failed %v with the cause %q, want the limit's text %q, which holds no 2xx body", failed, cause, want)
 			}
 
 			noted := "POST " + target + ": " + want
-			ctx, attempt = githubreads.Begin(context.Background(), githubreads.CIReconcile)
+			ctx, attempt = githubreads.Begin(context.Background(), githubreads.DeliveryReconcile)
 			githubreads.NoteFailure(ctx, limitNoted(http.MethodPost, target, limited))
 			if _, failed, cause := attempt.Outcome(); !failed || cause != noted || strings.Contains(cause, marker) {
 				t.Fatalf("the attempt failed %v with the client's note %q, want %q, which holds no 2xx body", failed, cause, noted)
@@ -752,7 +752,7 @@ func TestA200LimitALoopNotesWrappedBeforeTheClientNeverCarriesTheQuerysData(t *t
 				t.Fatalf("GraphQLRateLimit read no limit in %s", row.body)
 			}
 			err := fmt.Errorf("%s: %w", step, limited)
-			ctx, attempt := githubreads.Begin(context.Background(), githubreads.CIReconcile)
+			ctx, attempt := githubreads.Begin(context.Background(), githubreads.DeliveryReconcile)
 			githubreads.NoteFailure(ctx, err)
 
 			want := fmt.Sprintf("%s: rate-limited by GitHub (status 200), next request in %s: %s", step, limited.Wait, row.wording)
@@ -970,7 +970,7 @@ func TestTheAppsLimitMetByOneProcessHoldsTheOthersAppCalls(t *testing.T) {
 }
 
 // endingLimits is the shared ledger of a caller whose time ends while GitHub's limit is being
-// recorded: Record first ends the caller's context, as a CI reconcile pass's bound falls just
+// recorded: Record first ends the caller's context, as a pass's bound can fall just
 // after GitHub answers, and then records through the real ledger.
 type endingLimits struct {
 	Limits

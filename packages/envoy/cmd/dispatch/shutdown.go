@@ -143,9 +143,8 @@ var processStarted = time.Now()
 // makes: the listener closes at once, the requests in flight are answered, the intakes stop, and
 // the registry's row is deleted. The exit deadline bounds agent-stream subscription joins and
 // queued-message publishes, and lets the pool stop waiting for leases held by cancelled passes.
-// It is returned to main to bound the CI verify watch's end.
 func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *http.Server, listener net.Listener,
-	documentService *docs.Service, pool *store.Pool, armExit func(time.Time), waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration, probes silenceBounds) (time.Time, error) {
+	documentService *docs.Service, pool *store.Pool, armExit func(time.Time), waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration, probes silenceBounds) error {
 	serveErr := make(chan error, 1)
 	go func() {
 		slog.Info("dispatch: listening", "addr", listener.Addr().String(), "since_start_ms", time.Since(processStarted).Milliseconds())
@@ -169,9 +168,9 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 	shutdown(clock.Real(), server, documentService, pool, waitBackground, waitIntakes, deregister, outboxStopped, httpDrain, exitDeadline, probes)
 	select {
 	case err := <-serveErr:
-		return exitDeadline, err
+		return err
 	default:
-		return exitDeadline, refused
+		return refused
 	}
 }
 

@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -265,13 +264,6 @@ func miscTourSteps() []tourStep {
 				return tourRequest{Body: map[string]any{"file": []byte("1. one\n1. two\n")}, As: alice}
 			},
 		},
-		{
-			Method: http.MethodGet, Pattern: "/ci-reconcile-passes", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				endedCIPass(t, tour.database, uuid.NewString(), time.Minute, "complete")
-				return tourRequest{Query: url.Values{"limit": {"5"}}, As: alice}
-			},
-		},
 	}
 }
 
@@ -447,45 +439,5 @@ func TestTheSeveralProjectMeaningStatementsKeepTheProjectsNamed(t *testing.T) {
 		if got := searchedIssues(found.Results); !slices.Equal(got, want) {
 			t.Errorf("the %s statement over MSVA and MSVB answered %v, want %v", name, got, want)
 		}
-	}
-}
-
-// GET /api/v2/ci-reconcile-passes answers the passes that started within [from, to), and reads a
-// pass with no end as running only while it is the newest pass of all, inside the window or not:
-// an open pass a newer one has overtaken reads ended_without_completing in a window that ends
-// before the newer began, though its process is live and the lease is held. With neither bound it
-// reads the last 24 hours, as /api/v1 does. The server's live window is pastTheRun, as in
-// TestCIReconcilePassesShowsARunningPass, so the newest pass still reads running however long a
-// loaded machine takes between the heartbeat and the read.
-func TestTheV2CIReconcilePassesReadTheirWindowAndTheTablesNewestPass(t *testing.T) {
-	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{processLiveWindow: pastTheRun})
-	instance := seedServerProcess(t, database, 0)
-	overtaken := openCIPass(t, database, instance, 26*time.Hour)
-	newest := openCIPass(t, database, instance, time.Minute)
-	holdCIReconcileLease(t, database)
-	read := func(target string) page[ciPassView] {
-		t.Helper()
-		response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET %s: %d %s", target, response.Code, response.Body.String())
-		}
-		return decodeBody[page[ciPassView]](t, response)
-	}
-	from := url.QueryEscape(time.Now().Add(-27 * time.Hour).UTC().Format(time.RFC3339))
-	to := url.QueryEscape(time.Now().Add(-25 * time.Hour).UTC().Format(time.RFC3339))
-	earlier := read("/api/v2/ci-reconcile-passes?from=" + from + "&to=" + to)
-	if earlier.Total != 1 || len(earlier.Items) != 1 || earlier.Items[0].ID != overtaken ||
-		earlier.Items[0].State != string(cireconcile.PassStateAbandoned) {
-		t.Fatalf("the window 27 to 25 hours ago answered %+v, want pass %d alone, %s", earlier, overtaken, cireconcile.PassStateAbandoned)
-	}
-	recent := read("/api/v2/ci-reconcile-passes")
-	if recent.Total != 1 || len(recent.Items) != 1 || recent.Items[0].ID != newest ||
-		recent.Items[0].State != string(cireconcile.PassStateRunning) {
-		t.Fatalf("the last 24 hours answered %+v, want pass %d alone, %s", recent, newest, cireconcile.PassStateRunning)
-	}
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/ci-reconcile-passes?from="+to+"&to="+from, nil, "alice")
-	if code, _ := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
-		t.Fatalf("a from after to answered %d %s, want 400 INVALID_QUERY", response.Code, response.Body.String())
 	}
 }

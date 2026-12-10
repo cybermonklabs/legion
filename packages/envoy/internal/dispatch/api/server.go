@@ -166,7 +166,7 @@ type Deps struct {
 	// (askForCIHeads). Nil, a deployment with no NATS, asks nothing, and the read still enrolls
 	// the head for the backfill. NewDeps leaves it nil: the boot sets it once the sender exists,
 	// before the routes are registered (routes.AppContext.AskCIHeadsThrough).
-	CIHeadReads *delivery.CIHeadReads
+	CIHeadReads CIHeadAsker
 	// MergeWindowRepos is the repositories the merge window runs for in this process, as DepsInput
 	// names them, and none where it does not run; MergeWindowQueueCaps is each one's queue cap
 	// (DepsInput.MergeWindowQueueCaps). GET /api/v1/merge-window/repos/{owner}/{name}/tail plans

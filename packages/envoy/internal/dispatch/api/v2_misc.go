@@ -4,7 +4,7 @@ package api
 // the agents and what people wrote to one of them, the block links, the reference targets (the
 // row #4178 added) and the block schema, search
 // and its coverage, the going actions and requests, the limits, the users, the dashboard builds,
-// the session groups, one deploy run, the markdown round trip and the CI reconcile passes.
+// the session groups, one deploy run and the markdown round trip.
 // A list answers the envelope; a report, bytes, a stream and one object
 // answer none (R1.4's departure). The {id} of a session group answers SESSION_GROUP_NOT_FOUND, of a
 // going request GOING_REQUEST_NOT_FOUND and of a deploy run DEPLOY_RUN_NOT_FOUND (R7);
@@ -23,7 +23,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -530,38 +529,4 @@ func (s *server) postFileRoundTripV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.answerFileRoundTrip(w, r, v2Body[fileRoundTripInput](r))
-}
-
-// ciReconcilePassesV2Query is GET /api/v2/ci-reconcile-passes's query: the window on started_at,
-// and the page.
-type ciReconcilePassesV2Query struct {
-	pageQuery
-	From *time.Time `query:"from"`
-	To   *time.Time `query:"to"`
-}
-
-// listCIReconcilePassesV2 answers GET /api/v2/ci-reconcile-passes: the passes that started within
-// [from, to) (cireconcile.Passes), one page of them, where GET /api/v1/ci-reconcile/passes answers
-// the last 24 hours whole (cireconcile.RecentPasses). A request naming neither bound reads from 24
-// hours before the database's clock on, that instant included, which /api/v1's window leaves out;
-// one naming to alone reads the 24 hours before it.
-func (s *server) listCIReconcilePassesV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
-	query := v2Query[ciReconcilePassesV2Query](r)
-	from := query.From
-	if from == nil && query.To != nil {
-		from = new(query.To.Add(-cireconcile.PassWindow))
-	}
-	if from != nil && query.To != nil && !from.Before(*query.To) {
-		writeError(w, r, apicode.InvalidQuery, "from must be before to")
-		return
-	}
-	passes, err := cireconcile.Passes(r.Context(), s.deps.Store.Pool, s.ciPassLiveWindow(), from, query.To)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	WriteJSON(w, http.StatusOK, pageOf(passes, query.pageQuery))
 }

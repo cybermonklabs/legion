@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/providers"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/principal"
 	"github.com/sjawhar/envoy/internal/weborigin"
@@ -126,7 +125,7 @@ const (
 // counted pools and its permanent listeners. The listener's and the front door's pods open none.
 // TestDispatchConnectionsPerPodIsTheServers fails when a counted pool's size changes and this
 // does not.
-const dispatchConnectionsPerPod = 124
+const dispatchConnectionsPerPod = 122
 
 // Autopilot's bounds for the app pod's total request, the general-purpose compute class's for a pod
 // with pod anti-affinity, which every Dispatch pod carries, or with the safe-to-evict annotation,
@@ -465,15 +464,6 @@ type DispatchArgs struct {
 	AppId                   string `pulumi:"appId,optional"`
 	AppPrivateKeySecretName string `pulumi:"appPrivateKeySecretName,optional"`
 	AppPrivateKeySecretKey  string `pulumi:"appPrivateKeySecretKey,optional"`
-	// VerdictAppId is the id of the GitHub App that writes `legion-verdict`, which Dispatch reads
-	// as DISPATCH_VERDICT_APP_ID: its CI reconcile pass records a `tester` or `architect` check
-	// run only from that App and no `legion-verdict` run from any App, and leaves that App's check
-	// suites out of the CI record, as the listener does. Give it the listener's
-	// verdict App id: aws:WebhookListener's verdictAppId, or its reviewerAppId where verdictAppId
-	// is not given, which the listener reads in its place. It is optional, rendered only when
-	// given, and only with the App above, whose key alone runs that pass; refused blank, and
-	// refused when it is not a GitHub App id (contracts.IsGithubAppID).
-	VerdictAppId *string `pulumi:"verdictAppId,optional"`
 	// MergeGroupCancels, cancelAppClientId, cancelAppId, cancelAppPrivateKeySecretName and
 	// cancelAppPrivateKeySecretKey turn on Dispatch's merge-group cancel. Each entry of
 	// MergeGroupCancels is <owner>/<repo>/<workflow file> (acme/widgets/ci.yaml), a workflow whose
@@ -913,9 +903,6 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return fmt.Sprintf("signInWorkspaceDomains[%d]", i), true
 		}
 	}
-	if args.VerdictAppId != nil && bus.HoldsSeed(*args.VerdictAppId) {
-		return "verdictAppId", true
-	}
 	if args.DatabaseVersion != nil && bus.HoldsSeed(*args.DatabaseVersion) {
 		return "databaseVersion", true
 	}
@@ -1125,7 +1112,7 @@ type dispatchSettings struct {
 	natsAudience                                string
 	oidcAudience, oidcIssuer                    string
 	projectOwnerFallback                        string
-	appClientID, appID, verdictAppID            string
+	appClientID, appID                          string
 	appKeySecretName, appKeySecretKey           string
 	mergeGroupCancel                            dispatchMergeGroupCancel
 	deletionProtection, existingNamespace       bool
@@ -1514,7 +1501,6 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"appId", args.AppId != ""},
 		{"appPrivateKeySecretName", args.AppPrivateKeySecretName != ""},
 		{"appPrivateKeySecretKey", args.AppPrivateKeySecretKey != ""},
-		{"verdictAppId", args.VerdictAppId != nil},
 		{"mergeGroupCancels", len(args.MergeGroupCancels) > 0},
 		{"cancelAppClientId", args.CancelAppClientId != ""},
 		{"cancelAppId", args.CancelAppId != ""},
@@ -2537,19 +2523,6 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 			return dispatchSettings{}, core.InputErrorf("appPrivateKeySecretKey", "appPrivateKeySecretKey %q must match %s", args.AppPrivateKeySecretKey, secretKeyRule)
 		}
 	}
-	// The verdict App's id is read by Dispatch's CI reconcile pass alone, which the App's key
-	// runs, so without the App it would do nothing and is refused rather than dropped; given, it
-	// is held to the rule the listener holds ENVOY_VERDICT_APP_ID to, so the two can match.
-	if args.VerdictAppId != nil {
-		switch {
-		case len(appSet) == 0:
-			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId is given without the GitHub App (appClientId, appId, appPrivateKeySecretName and appPrivateKeySecretKey), whose key alone runs the CI reconcile pass that reads it: set the App, or leave verdictAppId out")
-		case strings.TrimSpace(*args.VerdictAppId) == "":
-			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId is blank: give the verdict App's id, or leave it out")
-		case !contracts.IsGithubAppID(*args.VerdictAppId):
-			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId %q is not a GitHub App id: a whole number above 0, with no leading zero", *args.VerdictAppId)
-		}
-	}
 	mergeGroupCancel, err := resolveDispatchMergeGroupCancel(args)
 	if err != nil {
 		return dispatchSettings{}, err
@@ -2618,9 +2591,6 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.appID = args.AppId
 	s.appKeySecretName = args.AppPrivateKeySecretName
 	s.appKeySecretKey = args.AppPrivateKeySecretKey
-	if args.VerdictAppId != nil {
-		s.verdictAppID = *args.VerdictAppId
-	}
 	s.mergeGroupCancel = mergeGroupCancel
 	s.azure = azure
 	s.answerer = answerer

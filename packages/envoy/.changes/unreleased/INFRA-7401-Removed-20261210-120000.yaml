@@ -1,0 +1,17 @@
+kind: Removed
+body: |-
+  Dispatch no longer runs its CI reconcile pass or its CI verify loop: it opens no writer of the
+  listener's CI bucket and writes no CI record, verify mark or read-request answer there. The
+  leases `ci-reconcile` and `ci-verify` and their two connections of the lease pool are gone
+  (`store.LeasePoolSize` 31, `store.ConnectionsPerProcess` 122), `/healthz`'s `github` member
+  names no `ci_reconcile`, and `GET /api/v1/ci-reconcile/passes` and
+  `GET /api/v2/ci-reconcile-passes` are removed with their OpenAPI entries. The settings
+  `DISPATCH_TEST_CI_RECONCILE_INTERVAL`, `DISPATCH_TEST_CI_RECONCILE_AT_START` and
+  `DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE` are gone. `DISPATCH_VERDICT_APP_ID` and
+  `DISPATCH_REVIEWER_APP_ID` are read for nothing: a start that finds one set logs one WARN line
+  naming it and starts, whatever its value, so unset both. envoy-infra's `gcp:Dispatch` drops its
+  `verdictAppId` input. The table `ci_reconcile_passes` and the `ci_reconcile` rows of
+  `github_read_attempts` stay, and no build writes them.
+time: 2026-12-10T12:00:00Z
+custom:
+    Issue: INFRA-7401

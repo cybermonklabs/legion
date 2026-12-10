@@ -176,19 +176,13 @@ func (startup *startupState) reserveLeases() {
 	// before the added queues, and the pool's size stays what it was.
 	leases.refsForms = reserve("refs forms")
 	leases.issueAskRepair = reserve("issue ask repair")
-	// The webhook redelivery sweep's and the CI reconcile pass's, reserved whether or not this
-	// configuration runs them, as every caller's here is: the count the pool is sized for is the
-	// same in every configuration.
+	// The webhook redelivery sweep's, reserved whether or not this configuration runs it, as every
+	// caller's here is: the count the pool is sized for is the same in every configuration.
 	leases.redeliver = reserve("webhook redelivery")
-	leases.ciReconcile = reserve("CI reconcile")
 	leases.windowReconcile = reserve("merge window reconcile")
 	// The merge window's evaluator (mergewindow.Run), apart from its reconcile: a reconcile pass
 	// holds its lease for minutes of GitHub reads while the evaluator judges and posts beside it.
 	leases.mergeWindow = reserve("merge window")
-	// The CI verify loop's (cireconcile.Reconciler.Verify), apart from the reconcile pass's: a
-	// reconcile pass holds its lease connection for up to five minutes while a verify pass that has
-	// requests to answer holds another under its own lease.
-	leases.ciVerify = reserve("CI verify")
 	leases.architectureImport = reserve("architecture import")
 	leases.deliveryReconcile = reserve("delivery reconcile")
 	leases.maintenanceSweep = reserve("maintenance sweep")

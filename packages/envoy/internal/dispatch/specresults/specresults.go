@@ -735,8 +735,9 @@ func IsProjectsDefaultRepository(ctx context.Context, q store.Queryer, renames r
 // IsProjectsDefaultRepository compares the two (defaultRepositoryIs), and none for a repository no
 // project defaults to. The schema lets two projects default to one repository (projects.default_repo
 // carries no unique index), and a rename can make two stored defaults one repository, so a caller
-// is given every such project rather than one: Dispatch's intake and its CI reconcile pass ask it
-// which project a CI-results run of the repository is read for, and the read refuses a run of a
+// is given every such project rather than one: Dispatch's intake and the delivery reconcile's
+// CI-results repair ask it which project a CI-results run of the repository is read for, and the
+// read refuses a run of a
 // repository two projects default to.
 func DefaultRepositoryProjects(ctx context.Context, q store.Queryer, renames refs.Renames, repository string) ([]string, error) {
 	rows, err := q.Query(ctx, `select key from projects where `+defaultRepositoryIs(renames, "$1")+` order by key`, repository)

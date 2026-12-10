@@ -46,7 +46,7 @@ func (c *Client) readRepositoryJSON(ctx context.Context, token, path, repoFull s
 // text before the JSON around it. Sixteen MiB is that bound with room over it, derived from
 // GitHub's own caps and a full page — not measured against any repository. A head whose answer
 // is past it is no failure of the pass that reads it: the pass skips that head, counts it and
-// logs it (cireconcile's headFailed). The other reads are far smaller (a page of 100 pull
+// logs it. The other reads are far smaller (a page of 100 pull
 // requests is well under it) and share it, since one bound is one thing to reason about.
 const PollResponseLimit = 16 << 20
 

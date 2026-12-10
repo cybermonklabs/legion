@@ -667,7 +667,7 @@ func (e *shownError) Temporary() bool {
 // with no credential. The status alone says what went wrong, an answer other than the one its
 // reader expected, so no marker stands in for the body, and every text that carries no body has
 // the one shape. Every error of this package that words such an answer words it so, and so does
-// any other package's (cireconcile's query).
+// any other package's.
 func StatusText[Body string | []byte](status int, body Body) string {
 	head := "status " + strconv.Itoa(status)
 	if status/100 == 2 {

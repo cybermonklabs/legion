@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"log/slog"
 	"reflect"
 	"strings"
@@ -11,8 +10,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -150,93 +147,4 @@ func isolatePublisherCloseBuffer(t *testing.T, conn *natsgo.Conn) {
 	}
 	reflect.NewAt(buf.Type(), buf.Addr().UnsafePointer()).Elem().SetBytes(nil)
 	bw.Set(writer)
-}
-
-func TestDispatchCIVerifyWatchEndPreservesCloseReserve(t *testing.T) {
-	// Not parallel: it swaps the process-wide default logger (logtest.SetDefault).
-	testnats.RequireSocketQueues(t)
-	_, url := testnats.Start(t)
-	makeCIStateBucket(t, url)
-	hold := testnats.StartHandshakeHold(t, url)
-	start := connectDispatchStream(t, []string{hold.URL()}, nil)
-	start.awaitReconciled(t)
-	conn := start.client.Connection()
-
-	var logged logtest.Buffer
-	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
-	logger := logging.NewWithWriter("ci-reconcile", &logged)
-	requests := cistore.NewVerifyWatch(logger)
-	writer, err := cistore.OpenWriter(conn, start.client.JS(), logger, requests)
-	if err != nil {
-		t.Fatalf("open the CI writer on Dispatch's publisher: %v", err)
-	}
-	if _, err := writer.VerifyRequests(t.Context()); err != nil {
-		t.Fatalf("start and follow the real CI verify requests watch: %v", err)
-	}
-	hold.HoldStalledWrite(t, conn)
-	if t.Failed() {
-		return
-	}
-
-	// Model a drain that took 24 s: the watch gets only the last second before the exit reserve.
-	started := time.Now().Add(-24 * time.Second)
-	reserveAt := started.Add(25 * time.Second)
-	var ended time.Time
-	testnats.AnswersWithin(t, 10*time.Second, "CI verify watch end", func() error {
-		endCIVerifyWatch(requests.End, reserveAt)
-		ended = time.Now()
-		return nil
-	})
-	testnats.RequireLockHeld(t, conn)
-	if earlyOrLate := ended.Sub(reserveAt); earlyOrLate < 0 || earlyOrLate > time.Second {
-		t.Errorf("watch end returned %s after shutdown started, want 25–26s", ended.Sub(started))
-	}
-	if output := logged.String(); !strings.Contains(output, "delete its consumer: context deadline exceeded") &&
-		!strings.Contains(output, "dispatch: CI verify watch end timed out at exit") {
-		t.Fatalf("watch end did not report the timeout: %s", output)
-	}
-	t.Logf("the CI verify watch end returned %s after shutdown started with the socket write still held", ended.Sub(started).Round(time.Millisecond))
-}
-
-// Taking the watcher's mutex can wait before End reaches its context-aware consumer delete.
-func TestDispatchCIVerifyWatchBoundsTheWholeEnd(t *testing.T) {
-	// Not parallel: it swaps the process-wide default logger (logtest.SetDefault).
-	release, entered := make(chan struct{}), make(chan struct{})
-	defer close(release)
-	var logged logtest.Buffer
-	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
-	testnats.AnswersWithin(t, 3*time.Second, "CI verify watch with End still blocked", func() error {
-		endCIVerifyWatch(func(context.Context) {
-			close(entered)
-			<-release
-		}, time.Now().Add(time.Second))
-		return nil
-	})
-	select {
-	case <-entered:
-	default:
-		t.Fatal("Dispatch did not try to end the watch")
-	}
-	if warning := logged.Lines("dispatch: CI verify watch end timed out at exit"); !strings.Contains(warning, "context deadline exceeded") {
-		t.Fatalf("the blocked watch end logged %q, want the exit deadline", logged.String())
-	}
-}
-
-func TestDispatchCIVerifyWatchSkipsEndAfterExitDeadline(t *testing.T) {
-	// Not parallel: it swaps the process-wide default logger (logtest.SetDefault).
-	var logged logtest.Buffer
-	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
-	entered := make(chan struct{})
-	endCIVerifyWatch(func(context.Context) { close(entered) }, time.Now().Add(-time.Second))
-	select {
-	case <-entered:
-		t.Fatal("Dispatch tried to end the watch after the exit deadline")
-	default:
-	}
-	if warning := logged.Lines("dispatch: CI verify watch end skipped at exit"); !strings.Contains(warning, "level=WARN") {
-		t.Fatalf("watch end logged %q, want a skipped warning", logged.String())
-	}
-	if warning := logged.Lines("dispatch: CI verify watch end timed out at exit"); warning != "" {
-		t.Fatalf("a skipped watch end logged a timeout: %s", warning)
-	}
 }
