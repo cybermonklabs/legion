@@ -5,7 +5,7 @@ A remote can accept a request and never answer, so product code bounds issuer IO
 The listener bounds its identity check by `identityBudget` (4 s), so an unavailable issuer produces a 503 before the server's write deadline.
 A test that measures an issuer's answer, not these bounds, must not mistake a slow local issuer for an outage.
 
-- Give `oidc.WithWaitArm(testwait.BoundArm(t))` to `NewCodeFlow`, `NewCodeFlowOn`, `NewLazyVerifier`, `NewKeys` and `CheckClient` when they read the test's own issuer.
+- Give `oidc.WithWaitArm(testwait.BoundArm(t))` to `NewCodeFlow`, `NewCodeFlowOn`, `NewLazyVerifier`, `NewKeys`, `NewIssuerSet` and `CheckClient` when they read the test's own issuer.
   The arm replaces each IO bound with the test's absolute wall-clock give-up (`testwait.GiveUpAt`).
   An armed token client has no competing `Client.Timeout`; its arm stays active through response-body reads and is released on failure or body close.
   A transport that records a form or response wraps the client's inherited transport, not `http.DefaultTransport`, so it keeps that arm.

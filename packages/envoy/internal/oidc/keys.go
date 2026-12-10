@@ -141,7 +141,7 @@ func NewKeys(ctx context.Context, issuer string, options ...LazyOption) (*Keys, 
 	return newKeys(ctx, issuer, lazyOptionsOf(options).arm)
 }
 
-// newKeys uses options already parsed by NewLazyVerifier or NewKeys.
+// newKeys is NewKeys with its options already parsed to an arm.
 func newKeys(ctx context.Context, issuer string, arm WaitArm) (*Keys, error) {
 	provider, err := gooidc.NewProvider(ctx, issuer)
 	if err != nil {

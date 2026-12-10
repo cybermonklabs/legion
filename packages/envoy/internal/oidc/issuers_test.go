@@ -152,7 +152,7 @@ func TestAnIssuerSetBootsAndReadsTheRestInTheBackground(t *testing.T) {
 
 	var mu sync.Mutex
 	var reported []NamedIssuer
-	runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	runCtx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	set.Run(runCtx, func(issuer NamedIssuer) {
 		mu.Lock()
