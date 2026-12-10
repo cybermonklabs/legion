@@ -1,0 +1,7 @@
+kind: Fixed
+body: Keep a Claude-history snapshot readable after a timestamp-only change when its captured prefix still
+  matches, and reuse that validation while its file metadata is unchanged. The checks retain rewrite and
+  truncation protections; they do not make concurrent rewrites and growth an atomic snapshot.
+time: '2026-12-10T07:08:30Z'
+custom:
+  Issue: pr8602
