@@ -27,6 +27,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -188,6 +189,14 @@ func descriptionAct(holder map[string]any) bool {
 	return field == "description"
 }
 
+// nameTreeTarget is a reference target that names a node of the node-model kinds and is not gone,
+// the one member whose name the read gives a tree (nameTreeKinds, referenceTargetNameTrees): every
+// other member's name is cut from a text no tree is read of.
+func nameTreeTarget(holder map[string]any) bool {
+	gone, _ := holder["gone"].(bool)
+	return !gone && slices.Contains(nameTreeKinds, memberString(holder, "kind"))
+}
+
 // storedTextRegistry is every stored text an answer of this API can carry, with the two entries
 // the registry's own check adds
 // (TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader, its last step): the name
@@ -272,6 +281,31 @@ var storedTextRegistry = []storedTextField{
 	// A search hit's snippet and a related read's.
 	{model.SearchResult{}, "Snippet", treeSibling, kindMode, "the search reads", nil},
 	{model.WriteSuggestion{}, "Snippet", treeSibling, kindMode, "the related reads", nil},
+	// The node-model kinds, each text read in the latest mode: a constraint's five texts, a going
+	// run's words, a lens's verdict, its findings' texts, its kind's words and its risks' three
+	// texts, the same texts on the answers of their writes and of a pre-mortem's conversion, and a
+	// lens kind's words and its sources' standard and reference. A reference target's name is read
+	// in the mode of its member's kind, and only where it names a node of those kinds
+	// (nameTreeTarget).
+	{constraintRead{}, "Standard", treeSibling, nil, "the constraints read and its write", nil},
+	{constraintRead{}, "Reference", treeSibling, nil, "the constraints read and its write", nil},
+	{constraintRead{}, "Measurement", treeSibling, nil, "the constraints read and its write", nil},
+	{constraintRead{}, "Value", treeSibling, nil, "the constraints read and its write", nil},
+	{constraintRead{}, "TakenWhere", treeSibling, nil, "the constraints read and its write", nil},
+	{goingRequest{}, "Words", treeSibling, nil, "the going requests' writes", nil},
+	{lensRead{}, "Verdict", treeSibling, nil, "GET /api/v1/lenses", nil},
+	{lensFindingRead{}, "Text", treeSibling, nil, "GET /api/v1/lenses", nil},
+	{lensReadKind{}, "Words", treeSibling, nil, "GET /api/v1/lenses", nil},
+	{riskTexts{}, "Heading", treeSibling, nil, "GET /api/v1/lenses, the risk write and the pre-mortem conversion", nil},
+	{riskTexts{}, "EarlyWarning", treeSibling, nil, "GET /api/v1/lenses, the risk write and the pre-mortem conversion", nil},
+	{riskTexts{}, "Prevention", treeSibling, nil, "GET /api/v1/lenses, the risk write and the pre-mortem conversion", nil},
+	{lensInvoked{}, "Verdict", treeSibling, nil, "the lens write", nil},
+	{lensFinding{}, "Text", treeSibling, nil, "the lens and finding writes", nil},
+	{PremortemLens{}, "Verdict", treeSibling, nil, "the pre-mortem conversion", nil},
+	{lensKindRead{}, "Words", treeSibling, nil, "the block schema reads", nil},
+	{lensKindSourceRead{}, "Standard", treeSibling, nil, "the block schema reads", nil},
+	{lensKindSourceRead{}, "Reference", treeSibling, nil, "the block schema reads", nil},
+	{model.ReferenceTarget{}, "Name", treeSibling, kindMode, "the reference targets reads", nameTreeTarget},
 	// Each stored text an event's payload carries, whose trees ride in the envelope, each read in
 	// the mode that payload's reader names for it (eventPayloadTexts).
 	{model.Event{}, "Payload", treeEventEnvelope, nil, "the event logs", nil},
@@ -575,6 +609,17 @@ var storedTextReads = map[string]storedTextRead{
 	// the other direction, the items the document cites, whose rows carry none.
 	"GET /api/v2/artifacts/{id}/references": {also: []string{"/api/v2/artifacts/$spec/references"},
 		why: "the drive reads direction=out, whose rows are cited items and carry no excerpt"},
+	// The lenses the seed writes stand on the spec, and the drive reads the lenses on the issue,
+	// which holds none. The read answers a lens whole only where on names the lens itself, so
+	// each of the two is read too: the trade-off with its finding and the pre-mortem with its risk.
+	"GET /api/v1/lenses": {also: []string{"/api/v1/lenses?on=$specRef", "/api/v1/lenses?on=$lensRef", "/api/v1/lenses?on=$premortemRef"},
+		why: "the drive reads the lenses on the issue, and the seed's stand on the spec"},
+	// A reference target's name carries a tree only where it names a node of the node-model kinds
+	// (nameTreeKinds), and the drive names an issue and a document.
+	"GET /api/v1/reference-targets": {also: []string{"/api/v1/reference-targets?ref=$lensRef&ref=$riskRef&ref=$constraintRef"},
+		why: "the drive names an issue and a document, whose names carry no tree"},
+	"GET /api/v2/reference-targets": {also: []string{"/api/v2/reference-targets?ref=$lensRef&ref=$riskRef&ref=$constraintRef"},
+		why: "the drive names an issue and a document, whose names carry no tree"},
 }
 
 // routeNamed is the route of the table that name spells ("<METHOD> <pattern>", as this file keys
@@ -1756,6 +1801,39 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 
 	w.seedRelatedQuestions(t, write)
 	w.publishPersonWords(t)
+
+	// The node-model kinds, each holding markdown in every text it carries, as the tree tests of
+	// their own routes write them (writeNodeModelNodes): a lens on the spec with its verdict and a
+	// finding, a pre-mortem on it that the lens triggered, so the two stand in one chain, with a
+	// risk under it, and the issue's two constraints, a standard with its reference and a
+	// measurement with its value and where it was taken. The lens read, the constraints read and
+	// the reference targets reads answer them.
+	spec := "dispatch://" + issue + "/spec"
+	lens := decodeBody[lensInvoked](t, write("a lens on the spec, with its verdict and a finding", http.MethodPost,
+		"/api/v1/issues/"+issue+"/lenses", map[string]any{
+			"on": spec, "kind": "trade-off", "verdict": "Keep **one** region.",
+			"findings": []string{"A second region *doubles* the cost."},
+		}, http.StatusCreated))
+	premortem := decodeBody[lensInvoked](t, write("a pre-mortem on the spec", http.MethodPost,
+		"/api/v1/issues/"+issue+"/lenses", map[string]any{
+			"on": spec, "kind": graphstore.LensKindPreMortem, "verdict": "The *migration* is the risk.",
+			"triggered_by": lens.Address,
+		}, http.StatusCreated))
+	risk := decodeBody[riskWritten](t, write("a risk under the pre-mortem", http.MethodPost,
+		"/api/v1/issues/"+issue+"/risks", map[string]any{
+			"lens": premortem.Address, "heading": "The **migration** locks the table.",
+			"early_warning": "Writes *queue*.", "prevention": "Build the index *concurrently*.",
+		}, http.StatusCreated))
+	standard := decodeBody[constraintRead](t, write("a constraint that is a standard", http.MethodPost,
+		"/api/v1/issues/"+issue+"/constraints",
+		map[string]any{"standard": "RFC **9110**", "reference": "section *9.2.2*"}, http.StatusCreated))
+	write("a constraint that is a measurement", http.MethodPost, "/api/v1/issues/"+issue+"/constraints",
+		map[string]any{"measurement": "p99 *write* latency", "value": "**41** ms", "taken_where": "staging, in *one* run"},
+		http.StatusCreated)
+	w.values["lensRef"] = url.QueryEscape(lens.Address)
+	w.values["premortemRef"] = url.QueryEscape(premortem.Address)
+	w.values["riskRef"] = url.QueryEscape(risk.Address)
+	w.values["constraintRef"] = url.QueryEscape(standard.Address)
 
 	// The issue, Inbox and replies reads answer the primary document's gate approval.
 	// Review after the rewrites, so its reason belongs to the latest spec version.

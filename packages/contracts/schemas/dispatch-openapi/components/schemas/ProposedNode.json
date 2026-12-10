@@ -3,7 +3,7 @@
     "excerpt": {
       "anyOf": [
         {
-          "$ref": "#/components/schemas/GraphExcerptWithTrees"
+          "$ref": "#/components/schemas/GraphExcerpt"
         },
         {
           "type": "null"

@@ -1,6 +1,6 @@
 import type {
   GraphEdgeWithTrees,
-  GraphExcerptWithTrees,
+  GraphExcerpt,
   GraphNode,
   IssueReferences,
   ReferenceLink,
@@ -12,17 +12,11 @@ import type {
  * document lists built on it.
  */
 
-/** An edge's excerpt without the tree a dashboard read carries: the excerpt the route table holds
- *  (`GraphExcerptWithTrees`) less its `text_tree`. It is declared here because the route table names
- *  no plain excerpt: the server's edge read declares the edge's own fields rather than embedding
- *  model.GraphEdge, and the proposed read answers its excerpts in the same tree shape, so the
- *  document's reflector never reaches model.GraphExcerpt. A `GraphExcerptWithTrees` is a
- *  `GraphExcerpt` wherever one is wanted. */
-export type GraphExcerpt = Omit<GraphExcerptWithTrees, "text_tree">;
-
-/** One edge of the reference graph without the tree a dashboard read carries: the edge the route
- *  table holds (`GraphEdgeWithTrees`) with its excerpt back to the plain `GraphExcerpt`. A
- *  `GraphEdgeWithTrees` is a `GraphEdge` wherever one is wanted. */
+/** One edge of the reference graph: the edge the route table holds (`GraphEdgeWithTrees`) with
+ *  its excerpt typed as `GraphExcerpt`, which the document declares because the proposed node's
+ *  excerpt (`ProposedNode.excerpt`) is published under it. That excerpt carries an optional
+ *  `text_tree`, as `GraphExcerptWithTrees` does, so a `GraphEdgeWithTrees` is a `GraphEdge`
+ *  wherever one is wanted. */
 export type GraphEdge = Omit<GraphEdgeWithTrees, "excerpt"> & { readonly excerpt?: GraphExcerpt };
 
 // GraphEdgeKind is an edge's kind: one of the structural kinds (Go's model.GraphEdgeKinds, the

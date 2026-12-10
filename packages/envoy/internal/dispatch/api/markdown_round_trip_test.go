@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -61,7 +62,7 @@ func TestMarkdownRoundTripAnswersWhatTheStoreWouldHold(t *testing.T) {
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
 	const seedText = "The seed.\n"
@@ -895,7 +896,7 @@ func TestMarkdownRoundTripWithoutNewDocumentAnswersAReplacementOverARepeatedBloc
 	}
 	repeated.Children[1].Attrs.BlockID = pmdoc.Some("c1")
 	peer := connectBrowserPeer(t, documentService, artifactID)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		tree.Children = repeated.Children
 		return nil
@@ -958,7 +959,7 @@ func TestMarkdownRoundTripWithoutNewDocumentAnswersTheRenderingOfAnElementThisBu
 	if err != nil {
 		t.Fatalf("stage a typed block this build reads and may not create: %v", err)
 	}
-	t.Cleanup(restore)
+	testcleanup.Add(t, restore)
 	handler, database, broken := newBrokenTestServer(t)
 	issue := createArtifactIssue(t, handler)
 	const kept = "before\n\n:::staged{#staged-1}\nBody.\n:::\n"

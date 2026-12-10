@@ -829,8 +829,8 @@ func TestTransportPathLeavesTheCallersStopAnError(t *testing.T) {
 				return deadlineOnceWritten(t, started, 2*time.Second)
 			},
 			stop: func(t *testing.T, err error) {
-				if got := stopBound(t, err); got > 2 {
-					t.Errorf("gh was stopped by a bound of %d s, want the caller's deadline of 2 s", got)
+				if got := stopBound(t, err); got > 2*time.Second {
+					t.Errorf("gh was stopped by a bound of %s, want the caller's deadline of 2 s", spoken(got))
 				}
 			},
 		},
@@ -944,8 +944,8 @@ func TestTransportBoundRefusesAGhThatHeardGitHub(t *testing.T) {
 	if err == nil {
 		t.Fatalf("read %q, want the call refused", visibility)
 	}
-	if got := stopBound(t, err); got > 1 {
-		t.Errorf("gh was stopped by a bound of %d s, want the guard's own 1 s", got)
+	if got := stopBound(t, err); got > ghReadBound {
+		t.Errorf("gh was stopped by a bound of %s, want the guard's own %s", spoken(got), spoken(ghReadBound))
 	}
 	if _, graphql, curl, git := rig.runs(t); curl != 0 || graphql != 0 || git != 0 {
 		t.Errorf("curl ran %d times, GraphQL %d and git %d, want none", curl, graphql, git)

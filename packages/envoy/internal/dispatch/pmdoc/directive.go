@@ -585,18 +585,25 @@ func paragraphDirectiveReason(lines *gmtext.Segments, source []byte, firstLine i
 			start = lines.At(index - 1).Stop
 		}
 		read := string(bytes.TrimLeftFunc(bytes.TrimSuffix(source[start:segment.Stop], []byte("\n")), jsWhitespace))
-		switch {
-		case read == ":::" || paragraphTypedOpening.MatchString(read):
-			// Text to that parser.
-		case strings.HasPrefix(read, ":::"):
-			return malformedDirectiveReason, true
-		default:
-			if reason, ok := unsupportedDirectiveReason(read); ok {
-				return reason, true
-			}
+		if reason, ok := browserLineReason(read); ok {
+			return reason, true
 		}
 	}
 	return "", false
+}
+
+// browserLineReason is the browser editor's parser's refusal of a paragraph line, read, as that
+// parser reads it, with the whitespace it opens with trimmed: it reads `:::` alone and a
+// three-colon typed block opening as text, and refuses any other line opening with three colons,
+// a four-colon opening a block would open with included, and a leaf or text directive.
+func browserLineReason(read string) (string, bool) {
+	switch {
+	case read == ":::" || paragraphTypedOpening.MatchString(read):
+		return "", false
+	case strings.HasPrefix(read, ":::"):
+		return malformedDirectiveReason, true
+	}
+	return unsupportedDirectiveReason(read)
 }
 
 // jsWhitespace reports whether JavaScript's String.prototype.trim / trimStart takes char off: the

@@ -101,6 +101,13 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(handoffRead{}):          "Handoff",
 	reflect.TypeOf(issueReferencesRead{}):  "IssueReferences",
 	reflect.TypeOf(referenceLinkRead{}):    "ReferenceLink",
+	// The proposed node's excerpt keeps the plain name rather than the edge's
+	// GraphExcerptWithTrees: GraphExcerpt is the schema ProposedNode.excerpt was published under
+	// before it carried a tree, so a client of the older document still finds that schema with
+	// every field it read, and the tree is one added optional field. The name is free because
+	// model.GraphExcerpt is reached as no schema of its own: each shape of the route table that
+	// carries it embeds it, which flattens it (graphExcerptRead).
+	reflect.TypeOf(proposedExcerptRead{}): "GraphExcerpt",
 
 	// The reads whose shape replaced the model's own in every route that answers it, which take
 	// that model's published name: each of these is the body or the row a read answers, with the
