@@ -147,7 +147,9 @@ export interface UserTurnWithdrawals {
   stopAnswerDue(key: string): StopAnswerDue | undefined;
   /** Posts on the attempt the Stop's error reply, which says a Stop withdrew the Send before it
    *  reached the session, and resolves once Dispatch holds it, a post Dispatch made and gave no
-   *  copy of its answer for among them. Its caller holds the attempt's owner. */
+   *  copy of its answer for among them. Its caller holds the attempt's owner. `delivery` names the
+   *  attempt the reply answers; a recovery pass that holds no answer of Dispatch's naming the
+   *  stored body gives it an empty body (`recoveryStep`), so the reply reads only its target. */
   answer(delivery: DispatchDelivery): Promise<void>;
   /** Records that Dispatch holds the outcome of the attempt `key` names, so that no answer of its
    *  withdrawal is owed from then on. */
@@ -349,6 +351,21 @@ function isNoAcceptance(error: unknown): boolean {
   );
 }
 
+/** Whether Dispatch itself refused an accept as stale (`ACCEPT_STALE`): the attempt is the
+ *  message's latest, a person asked for it, it did not fail, and no attempt of the message is
+ *  accepted, but it was asked for more than a minute ago. Dispatch answers an acceptance this
+ *  session already holds before it judges the minute, and no later accept of the attempt can
+ *  commit, so the refusal proves no session ever holds the attempt accepted. Every other final
+ *  refusal names another owner, a settled outcome or a message this session may not take. */
+function isStaleRefusal(error: unknown): boolean {
+  return (
+    error instanceof DispatchServiceError &&
+    error.fromDispatch &&
+    error.status === 409 &&
+    error.code === "ACCEPT_STALE"
+  );
+}
+
 /**
  * The owner of each attempt of a person's Send or Aside in this process, by attempt key
  * (`handledAttemptKey`): the actions queued on the attempt, the one running first. Every path that
@@ -498,7 +515,12 @@ type AttemptRecovery =
    *  reservation is retired, or `retireFailure` says why it could not be: the refusal stays final
    *  either way, so a frame keeps its card, or settles as withdrawn where a Stop withdrew the
    *  attempt, and a pass reports the failure. */
-  | { readonly outcome: "retired"; readonly error: unknown; readonly retireFailure?: unknown };
+  | { readonly outcome: "retired"; readonly error: unknown; readonly retireFailure?: unknown }
+  /** Dispatch refused the unaccepted path's accept of an attempt a Stop withdrew as stale
+   *  (`ACCEPT_STALE`, `isStaleRefusal`). The reservation stays: Dispatch shows the Send as it last
+   *  did, and the caller posts the Stop's error reply once the withdrawal's answer is owed
+   *  (`refuseStaleWithdrawal`). */
+  | { readonly outcome: "stale-withdrawal" };
 
 /**
  * The recovery of one reserved attempt, which both a frame of it (`recoveredUserTurn`) and a
@@ -515,8 +537,11 @@ type AttemptRecovery =
  * a frame of it makes that accept directly, and so does a pass for one whose withdrawal's answer
  * is owed, which asks Dispatch nothing else of it. A final refusal of either request retires the
  * reservation, and a final refusal of the accept also settles the path; a failure to retire
- * leaves the refusal final. Any other failure throws, leaving the reservation to the next frame
- * or pass.
+ * leaves the refusal final. The one exception is the accept's stale refusal of an attempt a Stop
+ * withdrew (`withdrawn`), which settles the path and keeps the reservation (`stale-withdrawal`):
+ * Dispatch judges an accept stale only once it found no acceptance of the attempt, and no later
+ * accept of it can commit, so no answer of the Stop's reaches Dispatch unless this session posts
+ * it. Any other failure throws, leaving the reservation to the next frame or pass.
  * `beforeFirstSend` is a frame's recipient check, run before each request's first POST.
  */
 async function recoverAttempt(
@@ -528,6 +553,8 @@ async function recoverAttempt(
     readonly attempt: number;
     readonly actorId: string;
     readonly beforeFirstSend?: () => void;
+    /** Whether a Stop withdrew the attempt, read when Dispatch refuses its accept. */
+    readonly withdrawn: () => boolean;
   }
 ): Promise<AttemptRecovery> {
   const { client, key, messageId, attempt, beforeFirstSend } = request;
@@ -555,6 +582,7 @@ async function recoverAttempt(
     // Never unwrap a keyed-write error: even a token refusal can follow a possible commit.
     if (writeOutcomeUnknown(error) || !isFinalUserTurnRefusal(error, "accept")) throw error;
     unacceptedPathsTaken.add(key);
+    if (isStaleRefusal(error) && request.withdrawn()) return { outcome: "stale-withdrawal" };
     return retiredAfter(reservations, key, error);
   }
 }
@@ -613,10 +641,12 @@ export async function recoverOnAttempt(
  *  directly. An attempt a Stop withdrew is never handed to the host, also where Dispatch finds no
  *  acceptance of it and the unaccepted path's accept answers. One whose withdrawal's answer is
  *  owed (`stopAnswerOwed`) is finished (`finishWithdrawal`), from the unaccepted path's accept
- *  where Dispatch holds no acceptance of it or that path is settled. One whose answer is not owed
- *  yet waits for a later step. Only a final refusal, of the recovery or of the unaccepted path's
- *  accept, retires a reservation; configuration, persistence, confirmation and handoff failures
- *  leave it recoverable. Every failure of a step goes to `warn`. */
+ *  where Dispatch holds no acceptance of it or that path is settled, and refused with the Stop's
+ *  error reply where Dispatch refuses that accept as stale (`refuseStaleWithdrawal`). One whose
+ *  answer is not owed yet waits for a later step. Only a final refusal, of the recovery or of the
+ *  unaccepted path's accept, retires a reservation, but for that stale refusal of a withdrawn
+ *  attempt; configuration, persistence, confirmation and handoff failures leave it recoverable.
+ *  Every failure of a step goes to `warn`. */
 export async function recoverReservations(options: {
   readonly state: UserTurnReservations;
   readonly dispatch: () => Promise<DispatchClient | undefined>;
@@ -671,6 +701,21 @@ async function finishWithdrawal(
   await withdrawals.answered(key);
 }
 
+/** Finishes the withdrawal of the attempt `key` names whose unaccepted path's accept Dispatch
+ *  refused as stale (`stale-withdrawal`), once its Stop answer is owed (`stopAnswerOwed`): no
+ *  session holds the attempt accepted and none can, and Dispatch never recorded the Stop's
+ *  answer, so the Stop's error reply goes out on `delivery`, and no answer is owed after it. A
+ *  reply that cannot be posted rejects and leaves the reservation to the next frame or pass. Its
+ *  caller holds the attempt's owner. */
+async function refuseStaleWithdrawal(
+  withdrawals: UserTurnWithdrawals,
+  key: string,
+  delivery: DispatchDelivery
+): Promise<void> {
+  await withdrawals.answer(delivery);
+  await withdrawals.answered(key);
+}
+
 /** One attempt's step of a recovery pass (`recoverReservations`), holding the attempt. It never
  *  rejects: a failure goes to `warn`. */
 async function recoveryStep(
@@ -707,9 +752,36 @@ async function recoveryStep(
     const client = await dispatch();
     if (client === undefined) return;
     const asked = withdrawals?.now();
-    const recovery = await recoverAttempt(state, { client, key, messageId, attempt, actorId });
+    const recovery = await recoverAttempt(state, {
+      client,
+      key,
+      messageId,
+      attempt,
+      actorId,
+      withdrawn,
+    });
     if (recovery.outcome === "retired") {
       if (recovery.retireFailure !== undefined) options.warn(messageId, recovery.retireFailure);
+      return;
+    }
+    if (recovery.outcome === "stale-withdrawal") {
+      if (
+        asked !== undefined &&
+        withdrawals !== undefined &&
+        stopAnswerOwed(withdrawals.stopAnswerDue(key), asked)
+      ) {
+        // The pass holds no frame of the attempt, and Dispatch's refusal names neither the
+        // message's stored body nor the attempt's mode. A reply reads neither, only the attempt it
+        // answers (`messageReplyTarget`), so the body is empty and the mode is a Send's.
+        const delivery = messageDelivery({
+          id: messageId,
+          attempt,
+          mode: "steer",
+          issueKey: null,
+          body: "",
+        });
+        await refuseStaleWithdrawal(withdrawals, key, delivery);
+      }
       return;
     }
     const { answer } = recovery;
@@ -810,8 +882,9 @@ export function acceptUserTurn(
  *  reservation keeps its card, as any such frame does. The host's record of its Stops'
  *  withdrawals is read before a fresh accept and again once Dispatch answered: a frame of an
  *  attempt a Stop withdrew makes no fresh accept and keeps no card, and one whose withdrawal's
- *  answer was owed when its request started finishes it (`finishWithdrawal`) before the host
- *  reads the withdrawal again. */
+ *  answer was owed when its request started finishes it (`finishWithdrawal`), or refuses it where
+ *  Dispatch refused the unaccepted path's accept as stale (`refuseStaleWithdrawal`), before the
+ *  host reads the withdrawal again. */
 async function frameAccept(
   options: UserTurnAcceptOptions,
   delivery: DispatchDelivery,
@@ -833,7 +906,7 @@ async function frameAccept(
         new Error("another frame of this attempt holds its handoff")
       );
     }
-    accepted = await recoveredUserTurn(options, delivery, key, alreadyHandled);
+    accepted = await recoveredUserTurn(options, delivery, key, alreadyHandled, asked);
   } else if (withdrawn()) {
     return "withdrawn";
   } else if (alreadyHandled) {
@@ -929,13 +1002,16 @@ async function freshUserTurn(
  * A frame of an attempt this session holds a reservation of: it runs `recoverAttempt`, including
  * the ordinary accept after `RECOVER_NO_ACCEPTANCE`. An attempt whose handled marker the bounded
  * history dropped is recorded again first. Anything short of an answer or a final refusal leaves
- * the frame unresolved.
+ * the frame unresolved. A stale refusal of a withdrawn attempt's accept (`stale-withdrawal`)
+ * answers undefined, after the Stop's error reply on the frame's delivery where the withdrawal's
+ * answer was owed at `asked`, the host's clock when the frame's request started.
  */
 async function recoveredUserTurn(
   options: UserTurnAcceptOptions,
   delivery: DispatchDelivery,
   key: string,
-  alreadyHandled: boolean
+  alreadyHandled: boolean,
+  asked: number | undefined
 ): Promise<AcceptedUserTurnDelivery | undefined> {
   if (!alreadyHandled) await options.handle(key, delivery);
   let recovery: AttemptRecovery;
@@ -951,6 +1027,7 @@ async function recoveredUserTurn(
       attempt: delivery.attempt,
       actorId: options.actorId,
       beforeFirstSend: options.checkRecipient,
+      withdrawn: () => isWithdrawn(options.withdrawals, key),
     });
   } catch (error) {
     return unresolved(options, delivery, error);
@@ -959,6 +1036,21 @@ async function recoveredUserTurn(
     case "retired":
       warnUnaccepted(options, delivery, recovery.retireFailure ?? recovery.error);
       return undefined;
+    case "stale-withdrawal": {
+      const { withdrawals } = options;
+      if (
+        withdrawals !== undefined &&
+        asked !== undefined &&
+        stopAnswerOwed(withdrawals.stopAnswerDue(key), asked)
+      ) {
+        try {
+          await refuseStaleWithdrawal(withdrawals, key, delivery);
+        } catch (error) {
+          return unresolved(options, delivery, error);
+        }
+      }
+      return undefined;
+    }
     case "recovered":
     case "unaccepted": {
       const accepted = await answeredTurn(options, delivery, key, recovery.answer);

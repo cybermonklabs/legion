@@ -9,6 +9,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { actOnAttempt, stopAnswerOwed } from "@legion/pi-shared/accept-user-turn"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { inboxUserUUID } from "../src/legion-inbox"
 import { STATE_FILE_MAX_AGE_MS } from "../src/session-state"
 import {
   HANDLED_ATTEMPTS_MAX,
@@ -383,6 +384,95 @@ test("an observer record that cannot persist posts no receipt and a later owned 
   })
   expect(posts).toBe(1)
   expect(userTurnState(file, await readUserTurnState(file)).receiptConfirmed(key)).toBe(true)
+})
+
+/** A turn file holding two restored plain reservations, one of a message the bridge wrote and
+ *  one of a message it did not, beside a reserved command and a reserved withdrawal, which
+ *  native evidence never settles. */
+const restoredWithCommandAndWithdrawal = {
+  handled: ["written-message#1", "absent-message#1", "command#1", "withdrawn#1"],
+  commands: [["command#1", "queued"]] as [string, "queued"][],
+  rows: [],
+  receipt_states: [
+    ["written-message#1", "reserved"],
+    ["absent-message#1", "reserved"],
+    ["command#1", "reserved"],
+    ["withdrawn#1", "reserved"],
+  ] as [string, "reserved"][],
+  withdrawn: [["withdrawn#1", ""]] as [string, string][],
+}
+
+// The restore's read of the transcript failed, which proves neither way: only the restored plain
+// reservations wait, unknown. A read made again that fails changes nothing. The next that succeeds
+// is shared by the reads that overlap it, counts the written message's reservation written and the
+// other one unwritten, and leaves no read owed.
+test("a failed restore read leaves only restored plain reservations unknown until a later read succeeds, and overlapping reads share it", async () => {
+  const file = userTurnStateFile(commandState(), "unread-native")
+  let reads = 0
+  let failing = true
+  const rows = Promise.withResolvers<ReadonlySet<string>>()
+  const state = userTurnState(file, restoredWithCommandAndWithdrawal, undefined, {
+    read: async () => {
+      reads++
+      if (failing) throw new Error("the transcript could not be read")
+      return await rows.promise
+    },
+  })
+  let reading: Promise<void> | undefined
+  try {
+    expect(state.nativeUnknown("written-message#1")).toBe(true)
+    expect(state.nativeUnknown("absent-message#1")).toBe(true)
+    expect(state.nativeUnknown("command#1")).toBe(false)
+    expect(state.nativeUnknown("withdrawn#1")).toBe(false)
+    await expect(state.readNativeWrites()).rejects.toThrow("the transcript could not be read")
+    expect(state.nativeUnknown("written-message#1")).toBe(true)
+    expect(state.nativeWritten("written-message#1")).toBe(false)
+
+    failing = false
+    reading = state.readNativeWrites()
+    expect(state.readNativeWrites()).toBe(reading)
+    rows.resolve(new Set([inboxUserUUID("written-message")]))
+    await reading
+    expect(reads).toBe(2)
+    expect(state.nativeUnknown("written-message#1")).toBe(false)
+    expect(state.nativeWritten("written-message#1")).toBe(true)
+    expect(state.nativeUnknown("absent-message#1")).toBe(false)
+    expect(state.nativeWritten("absent-message#1")).toBe(false)
+    expect(state.readNativeWrites()).toBeUndefined()
+    // Message-level evidence stays in memory; the next file write keeps the saved reservation.
+    await state.handle("other#1")
+    expect((await readUserTurnState(file)).receipt_states).toContainEqual([
+      "written-message#1",
+      "reserved",
+    ])
+  } finally {
+    rows.resolve(new Set())
+    await reading
+  }
+})
+
+// A user row Claude Code appends under the bridge's tag of a restored reservation's message counts
+// that reservation written at once, also one whose write the failed restore read left unknown,
+// and leaves a withdrawn attempt and an unrelated row alone.
+test("a live user row under a restored reservation's tag counts it written at once, and leaves a withdrawal alone", () => {
+  const state = userTurnState(
+    userTurnStateFile(commandState(), "live-native"),
+    restoredWithCommandAndWithdrawal,
+    undefined,
+    {
+      read: async () => {
+        throw new Error("the transcript could not be read")
+      },
+    },
+  )
+  state.nativeRow(inboxUserUUID("another-message"))
+  expect(state.nativeUnknown("written-message#1")).toBe(true)
+  state.nativeRow(inboxUserUUID("written-message"))
+  expect(state.nativeWritten("written-message#1")).toBe(true)
+  expect(state.nativeUnknown("written-message#1")).toBe(false)
+  expect(state.nativeUnknown("absent-message#1")).toBe(true)
+  state.nativeRow(inboxUserUUID("withdrawn"))
+  expect(state.nativeWritten("withdrawn#1")).toBe(false)
 })
 
 test("unresolved command replies survive the settled-history bound", async () => {

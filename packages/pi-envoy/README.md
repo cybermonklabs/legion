@@ -326,6 +326,7 @@ Its answer supplies the turn, or the card on a final refusal, unless a Stop with
 A withdrawn Send reaches neither Pi nor card.
 The accepted answer finishes its withdrawal when the answer is owed, also for an attempt Dispatch never accepted before recovery.
 A final refusal retires its reservation without a card.
+The one exception is the unaccepted path's accept returning `ACCEPT_STALE` for a saved withdrawn attempt: Dispatch judges an accept stale only where no session holds the attempt accepted, and no later accept can commit, so Pi keeps the reservation until the owed Stop error reply posts and confirms.
 After that accept settles, this process asks the recovery route about that attempt no more, and confirms its native write directly.
 Another accepted attempt of the message (`ACCEPT_ALREADY_ACCEPTED`) retires the reservation.
 A definite token-check refusal, or a local failure before the first POST, can keep its card without giving a later frame recovery authority.

@@ -3904,117 +3904,132 @@ describe("the live view's stop", () => {
   // holds the attempt accepted. The recovery takes the unaccepted path's ordinary accept, which is
   // this session's own and so idempotent with the dead process's: Dispatch answers it accepted, and
   // the Stop's error reply follows, once. The late commit leaves that stored reply final, so the
-  // Send is not left accepted with no word. Where Dispatch refuses that accept for good, the
-  // attempt was never accepted and never will be, and nothing is posted. Neither hands the Send to
-  // Oh My Pi or shows a card.
+  // Send is not left accepted with no word. Where Dispatch refuses that accept because another
+  // attempt of the message holds it (`ACCEPT_ALREADY_ACCEPTED`), that attempt is the Send's, and
+  // nothing is posted on this one. Where it refuses the accept as stale (`ACCEPT_STALE`), no
+  // session holds the attempt accepted or ever can, and Dispatch shows the Send as it last did: the
+  // Stop's error reply is posted once. None hands the Send to Oh My Pi or shows a card.
+  async function openAcceptWithdrawalAfterRestart(
+    dispatchWill: "accepts" | "refuses" | "refuses as stale",
+    after: "a frame and a heartbeat" | "a heartbeat alone"
+  ): Promise<void> {
+    const accepting = Promise.withResolvers<void>();
+    const died = Promise.withResolvers<void>();
+    const slug = `stop-restart-unaccepted-${dispatchWill === "refuses as stale" ? "stale" : dispatchWill}-${after === "a heartbeat alone" ? "heartbeat" : "frame"}`;
+    const first = await bootStop(slug, {
+      abort: () => undefined,
+      accept: async () => {
+        accepting.resolve();
+        await died.promise;
+        // No answer of the accept reaches the process, which dies with it open: this one
+        // (Dispatch's ambiguous 404) settles nothing of it.
+        return { status: 404 };
+      },
+    });
+    const inbox = `_INBOX.${slug}`;
+    await watch();
+    await first.emit("agent_start");
+    const turn = running();
+    first.agent.push(directDispatchEnvelope("steer", slug), inbox);
+    try {
+      await settled("the Send's accept to reach Dispatch", accepting.promise);
+      await interrupt(turn, "stop-reply");
+      await first.emit("agent_end");
+      expect(answers("stop-reply")).toEqual([stoppedWith([DIRECT_MESSAGE_ID])]);
+      expect(JSON.parse(readFileSync(sendRecord(), "utf8")).state).toBe("withdrawn");
+    } finally {
+      died.resolve();
+    }
+    await until("the withdrawn Send's frame to settle", () =>
+      relayAnswers(inbox).includes("done")
+    );
+    expect(first.replies).toEqual([]);
+
+    // The process dies here: a restored session reads its entries and its records back.
+    /** Whether Dispatch holds the attempt accepted, by this session's accept or by the commit
+     *  of the dead process's. */
+    let acceptedAtDispatch = false;
+    let written = false;
+    let replies = () => 0;
+    const restored = await bootDirectSession(`${slug}-restored`, {
+      entries: first.context.sessionManager.getEntries(),
+      sendUserInput: async () => ({ handled: "prompt" }),
+      accept: () => {
+        if (dispatchWill === "refuses") return { code: "ACCEPT_ALREADY_ACCEPTED", status: 409 };
+        if (dispatchWill === "refuses as stale") return { code: "ACCEPT_STALE", status: 409 };
+        acceptedAtDispatch = true;
+        return { accepted: true, writeReceipt: "pending" };
+      },
+      dispatch: (url, init) => {
+        if (url.pathname.endsWith("/written")) written = true;
+        else if (!url.pathname.endsWith("/recover")) return undefined;
+        if (!acceptedAtDispatch) {
+          return keyedLayer(
+            () => acceptResponse(1, { status: 409, code: "RECOVER_NO_ACCEPTANCE" }),
+            { judged: () => true }
+          )(url, init);
+        }
+        // Dispatch settles the attempt from the first reply it stores.
+        return keyedLayer(
+          () =>
+            Response.json({
+              ...storedAttempt(1, "steer"),
+              accepted_as: "user_turn",
+              body: DIRECT_MESSAGE_BODY,
+              write_receipt: "pending",
+              ...(replies() > 0 ? { answered: true } : {}),
+            }),
+          { judged: () => true }
+        )(url, init);
+      },
+    });
+    replies = () => restored.replies.length;
+    /** Every recovery of the withdrawal ends with its answer recorded as finished. */
+    const answered = () => JSON.parse(readFileSync(sendRecord(), "utf8")).answered === true;
+    const frameOf = async (pass: string): Promise<void> => {
+      const claim = `${inbox}.${pass}`;
+      restored.agent.push(directDispatchEnvelope("steer", `${slug}-${pass}`), claim);
+      await until(`the ${pass} frame to settle`, () =>
+        relayAnswers(claim).some((answer) => answer !== "received")
+      );
+    };
+    if (after === "a frame and a heartbeat") await frameOf("again");
+    await restored.heartbeat();
+    await until("the recovery of the withdrawal to end", answered);
+    // The recovery found no acceptance of the attempt and took its ordinary accept.
+    expect(restored.accepts.map(({ path }) => path)).toEqual([
+      `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
+    ]);
+    // The dead process's accept commits only now, where Dispatch takes it at all.
+    if (dispatchWill === "accepts") acceptedAtDispatch = true;
+    // A later frame of the attempt and a later heartbeat.
+    await frameOf("later");
+    await restored.heartbeat();
+    // No action holds the Send's attempt any more: each frame's step, each recovery and each
+    // reply on it is one action on the attempt's owner.
+    await actOnAttempt(handledAttemptKey(DIRECT_MESSAGE_ID, 1), () => undefined);
+    expect({ accepted: acceptedAtDispatch, replies: restored.replies }).toEqual({
+      accepted: dispatchWill === "accepts",
+      replies: dispatchWill === "refuses" ? [] : [stopWithdrewReply],
+    });
+    expect(restored.sends).toEqual([]);
+    expect(restored.fixture.userMessages).toEqual([]);
+    expect(restored.fixture.deliveries).toEqual([]);
+    expect(written).toBe(false);
+  }
+
   for (const dispatchWill of ["accepts", "refuses"] as const) {
     for (const after of ["a frame and a heartbeat", "a heartbeat alone"] as const) {
       test(`a Send a Stop withdrew whose stopped answer never reached Dispatch gets ${dispatchWill === "accepts" ? "the Stop's error reply once" : "no reply"} from ${after} after a restart when Dispatch finds no acceptance of it and ${dispatchWill === "accepts" ? "the dead process's accept commits after the recovery" : "refuses it for good"}, and never reaches Oh My Pi`, async () => {
-        const accepting = Promise.withResolvers<void>();
-        const died = Promise.withResolvers<void>();
-        const slug = `stop-restart-unaccepted-${dispatchWill}-${after === "a heartbeat alone" ? "heartbeat" : "frame"}`;
-        const first = await bootStop(slug, {
-          abort: () => undefined,
-          accept: async () => {
-            accepting.resolve();
-            await died.promise;
-            // No answer of the accept reaches the process, which dies with it open: this one
-            // (Dispatch's ambiguous 404) settles nothing of it.
-            return { status: 404 };
-          },
-        });
-        const inbox = `_INBOX.${slug}`;
-        await watch();
-        await first.emit("agent_start");
-        const turn = running();
-        first.agent.push(directDispatchEnvelope("steer", slug), inbox);
-        try {
-          await settled("the Send's accept to reach Dispatch", accepting.promise);
-          await interrupt(turn, "stop-reply");
-          await first.emit("agent_end");
-          expect(answers("stop-reply")).toEqual([stoppedWith([DIRECT_MESSAGE_ID])]);
-          expect(JSON.parse(readFileSync(sendRecord(), "utf8")).state).toBe("withdrawn");
-        } finally {
-          died.resolve();
-        }
-        await until("the withdrawn Send's frame to settle", () =>
-          relayAnswers(inbox).includes("done")
-        );
-        expect(first.replies).toEqual([]);
-
-        // The process dies here: a restored session reads its entries and its records back.
-        /** Whether Dispatch holds the attempt accepted, by this session's accept or by the commit
-         *  of the dead process's. */
-        let acceptedAtDispatch = false;
-        let written = false;
-        let replies = () => 0;
-        const restored = await bootDirectSession(`${slug}-restored`, {
-          entries: first.context.sessionManager.getEntries(),
-          sendUserInput: async () => ({ handled: "prompt" }),
-          accept: () => {
-            if (dispatchWill === "refuses") return { code: "ACCEPT_STALE", status: 409 };
-            acceptedAtDispatch = true;
-            return { accepted: true, writeReceipt: "pending" };
-          },
-          dispatch: (url, init) => {
-            if (url.pathname.endsWith("/written")) written = true;
-            else if (!url.pathname.endsWith("/recover")) return undefined;
-            if (!acceptedAtDispatch) {
-              return keyedLayer(
-                () => acceptResponse(1, { status: 409, code: "RECOVER_NO_ACCEPTANCE" }),
-                { judged: () => true }
-              )(url, init);
-            }
-            // Dispatch settles the attempt from the first reply it stores.
-            return keyedLayer(
-              () =>
-                Response.json({
-                  ...storedAttempt(1, "steer"),
-                  accepted_as: "user_turn",
-                  body: DIRECT_MESSAGE_BODY,
-                  write_receipt: "pending",
-                  ...(replies() > 0 ? { answered: true } : {}),
-                }),
-              { judged: () => true }
-            )(url, init);
-          },
-        });
-        replies = () => restored.replies.length;
-        /** Every recovery of the withdrawal ends with its answer recorded as finished. */
-        const answered = () => JSON.parse(readFileSync(sendRecord(), "utf8")).answered === true;
-        const frameOf = async (pass: string): Promise<void> => {
-          const claim = `${inbox}.${pass}`;
-          restored.agent.push(directDispatchEnvelope("steer", `${slug}-${pass}`), claim);
-          await until(`the ${pass} frame to settle`, () =>
-            relayAnswers(claim).some((answer) => answer !== "received")
-          );
-        };
-        if (after === "a frame and a heartbeat") await frameOf("again");
-        await restored.heartbeat();
-        await until("the recovery of the withdrawal to end", answered);
-        // The recovery found no acceptance of the attempt and took its ordinary accept.
-        expect(restored.accepts.map(({ path }) => path)).toEqual([
-          `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
-        ]);
-        // The dead process's accept commits only now, where Dispatch takes it at all.
-        if (dispatchWill === "accepts") acceptedAtDispatch = true;
-        // A later frame of the attempt and a later heartbeat.
-        await frameOf("later");
-        await restored.heartbeat();
-        // No action holds the Send's attempt any more: each frame's step, each recovery and each
-        // reply on it is one action on the attempt's owner.
-        await actOnAttempt(handledAttemptKey(DIRECT_MESSAGE_ID, 1), () => undefined);
-        expect({ accepted: acceptedAtDispatch, replies: restored.replies }).toEqual(
-          dispatchWill === "accepts"
-            ? { accepted: true, replies: [stopWithdrewReply] }
-            : { accepted: false, replies: [] }
-        );
-        expect(restored.sends).toEqual([]);
-        expect(restored.fixture.userMessages).toEqual([]);
-        expect(restored.fixture.deliveries).toEqual([]);
-        expect(written).toBe(false);
+        await openAcceptWithdrawalAfterRestart(dispatchWill, after);
       });
     }
+  }
+
+  for (const after of ["a frame and a heartbeat", "a heartbeat alone"] as const) {
+    test(`a Send a Stop withdrew whose stopped answer never reached Dispatch gets the Stop's error reply once from ${after} after a restart when Dispatch refuses the unaccepted path's accept as stale, and never reaches Oh My Pi`, async () => {
+      await openAcceptWithdrawalAfterRestart("refuses as stale", after);
+    });
   }
 
   // A Stop withdrew a Send whose accept was open, and its record is on disk; its stopped answer

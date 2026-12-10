@@ -23,6 +23,7 @@ import {
   UserTurnAcceptanceUnresolvedError,
   type UserTurnRefusal,
   type UserTurnReservations,
+  type UserTurnWithdrawals,
 } from "./accept-user-turn";
 
 const SESSION = "ses_pi";
@@ -1240,6 +1241,111 @@ test("a final refusal of that accept retires the reservation for good; any other
       final ? ["recover", "accept"] : ["recover", "accept", "recover", "accept"]
     );
     expect([...session.reserved]).toEqual(final ? [] : [session.key]);
+  }
+});
+
+/** A host's record of a Stop's withdrawal of attempt 1 of `message`, reserved in `reservations`,
+ *  whose answer is owed at once while `owed` says so and otherwise only after the Stop's window,
+ *  until a posted reply confirms the reservation. `calls` hears each reply it posts. */
+function withdrawalRecord(
+  message: string,
+  reservations: { readonly confirmed: readonly string[]; readonly state: UserTurnReservations },
+  calls: string[],
+  owed: () => boolean
+): UserTurnWithdrawals {
+  const key = `${message}#1`;
+  return {
+    withdrawn: (withdrawn) => withdrawn === key,
+    now: () => 0,
+    stopAnswerDue: (due) => {
+      if (due !== key || reservations.confirmed.includes(key)) return undefined;
+      return owed() ? { owed: "at-once" } : { owed: "after-window", recordedAt: 0 };
+    },
+    answer: async (delivery) => {
+      calls.push(`reply ${delivery.id}#${delivery.attempt}`);
+    },
+    answered: (answered) => reservations.state.confirmReceipt(answered),
+  };
+}
+
+// A Stop withdrew attempt 1 and its answer never reached Dispatch, which finds no acceptance of
+// the attempt. Dispatch refuses the unaccepted path's accept as stale (`ACCEPT_STALE`): no session
+// holds the attempt accepted or ever can, and Dispatch shows the Send as it last did. The
+// reservation stays, also while the withdrawal's answer is not owed yet, and once it is owed a
+// pass or a frame posts the Stop's error reply on the attempt, once, and confirms the
+// reservation. Dispatch's refusal for another attempt of the message (`ACCEPT_ALREADY_ACCEPTED`)
+// names another owner: it retires the reservation, and nothing is posted.
+test("a stale refusal of a withdrawn attempt's unaccepted-path accept keeps its reservation until the Stop's error reply posts, and a refusal naming another attempt retires it with no reply", async () => {
+  for (const entry of ["pass", "frame"] as const) {
+    for (const refusal of ["ACCEPT_STALE", "ACCEPT_ALREADY_ACCEPTED"] as const) {
+      const message = crypto.randomUUID();
+      const key = `${message}#1`;
+      const calls: string[] = [];
+      const warnings: unknown[] = [];
+      let owed = false;
+      const reservations = memoryReservations([key]);
+      const client = {
+        recoverMessageDelivery: async () => {
+          calls.push("recover");
+          throw noAcceptance();
+        },
+        acceptMessageDelivery: async () => {
+          calls.push("accept");
+          throw new DispatchServiceError(refusal, 409, "Dispatch refused the accept");
+        },
+      } as unknown as DispatchClient;
+      const withdrawals = withdrawalRecord(message, reservations, calls, () => owed);
+      const session = host({ dispatch: async () => client, handledAlready: [key] });
+      const run = (): Promise<unknown> =>
+        entry === "pass"
+          ? recoverReservations({
+              state: reservations.state,
+              commandRunning: () => false,
+              actorId: SESSION,
+              dispatch: async () => client,
+              recovery: { kind: "native-only" },
+              withdrawals,
+              warn: (_id, error) => {
+                warnings.push(error);
+              },
+            })
+          : acceptUserTurn({
+              ...session,
+              rendered: renderInbound(
+                personSends("frame words", { messageId: message }),
+                SESSION,
+                DIRECT
+              ),
+              canRecover: (reserved) => reservations.reserved.has(reserved),
+              receiptConfirmed: (confirmed) => reservations.confirmed.includes(confirmed),
+              retireReservation: reservations.state.retireReservation,
+              reservations: reservations.state,
+              withdrawals,
+            });
+      const stale = refusal === "ACCEPT_STALE";
+
+      const before = await run();
+      expect(calls).toEqual(["recover", "accept"]);
+      expect([...reservations.reserved]).toEqual(stale ? [key] : []);
+      expect(reservations.retired).toEqual(stale ? [] : [key]);
+      if (entry === "frame") expect(before).toBe("withdrawn");
+
+      owed = true;
+      await run();
+      expect(calls).toEqual(
+        stale ? ["recover", "accept", "accept", `reply ${key}`] : ["recover", "accept"]
+      );
+      expect(reservations.confirmed).toEqual(stale ? [key] : []);
+      expect([...reservations.reserved]).toEqual([]);
+
+      const later = await run();
+      expect(calls).toEqual(
+        stale ? ["recover", "accept", "accept", `reply ${key}`] : ["recover", "accept"]
+      );
+      if (entry === "frame") expect(later).toBe(stale ? "taken" : "withdrawn");
+      expect(warnings).toEqual([]);
+      session.endFrame();
+    }
   }
 });
 

@@ -19,6 +19,13 @@
 //     once it exists, which is the point of the write order the router keeps.
 //   - native-write evidence for reservations whose receipt still needs confirmation. It is
 //     separate from the bounded row history, so pruning rows cannot force another host handoff.
+//     A restored plain reservation also counts as written where Claude Code's transcript, or a
+//     live row after the restore, holds a user row under the Legion bridge's tag for its message
+//     (`inboxUserUUID`). That tag names the message, not the attempt: every restored reserved
+//     attempt of the message reads as written, also where Claude Code got the message only as a
+//     later attempt's card. Such an attempt is then neither withdrawn nor named by a Stop, and
+//     once Dispatch authorizes it, recovery posts its write receipt. This evidence stays in
+//     memory and is never saved as an attempt's own write.
 //   - the attempts whose write a Stop withdrew before Claude Code took it, each with the
 //     bridge's reason, or "" for a withdrawal the Stop recorded itself, also while the Send's
 //     accept was still open. A frame of one redelivered after a restart answers the same
@@ -157,6 +164,22 @@ export interface UserTurnState {
   receiptConfirmed(key: string): boolean
   /** Positive native evidence, retained independently of the bounded row history. */
   nativeWritten(key: string): boolean
+  /** Whether the restored plain reservation `key` names is still reserved and its native write
+   *  unknown: the restore's read of Claude Code's transcript failed, and neither a later read
+   *  (`readNativeWrites`) nor a live row of it (`nativeRow`) has settled it. A failed read proves
+   *  neither that Claude Code has the Send nor that it does not, so no Stop withdraws such an
+   *  attempt and no frame hands it to Claude Code until then. */
+  nativeUnknown(key: string): boolean
+  /** Takes a user row Claude Code appended with the id `uuid`: a restored reservation whose
+   *  message the Legion bridge tags with that id (`inboxUserUUID`) counts as written at once, in
+   *  memory, as the restore's read of the transcript counts it (`restoredNativeCandidates`), and
+   *  its native write is no longer unknown. A withdrawn attempt is left as it is. */
+  nativeRow(uuid: string): void
+  /** Reads Claude Code's transcript again where the restore's read failed (`nativeUnknown`):
+   *  each restored reservation whose tagged row it holds counts as written, and every other one
+   *  is known unwritten from then on. Reads that overlap share one. A failed read rejects and
+   *  changes nothing. Undefined where no restored reservation waits on a read. */
+  readNativeWrites(): Promise<void> | undefined
   /** Records positive native evidence of the attempt `key` names at once, in memory and then on
    *  disk, without posting its receipt. An attempt that holds no reservation, or whose outcome
    *  Dispatch holds, is left as it is. A write that fails leaves the evidence in memory, and
@@ -221,11 +244,20 @@ export function restoredNativeCandidates(
   return candidates
 }
 
+/** The restore's read of Claude Code's transcript that failed: `read` makes it again, for the
+ *  session id the record was restored for (`UserTurnState.readNativeWrites`). */
+export interface UnreadNativeRows {
+  readonly read: () => Promise<ReadonlySet<string>>
+}
+
+/** `nativeRows` is what the restore read of Claude Code's transcript for the restored plain
+ *  reservations (`restoredNativeCandidates`): the user row ids it holds, or the read that failed
+ *  (`UnreadNativeRows`), or undefined for a host whose transcript gives no such evidence. */
 export function userTurnState(
   file: string,
   restored: UserTurnStateFile,
   now: () => number = () => Date.now(),
-  nativeRows?: ReadonlySet<string>,
+  nativeRows?: ReadonlySet<string> | UnreadNativeRows,
 ): UserTurnState {
   const handled = new Set(restored.handled)
   const commands = new Map<string, CommandReceipt>(
@@ -239,9 +271,26 @@ export function userTurnState(
   // A restored row identifies only the message, not its attempt. Keep this evidence in memory
   // until Dispatch authorizes that attempt through recovery; do not save it as an exact write.
   const recoverNative = new Set<string>()
-  if (nativeRows !== undefined) {
-    for (const { key, messageId } of restoredNativeCandidates(restored)) {
-      if (nativeRows.has(inboxUserUUID(messageId))) recoverNative.add(key)
+  /** The restored plain reservations by their message's bridge tag (`inboxUserUUID`): the row id
+   *  that counts each as written, read from the transcript or appended live (`nativeRow`). */
+  const restoredByRow = new Map<string, string[]>()
+  for (const { key, messageId } of restoredNativeCandidates(restored)) {
+    const row = inboxUserUUID(messageId)
+    const keys = restoredByRow.get(row)
+    if (keys === undefined) restoredByRow.set(row, [key])
+    else keys.push(key)
+  }
+  /** The restored plain reservations whose native write is unknown, each with its tag, while the
+   *  restore's failed read (`readNative`) waits to be made again (`readNativeWrites`). */
+  const nativeUnknown = new Map<string, string>()
+  let readNative: (() => Promise<ReadonlySet<string>>) | undefined
+  let readingNative: Promise<void> | undefined
+  if (nativeRows !== undefined && "read" in nativeRows) {
+    readNative = nativeRows.read
+    for (const [row, keys] of restoredByRow) for (const key of keys) nativeUnknown.set(key, row)
+  } else if (nativeRows !== undefined) {
+    for (const [row, keys] of restoredByRow) {
+      if (nativeRows.has(row)) for (const key of keys) recoverNative.add(key)
     }
   }
   const hostQueued = new Set(restored.host_queued ?? [])
@@ -434,6 +483,29 @@ export function userTurnState(
     nativeWritten: (key) =>
       receipts.get(key) === "written" ||
       (receipts.get(key) === "reserved" && recoverNative.has(key)),
+    nativeUnknown: (key) => nativeUnknown.has(key) && receipts.get(key) === "reserved",
+    nativeRow(uuid) {
+      for (const key of restoredByRow.get(uuid) ?? []) {
+        if (withdrawals.has(key)) continue
+        recoverNative.add(key)
+        nativeUnknown.delete(key)
+      }
+    },
+    readNativeWrites() {
+      const read = readNative
+      if (read === undefined || nativeUnknown.size === 0) return undefined
+      readingNative ??= Promise.resolve()
+        .then(read)
+        .then((rows) => {
+          for (const [key, row] of nativeUnknown) if (rows.has(row)) recoverNative.add(key)
+          nativeUnknown.clear()
+          readNative = undefined
+        })
+        .finally(() => {
+          readingNative = undefined
+        })
+      return readingNative
+    },
     recordNativeWrite(key) {
       if (!receipts.has(key) || receipts.get(key) === "confirmed") return settled
       receipts.set(key, "written")

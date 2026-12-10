@@ -1,16 +1,34 @@
 import { afterEach, expect, test } from "bun:test"
-import { mkdir, writeFile } from "node:fs/promises"
+import { appendFile, mkdir, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
-import { resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn"
+import { actOnAttempt, resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn"
+import { MOVED_COMMAND_REFUSAL } from "@legion/pi-shared/dispatch-user-turn"
+import type { ModEvent } from "../hooks/mod-protocol"
 import { readClaudeNativeUserRows } from "../src/claude-transcript"
-import { createChannelDelivery, startChannelSession } from "../src/envoy-channel-server"
+import {
+  type ChannelDeliveryPath,
+  type ChannelSession,
+  createChannelDelivery,
+  startChannelSession,
+} from "../src/envoy-channel-server"
 import { inboxUserUUID } from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
-import { createUserTurnRouter, type UserTurnRouter } from "../src/user-turn-router"
+import {
+  createUserTurnRouter,
+  STOP_WITHDREW_SEND,
+  type UserTurnRouter,
+} from "../src/user-turn-router"
 import { readUserTurnState, type UserTurnState, userTurnStateFile } from "../src/user-turn-state"
-import { sessionOptions, settled, useScratchState, waitFor } from "./channel-session-harness"
+import {
+  directSubject,
+  openDelivery,
+  sessionOptions,
+  settled,
+  useScratchState,
+  waitFor,
+} from "./channel-session-harness"
 import { isolatePaneEnvironment } from "./pane-environment"
 
 isolatePaneEnvironment()
@@ -19,6 +37,50 @@ const scratch = useScratchState()
 const SESSION = "ses_claude"
 const MESSAGE = "native-message-not-a-uuid"
 const KEY = `${MESSAGE}#7`
+/** The restored Send of attempt 7 whose frames the restarted pane's channel takes: a frame names
+ *  its Dispatch message by a UUID, which is also the bridge's tag of it (`inboxUserUUID`). */
+const SEND = "55555555-5555-4555-8555-555555555555"
+const SEND_KEY = `${SEND}#7`
+/** A person's new Send to the restarted pane, unrelated to anything it restored. */
+const FRESH = "66666666-6666-4666-8666-666666666666"
+
+/** The user row the Legion bridge writes for a line of `messageId`, as Claude Code's transcript
+ *  holds it. */
+function bridgeRow(messageId: string): string {
+  return `${JSON.stringify({ type: "user", uuid: inboxUserUUID(messageId), message: { role: "user" } })}\n`
+}
+
+/** A person's Send of attempt `attempt` of `messageId`, as the listener relays it. */
+function personSend(messageId: string, attempt: number): string {
+  return JSON.stringify({
+    event_id: `evt-${messageId}-${attempt}`,
+    source: "dispatch",
+    source_event_id: `src-${messageId}`,
+    topic: directSubject,
+    dedupe_key: `agent.${SESSION}.${messageId}:steer`,
+    issued_at: 1_760_000_000_000,
+    payload_summary: "frame words",
+    payload: JSON.stringify({
+      event: {
+        actor: { id: "alice", kind: "user" },
+        issue_key: null,
+        payload: {
+          author: { id: "alice", kind: "user" },
+          body: "frame words",
+          created_at: "2026-09-30T00:00:00Z",
+          deliveries: [],
+          id: messageId,
+          in_reply_to: null,
+          issue_key: null,
+          target: `session:${SESSION}`,
+        },
+        type: "message.created",
+      },
+      delivery: { attempt, mode: "steer" },
+    }),
+    trace_id: "trace-send",
+  })
+}
 
 for (const mode of ["written", "unreadable", "missing", "no-candidate"] as const) {
   test(`restore reads native rows before routing and fails closed only for candidates (${mode})`, async () => {
@@ -36,14 +98,7 @@ for (const mode of ["written", "unreadable", "missing", "no-candidate"] as const
     const transcript = join(config, "projects", "project", `${SESSION}.jsonl`)
     await mkdir(dirname(transcript), { recursive: true })
     if (mode === "written") {
-      await writeFile(
-        transcript,
-        `${JSON.stringify({
-          type: "user",
-          uuid: inboxUserUUID(MESSAGE),
-          message: { role: "user" },
-        })}\n`,
-      )
+      await writeFile(transcript, bridgeRow(MESSAGE))
     } else if (mode === "unreadable") {
       await mkdir(transcript)
     }
@@ -103,6 +158,17 @@ for (const mode of ["written", "unreadable", "missing", "no-candidate"] as const
         },
       }),
     )
+    const stopQueue = (): ChannelDeliveryPath =>
+      createChannelDelivery({
+        identity,
+        routing: () => routing,
+        notifier: { notification: async () => "taken" },
+        bridgeQueue: true,
+        reply: async () => {
+          throw new Error("a written Send got a Stop error")
+        },
+        stderr: () => undefined,
+      })
     try {
       await waitFor(async () => trace.length > 0, "the transcript read before routing")
       expect(trace).toEqual(mode === "no-candidate" ? ["router"] : ["read"])
@@ -114,26 +180,21 @@ for (const mode of ["written", "unreadable", "missing", "no-candidate"] as const
         expect(requests).toEqual([])
         return
       }
+      if (routing === undefined) throw new Error("the restored router is absent")
       if (mode !== "written") {
-        expect(trace).toEqual(["read"])
-        expect(routing).toBeUndefined()
+        // A failed read proves neither way: the router stands, the restored candidate alone
+        // waits, and a recovery pass asks Dispatch nothing of it while the read keeps failing.
+        await routing.router.recover()
+        expect(routing.state.nativeWritten(KEY)).toBe(false)
+        expect(requests).toEqual([])
+        expect(await stopQueue().markWaitingPersonMessages().finish([])).toEqual([])
+        expect(routing.state.withdrawal(KEY)).toBeUndefined()
         expect((await readUserTurnState(file)).receipt_states).toEqual([[KEY, "reserved"]])
         return
       }
-      if (routing === undefined) throw new Error("the restored router is absent")
       expect(routing.state.nativeWritten(KEY)).toBe(true)
       expect((await readUserTurnState(file)).receipt_states).toEqual([[KEY, "reserved"]])
-      const queue = createChannelDelivery({
-        identity,
-        routing: () => routing,
-        notifier: { notification: async () => "taken" },
-        bridgeQueue: true,
-        reply: async () => {
-          throw new Error("a written Send got a Stop error")
-        },
-        stderr: () => undefined,
-      })
-      expect(await queue.markWaitingPersonMessages().finish([])).toEqual([])
+      expect(await stopQueue().markWaitingPersonMessages().finish([])).toEqual([])
       expect(routing.state.withdrawal(KEY)).toBeUndefined()
       await waitFor(async () => requests.includes("recover"), "the authorization of attempt 7")
       expect(requests).toEqual(["recover"])
@@ -149,6 +210,318 @@ for (const mode of ["written", "unreadable", "missing", "no-candidate"] as const
       const session = await starting
       await settled()
       await session.shutdown()
+    }
+  })
+}
+
+/**
+ * A restarted Legion pane over a turn file holding `restored`, whose bridge transcript is at
+ * `transcript` (`rows` written there before the start; none means no transcript at all) and is
+ * read with Claude Code's own reader at each read, counted in `reads`. Its router answers on
+ * `replies`, hands Sends to the bridge's inbox (`lines`), and asks a Dispatch that answers each
+ * recovery accepted and unwritten, settled once a reply to it was posted, and records each
+ * request in `requests`; `cards` hears each card its channel shows.
+ */
+async function restartedPane(input: {
+  readonly restored: Record<string, unknown>
+  readonly rows?: readonly string[]
+  readonly nativeUserRows?: (
+    read: () => Promise<ReadonlySet<string>>,
+  ) => Promise<ReadonlySet<string>>
+}) {
+  const directory = scratch()
+  const file = userTurnStateFile(directory, SESSION)
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(file, JSON.stringify(input.restored))
+  const config = join(directory, "claude-config")
+  const transcript = join(config, "projects", "project", `${SESSION}.jsonl`)
+  await mkdir(dirname(transcript), { recursive: true })
+  if (input.rows !== undefined) await writeFile(transcript, input.rows.map(bridgeRow).join(""))
+  const reads: string[] = []
+  const requests: string[] = []
+  const replies: string[] = []
+  const lines: string[] = []
+  const cards: string[] = []
+  const answered = new Set<string>()
+  let routing: { state: UserTurnState; router: UserTurnRouter } | undefined
+  const client = {
+    recoverMessageDelivery: async (id: string) => {
+      requests.push(`recover ${id}`)
+      return {
+        message_id: id,
+        body: `stored ${id}`,
+        delivery: "steer",
+        write_receipt: "pending",
+        ...(answered.has(id) ? { answered: true } : {}),
+      }
+    },
+    acceptMessageDelivery: async (id: string) => {
+      requests.push(`accept ${id}`)
+      if (id === SEND) throw new Error("the restored Send must not get a fresh accept")
+      return {
+        message_id: id,
+        body: `stored ${id}`,
+        delivery: "steer",
+        write_receipt: "pending",
+      }
+    },
+    confirmMessageDeliveryWritten: async (id: string) => {
+      requests.push(`written ${id}`)
+    },
+    deliveryReply: async (
+      _resource: string,
+      id: string,
+      reply: { readonly body?: string; readonly error?: string },
+    ) => {
+      requests.push(`reply ${id}: ${reply.error ?? reply.body ?? ""}`)
+      answered.add(id)
+      return {}
+    },
+  } as unknown as DispatchClient
+  const identity = new SessionIdentity(SESSION, directory)
+  const session: ChannelSession = await startChannelSession(
+    sessionOptions(identity, directory, {
+      nativeUserRows: async () => {
+        reads.push("read")
+        const read = () => readClaudeNativeUserRows(config, SESSION)
+        return await (input.nativeUserRows?.(read) ?? read())
+      },
+      router: (state) => {
+        const router = createUserTurnRouter({
+          state,
+          reply: async (delivery, result) => {
+            replies.push(`${delivery.id}: ${result.error ?? result.body ?? ""}`)
+            answered.add(delivery.id)
+          },
+          sessionId: () => identity.id,
+          session: modSession({
+            link: {
+              connected: () => false,
+              request: async () => {
+                throw new Error("no mod handoff")
+              },
+            },
+            warn: () => undefined,
+          }),
+          inbox: async (line) => {
+            lines.push(line.messageId ?? line.content)
+            return "taken"
+          },
+          dispatch: async () => client,
+          effortPicked: () => undefined,
+          refreshSettings: () => undefined,
+          warn: () => undefined,
+        })
+        routing = { state, router }
+        return router
+      },
+    }),
+  )
+  const channel = createChannelDelivery({
+    identity,
+    routing: () => routing,
+    notifier: {
+      notification: async (line) => {
+        cards.push(line.content)
+        return "taken"
+      },
+    },
+    bridgeQueue: true,
+    reply: async () => {
+      throw new Error("the channel posted a refusal of its own")
+    },
+    stderr: () => undefined,
+  })
+  return {
+    file,
+    identity,
+    transcript,
+    session,
+    channel,
+    reads,
+    requests,
+    replies,
+    lines,
+    cards,
+    routing: () => routing,
+  }
+}
+
+// A process held Send A of attempt 7 reserved and handed it to the Legion bridge, then died
+// before the bridge answered; the bridge keeps the line. The restarted process reads the
+// transcript before the bridge writes A, so the read finds no row of it. The bridge then writes
+// A, and Claude Code's live append of that row carries the bridge's tag of the message
+// (`inboxUserUUID`) and no Dispatch message id. That row counts A written at once, before any
+// wait: a Stop that follows neither withdraws nor names A, a frame of attempt 7 that comes back
+// hands the bridge nothing, and recovery confirms A's write once Dispatch authorizes attempt 7.
+test("a restored Send whose tagged row the bridge writes after the restore's transcript read counts written at once, so a Stop leaves it and its frame hands nothing over again", async () => {
+  const pane = await restartedPane({
+    restored: { handled: [SEND_KEY], receipt_states: [[SEND_KEY, "reserved"]] },
+    rows: ["another-message"],
+  })
+  const release = Promise.withResolvers<void>()
+  let holding: Promise<unknown> | undefined
+  try {
+    const routing = pane.routing()
+    if (routing === undefined) throw new Error("the restored router is absent")
+    await routing.router.recover()
+    expect(pane.reads).toEqual(["read"])
+    expect(routing.state.nativeWritten(SEND_KEY)).toBe(false)
+    holding = actOnAttempt(SEND_KEY, () => release.promise)
+    await appendFile(pane.transcript, bridgeRow(SEND))
+
+    const row: ModEvent = {
+      kind: "append",
+      uuid: inboxUserUUID(SEND),
+      door: "prompt",
+      origin: { kind: "user" },
+      message: { type: "user", role: "user", content: [{ type: "text", text: "stored words" }] },
+    }
+    routing.router.observe({ ...row, uuid: "unrelated-row-with-equal-text" })
+    expect(routing.state.nativeWritten(SEND_KEY)).toBe(false)
+    routing.router.observe({ ...row, message: { ...row.message, type: "assistant" } })
+    expect(routing.state.nativeWritten(SEND_KEY)).toBe(false)
+    routing.router.observe(row)
+    expect(routing.state.nativeWritten(SEND_KEY)).toBe(true)
+
+    expect(await pane.channel.markWaitingPersonMessages().finish([])).toEqual([])
+    expect(routing.state.withdrawal(SEND_KEY)).toBeUndefined()
+    release.resolve()
+    await holding
+    expect(
+      await pane.channel.enqueue(
+        { subject: directSubject, raw: personSend(SEND, 7) },
+        openDelivery,
+      ),
+    ).toBe(true)
+    await routing.router.recover()
+    expect(routing.state.receiptConfirmed(SEND_KEY)).toBe(true)
+    expect(pane.requests).toContain(`written ${SEND}`)
+    expect(pane.requests.filter((request) => request.startsWith("accept"))).toEqual([])
+    expect(pane.lines).toEqual([])
+    expect(pane.cards).toEqual([])
+    expect(routing.state.withdrawal(SEND_KEY)).toBeUndefined()
+  } finally {
+    release.resolve()
+    await holding
+    await settled()
+    await pane.session.shutdown()
+  }
+})
+
+const COMMAND = "native-command"
+const COMMAND_KEY = `${COMMAND}#1`
+const WITHDRAWN = "native-withdrawn"
+const WITHDRAWN_KEY = `${WITHDRAWN}#1`
+
+// The restore's read of the bridge transcript fails: the transcript is not there yet. That read
+// proves neither that Claude Code has the restored Send of attempt 7 nor that it does not, so the
+// router stands and only that Send waits: no Stop withdraws it, no recovery settles it, and a
+// frame of it neither reaches the bridge nor becomes a card. Everything else the restart owes
+// recovers meanwhile: the reply of a slash command the process before never answered, and the
+// Stop's error reply of a withdrawal whose answer never reached Dispatch. Each recovery pass reads
+// the transcript again, and the first read that finds it, with the Send's tagged row in it, counts
+// the Send written, and recovery confirms its write without a restart.
+test("a failed transcript read at restore leaves a working router: only the restored Send waits, other recovery goes on, and a later pass's read settles it without a restart", async () => {
+  const pane = await restartedPane({
+    restored: {
+      handled: [SEND_KEY, COMMAND_KEY, WITHDRAWN_KEY],
+      commands: [[COMMAND_KEY, "queued"]],
+      receipt_states: [
+        [SEND_KEY, "reserved"],
+        [COMMAND_KEY, "reserved"],
+        [WITHDRAWN_KEY, "reserved"],
+      ],
+      withdrawn: [[WITHDRAWN_KEY, ""]],
+    },
+  })
+  try {
+    const routing = pane.routing()
+    expect(routing).toBeDefined()
+    if (routing === undefined) throw new Error("the restored router is absent")
+    // The restore's own pass, which the call joins where it still runs.
+    await routing.router.recover()
+    const failedReads = pane.reads.length
+    expect(failedReads).toBeGreaterThanOrEqual(2)
+    expect(pane.requests).toContain(`reply ${COMMAND}: ${MOVED_COMMAND_REFUSAL}`)
+    expect(routing.state.command(COMMAND_KEY)).toBe("answered")
+    expect(pane.replies).toEqual([`${WITHDRAWN}: ${STOP_WITHDREW_SEND}`])
+    expect(routing.state.receiptConfirmed(WITHDRAWN_KEY)).toBe(true)
+    expect(pane.requests.filter((request) => request.includes(SEND))).toEqual([])
+    expect(routing.state.nativeWritten(SEND_KEY)).toBe(false)
+
+    expect(await pane.channel.markWaitingPersonMessages().finish([])).toEqual([])
+    expect(routing.state.withdrawal(SEND_KEY)).toBeUndefined()
+    await expect(
+      pane.channel.enqueue({ subject: directSubject, raw: personSend(SEND, 7) }, openDelivery),
+    ).rejects.toThrow()
+    expect(pane.lines).toEqual([])
+    expect(pane.cards).toEqual([])
+    expect(pane.requests.filter((request) => request.includes(SEND))).toEqual([])
+
+    expect(
+      await pane.channel.enqueue(
+        { subject: directSubject, raw: personSend(FRESH, 1) },
+        openDelivery,
+      ),
+    ).toBe(true)
+    expect(pane.lines).toEqual([FRESH])
+    expect(routing.state.receiptConfirmed(`${FRESH}#1`)).toBe(true)
+
+    // Claude Code's transcript is there now, and holds the bridge's row of the restored Send.
+    await writeFile(pane.transcript, bridgeRow(SEND))
+    await routing.router.recover()
+    expect(pane.reads.length).toBe(failedReads + 1)
+    expect(routing.state.receiptConfirmed(SEND_KEY)).toBe(true)
+    expect(pane.requests.filter((request) => request.includes(SEND))).toEqual([
+      `recover ${SEND}`,
+      `written ${SEND}`,
+    ])
+    expect(pane.lines).toEqual([FRESH])
+    expect(pane.cards).toEqual([])
+    expect(routing.state.withdrawal(SEND_KEY)).toBeUndefined()
+    expect((await readUserTurnState(pane.file)).receipt_states).toContainEqual([
+      SEND_KEY,
+      "confirmed",
+    ])
+  } finally {
+    await settled()
+    await pane.session.shutdown()
+  }
+})
+
+for (const moved of [false, true]) {
+  test(`overlapping recovery passes share a restored transcript reread and discard it if clear moves the identity (moved=${moved})`, async () => {
+    const read = Promise.withResolvers<ReadonlySet<string>>()
+    let paneReads = 0
+    let recovering: Promise<void> | undefined
+    const pane = await restartedPane({
+      restored: { handled: [KEY], receipt_states: [[KEY, "reserved"]] },
+      nativeUserRows: async () => {
+        // The initial restore read fails. Its first recovery read waits, so calls made while it
+        // runs must share it rather than start independent reads.
+        if (paneReads++ === 0) throw new Error("the transcript is not readable yet")
+        return await read.promise
+      },
+    })
+    try {
+      const routing = pane.routing()
+      if (routing === undefined) throw new Error("the restored router is absent")
+      await waitFor(async () => pane.reads.length === 2, "the recovery transcript reread")
+      recovering = routing.router.recover()
+      expect(routing.router.recover()).toBe(recovering)
+      if (moved) pane.identity.set("after-clear")
+      read.resolve(new Set([inboxUserUUID(MESSAGE)]))
+      await recovering
+      expect(pane.reads).toHaveLength(2)
+      expect(routing.state.receiptConfirmed(KEY)).toBe(!moved)
+      expect(routing.state.nativeWritten(KEY)).toBe(false)
+      expect(pane.requests).toEqual(moved ? [] : [`recover ${MESSAGE}`, `written ${MESSAGE}`])
+    } finally {
+      read.resolve(new Set())
+      await (recovering ?? pane.routing()?.router.recover())
+      pane.identity.set(SESSION)
+      await pane.session.shutdown()
     }
   })
 }

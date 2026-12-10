@@ -223,6 +223,7 @@ import {
   pruneStaleSessionTurns,
   readUserTurnState,
   restoredNativeCandidates,
+  type UnreadNativeRows,
   type UserTurnState,
   userTurnState,
   userTurnStateFile,
@@ -506,8 +507,10 @@ export interface ChannelSessionOptions {
    * Omitted, every frame arrives as the card it renders as.
    */
   readonly router?: (state: UserTurnState, reply: UserTurnRouterOptions["reply"]) => UserTurnRouter
-  /** A bridge's native transcript user UUIDs. Restore reads them before publishing routing,
-   *  so a Stop cannot withdraw a Send already present there. Other hosts keep their own rule. */
+  /** A bridge's native transcript user UUIDs for the session id it is given. Restore reads them
+   *  before publishing routing, so a Stop cannot withdraw a Send already present there; one that
+   *  rejects leaves only the restored Sends waiting, and recovery reads them again
+   *  (`restoreTurns`). Other hosts keep their own rule. */
   readonly nativeUserRows?: (sessionId: string) => Promise<ReadonlySet<string>>
   readonly client: Pick<
     EnvoyClient,
@@ -1090,10 +1093,13 @@ export function createChannelDelivery(input: {
 
   // A Stop can add its withdrawal while an accept owns the attempt. Read these facts without
   // yielding before recording it, just as the native handoff reads the withdrawal under its owner.
+  // A restored Send whose native write is unknown until a read of the transcript succeeds is no
+  // Stop's to withdraw: Claude Code may have it (`UserTurnState.nativeUnknown`).
   const canWithdraw = ({ router, state }: UserTurnRouting, key: string): boolean => {
     const command = state.command(key)
     return (
       !state.nativeWritten(key) &&
+      !state.nativeUnknown(key) &&
       !state.receiptConfirmed(key) &&
       (command === undefined || command === "queued") &&
       !state.commandReplyPending(key) &&
@@ -2075,7 +2081,11 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    * spent under the new one. A record that cannot be read leaves the session with none, and
    * every frame then arrives as the card it renders as: taking a person's message as their own
    * turn needs the record of which attempts this session has already spent, and without it an
-   * attempt could be accepted twice.
+   * attempt could be accepted twice. Where the record holds a restored plain reservation, the
+   * host's transcript is read first (`nativeUserRows`), so no Stop withdraws a Send Claude Code
+   * already has. A read that fails proves neither way: the router is built all the same, only
+   * those restored Sends wait (`UserTurnState.nativeUnknown`), and each recovery pass reads the
+   * transcript of this same session id again until a read succeeds (`readNativeWrites`).
    */
   const restoreTurns = async (): Promise<void> => {
     routing = undefined
@@ -2087,28 +2097,40 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       routing = { router: options.router(closing, reply), state: closing }
       return
     }
-    const file = userTurnStateFile(options.stateDirectory, identity.id)
+    const sessionId = identity.id
+    const file = userTurnStateFile(options.stateDirectory, sessionId)
     const restored = await readUserTurnState(file).catch((error: unknown) => {
       sessionStderr(
         `envoy-channel: could not read this session's record of the messages it took (${messageFor(error)}); its messages arrive as cards\n`,
       )
       return undefined
     })
-    if (restored === undefined) return
-    let nativeRows: ReadonlySet<string> | undefined
-    if (options.nativeUserRows !== undefined && restoredNativeCandidates(restored).length > 0) {
+    if (restored === undefined || identity.id !== sessionId) return
+    let nativeRows: ReadonlySet<string> | UnreadNativeRows | undefined
+    const { nativeUserRows } = options
+    if (nativeUserRows !== undefined && restoredNativeCandidates(restored).length > 0) {
+      // The transcript read again is the one of the session id this record was restored for:
+      // after a `/clear` it is another session's, and proves nothing of this record's Sends.
+      const read = async (): Promise<ReadonlySet<string>> => {
+        if (identity.id !== sessionId) {
+          throw new Error(`this session moved from ${sessionId} to ${identity.id}`)
+        }
+        const rows = await nativeUserRows(sessionId)
+        if (identity.id !== sessionId) {
+          throw new Error(`this session moved from ${sessionId} to ${identity.id}`)
+        }
+        return rows
+      }
       try {
-        nativeRows = await options.nativeUserRows(identity.id)
+        nativeRows = await read()
       } catch (error) {
-        // Fail closed just as for unreadable turn state: no router, so no restored reservation
-        // is withdrawable or handed to the host. An unreadable transcript cannot prove a Send
-        // unwritten. Returning cards is safer than withdrawing a Send the session may have.
         sessionStderr(
-          `envoy-channel: could not read native writes from this session's transcript (${messageFor(error)}); its messages arrive as cards\n`,
+          `envoy-channel: could not read native writes from this session's transcript (${messageFor(error)}); its restored messages wait for a later read\n`,
         )
-        return
+        nativeRows = { read }
       }
     }
+    if (identity.id !== sessionId) return
     const state = userTurnState(file, restored, undefined, nativeRows)
     routing = { router: options.router(state, reply), state }
     void routing.router.recover()
@@ -4061,6 +4083,25 @@ export async function runEnvoyChannelServer(): Promise<void> {
   // the live view, which also needs the NATS connection this function opens further down.
   let modLink: ModLink | undefined
   const linked = Promise.withResolvers<ModLink>()
+  /** The Claude Code transcript both of this session's readers of it read: the restore's check of
+   *  its restored Sends (`nativeUserRows`) and the live view (`transcript`). The directory is
+   *  Claude Code's config directory, and the native session id is `sessionId` where the session
+   *  follows `/clear`, and otherwise the id the mod reports, else the one Claude Code started this
+   *  process with. Undefined where no native id is known: neither reader reads a transcript then,
+   *  and the restore's restored Sends wait for a later read. */
+  const nativeTranscript = (
+    sessionId: string,
+  ): { readonly configDir: string; readonly sessionId: string } | undefined => {
+    const native =
+      configuredValue(overrideSessionId) === undefined
+        ? sessionId
+        : (modLink?.sessionId() ?? configuredValue(process.env["CLAUDE_CODE_SESSION_ID"]))
+    if (native === undefined) return undefined
+    return {
+      configDir: configuredValue(process.env["CLAUDE_CONFIG_DIR"]) ?? join(homedir(), ".claude"),
+      sessionId: native,
+    }
+  }
   // The Agents page's live view of this session, once both the link and the connection are up.
   let agentStream: AgentStreamRunner | undefined
   // The session itself, as this server drives it (`./mod-session`). The link binds after this
@@ -4277,16 +4318,13 @@ export async function runEnvoyChannelServer(): Promise<void> {
         ...(inbox === undefined
           ? {}
           : {
-              nativeUserRows: (sessionId: string) =>
-                readClaudeNativeUserRows(
-                  configuredValue(process.env["CLAUDE_CONFIG_DIR"]) ?? join(homedir(), ".claude"),
-                  configuredValue(overrideSessionId) === undefined
-                    ? sessionId
-                    : (modLink?.sessionId() ??
-                        claudeSessionId({
-                          CLAUDE_CODE_SESSION_ID: process.env["CLAUDE_CODE_SESSION_ID"],
-                        })),
-                ),
+              nativeUserRows: async (sessionId: string) => {
+                const transcript = nativeTranscript(sessionId)
+                if (transcript === undefined) {
+                  throw new Error("Claude Code has named no native session id for this session")
+                }
+                return await readClaudeNativeUserRows(transcript.configDir, transcript.sessionId)
+              },
             }),
         client,
         heartbeatMs: envoy.heartbeatMs,
@@ -4323,9 +4361,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
       void linked.promise.then((link) => {
         if (stopping || connection === undefined) return
         const followsSessionId = configuredValue(overrideSessionId) === undefined
-        const nativeSessionId = followsSessionId
-          ? identity.id
-          : (link.sessionId() ?? configuredValue(process.env["CLAUDE_CODE_SESSION_ID"]))
+        const transcript = nativeTranscript(identity.id)
         agentStream = startAgentStream({
           connection,
           liveView: dialled.liveView,
@@ -4340,15 +4376,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           isPane: inbox !== undefined,
           link,
           sessionId: identity.id,
-          ...(nativeSessionId === undefined
-            ? {}
-            : {
-                transcript: {
-                  configDir:
-                    configuredValue(process.env["CLAUDE_CONFIG_DIR"]) ?? join(homedir(), ".claude"),
-                  sessionId: nativeSessionId,
-                },
-              }),
+          ...(transcript === undefined ? {} : { transcript }),
           ...(live.turnStop === undefined ? {} : { turnStop: live.turnStop }),
           // The link's events have one consumer, and two things behind it need them: the
           // session's own turn tracking, which must not ride on a router this id may have none

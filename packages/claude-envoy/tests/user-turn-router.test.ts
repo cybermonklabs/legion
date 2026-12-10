@@ -30,6 +30,7 @@ import {
   actOnAttempt,
   resetUserTurnAcceptsForTests,
   STOP_ANSWER_WINDOW_MS,
+  stopAnswerOwed,
   UserTurnAcceptanceUnresolvedError,
 } from "@legion/pi-shared/accept-user-turn"
 import { MOVED_COMMAND_REFUSAL, typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
@@ -3344,129 +3345,152 @@ for (const [stopAnswer, dispatchHolds] of [
 // takes the unaccepted path's ordinary accept, which is this session's own and so idempotent with
 // the dead process's: Dispatch answers it accepted, and the Stop's error reply follows, once. The
 // late commit leaves that stored reply final, so the Send is not left accepted with no word.
-// Where Dispatch refuses that accept for good, the attempt was never accepted and never will be,
-// and nothing is posted. Neither writes the Send or shows a card.
+// Where Dispatch refuses that accept because another attempt of the message holds it
+// (`ACCEPT_ALREADY_ACCEPTED`), that attempt is the Send's, and nothing is posted on this one. Where
+// it refuses the accept as stale (`ACCEPT_STALE`), no session holds the attempt accepted or ever
+// can, and Dispatch shows the Send as it last did: the Stop's error reply is posted once, and
+// recorded. None writes the Send or shows a card.
+async function openAcceptWithdrawalAfterRestart(
+  dispatchWill: "accepts" | "refuses" | "refuses as stale",
+  after: "a redelivered frame" | "a recovery pass alone",
+): Promise<void> {
+  const key = `${MESSAGE}#1`
+  const accepting = Promise.withResolvers<void>()
+  const died = Promise.withResolvers<void>()
+  const requests: string[] = []
+  const posted: string[] = []
+  const cards: string[] = []
+  const lines: Parameters<ChannelNotifier["notification"]>[0][] = []
+  /** Whether Dispatch holds the attempt accepted, by this session's accept or by the commit of
+   *  the dead process's. */
+  let acceptedAtDispatch = false
+  const answer = () => ({
+    ...accepted("words of a withdrawn Send"),
+    write_receipt: "pending",
+    // Dispatch settles the attempt from the first reply it stores.
+    ...(posted.length > 0 ? { answered: true } : {}),
+  })
+  const client = {
+    acceptMessageDelivery: async () => {
+      requests.push("accept")
+      if (requests.filter((request) => request === "accept").length === 1) {
+        accepting.resolve()
+        await died.promise
+        throw new Error("the process died before this accept answered")
+      }
+      if (dispatchWill === "refuses") {
+        throw new DispatchServiceError(
+          "ACCEPT_ALREADY_ACCEPTED",
+          409,
+          "attempt 2 of this message was already accepted",
+        )
+      }
+      if (dispatchWill === "refuses as stale") {
+        throw new DispatchServiceError(
+          "ACCEPT_STALE",
+          409,
+          "attempt 1 was requested more than a minute ago",
+        )
+      }
+      acceptedAtDispatch = true
+      return answer()
+    },
+    recoverMessageDelivery: async () => {
+      requests.push("recover")
+      if (!acceptedAtDispatch) {
+        throw new DispatchServiceError(
+          "RECOVER_NO_ACCEPTANCE",
+          409,
+          "this session has no accepted reservation to recover",
+        )
+      }
+      return answer()
+    },
+    confirmMessageDeliveryWritten: async () => {
+      requests.push("written")
+      return { ...answer(), write_receipt: "written" }
+    },
+  } as unknown as DispatchClient
+  const input: Parameters<typeof harness>[0] = {
+    directory: receiptDirectories(),
+    link: fakeMod({}).link,
+    dispatch: async () => client,
+    inbox: async (line) => {
+      lines.push(line)
+      return "taken"
+    },
+    posting: (result) => posted.push(result.error ?? result.body ?? ""),
+  }
+
+  const first = await harness(input)
+  const channel = paneChannel(first, cards, posted)
+  const withdrawn = sendOf(channel)
+  try {
+    await accepting.promise
+    const stop = channel.markWaitingPersonMessages()
+    expect(await stop.ids?.()).toEqual([MESSAGE])
+    expect(await stop.finish([MESSAGE])).toEqual([{ id: MESSAGE, attempt: 1 }])
+    expect(await withdrawn).toBe("withdrawn")
+    expect((await readUserTurnState(first.stateFile)).withdrawn).toEqual([[key, ""]])
+  } finally {
+    // No answer of the accept reaches the process, which dies with it open.
+    died.resolve()
+  }
+  // A notice queued now runs once the withdrawn frame's turn in the queue, after its accept,
+  // has ended.
+  await channel.notice("the queue has drained")
+  await first.state.idle()
+  expect(posted).toEqual([])
+
+  // The process dies here: a resumed router reads its turn state back from the file.
+  const resumed = await harness(input)
+  const again = paneChannel(resumed, cards, posted)
+  if (after === "a redelivered frame") await sendOf(again)
+  else await resumed.recover()
+  // Before the late commit: the recovery found no acceptance and took the ordinary accept,
+  // whose answer, or whose stale refusal, settled the reservation with the Stop's error reply,
+  // or whose refusal for another attempt retired it.
+  const replied = dispatchWill !== "refuses"
+  expect({
+    requests,
+    replies: posted,
+    confirmed: resumed.state.receiptConfirmed(key),
+    reserved: resumed.state.canRecover(key),
+    open: resumed.state.receiptAttempts(),
+  }).toEqual({
+    requests: ["accept", "recover", "accept"],
+    ...(replied
+      ? { replies: [STOP_WITHDREW_SEND], confirmed: true, reserved: false }
+      : { replies: [], confirmed: false, reserved: false }),
+    open: [],
+  })
+  // The dead process's accept commits only now, where Dispatch takes it at all.
+  if (dispatchWill === "accepts") acceptedAtDispatch = true
+  // A later frame of the attempt and a later recovery pass.
+  if (after === "a redelivered frame") await sendOf(again)
+  await resumed.recover()
+  expect({ accepted: acceptedAtDispatch, replies: posted }).toEqual({
+    accepted: dispatchWill === "accepts",
+    replies: replied ? [STOP_WITHDREW_SEND] : [],
+  })
+  expect(lines).toEqual([])
+  expect(cards).toEqual(["the queue has drained"])
+  expect(requests).not.toContain("written")
+  expect(resumed.state.nativeWritten(key)).toBe(false)
+}
+
 for (const dispatchWill of ["accepts", "refuses"] as const) {
   for (const after of ["a redelivered frame", "a recovery pass alone"] as const) {
     test(`a Send a Stop withdrew while its accept was open, whose answer never reached Dispatch, gets ${dispatchWill === "accepts" ? "the Stop's error reply once" : "no reply"} from ${after} after a restart when Dispatch finds no acceptance of it and ${dispatchWill === "accepts" ? "the dead process's accept commits after the recovery" : "refuses it for good"}`, async () => {
-      const key = `${MESSAGE}#1`
-      const accepting = Promise.withResolvers<void>()
-      const died = Promise.withResolvers<void>()
-      const requests: string[] = []
-      const posted: string[] = []
-      const cards: string[] = []
-      const lines: Parameters<ChannelNotifier["notification"]>[0][] = []
-      /** Whether Dispatch holds the attempt accepted, by this session's accept or by the commit of
-       *  the dead process's. */
-      let acceptedAtDispatch = false
-      const answer = () => ({
-        ...accepted("words of a withdrawn Send"),
-        write_receipt: "pending",
-        // Dispatch settles the attempt from the first reply it stores.
-        ...(posted.length > 0 ? { answered: true } : {}),
-      })
-      const client = {
-        acceptMessageDelivery: async () => {
-          requests.push("accept")
-          if (requests.filter((request) => request === "accept").length === 1) {
-            accepting.resolve()
-            await died.promise
-            throw new Error("the process died before this accept answered")
-          }
-          if (dispatchWill === "refuses") {
-            throw new DispatchServiceError(
-              "ACCEPT_STALE",
-              409,
-              "the attempt can no longer be accepted",
-            )
-          }
-          acceptedAtDispatch = true
-          return answer()
-        },
-        recoverMessageDelivery: async () => {
-          requests.push("recover")
-          if (!acceptedAtDispatch) {
-            throw new DispatchServiceError(
-              "RECOVER_NO_ACCEPTANCE",
-              409,
-              "this session has no accepted reservation to recover",
-            )
-          }
-          return answer()
-        },
-        confirmMessageDeliveryWritten: async () => {
-          requests.push("written")
-          return { ...answer(), write_receipt: "written" }
-        },
-      } as unknown as DispatchClient
-      const input: Parameters<typeof harness>[0] = {
-        directory: receiptDirectories(),
-        link: fakeMod({}).link,
-        dispatch: async () => client,
-        inbox: async (line) => {
-          lines.push(line)
-          return "taken"
-        },
-        posting: (result) => posted.push(result.error ?? result.body ?? ""),
-      }
-
-      const first = await harness(input)
-      const channel = paneChannel(first, cards, posted)
-      const withdrawn = sendOf(channel)
-      try {
-        await accepting.promise
-        const stop = channel.markWaitingPersonMessages()
-        expect(await stop.ids?.()).toEqual([MESSAGE])
-        expect(await stop.finish([MESSAGE])).toEqual([{ id: MESSAGE, attempt: 1 }])
-        expect(await withdrawn).toBe("withdrawn")
-        expect((await readUserTurnState(first.stateFile)).withdrawn).toEqual([[key, ""]])
-      } finally {
-        // No answer of the accept reaches the process, which dies with it open.
-        died.resolve()
-      }
-      // A notice queued now runs once the withdrawn frame's turn in the queue, after its accept,
-      // has ended.
-      await channel.notice("the queue has drained")
-      await first.state.idle()
-      expect(posted).toEqual([])
-
-      // The process dies here: a resumed router reads its turn state back from the file.
-      const resumed = await harness(input)
-      const again = paneChannel(resumed, cards, posted)
-      if (after === "a redelivered frame") await sendOf(again)
-      else await resumed.recover()
-      // Before the late commit: the recovery found no acceptance and took the ordinary accept,
-      // whose answer settled the reservation with the Stop's error reply, or whose refusal
-      // retired it.
-      expect({
-        requests,
-        replies: posted,
-        confirmed: resumed.state.receiptConfirmed(key),
-        reserved: resumed.state.canRecover(key),
-        open: resumed.state.receiptAttempts(),
-      }).toEqual({
-        requests: ["accept", "recover", "accept"],
-        ...(dispatchWill === "accepts"
-          ? { replies: [STOP_WITHDREW_SEND], confirmed: true, reserved: false }
-          : { replies: [], confirmed: false, reserved: false }),
-        open: [],
-      })
-      // The dead process's accept commits only now, where Dispatch takes it at all.
-      if (dispatchWill === "accepts") acceptedAtDispatch = true
-      // A later frame of the attempt and a later recovery pass.
-      if (after === "a redelivered frame") await sendOf(again)
-      await resumed.recover()
-      expect({ accepted: acceptedAtDispatch, replies: posted }).toEqual(
-        dispatchWill === "accepts"
-          ? { accepted: true, replies: [STOP_WITHDREW_SEND] }
-          : { accepted: false, replies: [] },
-      )
-      expect(lines).toEqual([])
-      expect(cards).toEqual(["the queue has drained"])
-      expect(requests).not.toContain("written")
-      expect(resumed.state.nativeWritten(key)).toBe(false)
+      await openAcceptWithdrawalAfterRestart(dispatchWill, after)
     })
   }
+}
+
+for (const after of ["a redelivered frame", "a recovery pass alone"] as const) {
+  test(`a Send a Stop withdrew while its accept was open, whose answer never reached Dispatch, gets the Stop's error reply once from ${after} after a restart when Dispatch refuses the unaccepted path's accept as stale`, async () => {
+    await openAcceptWithdrawalAfterRestart("refuses as stale", after)
+  })
 }
 
 // A Stop withdrew a Send whose prepare still waited in this server's queue behind an earlier Send's
@@ -3739,15 +3763,27 @@ test("a Send a Stop withdrew whose answer never reached Dispatch gets the Stop's
  * A Stop withdrew a Send whose frame still waited for its prepare behind an earlier Send's open
  * accept: the Send was never handled, so this session holds no reservation of it, only the
  * withdrawal on disk, and the Stop's answer that named it never reached Dispatch. Dispatch holds
- * no acceptance of the attempt, and shows it delivered until someone tells it otherwise.
- * `advance` moves the session's clock; `stopReplies` counts the Stop's error replies posted.
+ * no acceptance of the attempt, and shows it delivered until someone tells it otherwise; it
+ * refuses an accept of it as stale (`ACCEPT_STALE`) once a minute has passed on the session's
+ * clock since the person asked for it (`acceptFresh`), and `accepted` says whether it ever took
+ * one. `advance` moves the session's clock; `stopReplies` counts the Stop's error replies posted,
+ * and `stopRepliesOn` those on one message. `replying` is awaited inside each reply the router
+ * posts, with the delivery it answers and the session's turn file: a throw is the post failing.
  */
-async function unreservedWithdrawal() {
+async function unreservedWithdrawal(
+  options: {
+    readonly replying?: (messageId: string, stateFile: string) => Promise<void>
+  } = {},
+) {
   let clock = 1_000_000
+  const requestedAt = clock
   const requests: string[] = []
   const posted: string[] = []
   const cards: string[] = []
   const lines: Parameters<ChannelNotifier["notification"]>[0][] = []
+  const directory = receiptDirectories()
+  const stateFile = userTurnStateFile(directory, SESSION)
+  const replyAttempts: string[] = []
   const accepting = Promise.withResolvers<void>()
   const answered = Promise.withResolvers<void>()
   let acceptedMessage = false
@@ -3760,6 +3796,13 @@ async function unreservedWithdrawal() {
           accepting.resolve()
           await answered.promise
           return
+        }
+        if (clock > requestedAt + 60_000) {
+          throw new DispatchServiceError(
+            "ACCEPT_STALE",
+            409,
+            "attempt 1 was requested more than a minute ago",
+          )
         }
         acceptedMessage = true
       },
@@ -3775,9 +3818,19 @@ async function unreservedWithdrawal() {
         )
       return { message_id: id, body: `stored ${id}`, delivery: "steer", write_receipt: "pending" }
     },
+    deliveryReply: async (
+      _resource: string,
+      id: string,
+      result: { readonly body?: string; readonly error?: string },
+    ) => {
+      replyAttempts.push(id)
+      await options.replying?.(id, stateFile)
+      posted.push(result.error ?? result.body ?? "")
+      return {}
+    },
   } as unknown as DispatchClient
-  const session = await harness({
-    directory: receiptDirectories(),
+  const session: Harness = await harness({
+    directory,
     link: fakeMod({}).link,
     dispatch: async () => client,
     inbox: async (line) => {
@@ -3785,6 +3838,10 @@ async function unreservedWithdrawal() {
       return "taken"
     },
     posting: (result) => posted.push(result.error ?? result.body ?? ""),
+    replying: async (index) => {
+      const reply = session.replies[index]
+      if (reply !== undefined) await options.replying?.(reply.delivery.id, session.stateFile)
+    },
     now: () => clock,
   })
   const channel = paneChannel(session, cards, posted)
@@ -3817,25 +3874,30 @@ async function unreservedWithdrawal() {
     advance: (ms: number) => {
       clock += ms
     },
+    accepted: (): boolean => acceptedMessage,
     stopReplies: (): number => posted.filter((text) => text === STOP_WITHDREW_SEND).length,
+    stopRepliesOn: (messageId: string): number =>
+      replyAttempts.filter((id) => id === messageId).length +
+      session.replies.filter(
+        (reply) => reply.delivery.id === messageId && reply.error === STOP_WITHDREW_SEND,
+      ).length,
   }
 }
 
-// Once the Stop's answer window has passed, a recovery pass finishes such a withdrawal as it
-// finishes a reserved one: Dispatch's "no acceptance" of the recovery, the unaccepted path's
-// accept, and the Stop's error reply, once.
+// Once the Stop's answer window has passed, a recovery pass posts and confirms this attempt's
+// refusal directly. It creates no reservation and makes no accept, which would be stale by then.
 test("a Send a Stop withdrew before its prepare, with no reservation, gets the Stop's error reply once from a recovery pass after the Stop's answer window", async () => {
   const { session, requests, cards, lines, advance, stopReplies } = await unreservedWithdrawal()
   // Before the Stop's answer window passes, Dispatch can still record the answer: nothing posts.
   advance(STOP_ANSWER_WINDOW_MS - 1)
   await session.recover()
   expect(stopReplies()).toBe(0)
-  // After it, each withdrawn Send gets the Stop's error reply: the earlier one, and this one,
-  // which Dispatch holds accepted from the unaccepted path's accept.
+  // Both withdrawn Sends get the Stop's error reply: the reserved earlier one through recovery,
+  // and this one as a refusal without acceptance.
   advance(1)
   await session.recover()
-  expect(requests).toContain(`recover ${MESSAGE}`)
-  expect(requests).toContain(`accept ${MESSAGE}`)
+  expect(requests).not.toContain(`recover ${MESSAGE}`)
+  expect(requests).not.toContain(`accept ${MESSAGE}`)
   expect(stopReplies()).toBe(2)
   await session.recover()
   expect(stopReplies()).toBe(2)
@@ -3843,12 +3905,97 @@ test("a Send a Stop withdrew before its prepare, with no reservation, gets the S
   expect(cards).toEqual(["the queue has drained"])
 })
 
-// A frame of that Send and a recovery pass race for its owner, once its answer is owed. Another
-// action holds the attempt while both queue, so each order is taken: the pass's handling of the
-// attempt reads the saved facts again under the owner, and whichever acts first, the attempt is
-// handled once and Dispatch is answered once, by the frame or by the pass.
+// The same Send at the Stop's answer window, 65 seconds after the person asked for it: Dispatch
+// takes no accept of it then (`ACCEPT_STALE`), and holds it as it last showed it. Recovery refuses
+// it under its attempt's owner with the Stop's error reply and records the refusal: no accept is
+// taken, a later pass posts nothing more, and a frame of the Send that comes back afterwards hands
+// Claude Code nothing and shows no card.
+test("a Send a Stop withdrew before its prepare is refused with the Stop's error reply at the answer window without a stale accept", async () => {
+  const key = `${MESSAGE}#1`
+  const { session, channel, requests, cards, lines, advance, accepted, stopRepliesOn } =
+    await unreservedWithdrawal()
+  advance(STOP_ANSWER_WINDOW_MS)
+  await session.recover()
+  expect(accepted()).toBe(false)
+  expect(stopRepliesOn(MESSAGE)).toBe(1)
+  expect(session.state.receiptConfirmed(key)).toBe(true)
+  expect(requests).not.toContain(`accept ${MESSAGE}`)
+  expect(requests).not.toContain(`recover ${MESSAGE}`)
+  expect(session.state.handled(key)).toBe(false)
+  expect(stopAnswerOwed(session.state.stopAnswerDue(key), session.state.now())).toBe(false)
+  await session.recover()
+  expect(stopRepliesOn(MESSAGE)).toBe(1)
+  expect(await sendOf(channel)).toBe(true)
+  expect(stopRepliesOn(MESSAGE)).toBe(1)
+  expect(accepted()).toBe(false)
+  expect(lines).toEqual([])
+  expect(cards).toEqual(["the queue has drained"])
+})
+
+// The Stop's error reply of that Send fails to post at the answer window. The withdrawal is still
+// owed its answer and nothing records it answered, so the next pass posts the reply, once.
+test("a Send a Stop withdrew before its prepare whose Stop error reply fails to post at the answer window gets it from the next pass", async () => {
+  const key = `${MESSAGE}#1`
+  let failing = true
+  const { session, advance, accepted, stopRepliesOn } = await unreservedWithdrawal({
+    replying: async (id) => {
+      if (id !== MESSAGE || !failing) return
+      failing = false
+      throw new Error("Dispatch could not be reached")
+    },
+  })
+  advance(STOP_ANSWER_WINDOW_MS)
+  await session.recover()
+  // The pass asked for the reply, which did not post.
+  expect(stopRepliesOn(MESSAGE)).toBe(1)
+  expect(session.state.receiptConfirmed(key)).toBe(false)
+  expect(stopAnswerOwed(session.state.stopAnswerDue(key), session.state.now())).toBe(true)
+  await session.recover()
+  expect(stopRepliesOn(MESSAGE)).toBe(2)
+  expect(session.state.receiptConfirmed(key)).toBe(true)
+  await session.recover()
+  expect(stopRepliesOn(MESSAGE)).toBe(2)
+  expect(accepted()).toBe(false)
+})
+
+// The Stop's error reply of that Send reaches Dispatch, and the session's turn file then cannot
+// be written, so the record that Dispatch holds the reply is not saved. The reply is posted all
+// the same: the next pass, once the file can be written again, saves the record and posts no
+// second reply.
+for (const reservation of ["reserved", "unreserved"] as const) {
+  test(`a Stop error reply Dispatch took whose record could not be saved is saved by the next pass, which posts no second reply (${reservation})`, async () => {
+    const key = `${MESSAGE}#1`
+    let blocking = true
+    const { session, advance, stopRepliesOn } = await unreservedWithdrawal({
+      replying: async (id, stateFile) => {
+        if (id !== MESSAGE || !blocking) return
+        blocking = false
+        await rm(stateFile)
+        await mkdir(stateFile)
+      },
+    })
+    // The reserved case exercises postHeld's confirmation save; the other confirms a refusal.
+    if (reservation === "reserved") await session.state.handle(key)
+    advance(STOP_ANSWER_WINDOW_MS)
+    await session.recover()
+    expect(stopRepliesOn(MESSAGE)).toBe(1)
+    expect(session.state.receiptConfirmed(key)).toBe(false)
+    await rm(session.stateFile, { recursive: true })
+    await session.recover()
+    expect(stopRepliesOn(MESSAGE)).toBe(1)
+    expect(session.state.receiptConfirmed(key)).toBe(true)
+    expect(
+      userTurnState(session.stateFile, await readUserTurnState(session.stateFile)).receiptConfirmed(
+        key,
+      ),
+    ).toBe(true)
+  })
+}
+
+// A frame and a recovery pass race for an unreserved withdrawal's owner. Whichever queues first,
+// the frame hands nothing over and only the pass posts the refusal, once.
 for (const first of ["frame", "pass"] as const) {
-  test(`a Send a Stop withdrew before its prepare is handled once and answered once when a frame of it and a recovery pass race, the ${first} first on its owner`, async () => {
+  test(`a Send a Stop withdrew before its prepare is refused once when a frame and a recovery pass race, the ${first} first on its owner`, async () => {
     const { session, channel, requests, lines, advance, stopReplies } = await unreservedWithdrawal()
     advance(STOP_ANSWER_WINDOW_MS)
     const release = Promise.withResolvers<void>()
@@ -3864,18 +4011,22 @@ for (const first of ["frame", "pass"] as const) {
       await settled()
       frame = sendOf(channel)
     }
-    await settled()
-    release.resolve()
-    await holding
+    try {
+      await settled()
+    } finally {
+      release.resolve()
+      await holding
+    }
     await frame
     await pass
     // Later passes finish whatever the race left, and post nothing more.
     await session.recover()
     await session.recover()
-    expect(requests.filter((request) => request === `accept ${MESSAGE}`)).toHaveLength(1)
+    expect(requests.filter((request) => request === `accept ${MESSAGE}`)).toHaveLength(0)
     // The earlier Send's error reply, and this one's, once each.
     expect(stopReplies()).toBe(2)
-    expect(session.state.handled(`${MESSAGE}#1`)).toBe(true)
+    expect(session.state.receiptConfirmed(`${MESSAGE}#1`)).toBe(true)
+    expect(session.state.handled(`${MESSAGE}#1`)).toBe(false)
     expect(lines).toEqual([])
   })
 }

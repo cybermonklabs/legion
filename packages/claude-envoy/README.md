@@ -944,7 +944,7 @@ Dispatch serializes that request with the earlier process's request on the messa
 The accepts are idempotent for this session, regardless of which acquires the lock first.
 Its answer supplies the turn, or the card on a final refusal, unless a Stop withdrew the attempt.
 A withdrawn attempt reaches neither host nor card, and its accepted answer finishes the withdrawal when the Stop's answer is owed.
-A final refusal retires its reservation without a card.
+A final refusal retires its reservation without a card, except Dispatch's stale refusal (`ACCEPT_STALE`) of an attempt a Stop withdrew, described below.
 After that accept settles, this process asks the recovery route about that attempt no more, and confirms its native write directly.
 Another accepted attempt of the message (`ACCEPT_ALREADY_ACCEPTED`) retires the reservation.
 After a fresh accept, a fallback card waits until its reservation is durably retired.
@@ -964,7 +964,12 @@ For receipt-aware accepts, Claude records each native write before posting its r
 If a process dies after the bridge's native write but before that record, the host's own transcript still proves that the session has the Send.
 Restore reads each unresolved reservation's tagged user UUID before publishing routing or allowing a Stop to withdraw it.
 That Send counts as written: no Stop names it, no frame hands it over again, and recovery confirms it only after Dispatch authorizes the attempt, since the row names only the message.
-If the transcript is missing or unreadable while a reservation needs that check, restore builds no router and messages arrive as cards, as for an unreadable turn-state file.
+A tagged user row Claude Code appends after that read counts the same way, at once: the bridge can write a line the dead process handed it after the restarted process read the transcript.
+The tag is the message's (`inboxUserUUID`), not the attempt's, so every restored reserved attempt of a message counts as written once any row of that message is there, also a later attempt's card: such an attempt is neither withdrawn nor named by a Stop, and recovery posts its write receipt once Dispatch authorizes it, although Claude Code got the message only as that card.
+If the transcript is missing or unreadable while a reservation needs that check, restore still builds the router, and only the restored reservations that needed the read wait: no Stop withdraws one, no recovery settles one, and a frame of one returns to the listener without a card or a handoff.
+Every other message, command reply and Stop answer recovers meanwhile.
+Each recovery pass reads the transcript of the same session id again, and the first read that succeeds settles each waiting reservation by the same rule; a read after a `/clear` moved the session reads nothing.
+Where no native session id is known, neither the restore nor the live view reads a transcript, and the restore's reservations wait as for an unreadable one.
 With no such reservation, restore does not read the transcript.
 If the receipt fails after the Envoy frame was acknowledged, startup and heartbeat recovery retry it without another host handoff.
 This evidence survives the bounded handled-attempt and row histories until Dispatch confirms the write or answers authoritatively with a stored reply or refusal.
@@ -973,6 +978,7 @@ Before a handoff, the attempt's owner reads its saved withdrawal, native write, 
 A second frame hands the host nothing when any of those stands, even when Dispatch computed its recovery answer before the saved outcome.
 After posting a composer refusal or dropped-prompt reply, Claude Code records the attempt's confirmed outcome before releasing its owner.
 A later Stop does not name or withdraw that answered Send, even before the next heartbeat.
+A reply Dispatch took whose record cannot then be saved is reported on stderr as posted, not as a failed post; its reservation stays, so recovery saves the record from Dispatch's answer, and a Stop's error reply that this process already posted is not posted again.
 If the bridge's inbox rejects a handoff, the router drops its expected row.
 A redelivered frame of that attempt can then hand the unwritten Send to the inbox again.
 Codex reads its saved write and confirmed outcome again after its asynchronous admission check, before any refusal or queue.
@@ -1001,12 +1007,16 @@ Each withdrawal past the bound stays withdrawn and on disk, is left out of the a
 A later Stop names none of them again.
 A Stop's own withdrawal whose answer never reached Dispatch is owed that answer once Dispatch can no longer record it: at once after a restart, and 65 seconds after the record (the live view's 5-second wait for the Stop's answer and its 60-second late window) in the process that made it.
 The first frame or recovery pass whose request starts after that posts the error reply if Dispatch holds the attempt accepted and unsettled.
-If recovery finds no acceptance, it makes the ordinary accept and reads that answer by the same rule.
-This also finishes an attempt an earlier process never accepted, or whose accept commits late.
+For a saved reservation, recovery that finds no acceptance makes the ordinary accept and reads that answer by the same rule.
+This still covers an earlier process's accept committing after `RECOVER_NO_ACCEPTANCE`: Dispatch serializes the accepts on the message's lock.
+If the unaccepted path's accept returns `ACCEPT_STALE`, no session holds the attempt accepted and no later accept can commit.
+Recovery keeps that withdrawn attempt's reservation until its owed Stop error reply posts and confirms; a stale refusal before the answer is owed keeps it waiting.
+For a Send this process never handled and holds no reservation of, recovery posts and confirms the refusal under the attempt's owner without accepting it or creating a reservation.
+A refusal whose post or confirmation save fails remains recoverable on the next pass.
 A request that started before the answer was owed posts nothing.
 Overlapping Claude Code recovery calls share one pass unless a withdrawal becomes owed during it.
 The pass records which attempts were owed at its start and reruns for a newly owed answer, including a withdrawal a Stop leaves unnamed.
-An attempt Dispatch already settled gets no reply, and a final acceptance refusal retires the reservation without a card.
+An attempt Dispatch already settled gets no reply, and any other final acceptance refusal, which names another owner or a settled outcome, retires the reservation without a card or a reply.
 A command a Stop withdrew gets no command reply.
 Where the Stop's answer never reached Dispatch, it gets the error reply by the same rule.
 
