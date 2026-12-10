@@ -8,6 +8,7 @@ import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
 import { ApiError, api } from "../../api/client";
 import type { Definition } from "../../api/types";
 import { NoTooltips } from "../issue-page/NoTooltips";
+import type { DefinitionPlace } from "./ask-rewrite";
 import { DefinePopover } from "./DefinePopover";
 
 const restores: { mockRestore: () => void }[] = [];
@@ -33,10 +34,14 @@ function definitionOf(words: string, meaning: string): Definition {
   };
 }
 
-function renderPopover({
-  client = new QueryClient({
+function newClient(): QueryClient {
+  return new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  }),
+  });
+}
+
+function renderPopover({
+  client = newClient(),
   onClose = () => {},
   place = { ask_id: "ask-1" },
   range = document.createRange(),
@@ -44,15 +49,17 @@ function renderPopover({
   retryKey = "d",
   strict = false,
   tooltips = true,
+  words = "lease",
 }: {
   client?: QueryClient;
   onClose?: () => void;
-  place?: { readonly ask_id: string } | { readonly document: string };
+  place?: DefinitionPlace;
   range?: Range;
   rect?: DOMRect;
   retryKey?: string;
   strict?: boolean;
   tooltips?: boolean;
+  words?: string;
 } = {}) {
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const popover = (
@@ -63,7 +70,7 @@ function renderPopover({
       range={range}
       rect={rect}
       retryKey={retryKey}
-      words="lease"
+      words={words}
     />
   );
   const contents = tooltips ? popover : <NoTooltips>{popover}</NoTooltips>;
@@ -209,9 +216,7 @@ test("a reopened popover joins the same running Define without sending another r
     const held = Promise.withResolvers<Definition>();
     const send = spyOn(api, "defineWords").mockReturnValue(held.promise);
     restores.push(send);
-    const client = new QueryClient({
-      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-    });
+    const client = newClient();
     const first = renderPopover({ client, strict: true });
     expect(send).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("status").textContent).toContain("Defining “lease”…");
@@ -231,6 +236,106 @@ test("a reopened popover joins the same running Define without sending another r
       expect(send).toHaveBeenCalledTimes(1);
     } finally {
       reopened.unmount();
+    }
+  });
+});
+
+test("a press at another document version, document or ask sends and shows its own Define, while one at the same version joins the Define still out", async () => {
+  await onFakeClock(async () => {
+    const answerA1 = Promise.withResolvers<Definition>();
+    const answerA2 = Promise.withResolvers<Definition>();
+    const answerB1 = Promise.withResolvers<Definition>();
+    const answerAsk = Promise.withResolvers<Definition>();
+    const send = spyOn(api, "defineWords")
+      .mockReturnValueOnce(answerA1.promise)
+      .mockReturnValueOnce(answerA2.promise)
+      .mockReturnValueOnce(answerB1.promise)
+      .mockReturnValueOnce(answerAsk.promise);
+    restores.push(send);
+    const client = newClient();
+    const sent = () => send.mock.calls.map(([input]) => input);
+    const asked = (...places: DefinitionPlace[]) =>
+      places.map((place) => ({ ...place, words: ["gate"] }));
+    const defining = (dialog: HTMLElement) =>
+      within(dialog).getByRole("status", { name: "Defining “gate”…" });
+    // Each press opens a popover of its own at its own box; its portal lands last on the page.
+    const press = (place: DefinitionPlace, top: number): HTMLElement => {
+      const open = screen.queryAllByRole("dialog").length;
+      renderPopover({ client, place, rect: new DOMRect(40, top, 80, 20), words: "gate" });
+      const dialogs = screen.getAllByRole("dialog", { name: "What “gate” means" });
+      expect(dialogs).toHaveLength(open + 1);
+      return dialogs[open];
+    };
+    const answer = async (
+      resolve: (definition: Definition) => void,
+      id: string,
+      meaning: string
+    ) => {
+      await act(async () => {
+        resolve({ ...definitionOf("gate", meaning), id });
+        await settle();
+      });
+    };
+    const a1 = { document: "doc-a", version: 1 };
+    const a2 = { document: "doc-a", version: 2 };
+    const b1 = { document: "doc-b", version: 1 };
+    const ask = { ask_id: "ask-2", version: 1 };
+    const meaningA1 = "The review a change waits on before it merges.";
+    const meaningA2 = "The check every release passes before it ships.";
+    const meaningB1 = "A step that holds a rollout until its tests pass.";
+    const meaningAsk = "The approval this decision waits on.";
+    try {
+      const atA1 = press(a1, 40);
+      expect(sent()).toEqual(asked(a1));
+      // The same words in the same document at the same version: that Define, nothing sent.
+      const againAtA1 = press(a1, 100);
+      expect(sent()).toEqual(asked(a1));
+      // Another version of the document, another document, an ask at the same version: each its
+      // own Define, sent with its own place and version while the first is still out.
+      const atA2 = press(a2, 160);
+      expect(sent()).toEqual(asked(a1, a2));
+      const atB1 = press(b1, 220);
+      expect(sent()).toEqual(asked(a1, a2, b1));
+      const atAsk = press(ask, 280);
+      expect(sent()).toEqual(asked(a1, a2, b1, ask));
+      for (const dialog of [atA1, againAtA1, atA2, atB1, atAsk]) {
+        expect(defining(dialog)).toBeTruthy();
+      }
+
+      // Each answer reaches its own popover alone, while the Define at the first version is out.
+      await answer(answerA2.resolve, "def-a-2", meaningA2);
+      expect(within(atA2).getByText(meaningA2)).toBeTruthy();
+      expect(within(atA2).queryByRole("status")).toBeNull();
+      for (const dialog of [atA1, againAtA1, atB1, atAsk]) expect(defining(dialog)).toBeTruthy();
+      await answer(answerB1.resolve, "def-b-1", meaningB1);
+      expect(within(atB1).getByText(meaningB1)).toBeTruthy();
+      expect(within(atB1).queryByRole("status")).toBeNull();
+      for (const dialog of [atA1, againAtA1, atAsk]) expect(defining(dialog)).toBeTruthy();
+      await answer(answerAsk.resolve, "def-ask-2", meaningAsk);
+      expect(within(atAsk).getByText(meaningAsk)).toBeTruthy();
+      expect(within(atAsk).queryByRole("status")).toBeNull();
+      for (const dialog of [atA1, againAtA1]) expect(defining(dialog)).toBeTruthy();
+
+      // The first version's answer reaches both of its popovers, and no other.
+      await answer(answerA1.resolve, "def-a-1", meaningA1);
+      const shown = [
+        [atA1, meaningA1],
+        [againAtA1, meaningA1],
+        [atA2, meaningA2],
+        [atB1, meaningB1],
+        [atAsk, meaningAsk],
+      ] as const;
+      const meanings = [meaningA1, meaningA2, meaningB1, meaningAsk];
+      for (const [dialog, meaning] of shown) {
+        expect(within(dialog).getByText(meaning)).toBeTruthy();
+        expect(within(dialog).queryByRole("status")).toBeNull();
+        for (const other of meanings.filter((each) => each !== meaning)) {
+          expect(within(dialog).queryByText(other)).toBeNull();
+        }
+      }
+      expect(send).toHaveBeenCalledTimes(4);
+    } finally {
+      cleanup();
     }
   });
 });
