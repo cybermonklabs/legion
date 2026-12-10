@@ -197,11 +197,12 @@ const (
 	// relayReconnected: the pull's request was lost with its connection
 	// (bus.ErrSessionPullReconnected), or a consumer call of the restart before it was
 	// (bus.ErrRequestLostWithConnection), which is no failure of the session's or of its
-	// consumer's. The relay restarts at the ack floor at once, with no wait, and its retry backoff
-	// starts again from relayRetryFirst: the failures before this reconnect say nothing about the
-	// calls and the pull the new connection makes (sessionRelays.relay). A run whose pull ended so
-	// keeps that pull and its frames until a restart starts its next pull or the run returns
-	// (relayRun.lost), so a run that loses its session meanwhile still hands them over.
+	// consumer's. The first loss restarts at the ack floor at once and resets the retry backoff to
+	// relayRetryFirst; a second loss in a row within relayRetryFirst of the restart taking the
+	// session's lock, with no frame sent since, waits out the retry backoff so repeated quick
+	// losses do not spin (sessionRelays.relay). A run whose pull ended so keeps that pull and its
+	// frames until a restart starts its next pull or the run returns (relayRun.lost), so a run that
+	// loses its session meanwhile still hands them over.
 	relayReconnected
 	// relayPaused: the session answered no frame within relayReceiptWait; the relay restarts at the
 	// ack floor after the pause backoff, or at a registration of the session, or, at the edge, a
@@ -607,8 +608,10 @@ type relayRun struct {
 	// same clock, as relayNATS read it before it detached or stopped that pull; zero when that pull
 	// heard nothing from the server. The relay clears heardAt before each relayNATS, so a call that
 	// starts no pull leaves it zero. The run served from lockedAt to heardAt (sessionRelays.relay).
-	// Only the run's own goroutine reads or writes them.
+	// sentFrame is whether the run has sent a frame since lockedAt. Only the run's own goroutine
+	// reads or writes them.
 	lockedAt, heardAt time.Time
+	sentFrame         bool
 	// restartedAt is the mark (sessionDelivery.mark) the run's last successful restart at the ack
 	// floor took before it read the session's topics and consumer, 0 before the first one
 	// (relayRun.restartedBefore).
@@ -1211,9 +1214,6 @@ func (m *sessionRelays) listConsumers() map[string]*jetstream.ConsumerInfo {
 	listed, err := m.delivery.consumers.ListSessionConsumers(ctx)
 	switch {
 	case err == nil:
-		// The list is one of the session consumers' calls, which only a listener that gives
-		// consumer delivery may make, so its answer says this one does (the task relay waits on it).
-		m.delivery.markConsumerGrantHeld()
 		return listed
 	case consumerGrantRefused(err):
 		if !m.listRefusedLogged {
@@ -1291,11 +1291,12 @@ func (m *sessionRelays) start(sessionID string, previous *relayRun, cause relayS
 // neither counts as serving. A run whose pull never heard the server keeps the wait it had.
 //
 // A pull the connection's reconnect ended, or a restart's call lost with its connection
-// (relayReconnected: pullEnded, restartFailed), waits for neither: the relay restarts at the
-// session's ack floor at once, and the wait a run's earlier failures had raised starts again from
-// relayRetryFirst, since a request lost with its connection says nothing about the session or its
-// consumer. Without that, a run that had met a handful of failures would cost its session
-// relayRetryMax, 30 s, at every later reconnect.
+// (relayReconnected: pullEnded, restartFailed), restarts at the session's ack floor at once and
+// puts the retry backoff back to relayRetryFirst, since a single loss says nothing about the
+// session or its consumer. When two such losses come in a row and the second ends within
+// relayRetryFirst of its restart taking the session's lock (relayRun.lockedAt) with no frame sent
+// since (relayRun.sentFrame), the relay waits out the retry backoff instead, doubling from
+// relayRetryFirst to relayRetryMax, so repeated quick losses do not spin.
 //
 // A run that returns holding a pull that itself ended, lost with its connection or failed, with
 // its frames (relayRun.lost), hands them over when it lost its session, as a run that loses its
@@ -1325,11 +1326,19 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelRea
 		run.lost = nil
 	}()
 	retry, pause, paused, resumed := relayRetryFirst, m.pauseFirst, false, false
+	afterLoss := false
 	for {
 		run.heardAt = time.Time{}
 		outcome := m.relayNATS(ctx, run)
 		if !run.heardAt.IsZero() && run.heardAt.Sub(run.lockedAt) >= relayRetryMax {
 			retry = relayRetryFirst
+		}
+		reconnected := outcome == relayReconnected
+		if reconnected && afterLoss && !run.sentFrame && m.clk().Now().Sub(run.lockedAt) < relayRetryFirst {
+			outcome = relayRetry
+			m.logger.Info("session relay backed off: it lost its connection again soon after its restart took the session's lock, with no frame sent, so it waits out the retry backoff before it restarts",
+				slog.String("session_id", run.sessionID),
+				slog.String("backoff", retry.String()))
 		}
 		switch outcome {
 		case relayEnded:
@@ -1365,6 +1374,7 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelRea
 			}
 			retry = min(retry*2, relayRetryMax)
 		}
+		afterLoss = reconnected
 		if ours, why := m.wanted(run.sessionID); !ours {
 			// A run that holds a lost pull here has lost its session as surely as a cancelled
 			// one: the loop cancels it for the same reason a moment later (apply, stopAll), and a
@@ -1420,7 +1430,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	if listed := run.listed; listed != nil {
 		run.listed = nil
 		unlock := m.delivery.locks.lock(sessionID)
-		run.lockedAt = m.clk().Now()
+		run.lockedAt, run.sentFrame = m.clk().Now(), false
 		callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 		defer cancel()
 		filter, _, ok := m.storedFilter(callCtx, sessionID)
@@ -1468,7 +1478,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	}
 	defer func() { <-m.restarts }()
 	unlock := m.delivery.locks.lock(sessionID)
-	run.lockedAt = m.clk().Now()
+	run.lockedAt, run.sentFrame = m.clk().Now(), false
 	at := m.delivery.mark()
 	callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 	defer cancel()
@@ -1608,7 +1618,9 @@ func (m *sessionRelays) settleFilter(ctx context.Context, sessionID string, wrot
 // restartFailed is the outcome of a restart (sessionRelays.restart) whose call or pull failed
 // with err. A call lost with its connection (bus.ErrRequestLostWithConnection) restarts at once,
 // as a pull lost that way does (pullEnded): the call is sent again on the connection that came
-// back, and the backoff a failure of the session's own would earn says nothing about it.
+// back, and the backoff a failure of the session's own would earn says nothing about it. A second
+// loss in a row within relayRetryFirst of taking the session's lock (relayRun.lockedAt), with no
+// frame sent since (relayRun.sentFrame), waits out the retry backoff instead (sessionRelays.relay).
 func (m *sessionRelays) restartFailed(ctx context.Context, sessionID string, err error) (bus.SessionConsumerStart, *bus.SessionPull, relayOutcome) {
 	switch {
 	case ctx.Err() != nil:
@@ -2005,6 +2017,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			m.logger.Warn("session relay could not publish a frame; restarting at the ack floor", slog.String("session_id", sessionID), slog.String("error", err.Error()))
 			return relayRetry
 		}
+		run.sentFrame = true
 		if owed != "" {
 			// owed is set only together with gap (the frameAnswerUnknown case and the
 			// owedRepositoryGap adoption above), so a frame carrying a gap mark clears that mark as
@@ -2259,8 +2272,10 @@ func (m *sessionRelays) endGiveBacks(sessionID string, verdict frameVerdict) {
 
 // pullEnded is what a relay does when its pull ended with err while the relay itself goes on: a
 // pull lost with its connection starts again at the ack floor at once (relayReconnected), since
-// the failures before the reconnect say nothing about the pull the new connection makes, and any
-// other end is retried after the relay's backoff (relayRetry). It logs the line that matches.
+// the failures before the reconnect say nothing about the pull the new connection makes. A second
+// loss in a row within relayRetryFirst of taking the session's lock (relayRun.lockedAt), with no
+// frame sent since (relayRun.sentFrame), waits out the retry backoff instead (sessionRelays.relay).
+// Any other end is retried after the relay's backoff (relayRetry). It logs the line that matches.
 // Either way the run keeps the pull and its frames until its next restart starts a pull or the
 // run returns (relayNATS, relayRun.lost).
 func (m *sessionRelays) pullEnded(sessionID string, err error) relayOutcome {
@@ -2384,22 +2399,6 @@ func (m *sessionRelays) passTooLarge(run *relayRun, msg bus.SessionMessage, stre
 		slog.Int("size", len(msg.Data)),
 		slog.String("error", refusal.Error()))
 	return true
-}
-
-// publishTaskFrame publishes a frame of the task relay (taskRelay.publish), header and data as
-// that relay built them, on sessionID's relay subject, on the session-consumer connection the
-// session's own frames go out on (publishFrame). The frame carries no reply subject, since the
-// task relay asks nothing of the session. A client that does not know task frames (an envoy-client
-// release older than them) answers done to a frame without the session relay's headers when the
-// frame has a reply: under the listener's reply inbox that answer would go where a session's grant
-// admits no publish (natsgrant.Session admits replies only under bus.SessionReplies), and the
-// server would refuse it as a permissions violation.
-func (m *sessionRelays) publishTaskFrame(ctx context.Context, sessionID string, header nats.Header, data []byte) error {
-	return m.delivery.consumers.Publish(ctx, &nats.Msg{
-		Subject: bus.DeliverSubject(sessionID),
-		Header:  header,
-		Data:    data,
-	})
 }
 
 // receiptDeadline is when the oldest frame of run the session has not answered reaches the

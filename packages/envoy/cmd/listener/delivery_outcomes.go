@@ -32,8 +32,8 @@ const (
 
 // The outcomes envoy_session_delivery_outcomes_total counts, each written at 0 from the start.
 const (
-	// outcomeSent: a frame a session relay published, once for each copy; a task frame and a
-	// connection probe are no frame of a relay and count nothing.
+	// outcomeSent: a frame a session relay published, once for each copy; a connection probe is no
+	// frame of a relay and counts nothing.
 	outcomeSent = "sent"
 	// outcomeReceived: the relay's first receipt of a message above its stream's boundary H:
 	// the delivered count.

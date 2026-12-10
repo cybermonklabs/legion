@@ -159,8 +159,7 @@ func startVolumeListener(t *testing.T, binary, uri, machine string, observe bool
 	}
 	l := listenertest.Start(t, listenertest.Options{Binary: binary, NATSURL: uri, MachineID: machine, Token: listenerTestToken, Observe: observe,
 		Env: []string{"ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL=" + interval.String()}})
-	l.WaitForOutput(t, readyLine, `"msg":"`+legacySubjectsLogLine+`"`,
-		`"msg":"`+taskRelayWaitLine+`"`, `"msg":"legion wake report published"`)
+	l.WaitForOutput(t, readyLine, `"msg":"`+legacySubjectsLogLine+`"`, `"msg":"legion wake report published"`)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("complete volume listener log on port %d:\n%s", l.Port, l.Output.String())

@@ -1856,10 +1856,9 @@ func TestTheOldestOwedAgeIsReportedForLiveAndForUnresponsiveRecipients(t *testin
 	}
 }
 
-// A task frame (publishTaskFrame), which carries no reply subject, and a connection probe
-// (probeSessionConnection), on a reply subject of its own, are no frame of a session relay: neither
-// counts sent, and the relay's own frame after them counts one.
-func TestTaskFramesAndConnectionProbesAreNotCountedAsSent(t *testing.T) {
+// A connection probe (probeSessionConnection), on a reply subject of its own, is no frame of a
+// session relay: it does not count as sent, and the relay's own frame after it counts one.
+func TestConnectionProbesAreNotCountedAsSent(t *testing.T) {
 	t.Parallel()
 	rig := startOutcomeRig(t)
 	const sessionID = "ses_outcome_not_sent"
@@ -1879,12 +1878,6 @@ func TestTaskFramesAndConnectionProbesAreNotCountedAsSent(t *testing.T) {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 	ctx := testwait.Context(t)
-	if err := rig.relays.publishTaskFrame(ctx, sessionID, natsgo.Header{"Envoy-Task": []string{"outcome-task"}}, []byte(`{}`)); err != nil {
-		t.Fatalf("publish a task frame: %v", err)
-	}
-	if task := testwait.Receive(t, "the task frame", received); task.Reply != "" {
-		t.Fatalf("the task frame carries reply %q, want none", task.Reply)
-	}
 	if !probeSessionConnection(ctx, clock.Real(), rig.harness.client, sessionID, logging.New("test")) {
 		t.Fatal("the probe read the session stopped while it holds its relay subject")
 	}
