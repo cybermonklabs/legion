@@ -267,7 +267,8 @@ func TestAFailedChildsEvidenceIsBoundedAndHoldsNoCredential(t *testing.T) {
 			Reaped:   reaped,
 		}
 		state.Exit.Seen, state.Exit.Code, state.Exit.Reason = reaped, 1, "exit status 1"
-		line = evidenceLine([]holdnative.ProcessState{state}, []string{secret, "s3cr", ""})
+		// A known value can overlap a token's prefix without making that token safe to print.
+		line = evidenceLine([]holdnative.ProcessState{state}, []string{secret, "s3cr", "eyJ", ""})
 		_, quoted, found := strings.Cut(line, " log ends: ")
 		text, err := strconv.Unquote(quoted)
 		if !found || err != nil || strings.ContainsAny(line, "\n\t\x1b") || len(text) > logTailBytes {

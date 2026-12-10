@@ -342,15 +342,17 @@ func cleanLine(line string, secrets []string) string {
 	}, redactLine(line, secrets))
 }
 
-// redactLine masks every nonempty known credential, then every URL's userinfo and compact JWT.
+// redactLine masks credential shapes before literal values: replacing a short secret inside a
+// JWT first could hide its shape and leave the rest of that token visible.
 func redactLine(line string, secrets []string) string {
+	line = urlUserinfo.ReplaceAllString(line, "${1}[redacted]@")
+	line = compactJWT.ReplaceAllString(line, "[redacted]")
 	for _, secret := range secrets {
 		if secret != "" {
 			line = strings.ReplaceAll(line, secret, "[redacted]")
 		}
 	}
-	line = urlUserinfo.ReplaceAllString(line, "${1}[redacted]@")
-	return compactJWT.ReplaceAllString(line, "[redacted]")
+	return line
 }
 
 func (s *stack) createDatabase(ctx context.Context) error {
