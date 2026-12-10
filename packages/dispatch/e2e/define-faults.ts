@@ -249,6 +249,7 @@ interface InsertRecord {
   readonly held: boolean;
   readonly action: "hold" | "refuse";
   endedAt?: number;
+  endedBy?: "slept" | "cancelled" | "ended";
 }
 
 interface TriggerRecord {
@@ -321,6 +322,15 @@ async function installTrigger(
     "commit"
   );
   timeline.add("trigger-installed", { action, seconds: action === "hold" ? seconds : null, table });
+  // A statement Dispatch ends can leave no sequence record: a second interrupt can land in the
+  // handler before its setval, or the connection can close. Such an end shows only in the reads:
+  // an insert seen sleeping, then not sleeping with no record of how it stopped. Its last read
+  // while sleeping is the lower bound of its end, and a later read that sees it sleeping again
+  // withdraws that end. Once the fixture starts ending backends itself, a newly stopped sleep is
+  // no longer evidence that Dispatch ended it.
+  const lastHeldAt = new Map<number, number>();
+  const polledEndAt = new Map<number, number>();
+  let fixtureEndsSleepers = false;
   const record = async (): Promise<TriggerRecord> => {
     const read = JSON.parse(
       await sql(`select json_build_object(
@@ -340,12 +350,36 @@ async function installTrigger(
         where e.last_value is not null), '[]'::json))`)
     ) as TriggerRecord;
     for (const insert of read.inserts) {
-      insert.endedAt = insert.leftAt ?? insert.cancelledAt ?? undefined;
+      const heldAt = lastHeldAt.get(insert.n);
+      if (insert.held) {
+        lastHeldAt.set(insert.n, read.at);
+        polledEndAt.delete(insert.n);
+      } else if (
+        heldAt !== undefined &&
+        !fixtureEndsSleepers &&
+        insert.leftAt === null &&
+        insert.cancelledAt === null &&
+        insert.refusedAt === null
+      ) {
+        polledEndAt.set(insert.n, heldAt);
+      }
+      const polled = polledEndAt.get(insert.n);
+      insert.endedAt = insert.leftAt ?? insert.cancelledAt ?? polled;
+      insert.endedBy =
+        insert.leftAt !== null
+          ? "slept"
+          : insert.cancelledAt !== null
+            ? "cancelled"
+            : polled !== undefined
+              ? "ended"
+              : undefined;
     }
     return read;
   };
   const endSleepers = async () => {
     const current = await record();
+    // The read above is the last one before the fixture may end a sleep itself.
+    fixtureEndsSleepers = true;
     const pids = current.inserts.filter((insert) => insert.held).map((insert) => insert.pid);
     if (pids.length > 0) {
       timeline.add(
@@ -602,9 +636,9 @@ export async function checkDefineEnds(
         ).toBeGreaterThanOrEqual(200_000);
       } else {
         expect(
-          first?.cancelledAt,
-          `(${letter}) Dispatch, not the fixture, cancelled the statement`
-        ).toEqual(expect.any(Number));
+          ["cancelled", "ended"],
+          `(${letter}) Dispatch, not the fixture, cancelled or ended the statement`
+        ).toContain(first?.endedBy);
       }
       expect(
         beforeCount?.inserts.some((insert) => insert.held),
