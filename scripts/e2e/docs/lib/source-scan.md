@@ -24,7 +24,7 @@ A test file names its own `temporaryDirectory` to the scan in a `beforeAll` (`bu
 So `bun run test:e2e-lib` (`bun test --parallel=8 --timeout 200000 scripts/e2e/lib`), where `lib/source-scan.test.ts` and `lib/start-settings.test.ts` use the scan, needs `go` on `PATH` (`SOURCE_SCAN_GO` names another binary) and the Go module proxy, or a module cache that already holds that version.
 Go checks the module against its checksum database, and the build runs with `GOTOOLCHAIN=local`.
 Where it cannot build `shfmt`, the scan throws, naming the `go install` command and why it failed, and every row that scans fails by that name.
-In the Bazel layout, `//scripts/e2e/lib:bun_test` runs outside the sandbox with the host's Go, as `lib/held-port.test.ts` does, and holds the shell libraries of other packages that the e2e scripts source: `packages/envoy/scripts/lib/exec-env.sh`, which `lib/rig.sh` sources at its first start with settings, and `packages/pi-envoy/scripts/role-takeover/clients.sh`.
+In the Bazel layout, `//scripts/e2e/lib:bun_test` runs outside the sandbox with the host's Go, and holds the shell libraries of other packages that the e2e scripts source: `packages/envoy/scripts/lib/exec-env.sh`, which `lib/rig.sh` sources at its first start with settings, and `packages/pi-envoy/scripts/role-takeover/clients.sh`.
 
 ## The start scan
 
@@ -76,7 +76,7 @@ A word of a settings channel goes to the service's environment alone, so the rea
 | `exec_with_env K=V… -- COMMAND…` | each word before `--` is exported | `packages/envoy/scripts/lib/exec-env.sh:50-56`, the export at `:111` |
 | `start_held` and `start_kept NAME … --setting K=V… -- COMMAND…` | the word after each `--setting` before `--` is exported | `lib/rig.sh:222-225`, `:291-293`, `_held_exec` at `:238-247`, `:267` |
 | `setting_flags K=V…` | each word becomes a `--setting` value of the array `setting_flags` | `lib/rig.sh:190-194` |
-| `isolated_exec KEEP K=V… -- COMMAND…` | each word before `--` is exported | `envoy-session-delivery.sh:584-594`, the export at `:591` |
+| `isolated_exec KEEP K=V… -- COMMAND…` | each word before `--` is exported | `envoy-session-delivery.sh:603-613`, the export at `:610` |
 | `isolated K=V… -- COMMAND…` | each word before `--` is exported | `nats-callout-sessions.sh:559-568`, the export at `:563` |
 
 A command is a settings channel only when the scan finds exactly one definition of its name, in the file the table cites.

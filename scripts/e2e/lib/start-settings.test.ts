@@ -313,7 +313,7 @@ function passedOver(
  *  definition the doc cites. `setting_flags K=V…` (lib/rig.sh:190-194) makes each of its words a
  *  `--setting` value. `start_with_settings NAME K=V… --` (lib/rig.sh:175-183), `exec_with_env
  *  K=V… --` (packages/envoy/scripts/lib/exec-env.sh:50-56, the export at :111), `isolated_exec
- *  KEEP K=V… --` (envoy-session-delivery.sh:584-594, the export at :591) and `isolated K=V… --`
+ *  KEEP K=V… --` (envoy-session-delivery.sh:603-613, the export at :610) and `isolated K=V… --`
  *  (nats-callout-sessions.sh:559-568, the export at :563) export each word before their first
  *  `--`. `start_held` and `start_kept` (lib/rig.sh:222-225, :291-293) run `_held_exec`, which
  *  exports the word after each `--setting` before their first `--` (:238-247) through
@@ -1993,7 +1993,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   test("every start's settings can be read, but for the words named here", () => {
     const exceptions: { why: string; refused: string[] }[] = [
       {
-        why: "approved-version-news.sh:409-414 reads a sessions news-mark name and its literal text from Go source, then uses the text to find a commit (:420-433). The reader treats a command's output as its input words, so the capture reaches first, sha and base_sha, and the shared base_sha, verdict and passed variables elsewhere; those sites carry revisions, verdict paths and status messages, not secret settings.",
+        why: "approved-version-news.sh:409-414 reads a sessions news-mark name and its literal text from Go source, then uses the text to find a commit (:420-433). The reader treats a command's output as its input words, so the capture reaches first, sha and base_sha, and the shared sha, base_sha, verdict and passed variables elsewhere; those sites carry revisions, verdict paths and status messages, not secret settings. dispatch-openapi-document.sh's base_sha is the 40-digit merge_base_commit.sha that merge_base_sha takes from GitHub's compare (:103, lib/merge-base.sh:13-18), or BASE_COMMIT as git rev-parse resolves it or as a 40-digit SHA (:107-110); fetch_base_commit's sha (:83) is the commit it is called with (:105, :109). The refused words there give that commit to git cat-file -e (:84), git fetch (:86, :88), the test against HEAD (:104), fetch_base_commit and its fail message (:105), and git archive and its fail message (:131): each is a commit id, not a secret setting.",
         refused: [
           ...[1026, 1031, 1078, 1097, 1098, 433, 926, 937, 938, 941, 970, 971, 972].map(
             (line) =>
@@ -2020,6 +2020,18 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
               "scripts/e2e/claude-backend-tmux.sh:" +
               line +
               ': "$verdict": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
+          ),
+          ...[104, 105, 131].map(
+            (line) =>
+              "scripts/e2e/dispatch-openapi-document.sh:" +
+              line +
+              ': "$base_sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
+          ),
+          ...[84, 86, 88].map(
+            (line) =>
+              "scripts/e2e/dispatch-openapi-document.sh:" +
+              line +
+              ': "$sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
           ),
           'scripts/e2e/dispatch-search-two-builds.sh:231: "$base_sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"',
           ...[151, 178, 181].map(
@@ -2165,47 +2177,48 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "The fail/note words name a build input and its path or digest (DISPATCH_BIN, BASE_BIN, ISSUER_BIN), not a credential setting.",
+        why: "The fail/note words name a build input and its path or digest (DISPATCH_BIN, BASE_BIN, ISSUER_BIN), not a credential setting. dispatch-openapi-document.sh:60-63 and dispatch-served-addresses.sh:138-141 split each of those three overrides, written NAME:path, at its first colon into the input's name and its path, and fail naming both where a given path is not an executable file.",
         refused: [
+          'scripts/e2e/dispatch-openapi-document.sh:63: fail "${input%%:*}=$value is not an executable file": a setting whose name is a variable, known only at run time',
           'scripts/e2e/dispatch-served-addresses.sh:141: fail "${input%%:*}=$value is not an executable file": a setting whose name is a variable, known only at run time',
-          'scripts/e2e/envoy-session-delivery.sh:681: note "$1 is the caller\'s build, not built here: $2=$3, sha256 $4": a setting whose name is a variable, known only at run time',
+          'scripts/e2e/envoy-session-delivery.sh:700: note "$1 is the caller\'s build, not built here: $2=$3, sha256 $4": a setting whose name is a variable, known only at run time',
         ],
       },
       {
-        why: "prebuilt_input's name=path label (:385) names a build input for diagnostics. Its indirect read (:387) yields the executable path, tree_sha256 hashes that path (:370, :402), and printf -v writes the path and digest to the caller-named variables (:405-406).",
+        why: "prebuilt_input's name=path label (:404) names a build input for diagnostics. Its indirect read (:400) yields the executable path, tree_sha256 hashes that path (:389, :421), and printf -v writes the path and digest to the caller-named variables (:424-425).",
         refused: [
-          'scripts/e2e/envoy-session-delivery.sh:370: "$1": an array whose words come at run time, from "${!2:-}"',
-          ...[390, 391, 393, 394, 395, 396, 397, 400, 401, 403].map(
+          'scripts/e2e/envoy-session-delivery.sh:389: "$1": an array whose words come at run time, from "${!2:-}"',
+          ...[409, 410, 412, 413, 414, 415, 416, 419, 420, 422].map(
             (line) =>
               "scripts/e2e/envoy-session-delivery.sh:" +
               line +
               ': "$label": an array whose words come at run time, from "$name=$path" "${!2:-}"'
           ),
-          'scripts/e2e/envoy-session-delivery.sh:402: "$path": an array whose words come at run time, from "${!2:-}"',
-          'scripts/e2e/envoy-session-delivery.sh:405: printf -v "$1": a write whose target name this reader cannot read, of a tainted value',
-          'scripts/e2e/envoy-session-delivery.sh:406: printf -v "${1}_sha256": a write whose target name this reader cannot read, of a tainted value',
+          'scripts/e2e/envoy-session-delivery.sh:421: "$path": an array whose words come at run time, from "${!2:-}"',
+          'scripts/e2e/envoy-session-delivery.sh:424: printf -v "$1": a write whose target name this reader cannot read, of a tainted value',
+          'scripts/e2e/envoy-session-delivery.sh:425: printf -v "${1}_sha256": a write whose target name this reader cannot read, of a tainted value',
         ],
       },
       {
-        why: "xargs reads find's NUL-separated file names for sha256sum (envoy-session-delivery.sh:370, repository-cache-burst-probe.sh:792), or /proc environ-file paths for grep (lib/process-tree.sh:525); none of that input is a setting.",
+        why: "xargs reads find's NUL-separated file names for sha256sum (envoy-session-delivery.sh:389, repository-cache-burst-probe.sh:792), or /proc environ-file paths for grep (lib/process-tree.sh:456); none of that input is a setting.",
         refused: [
-          "scripts/e2e/envoy-session-delivery.sh:370: xargs: xargs makes its input into arguments, which this reader does not read",
-          "scripts/e2e/lib/process-tree.sh:525: xargs: xargs makes its input into arguments, which this reader does not read",
+          "scripts/e2e/envoy-session-delivery.sh:389: xargs: xargs makes its input into arguments, which this reader does not read",
+          "scripts/e2e/lib/process-tree.sh:456: xargs: xargs makes its input into arguments, which this reader does not read",
           "scripts/e2e/repository-cache-burst-probe.sh:792: xargs: xargs makes its input into arguments, which this reader does not read",
         ],
       },
       {
-        why: "rum_env holds NAME=value for the five DISPATCH_RUM_* names listed at envoy-session-delivery.sh:980, including DISPATCH_RUM_CLIENT_TOKEN. isolated_exec exports the words before -- (:591), then execs only the words after it (:593); the unread arguments that remain are the issuer's audience=principal=token-file below and held-port.py's words.",
+        why: "rum_env holds NAME=value for the five DISPATCH_RUM_* names listed at envoy-session-delivery.sh:1035, including DISPATCH_RUM_CLIENT_TOKEN. isolated_exec exports the words before -- (:610), then execs only the words after it (:612); the unread arguments that remain are the issuer's audience=principal=token-file below and held-port.py's words.",
         refused: [
-          'scripts/e2e/envoy-session-delivery.sh:591: "${1?}": a declaration whose name this reader cannot read, of a tainted value',
-          'scripts/e2e/envoy-session-delivery.sh:593: "$@": an array whose words come at run time, from "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}" "$setting=${!setting}" "${!setting}"',
-          'scripts/e2e/envoy-session-delivery.sh:984: "${rum_env[@]}": an array whose words come at run time, from "$setting=${!setting}" "${!setting}"',
+          'scripts/e2e/envoy-session-delivery.sh:1039: "${rum_env[@]}": an array whose words come at run time, from "$setting=${!setting}" "${!setting}"',
+          'scripts/e2e/envoy-session-delivery.sh:610: "${1?}": a declaration whose name this reader cannot read, of a tainted value',
+          'scripts/e2e/envoy-session-delivery.sh:612: "$@": an array whose words come at run time, from "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}" "$setting=${!setting}" "${!setting}"',
         ],
       },
       {
         why: "The dev OIDC issuer's --token receives AUDIENCE=PRINCIPAL=TOKEN_FILE: an audience, a service-account name and the output token-file path (dispatch-identity.sh:25-26, :33). start_process runs these command words at rig.sh:444.",
         refused: [
-          'scripts/e2e/envoy-session-delivery.sh:890: isolated_exec "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}": a setting whose name is a variable, known only at run time',
+          'scripts/e2e/envoy-session-delivery.sh:913: isolated_exec "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}": a setting whose name is a variable, known only at run time',
           'scripts/e2e/lib/dispatch-identity.sh:37: start_process "$dispatch_identity_audience=$dispatch_identity_principal=$token_file": a setting whose name is a variable, known only at run time',
           'scripts/e2e/lib/rig.sh:444: "$@": an array whose words come at run time, from "$dispatch_identity_audience=$dispatch_identity_principal=$token_file"',
         ],
@@ -2318,46 +2331,46 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "procs_naming's grep patterns are NAME=run-directory (:516). Reading substitution output as command words propagates them into pids, stat fields and start times; ps -o FIELD= names a ps field. Each site carries process metadata, not a credential.",
+        why: "procs_naming's grep patterns are NAME=run-directory (:447). Reading substitution output as command words propagates them into pids, stat fields and start times; ps -o FIELD= names a ps field. Each site carries process metadata, not a credential.",
         refused: [
-          'scripts/e2e/lib/process-tree.sh:101: "${fields[0]}": an array whose words come at run time, from "$name=$dir"',
-          'scripts/e2e/lib/process-tree.sh:384: "$dir": an array whose words come at run time, from "$name=$dir"',
-          ...[388, 537, 538, 540, 541].map(
+          'scripts/e2e/lib/process-tree.sh:315: "$dir": an array whose words come at run time, from "$name=$dir"',
+          ...[319, 468, 469, 471, 472].map(
             (line) =>
               "scripts/e2e/lib/process-tree.sh:" +
               line +
               ': "$pid": an array whose words come at run time, from "$name=$dir"'
           ),
-          'scripts/e2e/lib/process-tree.sh:525: "${naming_patterns[@]}": an array whose words come at run time, from "$name=$dir"',
-          'scripts/e2e/lib/process-tree.sh:526: "$naming": an array whose words come at run time, from "$name=$dir"',
-          ...[539, 541].map(
+          'scripts/e2e/lib/process-tree.sh:456: "${naming_patterns[@]}": an array whose words come at run time, from "$name=$dir"',
+          'scripts/e2e/lib/process-tree.sh:457: "$naming": an array whose words come at run time, from "$name=$dir"',
+          ...[470, 472].map(
             (line) =>
               "scripts/e2e/lib/process-tree.sh:" +
               line +
               ': "$before": an array whose words come at run time, from "$name=$dir"'
           ),
-          'scripts/e2e/lib/process-tree.sh:541: "$(proc_start \\"$pid\\")": a substitution whose words come at run time, from "$name=$dir"',
-          ...[76, 99].map(
+          'scripts/e2e/lib/process-tree.sh:472: "$(proc_start \\"$pid\\")": a substitution whose words come at run time, from "$name=$dir"',
+          ...[53, 76].map(
             (line) =>
               "scripts/e2e/lib/process-tree.sh:" +
               line +
               ': "$stat": an array whose words come at run time, from "$name=$dir"'
           ),
-          ...[80, 94, 95].map(
+          ...[57, 71, 72].map(
             (line) =>
               "scripts/e2e/lib/process-tree.sh:" +
               line +
               ': "$1": an array whose words come at run time, from "$name=$dir"'
           ),
-          'scripts/e2e/lib/process-tree.sh:80: "$3": an array whose words come at run time, from "$name=$dir"',
-          'scripts/e2e/lib/process-tree.sh:80: ps "$3=": a setting whose name is a variable, known only at run time',
-          'scripts/e2e/lib/process-tree.sh:94: "$(proc_stat_field \\"$1\\" 3 state)": a substitution whose words come at run time, from "$name=$dir"',
+          'scripts/e2e/lib/process-tree.sh:57: "$3": an array whose words come at run time, from "$name=$dir"',
+          'scripts/e2e/lib/process-tree.sh:57: ps "$3=": a setting whose name is a variable, known only at run time',
+          'scripts/e2e/lib/process-tree.sh:71: "$(proc_stat_field \\"$1\\" 3 state)": a substitution whose words come at run time, from "$name=$dir"',
+          'scripts/e2e/lib/process-tree.sh:78: "${fields[0]}": an array whose words come at run time, from "$name=$dir"',
         ],
       },
       {
-        why: "process_environ's nameref names the caller's entries array (:277); mapfile reads /proc/PID/environ (:282). The refused value here is the path containing the numeric PID propagated from procs_naming, not an environment value.",
+        why: "process_environ's nameref names the caller's entries array (:258); mapfile reads /proc/PID/environ (:259). The refused value here is the path containing the numeric PID propagated from procs_naming, not an environment value.",
         refused: [
-          "scripts/e2e/lib/process-tree.sh:282: _environ: a write through a nameref whose target this reader cannot name, of a tainted value",
+          "scripts/e2e/lib/process-tree.sh:259: _environ: a write through a nameref whose target this reader cannot name, of a tainted value",
         ],
       },
       {
