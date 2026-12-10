@@ -1,12 +1,8 @@
 {
   "id": "20261209192748-dispatch-acceptance",
   "kind": "file_rename",
-  "sources": [
-    "packages/dispatch/e2e/acceptance"
-  ],
-  "destinations": [
-    "packages/envoy/scripts/dispatch-acceptance"
-  ],
+  "sources": ["packages/dispatch/e2e/acceptance"],
+  "destinations": ["packages/envoy/scripts/dispatch-acceptance"],
   "non_go_targets": [
     ".github/workflows/ci-job-envoy-go-checks.yaml",
     "docs/testing/a-bun-test-waits-for-its-fact-and-its-command-sets-its-one-guard.md",
