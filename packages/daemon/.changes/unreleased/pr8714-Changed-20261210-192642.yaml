@@ -7,4 +7,4 @@ body: |-
   session age (2 hours) stay, since production still runs both.
 time: 2026-12-10T19:26:42Z
 custom:
-    Issue: INFRA-8468
+    Issue: pr8714
