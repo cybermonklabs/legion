@@ -1287,6 +1287,7 @@ exports_files(
         "dispatch-browser-shard-record.sh",
         "dispatch-browser-shard-suite.sh",
         "dispatch-browser-verdict.sh",
+        "dispatch-browser-verified-github-binaries.sh",
         "dispatch-browser-visual-suite.sh",
         "dispatch-modules-mode.sh",
         "edited-migrations-base.sh",

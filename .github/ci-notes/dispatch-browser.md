@@ -1803,7 +1803,8 @@ its package; `go test -c` writes cmd/dispatch's test binary as dispatch-iap-e2e,
 signed-IAP server (packages/envoy/cmd/dispatch/iap_fixture_entry_test.go). They run on the
 runner, not in the shard container, so they build with cgo on, from the restored go-envoy-test
 entry, rather than taking the binaries job's static ones, which hold no listener and no test
-binary.
+binary. .github/scripts/dispatch-browser-verified-github-binaries.sh holds these builds, so the
+workflow file stays under its byte limit (.github/ci-notes/README.md).
 
 ## Embedder
 

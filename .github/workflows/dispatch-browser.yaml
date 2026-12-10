@@ -701,10 +701,7 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#verified-github-binaries
       - name: Build the verified GitHub server, listener, issuer, bus and IAP fixture
         timeout-minutes: 6 # Estimate: (217 + 38 + 56) s × 1.15 = 358 s -> 6 min.
-        run: |
-          mkdir -p "$DISPATCH_E2E_BROKER_BIN_DIR"
-          go build -o "$DISPATCH_E2E_BROKER_BIN_DIR/" ./cmd/dispatch ./cmd/listener ./cmd/dev-oidc-issuer ./internal/testnats/cmd/natsd
-          go test -c -o "$DISPATCH_E2E_IAP_SERVER_BIN" ./cmd/dispatch
+        run: ../../.github/scripts/dispatch-browser-verified-github-binaries.sh
         working-directory: packages/envoy
       # why: .github/ci-notes/dispatch-browser.md#chromium-install
       - name: Install Playwright Chromium
