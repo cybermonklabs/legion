@@ -8,8 +8,10 @@
 //
 // What it compares. The fixtures are the head's testdata/fixtures.json and, after them, the
 // `comparisonFixtures` of the head's testdata/span-escape.json: text under each mark the Proof
-// editor writes as a span, holding each character its writer escapes, and three controls: marked
-// text that holds no such character, a code span under each mark, and an ask inside a comment.
+// editor writes as a span, holding each character its writer escapes; a link, a code span and a
+// strong under each such mark, in forms the base writes otherwise inside a span than outside it;
+// and three controls: marked text that holds no such character, a code span under each mark, and
+// an ask inside a comment.
 // --fixtures names one file to compare in their place: a list in fixtures.json's shape, or an
 // object whose `comparisonFixtures` is one. Only each entry's name and pm_json are read. Each
 // top-level block of each entry's pm_json is put in a document of its own, and each of those
@@ -23,34 +25,39 @@
 //             what a person's browser stores.
 // Each checkout's Proof editor is imported by absolute path, so it resolves its own dependencies.
 //
-// How it classifies. The head may change how one shape is written, in one way, and make no other
-// edit. The shape is a text under one of the six marks the Proof editor writes as a `<span>`
-// around their words (SPAN_MARKS: Proof's authorship, flag, approval, comment and suggestion, and
-// Dispatch's ask), not in a code span, that holds a character other than an ASCII letter, a digit
-// or a space. The base writes such words as they are; the head writes them with the escapes the
-// same words take without the mark, and doubles a backslash that ends them so that it does not
-// escape the closing tag (writeSpanMark, packages/proof-editor/src/proof-mark-writer.ts). A block
-// whose writing differs between base and head is, for each writer:
-//   span-escape  when the block holds that shape anywhere inside it, the head's writing is the
-//                base's with escapes added inside those spans and nothing else
-//                (editsOnlyTheShape): outside each `<span data-proof=…>` and
-//                `<span data-dispatch=…>`, and in each such tag and each `</span>`, the two
-//                writings are the same bytes, and inside them, outside the head's code spans,
-//                each change puts a backslash before an ASCII punctuation character or writes a
-//                tab or a space as `&#x9;` or `&#x20;` (addsOnlyEscapes); and a copy of the block
-//                with those six marks taken off (neutralized) is written alike at base and head,
-//                so that nothing else in the block changed;
-//   other        for anything else, which is what the comparison is there to catch: an escape
-//                inside a code span, a change to marked words that hold no character the writer
-//                escapes, a span tag added, dropped or changed, as of an ask inside a comment.
+// How it classifies. The head may change how the words under a span mark are written, and make
+// no other edit. The span marks are the six marks the Proof editor writes as a `<span>` around
+// their words (SPAN_MARKS: Proof's authorship, flag, approval, comment and suggestion, and
+// Dispatch's ask). The head writes those words, their text and each mark in them, in the bytes it
+// writes them in without the mark, with one exception: a backslash that ends them, and so would
+// escape the closing tag's `<`, is written as two (writeSpanMark,
+// packages/proof-editor/src/proof-mark-writer.ts). A block whose writing differs between base and
+// head is, for each writer:
+//   span-content  when the block holds a span mark, on any node inside it, and four things hold
+//                 of it. First, the head's writing of it with each span's opening and closing tags
+//                 taken out is the head's writing of a copy of the block with the span marks taken
+//                 off (neutralized), but that it may hold one more backslash right before the
+//                 place of a closing tag taken out, at most one at each place (writtenAsNeutral).
+//                 Second, no closing tag of the head's writing stands right after an odd run of
+//                 backslashes, which escapes it (escapesAClosingTag); with the first, this puts
+//                 the one more backslash exactly where the neutralized writing's words end in an
+//                 odd run of backslashes before a closing tag and nowhere else, since one more
+//                 where that run is even makes it odd. Third, base and head write the same span
+//                 tags in the same order. Fourth, base and head write the neutralized copy alike,
+//                 so that the head changed nothing but the words inside the spans;
+//   other         for anything else, which is what the comparison is there to catch: a change to
+//                 a block that holds no span mark, a span tag added, dropped or changed (an ask
+//                 inside a comment is written without a span of its own, at base and head alike),
+//                 a closing tag escaped by a backslash, a mark inside a span written in other
+//                 bytes than outside one, an error at one side only.
 // A block written alone does not show a writer's choice that rests on the block before it (the
 // marker of a list after a list, the lines between two blocks), so each entry's whole document is
 // compared too, by the same rules, through a neutralized copy of the whole document when it holds
-// the shape: a whole writing that fails them is listed as block "whole", class other.
+// a span mark: a whole writing that fails them is listed as block "whole", class other.
 //
 // It prints one line per differing block, then a count per writer and class. When any block is
 // other, it then lists each such block and exits 1. Otherwise its last lines list each entry and
-// block whose writing changed in the shape's class, and it exits 0.
+// block whose writing changed as span-content, and it exits 0.
 import {
   copyFileSync,
   existsSync,
@@ -84,14 +91,14 @@ const checkouts = { base: resolve(values.base), head: resolve(values.head) };
 
 type Rendering = { markdown: string } | { error: string };
 type Writer = "go" | "headless" | "live";
-type Class = "span-escape" | "other";
+type Class = "span-content" | "other";
 const writers: Writer[] = ["go", "headless", "live"];
-const classes: Class[] = ["span-escape", "other"];
-/** The shape whose writing the head may change, and how, as the run's closing lines name them. */
-const shape =
-  "a text under a mark written as a span (Proof's five marks and Dispatch's ask), not in a code span, that holds a character other than an ASCII letter, a digit or a space";
-const shapeEdits =
-  "an escape added to the words inside a span (a backslash before an ASCII punctuation character, or a tab or a space written as &#x9; or &#x20;)";
+const classes: Class[] = ["span-content", "other"];
+/** The blocks whose writing the head may change, and the one change it may make to them, as the
+ *  run's closing lines name them. */
+const spanMarked = "a mark written as a span (Proof's five marks and Dispatch's ask)";
+const spanContentEdit =
+  "a rewrite of the words inside spans to the bytes the head writes for them without the span marks, but for one more backslash before each closing tag that an odd run of backslashes would otherwise escape, the span tags as at the base";
 
 const pmdocPath = (checkout: string, ...path: string[]) =>
   join(checkout, "packages", "envoy", "internal", "dispatch", "pmdoc", ...path);
@@ -252,25 +259,18 @@ const SPAN_MARKS = new Set([
   "dispatchAsk",
 ]);
 
-/** Whether `node` holds the shape: a text under a span mark, not in a code span, that holds a
- *  character other than an ASCII letter, a digit or a space. Marked words of letters, digits and
- *  spaces alone, and the words of a code span, are to be written as at the base. */
-function holdsShape(node: DocumentJSON): boolean {
-  if (node.content !== undefined) return node.content.some(holdsShape);
-  const marks = node.marks ?? [];
+/** Whether `node`, or a node anywhere inside it, carries a span mark. */
+function holdsSpanMark(node: DocumentJSON): boolean {
   return (
-    node.text !== undefined &&
-    marks.some((mark) => SPAN_MARKS.has(mark.type)) &&
-    !marks.some((mark) => mark.type === "inlineCode") &&
-    /[^A-Za-z0-9 ]/.test(node.text)
+    (node.marks ?? []).some((mark) => SPAN_MARKS.has(mark.type)) ||
+    (node.content ?? []).some(holdsSpanMark)
   );
 }
 
 /**
  * `node` with the span marks taken off each node that carries one, and every other mark kept. The
- * head may change how the words under those marks are written and nothing else, so this copy,
- * which writes no span, must be written alike at base and head: a block whose copy changes is
- * other, though it holds the shape.
+ * head writes the words of a span in the bytes it writes for this copy, which writes no span, and
+ * may change nothing else, so this copy must be written alike at base and head.
  */
 function neutralized(node: DocumentJSON): DocumentJSON {
   const { marks, content, ...rest } = node;
@@ -287,95 +287,65 @@ function neutralized(node: DocumentJSON): DocumentJSON {
 const spanTag = /<span data-(?:proof|dispatch)="[^"]*"(?: [a-z-]+="[^"]*")*>|<\/span>/g;
 
 /**
- * `markdown` cut at each span tag: a run of other bytes, then each tag and the run after it. A
- * run is inside a span when more opening tags than closing ones stand before it; a tag is never.
+ * `markdown` with each span tag taken out: the bytes left (`words`), the tags taken out in order,
+ * and each place in `words` where a closing tag stood, ascending, two closing tags at one place
+ * giving it once.
  */
-function spanPieces(markdown: string): { text: string; inside: boolean }[] {
-  const pieces: { text: string; inside: boolean }[] = [];
-  let depth = 0;
+function withoutSpanTags(markdown: string): { words: string; tags: string[]; closes: number[] } {
+  let words = "";
+  const tags: string[] = [];
+  const closes: number[] = [];
   let from = 0;
   for (const tag of markdown.matchAll(spanTag)) {
-    pieces.push({ text: markdown.slice(from, tag.index), inside: depth > 0 });
-    pieces.push({ text: tag[0], inside: false });
-    depth = tag[0] === "</span>" ? Math.max(depth - 1, 0) : depth + 1;
+    words += markdown.slice(from, tag.index);
+    tags.push(tag[0]);
+    if (tag[0] === "</span>" && closes.at(-1) !== words.length) closes.push(words.length);
     from = tag.index + tag[0].length;
   }
-  pieces.push({ text: markdown.slice(from), inside: depth > 0 });
-  return pieces;
-}
-
-/** The characters a backslash escapes: CommonMark's ASCII punctuation. */
-const asciiPunctuation = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
-/** The character reference the writer writes for a tab or a space it may not write as it is. */
-const characterReferences: Partial<Record<string, string>> = { "\t": "&#x9;", " ": "&#x20;" };
-
-/**
- * For each index of `words`, whether it stands inside a code span: after a run of backticks that
- * no backslash escapes, and before the next run of as many backticks. A backslash there is a
- * character of the code, not an escape.
- */
-function insideCodeSpans(words: string): boolean[] {
-  const inside = new Array<boolean>(words.length + 1).fill(false);
-  let at = 0;
-  while (at < words.length) {
-    if (words[at] === "\\") {
-      at += 2;
-    } else if (words[at] !== "`") {
-      at++;
-    } else {
-      let end = at;
-      while (words[end] === "`") end++;
-      const closing = new RegExp(`(?<!\`)\`{${end - at}}(?!\`)`, "g");
-      closing.lastIndex = end;
-      const close = closing.exec(words);
-      if (close !== null) inside.fill(true, end, close.index);
-      at = close === null ? end : close.index + end - at;
-    }
-  }
-  return inside;
+  return { words: words + markdown.slice(from), tags, closes };
 }
 
 /**
- * Whether `head`, a run of a span's words as the head writes it, is `base`, the same run as the
- * base writes it, with escapes added and no other change. Each character of base is written as it
- * is or, outside a code span of head's, as an ASCII punctuation character with a backslash before
- * it, or a tab or a space as its character reference. Where more than one fits (a backslash before
- * a backslash), each is followed.
+ * Whether `words`, the head's writing of a block with its span tags taken out, is `neutral`, the
+ * head's writing of the block's neutralized copy, but that right before each place in `closes`,
+ * where a closing tag stood, `words` may hold one backslash more than `neutral`. That backslash is
+ * the one writeSpanMark adds to a backslash that ends a span's words, so that it does not escape
+ * the closing tag; nested spans that close at one place end in a closing tag but the innermost, so
+ * a place holds at most one. Each place is followed both ways where both fit (a run of
+ * backslashes), the count of backslashes left out so far setting where `words` stands in
+ * `neutral`.
  */
-function addsOnlyEscapes(base: string, head: string): boolean {
-  const inCode = insideCodeSpans(head);
+function writtenAsNeutral(words: string, closes: number[], neutral: string): boolean {
   let reached = new Set([0]);
-  for (const character of base) {
+  let from = 0;
+  for (const place of closes) {
     const next = new Set<number>();
-    for (const at of reached) {
-      if (head.startsWith(character, at)) next.add(at + character.length);
-      if (inCode[at]) continue;
-      if (asciiPunctuation.includes(character) && head.startsWith(`\\${character}`, at))
-        next.add(at + 2);
-      const reference = characterReferences[character];
-      if (reference !== undefined && head.startsWith(reference, at))
-        next.add(at + reference.length);
+    for (const extra of reached) {
+      const at = from - extra;
+      if (neutral.startsWith(words.slice(from, place), at)) next.add(extra);
+      if (words[place - 1] === "\\" && neutral.startsWith(words.slice(from, place - 1), at))
+        next.add(extra + 1);
     }
     if (next.size === 0) return false;
     reached = next;
+    from = place;
   }
-  return reached.has(head.length);
+  return [...reached].some((extra) => neutral.slice(from - extra) === words.slice(from));
 }
 
-/** Whether head's writing is base's with escapes added inside spans, each run of words as
- *  addsOnlyEscapes allows, and no other change: the same span tags in the same places, and the
- *  same bytes outside them. The writings differ, so at least one escape is added. */
-function editsOnlyTheShape(base: Rendering, head: Rendering): boolean {
-  if (!("markdown" in base && "markdown" in head) || base.markdown === head.markdown) return false;
-  const want = spanPieces(base.markdown);
-  const got = spanPieces(head.markdown);
-  return (
-    want.length === got.length &&
-    want.every(
-      ({ text, inside }, index) =>
-        text === got[index].text || (inside && addsOnlyEscapes(text, got[index].text))
-    )
-  );
+/**
+ * Whether a closing tag in `markdown` stands right after an odd run of backslashes: the last of
+ * them escapes the tag's `<`, so a reader reads no tag there. writeSpanMark writes a backslash that
+ * ends a span's words as two so that no closing tag is escaped.
+ */
+function escapesAClosingTag(markdown: string): boolean {
+  for (const tag of markdown.matchAll(spanTag)) {
+    if (tag[0] !== "</span>") continue;
+    let start = tag.index;
+    while (start > 0 && markdown[start - 1] === "\\") start--;
+    if ((tag.index - start) % 2 === 1) return true;
+  }
+  return false;
 }
 
 const show = (rendering: Rendering) =>
@@ -385,15 +355,25 @@ const show = (rendering: Rendering) =>
 
 /**
  * The class of a writing that differs between base and head, given the writings of its
- * neutralized copy where it holds the shape.
+ * neutralized copy where it holds a span mark. writtenAsNeutral allows one more backslash before
+ * each closing tag and escapesAClosingTag refuses an odd run there, so that backslash must stand
+ * exactly where the neutralized writing's words end in an odd run before a closing tag.
  */
 function classify(
   base: Rendering,
   head: Rendering,
   neutral: { base: Rendering; head: Rendering } | undefined
 ): Class {
-  const neutralAlike = neutral !== undefined && show(neutral.base) === show(neutral.head);
-  return neutralAlike && editsOnlyTheShape(base, head) ? "span-escape" : "other";
+  if (neutral === undefined || show(neutral.base) !== show(neutral.head)) return "other";
+  const unmarked = neutral.head;
+  if (!("markdown" in base && "markdown" in head && "markdown" in unmarked)) return "other";
+  if (escapesAClosingTag(head.markdown)) return "other";
+  const written = withoutSpanTags(head.markdown);
+  const sameTags =
+    JSON.stringify(withoutSpanTags(base.markdown).tags) === JSON.stringify(written.tags);
+  return sameTags && writtenAsNeutral(written.words, written.closes, unmarked.markdown)
+    ? "span-content"
+    : "other";
 }
 
 // One happy-dom window serves every editor of both checkouts; it is the global one, as
@@ -428,10 +408,10 @@ const fixtures = values.fixtures
 
 // Every document written, in one list each writer takes whole: per entry its whole document, then
 // each of its blocks alone, and after them all the neutralized copy of each whole document and
-// each block holding the shape (`neutral`, its index in that list). Every block of every entry is
-// written, not only the blocks of an entry whose whole writing differs: a run writes about 2,700
-// documents per checkout in under a minute, most of it in the live editor (a fresh editor for
-// each), and each checkout's `go test` takes 1.5 s with its build cached (9 s without).
+// each block holding a span mark (`neutral`, its index in that list). Every block of every entry
+// is written, not only the blocks of an entry whose whole writing differs: a run writes about
+// 2,900 documents per checkout in about a minute, most of it in the live editor (a fresh editor
+// for each), and each checkout's `go test` takes 1.5 s with its build cached (9 s without).
 type Unit = { entry: string; block: number | "whole"; doc: DocumentJSON; neutral?: number };
 const units: Unit[] = fixtures.flatMap(({ name, pm_json }) => [
   { entry: name, block: "whole" as const, doc: pm_json },
@@ -443,7 +423,7 @@ const units: Unit[] = fixtures.flatMap(({ name, pm_json }) => [
 ]);
 const documents = units.map((unit) => unit.doc);
 for (const unit of units) {
-  if (holdsShape(unit.doc)) unit.neutral = documents.push(neutralized(unit.doc)) - 1;
+  if (holdsSpanMark(unit.doc)) unit.neutral = documents.push(neutralized(unit.doc)) - 1;
 }
 
 const renderings = {} as Record<Writer, { base: Rendering[]; head: Rendering[] }>;
@@ -468,7 +448,7 @@ const counts = Object.fromEntries(
 // Blocks a writer refuses at both checkouts alike: no difference, but nothing compared either.
 const refusedByBoth: Record<Writer, number> = { go: 0, headless: 0, live: 0 };
 const failures: string[] = [];
-// Each block the shape's class edits, with the writers that edit it, in the order listed.
+// Each block written as span-content, with the writers that write it so, in the order listed.
 const edits = new Map<string, Writer[]>();
 // Each writer's blocks are listed first, then its whole documents, as their units stand in order.
 const blocksFirst = [...units.entries()].sort(
@@ -490,7 +470,8 @@ for (const writer of writers) {
     // A whole document is listed only when it fails: each of its blocks that changed is listed.
     if (unit.block === "whole" && kind !== "other") continue;
     counts[writer][kind]++;
-    // A block holding the shape whose neutralized copy changed shows that copy's writing too.
+    // A failing block that holds a span mark shows its neutralized copy's writings too: the head's
+    // is the one its writing without span tags is held to.
     const neutralChange =
       neutral !== undefined && kind === "other"
         ? ` neutralized base ${show(base[neutral])} head ${show(head[neutral])}`
@@ -507,9 +488,9 @@ for (const writer of writers) {
 }
 
 const blocks = units.length - fixtures.length;
-const shapeBlocks = units.filter((unit) => unit.block !== "whole" && unit.neutral !== undefined);
+const markedBlocks = units.filter((unit) => unit.block !== "whole" && unit.neutral !== undefined);
 console.log(
-  `\nsummary: ${blocks} blocks of ${fixtures.length} entries, ${shapeBlocks.length} of them holding ${shape}`
+  `\nsummary: ${blocks} blocks of ${fixtures.length} entries, ${markedBlocks.length} of them holding ${spanMarked}`
 );
 console.log(`  base ${checkouts.base}\n  head ${checkouts.head}`);
 for (const writer of writers) {
@@ -517,10 +498,10 @@ for (const writer of writers) {
   console.log(`  ${writer}: ${line}; refused at both: ${refusedByBoth[writer]}`);
 }
 if (failures.length > 0) {
-  console.log(`\nFAIL: ${failures.length} changed other than by ${shapeEdits}, in ${shape}:`);
+  console.log(`\nFAIL: ${failures.length} changed other than by ${spanContentEdit}:`);
   for (const failure of failures) console.log(`  ${failure}`);
   process.exit(1);
 }
-console.log(`\nOK: every change is ${shapeEdits}, in ${shape}. The blocks it edits:`);
+console.log(`\nOK: every change is ${spanContentEdit}. The blocks it edits:`);
 for (const [block, editors] of edits) console.log(`  ${block} (${editors.join(", ")})`);
 process.exit(0);
