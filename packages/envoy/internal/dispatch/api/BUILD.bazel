@@ -99,6 +99,7 @@ go_library(
         "id_prefix.go",
         "inbox.go",
         "inbox_dismiss.go",
+        "inbox_dismiss_handlers.go",
         "inbox_queries.go",
         "inbox_read.go",
         "inbox_scope.go",
