@@ -15,8 +15,7 @@ import (
 )
 
 // stackBound is the most text a give-up prints of goroutine stacks after the waiting goroutine's
-// own. The delivery hub's rig was 14.7 KiB; an api package alarm dump was 548 KiB, so 64 KiB keeps
-// one test readable and says what it cut.
+// own: enough to read one test's goroutines, and the closing line says what it cut.
 const stackBound = 64 << 10
 
 // oneLine keeps diagnostic text to one line.
@@ -165,8 +164,8 @@ func Fail(t testing.TB, text string, wait Wait) {
 	defer func() {
 		if t.Failed() {
 			markExplicit(t)
-			text, _ := diagnostics(t, wait, "")
-			printStacks(t, text)
+			stacks, _ := diagnostics(t, wait, "")
+			printStacks(t, stacks)
 		}
 	}()
 	t.Fatalf("%s", text)

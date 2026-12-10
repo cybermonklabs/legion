@@ -309,12 +309,12 @@ func RequireGaveUp(t testing.TB, output, what string, timeout time.Duration) {
 func poll(t testing.TB, what string, holds func() bool, reading func() string) {
 	t.Helper()
 	end, bounded := giveUpAt(t)
-	var started time.Time
+	var began time.Time
 	if bounded {
-		started = time.Now()
+		began = time.Now()
 	}
 	if !asked(end, bounded, holds) {
-		gaveUp(t, what, started, end, reading)
+		gaveUp(t, what, began, end, reading)
 	}
 }
 
@@ -386,12 +386,12 @@ func announce(name, what string, reading func() string) string {
 
 // gaveUp ends a wait in t that ended at the test binary's deadline less margin: it writes the
 // failure's text at once, then fails t with it through the shared tail (shared.Fail), which, once t
-// has failed, prints the wait's diagnostics after that line. started is when the wait began on the
+// has failed, prints the wait's diagnostics after that line. began is when the wait began on the
 // wall clock, and the wait is spent where end had passed by then; its caller gives up only when it
 // has an end (bounded). The diagnostics take the moment it gave up from the wall clock too, now, so
 // the spans they print are that clock's.
-func gaveUp(t testing.TB, what string, started, end time.Time, reading func() string) {
+func gaveUp(t testing.TB, what string, began, end time.Time, reading func() string) {
 	t.Helper()
 	text := announce(t.Name(), what, reading)
-	shared.Fail(t, text, shared.Wait{What: what, Began: started, End: end, GaveUp: time.Now(), EndDescription: shared.DeadlineLess(margin)})
+	shared.Fail(t, text, shared.Wait{What: what, Began: began, End: end, GaveUp: time.Now(), EndDescription: shared.DeadlineLess(margin)})
 }

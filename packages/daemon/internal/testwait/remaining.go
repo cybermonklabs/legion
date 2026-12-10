@@ -43,10 +43,10 @@ func Remaining(t *testing.T) time.Duration {
 	left := time.Until(deadline)
 	end := deadline.Add(-giveUpMargin)
 	if left <= giveUpMargin {
-		started := time.Now()
+		began := time.Now()
 		text := fmt.Sprintf("testwait.Remaining: the test binary's deadline %s is %s away, less than the %s margin a wait leaves its test to fail in and run its cleanups",
 			deadline.Format(time.RFC3339Nano), left.Round(time.Millisecond), giveUpMargin)
-		shared.Fail(t, text, shared.Wait{Began: started, End: end, EndDescription: shared.DeadlineLess(giveUpMargin)})
+		shared.Fail(t, text, shared.Wait{Began: began, End: end, EndDescription: shared.DeadlineLess(giveUpMargin)})
 	}
 	shared.Watch(t, shared.Bound{Function: "Remaining", End: end, EndDescription: shared.DeadlineLess(giveUpMargin), Caller: packagePrefix})
 	return left - giveUpMargin

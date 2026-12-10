@@ -161,10 +161,10 @@ const eventuallySpare = time.Second
 func Eventually(t testing.TB, what string, holds func() bool) {
 	t.Helper()
 	waits := currentClock()
-	started := waits.Now()
-	end, when, description := eventuallyEnd(t, started)
+	began := waits.Now()
+	end, when, description := eventuallyEnd(t, began)
 	if !askedBy(waits, end, holds) {
-		shared.Fail(t, announce(t.Name(), what, when, nil), shared.Wait{What: what, Began: started, End: end, GaveUp: waits.Now(), EndDescription: description})
+		shared.Fail(t, announce(t.Name(), what, when, nil), shared.Wait{What: what, Began: began, End: end, GaveUp: waits.Now(), EndDescription: description})
 	}
 }
 
@@ -206,7 +206,7 @@ func Until[T any](t testing.TB, what string, read func() (T, bool)) T {
 func UntilChanged[T any](t testing.TB, what string, read func() (T, bool, <-chan struct{})) T {
 	t.Helper()
 	end, bounded := GiveUpAt(t)
-	started := beganAt(bounded)
+	began := beganAt(bounded)
 	var expired <-chan time.Time
 	over := false
 	for {
@@ -215,7 +215,7 @@ func UntilChanged[T any](t testing.TB, what string, read func() (T, bool, <-chan
 			return value
 		}
 		if over || bounded && !currentClock().Now().Before(end) {
-			gaveUp(t, what, started, end, func() string { return shared.Describe(value) })
+			gaveUp(t, what, began, end, func() string { return shared.Describe(value) })
 			return value
 		}
 		// The end's timer is armed once, only once a reading before the end did not hold, as an
@@ -237,12 +237,12 @@ func UntilChanged[T any](t testing.TB, what string, read func() (T, bool, <-chan
 func Receive[T any](t testing.TB, what string, ch <-chan T) T {
 	t.Helper()
 	end, bounded := GiveUpAt(t)
-	started := beganAt(bounded)
+	began := beganAt(bounded)
 	expired, stop := expiryAt(end, bounded)
 	defer stop()
 	value, ok := received(ch, expired)
 	if !ok {
-		gaveUp(t, what, started, end, nil)
+		gaveUp(t, what, began, end, nil)
 	}
 	return value
 }
@@ -332,7 +332,7 @@ func (s *Stream[T]) passed(index int) {
 func Next[T any](t testing.TB, what string, s *Stream[T], match func(T) bool) T {
 	t.Helper()
 	end, bounded := GiveUpAt(t)
-	started := beganAt(bounded)
+	began := beganAt(bounded)
 	expired, stop := expiryAt(end, bounded)
 	defer stop()
 	var last T
@@ -357,7 +357,7 @@ func Next[T any](t testing.TB, what string, s *Stream[T], match func(T) bool) T 
 			over = true
 		}
 	}
-	gaveUp(t, what, started, end, func() string {
+	gaveUp(t, what, began, end, func() string {
 		if !seen {
 			return "none"
 		}
@@ -411,7 +411,7 @@ func Span(t testing.TB, d time.Duration, why string) {
 	t.Helper()
 	requireWhy(t, "Span", why, whyNoProofReaches)
 	end, bounded := GiveUpAt(t)
-	started := beganAt(bounded)
+	began := beganAt(bounded)
 	expired, stop := expiryAt(end, bounded)
 	defer stop()
 	span := time.NewTimer(d)
@@ -419,7 +419,7 @@ func Span(t testing.TB, d time.Duration, why string) {
 	select {
 	case <-span.C:
 	case <-expired:
-		gaveUp(t, fmt.Sprintf("the end of a %s span (%s)", d, why), started, end, nil)
+		gaveUp(t, fmt.Sprintf("the end of a %s span (%s)", d, why), began, end, nil)
 	}
 }
 
@@ -432,7 +432,7 @@ func Quiet[T any](t testing.TB, what string, ch <-chan T, d time.Duration, why s
 	t.Helper()
 	requireWhy(t, "Quiet", why, whyNoProofReaches)
 	end, bounded := GiveUpAt(t)
-	started := beganAt(bounded)
+	began := beganAt(bounded)
 	expired, stop := expiryAt(end, bounded)
 	defer stop()
 	span := time.NewTimer(d)
@@ -446,7 +446,7 @@ func Quiet[T any](t testing.TB, what string, ch <-chan T, d time.Duration, why s
 		t.Fatalf("testwait: %s: %s yielded %+v within %s, where it was to stay quiet (%s)", t.Name(), what, value, d, why)
 	case <-span.C:
 	case <-expired:
-		gaveUp(t, fmt.Sprintf("the end of a %s quiet span of %s (%s)", d, what, why), started, end, nil)
+		gaveUp(t, fmt.Sprintf("the end of a %s quiet span of %s (%s)", d, what, why), began, end, nil)
 	}
 }
 
@@ -504,9 +504,9 @@ func requireWhy(t testing.TB, function, why, says string) {
 func poll(t testing.TB, what string, holds func() bool, reading func() string) {
 	t.Helper()
 	end, bounded := GiveUpAt(t)
-	started := beganAt(bounded)
+	began := beganAt(bounded)
 	if !asked(end, bounded, holds) {
-		gaveUp(t, what, started, end, reading)
+		gaveUp(t, what, began, end, reading)
 	}
 }
 
@@ -639,13 +639,13 @@ func announce(name, what, when string, reading func() string) string {
 
 // gaveUp ends a wait in t that the margin ended: it announces the failure, then fails t with the
 // same text through the shared tail (shared.Fail), which, once t has failed, prints the wait's
-// diagnostics after that line. started is when the wait began on the waits' clock and end the
-// moment it gave up at (GiveUpAt); the wait is spent where started was not before end. Each caller
+// diagnostics after that line. began is when the wait began on the waits' clock and end the
+// moment it gave up at (GiveUpAt); the wait is spent where began was not before end. Each caller
 // gives up only when it has an end (bounded). The diagnostics take the moment it gave up from the
 // same clock, now, so the spans they print are that clock's. reading is the wait's last reading,
 // or nil for a wait that has none.
-func gaveUp(t testing.TB, what string, started, end time.Time, reading func() string) {
+func gaveUp(t testing.TB, what string, began, end time.Time, reading func() string) {
 	t.Helper()
 	text := announce(t.Name(), what, beforeTheDeadline, reading)
-	shared.Fail(t, text, shared.Wait{What: what, Began: started, End: end, GaveUp: currentClock().Now(), EndDescription: shared.DeadlineLess(margin)})
+	shared.Fail(t, text, shared.Wait{What: what, Began: began, End: end, GaveUp: currentClock().Now(), EndDescription: shared.DeadlineLess(margin)})
 }
