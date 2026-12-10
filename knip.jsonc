@@ -111,6 +111,12 @@
       "entry": [
         // acceptance/graph-store.sh.
         "acceptance/broker-session.ts",
+        // acceptance/outside-agent-codex.sh.
+        "acceptance/outside-agent-codex-model.ts",
+        "acceptance/outside-agent-codex-provenance.ts",
+        // acceptance/outside-agent-public.sh, acceptance/outside-agent-codex.sh and
+        // acceptance/outside-agent-peer.sh.
+        "acceptance/outside-agent-probe.ts",
         // acceptance/ci-check.sh.
         "acceptance/socket-scope.ts",
         "fake-github.ts",
@@ -185,6 +191,8 @@
       "entry": [
         // README.md gives its command.
         "bin/stand-in-gateway.ts",
+        // docs/ci-results.md gives the manual real-Actions proof command.
+        "test/actions-result-proof.ts",
         // .github/workflows/ci-job-envoy-session-stall.yaml runs `bun test ./test/session-stall.ts`.
         "test/session-stall.ts",
         // test/kind-at-cut/capture.sh runs it.

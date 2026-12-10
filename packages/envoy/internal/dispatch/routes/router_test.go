@@ -130,6 +130,7 @@ type memoryPeopleStore struct {
 // the last confirmation, zero for none.
 type memoryPerson struct {
 	RefreshToken string
+	Name         string
 	Subject      string
 	ConfirmedAt  time.Time
 }
@@ -163,17 +164,18 @@ func (s *memoryPeopleStore) runAfterSignIn() {
 	}
 }
 
-func (s *memoryPeopleStore) SignIn(_ context.Context, email, refreshToken string) error {
+func (s *memoryPeopleStore) SignIn(_ context.Context, email, refreshToken, name string) error {
 	defer s.runAfterSignIn()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	person := s.people[email]
 	person.RefreshToken, person.ConfirmedAt = refreshToken, s.clock()
+	person.Name = name
 	s.people[email] = person
 	return nil
 }
 
-func (s *memoryPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken string) error {
+func (s *memoryPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken, name string) error {
 	defer s.runAfterSignIn()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -188,6 +190,7 @@ func (s *memoryPeopleStore) SignInSubject(ctx context.Context, email, subject, r
 	}
 	person.Subject = subject
 	person.RefreshToken, person.ConfirmedAt = refreshToken, s.clock()
+	person.Name = name
 	s.people[email] = person
 	return nil
 }
@@ -423,6 +426,24 @@ func (r *signInRig) signIn(t *testing.T, claims map[string]any) *httptest.Respon
 	authURL, stateCookie := r.start(t, "http://dispatch.test/auth/start?next=/issues/CORE-1")
 	code, state := r.issuer.Authorize(t, authURL.String())
 	return callbackOn(r.handler, code, state, stateCookie)
+}
+
+func TestSignInRecordsProviderName(t *testing.T) {
+	t.Parallel()
+	rig := newDomainSignInRig(t)
+	claims := googleClaims("subject-1")
+	claims["name"] = "Sam Example"
+	response := rig.signIn(t, claims)
+	if response.Code != http.StatusFound {
+		t.Fatalf("sign-in: %d %s", response.Code, response.Body.String())
+	}
+	person, ok := rig.people.get("a.person@example.com")
+	if !ok {
+		t.Fatal("signed-in person was not recorded")
+	}
+	if person.Name != "Sam Example" {
+		t.Fatalf("stored person = %#v, want provider name", person)
+	}
 }
 
 func sessionCookie(response *httptest.ResponseRecorder) *http.Cookie {
@@ -822,7 +843,7 @@ func TestDomainSignInUnderAnotherSubjectEndsTheAddressSessions(t *testing.T) {
 func TestDomainSignInEndsACookieFromBeforeTheSwitchToDomainMode(t *testing.T) {
 	t.Parallel()
 	rig := newDomainSignInRig(t)
-	if err := rig.people.SignIn(context.Background(), rigGoogleEmail, "old-refresh-token"); err != nil {
+	if err := rig.people.SignIn(context.Background(), rigGoogleEmail, "old-refresh-token", ""); err != nil {
 		t.Fatalf("sign in the pre-switch row: %v", err)
 	}
 	generation, err := rig.sessions.EnsureSession(context.Background(), rigGoogleEmail)
@@ -915,7 +936,7 @@ func TestDomainSignInGetsNoSessionWhenAnotherAccountTakesTheAddressBeforeItsCook
 	t.Parallel()
 	rig := newDomainSignInRig(t)
 	rig.people.afterSignIn = func() {
-		if err := rig.people.SignInSubject(context.Background(), rigGoogleEmail, "google-subject-2", "refresh-2"); err != nil {
+		if err := rig.people.SignInSubject(context.Background(), rigGoogleEmail, "google-subject-2", "refresh-2", ""); err != nil {
 			t.Errorf("the other account's sign-in: %v", err)
 		}
 	}
@@ -2441,7 +2462,7 @@ func TestAuthStartAsksGoogleForOfflineAccessInTheDomain(t *testing.T) {
 func cookieRouter(t *testing.T, serverURL string) (http.Handler, *http.Cookie, *memoryPeopleStore) {
 	t.Helper()
 	people := newMemoryPeople()
-	if err := people.SignIn(context.Background(), "sami@d.example", "refresh-token"); err != nil {
+	if err := people.SignIn(context.Background(), "sami@d.example", "refresh-token", ""); err != nil {
 		t.Fatalf("record sign-in: %v", err)
 	}
 	sessions := &memorySessionStore{generations: map[string]int64{"sami@d.example": 0}}

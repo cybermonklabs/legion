@@ -34,7 +34,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -97,6 +96,9 @@ type tourRequest struct {
 	// none: a tourRefusal's change sets it to draw a refusal of the keyed layer, which holdRefusal
 	// sends unkeyed (refusalKeyedStatusChange).
 	Key string
+	// Header is the request's own headers beside the ones send sets, such as the If-Match a
+	// conditional write names; nil for none.
+	Header http.Header
 }
 
 // tourUpload is a multipart upload's body: its fields, and its file.
@@ -481,6 +483,11 @@ func (tour *routeTour) request(t *testing.T, route apiRoute, request tourRequest
 	}
 	sending := httptest.NewRequest(route.Method, target, body)
 	sending.Header.Set("Content-Type", contentType)
+	for name, values := range request.Header {
+		for _, value := range values {
+			sending.Header.Add(name, value)
+		}
+	}
 	if request.As.Login != "" {
 		sending.Header.Set("X-Dispatch-User", request.As.Login)
 	}
@@ -756,12 +763,7 @@ func newTourContract(t *testing.T) *tourContract {
 	if err != nil {
 		t.Fatal(err)
 	}
-	file, err := os.Open(location)
-	if err != nil {
-		t.Fatalf("open the committed /api/v2 document: %v", err)
-	}
-	defer file.Close()
-	read, err := jsonschema.UnmarshalJSON(file)
+	read, err := jsonschema.UnmarshalJSON(bytes.NewReader(committedOpenAPIOf(t, apiV2)))
 	if err != nil {
 		t.Fatalf("read the committed /api/v2 document: %v", err)
 	}

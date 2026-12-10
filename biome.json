@@ -64,6 +64,8 @@
       "!packages/dispatch/web/src/features/refs/__fixtures__/display-trees.json",
       "!packages/contracts/schemas/dispatch-openapi.json",
       "!packages/contracts/schemas/dispatch-openapi-v2.json",
+      "!packages/contracts/schemas/dispatch-openapi/**",
+      "!packages/contracts/schemas/dispatch-openapi-v2/**",
       "!packages/contracts/fixtures/session-grant.json",
       "!packages/contracts/fixtures/github-envelopes/**",
       "!packages/daemon/internal/githubtest/testdata/captured/**",

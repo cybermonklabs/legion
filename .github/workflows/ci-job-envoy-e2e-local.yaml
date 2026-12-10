@@ -93,6 +93,7 @@ jobs:
       - name: Refusal test for e2e-local.sh
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-e2e-local
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-e2e-local
@@ -166,6 +167,7 @@ jobs:
       - name: Refill live proof
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-refill
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-refill

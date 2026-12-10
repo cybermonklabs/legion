@@ -197,7 +197,8 @@ func (repo windowRepo) spelledAs(nameWithOwner string) (windowRepo, error) {
 
 // windowPassCost is what a pass spent, and what it could not read, for its log line.
 type windowPassCost struct {
-	queries, points, checksUnread, queueEntriesUnread int
+	queries, checksUnread, queueEntriesUnread int
+	points                                    int64
 	// openPages counts answered pages of GitHub's list of open pull requests.
 	openPages int
 	// headsWritten is the head rows read for a pull request that had none, headsRepaired the open
@@ -674,6 +675,11 @@ func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query stri
 	cost.queries++
 	cost.github += elapsed
 	cost.wait += wait
+	// GitHub's received charge is evidence even when the data is refused or
+	// the following pacing sleep is canceled. Never substitute query counts.
+	if points, priced := githubrate.GraphQLCost(body); priced {
+		cost.points += points
+	}
 	if waitErr := r.clock.Sleep(ctx, wait); waitErr != nil {
 		return started, waitErr
 	}
@@ -695,14 +701,6 @@ func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query stri
 			return started, windowGraphQLRefusal(result.Errors[0])
 		}
 		return started, errors.New("window GraphQL returned no data")
-	}
-	var rate struct {
-		RateLimit struct {
-			Cost int `json:"cost"`
-		} `json:"rateLimit"`
-	}
-	if json.Unmarshal(result.Data, &rate) == nil {
-		cost.points += rate.RateLimit.Cost
 	}
 	if err := json.Unmarshal(result.Data, dest); err != nil {
 		return started, fmt.Errorf("window GraphQL: %w", err)
