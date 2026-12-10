@@ -54,6 +54,7 @@ The build farm's heavy-work procedure, which the deployment repository documents
   The pod holds no service-account token and makes no `exec`, as `internal/dispatch/legion/legionbench/r8.yaml` runs one.
   Its main container `driver` builds every program, then writes `/work/bin/ready` on the pod's shared `emptyDir`; the containers `nats-0`, `nats-1` and `nats-2` each start `loadgen envoy-node` once that file exists.
   No init container runs, so the pod is Ready when its containers start.
+  No two harness pods share a node: the Job's required pod anti-affinity keys on `<label domain>/kind: envoy-harness` and the node's host name, since two runs on one node slowed each other's session registrations about fourfold.
 
 - **The image.**
   Every container runs the Legion worker image by its index digest, which carries Go, Bun, `nats-server`, PostgreSQL with pgvector, `jq` and `yq`.
