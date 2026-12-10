@@ -330,7 +330,8 @@ func TestAStoreCredentialsFileGooglesLibraryCannotReadIsRefused(t *testing.T) {
 // which repeat a key at each level of the credentials file and of its certificate configuration,
 // in each spelling Go's JSON decoder matches, is refused by the secret forms' loader, and none
 // starts the enterprise certificate proxy's signer beside them. Control: Google's library alone,
-// given each file, starts the signer for some, so the probe sees a signer that runs.
+// given each file in turn until it first starts the signer, starts it for one, so the probe sees a
+// signer that runs.
 func TestNoStoreCredentialThatRepeatsAKeyStartsASigner(t *testing.T) {
 	dir := t.TempDir()
 	surface, err := repeatprobe.New(dir)
@@ -349,12 +350,17 @@ func TestNoStoreCredentialThatRepeatsAKeyStartsASigner(t *testing.T) {
 		return err == nil
 	}
 	path := filepath.Join(dir, "credentials.json")
-	reached := 0
+	reached, called := 0, 0
 	for _, input := range inputs {
-		_, _ = credentials.NewCredentialsFromJSON(credentials.ExternalAccount, input.Credential,
-			&credentials.DetectOptions{Scopes: secretmanager.DefaultAuthScopes(), Logger: slog.New(slog.DiscardHandler)})
-		if ran() {
-			reached++
+		// One start of the signer is all the control shows, so the library is not called on any
+		// input after it; ran removes the marker it left, so the loader's check below reads its own.
+		if reached == 0 {
+			called++
+			_, _ = credentials.NewCredentialsFromJSON(credentials.ExternalAccount, input.Credential,
+				&credentials.DetectOptions{Scopes: secretmanager.DefaultAuthScopes(), Logger: slog.New(slog.DiscardHandler)})
+			if ran() {
+				reached++
+			}
 		}
 		if err := os.WriteFile(path, input.Credential, 0o600); err != nil {
 			t.Fatal(err)
@@ -370,7 +376,7 @@ func TestNoStoreCredentialThatRepeatsAKeyStartsASigner(t *testing.T) {
 	if reached == 0 {
 		t.Fatalf("control: Google's library started the signer for none of %d inputs, so this probe cannot see one run", len(inputs))
 	}
-	t.Logf("%d inputs; Google's library alone started the signer for %d of them", len(inputs), reached)
+	t.Logf("%d inputs; Google's library alone was called on the first %d of them, until it first started the signer", len(inputs), called)
 }
 
 func captureStderr(t *testing.T, fn func()) string {

@@ -43,7 +43,9 @@ import (
 // re-login denied while the helper holds no credential reads denied and exits 1.
 func TestLoginStatusFollowsTheCredentialTheHelperHolds(t *testing.T) {
 	t.Parallel()
-	rig := ciphertest.NewRig(t)
+	// The helper writes an operator file of its own (serveRealHelperWith), so the rig's operator
+	// file, approval page and listener token go unused.
+	rig := ciphertest.NewRig(t, ciphertest.WithAPIOnly())
 	binary := buildAgentSecrets(t)
 	h := serveLoginHelper(t, rig.URL, rig.Operator, 5*time.Second, nil)
 	loginStatus := func() (string, string, int) {

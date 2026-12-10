@@ -401,7 +401,9 @@ func (s *grantSession) requestAutoSecret() string {
 
 func TestGrantRevokeInsideASessionEndsItsOwnGrant(t *testing.T) {
 	t.Parallel()
-	rig := ciphertest.NewRig(t)
+	// The helper writes an operator file of its own (serveRealHelperWith), so the rig's operator
+	// file, approval page and listener token go unused.
+	rig := ciphertest.NewRig(t, ciphertest.WithAPIOnly())
 	binary := buildAgentSecrets(t)
 	h := serveLoginHelper(t, rig.URL, rig.Operator, 5*time.Second, nil)
 	if code, exit, stderr := machineLoginAround(t, rig, binary, h, "approve", nil); exit != 0 {

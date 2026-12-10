@@ -1208,7 +1208,7 @@ func fixedNameListing(name string) func(*identities) {
 func TestANameAnEntryFixesIsRefusedToEveryOtherCaller(t *testing.T) {
 	t.Parallel()
 	const fixed = "example-fixed-session"
-	f := newExchangeFixture(t, withCluster|withGitHub, func(*oauth.Config) {}, fixedNameListing(fixed))
+	f := newExchangeFixture(t, withCluster, func(*oauth.Config) {}, fixedNameListing(fixed))
 	key := newKey(t)
 	machine := f.devBoxToken(t, key, person)
 	for _, session := range []string{fixed, deploySession} {
