@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -995,7 +996,7 @@ type webhookRoute struct {
 }
 
 // webhookBodyRefusedMetric counts the webhook deliveries the body budget turned away with a 503
-// (webhook.BodyBudget), by route path, so a sustained fill of the budget shows as a rate.
+// (bodybudget.BodyBudget), by route path, so a sustained fill of the budget shows as a rate.
 const webhookBodyRefusedMetric = "envoy_webhook_body_refused_total"
 
 // webhookRoutes lists the webhook routes the configuration enables. main registers the paths
@@ -1003,14 +1004,14 @@ const webhookBodyRefusedMetric = "envoy_webhook_body_refused_total"
 // for the GitHub route, the CI store are open.
 //
 // Every route reads its bodies against one budget of cfg.BodyBudget bytes, made here once for the
-// listener (webhook.BodyBudget), so what anonymous senders can make the listener hold before any
+// listener (bodybudget.BodyBudget), so what anonymous senders can make the listener hold before any
 // signature is checked is bounded across every route at once, not per route.
 //
 // Every route publishes through the rename publisher, which costs the Slack route nothing: a pair
 // names a GitHub repository, and a subject that is not `notifications.github.<owner>.<name>.…`
 // names none, so the Slack route publishes each envelope once, on its own subject.
 func webhookRoutes(cfg *webhook.WebhookConfig, refused *metrics.Counter, opts ...webhook.HandlerOption) []webhookRoute {
-	bodies := webhook.NewBodyBudget(cfg.BodyBudget, refused)
+	bodies := bodybudget.NewBodyBudget(cfg.BodyBudget, refused)
 	var routes []webhookRoute
 	if github := cfg.GitHub; github != nil {
 		routes = append(routes, webhookRoute{"/webhook/github", func(publisher webhook.Publisher, ciStore *cistore.Store) http.Handler {

@@ -1040,17 +1040,18 @@ const (
 )
 
 // Health is the body of every GET /healthz answer. Every answer carries Google and OIDC, which
-// report and never decide its status. A starting answer carries Status beside them alone, and an
-// answer about one failed dependency Status and Error beside them alone; every other answer
-// carries the fields below that apply to it. The fields are declared in the alphabetical order of
-// their JSON names; a new field keeps that order. A group of fields some answers carry at their
-// zero values is an embedded pointer, set on every answer that carries the group.
+// report and never decide its status. A starting answer carries Status and an optional Error
+// naming what it waits for beside them; an answer about one failed dependency carries Status and
+// Error beside them alone. Every other answer carries the fields below that apply to it. The
+// fields are declared in the alphabetical order of their JSON names; a new field keeps that order.
+// A group of fields some answers carry at their zero values is an embedded pointer, set on every
+// answer that carries the group.
 type Health struct {
 	// CICache is not_applicable on a listener that mounts no GitHub webhook route, which keeps no
 	// CI cache.
 	CICache string `json:"ci_cache,omitempty"`
-	// Error names what made the answer degraded or unhealthy, each report a degraded answer
-	// carries after the one before it.
+	// Error optionally names what a starting answer waits for, or what made an answer degraded
+	// or unhealthy, each report a degraded answer carries after the one before it.
 	Error string `json:"error,omitempty"`
 	// Google is whether the listener has read the discovery document of Google's issuer, which its
 	// Google identity tokens are checked against: false until it has, when it answers each of them

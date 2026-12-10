@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/verify"
@@ -44,7 +45,7 @@ const SlackRoomWait = time.Second
 // (https://docs.slack.dev/reference/events/url_verification). So an event that does not check is
 // a 401, whatever its body holds, and a handler built with an empty secret refuses every event
 // (verify.Slack).
-func SlackHandler(secret string, publisher Publisher, bodies *BodyBudget, opts ...HandlerOption) http.HandlerFunc {
+func SlackHandler(secret string, publisher Publisher, bodies *bodybudget.BodyBudget, opts ...HandlerOption) http.HandlerFunc {
 	waits := webhookWaits(opts)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -53,7 +54,7 @@ func SlackHandler(secret string, publisher Publisher, bodies *BodyBudget, opts .
 		}
 		ctx, cancel := waits.slackAnswerClock.WithTimeout(r.Context(), waits.slackAnswer)
 		defer cancel()
-		body, release, err := bodies.readBody(ctx, w, r, r.Body, slackMaxBody, waits.slackRoom)
+		body, release, err := bodies.ReadBody(ctx, w, r, r.Body, slackMaxBody, waits.slackRoom)
 		defer release()
 		if err != nil {
 			return

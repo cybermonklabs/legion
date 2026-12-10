@@ -226,6 +226,37 @@ func CreateKeyValueOn(t testing.TB, conn *natsgo.Conn, config *natsgo.KeyValueCo
 	return kv
 }
 
+// CreateObjectStoreOn creates the object store config names on conn, sent until the cluster
+// answers it (SendCreate), and returns its handle as soon as the create is answered, as
+// CreateKeyValueOn does for a bucket. nats.go v1.55.0's CreateObjectStore makes one stream,
+// OBJ_<bucket>, with one create (object.go:295), so a store whose stream the cluster already
+// holds with another configuration is refused as "stream name already in use", and the failure
+// names the stream the cluster holds and the store the create asked for. A create conn's grant
+// does not cover fails the test with the server's refusal after one send.
+func CreateObjectStoreOn(t testing.TB, conn *natsgo.Conn, config *natsgo.ObjectStoreConfig) natsgo.ObjectStore {
+	t.Helper()
+	js, err := conn.JetStream(natsgo.MaxWait(createSendWait))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	stream := "OBJ_" + config.Bucket
+	var store natsgo.ObjectStore
+	err = sendCreate(t, conn, "create object store "+config.Bucket, createSendWait, []string{"$JS.API.STREAM.CREATE." + stream}, func() error {
+		var err error
+		store, err = js.CreateObjectStore(config)
+		return err
+	})
+	if errors.Is(err, natsgo.ErrStreamNameAlreadyInUse) {
+		asked, _ := json.Marshal(config)
+		t.Fatalf("create object store %s: the cluster holds its stream with another configuration: it holds %s, the create asked for the store %s",
+			config.Bucket, heldStream(js, stream), asked)
+	}
+	if err != nil {
+		t.Fatalf("create object store %s: %v", config.Bucket, err)
+	}
+	return store
+}
+
 // openKeyValue opens bucket's handle on js, and returns it. The open reads the bucket's stream
 // once (nats.go v1.55.0 js.KeyValue, kv.go:405) on js's own wait, which the open takes no option
 // to shorten, so it waits for each open readWait at most, as awaitInfo waits for each read, and

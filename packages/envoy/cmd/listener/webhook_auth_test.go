@@ -19,6 +19,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -136,7 +137,7 @@ func githubHeaders(secret, delivery string, body []byte) map[string]string {
 func TestAnUnsignedWebhookBodyIsRefusedBeforeItIsParsed(t *testing.T) {
 	t.Parallel()
 	slackClock := clocktest.New(time.Unix(1_700_000_000, 0))
-	addr, publisher, _ := serveWebhookRoutes(t, webhook.DefaultBodyBudget, webhook.WithSlackClock(slackClock))
+	addr, publisher, _ := serveWebhookRoutes(t, bodybudget.DefaultBodyBudget, webhook.WithSlackClock(slackClock))
 	notJSON := []byte("this is not JSON {")
 	zeros := strings.Repeat("0", 64)
 	now := slackClock.Now()
@@ -179,7 +180,7 @@ func TestAnUnsignedWebhookBodyIsRefusedBeforeItIsParsed(t *testing.T) {
 func TestSlackURLVerificationIsAnsweredOnlyOnceItsSignatureChecks(t *testing.T) {
 	t.Parallel()
 	slackClock := clocktest.New(time.Unix(1_700_000_000, 0))
-	addr, _, _ := serveWebhookRoutes(t, webhook.DefaultBodyBudget, webhook.WithSlackClock(slackClock))
+	addr, _, _ := serveWebhookRoutes(t, bodybudget.DefaultBodyBudget, webhook.WithSlackClock(slackClock))
 	const challenge = "challenge-3eZbrw1aBm2rZgRNFdxV2595E9CY3gmdALWMmHkvFXO7tYXAYM8P"
 	handshake := []byte(`{"token":"Jhj5dZrVaK7ZwHHjRyZWjbDl","challenge":"` + challenge + `","type":"url_verification"}`)
 	now := slackClock.Now()
@@ -330,7 +331,7 @@ func TestTheListenerStatesItsWebhookBodyBudgetAtItsStart(t *testing.T) {
 // body 401, so the 404 is the path's own answer.
 func TestWithEveryWebhookProviderEnabledGhostWisprAnswers404(t *testing.T) {
 	t.Parallel()
-	addr, publisher, _ := serveWebhookRoutes(t, webhook.DefaultBodyBudget)
+	addr, publisher, _ := serveWebhookRoutes(t, bodybudget.DefaultBodyBudget)
 	ctx := testwait.Context(t)
 	summary := []byte(`{"event_type":"summary_ready","payload":{"session_id":"20261128090000","type":"summary_ready"}}`)
 	for _, tc := range []struct {

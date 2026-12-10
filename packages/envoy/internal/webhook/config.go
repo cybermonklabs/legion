@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/ghrename"
@@ -22,7 +23,7 @@ type WebhookConfig struct {
 	GitHub *GitHubWebhook
 	Slack  *SlackWebhook
 	// BodyBudget is the bytes of webhook body the listener holds at once across every route
-	// (BodyBudget), from BodyBudgetEnvVar: a positive whole number of bytes, DefaultBodyBudget
+	// (bodybudget.BodyBudget), from BodyBudgetEnvVar: positive whole bytes, bodybudget.DefaultBodyBudget
 	// when unset or blank.
 	BodyBudget int64
 }
@@ -154,11 +155,11 @@ func loadSlack(cfg *WebhookConfig) error {
 func parseBodyBudget(raw string) (int64, error) {
 	value := strings.TrimSpace(raw)
 	if value == "" {
-		return DefaultBodyBudget, nil
+		return bodybudget.DefaultBodyBudget, nil
 	}
 	budget, err := strconv.ParseInt(value, 10, 64)
 	if err != nil || budget < 1 {
-		return 0, fmt.Errorf("invalid %s %q: want a positive whole number of bytes, or unset for %d", BodyBudgetEnvVar, value, DefaultBodyBudget)
+		return 0, fmt.Errorf("invalid %s %q: want a positive whole number of bytes, or unset for %d", BodyBudgetEnvVar, value, bodybudget.DefaultBodyBudget)
 	}
 	return budget, nil
 }

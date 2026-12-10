@@ -1,8 +1,10 @@
-package webhook
+// Package bodybudget bounds raw HTTP bodies before authentication.
+package bodybudget
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -12,14 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// DefaultBodyBudget is the body budget a listener holds when ENVOY_WEBHOOK_BODY_BUDGET is unset:
-// 64 MiB, the budget the GitHub route held on its own before every route shared one. It is at least
-// githubMaxBody, so any body GitHub sends fits. What the budget lets the listener hold before any
-// signature is checked is the budget plus what the one read allowed past it charges beyond it, at
-// most twice the largest route's cap (2 x githubMaxBody), so 114 MiB; a body that then checks
-// decodes to about two and a half times its size again, about 400 MiB in all. A deployment sizes
-// the listener's memory to hold that beside the rest of its resident memory, or sets a smaller
-// budget.
+// DefaultBodyBudget is the default total budget, 64 MiB. NewBodyBudget preserves the
+// listener's rule: one read may exceed it, by at most twice the largest route's cap
+// while growing its buffer. NewPartitioned instead enforces a hard total bound and
+// reserves room for an independent route.
 const DefaultBodyBudget = 64 << 20
 
 // bodyRetryAfter is the Retry-After, in seconds, of the 503 a delivery that found no room in the
@@ -27,22 +25,23 @@ const DefaultBodyBudget = 64 << 20
 // delivery holding room gives it back when its handler returns, inside its route's answer bound.
 const bodyRetryAfter = "1"
 
-// errNoRoom is a body read that waited its route's whole room wait (begin) for room in the budget.
-var errNoRoom = errors.New("no room in the webhook body budget")
+// ErrNoRoom is a read whose room wait ended before its next buffer fit.
+var ErrNoRoom = errors.New("no room in the webhook body budget")
 
-// bodyFirstRead is the most a body's first read takes into a buffer the budget does not charge.
-// Nothing is charged until that read delivers bytes, and the charged buffer then starts at what it
-// delivered, so a connection that has sent only headers holds no room at all. It is small because
-// every such connection holds one.
+// bodyFirstRead is the most a listener body's first read takes into a buffer the budget does not
+// charge. Nothing is charged until that read delivers bytes, and the charged buffer then starts at
+// what it delivered, so a connection that has sent only headers holds no room at all. It is small
+// because every such connection holds one. A strict partition (NewPartitioned) instead charges a
+// first buffer of this size, or of the declared length when that is smaller, before it reads.
 const bodyFirstRead = 512
 
 // BodyBudget is a byte budget that concurrent requests read their bodies against: the listener
-// holds one and every webhook route reads against it (WebhookConfig.BodyBudget). A request
+// holds one configured total and every webhook route reads against it. A request
 // charges its read buffer as the buffer grows, which is as its body arrives, starting at the bytes
 // its first read delivered and doubling as it fills, and never past its route's cap or its
 // declared length: a sender that sends only headers holds no room, and one that trickles its body
 // holds at most twice what it has sent, never what it declared. A request whose next piece does
-// not fit waits for room, at most its route's room wait in all and then refused 503 (readBody),
+// not fit waits for room, at most its route's room wait in all and then refused 503 (ReadBody),
 // except one request at a time, which may take the total past the limit. That right goes to a
 // request whose piece does not fit while the total is within the limit, which is every moment no
 // request holds it, so another request can take it as soon as the total is back within the limit,
@@ -53,8 +52,8 @@ const bodyFirstRead = 512
 // request asks as soon as its buffer is full, before its next byte arrives, and any sender can
 // stop once its request holds the right. If that request's growth took the total past the limit,
 // no request can charge a byte, however small, until the others give back enough to bring the
-// total within it or the stalled request ends at its route's body deadline (githubBodyDeadline,
-// or the server's read timeout); a request that waits longer than its room wait meanwhile is
+// total within it or the stalled request ends at its route's body deadline
+// or the server's read timeout; a request that waits longer than its room wait meanwhile is
 // answered 503 rather than kept.
 type BodyBudget struct {
 	mu    sync.Mutex
@@ -64,6 +63,7 @@ type BodyBudget struct {
 	over  *bodyRead     // the one request that may take held past limit, or nil
 	room  chan struct{} // closed and replaced whenever held falls or over is given back
 	// refused counts the deliveries answered 503 for finding no room (refuseBody), by route path.
+	strict  bool // a partition cannot borrow room from the other route
 	refused *metrics.Counter
 }
 
@@ -73,15 +73,29 @@ func NewBodyBudget(limit int64, refused *metrics.Counter) *BodyBudget {
 	return &BodyBudget{limit: limit, room: make(chan struct{}), refused: refused}
 }
 
-// mostHeld is the most the budget has held at once.
-func (b *BodyBudget) mostHeld() int64 {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.most
+// NewPartitioned splits one hard total bound into ordinary and reserved room. Neither
+// partition can exceed its share, including the first buffer, which is charged before any
+// body byte is read into it, and the old and new buffers during growth.
+// The reserved share is clamped to the total, including a one-byte total.
+func NewPartitioned(limit, reserved int64) (ordinary, priority *BodyBudget) {
+	reserved = min(max(reserved, 1), max(limit-1, 1))
+	ordinary = NewBodyBudget(max(limit-reserved, 0), nil)
+	priority = NewBodyBudget(min(reserved, limit), nil)
+	ordinary.strict, priority.strict = true, true
+	return ordinary, priority
 }
 
-// bodyRead is one request's read against a budget. It holds nothing until its body's bytes
-// arrive, and release must be called once the request no longer holds its body.
+// Stats reports current and peak charged bytes and whether a listener read holds the
+// right to exceed the limit. It takes the same lock as charging and releasing.
+func (b *BodyBudget) Stats() (held, peak int64, over bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.held, b.most, b.over != nil
+}
+
+// bodyRead is one request's read against a budget. A listener read holds nothing until its
+// body's bytes arrive; a strict partition's read holds its first buffer from just before its
+// first read. release must be called once the request no longer holds its body.
 type bodyRead struct {
 	budget  *BodyBudget
 	charged int64
@@ -105,7 +119,7 @@ func (r *bodyRead) charge(ctx context.Context, n int64) error {
 	for {
 		b.mu.Lock()
 		fits := b.held+n <= b.limit
-		if !fits && (b.over == r || b.held <= b.limit) {
+		if !b.strict && !fits && (b.over == r || b.held <= b.limit) {
 			b.over = r
 			fits = true
 		}
@@ -122,7 +136,7 @@ func (r *bodyRead) charge(ctx context.Context, n int64) error {
 			return err
 		}
 		if r.wait <= 0 {
-			return errNoRoom
+			return ErrNoRoom
 		}
 		started := time.Now()
 		timer := time.NewTimer(r.wait)
@@ -132,7 +146,7 @@ func (r *bodyRead) charge(ctx context.Context, n int64) error {
 			r.wait -= time.Since(started)
 		case <-timer.C:
 			r.wait = 0
-			return errNoRoom
+			return ErrNoRoom
 		case <-ctx.Done():
 			timer.Stop()
 			return ctx.Err()
@@ -171,15 +185,27 @@ func (b *BodyBudget) signalLocked() {
 	b.room = make(chan struct{})
 }
 
-// readBody is how every webhook route reads its body: body, r's body or a reader over it, at most
-// limit bytes and never past r's declared length, against the budget, waiting at most wait in all
-// for room. It runs before the route checks the sender or parses anything, and it returns the
-// body with the release the route must defer whatever the outcome, so a body stays charged until
-// the handler that read it returns, a refusal included. A body it does not take is answered here
-// (refuseBody) and its error returned, so the route only returns, or logs and returns. A panic
-// inside the read gives back what the read charged before it unwinds: net/http recovers a
-// handler's panic, and a charge it kept would shrink the budget for the life of the process.
-func (b *BodyBudget) readBody(ctx context.Context, w http.ResponseWriter, r *http.Request, body io.Reader, limit int64, wait time.Duration) ([]byte, func(), error) {
+// ReadBody is the listener's read path: it answers a refusal using the listener's
+// existing HTTP policy. The caller always defers release.
+func (b *BodyBudget) ReadBody(ctx context.Context, w http.ResponseWriter, r *http.Request, body io.Reader, limit int64, wait time.Duration) ([]byte, func(), error) {
+	data, release, err := b.Read(ctx, body, r.ContentLength, limit, wait)
+	handed := false
+	defer func() {
+		if !handed {
+			release()
+		}
+	}()
+	if err != nil {
+		b.refuseBody(w, r, err)
+	}
+	handed = true
+	return data, release, err
+}
+
+// Read buffers body without writing an HTTP answer. Call release on every return,
+// after the caller no longer holds the body. A panic releases its charge as well.
+// The reader must honor a connection deadline or unblock when its body is closed.
+func (b *BodyBudget) Read(ctx context.Context, body io.Reader, declared, limit int64, wait time.Duration) ([]byte, func(), error) {
 	read := b.begin(wait)
 	handed := false
 	defer func() {
@@ -187,27 +213,21 @@ func (b *BodyBudget) readBody(ctx context.Context, w http.ResponseWriter, r *htt
 			read.release()
 		}
 	}()
-	data, err := read.readAll(ctx, body, r.ContentLength, limit)
-	if err != nil {
-		b.refuseBody(w, r, err)
-	}
+	data, err := read.readAll(ctx, body, declared, limit)
 	handed = true
 	return data, read.release, err
 }
 
-// refuseBody answers a body readBody did not take: 413 naming its route's cap (BodyTooLarge) for
+// refuseBody answers a body ReadBody did not take: 413 naming its route's cap (BodyTooLarge) for
 // one over that cap, 503 with Retry-After for one that waited its route's whole room wait for room
 // in the budget, and 400 for any other failure, a body cut short or a read that outlasted its
-// deadline. The 503 logs a line and counts it (envoy_webhook_body_refused_total), since nothing
-// else records that the budget turned a delivery away. Slack retries it. A GitHub App webhook's
-// delivery waits for the redelivery sweep (packages/envoy/internal/dispatch/redeliver), which asks
-// only for the App webhook's failed deliveries: a delivery from any other GitHub webhook is lost.
+// deadline. Only a no-room refusal increments the listener's counter.
 func (b *BodyBudget) refuseBody(w http.ResponseWriter, r *http.Request, err error) {
 	var tooLarge *http.MaxBytesError
 	switch {
 	case errors.As(err, &tooLarge):
 		http.Error(w, BodyTooLarge(tooLarge.Limit), http.StatusRequestEntityTooLarge)
-	case errors.Is(err, errNoRoom):
+	case errors.Is(err, ErrNoRoom):
 		log.Printf("webhook body refused path=%s content_length=%d: %v; answered 503", r.URL.Path, r.ContentLength, err)
 		b.refused.Inc([2]string{"path", r.URL.Path})
 		w.Header().Set("Retry-After", bodyRetryAfter)
@@ -217,7 +237,8 @@ func (b *BodyBudget) refuseBody(w http.ResponseWriter, r *http.Request, err erro
 	}
 }
 
-// readAll reads body, charging the budget for its buffer before each time it grows. A body longer
+// readAll reads body, charging before each allocation but the listener's first read
+// (bodyFirstRead); a strict partition charges its first buffer too. A body longer
 // than limit is an *http.MaxBytesError: at once, before a byte is read, when its declared length
 // says so, and otherwise once limit+1 bytes have arrived. With a declared length (declared >= 0)
 // the buffer never grows past it and a shorter body is io.ErrUnexpectedEOF.
@@ -229,15 +250,21 @@ func (r *bodyRead) readAll(ctx context.Context, body io.Reader, declared, limit 
 	if target < 0 {
 		target = limit + 1
 	}
-	head := make([]byte, min(bodyFirstRead, target))
+	var head []byte
+	if !r.budget.strict {
+		head = make([]byte, min(bodyFirstRead, target))
+	}
 	var buf []byte
 	for {
+		if err := ctx.Err(); r.budget.strict && err != nil {
+			return nil, err
+		}
 		if declared >= 0 && int64(len(buf)) == declared {
 			return buf, nil
 		}
 		var n int
 		var err error
-		if buf == nil {
+		if head != nil && buf == nil {
 			n, err = body.Read(head)
 			if n > 0 {
 				charged, growErr := r.grow(ctx, nil, int64(n))
@@ -248,7 +275,11 @@ func (r *bodyRead) readAll(ctx context.Context, body io.Reader, declared, limit 
 			}
 		} else {
 			if len(buf) == cap(buf) {
-				grown, growErr := r.grow(ctx, buf, min(2*int64(cap(buf)), target))
+				size := min(2*int64(cap(buf)), target)
+				if buf == nil {
+					size = min(bodyFirstRead, target)
+				}
+				grown, growErr := r.grow(ctx, buf, size)
 				if growErr != nil {
 					return nil, growErr
 				}
@@ -284,4 +315,9 @@ func (r *bodyRead) grow(ctx context.Context, buf []byte, size int64) ([]byte, er
 	copy(grown, buf)
 	r.refund(int64(cap(buf)))
 	return grown, nil
+}
+
+// BodyTooLarge is the common 413 text for a route's byte limit.
+func BodyTooLarge(limit int64) string {
+	return fmt.Sprintf("body too large: the limit is %d bytes (%d MiB)", limit, limit>>20)
 }

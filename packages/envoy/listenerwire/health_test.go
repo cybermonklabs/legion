@@ -76,4 +76,17 @@ func TestTheHealthAnswerWritesItsKeysInTheOrderTheMapDid(t *testing.T) {
 	if starting, _ := json.Marshal(listenerwire.Health{Status: listenerwire.HealthStarting}); string(starting) != `{"google":null,"oidc":null,"status":"starting"}` {
 		t.Fatalf("the starting answer is %s, want {\"google\":null,\"oidc\":null,\"status\":\"starting\"}", starting)
 	}
+	// A consumer decodes the starting reason without a service-local health type. Checks
+	// that do not apply stay null, and the reason survives another encoding of the value.
+	const waiting = `{"error":"waiting for NATS stores","google":null,"oidc":null,"status":"starting"}`
+	var consumer listenerwire.Health
+	if err := json.Unmarshal([]byte(waiting), &consumer); err != nil {
+		t.Fatalf("decode the starting answer: %v", err)
+	}
+	if consumer.Status != listenerwire.HealthStarting || consumer.Error != "waiting for NATS stores" || consumer.Google != nil || consumer.OIDC != nil {
+		t.Fatalf("the consumer lost the starting reason or null checks: %+v", consumer)
+	}
+	if starting, err := json.Marshal(consumer); err != nil || string(starting) != waiting {
+		t.Fatalf("the consumer writes %s, %v; want %s", starting, err, waiting)
+	}
 }

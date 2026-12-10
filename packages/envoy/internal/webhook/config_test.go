@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/ghrename"
 )
@@ -303,8 +304,8 @@ func TestLoadWebhookConfigReadsTheBodyBudget(t *testing.T) {
 		want        int64
 		refused     bool
 	}{
-		{name: "unset", want: DefaultBodyBudget},
-		{name: "blank", value: " \t", set: true, want: DefaultBodyBudget},
+		{name: "unset", want: bodybudget.DefaultBodyBudget},
+		{name: "blank", value: " \t", set: true, want: bodybudget.DefaultBodyBudget},
 		{name: "a whole number of bytes", value: " 1048576 ", set: true, want: 1 << 20},
 		{name: "zero", value: "0", set: true, refused: true},
 		{name: "negative", value: "-1", set: true, refused: true},
@@ -336,7 +337,7 @@ func TestLoadWebhookConfigReadsTheBodyBudget(t *testing.T) {
 			})
 		}
 	}
-	if got, want := DescribeBodyBudget(DefaultBodyBudget), "listener webhook body budget: 67108864 bytes (64.0 MiB) held at once across every webhook route"; got != want {
+	if got, want := DescribeBodyBudget(bodybudget.DefaultBodyBudget), "listener webhook body budget: 67108864 bytes (64.0 MiB) held at once across every webhook route"; got != want {
 		t.Fatalf("start line %q, want %q", got, want)
 	}
 }
