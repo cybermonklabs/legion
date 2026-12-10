@@ -28,7 +28,9 @@
 -- the tokens of its own mark, and would append roles to it, which this release then reads as no
 -- claim. So every daemon on the database upgrades, and rolls back, together (docs/kubernetes.md).
 --
--- At a rollback, run 20261208143936_step_commits first, where the rollback runs it.
+-- At a rollback, run 20261206031656_next_change_follows_repo, then
+-- 20261204192929_pull_requests_by_repository_and_number, then 20261208143936_step_commits, where
+-- the rollback runs each recorded migration's way back.
 -- Next run 20261207052802_status_write_ids' conversion for each project that rolls back,
 -- where recorded and absent from the destination release.
 -- Follow docs/rollbacks/20261207052802_status_write_ids.md with that project's daemon stopped
