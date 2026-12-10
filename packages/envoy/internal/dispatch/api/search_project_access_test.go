@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
@@ -234,12 +235,12 @@ func (f projectAccessFixture) search(t *testing.T, target, login string) project
 		t.Fatalf("%s as %s: status=%d body=%s", target, login, response.Code, response.Body.String())
 	}
 	var answer projectAccessAnswer
-	var results []model.SearchResult
+	var results []displaymodel.SearchResult
 	if strings.HasPrefix(target, "/api/v2/") {
 		page := decodeBody[searchResultsV2](t, response)
 		results, answer.total, answer.reachable, answer.degraded = page.Items, page.Total, page.Reachable, page.Degraded
 	} else {
-		found := decodeBody[model.SearchResponse](t, response)
+		found := decodeBody[displaymodel.SearchResponse](t, response)
 		results, answer.total, answer.reachable, answer.degraded = found.Results, found.Total, found.Reachable, found.Degraded
 	}
 	for _, result := range results {
@@ -828,7 +829,7 @@ func TestASearchReadsARowOfNoProjectByItsOwnersRule(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("search as %s: status=%d body=%s", reader, response.Code, response.Body.String())
 		}
-		return slices.ContainsFunc(decodeBody[model.SearchResponse](t, response).Results, func(result model.SearchResult) bool {
+		return slices.ContainsFunc(decodeBody[displaymodel.SearchResponse](t, response).Results, func(result displaymodel.SearchResult) bool {
 			return result.Kind == kind && result.ID == id
 		})
 	}
