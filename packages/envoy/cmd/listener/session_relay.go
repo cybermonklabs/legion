@@ -231,6 +231,9 @@ const (
 // each relay runs on a goroutine of its own.
 type sessionRelays struct {
 	delivery *sessionDelivery
+	// checkCounters holds this listener's production-check series for edge entry writes. No
+	// edge entry write counts on it yet.
+	checkCounters productionCheckCounters
 	// cfg is the delivery configuration a role message whose role another session holds is
 	// copied through (takeOverFrame): the role's claim read, the copy to its kept lane and the
 	// handover after it.
@@ -758,25 +761,26 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 		delivery.consumers.SetMaxAckPending(relayEdgeInFlight)
 	}
 	m := &sessionRelays{
-		delivery:     delivery,
-		cfg:          cfg,
-		registry:     cfg.registry,
-		sessions:     cfg.sessions,
-		machineID:    cfg.machineID,
-		logger:       cfg.logger,
-		inbox:        inbox,
-		replyPrefix:  inbox + ".",
-		pauseFirst:   relayPauseFirst,
-		nakDelay:     relayNakDelay,
-		pauseMax:     relayPauseMax,
-		receiptWait:  relayReceiptWait,
-		handOverWait: bus.SessionPullDrainWait,
-		loopDone:     make(chan struct{}),
-		events:       map[string]relayNotice{},
-		wake:         make(chan struct{}, 1),
-		relays:       map[string]*relayRun{},
-		restarts:     make(chan struct{}, relayRestartLimit),
-		frames:       map[string]*relayFrame{},
+		delivery:      delivery,
+		checkCounters: delivery.checkCounters,
+		cfg:           cfg,
+		registry:      cfg.registry,
+		sessions:      cfg.sessions,
+		machineID:     cfg.machineID,
+		logger:        cfg.logger,
+		inbox:         inbox,
+		replyPrefix:   inbox + ".",
+		pauseFirst:    relayPauseFirst,
+		nakDelay:      relayNakDelay,
+		pauseMax:      relayPauseMax,
+		receiptWait:   relayReceiptWait,
+		handOverWait:  bus.SessionPullDrainWait,
+		loopDone:      make(chan struct{}),
+		events:        map[string]relayNotice{},
+		wake:          make(chan struct{}, 1),
+		relays:        map[string]*relayRun{},
+		restarts:      make(chan struct{}, relayRestartLimit),
+		frames:        map[string]*relayFrame{},
 	}
 	m.reMark = m.reMarkWithheldGap
 	if err := delivery.consumers.SubscribeReplies(inbox+".>", m.onReply); err != nil {

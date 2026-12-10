@@ -46,6 +46,9 @@ type listenerDeps struct {
 	client   *bus.Client
 	registry *store.Registry
 	sessions *session.SessionRegistry
+	// checkCounters holds this listener's production-check series. No write counts on the new
+	// path series yet.
+	checkCounters productionCheckCounters
 	// clock is what the bounds this listener holds in its own process are measured on: the
 	// budget each /v1 route gives its bus work (sendRequestBudget and the read timeouts beside
 	// it), and the healthzBudget /healthz and /readyz give their bus checks. It is nil in
@@ -2035,6 +2038,7 @@ func main() {
 	// that session's delivery stopped (inactiveThresholdFor, bus.ConnectSessionConsumers).
 	inactiveThreshold := inactiveThresholdFor(sessions, sessionReapInterval, sessionConsumerSweepInterval)
 	delivery, _ := openSessionDelivery(cfg, inactiveThreshold, client, logger, edge, start, os.LookupEnv, os.Exit)
+	delivery.checkCounters = checkCounters
 	// A test build's registration consumer call bound (storeRequestWait); 0 in every deployed build,
 	// which keeps sessionConsumerCallTimeout.
 	delivery.registrationCallBudget = storeRequestWait()
@@ -2119,21 +2123,22 @@ func main() {
 	// (roleSetHandler, through session.SessionRegistry.Windows).
 	sessionLive, _ := sessions.Windows()
 	ready := &listenerDeps{
-		client:       client,
-		roleLane:     lane.client,
-		consumers:    delivery,
-		registry:     registry,
-		sessions:     sessions,
-		known:        known,
-		legionAgents: legionAgents,
-		handoff:      handoff,
-		ciStore:      ciStore,
-		caches:       caches,
-		consumer:     consumer,
-		streamName:   bus.Stream,
-		wakes:        wakes,
-		delivery:     &deliveryConfig,
-		confirmed:    dedupe.New(10 * time.Minute),
+		client:        client,
+		roleLane:      lane.client,
+		consumers:     delivery,
+		registry:      registry,
+		sessions:      sessions,
+		known:         known,
+		checkCounters: checkCounters,
+		legionAgents:  legionAgents,
+		handoff:       handoff,
+		ciStore:       ciStore,
+		caches:        caches,
+		consumer:      consumer,
+		streamName:    bus.Stream,
+		wakes:         wakes,
+		delivery:      &deliveryConfig,
+		confirmed:     dedupe.New(10 * time.Minute),
 
 		sendsToUnresponsive: sendsToUnresponsive,
 		senderLimit:         senderMessageLimit,
@@ -2231,6 +2236,8 @@ func main() {
 			Client:              client,
 			Reaped:              sessionsReaped,
 			StoredAfterLastSeen: sessionStoredAfterLastSeen,
+			Known:               known,
+			KnownWrites:         checkCounters.KnownSessionReapWrites,
 			// The pass runs in a loop of its own, and the delete confirms the session is gone
 			// against the leader of the session bucket's stream before it removes anything,
 			// so a session that registered between the pass's decision and its delete keeps

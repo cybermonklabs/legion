@@ -50,6 +50,10 @@ type SessionReaper struct {
 	// took over its own subscription before it stalled and one it never saw are the same message
 	// here.
 	StoredAfterLastSeen *metrics.Counter
+	// Known is the store for a gone entry's last heartbeat, and KnownWrites is the series for
+	// its bucket writes. Both are optional; this build makes and counts no such write yet.
+	Known       *KnownSessions
+	KnownWrites bus.Sent
 	// DeleteConsumer deletes the session consumer of a record this pass deleted, so a session's
 	// consumer dies with its session rather than standing until the stream's inactive threshold
 	// takes it (bus.SessionConsumers.Delete), which is the backstop for a session no pass ever

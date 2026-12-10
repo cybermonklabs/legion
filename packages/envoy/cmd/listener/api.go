@@ -3996,6 +3996,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// route's budget, before anything is planned or stored; each plan's topics, the stored
 		// row's among them, are held the same way below (edgeTopicHold).
 		hold := newEdgeTopicHold(r, d.repositories, body.SessionID, logger, clk, budgetEnds)
+		if hold != nil {
+			hold.checkCounters = d.checkCounters
+		}
 		topicRefusal, err := hold.refusal(ctx, body.Topics)
 		if err != nil {
 			hold.answerRepositoryOutage(ctx, w, d.registry, d.sessions, machineID, err)

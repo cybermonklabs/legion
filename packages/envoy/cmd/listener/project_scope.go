@@ -586,6 +586,9 @@ type edgeTopicHold struct {
 	// answered is the repositories the registration's fresh read named, once read is set.
 	answered []string
 	read     bool
+	// checkCounters holds this listener's production-check series for an outage renewal. No
+	// renewal write counts on it yet.
+	checkCounters productionCheckCounters
 }
 
 // newEdgeTopicHold is the hold of r's registration of sessionID, nil for a request no edge
