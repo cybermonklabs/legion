@@ -304,7 +304,8 @@ func mergeBotShadow(ctx context.Context, reads mergeBotShadowReads, github *gith
 			run.Members = make([]mergeBotShadowMemberV2, 0, len(read.entries))
 			for _, entry := range read.entries {
 				member := mergeBotShadowMemberV2{Number: entry.Number, Head: entry.Head, Position: entry.Position}
-				if outcome, ok := ended[mergeBotHead{entry.Number, entry.Head}]; ok {
+				if outcome, ok := ended[mergeBotHead{entry.Number, entry.Head}]; ok &&
+					(outcome.GroupSHA == "" || slices.ContainsFunc(read.groups, func(group mergebot.QueueGroup) bool { return group.GroupSHA == outcome.GroupSHA })) {
 					member.Outcome = new(mergeBotOutcomeV2Of(outcome))
 				}
 				run.Members = append(run.Members, member)
@@ -464,10 +465,11 @@ type mergeBotHead struct {
 	head   string
 }
 
-// mergeGroupRead is the entries a queue read found in one merge group, and when it read them.
+// mergeGroupRead keeps a cumulative group's entries, its queue-group chain, and the read time.
 type mergeGroupRead struct {
 	at      time.Time
 	entries []mergebot.QueueEntry
+	groups  []mergebot.QueueGroup
 }
 
 // mergeGroupReads is, for each merge group's head commit, the first queue read that holds it.
@@ -492,7 +494,7 @@ func (m mergeGroupReads) add(reads []mergebot.QueueRead) {
 				continue
 			}
 			if kept, ok := m.first[group.GroupSHA]; !ok || read.ReadAt.Before(kept.at) {
-				m.first[group.GroupSHA] = mergeGroupRead{at: read.ReadAt, entries: cumulative[i]}
+				m.first[group.GroupSHA] = mergeGroupRead{at: read.ReadAt, entries: cumulative[i], groups: read.Groups[: i+1 : i+1]}
 			}
 		}
 	}
