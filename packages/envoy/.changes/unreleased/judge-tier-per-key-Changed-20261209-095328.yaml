@@ -15,10 +15,11 @@ body: |-
   source moved, the profile or kind changed, or the policy load refusing a key the judge decided
   for one of its tags, such as `admin-tier` for an `admin` tag at judge tier), with the detail
   `the decision on <key> no longer stands: …` or the policy's own words where it denies the key,
-  and leaves it pending, for the sweeper to check again, where its transaction failed, for any
-  other name the policy does not serve (one waiting for its value, refused for its value or its
-  store, or not listed, and any such key a person decided), a `requesters` group not read in the
-  last two hours, an approver group not read now or a failed Dispatch read. A release or reuse of
+  and, only where no check of any key finds such a refusal, leaves it pending, for the sweeper to
+  check again, where its transaction failed, for any other name the policy does not serve (one
+  waiting for its value, refused for its value or its store, or not listed, and any such key a
+  person decided), a `requesters` group not read in the last two hours, an approver group not read
+  now or a failed Dispatch read. A release or reuse of
   a grant the judge decided ends it for good on that refusal of a key's tags, and pauses it for
   any other name the policy does not serve. A key revoked while the request waited, or a final
   aggregate record that does not verify, also leaves it pending with no grant until it ends

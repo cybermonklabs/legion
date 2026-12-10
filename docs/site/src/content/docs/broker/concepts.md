@@ -2711,8 +2711,8 @@ approve a pull request that changes `root/`). Each key ends one of three ways:
   denies the request, with the detail `the decision on <key> no longer stands: <why>` (`the policy
   load refuses <key>'s tags (<reason>)` for a key the load refuses, with its detail where it has
   one), or the policy's own words where the policy now denies the key: putting the tier, the cap or
-  the tag back later grants nothing. It
-  leaves the request pending where that transaction failed; for every other key the policy in
+  the tag back later grants nothing. Only where no check of any key finds such a refusal does it
+  leave the request pending: where that transaction failed; for every other key the policy in
   force does not serve: one waiting for its value, refused for its value or its store, or no
   longer listed, and any such key a person decided or the policy gave without asking; or for a
   cause a later read can lift: a `requesters` group the broker has not read in the last two

@@ -929,7 +929,8 @@ func (m *Machine) finalizeKeysTx(ctx context.Context, tx pgx.Tx, s *KeyRequestSt
 	a.Request, a.Parent, a.Approver, a.LifetimeSeconds = s.Parent.Request, s.RecordID, record.AggregateApprover, s.Parent.LifetimeSeconds
 	// A refusal that ends any key's decision ends the request however the other keys read: a cause
 	// on one key that can pass later, such as its approver's stale group read, is answered only
-	// once every key is read, so it leaves no ending refusal of another key unapplied behind it.
+	// once every key is read, and every check of its own key (finalKeyRefusal), so it leaves no
+	// ending refusal of that key or another unapplied behind it.
 	var blocked error
 	block := func(err error) {
 		if blocked == nil {
@@ -941,11 +942,11 @@ func (m *Machine) finalizeKeysTx(ctx context.Context, tx pgx.Tx, s *KeyRequestSt
 			block(ErrGrantChainInvalid)
 			continue
 		}
-		if err := m.finalKeyRefusal(k, s.Parent.LifetimeSeconds, f, requester); err != nil {
-			if ending, ends := perKeyRefusalEnds(f.set, k.Name, k.Actor, err); ends {
-				return denied(keyDenial(f.set, requester, k.Name, ending))
+		if refusal := m.finalKeyRefusal(k, s.Parent.LifetimeSeconds, f, requester); refusal.err != nil {
+			if refusal.ends {
+				return denied(keyDenial(f.set, requester, k.Name, refusal.err))
 			}
-			block(err)
+			block(refusal.err)
 			continue
 		}
 		if k.Decision == policy.Automatic {
@@ -1004,29 +1005,42 @@ func (m *Machine) finalizeKeysTx(ctx context.Context, tx pgx.Tx, s *KeyRequestSt
 }
 
 // finalKeyRefusal is the refusal of key k at its request's final grant, for lifetime, the seconds
-// the request asks, under f's set for requester, and nil where k still holds its current
-// authority: an automatic key's re-check as a release makes it (stillAllowed), a scoped key's
-// admission by the decider who decided it (admitScopedKey), and then for either the reach its
-// decision froze (frozenReachAllowed) and the key's max-grant over that lifetime.
-func (m *Machine) finalKeyRefusal(k KeyDecisionState, lifetime int, f keyedFacts, requester policy.Requester) error {
+// the request asks, under f's set for requester, and whether it ends k's decision
+// (perKeyRefusalEnds); none where k still holds its current authority. It is the one
+// chooseKeyRefusal picks among k's checks, each under f's set: an automatic key's re-check as a
+// release makes it (stillAllowed), a scoped key's admission by the decider who decided it
+// (admitScopedKey), and then for either the reach its decision froze (frozenReachAllowed) and the
+// key's max-grant over that lifetime. So a refusal a later read can lift, such as its approver's
+// stale group read, never hides the same key's refusal that ends its decision.
+func (m *Machine) finalKeyRefusal(k KeyDecisionState, lifetime int, f keyedFacts, requester policy.Requester) keyRefusal {
 	actor := ""
-	if k.Decision == policy.Automatic {
-		if err := stillAllowed(f.set, m.sourceRule(), k.Name, k.Authority.Source, k.Decision, "", &lifetime, requester); err != nil {
-			return err
-		}
-	} else {
+	if k.Decision != policy.Automatic {
 		actor = record.ActorLogin(k.Actor)
-		if err := m.admitScopedKey(k, recordedDecider(k.Actor), f, requester); err != nil {
-			return err
+	}
+	refusal := func(err error) keyRefusal {
+		if err == nil {
+			return keyRefusal{}
 		}
+		err, ends := perKeyRefusalEnds(f.set, k.Name, k.Actor, err)
+		return keyRefusal{err: err, ends: ends}
 	}
-	if err := frozenReachAllowed(f.set, requestedOfKey(k), actor); err != nil {
-		return err
-	}
-	if limit, over := overMaxGrant(f.set, k.Name, &lifetime); over {
-		return fmt.Errorf("%w: %s now allows grants of at most %s, shorter than this request asks", ErrGrantRequiresLifetime, k.Name, limit)
-	}
-	return nil
+	return chooseKeyRefusal(
+		func() keyRefusal {
+			if k.Decision == policy.Automatic {
+				return refusal(stillAllowed(f.set, m.sourceRule(), k.Name, k.Authority.Source, k.Decision, "", &lifetime, requester))
+			}
+			return refusal(m.admitScopedKey(k, recordedDecider(k.Actor), f, requester))
+		},
+		func() keyRefusal {
+			return refusal(frozenReachAllowed(f.set, requestedOfKey(k), actor))
+		},
+		func() keyRefusal {
+			if limit, over := overMaxGrant(f.set, k.Name, &lifetime); over {
+				return refusal(fmt.Errorf("%w: %s now allows grants of at most %s, shorter than this request asks", ErrGrantRequiresLifetime, k.Name, limit))
+			}
+			return keyRefusal{}
+		},
+	)
 }
 
 // keyDenial is the detail of the denial of a per-key request for key name, refused under set for

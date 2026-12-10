@@ -120,61 +120,127 @@ func (m *Machine) checkGrantedAuthority(ctx context.Context, tx *fencedTx, grant
 
 // grantedAuthorityError is checkGrantedAuthority's pass over granted under set, in memory: it
 // answers the refusal and whether it ends the grant for good, performs no I/O and ends no row.
+// Each name's refusal is the one its stages leave (grantedKeyRefusal); one that ends the grant
+// ends it whichever name it is, and only where none does is the answer the first name's refusal
+// that does not.
 func grantedAuthorityError(set *policy.Set, sources sourceRule, granted []requestedSecret, lifetime *int, requester policy.Requester, recheck bool, groups record.Groups) (error, bool) {
 	var paused error
 	for _, g := range granted {
-		if _, served := set.Secrets[g.name]; !served {
-			refusal := noLongerServed(g.name)
-			if g.decision == policy.Approval {
-				if ending, ends := perKeyRefusalEnds(set, g.name, g.actor, refusal); ends {
-					return ending, true
-				}
-			}
-			if paused == nil {
-				paused = refusal
-			}
-			continue
+		refusal := grantedKeyRefusal(set, sources, g, lifetime, requester, recheck, groups)
+		if refusal.ends {
+			return refusal.err, true
 		}
-		_, judged := record.JudgeLogin(g.actor)
-		if !judged && g.actor != "" && g.approver != "" {
-			if err := record.CheckDecider(record.KindAgentSecret, g.approver, "", g.actor, groups); err != nil {
-				if errors.Is(err, record.ErrApproverNotAdmittedNow) {
-					if paused == nil {
-						paused = fmt.Errorf("%w: %w", ErrGrantNotLive, err)
-					}
-				} else {
-					return fmt.Errorf("%w: %w", ErrGrantChainInvalid, err), g.scoped
-				}
-			}
-		}
-		if recheck || g.scoped {
-			if g.scoped && judged && set.Withholds(requester, g.name) {
-				return fmt.Errorf("%w: the judge has no authority over withheld key %s", ErrGrantNotLive, g.name), true
-			}
-			err := stillAllowed(set, sources, g.name, g.source, g.decision, g.actor, lifetime, requester)
-			if err != nil {
-				permanent := errors.Is(err, errSourceMoved) || errors.Is(err, errRequesterNotListed) || errors.Is(err, errJudgedAdminSecret) || errors.Is(err, errProjectNotNamed) || errors.Is(err, errJudgeAuthority)
-				if g.scoped {
-					if ending, ends := perKeyRefusalEnds(set, g.name, g.actor, err); ends {
-						return ending, true
-					}
-				}
-				if permanent {
-					return err, true
-				}
-				if paused == nil {
-					paused = err
-				}
-			}
-			if limit, over := overMaxGrant(set, g.name, lifetime); over {
-				return fmt.Errorf("%w: %w: %s now allows grants of at most %s", ErrGrantNotLive, ErrGrantRequiresLifetime, g.name, limit), true
-			}
-		}
-		if err := frozenReachAllowed(set, g, g.actor); err != nil {
-			return err, true
+		if paused == nil {
+			paused = refusal.err
 		}
 	}
 	return paused, false
+}
+
+// grantedKeyRefusal is the refusal of g, one name of a grant a release or a reuse re-checks under
+// set, and whether it ends the grant for good. A name set does not serve has that one refusal,
+// which ends a decision the model judge made of a key set refuses for its tags (perKeyRefusalEnds)
+// and pauses every other. A served name's refusal is the one chooseKeyRefusal picks among these
+// stages, each read under set, in this order: its decider's standing with its recorded approver,
+// which a group that cannot say whether the decider is a member now pauses
+// (record.ErrApproverNotAdmittedNow) and whose every other refusal ends a per-key grant; a key of
+// a per-key grant the judge decided that is withheld from the session, which ends it; where
+// recheck asks for it or the grant is per-key, the policy's own re-check (stillAllowed), which ends
+// the grant where a fresh read cannot lift its refusal, and the key's max-grant below lifetime,
+// which ends it; and, for every grant, the reach its decision froze (frozenReachAllowed), whose
+// every refusal ends it.
+func grantedKeyRefusal(set *policy.Set, sources sourceRule, g requestedSecret, lifetime *int, requester policy.Requester, recheck bool, groups record.Groups) keyRefusal {
+	if _, served := set.Secrets[g.name]; !served {
+		refusal := keyRefusal{err: noLongerServed(g.name)}
+		if g.decision == policy.Approval {
+			refusal.err, refusal.ends = perKeyRefusalEnds(set, g.name, g.actor, refusal.err)
+		}
+		return refusal
+	}
+	_, judged := record.JudgeLogin(g.actor)
+	rechecked := recheck || g.scoped
+	return chooseKeyRefusal(
+		func() keyRefusal {
+			if judged || g.actor == "" || g.approver == "" {
+				return keyRefusal{}
+			}
+			err := record.CheckDecider(record.KindAgentSecret, g.approver, "", g.actor, groups)
+			switch {
+			case err == nil:
+				return keyRefusal{}
+			case errors.Is(err, record.ErrApproverNotAdmittedNow):
+				return keyRefusal{err: fmt.Errorf("%w: %w", ErrGrantNotLive, err)}
+			}
+			return keyRefusal{err: fmt.Errorf("%w: %w", ErrGrantChainInvalid, err), ends: g.scoped}
+		},
+		func() keyRefusal {
+			if g.scoped && judged && set.Withholds(requester, g.name) {
+				return keyRefusal{err: fmt.Errorf("%w: the judge has no authority over withheld key %s", ErrGrantNotLive, g.name), ends: true}
+			}
+			return keyRefusal{}
+		},
+		func() keyRefusal {
+			if !rechecked {
+				return keyRefusal{}
+			}
+			err := stillAllowed(set, sources, g.name, g.source, g.decision, g.actor, lifetime, requester)
+			if err == nil {
+				return keyRefusal{}
+			}
+			if g.scoped {
+				if ending, ends := perKeyRefusalEnds(set, g.name, g.actor, err); ends {
+					return keyRefusal{err: ending, ends: true}
+				}
+			}
+			permanent := errors.Is(err, errSourceMoved) || errors.Is(err, errRequesterNotListed) || errors.Is(err, errJudgedAdminSecret) || errors.Is(err, errProjectNotNamed) || errors.Is(err, errJudgeAuthority)
+			return keyRefusal{err: err, ends: permanent}
+		},
+		func() keyRefusal {
+			if !rechecked {
+				return keyRefusal{}
+			}
+			if limit, over := overMaxGrant(set, g.name, lifetime); over {
+				return keyRefusal{err: fmt.Errorf("%w: %w: %s now allows grants of at most %s", ErrGrantNotLive, ErrGrantRequiresLifetime, g.name, limit), ends: true}
+			}
+			return keyRefusal{}
+		},
+		func() keyRefusal {
+			return keyRefusal{err: frozenReachAllowed(set, g, g.actor), ends: true}
+		},
+	)
+}
+
+// keyRefusal is one refusal of a key under the one policy set its check captured: err, nil where
+// nothing refuses the key, and whether it ends the key's decision for good, so that restoring what
+// it refused never revives that decision.
+type keyRefusal struct {
+	err  error
+	ends bool
+}
+
+// chooseKeyRefusal is the one choice between the refusals of one key's stages, each a check of
+// the key under the one set its caller captured: it runs stages in order and answers the first
+// refusal that ends the key's decision, running no stage after it, and only where none does the
+// first refusal that does not (a cause a fresh read can lift), or none. So a cause that can pass
+// by itself, such as a group the broker has not read in two hours, never hides the same key's
+// refusal that cannot, such as a changed profile or a max-grant below the lifetime. The final
+// grant of a per-key request (finalKeyRefusal) and a release or reuse of a grant
+// (grantedKeyRefusal) each choose a key's refusal here, from stages of their own.
+func chooseKeyRefusal(stages ...func() keyRefusal) keyRefusal {
+	var paused keyRefusal
+	for _, stage := range stages {
+		refusal := stage()
+		if refusal.err == nil {
+			continue
+		}
+		if refusal.ends {
+			return refusal
+		}
+		if paused.err == nil {
+			paused = refusal
+		}
+	}
+	return paused
 }
 
 var errJudgeAuthority = errors.New("judge tier or max-grant no longer admits the grant")
