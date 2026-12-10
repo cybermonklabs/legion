@@ -14,6 +14,7 @@
 # another reason, and none for a reread that refuses it as before. It leaves the size of each
 # broker log after that reread in A1_MARKS, in BROKER_LOGS' order: the offset the variant's
 # refusal lines are read past (k8j_refusals_since), so no variant passes on an earlier one's line.
+# A variant that loads reads no mark, so a1 resets only before a variant that is refused.
 a1_reset() { # <store name> <base tags> <name>
 	local log
 	A1_MARKS=()
@@ -72,7 +73,9 @@ check_a1() {
 		2001) tags="$(jq -c --arg g "$g2001" '.guidance=$g' <<<"$base")"; reason="guidance-too-long" ;;
 		esac
 		g_ok=0
-		a1_reset "$store_id" "$base" "$name" || g_ok=1
+		if [ -n "$reason" ]; then
+			a1_reset "$store_id" "$base" "$name" || g_ok=1
+		fi
 		step "a1: set the guidance-$variant tags of $name" set_fake_tags "$store_id" "$tags" || g_ok=1
 		k8j_reread "$name"
 		expected=""
@@ -109,7 +112,9 @@ check_a1() {
 		15m) tags="$(jq -c '.["max-grant"]="15m"' <<<"$base")"; reason="" ;;
 		15m1s) tags="$(jq -c '.["max-grant"]="15m1s"' <<<"$base")"; reason="judge-max-grant-required" ;;
 		esac
-		a1_reset "$store_id" "$base" "$name" || c_ok=1
+		if [ -n "$reason" ]; then
+			a1_reset "$store_id" "$base" "$name" || c_ok=1
+		fi
 		set_fake_tags "$store_id" "$tags"
 		k8j_reread "$name"
 		expected=""
@@ -1099,7 +1104,7 @@ a4_held_result() { # <barrier>
 # A4_APPROVAL_UNAPPLIED are the judge's lines for its approval - the grant answer it was given -
 # that the machine did not apply, where the write and the read of its outcome both failed on the
 # request: no request.judged row records such an answer.
-A4_APPROVAL_UNAPPLIED=("broker judge: the proposed key approval outcome could not be read; applied unknown"
+A4_APPROVAL_UNAPPLIED=("broker judge: the outcome of the key's proposed approval could not be read; applied unknown"
 	"broker judge: the judge's grant was refused")
 
 # a4_vetoed records the line of one "between creation and result" case: the request was written

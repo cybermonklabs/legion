@@ -109,7 +109,9 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 work="$(mktemp -d "${TMPDIR:-/tmp}/judge-check-test.XXXXXX")"
 stand_in=""
 page_stand=""
-trap '[[ -z "$stand_in" ]] || kill "$stand_in" 2>/dev/null || true; [[ -z "$page_stand" ]] || kill "$page_stand" 2>/dev/null || true; rm -rf "$work"' EXIT
+pending_stand=""
+records_stand=""
+trap '[[ -z "$stand_in" ]] || kill "$stand_in" 2>/dev/null || true; [[ -z "$page_stand" ]] || kill "$page_stand" 2>/dev/null || true; [[ -z "$pending_stand" ]] || kill "$pending_stand" 2>/dev/null || true; [[ -z "$records_stand" ]] || kill "$records_stand" 2>/dev/null || true; rm -rf "$work"' EXIT
 failed=0
 check() { # <label> <command>...
   local label="$1"
