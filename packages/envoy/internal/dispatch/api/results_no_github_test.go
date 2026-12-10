@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -528,7 +529,7 @@ func resultsReadOn(t *testing.T, caller *brokerCaller, stack *parityStack, token
 	}
 	read := issueResults{Issue: issueKey}
 	if route == resultsRouteV2 {
-		read.Checks = decodeBody[page[model.CheckBlock]](t, response).Items
+		read.Checks = decodeBody[page[displaymodel.CheckBlock]](t, response).Items
 	} else {
 		read = decodeBody[issueResults](t, response)
 	}
@@ -706,7 +707,7 @@ func standsText(stands model.ResultCommitStands) string {
 
 // comparedText is what check compared its results with, in short: each basis (basisText), or
 // nothing with the reason.
-func comparedText(check model.CheckBlock) string {
+func comparedText(check displaymodel.CheckBlock) string {
 	if len(check.ComparedWith) == 0 {
 		return "nothing (" + check.ComparedNothing + ")"
 	}

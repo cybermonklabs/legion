@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -27,7 +28,7 @@ func linkPullRequests(t *testing.T, handler http.Handler, issue string, urls ...
 
 // storedCommitRepo is the commit_repo the record route wrote with a result, nil where it wrote
 // none.
-func storedCommitRepo(t *testing.T, database *store.Store, result model.CheckResult) *string {
+func storedCommitRepo(t *testing.T, database *store.Store, result displaymodel.CheckResult) *string {
 	t.Helper()
 	var repo *string
 	if err := database.Pool.QueryRow(context.Background(),
@@ -39,7 +40,7 @@ func storedCommitRepo(t *testing.T, database *store.Store, result model.CheckRes
 
 // recordStored records one pass of check at commit on issue and fails the test unless it is
 // stored.
-func recordStored(t *testing.T, handler http.Handler, issue, check, commit string) model.CheckResult {
+func recordStored(t *testing.T, handler http.Handler, issue, check, commit string) displaymodel.CheckResult {
 	t.Helper()
 	recorded := recordResult(t, handler, issue, resultBody(check, "pass", commit, nil))
 	if recorded.Code != http.StatusCreated {

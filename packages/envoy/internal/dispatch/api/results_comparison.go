@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -77,7 +78,7 @@ func (s *server) resultsNow() time.Time {
 // linked repository where the issue has such a merge adds its own branches to what the check
 // names (comparison.linked, each naming that repository, model.CheckBasis.Repo), whether or not a
 // result of that repository exists. A branch check's result whose row names a linked repository as
-// its commit's (model.CheckResult.CommitRepo, which the record route stores where
+// its commit's (displaymodel.CheckResult.CommitRepo, which the record route stores where
 // refuseUnknownCommit takes the commit to be that repository's; results_linked.go) is walked
 // against that repository's branches alone, and every other result against the issue's own
 // repository's alone: asked of the issue's own repository, GitHub answers 404 for a commit only
@@ -158,12 +159,12 @@ type comparison struct {
 	ci           map[ciHeadKey]*model.CheckCI
 	live         bool
 	program      string
-	deploy       *model.CheckDeploy
+	deploy       *displaymodel.CheckDeploy
 	deployHolds  model.ResultCommitStands
 	deployReason string
 }
 
-// served is what the check names as its bases (model.CheckBlock.ComparedWith): the bases of the
+// served is what the check names as its bases (displaymodel.CheckBlock.ComparedWith): the bases of the
 // issue's own repository, and after them each linked repository's (contract line 4).
 func (c comparison) served() []model.CheckBasis {
 	if len(c.linked) == 0 {
@@ -284,7 +285,7 @@ const noDefaultBranchNamed = ""
 // recorded at that version another renderer version spelled and which reads as its text now, the
 // same words in a new spelling. A result at the compared commit under an older wording is both,
 // and one word for both would hide which of the two a reader is looking at.
-func (c *comparisonReader) answer(ctx context.Context, check *model.CheckBlock) {
+func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.CheckBlock) {
 	compared := c.comparedWith(ctx, *check)
 	compared.ci = c.headCI[check.BlockID]
 	check.ComparedWith = compared.served()
@@ -304,7 +305,7 @@ func (c *comparisonReader) answer(ctx context.Context, check *model.CheckBlock) 
 // and the changed version differ, so a check that another renderer version spelled and whose
 // version stayed (refs.BlockIndexing.KeepRespelled) reads false. A read at a cut leaves it out
 // (checksAtTheCut).
-func checkWordsMoved(check *model.CheckBlock, result *model.CheckResult) bool {
+func checkWordsMoved(check *displaymodel.CheckBlock, result *displaymodel.CheckResult) bool {
 	return check.SHA256 != result.CheckSHA256 && check.Version != result.CheckVersion
 }
 
@@ -323,7 +324,7 @@ func checkWordsMoved(check *model.CheckBlock, result *model.CheckResult) bool {
 //
 // A reader that named a commit is answered that commit and nothing else, for every check of
 // the issue and whatever its `when`, and no read of GitHub is made for it.
-func (c *comparisonReader) comparedWith(ctx context.Context, check model.CheckBlock) comparison {
+func (c *comparisonReader) comparedWith(ctx context.Context, check displaymodel.CheckBlock) comparison {
 	if c.at != noCommitNamed {
 		return comparison{bases: []model.CheckBasis{{Kind: model.CheckBasisNamed, Commit: c.at}}}
 	}
@@ -343,7 +344,7 @@ func (c *comparisonReader) comparedWith(ctx context.Context, check model.CheckBl
 
 // branchBases names the own branches and the merged linked repositories' branches. Placement
 // walks only the bases of the result's repository, not this served union (onNamedBranch).
-func (c *comparisonReader) branchBases(ctx context.Context, check model.CheckBlock) comparison {
+func (c *comparisonReader) branchBases(ctx context.Context, check displaymodel.CheckBlock) comparison {
 	repo, answered := c.repositoryOf(ctx, check.IssueKey)
 	if !answered || repo == nil {
 		return noBases(c.nothingReason(ctx, check.IssueKey))
@@ -370,7 +371,7 @@ func (c *comparisonReader) branchBases(ctx context.Context, check model.CheckBlo
 // branchesIn chooses bases and their merge requirements in one repository. A default-branch
 // check with no merge anywhere needs no merge. A repository with only linked work has no own
 // merge to hold. An unordered set names its branches but never guesses their merge commits.
-func (c *comparisonReader) branchesIn(ctx context.Context, check model.CheckBlock, repo string, linked, merged bool) comparison {
+func (c *comparisonReader) branchesIn(ctx context.Context, check displaymodel.CheckBlock, repo string, linked, merged bool) comparison {
 	set := c.mergesIn(ctx, check.IssueKey, repo, linked)
 	if !set.read {
 		return noBases(model.ReasonReadFailed)
@@ -441,7 +442,7 @@ func (c *comparisonReader) nothingReason(ctx context.Context, issueKey string) s
 // oweUnplacedPulls reads each before-merge check's bases once and owes the pull requests of each
 // result commit they do not name (owePulls); a later read places that commit at what the delivery
 // reconcile stored. A named-commit comparison needs none of these reads.
-func (c *comparisonReader) oweUnplacedPulls(ctx context.Context, checks []model.CheckBlock) {
+func (c *comparisonReader) oweUnplacedPulls(ctx context.Context, checks []displaymodel.CheckBlock) {
 	if c.at != noCommitNamed {
 		return
 	}
@@ -463,7 +464,7 @@ func (c *comparisonReader) oweUnplacedPulls(ctx context.Context, checks []model.
 // An answered read past its span still answers as the stored heads leave it. A linked result is
 // decided in its own repository and names that repository in an unknown or other-commit answer.
 func (c *comparisonReader) commitStands(
-	ctx context.Context, check model.CheckBlock, compared comparison, result model.CheckResult,
+	ctx context.Context, check displaymodel.CheckBlock, compared comparison, result displaymodel.CheckResult,
 ) model.ResultCommitStands {
 	if basis := compared.derivedAt(result); basis != nil {
 		return model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: basis}
@@ -510,7 +511,7 @@ func (c *comparisonReader) commitStands(
 
 // derivedAt is the basis of the subject whose read of a check CI proves derived result, the head
 // its run was read at, and nil for every other result.
-func (c comparison) derivedAt(result model.CheckResult) *model.CheckBasis {
+func (c comparison) derivedAt(result displaymodel.CheckResult) *model.CheckBasis {
 	for _, subject := range c.subjects {
 		if read := c.ci[ciHeadKeyOf(subject.repo, subject.basis.Commit)]; read != nil && read.Result != "" && read.Result == result.ID {
 			basis := subject.basis
@@ -541,7 +542,7 @@ func basisAt(bases []model.CheckBasis, sha string) *model.CheckBasis {
 // commit no basis names reads nothing, and a basis a read names (`?at=`) is of every repository.
 // Where the issue resolves to no repository, or its resolve did not answer, no basis can be told
 // for the issue's own from a linked one, and the commit alone decides (basisAt).
-func (c *comparisonReader) resultBasisAt(ctx context.Context, issueKey string, bases []model.CheckBasis, result model.CheckResult) *model.CheckBasis {
+func (c *comparisonReader) resultBasisAt(ctx context.Context, issueKey string, bases []model.CheckBasis, result displaymodel.CheckResult) *model.CheckBasis {
 	found := basisAt(bases, result.CommitSHA)
 	if found == nil || found.Kind == model.CheckBasisNamed {
 		return found
@@ -569,7 +570,7 @@ func (c *comparisonReader) resultBasisAt(ctx context.Context, issueKey string, b
 // Stored branch and containment answers remain usable when the App cannot read the repository.
 // Unknown names repository_unreadable where the App lacks access, and read_failed otherwise.
 func (c *comparisonReader) onNamedBranch(
-	ctx context.Context, check model.CheckBlock, compared comparison, result model.CheckResult,
+	ctx context.Context, check displaymodel.CheckBlock, compared comparison, result displaymodel.CheckResult,
 ) model.ResultCommitStands {
 	repo, answered := c.repositoryOf(ctx, check.IssueKey)
 	if !answered || repo == nil {
@@ -629,7 +630,7 @@ func (c *comparisonReader) onNamedBranch(
 // answered read stands within its span. The owe carries what the read found: no answered read
 // (missing) or one past its span (stale). Missing and stale default branches do not refuse this
 // owe. A database failure owes nothing.
-func (c *comparisonReader) owePulls(ctx context.Context, result model.CheckResult) {
+func (c *comparisonReader) owePulls(ctx context.Context, result displaymodel.CheckResult) {
 	repo, readable := c.pullsRepository(ctx, result)
 	if !readable {
 		return
@@ -651,7 +652,7 @@ func (c *comparisonReader) owePulls(ctx context.Context, result model.CheckResul
 
 // pullsRepository is the repository the record took result's commit to be of, and whether its
 // stored answer permits an owed read: a linked repository first, else the issue's resolved one.
-func (c *comparisonReader) pullsRepository(ctx context.Context, result model.CheckResult) (string, bool) {
+func (c *comparisonReader) pullsRepository(ctx context.Context, result displaymodel.CheckResult) (string, bool) {
 	if linked := c.commitRepositoryName(ctx, result.CheckIssueKey, result.CommitRepo); linked != "" {
 		answer := c.defaultBranchIn(ctx, linked)
 		return linked, answer.permitsOwe()
@@ -667,7 +668,7 @@ func (c *comparisonReader) pullsRepository(ctx context.Context, result model.Che
 // pullsUnread is true only where oweUnplacedPulls needed a commit's pull requests and no answered
 // read of that commit has ever been stored. A stale answered read still answers as its stored rows
 // stand.
-func (c *comparisonReader) pullsUnread(ctx context.Context, result model.CheckResult) bool {
+func (c *comparisonReader) pullsUnread(ctx context.Context, result displaymodel.CheckResult) bool {
 	repo, permitted := c.pullsRepository(ctx, result)
 	if !permitted {
 		return false

@@ -41,6 +41,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1100,8 +1101,8 @@ func resultsReadsJSON(t *testing.T, body any) string {
 
 // resultsReadsAnswer is `dispatch results --json`: GET /api/v1/issues/{key}/results whole.
 type resultsReadsAnswer struct {
-	Issue  string             `json:"issue"`
-	Checks []model.CheckBlock `json:"checks"`
+	Issue  string                    `json:"issue"`
+	Checks []displaymodel.CheckBlock `json:"checks"`
 }
 
 // results runs `dispatch results --issue <issue> --json` against the process, with an environment
@@ -1214,7 +1215,7 @@ func (rig *resultsReadsRig) requireStands(t *testing.T, state resultsReadsState,
 	}
 }
 
-func resultsReadsCheckOf(t *testing.T, answer resultsReadsAnswer, blockID string) model.CheckBlock {
+func resultsReadsCheckOf(t *testing.T, answer resultsReadsAnswer, blockID string) displaymodel.CheckBlock {
 	t.Helper()
 	for _, check := range answer.Checks {
 		if check.BlockID == blockID {
@@ -1222,7 +1223,7 @@ func resultsReadsCheckOf(t *testing.T, answer resultsReadsAnswer, blockID string
 		}
 	}
 	t.Fatalf("the results of %s hold no check %s: %+v", answer.Issue, blockID, answer.Checks)
-	return model.CheckBlock{}
+	return displaymodel.CheckBlock{}
 }
 
 // resultsReadsStandsText is where a result's commit stands, in short: the answer, the basis it
@@ -1246,7 +1247,7 @@ func resultsReadsStandsText(stands *model.ResultCommitStands) string {
 
 // resultsReadsComparedText is what a check compared its results with, in short: each basis, or
 // nothing with the reason.
-func resultsReadsComparedText(check model.CheckBlock) string {
+func resultsReadsComparedText(check displaymodel.CheckBlock) string {
 	if len(check.ComparedWith) == 0 {
 		return "nothing (" + check.ComparedNothing + ")"
 	}
