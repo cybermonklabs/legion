@@ -295,18 +295,34 @@ func (s *Store) Migrate(ctx context.Context) error {
 	return s.migrateSet(ctx, embeddedMigrations, math.MaxInt)
 }
 
-// MigrateOn runs Migrate with the store's lock discipline on c and lockTimeout, without changing s:
-// each bound and pause the runner arms on the store's clock (locking, lockMigrations) runs on c,
-// and lockTimeout is both the Timeout and the RetryBudget pgmigrate.Locking takes, so the run's
-// cut (pgmigrate.Locking.ForRun) falls where its lock_timeout ends. Only storetest's template build
-// calls it. Deployments call Migrate, on the real clock, pgmigrate.LockTimeout and
+// MigrateOn runs Migrate with the store's lock discipline on c, lockTimeout and statementTimeout,
+// without changing s (onBounds): each bound and pause the runner arms on the store's clock
+// (locking, lockMigrations) runs on c; lockTimeout is both the Timeout and the RetryBudget
+// pgmigrate.Locking takes, so the run's cut (pgmigrate.Locking.ForRun) falls where its lock_timeout
+// ends; and statementTimeout is its StatementTimeout, the statement_timeout of each statement of a
+// transactional migration. Only storetest's template build calls it, with lock_timeout at the test
+// binary's give-up and statement_timeout after it (storetest's templateBounds). Deployments call
+// Migrate, on the real clock, pgmigrate.LockTimeout, pgmigrate.MigrationStatementTimeout and
 // pgmigrate.LockTimeoutRetryBudget.
-func (s *Store) MigrateOn(ctx context.Context, c clock.Clock, lockTimeout time.Duration) error {
+func (s *Store) MigrateOn(ctx context.Context, c clock.Clock, lockTimeout, statementTimeout time.Duration) error {
+	return s.onBounds(c, lockTimeout, statementTimeout).Migrate(ctx)
+}
+
+// MigrateSetOn is MigrateSet under MigrateOn's clock and bounds: storetest's tests of the template
+// build apply a set of their own under the bounds that build takes.
+func (s *Store) MigrateSetOn(ctx context.Context, set fs.FS, c clock.Clock, lockTimeout, statementTimeout time.Duration) error {
+	return s.onBounds(c, lockTimeout, statementTimeout).MigrateSet(ctx, set)
+}
+
+// onBounds is a copy of s whose runner runs on c, with lockTimeout as its Timeout and its
+// RetryBudget and statementTimeout as its StatementTimeout (MigrateOn, MigrateSetOn).
+func (s *Store) onBounds(c clock.Clock, lockTimeout, statementTimeout time.Duration) *Store {
 	on := *s
 	on.locking.Clock = c
 	on.locking.Timeout = lockTimeout
+	on.locking.StatementTimeout = statementTimeout
 	on.locking.RetryBudget = lockTimeout
-	return on.Migrate(ctx)
+	return &on
 }
 
 // MigrateThrough is Migrate for the embedded migrations numbered version or below alone: it leaves

@@ -702,17 +702,18 @@ func driveRetry(t *testing.T, fake *clocktest.Fake, done <-chan error) (pauses [
 // IndexBuildTimeout the one a concurrent build runs under: the zero Locking's are production's five
 // seconds and five minutes, and a Locking's Timeout does not shorten the build's. Exec's migration
 // writes the lock_timeout and statement_timeout it runs under into a table, and the statement bound
-// is MigrationStatementTimeout under every Locking. ExecNonTransactional's build runs under an
+// is the Locking's StatementTimeout, MigrationStatementTimeout (5min) where it is zero, as for the
+// zero Locking. ExecNonTransactional's build runs under an
 // event trigger that refuses it where its session's lock_timeout is not the row's build bound, its
 // statement_timeout is not 0, its maintenance_work_mem is not IndexBuildMaintenanceWorkMem or it
-// allows a parallel maintenance worker; the session's own lock_timeout, 7s, maintenance_work_mem,
-// 7MB, and max_parallel_maintenance_workers, 3, are its again once
-// ExecNonTransactional returns. The Lockings of 300 ms run on a fake clock that the row never moves,
-// so their lock watch never dials the row's database: a concurrent build waits for each backend
-// there that holds an older snapshot, and a watch's would be one. Each row and each control has a
-// database of its own, so no other row's session holds a snapshot where a build runs. Postgres lets
-// only a superuser create an event trigger, so the build rows need the test database's login to be
-// one, as CI's is.
+// allows a parallel maintenance worker, so a StatementTimeout reaches no build; the session's own
+// lock_timeout, 7s, maintenance_work_mem, 7MB, and max_parallel_maintenance_workers, 3, are its
+// again once ExecNonTransactional returns. Every row's Locking but the zero one runs on a fake clock
+// that the row never moves, so its lock watch never dials the row's database: a concurrent build
+// waits for each backend there that holds an older snapshot, and a watch's would be one. Each row
+// and each control has a database of its own, so no other row's session holds a snapshot where a
+// build runs. Postgres lets only a superuser create an event trigger, so the build rows need the
+// test database's login to be one, as CI's is.
 func TestALockingPinsItsTimeoutOnTheMigration(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -720,12 +721,14 @@ func TestALockingPinsItsTimeoutOnTheMigration(t *testing.T) {
 		name    string
 		locking Locking
 		// want and wantBuild are current_setting('lock_timeout') under the row's Locking, as
-		// Postgres shows it, for a transactional migration and for a concurrent build.
-		want, wantBuild string
+		// Postgres shows it, for a transactional migration and for a concurrent build, and
+		// wantStatement is current_setting('statement_timeout') for the transactional migration.
+		want, wantBuild, wantStatement string
 	}{
-		{"a Locking of 300 ms", Locking{Timeout: 300 * time.Millisecond, Clock: clocktest.New(time.Unix(0, 0).UTC())}, "300ms", "5min"},
-		{"a Locking of 300 ms and an index build timeout of 400 ms", Locking{Timeout: 300 * time.Millisecond, IndexBuildTimeout: 400 * time.Millisecond, Clock: clocktest.New(time.Unix(0, 0).UTC())}, "300ms", "400ms"},
-		{"the zero Locking", Locking{}, "5s", "5min"},
+		{"a Locking of 300 ms", Locking{Timeout: 300 * time.Millisecond, Clock: clocktest.New(time.Unix(0, 0).UTC())}, "300ms", "5min", "5min"},
+		{"a Locking of 300 ms and an index build timeout of 400 ms", Locking{Timeout: 300 * time.Millisecond, IndexBuildTimeout: 400 * time.Millisecond, Clock: clocktest.New(time.Unix(0, 0).UTC())}, "300ms", "400ms", "5min"},
+		{"a Locking whose StatementTimeout is 1500 ms", Locking{StatementTimeout: 1500 * time.Millisecond, Clock: clocktest.New(time.Unix(0, 0).UTC())}, "5s", "5min", "1500ms"},
+		{"the zero Locking", Locking{}, "5s", "5min", "5min"},
 	} {
 		t.Run("Exec under "+row.name, func(t *testing.T) {
 			t.Parallel()
@@ -750,8 +753,8 @@ func TestALockingPinsItsTimeoutOnTheMigration(t *testing.T) {
 			if seen != row.want {
 				t.Errorf("the migration ran under lock_timeout %q, want %q", seen, row.want)
 			}
-			if statementTimeout != "5min" {
-				t.Errorf("the migration ran under statement_timeout %q, want 5min", statementTimeout)
+			if statementTimeout != row.wantStatement {
+				t.Errorf("the migration ran under statement_timeout %q, want %q", statementTimeout, row.wantStatement)
 			}
 		})
 		t.Run("ExecNonTransactional under "+row.name, func(t *testing.T) {
@@ -795,18 +798,21 @@ func TestALockingPinsItsTimeoutOnTheMigration(t *testing.T) {
 	}
 }
 
-// A transactional migration may change MigrationStatementTimeout for itself with SET LOCAL: one
+// A transactional migration may change its Locking's statement bound for itself with SET LOCAL: one
 // second cancels a two-second sleep with SQLSTATE 57014 and an error naming the migration, while
-// ten seconds lets the same sleep apply.
+// ten seconds lets the same sleep apply, under the zero Locking's MigrationStatementTimeout and
+// under a Locking whose StatementTimeout of one second is shorter than the sleep.
 func TestAMigrationCanSetItsOwnStatementTimeout(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	for _, row := range []struct {
 		name, timeout string
+		locking       Locking
 		cancelled     bool
 	}{
 		{name: "a shorter bound", timeout: "1s", cancelled: true},
 		{name: "a longer bound", timeout: "10s"},
+		{name: "a longer bound than its Locking's StatementTimeout", timeout: "10s", locking: Locking{StatementTimeout: time.Second}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -817,7 +823,7 @@ func TestAMigrationCanSetItsOwnStatementTimeout(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
 			migration := Migration{Version: 1, Name: "0001_sleep.up.sql", SQL: "set local statement_timeout = '" + row.timeout + "'; select pg_sleep(2)"}
-			err = Exec(ctx, tx, migration, nil)
+			err = row.locking.Exec(ctx, tx, migration, nil)
 			if !row.cancelled {
 				if err != nil {
 					t.Fatalf("Exec under statement_timeout %s: %v", row.timeout, err)
@@ -830,6 +836,57 @@ func TestAMigrationCanSetItsOwnStatementTimeout(t *testing.T) {
 			var pgErr *pgconn.PgError
 			if !errors.As(err, &pgErr) || pgErr.Code != "57014" || !strings.Contains(err.Error(), migration.Name) {
 				t.Fatalf("Exec under statement_timeout %s = %v, want SQLSTATE 57014 naming %s", row.timeout, err, migration.Name)
+			}
+		})
+	}
+}
+
+// Pin gives a transaction its Locking's StatementTimeout as statement_timeout exactly, in whole
+// milliseconds, and MigrationStatementTimeout, 300000 ms, where the field is zero. It refuses a
+// StatementTimeout Postgres cannot take as it refuses a Timeout (timeoutRefusal): under a
+// millisecond, not a whole number of milliseconds, negative, or above 2147483647 ms. The refusal
+// names the field and comes before Pin sends anything, so the transaction's own statement_timeout,
+// 7 s, is as it was.
+func TestALockingPinsItsStatementTimeoutExactlyOrRefusesIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connect(t, ctx, testpg.URL(t))
+	const statementTimeoutMillis = "select setting::bigint from pg_settings where name = 'statement_timeout'"
+	for _, row := range []struct {
+		timeout time.Duration
+		// want is the statement_timeout Pin leaves, in milliseconds: the row's bound where Pin
+		// takes it, and the transaction's own 7000 where Pin refuses it.
+		want    int64
+		refused bool
+	}{
+		{timeout: 0, want: 300000},
+		{timeout: time.Millisecond, want: 1},
+		{timeout: 1500 * time.Millisecond, want: 1500},
+		{timeout: 2147483647 * time.Millisecond, want: 2147483647},
+		{timeout: 500 * time.Microsecond, want: 7000, refused: true},
+		{timeout: 10 * time.Nanosecond, want: 7000, refused: true},
+		{timeout: -time.Nanosecond, want: 7000, refused: true},
+		{timeout: 1500 * time.Microsecond, want: 7000, refused: true},
+		{timeout: 2147483648 * time.Millisecond, want: 7000, refused: true},
+	} {
+		t.Run("StatementTimeout "+row.timeout.String(), func(t *testing.T) {
+			var pinned int64
+			var pinErr error
+			err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, "set local statement_timeout = '7s'"); err != nil {
+					return err
+				}
+				pinErr = Locking{StatementTimeout: row.timeout}.Pin(ctx, tx)
+				return tx.QueryRow(ctx, statementTimeoutMillis).Scan(&pinned)
+			})
+			if err != nil {
+				t.Fatalf("read the statement_timeout Pin left: %v", err)
+			}
+			if row.refused != (pinErr != nil) || (pinErr != nil && (!errors.Is(pinErr, errUnpinnableTimeout) || !strings.Contains(pinErr.Error(), "StatementTimeout"))) {
+				t.Errorf("Pin under a StatementTimeout of %v returned %v, want refused %v, by the refusal naming StatementTimeout", row.timeout, pinErr, row.refused)
+			}
+			if pinned != row.want {
+				t.Errorf("after Pin under a StatementTimeout of %v, statement_timeout is %d ms, want %d ms", row.timeout, pinned, row.want)
 			}
 		})
 	}

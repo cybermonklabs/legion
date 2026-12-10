@@ -136,9 +136,9 @@ func Open(t testing.TB) *store.Store {
 // migrateWithThisTree migrates the database databaseURL names with this tree's runner over the
 // embedded set, and then runs each of templateSteps on it, in order (migrateTemplate): a build of
 // Open's template. The runner runs on a clock whose bounds end at the test binary's give-up
-// (testwait.MainGiveUpAt, templateClock; its lock_timeout and its retry budget end there too,
-// testdb.LockTimeoutUntil, store.Store.MigrateOn). It closes its pool before it returns, so the
-// build is left with no connection.
+// (testwait.MainGiveUpAt, templateClock; its lock_timeout and its retry budget end there too, and
+// its statement_timeout testwait.CleanupShare after it: templateBounds, store.Store.MigrateOn). It
+// closes its pool before it returns, so the build is left with no connection.
 //
 // With production's discipline, each lock wait ends after 5 s and the run tries again within its
 // three-minute retry budget (pgmigrate.LockTimeoutRetryBudget), whose cut also ends a wait that
@@ -156,8 +156,23 @@ func Open(t testing.TB) *store.Store {
 func migrateWithThisTree(databaseURL string) error {
 	end, bounded := testwait.MainGiveUpAt()
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
-		return migrateTemplate(ctx, database, templateClock(end, bounded), testdb.LockTimeoutUntil(end, bounded))
+		lockTimeout, statementTimeout := templateBounds(end, bounded)
+		return migrateTemplate(ctx, database, templateClock(end, bounded), lockTimeout, statementTimeout)
 	})
+}
+
+// templateBounds is the lock_timeout and the statement_timeout of a template build whose give-up is
+// end. lock_timeout ends at end (testdb.LockTimeoutUntil), where every other bound of the build
+// ends. Postgres starts a statement's lock_timeout when its lock wait starts and its
+// statement_timeout when the statement starts, so a statement_timeout at end would end a lock wait
+// there first, as a statement timeout that names no holder. statement_timeout therefore ends
+// testwait.CleanupShare after end: a lock wait still ends at end with the
+// pgmigrate.LockTimeoutError that names its holder, and a statement that waits on no lock ends
+// CleanupShare after end, and not at pgmigrate.MigrationStatementTimeout's 5 minutes, which can
+// come before end: the store's test targets run under an eternal timeout. Without a deadline
+// (bounded false) both are LockTimeoutUntil's largest.
+func templateBounds(end time.Time, bounded bool) (lockTimeout, statementTimeout time.Duration) {
+	return testdb.LockTimeoutUntil(end, bounded), testdb.LockTimeoutUntil(end.Add(testwait.CleanupShare), bounded)
 }
 
 // migrateWith migrates the database databaseURL names with this tree's runner over set, a
@@ -175,10 +190,10 @@ func migrateWith(databaseURL string, set fs.FS) error {
 	})
 }
 
-// migrateTemplate runs this tree's migrations on c, and then each of templateSteps, in order
-// (runTemplateSteps).
-func migrateTemplate(ctx context.Context, database *store.Store, c clock.Clock, lockTimeout time.Duration) error {
-	if err := database.MigrateOn(ctx, c, lockTimeout); err != nil {
+// migrateTemplate runs this tree's migrations on c, lockTimeout and statementTimeout
+// (store.Store.MigrateOn), and then each of templateSteps, in order (runTemplateSteps).
+func migrateTemplate(ctx context.Context, database *store.Store, c clock.Clock, lockTimeout, statementTimeout time.Duration) error {
+	if err := database.MigrateOn(ctx, c, lockTimeout, statementTimeout); err != nil {
 		return err
 	}
 	return runTemplateSteps(ctx, database)

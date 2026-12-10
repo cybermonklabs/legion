@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -44,9 +43,10 @@ func TestATemplateBuildOutlastsTheRunnersOneSecondRestoreBound(t *testing.T) {
 
 	result := make(chan error, 1)
 	end, bounded := testwait.GiveUpAt(t)
-	c, lockTimeout := templateClock(end, bounded), testdb.LockTimeoutUntil(end, bounded)
+	c := templateClock(end, bounded)
+	lockTimeout, statementTimeout := templateBounds(end, bounded)
 	go func() {
-		result <- migrateTemplate(ctx, database, c, lockTimeout)
+		result <- migrateTemplate(ctx, database, c, lockTimeout, statementTimeout)
 		reachFirst()
 	}()
 	testwait.Receive(t, "the first session restore after a non-transactional migration to start, or the template migration to return before it", first)

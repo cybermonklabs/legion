@@ -89,13 +89,14 @@ const FirstLockTimeout = 2 * time.Second
 const IndexBuildLockTimeout = 5 * time.Minute
 
 // MigrationStatementTimeout bounds each statement of a transactional migration a runner applies,
-// and of the runner's own statements in that migration's transaction: Pin sets it
-// transaction-local beside lock_timeout, and a migration that needs longer raises its own bound
-// with SET LOCAL statement_timeout, which reviewers and the migration linter can see. A statement
-// in the runner's transaction keeps its locks until that transaction ends, so this stops an
-// unexpected long scan or rewrite from holding a table for an hour while leaving room for ordinary
-// migrations on a busy database. A non-transactional concurrent build or drop gets no statement
-// bound: it can run longer on a large table, and it holds no lock that stops ordinary writes.
+// and of the runner's own statements in that migration's transaction, under the zero Locking's
+// StatementTimeout: Pin sets it transaction-local beside lock_timeout, and a migration that needs
+// longer raises its own bound with SET LOCAL statement_timeout, which reviewers and the migration
+// linter can see. A statement in the runner's transaction keeps its locks until that transaction
+// ends, so this stops an unexpected long scan or rewrite from holding a table for an hour while
+// leaving room for ordinary migrations on a busy database. A non-transactional concurrent build or
+// drop gets no statement bound: it can run longer on a large table, and it holds no lock that stops
+// ordinary writes.
 const MigrationStatementTimeout = 5 * time.Minute
 
 // IndexBuildMaintenanceWorkMem is the maintenance_work_mem a non-transactional migration's
@@ -155,32 +156,35 @@ const queryCanceled = "57014"
 // under: Timeout, the lock_timeout each lock wait of a transactional migration and of the runner's
 // own statements runs under; IndexBuildTimeout, the lock_timeout each lock wait of a
 // non-transactional migration's concurrent index build or drop, and of the drop of a build's
-// leftover, runs under; RetryBudget, how much time the attempts that end in a lock timeout and the
-// pauses between attempts may spend before the runner stops trying (RetryLockTimeouts), and so,
-// for a run (ForRun), when the lock watch cuts a wait that holds readers; and Clock, which the
-// runner's own timers run on (the pause between attempts and the reading of what the budget has
-// spent, the cut, the lock watch's readings, and the bounds of a holder's diagnosis and of
-// ExecNonTransactional's restore). Each function of the package that sets or reads the runner's
-// lock_timeout is a method of Locking and reads its Timeout or its IndexBuildTimeout, and the
-// exported package function of the same name runs the zero Locking,
-// which is production's: LockTimeout and IndexBuildLockTimeout, retried within
-// LockTimeoutRetryBudget, on clock.Real(). So a caller that holds one Locking gives each of its
-// runner's calls the same bounds. A test gives a shorter Timeout or IndexBuildTimeout, which
-// Postgres counts as it counts production's, a shorter RetryBudget, so that a runner whose every
-// attempt times out gives up within the test, and a clocktest.Fake, on which the runner's timers
-// fire only where the test moves it: a lock watch on a fake that the test never moves never reads,
-// so it never dials, and the cut never comes there.
+// leftover, runs under; StatementTimeout, the statement_timeout each statement of a transactional
+// migration and of the runner's own statements in its transaction runs under; RetryBudget, how much
+// time the attempts that end in a lock timeout and the pauses between attempts may spend before the
+// runner stops trying (RetryLockTimeouts), and so, for a run (ForRun), when the lock watch cuts a
+// wait that holds readers; and Clock, which the runner's own timers run on (the pause between
+// attempts and the reading of what the budget has spent, the cut, the lock watch's readings, and
+// the bounds of a holder's diagnosis and of ExecNonTransactional's restore). Each function of the
+// package that sets or reads the runner's lock_timeout is a method of Locking and reads its Timeout
+// or its IndexBuildTimeout, and the exported package function of the same name runs the zero
+// Locking, which is production's: LockTimeout and IndexBuildLockTimeout, retried within
+// LockTimeoutRetryBudget, with each transactional statement under MigrationStatementTimeout, on
+// clock.Real(). So a caller that holds one Locking gives each of its runner's calls the same
+// bounds. A test gives a shorter Timeout or IndexBuildTimeout, which Postgres counts as it counts
+// production's, a shorter RetryBudget, so that a runner whose every attempt times out gives up
+// within the test, and a clocktest.Fake, on which the runner's timers fire only where the test
+// moves it: a lock watch on a fake that the test never moves never reads, so it never dials, and
+// the cut never comes there.
 //
-// A Timeout or an IndexBuildTimeout is zero, which is LockTimeout or IndexBuildLockTimeout, or else
-// a whole number of milliseconds from 1 to 2147483647 (maxLockTimeout). Pin, PinSession, Exec and
-// ExecNonTransactional refuse a Locking that holds any other with an error before they
-// set or start anything, and never round it or lower it (timeoutRefusal), because Postgres takes
-// lock_timeout in whole milliseconds, reads 0 as no bound at all and refuses one above
-// 2147483647 ms, and so that the lock_timeout Postgres runs under is the bound a LockTimeoutError
-// names. Written in whole milliseconds, as lock_timeout takes it, a bound
-// under a millisecond would be 0, no bound on any lock wait at all, and one of 1.5 ms would have
-// Postgres give up at 1 ms while its errors said 1.5ms. One above 2147483647 ms would fail only
-// when Postgres refused it, after PinSession had already reset the session's search_path.
+// A Timeout, an IndexBuildTimeout or a StatementTimeout is zero, which is LockTimeout,
+// IndexBuildLockTimeout or MigrationStatementTimeout, or else a whole number of milliseconds from 1
+// to 2147483647 (maxLockTimeout). Pin, PinSession, Exec and ExecNonTransactional refuse a Locking
+// that holds any other with an error before they set or start anything, and never round it or lower
+// it (timeoutRefusal), because Postgres takes lock_timeout and statement_timeout in whole
+// milliseconds, reads 0 as no bound at all and refuses one above 2147483647 ms, and so that the
+// lock_timeout Postgres runs under is the bound a LockTimeoutError names. Written in whole
+// milliseconds, as lock_timeout takes it, a bound under a millisecond would be 0, no bound on any
+// lock wait at all, and one of 1.5 ms would have Postgres give up at 1 ms while its errors said
+// 1.5ms. One above 2147483647 ms would fail only when Postgres refused it, after PinSession had
+// already reset the session's search_path.
 //
 // A RetryBudget is zero, which is LockTimeoutRetryBudget, or else positive. RetryLockTimeouts and
 // RetryVersionTableLockTimeouts refuse a negative one with an error (errNegativeRetryBudget) before
@@ -198,6 +202,12 @@ type Locking struct {
 	// otherwise it is a whole number of milliseconds from 1 to 2147483647. Every other
 	// IndexBuildTimeout is refused exactly as a Timeout is.
 	IndexBuildTimeout time.Duration
+	// StatementTimeout is the statement_timeout Pin sets for each transactional migration and for
+	// the runner's own statements in its transaction: zero is MigrationStatementTimeout, and
+	// otherwise it is a whole number of milliseconds from 1 to 2147483647. Every other
+	// StatementTimeout is refused exactly as a Timeout is. A migration that sets its own with SET
+	// LOCAL statement_timeout keeps its own, since Pin runs before the migration's statements.
+	StatementTimeout time.Duration
 	// RetryBudget is how much time RetryLockTimeouts and RetryVersionTableLockTimeouts may spend
 	// on a run's steps whose lock waits time out: each attempt that ends in a lock timeout spends
 	// the time it took, the diagnosis of its holders included, and each pause between attempts
@@ -255,44 +265,47 @@ func (r *runBudget) spend(d time.Duration) time.Duration {
 	return r.spent
 }
 
-// maxLockTimeout is the largest Timeout or IndexBuildTimeout a Locking takes, 2147483647 ms.
-// Postgres keeps lock_timeout as an int of milliseconds whose largest value is INT_MAX, and
-// refuses a larger one with SQLSTATE 22023 when it is set. That refusal would come only at the
-// set_config of Pin, PinSession or ExecNonTransactional, after PinSession had already reset the
-// session's session_authorization, role and search_path (resetSettings), so timeoutRefusal
-// refuses a larger bound first, before anything is sent.
+// maxLockTimeout is the largest Timeout, IndexBuildTimeout or StatementTimeout a Locking takes,
+// 2147483647 ms. Postgres keeps lock_timeout and statement_timeout as an int of milliseconds whose
+// largest value is INT_MAX, and refuses a larger one with SQLSTATE 22023 when it is set. That
+// refusal would come only at the set_config of Pin, PinSession or ExecNonTransactional, after
+// PinSession had already reset the session's session_authorization, role and search_path
+// (resetSettings), so timeoutRefusal refuses a larger bound first, before anything is sent.
 const maxLockTimeout = math.MaxInt32 * time.Millisecond
 
-// errUnpinnableTimeout is what a Locking whose Timeout or IndexBuildTimeout Postgres cannot take as
-// lock_timeout is refused with (timeoutRefusal), so the package's tests tell that refusal from a
-// failure of the database.
-var errUnpinnableTimeout = fmt.Errorf("a Locking's Timeout and IndexBuildTimeout are each zero, for LockTimeout and IndexBuildLockTimeout, or a whole number of milliseconds, at least one and at most %d", maxLockTimeout.Milliseconds())
+// errUnpinnableTimeout is what a Locking whose Timeout, IndexBuildTimeout or StatementTimeout
+// Postgres cannot take is refused with (timeoutRefusal), so the package's tests tell that refusal
+// from a failure of the database.
+var errUnpinnableTimeout = fmt.Errorf("a Locking's Timeout, IndexBuildTimeout and StatementTimeout are each zero, for LockTimeout, IndexBuildLockTimeout and MigrationStatementTimeout, or a whole number of milliseconds, at least one and at most %d", maxLockTimeout.Milliseconds())
 
 // timeoutRefusal is why Postgres cannot take l's Timeout or l's IndexBuildTimeout as lock_timeout,
-// nil where it can take both: each is zero, which is LockTimeout or IndexBuildLockTimeout, or a
-// whole number of milliseconds from 1 to 2147483647 (maxLockTimeout). Every entry point that reads
-// either (Pin, PinSession, Exec through Pin and ExecNonTransactional) returns it first,
-// before it sends a statement, begins a transaction, reads a setting or starts a watch, so a
-// Locking with one bound Postgres cannot take is refused whichever bound the call would use. None
-// of them rounds a bound instead: rounded down, a bound under a millisecond is 0, which Postgres
-// reads as no bound at all, and a bound rounded either way would have Postgres wait under another
-// bound than the one a LockTimeoutError names. None of them lowers a bound
-// above 2147483647 ms to it either, for that same reason.
+// or l's StatementTimeout as statement_timeout, nil where it can take all three: each is zero, which
+// is LockTimeout, IndexBuildLockTimeout or MigrationStatementTimeout, or a whole number of
+// milliseconds from 1 to 2147483647 (maxLockTimeout). Every entry point that reads any of them
+// (Pin, PinSession, Exec through Pin and ExecNonTransactional) returns it first, before it sends a
+// statement, begins a transaction, reads a setting or starts a watch, so a Locking with one bound
+// Postgres cannot take is refused whichever bound the call would use. None of them rounds a bound
+// instead: rounded down, a bound under a millisecond is 0, which Postgres reads as no bound at all,
+// and a bound rounded either way would have Postgres wait under another bound than the one a
+// LockTimeoutError names. None of them lowers a bound above 2147483647 ms to it either, for that
+// same reason.
 func (l Locking) timeoutRefusal() error {
-	name, refused := "Timeout", l.Timeout
+	name, setting, refused := "Timeout", "lock_timeout", l.Timeout
 	switch {
 	case !pinnable(l.Timeout):
 	case !pinnable(l.IndexBuildTimeout):
 		name, refused = "IndexBuildTimeout", l.IndexBuildTimeout
+	case !pinnable(l.StatementTimeout):
+		name, setting, refused = "StatementTimeout", "statement_timeout", l.StatementTimeout
 	default:
 		return nil
 	}
-	return fmt.Errorf("%w; its %s is %v: Postgres takes lock_timeout in whole milliseconds, reads 0 as no bound at all and refuses one above %d ms", errUnpinnableTimeout, name, refused, maxLockTimeout.Milliseconds())
+	return fmt.Errorf("%w; its %s is %v: Postgres takes %s in whole milliseconds, reads 0 as no bound at all and refuses one above %d ms", errUnpinnableTimeout, name, refused, setting, maxLockTimeout.Milliseconds())
 }
 
-// pinnable reports whether a Locking takes d as a Timeout or an IndexBuildTimeout: zero, for the
-// package's default, or a whole number of milliseconds from 1 to 2147483647 (maxLockTimeout),
-// which Postgres takes as lock_timeout exactly.
+// pinnable reports whether a Locking takes d as a Timeout, an IndexBuildTimeout or a
+// StatementTimeout: zero, for the package's default, or a whole number of milliseconds from 1 to
+// 2147483647 (maxLockTimeout), which Postgres takes as lock_timeout or statement_timeout exactly.
 func pinnable(d time.Duration) bool {
 	return d == 0 || (d > 0 && d <= maxLockTimeout && d%time.Millisecond == 0)
 }
@@ -333,8 +346,14 @@ func (l Locking) firstLockTimeoutSetting() string {
 	return millisecondsSetting(l.firstLockTimeout())
 }
 
+// statementTimeout is l's StatementTimeout, MigrationStatementTimeout where it is zero: the
+// statement_timeout Pin sets for a transactional migration.
+func (l Locking) statementTimeout() time.Duration {
+	return cmp.Or(l.StatementTimeout, MigrationStatementTimeout)
+}
+
 // millisecondsSetting is d as a setting in milliseconds takes it, such as 5000ms: exact for a
-// whole number of milliseconds, which is what timeoutRefusal takes for a Timeout.
+// whole number of milliseconds, which is what timeoutRefusal takes for each bound.
 func millisecondsSetting(d time.Duration) string {
 	return strconv.FormatInt(d.Milliseconds(), 10) + "ms"
 }
@@ -769,7 +788,7 @@ func Pin(ctx context.Context, tx pgx.Tx) error {
 // Pin gives tx, until it ends, the settings under which a runner applies a migration and records
 // it: session_authorization, role and search_path at the values that RESET gives them
 // (resetSettings), so a name resolves as it would on a new connection, then, in one select,
-// lock_timeout at l's Timeout, statement_timeout at MigrationStatementTimeout and the text
+// lock_timeout at l's Timeout, statement_timeout at l's StatementTimeout and the text
 // settings (textSettings). Exec pins the migration's own statements with it. A runner also pins
 // its own statements on its version table with it, since the connection its transaction runs on
 // can carry a session that an earlier migration's stored code changed: a check whether a migration
@@ -813,7 +832,7 @@ func (l Locking) pin(ctx context.Context, db execer, local bool) error {
 		reset = resetLocal
 		settings = withTextSettings(
 			setting{"lock_timeout", l.timeoutSetting()},
-			setting{"statement_timeout", millisecondsSetting(MigrationStatementTimeout)},
+			setting{"statement_timeout", millisecondsSetting(l.statementTimeout())},
 		)
 	} else {
 		settings = l.pinSettings()
