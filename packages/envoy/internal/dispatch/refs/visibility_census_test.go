@@ -213,6 +213,8 @@ var readsWithoutAViewer = map[string]string{
 	"IssueRepository":  noNode,
 	"ItemBlockAt":      nodeDetail,
 	"ItemsOwedWindows": serverWork,
+	"KeepUnchangedVersion": nodeDetail + " - the last change of a block of a document whose block index is owed, which its caller " +
+		"read through OwedBlockNode, read off the index's row of that block",
 	"ListOwed":         serverWork,
 	"ListOwedAfter":    serverWork + " - the forms drain walks its queue by a keyset cursor, a batch a pass",
 	"NextExcerptRetry": serverWork,
@@ -224,6 +226,8 @@ var readsWithoutAViewer = map[string]string{
 		"(TargetNames for GET /api/v1/reference-targets, Node for GET /api/v1/references), the text of the block at the top level of the " +
 		"same document that holds it, and the caller answers only that block's own text with its containers' prefix taken off, which its " +
 		"lines already carry, and nothing of any other node",
+	"OwedDocuments": noNode + " - which of the documents its caller names by ref_key owe their block index; the caller reads " +
+		"a block of each only through OwedBlockNode, which binds the document's and the block's predicates",
 	"OwedItemBlocks": serverWork,
 	"OwedQueue.Count": serverWork + " - each pass of the forms drain counts what its queue still owes, for its log line and " +
 		"to end the bootstrap queue's drain, and the count names no node",
@@ -251,6 +255,8 @@ var readsWithoutAViewer = map[string]string{
 	"StaleLensesOn": serverWork + " - a document's removal reads the stale lenses on the removed document to take each " +
 		"gone with all that stands beneath it, those its caller may not see included",
 	"StillOwed": serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",
+	"VersionTexts.BlockText": nodeDetail + " - the text, at the owed version, of a block of a document whose block index is owed, " +
+		"which its caller read through OwedBlockNode, cut from that version's stored markdown",
 }
 
 // SeedStoreThroughItsWriters writes the people and agents a running deployment's store holds, as
@@ -527,6 +533,15 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 				return err
 			})
 		}
+	})
+	// A document whose block index is owed reads its block's node with the document's predicate and
+	// the block's (OwedBlockNode); a block of a document that owes nothing reads no row, and the
+	// statement is the one Postgres was asked either way.
+	family("OwedBlockNode", func(recorder *recordingQueryer, record recordCall) {
+		record("OwedBlockNode", "OwedBlockNode of a block of CORE-1/spec", func() error {
+			_, _, err := OwedBlockNode(ctx, recorder, who, "CORE-1/spec#no-such-block")
+			return err
+		})
 	})
 	family("BlockLinks", func(recorder *recordingQueryer, record recordCall) {
 		record("BlockLinks", "BlockLinks within the linked document", func() error {
