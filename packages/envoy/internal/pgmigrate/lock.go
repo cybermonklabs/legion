@@ -84,9 +84,12 @@ const FirstLockTimeout = 2 * time.Second
 // remaining waits (for writers, for older snapshots, and the drop of a leftover), each up to
 // IndexBuildLockTimeout. Nothing stops a build or drop at the Deployment's 600 s progress
 // deadline: the deploy's apply reports a roll whose build or drop runs past it as failed, and the
-// build or drop goes on, up to its statement_timeout (the bound the migration declares, else
-// IndexBuildStatementTimeout) or the app container's startup probe of 30 minutes
-// (packages/envoy/infra/gcp/dispatch_kube.go), whichever comes first.
+// build or drop goes on, up to its statement_timeout (buildStatementTimeout: the bound the
+// migration declares, else IndexBuildStatementTimeout). Where that bound is longer than what is
+// left of the app container's startup probe of 30 minutes (dispatchAppStartupPeriodSeconds ×
+// dispatchAppStartupFailures in packages/envoy/infra/gcp/dispatch_kube.go), the probe may end the
+// container first, and the backend runs the statement on to its bound: pgx closes the connection
+// and sends no cancel.
 const IndexBuildLockTimeout = 5 * time.Minute
 
 // IndexBuildStatementTimeout is the statement_timeout ExecNonTransactional sets for the session of
