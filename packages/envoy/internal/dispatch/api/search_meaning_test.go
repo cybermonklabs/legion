@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -341,7 +342,7 @@ func TestSearchAskStateRidesAMeaningMatch(t *testing.T) {
 	processAllPending(t, database, embedder)
 
 	response := searchRequest(t, handler, "q=wibbleflorp")
-	if degraded := decodeBody[model.SearchResponse](t, response).Degraded; degraded != "" {
+	if degraded := decodeBody[displaymodel.SearchResponse](t, response).Degraded; degraded != "" {
 		t.Fatalf("Degraded = %q, want empty: the embedder is configured and did not fail", degraded)
 	}
 	hit := rawSearchHit(t, rawSearchResults(t, response), "ask", askID)
@@ -466,7 +467,7 @@ func TestSearchStaysNonDegradedWhileEmbedqueueIsThrottled(t *testing.T) {
 		if raw.Code != http.StatusOK {
 			t.Fatalf("search request %d: status=%d body=%s", i, raw.Code, raw.Body.String())
 		}
-		response := decodeBody[model.SearchResponse](t, raw)
+		response := decodeBody[displaymodel.SearchResponse](t, raw)
 		if response.Degraded != "" {
 			t.Errorf("search request %d: Degraded = %q, want empty - a live query must stay non-degraded while only background document traffic is throttled", i, response.Degraded)
 		}
@@ -935,7 +936,7 @@ func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 }
 
 // searchHit is the one result of kind and id, failing the test when the page lacks it.
-func searchHit(t *testing.T, response model.SearchResponse, kind, id string) model.SearchResult {
+func searchHit(t *testing.T, response displaymodel.SearchResponse, kind, id string) displaymodel.SearchResult {
 	t.Helper()
 	for _, result := range response.Results {
 		if result.Kind == kind && result.ID == id {
@@ -943,7 +944,7 @@ func searchHit(t *testing.T, response model.SearchResponse, kind, id string) mod
 		}
 	}
 	t.Fatalf("results = %+v, want a %s hit %q", response.Results, kind, id)
-	return model.SearchResult{}
+	return displaymodel.SearchResult{}
 }
 
 // requireNoKeywordHit fails unless the keyword leg alone (?keywords_only=true) finds nothing for
@@ -1427,7 +1428,7 @@ func embeddingProjectKeyFillIsDone(t *testing.T, database *store.Store) bool {
 // resultProject is the project a search result belongs to, read off the page as a person
 // reading it would: an issue-owned hit from its issue's key, a document-owned one from the
 // owner's own project. It is how the test below filters an unscoped page by hand.
-func resultProject(result model.SearchResult) string {
+func resultProject(result displaymodel.SearchResult) string {
 	if result.Owner.Kind == "issue" {
 		project, _, _ := strings.Cut(result.Owner.Key, "-")
 		return project
@@ -1437,7 +1438,7 @@ func resultProject(result model.SearchResult) string {
 
 // searchResultKeys is a page as a set of "<kind>/<id>" in one order, for comparing two pages by
 // what they hold rather than by the order fusion ranked them in.
-func searchResultKeys(results []model.SearchResult) []string {
+func searchResultKeys(results []displaymodel.SearchResult) []string {
 	keys := make([]string, 0, len(results))
 	for _, result := range results {
 		keys = append(keys, result.Kind+"/"+result.ID)
@@ -1529,7 +1530,7 @@ func TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling(t *testing.T) {
 	}
 
 	unscoped := searchResponse(t, handler, "q=wibbleflorp")
-	owned := make([]model.SearchResult, 0, len(unscoped.Results))
+	owned := make([]displaymodel.SearchResult, 0, len(unscoped.Results))
 	for _, result := range unscoped.Results {
 		if resultProject(result) == project {
 			owned = append(owned, result)
