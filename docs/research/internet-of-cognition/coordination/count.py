@@ -723,7 +723,7 @@ def main():
                 "artifact_versions": dict(
                     {
                         "rows_in_window": types["artifact.version"],
-                        "document_versions": len(doc_versions),
+                        "document_versions": 0,
                         "file_versions_not_read": dict(sorted(file_versions.items())),
                     },
                     **doc_out["version"],
