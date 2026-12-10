@@ -76,7 +76,7 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 // a daemon whose shim cannot adopt that branch (pods.StartWaitsForPodSQL, which
 // tests the row's awaits_pod_since and never its last error). Such a start is no delivery the pod
 // waits for, and only its update round or its release lets it start; the view's
-// StartsWaitingForPod lists the roles of such starts (readIdleView). The pod
+// WaitingStarts lists the roles, slots and task branches of such starts (readIdleView). The pod
 // cannot run it, and the release is one of the two things that let it start, so it neither holds
 // the pod nor cancels the release.
 //
@@ -106,8 +106,8 @@ var idleWaitingRow = builtSQL(`kind = any($2) and not (kind = 'supervise' and co
 // its payload writes as `"needsSlot": true`) while no slot of that issue stands. It is record's
 // outboxInOrder rule for such a row, which holds it back until the slot comes, written out here as
 // the store writes every statement of its own; TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot
-// holds the two together. The idle rule leaves such a start out (idleWaitingRow); what it means
-// for a backstop is PodRecords.WaitsForItsSlot's to say.
+// holds the two together. The idle rule leaves such a start out (idleWaitingRow); which such start
+// silences a backstop is the workflow's to judge (its podBackstopDue, over PodRecords.SlotWaitingStarts).
 const slotWaitingStart = `kind = 'supervise' and payload->>'op' = 'start' and coalesce(payload->>'needsSlot', '') = 'true'
 	and not exists (select 1 from slots where slots.issue = outbox.issue)`
 
@@ -1315,18 +1315,30 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 		&view.IssueSuspendQueued, &view.CheckLookOpen, &view.WorkspaceCheckQueued); err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the queued rows of %s for its idle view: %w", issue, err)
 	}
-	waitingForPod, err := tx.Query(ctx, `select payload->>'role' from outbox
+	// Each start's claim and slot are resolved by claim.ResolveSlot, including its project check;
+	// its branch is the task branch its row names, "" for the issue's own.
+	waitingForPod, err := tx.Query(ctx, `select payload->>'role', coalesce(payload->>'claim', ''), coalesce(payload->>'branch', '') from outbox
 		where issue = $1 and `+pods.StartWaitsForPodSQL("outbox")+` order by id`, issue)
 	if err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)
 	}
-	roles, err := pgx.CollectRows(waitingForPod, pgx.RowTo[string])
+	starts, err := pgx.CollectRows(waitingForPod, func(row pgx.CollectableRow) (pods.PodWaitingStart, error) {
+		var role, claimed, branch string
+		if err := row.Scan(&role, &claimed, &branch); err != nil {
+			return pods.PodWaitingStart{}, err
+		}
+		_, slot, err := claim.ResolveSlot(project, issue, claim.Role(role), claim.Token(claimed))
+		if err != nil {
+			return pods.PodWaitingStart{}, err
+		}
+		return pods.PodWaitingStart{Role: claim.Role(role), Slot: slot, Branch: branch}, nil
+	})
 	if err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)
 	}
-	for _, role := range roles {
-		if !slices.Contains(view.StartsWaitingForPod, claim.Role(role)) {
-			view.StartsWaitingForPod = append(view.StartsWaitingForPod, claim.Role(role))
+	for _, start := range starts {
+		if !slices.Contains(view.WaitingStarts, start) {
+			view.WaitingStarts = append(view.WaitingStarts, start)
 		}
 	}
 	if err := tx.QueryRow(ctx, `select coalesce((select reason from pod_holds

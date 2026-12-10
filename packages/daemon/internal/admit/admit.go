@@ -4331,7 +4331,8 @@ func promotedByEarlierRelease(root record.Issue, holds bool) bool {
 // phase never runs again.
 //
 // The claims are enumerated as every other sweep of them does, over record.Store.IssueClaims (the
-// engine's one read of an issue's claims).
+// engine's one read of an issue's claims), so the claim of a role the deployment defines that has
+// run on the member comes back as a claim of Legion's roles does.
 //
 // A member at admitted is passed over: its first phase is the waiting line's to start. R9
 // (dispatch://INFRA-3320) holds a mid-phase member's start at the root's promotion or at the pass
@@ -5207,13 +5208,14 @@ func (a *Admission) convergeEntries(ctx context.Context, tx pgx.Tx) error {
 
 // finishFencedStarts is the repair of a held start row that has outlived the fences the outbox
 // would have run it under: its issue has left the workflow, its tree lingers or has left, or the
-// issue has moved past the phase or the generation the row names. The outbox applies those
-// fences when it runs a row, but a row waiting for a slot may never be run at all, and one that
-// could never act would keep its issue in the waiting line for ever and take a slot from work
-// that could use it. Finishing the row deletes it, exactly as the outbox's own fence would. The
-// daemon's store reads the same phase and generation fence where a waiting start silences a
-// backstop (store.PodRecords.WaitsForItsSlot), since a row this repair will finish brings no
-// worker back: a change to this fence changes that one too.
+// issue has moved past the generation the row names, or past its phase or, at the phase step, its
+// step (record.Issue.HoldsQueued, the outbox's own rule). The outbox applies those fences when it
+// runs a row, but a row waiting for a slot may never be run at all, and one that could never act
+// would keep its issue in the waiting line for ever and take a slot from work that could use it.
+// Finishing the row deletes it, exactly as the outbox's own fence would. The workflow asks the same
+// question of the same rows where a waiting start silences a backstop (workflow's podBackstopDue,
+// over the starts store.PodRecords.SlotWaitingStarts reads), since a row this repair will finish
+// brings no worker back; HoldsQueued is the one statement of it both read.
 //
 // A tree that lingers is read by the absence of its root rather than by its root's deadline: a
 // lingering root is in phase done at a status that is not todo, which is exactly what the
@@ -5257,7 +5259,7 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 		issue, recorded := byKey[owed.Issue]
 		root, rooted := byKey[issue.Tree]
 		if recorded && rooted && !record.OutOfWorkflow(issue.Status) && !root.Lingers() &&
-			owed.Generation == issue.Generation && owed.Phase == issue.Phase {
+			owed.Generation == issue.Generation && issue.HoldsQueued(owed.Role, owed.Phase) {
 			// The fences keep this row, so it stands for the stop rule below.
 			kept = append(kept, owedRow{owed: owed})
 			continue

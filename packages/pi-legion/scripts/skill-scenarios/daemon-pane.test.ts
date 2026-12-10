@@ -6,6 +6,7 @@ import { skipWithout } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import {
   composeRolePrompt,
+  composeStepPrompt,
   DAEMON_MODULE,
   goInDaemonModule,
   RIG_GH_TOKEN,
@@ -279,6 +280,92 @@ test.skipIf(skip)(
   DAEMON_PANE_GUARD_MS
 );
 
+// A step of a role the deployment defines is told the headless part every phase worker is told,
+// then the role's own prompt file, then the part every phase worker ends with, and its addressing
+// after a blank line, as the daemon composes such a launch.
+test.skipIf(skip)(
+  "composes the prompt of a step of a role of the deployment: the headless part, the role's own prompt and the part every worker ends with, then its addressing",
+  () => {
+    const promptFile = path.join(rig, "checker.md");
+    writeFileSync(promptFile, "You check doc comments.\n");
+    const parts = `${promptPart("roles/mechanics/headless.md")}\nYou check doc comments.\n${promptPart("go/worker-common.md")}`;
+
+    const checker = composeStepPrompt(DAEMON_MODULE, promptFile);
+    expect(checker.startsWith(`${parts}\n\nLegion addressing: your role topic is `)).toBe(true);
+    expect(checker).toMatch(/^Legion addressing: your role topic is `[^`]*-checker`;[^\n]*\.$/m);
+
+    const critic = composeStepPrompt(DAEMON_MODULE, promptFile, "critic");
+    expect(critic.startsWith(`${parts}\n\nLegion addressing: your role topic is `)).toBe(true);
+    expect(critic).toMatch(/^Legion addressing: your role topic is `[^`]*-critic`;[^\n]*\.$/m);
+  },
+  600_000
+);
+
+// Every architect owns a plan, whose steps name the roles of the deployment, so its addressing
+// goes on with them: Legion's five, then the rig's checker and critic, each with its type. Its
+// production check line comes after them (the row below).
+test.skipIf(skip)(
+  "tells an architect the roles of the rig's deployment after its addressing",
+  () => {
+    const child = composeRolePrompt(DAEMON_MODULE, "architect", false);
+    expect(child).toMatch(
+      /\n\nLegion addressing: [^\n]* The roles of this deployment, each with the type of its step: [^\n]*, checker \(testing\), critic \(review\)\. Production check: [^\n]+\.$/
+    );
+  },
+  600_000
+);
+
+// Every architect's addressing ends with the project's production check line, after the roles of
+// the deployment and, for a root's architect, after the design gate steps, as a launch's does
+// (workerSpawnSpec). The rig's deployment leaves `production_check` unset, so the line names the
+// tester.
+test.skipIf(skip)(
+  "ends an architect's addressing with the production check line of a deployment that leaves it unset",
+  () => {
+    const root = composeRolePrompt(DAEMON_MODULE, "architect", true);
+    expect(root).toMatch(
+      /\n\nLegion addressing: [^\n]* critic \(review\)\. Design gate steps: [^\n]+\. Production check: tester\.$/
+    );
+    const child = composeRolePrompt(DAEMON_MODULE, "architect", false);
+    expect(child).toMatch(
+      /\n\nLegion addressing: [^\n]* critic \(review\)\. Production check: tester\.$/
+    );
+  },
+  600_000
+);
+
+// daemon-pane.go restates daemon functions it composes a prompt with: the parts of a step of a role
+// of the deployment, the sentence of the deployment's roles and the sentence of its production
+// check, its rule of an owner's launch, its read and its copy of the plan guidance file, and its
+// join of a prompt. daemon-pane_test.go holds each to the daemon's own in this checkout's module,
+// compiled once with the program inside it. A test binary exits 0 on a -test.run that selects no
+// test, so the row reads each test's own PASS line.
+test.skipIf(skip)(
+  "holds the rig's restatements of the daemon to the daemon's own functions in this checkout",
+  () => {
+    const names = [
+      "TestTheRigsRestatementsAreTheDaemons",
+      "TestTheToolRestatesTheDaemonsPlanGuidance",
+      "TestTheToolJoinsAPromptAsTheDaemonDoes",
+    ];
+    const out = goInDaemonModule(
+      DAEMON_MODULE,
+      {
+        "cmd/daemon-pane/main.go": path.join(import.meta.dir, "daemon-pane.go"),
+        "cmd/daemon-pane/main_test.go": path.join(
+          import.meta.dir,
+          "testdata",
+          "daemon-pane_test.go"
+        ),
+      },
+      "test",
+      ["-test.run", `^(${names.join("|")})$`, "-test.count=1", "-test.v"]
+    );
+    for (const name of names) expect(out).toMatch(new RegExp(`^--- PASS: ${name} \\(`, "m"));
+  },
+  600_000
+);
+
 // A deployment's plan guidance reaches an owner's prompt alone: the architect's, at a tree's root
 // and at a child, is its prompt without the file, a blank line, then the daemon's copy of the file,
 // as the daemon composes it after the addressing; any other role's prompt is the same with the
@@ -319,40 +406,6 @@ test.skipIf(skip)(
       expect(() => composeRolePrompt(DAEMON_MODULE, role, root, { planGuidance: blank })).toThrow(
         `daemon-pane prompt: plan guidance file ${blank} is empty`
       );
-    }
-  },
-  600_000
-);
-
-// daemon-pane.go's own copies of the daemon's plan guidance — its rule of an owner's launch, its
-// read and its copy of the guidance file, and its join of a prompt — are held to the daemon's at
-// this checkout by daemon-pane_test.go, compiled with the program inside this daemon module. A test
-// binary exits 0 on a -test.run that selects no test, so the row reads each test's own PASS line.
-test.skipIf(skip)(
-  "holds the tool's restatement of the plan guidance to the daemon's at this checkout",
-  () => {
-    const out = goInDaemonModule(
-      DAEMON_MODULE,
-      {
-        "cmd/daemon-pane/main.go": path.join(import.meta.dir, "daemon-pane.go"),
-        "cmd/daemon-pane/main_test.go": path.join(
-          import.meta.dir,
-          "testdata",
-          "daemon-pane_test.go"
-        ),
-      },
-      "test",
-      [
-        "-test.run",
-        "^(TestTheToolRestatesTheDaemonsPlanGuidance|TestTheToolJoinsAPromptAsTheDaemonDoes)$",
-        "-test.v",
-      ]
-    );
-    for (const name of [
-      "TestTheToolRestatesTheDaemonsPlanGuidance",
-      "TestTheToolJoinsAPromptAsTheDaemonDoes",
-    ]) {
-      expect(out).toContain(`\n--- PASS: ${name} `);
     }
   },
   600_000

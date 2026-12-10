@@ -864,8 +864,8 @@ func (e *Engine) owningArchitect(ctx context.Context, tx pgx.Tx, issue record.Is
 const answerSkew = 10 * time.Second
 
 // byReviewer says whether review is the reviewer's own review-App session, not merely a review the
-// review App submitted: the controller now holds the review App's token too, so every role's
-// review arrives under the same bot login (Config.ReviewAppLogin). What tells the reviewer's
+// review App submitted: the controller now holds the review App's token too, so every review-App
+// role's review arrives under the same bot login (Config.ReviewAppLogin). What tells the reviewer's
 // review from any other review-App session's - the controller's, an architect's, a sibling tree's
 // role - is the Legion footer every Legion role appends to a pull-request review
 // (intake.PullRequestReview.LegionSession), matched against reviewerSession, the session the
@@ -1718,10 +1718,11 @@ func (e *Engine) heldImplementationReady(ctx context.Context, tx pgx.Tx, s TaskS
 
 // settleRound acts on what the review round of s's task comes to (reviewRound, with row its
 // reviewer's and pulls the pull requests of its round as the fact left them), and says whether it
-// moved the issue. An ended round moves on, its request for changes back to implementing; a stuck
-// round is told to the architect, in a notice whose summary is by, the fact that wrote it. A
-// technical handoff can defer its notice to a decisive read or the deadline (finishDeferredReview).
-// Other undecided or mismatched reviews use the prior round for deduplication (stuckAs).
+// moved the issue. An ended round moves on, its request for changes back to the first step of the
+// type implementation before the reviewer's; a stuck round is told to the architect, in a notice
+// whose summary is by, the fact that wrote it. A technical handoff can defer its notice to a decisive
+// read or the deadline (finishDeferredReview). Other undecided or mismatched reviews use the prior
+// round for deduplication (stuckAs).
 //
 // A round GitHub will not merge from (stuckMergeState) is the one cause the reviewer cannot
 // decide, and the whole of its path - its own dedup, its own message to the reviewer, a notice
@@ -2069,8 +2070,9 @@ func settlementRedecidesConflict(issue record.Issue, line []phase.Phase, reviewe
 // "<from>-<to>" pair, spelled as phase.MovePairs() spells the pairs (phase.Pair): a review
 // that sends the work back and a test that sends it back are two counts and never one. Both rise
 // here, where every backward move passes, rather than beside the review round, which only a
-// review requesting changes opens (recordRound): a hook standing on that count would never see a
-// tester's fail or a worker's own move back.
+// review requesting changes or the fail of a step of the type review whose agent is not the owner
+// opens (recordRound): a hook standing on that count would never see a tester's fail or a
+// worker's own move back.
 //
 // A conflict with an outstanding merge request raises the pass for the completion key alone.
 // A recorded conflict without an outstanding request does not suppress a real backward move
@@ -2136,14 +2138,15 @@ func taskSentence(w Walk) string {
 	return fmt.Sprintf(" %s: %s.", planTaskLabel, w.Task)
 }
 
-// recordRound counts the task of w, the walk the move reads, one more review round, which only a
-// review that requested changes ends, and tells the architect and prompts the agents of the task
-// once for each value review_round_cap holds, its notice naming the task before its reason
-// (taskLabel). The counts are the task's, where recordPass keeps them. The move's own pair and the
-// deployment's hooks are counted where every backward move passes (recordPass), so a round and a
-// move are counted apart: this one is the cap's, and everything it writes it writes in the move's
-// own transaction. The cap's message on the issue keeps its fixed start, which a reader of a fleet
-// counts the cap by, and ends naming the task (taskSentence).
+// recordRound counts the task of w, the walk the move reads, one more review round, which a review
+// that requested changes ends, as the fail of a step of the type review whose agent is not the
+// owner does, and tells the architect and prompts the agents of the task once for each value
+// review_round_cap holds, its notice naming the task before its reason (taskLabel). The counts are
+// the task's, where recordPass keeps them. The move's own pair and the deployment's hooks are
+// counted where every backward move passes (recordPass), so a round and a move are counted apart:
+// this one is the cap's, and everything it writes it writes in the move's own transaction. The
+// cap's message on the issue keeps its fixed start, which a reader of a fleet counts the cap by,
+// and ends naming the task (taskSentence).
 //
 // The cap excludes rounds with an open, unwithdrawn merge request at the current head, the
 // same exception recordPass uses. A conflict without an open request does not excuse a
@@ -2307,7 +2310,7 @@ func capPrompt(issue, task string, value, counted int, agents []capAgent) string
 		"Talk to each other directly on Envoy, on those role topics, and agree on one list of every finding still open, each with its file, its line and what closes it. "+
 		"Then %s records that list on %s and closes it with one final patch, and every other agent reads that patch against the list. "+
 		"An observation that is no correctness defect in the patch's own lines goes on the issue and starts no round. "+
-		"This prompt moves no phase and holds no step: the round ends as every review round ends, with an approval or a request for changes.",
+		"This prompt moves no phase and holds no step: the round ends as every review round ends.",
 		task, issue, value, counted, listed(topics, "and"), capWriters(agents), issue)
 }
 

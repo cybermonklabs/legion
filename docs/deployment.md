@@ -163,7 +163,7 @@ Both Apps are public GitHub Apps, so any GitHub account can install them.
 What such an install gives depends on where the daemon gets its tokens.
 A daemon that gets its tokens from the secrets broker through `token_command`, as this runbook configures it, is bounded by the broker: the broker releases a token only for the accounts the profile names, each an account of the secret's `github-owners` tag, so an install by any other account gives nothing.
 A daemon that mints with its own App key counts every installation and keeps no list of owners.
-There, an account that installs the implement App gets a directory with that App's write token in the gh bundle of every implementer and merger, and an install of the review App gives every other role that App's token the same way and the controller its read-only one.
+There, an account that installs the implement App gets a directory with that App's write token in the gh bundle of every role that acts as that App (the implementer, the merger and each role of `roles` whose `github_app` is `implement`), and an install of the review App gives every other role that App's token the same way and the controller its read-only one.
 The daemon reads the installations at every bundle it builds, so a running pane holds the new directory within a minute, and loses it within a minute of an uninstall.
 The one exception is the account that holds the pane's own issue repository: that directory cannot be left out, and its token is that owner's cached lease, which stays in use until its expiry is no more than `refreshWindow` (20 minutes, `internal/appauth`) away.
 Until then every bundle built for the pane succeeds and the refresh keeps writing all of its directories, that one holding a token GitHub would no longer mint.
@@ -1002,14 +1002,15 @@ Restart the daemon to change which files `legion.yaml` names.
 ## Roles the deployment defines
 
 `roles` defines roles of the deployment's own, and `role_types` the types such a role may have beside Legion's five.
+A step of an owner's plan names such a role as it names Legion's planner, implementer, tester, reviewer and acceptance.
 The loader and `legion config check` judge both keys, and the state's `settings` show both keys.
 `worker_backends`, `worker_stall_backstop_hours` and `role_config_files` take such a role.
-Under `runtime: kubernetes` each issue pod is built with a launcher and a role Secret for each such role, but no claim of a role of the deployment is launched yet: the operator's spawn and `register_plan` take Legion's roles alone.
+Under `runtime: kubernetes` each issue pod is built with a launcher and a role Secret for each such role.
 Each key of `roles` is the role's name: a word of `a-z`, `0-9` and `-` that starts with a letter, at most 32 characters, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits, none of Legion's own names (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`, `controller`, `sub-owner`, `acceptance`), and none of the names an issue pod uses for itself in its log and its roles directory (`launcher`, `legion-testpg`, `panic`, `runtime`, `testpg`, `workload-identity`, `session-writer`).
 Nor is the name one Legion gives a second or later agent of another role, that role's name with a dash and a number from 2, the role cut so that the name holds at most 32 characters, such as `planner-2`, or `checker-2` where `checker` is a role of `roles`.
 The loader refuses such a name, naming it and the role whose agent it names, since an agent of each role would hold one claim token, and so one slot and one session: the daemon does not boot, and `legion config check` exits 1.
 Each value holds the role's `type` and `prompt_file`, and may hold its `model` and `github_app`.
-The `type` is one of `design`, `planning`, `implementation`, `testing` and `review`, or a type `role_types` adds.
+The `type` of its steps is one of `design`, `planning`, `implementation`, `testing` and `review`, or a type `role_types` adds.
 The `prompt_file` is the deployment's own words for the role, resolved against the directory of the file that names it.
 The role part of the agent's prompt is `mechanics/headless.md`, the role's `prompt_file` and the daemon's `worker-common.md`, in that order.
 The rest of the prompt follows as for Legion's roles: `claude-mechanics.md` on Claude Code, the sentence that says which claim it is, the deployment's `instructions` and each drawn arm's (below, "A role's system prompt is a file").
@@ -1028,9 +1029,12 @@ Each launch reads the file again into the copy first, as it reads `instructions`
 Where the model holds a token's run, that line and the state's `settings` show the key `roles.<name>.model` in its place, never the model.
 A dated model id, such as `claude-sonnet-4-5-20250929`, holds such a run (its eight digits), so it is shown by its key too.
 
+A step of such a role runs at the phase `step`, at the place the task's steps give it.
+It writes no handoff record: it reports its step with `handoff_complete`, the verdict `pass` or `fail` and the commit its workspace stands on, and a fail may name `return_to`, the place of an earlier step of its task.
+Such a role is a phase worker, and a hook's `roles` takes it as it takes Legion's.
 An issue pod built before such a role was defined runs it once the pod's update round or its release replaces the pod.
-Until then a start of the role waits on its row, and a launch the supervisor makes itself, such as a resume or a retry, waits too: it is refused with a wait that names the pod, is charged nothing, and is tried again every minute.
-Where a claim of the issue records the pod, either wait opens the pod's update round, which asks each role in the pod to push first and replaces the pod only when no work that origin does not hold is left on it; where an earlier read of the pod's workspace, made after the wait began, found such work or failed, the round waits until a role of the issue starts or runs a turn, an hour after a read that failed, or until the pod goes.
+Until then a start of the role waits on its row, and a launch the supervisor makes itself, such as an operator's spawn, a resume or a retry, waits too: it is refused with a wait that names the pod, is charged nothing, and is tried again every minute.
+Where a claim of the issue records the pod, either wait opens the pod's update round, which asks each role in the pod to push first and replaces the pod only when no work that origin does not hold is left on it; where an earlier read of the pod's workspace, made after the wait began, found such work or failed, the round waits until a role of the issue starts or runs a turn, an hour after a read that failed, or until the pod goes, and the project's controller is told once.
 Where no claim records the pod, no round opens, and the project's controller is told once when the idle release is off, when the decline of the pod on record holds it against the idle release, or when a suspension the operator or the controller holds keeps the pod ([Kubernetes](kubernetes.md)).
 
 ## Phase workers on Claude Code
@@ -1309,10 +1313,9 @@ provider_keys:
   `unit` is `tree`, the default, which draws once for a whole tree and gives every issue of it the
   same arm, or `issue`, which draws for each issue on its own.
   `roles` lists the issue roles whose launches load the experiment's arms, each once, and it may
-  name only Legion's six.
-  Where the block names none, every issue role loads them.
-  A pane of a role the list leaves out loads none of this experiment's overlays or instructions
-  while its unit keeps the arm it drew.
+  name only Legion's six. Where the block names none, every issue role loads them, each role of
+  `roles` included. A pane of a role the list leaves out loads none of this experiment's overlays
+  or instructions while its unit keeps the arm it drew.
   `variants` are the arms it compares, and a mode other than `off` needs at least two of them,
   since a draw among one arm measures nothing.
   Each arm takes a `name` (the same characters, named once in its experiment), a `weight` (a whole

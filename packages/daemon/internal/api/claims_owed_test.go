@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -825,6 +826,23 @@ func TestClaimOwedIsNothingForARoleWhosePhaseAnotherRoleWorks(t *testing.T) {
 var checkerAtStep = []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Role: "checker",
 	Phase: phase.Step, Agent: "checker"}}
 
+// At step the role that works the issue is the role of its running step, which the issue names
+// (record.Issue.RunningAt), not the phase: the claim of that role, serving the issue's run, owes the
+// step, and the claim of another role of the deployment, or of one of Legion's own, serving the
+// same run, owes nothing there. The fault is a rule that reads the phase alone (phase.RoleFor),
+// which names no role at step, so the running step's own claim would owe nothing.
+func TestClaimOwedAtAStepIsTheRunningStepsRoles(t *testing.T) {
+	position := completionPosition{issue: &record.Issue{Key: "LEGION-208", Phase: phase.Step, Running: checkerAtStep, Generation: 1}}
+	if got, want := owedBy(supervise.Claim{Role: "checker", ServingGeneration: 1}, position, ""), (OwedResponse{Owes: true, Work: "the step phase of LEGION-208"}); got != want {
+		t.Errorf("the checker at its running step owes %+v, want %+v", got, want)
+	}
+	for _, role := range []claim.Role{"linter", claim.RoleTester, claim.RoleImplementer} {
+		if got := owedBy(supervise.Claim{Role: role, ServingGeneration: 1}, position, ""); got.Owes || got.Work != "" {
+			t.Errorf("the %s at the checker's step owes %+v, want nothing", role, got)
+		}
+	}
+}
+
 // At step a merge forward holds the role of the running step (record.MergeForwardHolds, which
 // reads the step's role from the issue), so the checker the implementer's ask holds at its step
 // owes nothing while that merge has not landed, as a tester held in testing owes nothing; once the
@@ -845,6 +863,41 @@ func TestClaimOwedAtAStepIsNothingWhileAMergeForwardHoldsTheStepsRole(t *testing
 	pr.MergeForward = &landed
 	if got, want := owedBy(checker, position, ""), (OwedResponse{Owes: true, Work: "the step phase of LEGION-208"}); got != want {
 		t.Errorf("the checker at its step once the merge forward landed owes %+v, want %+v", got, want)
+	}
+}
+
+// POST /legion/v1/claims/owed at a step, through the server and the store: the route takes a
+// role the deployment defines as a phase worker (isPhaseWorker), and reads the role of the running
+// step from the issue's plan rows (record.Issue.Running). In `implementer checker` at step 2, the
+// checker's claim owes its step's work, and the claim of the critic, another role of the
+// deployment, owes nothing; each is named the architect that owns it, as every phase worker on a
+// recorded issue is. A gate that took Legion's six alone would answer both with nothing at all,
+// no architect named, and a rule that read the phase alone would owe the checker nothing.
+func TestTheOwedRouteAtAStepOwesTheRunningStepsRoleItsWork(t *testing.T) {
+	const key = "LEGION-208"
+	deployment := checkerDeployment()
+	deployment.Roles["critic"] = plan.RoleDef{Name: "critic", Type: plan.TypeReview}
+	h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, Deployment: deployment})
+	seedIssueAt(t, h, key, phase.Step)
+	seedCheckerStep(t, h, key)
+	architect := newLiveClaim(t, h, key, claim.RoleArchitect)
+	for _, tc := range []struct {
+		role claim.Role
+		owes bool
+	}{{"checker", true}, {"critic", false}} {
+		t.Run(string(tc.role), func(t *testing.T) {
+			seedEntry(t, h, key, tc.role, 1)
+			worker := newLiveClaim(t, h, key, tc.role)
+			takeTask(t, h, worker.token, "outbox:77", "the step of "+key, 1, 1)
+
+			got := worker.owed(t)
+
+			if got.Owes != tc.owes || (got.Work != "") != tc.owes || got.Architect != architect.token {
+				t.Fatalf("the %s at the checker's running step is told %+v; want owes %t, work named exactly when owed, and the architect %s",
+					tc.role, got, tc.owes, architect.token)
+			}
+		})
 	}
 }
 

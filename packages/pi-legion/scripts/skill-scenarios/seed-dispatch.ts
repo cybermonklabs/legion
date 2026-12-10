@@ -21,7 +21,7 @@ export const PERSON = "alice";
 export const APPROVE = "Approve";
 /** The implementer's session, never the run's own: tester-proof's implement handoff and its pass
  * are written as it. */
-export const IMPLEMENTER = { kind: "session", id: "rig-implementer" } as const;
+export const IMPLEMENTER = { kind: "session", id: "01a25ca6-71d2-7c7b-954e-75a751f44b08" } as const;
 
 /** How long a seed waits for Dispatch to settle a spec filed with its issue into its first
  * version, which an approval request needs (a request before it is refused `NO_VERSION`), and how

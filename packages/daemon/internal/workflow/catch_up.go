@@ -392,7 +392,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 		return err
 	}
 	// A reviewer's task names its round from the ready's read of the rows, as the queue would name
-	// it from a read of its own (queuedRow, ReviewerTask): the phase the issue stands in, as the
+	// it from a read of its own (queuedRow, RoundTask): the phase the issue stands in, as the
 	// record holds it, and the reviewer's row.
 	named := role == claim.RoleReviewer
 	if named {
@@ -573,6 +573,9 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 			continue
 		}
 		listed := record.CatchUpIssue{Key: member.Key, Title: member.Title, Phase: member.Phase, Status: member.Status}
+		if member.Phase == phase.Step {
+			listed.StepRole = member.WorkerAt(phase.Step)
+		}
 		if member.Parent != nil {
 			listed.Parent = *member.Parent
 		}

@@ -1942,8 +1942,10 @@ type HandoffComplete struct {
 	// Entry is the entry of the role's phase the completing claim serves (the claim's
 	// ServingEntry, or the held task's on the route's fallback): the one value the route's entry
 	// fence reads. The workflow judges it again on the role's phases row under the fact's lock,
-	// with the same rule (EntryFence). 0 where the claim serves no entry, which is judged by
-	// neither.
+	// with the same rule (EntryFence), and holds a review step's commit to it: only a
+	// completion of the entry that stands, on a row that holds that entry's task, moves the step's
+	// reviewed commit. 0 where the claim serves no entry, which is judged by neither and moves no
+	// commit.
 	Entry int64
 }
 
@@ -1965,6 +1967,12 @@ type BackwardMove struct {
 	By         claim.Token
 	Generation uint64
 	Entry      record.StepEntry
+	// ReturnTo is the step of the issue's running task the move names as the one it returns to:
+	// its place in the task, 1 for its first. A move that names one goes to that place, judged as
+	// a failed step's returnTo is (workflow's returnStep), and its To must be the phase that step
+	// runs as. 0 names none, and the move goes to the one earlier place of its task that runs as
+	// To.
+	ReturnTo int
 	// Task is the task of the issue's plan the move is of: for the owner's move, the task it names
 	// or the one task at accepting where it names none (workflow's actScope); for a phase worker's
 	// move, the task of the step its claim's agent runs (api's taskOfAgent). "" for an issue with
@@ -3411,9 +3419,9 @@ const StaleEntryInstruction = "End this turn without completing. The task of the
 // record names the phase it is of, and the refusals below the fence hold the completion to it —
 // the record is this issue's, of the phase's word, at the version reported (api's handoffRecord,
 // HANDOFF_RECORD_MISMATCH), and is not the one the role named for its previous phase (the
-// workflow's HANDOFF_NOT_NEW). Retro and merging end with no record at all, so a completion of
-// theirs carries nothing that says which entry's work it is, whatever its commit reads, and it is
-// refused. Its clause says that and names no head, because no head such a completion reported
+// workflow's HANDOFF_NOT_NEW). Retro, merging and step end with no record at all, so a completion
+// of theirs carries nothing that says which entry's work it is, whatever its commit reads, and it
+// is refused. Its clause says that and names no head, because no head such a completion reported
 // on could have taken it — a clause naming the two heads would answer a worker refused at the very
 // head the record holds with the one reading under which a completion is taken. The move that
 // raised the entry is left unsaid there too: the missing record refuses that completion whatever

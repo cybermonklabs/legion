@@ -2003,8 +2003,7 @@ func TestMergeForwardHoldsTheRoleOfTheRunningStepAtStep(t *testing.T) {
 		return &PullRequest{State: PullRequestOpen, Number: 42, HeadSHA: head,
 			MergeForward: &MergeForward{Head: of, Base: "main", Phase: in, Role: claim.RoleImplementer, Why: ConflictCheckNotGreen}}
 	}
-	atChecker := Issue{Key: "LEGION-208", Phase: phase.Step,
-		Running: []RunningStep{{Task: "a", Place: TaskPlace{Kind: PlaceStep, Position: 2}, Role: "checker", Phase: phase.Step, Agent: "checker"}}}
+	atChecker := Issue{Key: "LEGION-208", Phase: phase.Step, Running: checkerRunning}
 	roles := append([]claim.Role{claim.RoleController, "checker", "linter"}, claim.Roles...)
 	for _, in := range []phase.Phase{phase.Step, phase.Testing} {
 		for _, role := range roles {

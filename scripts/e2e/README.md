@@ -157,6 +157,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [experiment.sh](docs/experiment.md)
 
+## [roles.sh](docs/roles.md)
+
 ## [plan-pointer-drive.sh](docs/plan-pointer-drive.md)
 
 ## [envoy-session-delivery.sh](docs/envoy-session-delivery.md)

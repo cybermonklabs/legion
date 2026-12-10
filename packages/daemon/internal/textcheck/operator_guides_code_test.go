@@ -5,10 +5,12 @@ import (
 	"testing"
 )
 
-// Nine cases of the operator guides each hold a few sentences that say what the code does, and
+// Ten cases of the operator guides each hold a few sentences that say what the code does, and
 // the sentences they replaced gone from their text. Each text is read as prose (onOneLine, every
 // marker), so a line break or a comment's `#` decides nothing. Each case names the code its
 // sentences state:
+//   - a role's model: a role of `roles` that names a `model` is launched on it, and any other role
+//     on `@default` (daemon's workerSpawnSpec sets SpawnSpec.Model, sandbox's agentArgv);
 //   - the daemon's controller: `controller: daemon` launches a pane of its own window under tmux
 //     too (runtime/tmux's controllerWindow);
 //   - a review bot's red: a CI settlement moves no phase and tells the worker of the issue's
@@ -50,6 +52,27 @@ func TestTheOperatorGuidesSayWhatTheCodeDoes(t *testing.T) {
 		name  string
 		texts []text
 	}{
+		{
+			name: "a role of roles that names a model runs on it",
+			texts: []text{
+				{path: runningLegion, want: []string{
+					"A role of `roles` that names a `model` runs on that `model` in `legion.yaml`, in place of the `default` line.",
+				}},
+				{path: routeReadme, want: []string{
+					"A role of `roles` that names a `model` runs on that `model` in `legion.yaml`, in place of the `default` line (`docs/deployment.md`, \"Roles the deployment defines\").",
+				}},
+				{
+					path: kubernetes,
+					want: []string{
+						"A role of `roles` that names a `model` runs on that `model` in `legion.yaml`, in place of the `default` line.",
+					},
+					gone: []string{
+						"A role of `roles` that names a `model` runs on it, and its line under `modelRoles` does not apply to it.",
+						"and no line under `modelRoles` applies to it.",
+					},
+				},
+			},
+		},
 		{
 			name: "the daemon launches the controller under tmux too",
 			texts: []text{

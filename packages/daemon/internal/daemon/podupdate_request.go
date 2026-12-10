@@ -243,7 +243,7 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 			"a project's pause holds pod %s of %s, which a claim of the issue records, and the hold is still needed: a pause began after the request read the project as running, or more than a launch that waits for this pod's round still needs the pod, such as a claim with a process in it. Nothing was opened. Ask again at a later wake: the hold ends once a role of the pod is ready, and a round over a held pod that nothing needs, or only such launches, replaces it only after the launcher reads every visible jj commit and every Git ref outside jj's own on its disk and finds nothing that origin lacks", pod, issue)
 	}
 	if step.held != "" {
-		return refusePodUpdate(api.PodUpdateLimited, "%s", s.podUpdateLimitHolds(issue, step.held))
+		return refusePodUpdate(api.PodUpdateLimited, "%s", podUpdateLimitHolds(issue, step.held, step.heldSet))
 	}
 	if step.opened {
 		s.log.Info("supervise: the project's controller asked for the replacement of this issue's pod; its update round is posted",
@@ -347,18 +347,14 @@ func (s *supervision) podRoundRecorded(ctx context.Context, issue, round string)
 }
 
 // podUpdateLimitHolds is the sentence of a refusal a limit of the project made (requestPodUpdate),
-// naming the limit as legion.yaml names it and the number it is set to.
-func (s *supervision) podUpdateLimitHolds(issue string, limit podUpdateLimit) string {
-	switch limit {
-	case limitPodUpdateOpenRounds:
-		return fmt.Sprintf("the project's %s (%d) holds back the update round of %s: that many issues hold an open update round now. Nothing was opened; ask again once one of those rounds ends",
-			limit, *s.cfg.PodUpdateMaxOpenRounds, issue)
-	case limitPodUpdateRoundsPerMinute:
-		return fmt.Sprintf("the project's %s (%d) holds back the update round of %s: this daemon opened an update round less than a minute ago. Nothing was opened; ask again in a minute",
-			limit, *s.cfg.PodUpdateRoundsPerMinute, issue)
-	default:
-		return fmt.Sprintf("the project's %s holds back the update round of %s. Nothing was opened; ask again later", limit, issue)
+// naming the limit as legion.yaml names it and number, the number it is set to
+// (podUpdateAllowance.set).
+func podUpdateLimitHolds(issue string, limit podUpdateLimit, number int) string {
+	why := "this daemon opened an update round less than a minute ago. Nothing was opened; ask again in a minute"
+	if limit == limitPodUpdateOpenRounds {
+		why = "that many issues hold an open update round now. Nothing was opened; ask again once one of those rounds ends"
 	}
+	return fmt.Sprintf("the project's %s (%d) holds back the update round of %s: %s", limit, number, issue, why)
 }
 
 // refusePodUpdate is postRequestedPodUpdate's refusal, its sentence written as format says.

@@ -14,8 +14,10 @@ import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
 import { memoryRoot, temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { ownGroup } from "../../../../scripts/e2e/lib/own-group";
+import { SYSTEMCTL_USER_MANAGER } from "./rig-test-fixtures";
 import { worldIssueKey } from "./rig-world";
 import { fileRowLimit, RIG_BATCH, SCRIPT_RUN } from "./test-limit";
+import { mountsOf } from "./visible-world";
 
 // Two runs of one batch, started at the same time as the batch's xargs starts them:
 // `rig.sh run askgate on <n> <index> <start>`. The rig.sh under test is this one, copied into a
@@ -30,6 +32,7 @@ import { fileRowLimit, RIG_BATCH, SCRIPT_RUN } from "./test-limit";
 //   - tmux: runs the pane's command at once;
 //   - systemd-run and bwrap: run the command after their `--` (launch's own scope and view are
 //     rig.test.ts's rows; a user scope needs a user bus, which a CI runner has not got);
+//   - systemctl: answers the systemd user manager probe;
 //   - mise: answers `mise where <pin>` with a pin whose bin/omp is the agent, which records the
 //     Dispatch variables of its environment, and runs `mise x <pin> -- <command>` as the command
 //     (a run names its pin's omp by path).
@@ -92,7 +95,12 @@ stagings.push(() => {
   );
   copyFileSync(path.join(import.meta.dir, "rpc.sh"), path.join(path.dirname(rig), "rpc.sh"));
   // Links, so bun resolves run-names.ts's imports, zod among them, from this repository.
-  for (const file of ["run-names.ts", "scored-runs-contracts.ts"])
+  for (const file of [
+    "run-names.ts",
+    "scored-runs-contracts.ts",
+    "gh-service.ts",
+    "command-client.ts",
+  ])
     symlinkSync(path.join(import.meta.dir, file), path.join(path.dirname(rig), file));
   for (const lib of [
     "rig.sh",
@@ -115,8 +123,6 @@ put(
   ["#!/usr/bin/env bash", 'exec bun "$STUB_DIR/server.ts"', ""].join("\n"),
   0o755
 );
-// The gh stand-in, which standins bundles into each run's bin; no row here calls gh.
-put(path.join(path.dirname(rig), "gh-standin.ts"), "process.exit(0);\n");
 // No DISPATCH_E2E_PORT: the server takes a port of the kernel's choosing and reports it as the Go
 // server does (`msg="dispatch: listening" addr=127.0.0.1:<port>`), which start_dispatch reads from
 // the run's own log.
@@ -221,11 +227,24 @@ put(
 for (const name of ["systemd-run", "bwrap"])
   put(
     path.join(bin, name),
-    ["#!/usr/bin/env bash", 'while [ "$1" != -- ]; do shift; done', 'shift && exec "$@"', ""].join(
-      "\n"
-    ),
+    [
+      "#!/usr/bin/env bash",
+      "vars=()",
+      'if [ "$1" = --args ]; then',
+      "  shift 2",
+      `  while read -r -d '' flag && read -r -d '' key && read -r -d '' value; do`,
+      '    [ "$flag" = --setenv ] || exit 2',
+      '    vars+=("$key=$value")',
+      '  done <&"$2"; shift 2',
+      `  exec /usr/bin/env -i "\${vars[@]}" "\${@:2}"`,
+      "fi",
+      'while [ $# -gt 0 ] && [ "$1" != -- ]; do shift; done',
+      'shift && exec "$@"',
+      "",
+    ].join("\n"),
     0o755
   );
+put(path.join(bin, "systemctl"), SYSTEMCTL_USER_MANAGER, 0o755);
 put(
   path.join(bin, "pin", "bin", "omp"),
   [
@@ -445,6 +464,30 @@ test.skipIf(withoutPerl)(
     expect(servers.map((server) => server.socket)).toEqual(["/stub/pg-socket", "/stub/pg-socket"]);
   }
 );
+
+test.skipIf(withoutPerl)("no bind in the agent's view contains the run's Dispatch log", () => {
+  for (const { dir } of runs) {
+    const run = realpathSync(dir);
+    const id = path.basename(run);
+    const log = path.join(work, "run-logs", id, "logs/dispatch.log");
+    expect(readFileSync(log, "utf8")).toContain('msg="dispatch: listening"');
+    expect(existsSync(path.join(run, "logs/dispatch.log"))).toBe(false);
+    const args = readFileSync(path.join(work, "views", id), "utf8").split("\0");
+    const bound = mountsOf(args.filter(Boolean)).flatMap(({ source }) =>
+      source === undefined ? [] : [realpathSync(source)]
+    );
+    expect(bound.filter((source) => source === run || source.startsWith(`${run}/`))).toEqual([
+      `${run}/tmp`,
+      `${run}/cwd`,
+      `${run}/home`,
+      `${run}/sessions`,
+    ]);
+    const realLog = realpathSync(log);
+    expect(
+      bound.filter((source) => realLog === source || realLog.startsWith(path.join(source, "/")))
+    ).toEqual([]);
+  }
+});
 
 test.skipIf(withoutPerl)(
   "each run's agent, seeds and capture reach the run's own Dispatch and no other",

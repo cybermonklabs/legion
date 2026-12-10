@@ -234,16 +234,17 @@ func (e *Engine) releaseHeldParents(ctx context.Context, tx pgx.Tx, written []st
 // merge ({merge 0}). That phase's Dispatch status is queued through Engine.status, since the hold
 // wrote none and the record still holds the status of the last step (PhaseStatus(held) is empty).
 // The phase's worker is started with the task the pass of the last step would have started it with
-// (transition): the handoff of the step the task passed last, which the hold kept on that step's
-// phases row, and the pull request. Its start raises its entry and the count of starts of its
-// place (start, which writes its step), not restart, which raises neither, since this act never
-// ran. On the line of the retro beside the merge the merger starts so, or, on a pull request
-// GitHub has already merged, the merge step alone, whose merge the move then takes where it merged
-// into no other issue's branch (mergeClosesAtMove, closeMerged: the parent waits in verifying for
-// its close), and the same release gives the implementer the retro as a task of no phase beside it
-// (giveRetroBesideMerge), which goes on while the parent verifies: the release runs
-// the part of a move it shares with the pass of the last step (startMove). The act is
-// children_done, which the log line names: no row of the table moves a held issue.
+// (transition): the report of the step the task passed last, its handoff, or the verdict of a role
+// of the deployment, which writes none, as the hold kept them on that step's phases row, and the
+// pull request. Its start raises its entry and the count of starts of its place (start, which
+// writes its step), not restart, which raises neither, since this act never ran. On the line of
+// the retro beside the merge the merger starts so, or, on a pull request GitHub has already
+// merged, the merge step alone, whose merge the move then takes where it merged into no other
+// issue's branch (mergeClosesAtMove, closeMerged: the parent waits in verifying for its close),
+// and the same release gives the implementer the retro as a task of no phase beside it
+// (giveRetroBesideMerge), which goes on while the parent verifies: the release runs the part of a
+// move it shares with the pass of the last step (startMove). The act is children_done, which the
+// log line names: no row of the table moves a held issue.
 func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Issue) (bool, error) {
 	if !record.HeldForChildren(parent) || !record.InWorkflow(parent) {
 		return false, nil

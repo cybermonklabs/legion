@@ -535,18 +535,18 @@ func (c *HTTPClient) PutDesignGates(ctx context.Context, key string, gates []Des
 	}, nil)
 }
 
-// PutRoleHolders publishes the session of each Legion role of the issue, with the claim it holds the
-// role by and whether that claim works the role's step, through PUT
-// /api/v2/issues/{key}/role-holder-session-set, as the daemon's own session: the route takes a
-// Legion daemon's session alone. That route is new in the server release that carries it, and it
-// carries the whole set by session, two sessions of one role among them; the release before served
-// /api/v1/issues/{key}/role-holders and /api/v2/issues/{key}/role-holder-set, which keep one session
-// per role and refuse a role named twice (400 INVALID_ROLE_HOLDER), so the daemon publishes to the
-// new route rather than either of those. The write replaces the issue's whole set. A change to its
-// pairs appends quiet issue.role_holders_changed; a publication of the same set appends no event and
-// notifies nobody. The list is always sent, empty for an issue where no session holds a role:
-// Dispatch refuses a body that names no list, and the empty list is the publication that removes
-// every holder. Dispatch answers 400 INVALID_ROLE_HOLDER for a set it will not take and 404
+// PutRoleHolders publishes the session of each role of the issue, Legion's and each role of the
+// deployment, with the claim it holds the role by and whether that claim works the role's step,
+// through PUT /api/v2/issues/{key}/role-holder-session-set, as the daemon's own session: the route
+// takes a Legion daemon's session alone. That route is new in the server release that carries it,
+// and it carries the whole set by session, two sessions of one role among them; the release before
+// served /api/v1/issues/{key}/role-holders and /api/v2/issues/{key}/role-holder-set, which keep one
+// session per role and refuse a role named twice (400 INVALID_ROLE_HOLDER), so the daemon publishes
+// to the new route rather than either of those. The write replaces the issue's whole set. A change
+// to its pairs appends quiet issue.role_holders_changed; a publication of the same set appends no
+// event and notifies nobody. The list is always sent, empty for an issue where no session holds a
+// role: Dispatch refuses a body that names no list, and the empty list is the publication that
+// removes every holder. Dispatch answers 400 INVALID_ROLE_HOLDER for a set it will not take and 404
 // ISSUE_NOT_FOUND for an issue it does not know; a Dispatch older than the route, which serves no
 // path for it, answers its router's 404 NO_ROUTE (the /api/v2 no-route code, not ISSUE_NOT_FOUND),
 // which the outbox's row waits on until the server release that has the route, so the daemon and

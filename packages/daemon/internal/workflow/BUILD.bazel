@@ -337,6 +337,7 @@ go_test(
         "retro_lingering_tree_test.go",
         "retro_task_test.go",
         "return_counts_test.go",
+        "review_range_deployment_test.go",
         "review_range_plan_test.go",
         "review_range_reset_test.go",
         "review_range_test.go",

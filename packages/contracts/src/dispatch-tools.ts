@@ -2931,8 +2931,11 @@ export const dispatchToolSpecs = [
       "Print each check of an issue's Verification document with every result recorded against " +
       "it, newest first. " +
       "Each check prints what Dispatch compared its results with. A before_merge check is " +
-      "compared with every open pull request head, or the final head of the last to merge when " +
-      "none is open. An after_merge result counts only at a commit that holds the work's merge " +
+      "compared with the head of every open or merged pull request of the issue, of the " +
+      "repository its ci_repo names alone where it names one. If any such pull request is open, a " +
+      "pass must stand at every open head; with none open, only at the final head of the pull " +
+      "request that merged last. " +
+      "An after_merge result counts only at a commit that holds the work's merge " +
       "on the compared branch. A default_branch check names the default branch alone. " +
       "With no known merge, an after_merge check compares with nothing and says so. " +
       "A read that failed is not known, never a pass or a fail. The newest branch result decides " +

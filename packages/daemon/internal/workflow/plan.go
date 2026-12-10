@@ -228,7 +228,9 @@ func (e *Engine) defaultRows(issue record.Issue, earlier []record.PlanStep, held
 
 // planSteps is steps as the rows of the steps of task of issue's plan at generation: each at its
 // place from 1, with its agent key and the type its role has in d, the engine's deployment
-// (Config.Deployment), so a role the deployment defines is stored with its own type.
+// (Config.Deployment), so a role the deployment defines is stored with its own type. It is the
+// one writer of a stored step's type, which the step record names and the return of a failed
+// step, the count of a review round and the commit of a review step read.
 func planSteps(d plan.Deployment, issue string, generation uint64, task string, steps []plan.Step) []record.PlanStep {
 	rows := make([]record.PlanStep, len(steps))
 	for i, step := range steps {

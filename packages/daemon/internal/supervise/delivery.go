@@ -160,8 +160,12 @@ type Delivery struct {
 	// by it (Deps.TaskText), so no word of the task's text is read for which task it is. A task of a
 	// run with no plan rows, a retro after a close, an operator's own, the daemon's own and one an
 	// earlier release queued carry none.
-	PlanTask    string
-	Phase       phase.Phase
+	PlanTask string
+	Phase    phase.Phase
+	// BringsBack is set only on the delivery a start's judge asks about (startHolds), for a start
+	// that brings a role back and hands it nothing (StartWork.BringsBack): it is judged by its phase
+	// and run alone. No queued task carries it, and it is never stored.
+	BringsBack  bool `json:"-"`
 	QueuedAt    time.Time
 	DeliveredAt time.Time
 	// MarkedBy is the delivery id the marking prompt carried: the prompt whose acknowledgement set
@@ -2073,11 +2077,14 @@ func (m *Machine) relaunchAfterDrop(ctx context.Context) error {
 	return m.sendPending(ctx)
 }
 
-// phaseHolds asks whether the issue is still in the phase and run this task was queued for. A delivery
-// that names no phase is nobody's to drop — an operator's own, an architect's — and is never put
-// to the answer at all, so the exemption this package documents is this package's own rather
-// than a promise every implementation has to keep. A daemon with no workflow configured supplies
-// no answer, and every delivery holds.
+// phaseHolds asks whether the issue is still in the phase and run this task was queued for, and,
+// at the phase step, at the step of this claim's role, but for a start that brings the role back
+// and hands it nothing (Delivery.BringsBack), which is held to its phase and run alone: the daemon's
+// answer makes that choice (record.DeliveryHolds). A delivery that names no phase is nobody's
+// to drop — an operator's own, an architect's — and is never put to the answer at all, so the
+// exemption this package documents is this package's own rather than a promise every
+// implementation has to keep. A daemon with no workflow configured supplies no answer, and every
+// delivery holds.
 func (m *Machine) phaseHolds(ctx context.Context, d Delivery) (bool, error) {
 	if m.deps.PhaseHolds == nil || d.Phase == "" {
 		return true, nil

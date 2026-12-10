@@ -89,6 +89,7 @@ import {
   controllerQuota,
   modelProblem,
   ownerWalk,
+  runEvidenceDir,
   scoreControllerP0Run,
   separatePod,
   transcriptModels,
@@ -768,7 +769,7 @@ function testerProof(runDir: string, run: string, label: string, heads: string[]
         refusedIds.has(part.id ?? "")
       );
     }).length;
-  const complete = parsed(path.join(runDir, "daemon.log"), DaemonLine).find(
+  const complete = parsed(path.join(runEvidenceDir(runDir), "daemon.log"), DaemonLine).find(
     (line) => line.path === "/legion/v1/handoff/complete" && line.status === 200
   );
   const completedAt =
