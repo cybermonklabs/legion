@@ -178,20 +178,9 @@ func (s *memoryClaims) Step(_ context.Context, token legionclaim.Token) (supervi
 	return s.rows[token].Step, nil
 }
 
-// RaiseStaleRefresh decides the claim's stale-plugin refresh on its machine, as the daemon posts it
-// for a claim its stale-plugin lane takes (internal/daemon's raiseStaleRefresh), and answers whether
-// it holds one; the lane's rule is the daemon's, which these claims do not read. The decision runs
-// at once rather than behind a feed of the machine's own, and its error is dropped as that feed
-// logs and drops it: the route is answered whether the refresh was raised, never how it was
-// decided.
-func (s *memoryClaims) RaiseStaleRefresh(token legionclaim.Token, trigger string) bool {
-	m, ok := s.Machine(token)
-	if !ok {
-		return false
-	}
-	_ = m.Handle(s.ctx, supervise.StalePlugin{Claim: token, Trigger: trigger})
-	return true
-}
+// RaiseStaleRefresh raises nothing: only the activity route raises a refresh, and no test of this
+// package sends an activity report.
+func (*memoryClaims) RaiseStaleRefresh(legionclaim.Token, string) bool { return false }
 
 func (s *memoryClaims) PutClaim(_ context.Context, c supervise.Claim) error {
 	s.rowsMu.Lock()

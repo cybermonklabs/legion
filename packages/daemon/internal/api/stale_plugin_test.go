@@ -117,10 +117,10 @@ func TestAClaimWhoseLaunchInstallsNoPluginIsServedOnItsOldContract(t *testing.T)
 				if ready.Code != http.StatusNoContent {
 					t.Fatalf("ready from the stale control claim = %d, want 204: a stale claim's ready is served; body %s", ready.Code, ready.Body)
 				}
-				outcome := h.request(http.MethodPost, "/legion/v1/claims/turn-outcome", claim.TurnOutcomeRequest{
+				outcome, _ := h.turnOutcome(claim.TurnOutcomeRequest{
 					AgentCaller: claim.AgentCaller{ClaimToken: token, SessionID: session, Secret: current.Secret},
 					Generation:  current.Generation, Sequence: 1, Outcome: claim.TurnClean,
-				}, nil)
+				})
 				wantRefusal(t, outcome, http.StatusConflict, claim.StalePluginContract(stale, DaemonAPIVersion()).Message)
 				refused(t, grants, http.StatusConflict, "STALE_PLUGIN_CONTRACT")
 				return
@@ -167,7 +167,7 @@ func TestStaleClaimIsServedOnReadyAndRefusedOnGrantsAndLogsAWarn(t *testing.T) {
 	refusedSaying(t, grantsRecorder, http.StatusConflict, "STALE_PLUGIN_CONTRACT", sentence)
 
 	logged := logs.String()
-	if !strings.Contains(logged, `"msg":"api: refused a call from a process on another plugin contract"`) {
+	if !strings.Contains(logged, staleRefusalLine) {
 		t.Fatalf("logs %s do not carry the refusal's Warn line", logged)
 	}
 	if !strings.Contains(logged, fmt.Sprintf(`"pluginContract":%d`, stale)) ||
@@ -175,7 +175,7 @@ func TestStaleClaimIsServedOnReadyAndRefusedOnGrantsAndLogsAWarn(t *testing.T) {
 		t.Fatalf("logs %s do not name both contracts", logged)
 	}
 	for line := range strings.Lines(logged) {
-		if strings.Contains(line, `"msg":"api: refused a call from a process on another plugin contract"`) &&
+		if strings.Contains(line, staleRefusalLine) &&
 			strings.Contains(line, `"route":"/legion/v1/claims/ready"`) {
 			t.Errorf("logs carry the stale refusal of the ready the daemon served: %s", line)
 		}
@@ -277,10 +277,10 @@ func TestStaleClaimInATurnIsServedWhileItsRelaunchIsHeld(t *testing.T) {
 				if ready.Code != http.StatusNoContent {
 					t.Fatalf("ready from the stale claim out of its turn = %d, want 204: a stale claim's ready is served; body %s", ready.Code, ready.Body)
 				}
-				outcome := h.request(http.MethodPost, "/legion/v1/claims/turn-outcome", claim.TurnOutcomeRequest{
+				outcome, _ := h.turnOutcome(claim.TurnOutcomeRequest{
 					AgentCaller: claim.AgentCaller{ClaimToken: tester.token, SessionID: tester.session, Secret: tester.secret},
 					Generation:  c.Generation, Sequence: 1, Outcome: claim.TurnClean,
-				}, nil)
+				})
 				wantRefusal(t, outcome, http.StatusConflict, claim.StalePluginContract(stale, DaemonAPIVersion()).Message)
 				refused(t, grants, http.StatusConflict, "STALE_PLUGIN_CONTRACT")
 				refused(t, completed, http.StatusConflict, "STALE_PLUGIN_CONTRACT")

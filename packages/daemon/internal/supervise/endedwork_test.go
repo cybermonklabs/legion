@@ -127,7 +127,7 @@ func TestARelaunchRecordsAPromptRetirement(t *testing.T) {
 // process whose report names running work (rows `sweep/background` and `reregister/background` of
 // TestEveryAutomaticReplacementPathReadsTheHold), so the process here reports that nothing runs,
 // and a let-go that ended no turn, no task and no background work records nothing (recordEnd).
-func TestARelaunchRecordsAStalePluginRelaunch(t *testing.T) {
+func TestAStalePluginRelaunchOfASettledProcessRecordsNothing(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		relaunch func(h *harness)
@@ -477,7 +477,7 @@ func TestARelaunchRecordsNoReportOfAnEarlierLaunch(t *testing.T) {
 }
 
 // Unknown is not silence: a process that ran a turn and left no report of its launch — a Claude
-// Code worker reports only at its Stop hook, a stale plugin's report is refused — is recorded as
+// Code worker reports only at its Stop hook — is recorded as
 // one the daemon has no report of (EndedWork.Reported false), whose sentence says that any
 // background work it started is gone (relaunchSentence), though no turn was running and no task
 // was in one when it was let go.

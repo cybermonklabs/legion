@@ -466,20 +466,9 @@ func (c retriedClaims) Step(ctx context.Context, token claim.Token) (supervise.S
 	return c.store.ClaimStep(ctx, token)
 }
 
-// RaiseStaleRefresh decides the claim's stale-plugin refresh on its machine, as the daemon posts it
-// for a claim its stale-plugin lane takes (internal/daemon's raiseStaleRefresh), and answers whether
-// it holds one; the lane's rule is the daemon's, which these claims do not read. The decision runs
-// at once rather than behind a feed of the machine's own, and its error is dropped as that feed
-// logs and drops it: the route is answered whether the refresh was raised, never how it was
-// decided.
-func (c retriedClaims) RaiseStaleRefresh(token claim.Token, trigger string) bool {
-	m, ok := c.machines[token]
-	if !ok {
-		return false
-	}
-	_ = m.Handle(context.Background(), supervise.StalePlugin{Claim: token, Trigger: trigger})
-	return true
-}
+// RaiseStaleRefresh raises nothing: only the activity route raises a refresh, and no test of this
+// package sends an activity report.
+func (retriedClaims) RaiseStaleRefresh(claim.Token, string) bool { return false }
 
 // stillClock is time that never moves (supervise.Clock): a machine's timers are armed and never
 // fire, so a machine does only what the retry asked of it.

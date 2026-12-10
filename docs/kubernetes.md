@@ -3955,7 +3955,7 @@ the pane resumes on the host's own `pi-legion`, which the boot gate already hold
 A Claude Code pane is exempt from nothing there:
 its plugin is the built `packages/claude-envoy` that `LEGION_CLAUDE_PLUGIN_DIR` names, whose MCP configuration and plugin argument every launch writes afresh, so a relaunch rereads that directory and brings the worker up on whatever it holds now, exactly as an Oh My Pi pane comes back on the plugin installed on the daemon's host.
 Such a pane is decided by the same lane as any other pane: a relaunch onto the current plugin once no turn runs and its last report names no background work running, which keeps the turn it is in and the work it reported.
-A pane that has run no turn since its launch has sent no report, so it waits on its old contract (the second limit above).
+A pane that has run no turn since its launch has sent no report, so it waits on its old contract (the third limit above).
 
 A stale caller's registration, but for a re-registration a hold accepts (above), is refused 409 with `pi-legion speaks daemon API contract <got>; this daemon requires <want>: the daemon is relaunching
 this process onto the current plugin` (or, when it registered no contract at all, `pi-legion registered no daemon API contract; this daemon requires <want>: …`).

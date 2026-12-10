@@ -477,7 +477,7 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 	roots := waveClaimsFrom(t, cfg, claim.RoleArchitect, refreshWaveStale+1, refreshWaveRoots,
 		func(i int, _ claim.Token) supervise.Claim { return unfinishedLaunch(t, i) })
 	rounded := stale[refreshWaveRounded-1]
-	reportsSettled(t, cfg, 1, stale[refreshWaveTurns:]...)
+	reportsActivity(t, cfg, 1, settledAt(time.Now()), stale[refreshWaveTurns:]...)
 
 	clock, logged := newWaveClock(), &syncBuffer{}
 	rt := newWaveRuntime(clock)
@@ -566,7 +566,7 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 			// Each turn's end report, that nothing of its own runs, lands while its turn still
 			// runs, as a plugin sends it before the host publishes the turn's end: dated after the
 			// turn's start, so the refresh the turn's end asks for reads it.
-			reportsSettled(t, cfg, 1, stale[:refreshWaveTurns]...)
+			reportsActivity(t, cfg, 1, settledAt(time.Now()), stale[:refreshWaveTurns]...)
 			for _, turn := range turns {
 				turn.endTurn()
 			}
@@ -878,7 +878,7 @@ func TestNoMinuteOfAFleetsRefreshWaveHoldsMoreThanTheRateAndTheBurst(t *testing.
 		c.State = supervise.StateIdle
 		return c
 	})
-	reportsSettled(t, cfg, 1, stale...)
+	reportsActivity(t, cfg, 1, settledAt(time.Now()), stale...)
 	roots := waveClaimsFrom(t, cfg, claim.RoleArchitect, paceStale+1, paceRoots,
 		func(i int, _ claim.Token) supervise.Claim { return unfinishedLaunch(t, i) })
 	clock, logged := newWaveClock(), &syncBuffer{}

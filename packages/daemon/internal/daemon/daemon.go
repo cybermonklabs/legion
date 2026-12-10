@@ -3483,7 +3483,6 @@ func (s *supervision) endPluginRounds(claims []supervise.Claim) {
 // posted, with a credit and with none: the operator's sign that the lane still has claims, held
 // ones among them, and a reader's sign that a sweep ran.
 func (s *supervision) refreshStalePlugins(claims []supervise.Claim, trigger string) {
-	noInstall := func(c supervise.Claim) bool { return noPluginInstall(s.cfg, c) }
 	parked, refreshes := s.parkedWakes()
 	s.refreshGate.Correct(refreshes)
 	refused, posted, credited := 0, 0, 0
@@ -3492,7 +3491,7 @@ func (s *supervision) refreshStalePlugins(claims []supervise.Claim, trigger stri
 		if m, supervised := s.supervisor.Machine(row.Token); supervised {
 			c = withRowActivity(m.Published(), row)
 		}
-		if !staleForTheLane(c, noInstall, s.reviewerPods.behind) {
+		if !s.laneTakes(c) {
 			continue
 		}
 		if !s.plan.pluginRelaunchable {
@@ -3566,11 +3565,18 @@ func (s *supervision) raiseStaleRefresh(token claim.Token, trigger string) bool 
 	if !supervised {
 		return false
 	}
-	noInstall := func(c supervise.Claim) bool { return noPluginInstall(s.cfg, c) }
-	if !staleForTheLane(m.Published(), noInstall, s.reviewerPods.behind) {
+	if !s.laneTakes(m.Published()) {
 		return false
 	}
 	return s.supervisor.post(token, supervise.StalePlugin{Claim: token, Trigger: trigger})
+}
+
+// laneTakes is whether the stale-plugin lane takes c, read through the lane's one predicate over
+// this deployment's configuration and the reviewer floor rule (staleForTheLane, noPluginInstall,
+// reviewerPods.behind): the term the pass and the raise both read (refreshStalePlugins,
+// raiseStaleRefresh), so neither can read it differently from the other.
+func (s *supervision) laneTakes(c supervise.Claim) bool {
+	return staleForTheLane(c, func(c supervise.Claim) bool { return noPluginInstall(s.cfg, c) }, s.reviewerPods.behind)
 }
 
 // staleForTheLane is the stale-plugin lane's own stale claim, in the six terms its three readers
@@ -3615,9 +3621,8 @@ func (s *supervision) raiseStaleRefresh(token claim.Token, trigger string) bool 
 //
 // noPluginInstall nil is every launch installing a plugin, which only a source a test builds by
 // hand holds: serve gives the state's source the rule over this deployment's configuration, and
-// the lane's own pass and its raise build a closure of it at every call, so no daemon reads this
-// term as nil, a tmux daemon included (noPluginInstall, serve, refreshStalePlugins,
-// raiseStaleRefresh).
+// the lane's own pass and its raise read it over the same configuration at every call (laneTakes),
+// so no daemon reads this term as nil, a tmux daemon included (noPluginInstall, serve, laneTakes).
 func staleForTheLane(c supervise.Claim, noPluginInstall, reviewerPodBehind func(supervise.Claim) bool) bool {
 	if c.Session == "" || c.PluginContract == api.DaemonAPIVersion() || !supervise.HoldsCapability(c.State) || c.InPodRound() {
 		return false
@@ -3708,12 +3713,11 @@ func (s *supervision) parkedWakes() (map[claim.Token]bool, int) {
 //
 // It is one rule read in three places, each of which would otherwise act on a claim no install
 // of this deployment can move: this package's own stale-plugin lane (staleForTheLane, which its
-// pass and its raise read: refreshStalePlugins, raiseStaleRefresh); the
-// machine's stale registration, which supervise cannot decide for itself because a role's
-// backend is the daemon's configuration (supervise.Deps.NoPluginInstall, handed this same
-// function); and the API's stale-caller refusal, which would otherwise hold such a worker's
-// grants, its handoff_complete and its ready on a relaunch that never comes
-// (api.Options.NoPluginInstall, api's staleClaim).
+// pass and its raise read through laneTakes); the machine's stale registration, which supervise
+// cannot decide for itself because a role's backend is the daemon's configuration
+// (supervise.Deps.NoPluginInstall, handed this same function); and the API's stale-caller
+// refusal, which would otherwise hold such a worker's grants and its handoff_complete on a
+// relaunch that never comes (api.Options.NoPluginInstall, api's staleClaim).
 func noPluginInstall(cfg config.Config, c supervise.Claim) bool {
 	return cfg.Runtime.Name == "kubernetes" && runtime.Of(cfg.BackendFor(c.Role)) == runtime.BackendClaude
 }

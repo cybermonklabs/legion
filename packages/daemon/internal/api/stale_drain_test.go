@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -12,10 +11,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -27,29 +24,25 @@ import (
 // claim's machine (supervise.RequestActivity), its ready, and its re-registration. Every other
 // route keeps the stale-caller refusal it gives today.
 
-// staleRefusalLine is the line every stale-caller refusal writes (logStaleRefusal).
-const staleRefusalLine = `"msg":"api: refused a call from a process on another plugin contract"`
+// staleRefusalMessage is the message of the line every stale-caller refusal writes
+// (logStaleRefusal).
+const staleRefusalMessage = "api: refused a call from a process on another plugin contract"
 
-// newDrainHarness is newStaleHarness whose machines read each launch's activity report from the
-// store (supervise.Deps.ClaimActivity) and write a stale claim's report through it
+// staleRefusalLine is that line's message as a JSON log writes it (newStaleHarness's log).
+const staleRefusalLine = `"msg":"` + staleRefusalMessage + `"`
+
+// newDrainHarness is newHarness whose machines read each launch's activity report from the store
+// (supervise.Deps.ClaimActivity) and write a stale claim's report through it
 // (supervise.Deps.PutClaimActivity), as the daemon wires both to its store. A machine takes its
-// deps when it is made, so both are set before any claim is. Its server records a current claim's
-// report in that store too (Options.ClaimActivity), and its log is JSON, read with lines.
-func newDrainHarness(t *testing.T) (*harness, *lockedLog) {
+// deps when it is made, so both are set before any claim is. Its server is newHarness's: it records
+// a current claim's report in that store too (Options.ClaimActivity), can relaunch a stale claim
+// (Options.PluginRelaunchable), and logs text into the harness's serverLog.
+func newDrainHarness(t *testing.T) *harness {
 	t.Helper()
 	h := newHarness(t)
 	h.supervisor.deps.ClaimActivity = h.store.ClaimActivity
 	h.supervisor.deps.PutClaimActivity = h.store.PutClaimActivity
-	logs := &lockedLog{}
-	h.handler = NewServer("127.0.0.1", 8437, Options{
-		Steps:      config.DesignGateRootIssues.Steps(),
-		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
-		Controller: h.store, Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,
-		ClaimActivity: h.store, PromptAgents: testPromptAgents, PluginRelaunchable: true,
-		State: fakeSource{}, StateTransactions: &fakeStateTransactions{tx: &fakeTx{}},
-		Log: slog.New(slog.NewJSONHandler(logs, nil)),
-	}).Handler
-	return h, logs
+	return h
 }
 
 // staleIdleWorker is LEGION-208's implementer as the drain meets it: registered on this daemon's
@@ -104,7 +97,7 @@ func rowReads(t *testing.T, h *harness, token claim.Token, generation uint64, wa
 // that nothing runs any more raises exactly one refresh of the claim, with the trigger
 // `activity`, before its 204, so the owed refresh is raised now rather than at the next sweep.
 func TestAStaleClaimsReadyActivityAndReregistrationAreServedWhileItsRefreshIsHeld(t *testing.T) {
-	h, logs := newDrainHarness(t)
+	h := newDrainHarness(t)
 	worker := staleIdleWorker(t, h)
 	stale := DaemonAPIVersion() - 1
 	refusal := claim.StalePluginContract(stale, DaemonAPIVersion()).Message
@@ -162,7 +155,7 @@ func TestAStaleClaimsReadyActivityAndReregistrationAreServedWhileItsRefreshIsHel
 	if got := len(h.runtime.CallsOf("Resume")); got != resumes {
 		t.Errorf("the runtime was asked for %d resumes, want %d: no call of the drain relaunches the process", got, resumes)
 	}
-	if lines := logs.lines(staleRefusalLine); len(lines) != 0 {
+	if lines := h.serverLog.lines(`msg="` + staleRefusalMessage + `"`); len(lines) != 0 {
 		t.Errorf("the daemon wrote the stale refusal line %d times, want none: %q", len(lines), lines)
 	}
 }
@@ -173,7 +166,7 @@ func TestAStaleClaimsReadyActivityAndReregistrationAreServedWhileItsRefreshIsHel
 // of running work in the same turn raises nothing. Neither report takes the claim out of its turn
 // or relaunches its process.
 func TestASettledReportOfAStaleClaimInATurnRaisesItsRefreshToo(t *testing.T) {
-	h, _ := newDrainHarness(t)
+	h := newDrainHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 	// newLiveClaim delivers the run's task and starts its turn through the machine.
 	worker := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
@@ -217,11 +210,14 @@ func TestASettledReportOfAStaleClaimInATurnRaisesItsRefreshToo(t *testing.T) {
 // older than the one the row holds is answered 204 and changes nothing; a report of the same
 // instant as the one the row holds is written, the last arrival winning as it does for any
 // claim; and a report sent with the secret of the launch the claim has left is refused 403 and
-// writes nothing onto the launch that replaced it. The report goes through the claim's machine,
-// which fences it by generation and then by session, as it fences a ready.
+// writes nothing onto the launch that replaced it. That old secret fails the route's own secret
+// check first (authenticated), since the claim holds the new launch's capability by then; the
+// machine's fence of a report by its generation and its session, which the route's check cannot
+// reach, has its own test (supervise's
+// TestTheMachineFencesAnActivityReportByItsLaunchAndItsSession).
 func TestAStaleClaimsActivityKeepsItsFences(t *testing.T) {
 	ctx := context.Background()
-	h, _ := newDrainHarness(t)
+	h := newDrainHarness(t)
 	worker := staleIdleWorker(t, h)
 	stale := DaemonAPIVersion() - 1
 	generation := h.stored(worker.token).Generation
@@ -420,18 +416,18 @@ func TestEveryRouteButTheDrainRefusesAnIdleStaleClaim(t *testing.T) {
 	}
 
 	walked := map[string]bool{}
-	for _, route := range (&server{}).routes() {
-		walked[route.pattern] = true
-		row, ok := rows[route.pattern]
+	for _, pattern := range registeredPatterns(t) {
+		walked[pattern] = true
+		row, ok := rows[pattern]
 		if !ok {
-			t.Errorf("%s has no row: send it an idle stale claim's request and require the stale refusal, or say why the walk skips it", route.pattern)
+			t.Errorf("%s has no row: send it an idle stale claim's request and require the stale refusal, or say why the walk skips it", pattern)
 			continue
 		}
 		if row.skip != "" {
 			continue
 		}
-		t.Run(route.pattern, func(t *testing.T) {
-			method, target, _ := strings.Cut(route.pattern, " ")
+		t.Run(pattern, func(t *testing.T) {
+			method, target, _ := strings.Cut(pattern, " ")
 			recorder := h.request(method, target, row.body, nil)
 			if row.coded {
 				refusedSaying(t, recorder, http.StatusConflict, "STALE_PLUGIN_CONTRACT", sentence)
@@ -467,7 +463,7 @@ func TestAStaleClaimsReportBehindADecisionIsRecorded(t *testing.T) {
 		{name: "a client that gave up sends it again", gaveUp: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h, _ := newDrainHarness(t)
+			h := newDrainHarness(t)
 			worker := staleIdleWorker(t, h)
 			generation := h.stored(worker.token).Generation
 			machine, ok := h.supervisor.Machine(worker.token)

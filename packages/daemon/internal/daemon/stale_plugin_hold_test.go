@@ -57,17 +57,26 @@ func runningJobAt(at time.Time) claim.SessionActivity {
 		BackgroundWork: claim.BackgroundWork{Running: true, Kinds: []string{"async-job"}}}
 }
 
-// reportsActivity writes activity as token's report onto launch generation of its claim, through
-// the store's own write (store.Store.PutClaimActivity, the activity route's).
-func reportsActivity(t *testing.T, cfg config.Config, token claim.Token, generation uint64, activity claim.SessionActivity) {
+// settledAt is a session's report that nothing of its own runs, read at at, as the store keeps it
+// (microseconds, UTC): what an automatic stale-plugin refresh waits for before it replaces a
+// worker's process (supervise.ReplacementHold).
+func settledAt(at time.Time) claim.SessionActivity {
+	return claim.SessionActivity{At: at.UTC().Truncate(time.Microsecond)}
+}
+
+// reportsActivity writes activity as the report of each of tokens onto launch generation of its
+// claim, through the store's own write (store.Store.PutClaimActivity, the activity route's).
+func reportsActivity(t *testing.T, cfg config.Config, generation uint64, activity claim.SessionActivity, tokens ...claim.Token) {
 	t.Helper()
 	st, err := store.Open(context.Background(), cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
-	if known, err := st.PutClaimActivity(context.Background(), token, generation, activity); err != nil || !known {
-		t.Fatalf("report the activity of %s at generation %d: known %v, %v", token, generation, known, err)
+	for _, token := range tokens {
+		if known, err := st.PutClaimActivity(context.Background(), token, generation, activity); err != nil || !known {
+			t.Fatalf("report the activity of %s at generation %d: known %v, %v", token, generation, known, err)
+		}
 	}
 }
 
@@ -113,7 +122,7 @@ func seedHeldWorker(t *testing.T, cfg config.Config) heldWorker {
 			Pending: &supervise.Delivery{ID: "outbox:1", Task: "implement the plan", Generation: 1, Phase: phase.Implementing, QueuedAt: time.Now().Add(-time.Minute)},
 		},
 	)
-	reportsActivity(t, cfg, token, 1, w.running)
+	reportsActivity(t, cfg, 1, w.running, token)
 	return w
 }
 
@@ -233,6 +242,17 @@ func TestASettledReportOfAHeldStaleClaimRefreshesItOnce(t *testing.T) {
 				if err := d.reportActivity(w.token, "ses_implementer", w.secret, claim.BackgroundWork{}); err != nil {
 					t.Fatalf("the turn's end report that nothing runs: %v", err)
 				}
+				// The route raises the refresh before its 204 and the machine decides it on its own
+				// feed, so the decision is waited for by the line it writes: the relaunch held for
+				// the turn's end, raised by the report.
+				testwait.Eventually(t, "the activity raise of "+string(w.token)+" held for its turn's end", func() bool {
+					for _, line := range loggedLines(t, logs.String(), staleRelaunchHeldLine) {
+						if line["claim"] == string(w.token) && line["trigger"] == "activity" {
+							return true
+						}
+					}
+					return false
+				})
 				if resumes := resumesOf(rt, w.token); len(resumes) != 0 {
 					t.Fatalf("%s was relaunched %d times inside its turn, want none: the turn's end is what raises the refresh", w.token, len(resumes))
 				}
@@ -381,7 +401,7 @@ func TestTheStalePluginPassNamesWhatItPosted(t *testing.T) {
 		}
 	}
 	logs := &syncBuffer{}
-	s := &supervision{log: slog.New(slog.NewJSONHandler(logs, nil)), supervisor: sup, claims: claims,
+	s := &supervision{log: jsonLogger(logs), supervisor: sup, claims: claims,
 		plan: plan{pluginRelaunchable: true}, refreshGate: supervise.NewRefreshGate(0)}
 	passLines := func() []map[string]any { return loggedLines(t, logs.String(), stalePassLine) }
 	wantLine := func(line map[string]any, trigger string, posted, credited, uncredited int) {

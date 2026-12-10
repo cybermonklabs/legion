@@ -639,21 +639,30 @@ func (m *Machine) endState() ClaimState {
 // before that turn began is no report of that turn (claim.ReadSessionWork), though the background
 // work it says ran is kept.
 //
-// The read is bounded as the writes of a decision are (bounded), so a store that has stopped
-// answering costs the record and never holds the let-go: a read that fails, and a daemon that
-// wires no read, are a launch with no report, which the record says rather than reading it as
+// The read is bounded as the writes of a decision are (readLaunchActivity), so a store that has
+// stopped answering costs the record and never holds the let-go: a read that fails, and a daemon
+// that wires no read, are a launch with no report, which the record says rather than reading it as
 // nothing running.
 func (m *Machine) launchActivity(ctx context.Context) (ActivityReport, bool) {
-	if m.deps.ClaimActivity == nil {
-		return ActivityReport{}, false
-	}
-	reading, cancel := m.bounded(ctx)
-	defer cancel()
-	report, held, err := m.deps.ClaimActivity(reading, m.claim.Token, m.claim.Generation)
+	report, held, err := m.readLaunchActivity(ctx)
 	if err != nil {
 		m.log.Warn("supervise: the activity report of the process being let go could not be read; its end records no report",
 			"generation", m.claim.Generation, "error", err)
 		return ActivityReport{}, false
 	}
 	return report, held
+}
+
+// readLaunchActivity is the store's read of the activity report it holds for the launch the claim
+// records now (Deps.ClaimActivity): the report, whether it holds one, and the read's error, under
+// the bound the writes of a decision take (bounded). A machine that wires no read reads no report
+// and no error. Its two readers part on the error: launchActivity records a let-go with no report
+// where the read failed, and the replacement hold holds where it failed (holdsReplacement).
+func (m *Machine) readLaunchActivity(ctx context.Context) (ActivityReport, bool, error) {
+	if m.deps.ClaimActivity == nil {
+		return ActivityReport{}, false, nil
+	}
+	reading, cancel := m.bounded(ctx)
+	defer cancel()
+	return m.deps.ClaimActivity(reading, m.claim.Token, m.claim.Generation)
 }

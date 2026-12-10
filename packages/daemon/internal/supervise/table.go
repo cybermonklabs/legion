@@ -3687,8 +3687,9 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 // it: one the claim recorded before the daemon held sessions is the claim's, unless another claim
 // recorded it too, when it is held for neither (the claim_sessions migration). It writes the file
 // alone, since the session is the one register recorded with a file at this launch's first
-// registration. A registration whose plugin still differs from the daemon's is relaunched at once
-// and refused the same way register's is (staleRegistration).
+// registration. A registration whose plugin still differs from the daemon's first reads the
+// replacement hold: a hold accepts it, with no refusal, no relaunch and no charge, and one the hold
+// lets through is relaunched at once and refused the same way register's is (staleRegistration).
 func reregister(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(RequestRegister)
 	if err := checkSessionNames(r.Session, r.SessionFile); err != nil {

@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"testing"
 	"time"
 
@@ -35,7 +36,7 @@ const holdLine = "supervise: the process speaks another plugin contract; its rel
 const turnHoldLine = "supervise: the process speaks another plugin contract; its relaunch waits for the agent's turn to end"
 
 // overturnedLine is the line of a refresh wake whose turn finds the claim current or in a turn
-// (runWake).
+// (staleReplacementOverturned).
 const overturnedLine = "supervise: the fact this claim's plugin refresh was raised for is gone; its relaunch is left to the next stale-plugin pass"
 
 // errActivityRead is the store's failure to read a launch's activity report
@@ -76,12 +77,12 @@ func TestReplacementHoldOfEachReading(t *testing.T) {
 		readErr error
 		want    RefreshHold
 	}{
+		// No report: the store answers a report of another launch as this too, the zero report,
+		// whatever the row holds (store.Store.ClaimActivity):
+		// TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader and
+		// TestAnOldGenerationSettledReportLeavesTheCurrentRunningReport in internal/store hold that
+		// answer, so the rule reads such a report as it reads none.
 		{name: "none", claim: worker, want: HoldUnreported},
-		// The store answers a report of another launch as no report, the zero report, whatever the
-		// row holds (store.Store.ClaimActivity): TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader
-		// and TestAnOldGenerationSettledReportLeavesTheCurrentRunningReport in internal/store hold
-		// that answer, so the rule reads such a report as it reads none.
-		{name: "other-generation", claim: worker, report: ActivityReport{}, want: HoldUnreported},
 		// A report with no time is no report, whatever else it names.
 		{name: "null-at", claim: worker, report: ActivityReport{Background: true, Kinds: []string{"async-job"}}, want: HoldUnreported},
 		{name: "before-last-turn", claim: worker, report: settled(lastTurn.Add(-time.Nanosecond)), want: HoldUnreported},
@@ -171,23 +172,22 @@ func (r *holdRig) reregister() error {
 		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: staleContract})
 }
 
-// reportsThroughTheMachine is the process's activity report as internal/api sends the report of
-// a claim whose plugin is stale: as a request of the machine, which writes it to the store
-// (RequestActivity, Deps.PutClaimActivity). It names the kinds of background work running, or
-// none running when it names none.
-func (r *holdRig) reportsThroughTheMachine(kinds ...string) error {
+// reportsThroughTheMachine is the process's report that nothing of its own runs, as internal/api
+// sends the report of a claim whose plugin is stale: as a request of the machine, which writes it
+// to the store (RequestActivity, Deps.PutClaimActivity).
+func (r *holdRig) reportsThroughTheMachine() error {
 	return r.handle(RequestActivity{Claim: r.token, Generation: r.generation(), Session: session,
-		Activity: claim.SessionActivity{At: r.clock.Now(), BackgroundWork: claim.BackgroundWork{Running: len(kinds) > 0, Kinds: kinds}}})
+		Activity: claim.SessionActivity{At: r.clock.Now()}})
 }
 
-// wantStoredReport is the report the store holds for the claim's launch: at, naming running work
-// as background says.
-func (r *holdRig) wantStoredReport(at time.Time, background bool) {
-	r.t.Helper()
-	report, held, err := r.store.ClaimActivity(r.ctx, r.token, r.generation())
-	if err != nil || !held || !report.At.Equal(at) || report.Background != background {
-		r.t.Errorf("the store holds the report %+v (held %v, error %v) of launch %d, want one at %s with background %v",
-			report, held, err, r.generation(), at, background)
+// wantStoredReport is the report the store holds for the claim's launch: want's time, whether it
+// names running work, and its kinds.
+func (h *harness) wantStoredReport(want ActivityReport) {
+	h.t.Helper()
+	report, held, err := h.store.ClaimActivity(h.ctx, h.token, h.generation())
+	if err != nil || !held || !report.At.Equal(want.At) || report.Background != want.Background || !slices.Equal(report.Kinds, want.Kinds) {
+		h.t.Errorf("the store holds the report %+v (held %v, error %v) of launch %d, want %+v",
+			report, held, err, h.generation(), want)
 	}
 }
 
@@ -243,8 +243,7 @@ func (r *holdRig) wantNothingReplaced() {
 // wantHeld is a replacement the rule held as hold: nothing replaced (wantNothingReplaced) and one
 // line at Info naming the hold, the claim's launch, the report the machine read (seen: its time
 // and its kinds), the claim's last turn's start, the trigger and, for a read that failed, the
-// error. trigger is "" where the row does not fix the trigger the line names, and then the line
-// must still name one.
+// error.
 func (r *holdRig) wantHeld(hold RefreshHold, trigger string, seen ActivityReport, readErr error) {
 	r.t.Helper()
 	r.wantNothingReplaced()
@@ -261,22 +260,18 @@ func (r *holdRig) wantHeld(hold RefreshHold, trigger string, seen ActivityReport
 		r.t.Errorf("the hold line is at %s, want INFO", line.level)
 	}
 	c := r.claim()
-	wantAttr(r.t, line, "hold", string(hold))
-	wantAttr(r.t, line, "generation", c.Generation)
-	wantAttr(r.t, line, "reportedAt", seen.At)
-	wantAttr(r.t, line, "lastTurnStart", c.LastTurnStart)
-	wantAttr(r.t, line, "kinds", seen.Kinds)
-	if trigger != "" {
-		wantAttr(r.t, line, "trigger", trigger)
-	} else if _, ok := line.attr("trigger"); !ok {
-		r.t.Error("the hold line names no trigger")
-	}
+	r.wantAttr(line, "hold", string(hold))
+	r.wantAttr(line, "generation", fmt.Sprint(c.Generation))
+	r.wantAttr(line, "reportedAt", fmt.Sprint(seen.At))
+	r.wantAttr(line, "lastTurnStart", fmt.Sprint(c.LastTurnStart))
+	r.wantAttr(line, "kinds", fmt.Sprint(seen.Kinds))
+	r.wantAttr(line, "trigger", trigger)
 	if readErr == nil {
 		if got, ok := line.attr("error"); ok {
 			r.t.Errorf("the hold line names the error %v, want none: the read was answered", got)
 		}
 	} else {
-		wantAttr(r.t, line, "error", readErr)
+		r.wantAttr(line, "error", readErr.Error())
 	}
 }
 
@@ -316,20 +311,6 @@ func (r *holdRig) wantRelaunchedAtItsWake(kind WakeKind) {
 	}
 }
 
-// wantAttr is the attribute key of line at want's value, both printed as the line's reader reads
-// them.
-func wantAttr(t *testing.T, line loggedRecord, key string, want any) {
-	t.Helper()
-	got, ok := line.attr(key)
-	if !ok {
-		t.Errorf("the line %q names no %s", line.message, key)
-		return
-	}
-	if g, w := fmt.Sprint(got.Resolve().Any()), fmt.Sprint(want); g != w {
-		t.Errorf("the line %q names %s=%s, want %s", line.message, key, g, w)
-	}
-}
-
 // Every launch that starts a stale-plugin replacement reads the hold at its turn, whatever lets
 // that turn come: a relaunch refused at its turn and raised again, the turn a project pause's end
 // lets out, and an operator's task over the parked launch, each over a claim whose process
@@ -364,7 +345,7 @@ func TestEveryLaunchOfAStalePluginReplacementReadsTheHoldFirst(t *testing.T) {
 		r.mark()
 		r.advance(again.At.Sub(r.clock.Now()))
 
-		r.wantHeld(HoldBackground, "", ActivityReport{At: reported, Kinds: []string{"async-job"}}, nil)
+		r.wantHeld(HoldBackground, "wake", ActivityReport{At: reported, Kinds: []string{"async-job"}}, nil)
 	})
 
 	t.Run("retry-no-process", func(t *testing.T) {
@@ -406,7 +387,7 @@ func TestEveryLaunchOfAStalePluginReplacementReadsTheHoldFirst(t *testing.T) {
 		waiting := r.wantWaitingWake(WakePluginRefresh)
 		r.advance(waiting.At.Sub(r.clock.Now()))
 
-		r.wantHeld(HoldBackground, "", ActivityReport{At: reported, Kinds: []string{"async-job"}}, nil)
+		r.wantHeld(HoldBackground, "wake", ActivityReport{At: reported, Kinds: []string{"async-job"}}, nil)
 	})
 
 	t.Run("delivery", func(t *testing.T) {
@@ -422,7 +403,7 @@ func TestEveryLaunchOfAStalePluginReplacementReadsTheHoldFirst(t *testing.T) {
 
 		r.must(RequestDeliver{Claim: r.token, Task: task})
 
-		r.wantHeld(HoldBackground, "", ActivityReport{At: reported, Kinds: []string{"async-job"}}, nil)
+		r.wantHeld(HoldBackground, "wake", ActivityReport{At: reported, Kinds: []string{"async-job"}}, nil)
 		if p := r.pending(); p.Task != task || !p.DeliveredAt.IsZero() {
 			t.Errorf("the operator's task is %+v, want %q held back for the process that replaces this one", p, task)
 		}
@@ -572,7 +553,7 @@ func TestARefreshWhoseClaimReportsBackgroundWorkInsideTheWaitRelaunchesNothing(t
 
 			r.advance(waiting.At.Sub(r.clock.Now()))
 
-			r.wantHeld(HoldBackground, "", ActivityReport{At: reported, Kinds: []string{"async-job"}}, nil)
+			r.wantHeld(HoldBackground, "wake", ActivityReport{At: reported, Kinds: []string{"async-job"}}, nil)
 			if p := r.pending(); p.ID != acked {
 				t.Errorf("the claim holds %+v, want the task %s its process was already working", p, acked)
 			}
@@ -650,11 +631,28 @@ func TestTheMachineFencesAnActivityReportByItsLaunchAndItsSession(t *testing.T) 
 			if !errors.Is(err, claim.InvalidSecret) || !errors.Is(err, row.reason) {
 				t.Errorf("the report of %s = %v, want claim.InvalidSecret with the fence's reason %v", row.name, err, row.reason)
 			}
-			report, held, readErr := h.store.ClaimActivity(h.ctx, h.token, h.generation())
-			if readErr != nil || !held || !report.At.Equal(kept) || !report.Background {
-				t.Errorf("the store holds the report %+v (held %v, error %v) of launch %d, want the running one read at %s: a fenced report writes nothing",
-					report, held, readErr, h.generation(), kept)
-			}
+			h.wantStoredReport(ActivityReport{At: kept, Background: true, Kinds: []string{"async-job"}})
 		})
 	}
+}
+
+// A store that refuses the write of a stale claim's activity report answers the machine an error
+// that is no claim.InvalidSecret, so internal/api answers the report 500 rather than the refusal a
+// process reads as a secret it no longer holds (storeStaleActivity, claimFailure), and the report
+// is not written: the one the process sent before stands.
+func TestAStoreThatRefusesAReportsWriteAnswersAFailureAndWritesNothing(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.reportActivity("async-job")
+	kept := h.clock.Now()
+	refused := errors.New("the claim store refused the activity write")
+	h.store.fail("PutClaimActivity", refused)
+
+	err := h.handle(RequestActivity{Claim: h.token, Generation: h.generation(), Session: session,
+		Activity: claim.SessionActivity{At: kept.Add(time.Second)}})
+
+	if !errors.Is(err, refused) || errors.Is(err, claim.InvalidSecret) {
+		t.Errorf("the report the store refused to write = %v, want the store's failure and no claim.InvalidSecret", err)
+	}
+	h.wantStoredReport(ActivityReport{At: kept, Background: true, Kinds: []string{"async-job"}})
 }

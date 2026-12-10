@@ -995,10 +995,11 @@ func TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed(t *testing
 	}
 }
 
-// The route never answers another claim's work, and it refuses exactly as claims/activity does:
-// another claim's token, a wrong secret and a claim the daemon does not hold are each
+// The route never answers another claim's work, and it refuses as claims/activity refuses a current
+// claim: another claim's token, a wrong secret and a claim the daemon does not hold are each
 // claim.InvalidSecret, and a body naming no claim is a 400 naming the field. It holds the session
-// too, which activity does not read: a session the claim does not record is refused the same way.
+// too, which activity reads only for a stale claim, in the claim's machine: a session the claim
+// does not record is refused the same way.
 func TestClaimOwedRefusesACallerThatCannotProveItsClaim(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)

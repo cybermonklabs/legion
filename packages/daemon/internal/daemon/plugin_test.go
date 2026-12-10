@@ -103,22 +103,6 @@ func reportedWith(t *testing.T, sup *supervisor, activity claim.SessionActivity,
 	return reported
 }
 
-// reportsSettled writes, for each of tokens, its process's report that nothing of its own runs
-// onto launch generation of its claim, through the store's own write (putActivity, the activity
-// route's store.Store.PutClaimActivity), dated now: what an automatic stale-plugin refresh waits
-// for before it replaces a worker's process (supervise.ReplacementHold).
-func reportsSettled(t *testing.T, cfg config.Config, generation uint64, tokens ...claim.Token) {
-	t.Helper()
-	st, err := store.Open(context.Background(), cfg.PostgresDSN)
-	if err != nil {
-		t.Fatalf("open the store: %v", err)
-	}
-	defer st.Close()
-	for _, token := range tokens {
-		putActivity(t, st, token, generation)
-	}
-}
-
 func pluginTestLocator(token claim.Token) *runtime.Locator {
 	return &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "4242:1", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
 }
@@ -161,7 +145,7 @@ func TestRunRelaunchesAClaimOnAnotherPluginContractAtBootChargingNothing(t *test
 			Generation: 1, State: supervise.StateReady, Session: "ses_implementer", SessionFile: sessionFiles[implementer],
 			PluginContract: contracts[implementer], Locator: pluginTestLocator(implementer)},
 	)
-	reportsSettled(t, cfg, 1, architect, implementer)
+	reportsActivity(t, cfg, 1, settledAt(time.Now()), architect, implementer)
 	rt := fake.NewRuntime()
 	o := fakeRuntime(rt, &built{})
 	logs := &syncBuffer{}
@@ -242,7 +226,7 @@ func TestAStalePluginRelaunchTheLaunchPathRefusesIsRetriedAtTheNextSweep(t *test
 			Generation: 1, State: supervise.StateReady, Session: "ses_architect", SessionFile: filepath.Join(cfg.StateDir, "architect.jsonl"),
 			PluginContract: api.DaemonAPIVersion(), Locator: pluginTestLocator(current)},
 	)
-	reportsSettled(t, cfg, 1, stale)
+	reportsActivity(t, cfg, 1, settledAt(time.Now()), stale)
 	rt := fake.NewRuntime()
 	o := fakeRuntime(rt, &built{})
 	o.orphanSweep = 20 * time.Millisecond
@@ -332,7 +316,7 @@ func TestRunLeavesAClaimAtTheDaemonsContractAloneAtBoot(t *testing.T) {
 			Generation: 1, State: supervise.StateReady, Session: "ses_implementer", SessionFile: filepath.Join(cfg.StateDir, "implementer.jsonl"),
 			PluginContract: 0, Locator: pluginTestLocator(stale)},
 	)
-	reportsSettled(t, cfg, 1, stale)
+	reportsActivity(t, cfg, 1, settledAt(time.Now()), stale)
 	rt := fake.NewRuntime()
 	o := fakeRuntime(rt, &built{})
 	logs := &syncBuffer{}

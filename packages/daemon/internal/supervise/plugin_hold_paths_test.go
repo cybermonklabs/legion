@@ -221,7 +221,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 			if err := r.reportsThroughTheMachine(); err != nil {
 				t.Errorf("the settled report of a stale claim in a turn = %v, want it recorded", err)
 			}
-			r.wantStoredReport(r.clock.Now(), false)
+			r.wantStoredReport(ActivityReport{At: r.clock.Now()})
 			if lines := r.records.of(turnHoldLine); len(lines) != r.turnLines {
 				t.Errorf("the report alone logged %d lines that the relaunch waits for the turn, want none: recording a report raises nothing", len(lines)-r.turnLines)
 			}
@@ -239,7 +239,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 			if err := r.reportsThroughTheMachine(); err != nil {
 				t.Errorf("the settled report of a stale claim = %v, want it recorded", err)
 			}
-			r.wantStoredReport(r.clock.Now(), false)
+			r.wantStoredReport(ActivityReport{At: r.clock.Now()})
 			r.must(StalePlugin{Claim: r.token, Trigger: "activity"})
 			r.gate.wantAsks(t, "the activity trigger's post, which carries no credit", refreshAsks{asked: 1, granted: 1})
 			r.wantRelaunchedAtItsWake(WakePluginRefresh)
@@ -250,7 +250,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 			if err := r.reportsThroughTheMachine(); err != nil {
 				t.Errorf("the settled report of a stale claim = %v, want it recorded", err)
 			}
-			r.wantStoredReport(r.clock.Now(), false)
+			r.wantStoredReport(ActivityReport{At: r.clock.Now()})
 			r.store.fail("ClaimActivity", errActivityRead)
 			r.mark()
 			r.must(StalePlugin{Claim: r.token, Trigger: "activity"})
@@ -266,7 +266,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 				}
 				r.must(StalePlugin{Claim: r.token, Trigger: "activity"})
 			}
-			r.wantStoredReport(r.clock.Now(), false)
+			r.wantStoredReport(ActivityReport{At: r.clock.Now()})
 			r.gate.wantAsks(t, "three activity posts over one refresh", refreshAsks{asked: 1, granted: 1})
 			r.wantRelaunchedAtItsWake(WakePluginRefresh)
 			r.wantWakeLine(r.token, "kind=plugin-refresh")
@@ -278,7 +278,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 				t.Errorf("the settled report of a stale claim = %v, want it recorded", err)
 			}
 			reported := r.clock.Now()
-			r.wantStoredReport(reported, false)
+			r.wantStoredReport(ActivityReport{At: reported})
 			r.ownTurn()
 			r.mark()
 			r.must(StalePlugin{Claim: r.token, Trigger: "activity"})
@@ -316,7 +316,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 			reported := r.clock.Now()
 			r.mark()
 			r.advance(waiting.At.Sub(r.clock.Now()))
-			r.wantHeld(HoldBackground, "", ActivityReport{At: reported, Kinds: []string{"subagent"}}, nil)
+			r.wantHeld(HoldBackground, "wake", ActivityReport{At: reported, Kinds: []string{"subagent"}}, nil)
 		}},
 		row{"wake/settled", func(t *testing.T) {
 			r := newHoldRig(t, StateIdle)
@@ -335,7 +335,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 			r.ownTurn()
 			r.mark()
 			r.advance(waiting.At.Sub(r.clock.Now()))
-			r.wantHeld(HoldUnreported, "", ActivityReport{At: reported}, nil)
+			r.wantHeld(HoldUnreported, "wake", ActivityReport{At: reported}, nil)
 		}},
 		row{"wake/read-failed", func(t *testing.T) {
 			r := newHoldRig(t, StateIdle)
@@ -346,7 +346,7 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 			r.store.fail("ClaimActivity", errActivityRead)
 			r.mark()
 			r.advance(waiting.At.Sub(r.clock.Now()))
-			r.wantHeld(HoldReadFailed, "", ActivityReport{}, errActivityRead)
+			r.wantHeld(HoldReadFailed, "wake", ActivityReport{}, errActivityRead)
 		}},
 
 		// A claim whose recorded contract is the daemon's is decided nothing, by a pass or by a
@@ -476,8 +476,8 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 			if len(lines) != 2 {
 				t.Fatalf("logged %d hold lines over six passes, want two: one for the background work and one once the turn left it unreported", len(lines))
 			}
-			wantAttr(t, lines[0], "hold", string(HoldBackground))
-			wantAttr(t, lines[1], "hold", string(HoldUnreported))
+			r.wantAttr(lines[0], "hold", string(HoldBackground))
+			r.wantAttr(lines[1], "hold", string(HoldUnreported))
 		}},
 
 		// A hold that comes back after the rule let the replacement through names itself again:
@@ -500,10 +500,10 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 			if len(lines) != 2 {
 				t.Fatalf("logged %d hold lines, want two: the sweep's hold and the wake's, after the settled report let the replacement through between them", len(lines))
 			}
-			wantAttr(t, lines[0], "hold", string(HoldBackground))
-			wantAttr(t, lines[0], "trigger", "sweep")
-			wantAttr(t, lines[1], "hold", string(HoldBackground))
-			wantAttr(t, lines[1], "trigger", "wake")
+			r.wantAttr(lines[0], "hold", string(HoldBackground))
+			r.wantAttr(lines[0], "trigger", "sweep")
+			r.wantAttr(lines[1], "hold", string(HoldBackground))
+			r.wantAttr(lines[1], "trigger", "wake")
 		}},
 	)
 	for _, row := range rows {
