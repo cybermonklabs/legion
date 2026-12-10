@@ -21,9 +21,10 @@ name: CI job test
 # its build-input list, the changelog fold, the guides' layout, and the lint and typecheck of the
 # script directories that are no workspace. Those are build, lint and typecheck checks, which run
 # on a pull request whatever their time. test runs the tests: the `*.test.sh` harness of each
-# script under .github/scripts (and of scripts/daemon-contract-order.sh and scripts/red-at-base.sh),
-# the Bun suites of scripts/ and the live proofs' libraries. Its `test` output is held back on a
-# pull request without the label lane:test, so it runs in the merge queue
+# script under .github/scripts (and of scripts/daemon-contract-order.sh, scripts/red-at-base.sh and
+# tools/ci-reading/ci-reading.py), the Bun suites of scripts/, the Python unittest modules of
+# scripts/search-measure and tools/ci-reading, and the live proofs' libraries. Its `test` output is
+# held back on a pull request without the label lane:test, so it runs in the merge queue
 # (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 #
 # The daemon's Go tests, which the test job used to carry, are
@@ -122,6 +123,8 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/harness_case_times.test.sh .github/scripts/harness_case_times.test.sh
       - name: Test the Go CPU record's reader
         run: .github/scripts/harness-pool.sh start .github/scripts/go_cpu_record.test.sh .github/scripts/go_cpu_record.test.sh
+      - name: Test the CI reading's reader
+        run: .github/scripts/harness-pool.sh start tools/ci-reading/ci-reading.test.sh tools/ci-reading/ci-reading.test.sh
       - name: Test third-party notices
         run: .github/scripts/bun_test_run.py scripts-third-party-notices bun test scripts/third-party-notices.test.ts
       - name: Test the semantic line-break checker
@@ -258,6 +261,9 @@ jobs:
       - name: Test the search-measure helpers
         run: python3 -m unittest -v pg_test stream_test measure_test quality_set_test quality_run_test quality_score_test quality_judge_test quality_outcome_test quality_gate_test quality_candidates_test dispatch_read_test
         working-directory: scripts/search-measure
+      - name: Test the CI reading's reader inventory
+        run: python3 -m unittest -v test_reader_inventory
+        working-directory: tools/ci-reading
 
       # Native fixture builds and the live-proof library's held-port test use this Go toolchain.
       - id: setup-go

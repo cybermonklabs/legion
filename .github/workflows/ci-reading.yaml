@@ -1,0 +1,363 @@
+name: ci-reading
+
+# The CI reading: tools/ci-reading/ci-reading.py reads this repository's CI runs, their job logs and
+# the API records each job's recorder wrote there, under each job's own GITHUB_TOKEN, in eight
+# serial slices and a read job that writes the report. .github/ci-notes/ci-reading.md holds what
+# each trigger, job and step rests on.
+# A submitted part's run names its part_digest and item IDs; any other run is named by its event.
+# why: .github/ci-notes/ci-reading.md#inputs-and-the-run-report
+run-name: >-
+  ${{ inputs.execution && format('ci-reading {0} {1}', inputs.part_digest,
+  join(fromJSON(inputs.execution).items.*.item_id, ' ')) || format('ci-reading {0}', github.event_name) }}
+
+# why: .github/ci-notes/ci-reading.md#when-it-runs
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  # why: .github/ci-notes/ci-reading.md#the-proof-request
+  push:
+    branches: [legion/ci-reading-proof]
+    paths: [.github/ci-reading-proof-request.json]
+  workflow_dispatch:
+    inputs:
+      execution:
+        description: The part, the RFC 8785 JSON of exactly execution_digest, caps and items; empty for a reading with no part.
+        required: false
+        default: ''
+      part_digest:
+        description: The part's digest, sha256 and the hex of its canonical JSON; when given, the reader checks it against execution before any API request.
+        required: false
+        default: ''
+      start:
+        description: The window's start, a UTC RFC 3339 time.
+        required: false
+        default: ''
+      merges:
+        description: With start, end the window one second after this many merges into main.
+        required: false
+        default: ''
+      end:
+        description: With start and never with merges, the window's end, a UTC RFC 3339 time.
+        required: false
+        default: ''
+      logs:
+        description: api reads the window's job logs; skip reads none.
+        type: choice
+        options: [skip, api]
+        default: skip
+      extra_pr:
+        description: One more pull request number to read, digits only.
+        required: false
+        default: ''
+
+# why: .github/ci-notes/ci-reading.md#one-reading-at-a-time
+concurrency:
+  group: ci-reading-${{ github.repository_id }}
+  cancel-in-progress: false
+
+# why: .github/ci-notes/ci-reading.md#the-token-and-its-scopes
+permissions: {}
+
+jobs:
+  # why: .github/ci-notes/ci-reading.md#the-eight-slices
+  slice-1:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    # why: .github/ci-notes/ci-reading.md#the-token-and-its-scopes
+    permissions: &slice-scopes
+      actions: read
+      checks: read
+      contents: read
+      pull-requests: read
+    env:
+      SLICE: 1
+    outputs:
+      more: ${{ steps.slice.outputs.more }}
+    steps:
+      # API work stops 330 minutes after the job starts, 20 before its 350, which close the state
+      # and upload it.
+      - &deadline
+        name: Name this slice's call deadline
+        run: echo "READING_CALL_DEADLINE=$(date -u -d '+330 minutes' +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+      # The reader reads commits, comparisons, changed files and workflow files from this checkout.
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - &api-record
+        uses: ./.github/actions/api-record
+        with:
+          matrix: ${{ toJSON(matrix) }}
+          job-workflow: .github/workflows/ci-reading.yaml
+          github-token: ${{ github.token }}
+      # Each input reaches the reader only when it is not empty; a push passes the proof request
+      # alone, and a schedule passes none.
+      # why: .github/ci-notes/ci-reading.md#inputs-and-the-run-report
+      - &prepare
+        name: Prepare the slice and write its lease
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          READING_PROOF_REQUEST: ${{ github.event_name == 'push' && '.github/ci-reading-proof-request.json' || '' }}
+          READING_EXECUTION: ${{ inputs.execution }}
+          READING_PART_DIGEST: ${{ inputs.part_digest }}
+          READING_START: ${{ inputs.start }}
+          READING_MERGES: ${{ inputs.merges }}
+          READING_END: ${{ inputs.end }}
+          READING_LOGS: ${{ inputs.logs }}
+          READING_EXTRA_PR: ${{ inputs.extra_pr }}
+        run: >-
+          python3 tools/ci-reading/ci-reading.py --actions-prepare --actions-state-dir "$RUNNER_TEMP/ci-reading"
+          --slice-index "$SLICE" --repo-dir "$GITHUB_WORKSPACE" --gh "$RUNNER_TEMP/api-record/bin/gh"
+          --call-deadline "$READING_CALL_DEADLINE"
+          ${READING_PROOF_REQUEST:+--proof-request "$READING_PROOF_REQUEST"}
+          ${READING_EXECUTION:+--execution-input "$READING_EXECUTION"}
+          ${READING_PART_DIGEST:+--part-digest "$READING_PART_DIGEST"}
+          ${READING_START:+--start "$READING_START"} ${READING_MERGES:+--merges "$READING_MERGES"}
+          ${READING_END:+--end "$READING_END"} ${READING_LOGS:+--logs "$READING_LOGS"}
+          ${READING_EXTRA_PR:+--extra-pr "$READING_EXTRA_PR"}
+      # why: .github/ci-notes/ci-reading.md#held-credentials-stay-out-of-artifacts
+      - &check-lease
+        name: Check lease bytes before upload
+        id: lease_guard
+        env: &upload-credentials
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 tools/ci-reading/ci-reading.py --check-upload "$RUNNER_TEMP/ci-reading/lease"
+          --artifact-name "ci-reading-lease-a${GITHUB_RUN_ATTEMPT}-s${SLICE}"
+      # why: .github/ci-notes/ci-reading.md#the-lease-and-the-closed-state
+      - &lease
+        name: Upload the lease before any archive read
+        if: ${{ steps.lease_guard.outcome == 'success' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ci-reading-lease-a${{ github.run_attempt }}-s${{ env.SLICE }}
+          path: ${{ runner.temp }}/ci-reading/lease/
+          if-no-files-found: error
+          retention-days: 30
+      - &slice
+        name: Read the lease's attempts
+        id: slice
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 tools/ci-reading/ci-reading.py --actions-slice --actions-state-dir "$RUNNER_TEMP/ci-reading"
+          --slice-index "$SLICE" --repo-dir "$GITHUB_WORKSPACE" --gh "$RUNNER_TEMP/api-record/bin/gh"
+          --call-deadline "$READING_CALL_DEADLINE"
+      # why: .github/ci-notes/ci-reading.md#held-credentials-stay-out-of-artifacts
+      - &check-state
+        name: Check closed-state bytes before upload
+        id: state_guard
+        if: ${{ always() }}
+        env: *upload-credentials
+        run: >-
+          python3 tools/ci-reading/ci-reading.py --check-upload "$RUNNER_TEMP/ci-reading/state"
+          --artifact-name "ci-reading-state-a${GITHUB_RUN_ATTEMPT}-s${SLICE}"
+      # why: .github/ci-notes/ci-reading.md#the-lease-and-the-closed-state
+      - &state
+        name: Upload the closed state
+        if: ${{ always() && steps.state_guard.outcome == 'success' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ci-reading-state-a${{ github.run_attempt }}-s${{ env.SLICE }}
+          path: ${{ runner.temp }}/ci-reading/state/
+          if-no-files-found: ignore
+          retention-days: 30
+
+  slice-2:
+    needs: slice-1
+    if: ${{ needs.slice-1.outputs.more == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions: *slice-scopes
+    env:
+      SLICE: 2
+      PREVIOUS: 1
+    outputs:
+      more: ${{ steps.slice.outputs.more }}
+    steps: &later-steps
+      - *deadline
+      - *checkout
+      - *api-record
+      # This run's own artifact, through the Actions runtime service with no github-token; the
+      # reader checks its digests before any API request.
+      # why: .github/ci-notes/ci-reading.md#the-lease-and-the-closed-state
+      - name: Download the preceding slice's closed state
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ci-reading-state-a${{ github.run_attempt }}-s${{ env.PREVIOUS }}
+          path: ${{ runner.temp }}/ci-reading/prev
+      - *prepare
+      - *check-lease
+      - *lease
+      - *slice
+      - *check-state
+      - *state
+
+  slice-3:
+    needs: slice-2
+    if: ${{ needs.slice-2.outputs.more == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions: *slice-scopes
+    env:
+      SLICE: 3
+      PREVIOUS: 2
+    outputs:
+      more: ${{ steps.slice.outputs.more }}
+    steps: *later-steps
+
+  slice-4:
+    needs: slice-3
+    if: ${{ needs.slice-3.outputs.more == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions: *slice-scopes
+    env:
+      SLICE: 4
+      PREVIOUS: 3
+    outputs:
+      more: ${{ steps.slice.outputs.more }}
+    steps: *later-steps
+
+  slice-5:
+    needs: slice-4
+    if: ${{ needs.slice-4.outputs.more == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions: *slice-scopes
+    env:
+      SLICE: 5
+      PREVIOUS: 4
+    outputs:
+      more: ${{ steps.slice.outputs.more }}
+    steps: *later-steps
+
+  slice-6:
+    needs: slice-5
+    if: ${{ needs.slice-5.outputs.more == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions: *slice-scopes
+    env:
+      SLICE: 6
+      PREVIOUS: 5
+    outputs:
+      more: ${{ steps.slice.outputs.more }}
+    steps: *later-steps
+
+  slice-7:
+    needs: slice-6
+    if: ${{ needs.slice-6.outputs.more == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions: *slice-scopes
+    env:
+      SLICE: 7
+      PREVIOUS: 6
+    outputs:
+      more: ${{ steps.slice.outputs.more }}
+    steps: *later-steps
+
+  slice-8:
+    needs: slice-7
+    if: ${{ needs.slice-7.outputs.more == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions: *slice-scopes
+    env:
+      SLICE: 8
+      PREVIOUS: 7
+    outputs:
+      more: ${{ steps.slice.outputs.more }}
+    steps: *later-steps
+
+  # why: .github/ci-notes/ci-reading.md#the-read-job-and-its-artifacts
+  read:
+    needs: [slice-1, slice-2, slice-3, slice-4, slice-5, slice-6, slice-7, slice-8]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    # why: .github/ci-notes/ci-reading.md#the-token-and-its-scopes
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The job makes no API request, which its recorder's close shows.
+      - *api-record
+      - name: Download every closed state of this attempt
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: ci-reading-state-a${{ github.run_attempt }}-s*
+          path: ${{ runner.temp }}/ci-reading/states
+      - name: Download every lease of this attempt
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: ci-reading-lease-a${{ github.run_attempt }}-s*
+          path: ${{ runner.temp }}/ci-reading/leases
+      # The export flags are declared for every run; the reader writes the exports only for a run
+      # that read job logs, writes the run report last, and sets wrote=true after both.
+      # why: .github/ci-notes/ci-reading.md#the-read-job-and-its-artifacts
+      - name: Check the closed states and write the report and the exports
+        id: reader
+        env:
+          SLICE_OUTCOMES: ${{ toJSON(needs) }}
+          READING_PROOF_REQUEST: ${{ github.event_name == 'push' && '.github/ci-reading-proof-request.json' || '' }}
+          READING_EXECUTION: ${{ inputs.execution }}
+          READING_PART_DIGEST: ${{ inputs.part_digest }}
+          READING_START: ${{ inputs.start }}
+          READING_MERGES: ${{ inputs.merges }}
+          READING_END: ${{ inputs.end }}
+          READING_LOGS: ${{ inputs.logs }}
+          READING_EXTRA_PR: ${{ inputs.extra_pr }}
+        run: >-
+          python3 tools/ci-reading/ci-reading.py --actions-report --actions-state-dir "$RUNNER_TEMP/ci-reading"
+          --report-out "$RUNNER_TEMP/ci-reading-report"
+          --run-report-out "$RUNNER_TEMP/reading-run-report/reading-run-report.json" --slice-outcomes "$SLICE_OUTCOMES"
+          --api-replay-traces-out "$RUNNER_TEMP/reading-run-report/api-replay/traces.json"
+          --api-replay-bindings-out "$RUNNER_TEMP/reading-run-report/api-replay/bindings.json"
+          --api-replay-reference-out "$RUNNER_TEMP/reading-run-report/api-replay/reference.jsonl"
+          ${READING_PROOF_REQUEST:+--proof-request "$READING_PROOF_REQUEST"}
+          ${READING_EXECUTION:+--execution-input "$READING_EXECUTION"}
+          ${READING_PART_DIGEST:+--part-digest "$READING_PART_DIGEST"}
+          ${READING_START:+--start "$READING_START"} ${READING_MERGES:+--merges "$READING_MERGES"}
+          ${READING_END:+--end "$READING_END"} ${READING_LOGS:+--logs "$READING_LOGS"}
+          ${READING_EXTRA_PR:+--extra-pr "$READING_EXTRA_PR"}
+      # why: .github/ci-notes/ci-reading.md#held-credentials-stay-out-of-artifacts
+      - name: Check run-report bytes before upload
+        id: run_report_guard
+        if: ${{ steps.reader.outcome == 'success' && steps.reader.outputs.wrote == 'true' }}
+        env: *upload-credentials
+        run: >-
+          python3 tools/ci-reading/ci-reading.py --check-upload "$RUNNER_TEMP/reading-run-report"
+          --artifact-name "reading-run-report"
+      # why: .github/ci-notes/ci-reading.md#the-read-job-and-its-artifacts
+      - name: Upload the run report and the replay exports
+        if: ${{ steps.reader.outcome == 'success' && steps.reader.outputs.wrote == 'true' && steps.run_report_guard.outcome == 'success' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: reading-run-report
+          path: ${{ runner.temp }}/reading-run-report/
+          if-no-files-found: error
+          retention-days: 30
+      # why: .github/ci-notes/ci-reading.md#held-credentials-stay-out-of-artifacts
+      - name: Check report bytes before upload
+        id: report_guard
+        if: ${{ steps.reader.outcome == 'success' }}
+        env: *upload-credentials
+        run: >-
+          python3 tools/ci-reading/ci-reading.py --check-upload "$RUNNER_TEMP/ci-reading-report"
+          --artifact-name "ci-reading-report"
+      - name: Upload the report
+        if: ${{ steps.reader.outcome == 'success' && steps.report_guard.outcome == 'success' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ci-reading-report
+          path: ${{ runner.temp }}/ci-reading-report/
+          if-no-files-found: error
+          retention-days: 30

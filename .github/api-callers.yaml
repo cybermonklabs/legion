@@ -172,6 +172,15 @@ templates:
     <<: *compare_cache
     evidence: "`scripts/e2e/issue-pod-start-kind.sh#compare=`"
     additional_evidence: "`scripts/e2e/issue-pod-start-small-kind.sh#exec bash`"
+  # The reading admits each call, then sends it through the job's recorded gh client.
+  reading_gh: &reading_gh
+    <<: *base
+    client: gh
+    recorder: action
+    route: the reader's gh client runs $RUNNER_TEMP/api-record/bin/gh, named by --gh, through the recorder unix-socket forwarder, one gh call per request; the reader admits and paces each request before it sends it, and refuses live work when the recorder is not ready
+    evidence: "`.github/workflows/ci-reading.yaml#Prepare the slice and write its lease`"
+    additional_evidence: "`.github/workflows/ci-reading.yaml#Read the lease's attempts`"
+    proof_route: proof_push
 callers:
   - &w70 {<<: [*checkout, *base], workflow: .github/workflows/cache-sweep.yaml, events: [schedule, workflow_dispatch], job: sweep, step: 'uses:actions/checkout#1'}
   - {<<: [*setup_go, *w70], job: sweep, step: 'uses:actions/setup-go#1'}
@@ -511,6 +520,58 @@ callers:
   - {<<: [*setup_go, *w44], job: typecheck, step: 'id:setup-go'}
   - {<<: [*report, *w44], job: typecheck, step: 'uses:./.github/actions/ci-ok-report#1'}
   - {<<: [*bazel_test, *w44], job: typecheck, step: 'uses:./.github/actions/bazel-test#1'}
+  - &w73 {<<: [*checkout, *base], workflow: .github/workflows/ci-reading.yaml, events: [push, schedule, workflow_dispatch], job: slice-1, step: 'uses:actions/checkout#1'}
+  - {<<: [*reading_gh, *w73], job: slice-1, step: 'id:prepare'}
+  - {<<: [*reading_gh, *w73], job: slice-1, step: 'id:slice'}
+  - &reading_upload {<<: *w73, job: slice-1, step: 'id:lease_guard', client: none, recorder: none, route: exact held-credential byte comparison of local artifact files only; no subprocess or network request, evidence: "`.github/ci-notes/ci-reading.md#Held credentials stay out of artifacts`"}
+  - {<<: *reading_upload, job: slice-1, step: 'id:state_guard'}
+  - {<<: [*checkout, *w73], job: slice-2, step: 'uses:actions/checkout#1'}
+  - {<<: [*artifact, *w73], job: slice-2, step: 'uses:actions/download-artifact#1'}
+  - {<<: [*reading_gh, *w73], job: slice-2, step: 'id:prepare'}
+  - {<<: [*reading_gh, *w73], job: slice-2, step: 'id:slice'}
+  - {<<: *reading_upload, job: slice-2, step: 'id:lease_guard'}
+  - {<<: *reading_upload, job: slice-2, step: 'id:state_guard'}
+  - {<<: [*checkout, *w73], job: slice-3, step: 'uses:actions/checkout#1'}
+  - {<<: [*artifact, *w73], job: slice-3, step: 'uses:actions/download-artifact#1'}
+  - {<<: [*reading_gh, *w73], job: slice-3, step: 'id:prepare'}
+  - {<<: [*reading_gh, *w73], job: slice-3, step: 'id:slice'}
+  - {<<: *reading_upload, job: slice-3, step: 'id:lease_guard'}
+  - {<<: *reading_upload, job: slice-3, step: 'id:state_guard'}
+  - {<<: [*checkout, *w73], job: slice-4, step: 'uses:actions/checkout#1'}
+  - {<<: [*artifact, *w73], job: slice-4, step: 'uses:actions/download-artifact#1'}
+  - {<<: [*reading_gh, *w73], job: slice-4, step: 'id:prepare'}
+  - {<<: [*reading_gh, *w73], job: slice-4, step: 'id:slice'}
+  - {<<: *reading_upload, job: slice-4, step: 'id:lease_guard'}
+  - {<<: *reading_upload, job: slice-4, step: 'id:state_guard'}
+  - {<<: [*checkout, *w73], job: slice-5, step: 'uses:actions/checkout#1'}
+  - {<<: [*artifact, *w73], job: slice-5, step: 'uses:actions/download-artifact#1'}
+  - {<<: [*reading_gh, *w73], job: slice-5, step: 'id:prepare'}
+  - {<<: [*reading_gh, *w73], job: slice-5, step: 'id:slice'}
+  - {<<: *reading_upload, job: slice-5, step: 'id:lease_guard'}
+  - {<<: *reading_upload, job: slice-5, step: 'id:state_guard'}
+  - {<<: [*checkout, *w73], job: slice-6, step: 'uses:actions/checkout#1'}
+  - {<<: [*artifact, *w73], job: slice-6, step: 'uses:actions/download-artifact#1'}
+  - {<<: [*reading_gh, *w73], job: slice-6, step: 'id:prepare'}
+  - {<<: [*reading_gh, *w73], job: slice-6, step: 'id:slice'}
+  - {<<: *reading_upload, job: slice-6, step: 'id:lease_guard'}
+  - {<<: *reading_upload, job: slice-6, step: 'id:state_guard'}
+  - {<<: [*checkout, *w73], job: slice-7, step: 'uses:actions/checkout#1'}
+  - {<<: [*artifact, *w73], job: slice-7, step: 'uses:actions/download-artifact#1'}
+  - {<<: [*reading_gh, *w73], job: slice-7, step: 'id:prepare'}
+  - {<<: [*reading_gh, *w73], job: slice-7, step: 'id:slice'}
+  - {<<: *reading_upload, job: slice-7, step: 'id:lease_guard'}
+  - {<<: *reading_upload, job: slice-7, step: 'id:state_guard'}
+  - {<<: [*checkout, *w73], job: slice-8, step: 'uses:actions/checkout#1'}
+  - {<<: [*artifact, *w73], job: slice-8, step: 'uses:actions/download-artifact#1'}
+  - {<<: [*reading_gh, *w73], job: slice-8, step: 'id:prepare'}
+  - {<<: [*reading_gh, *w73], job: slice-8, step: 'id:slice'}
+  - {<<: *reading_upload, job: slice-8, step: 'id:lease_guard'}
+  - {<<: *reading_upload, job: slice-8, step: 'id:state_guard'}
+  - {<<: [*checkout, *w73], job: read, step: 'uses:actions/checkout#1'}
+  - {<<: [*artifact, *w73], job: read, step: 'uses:actions/download-artifact#1'}
+  - {<<: [*artifact, *w73], job: read, step: 'uses:actions/download-artifact#2'}
+  - {<<: *reading_upload, job: read, step: 'id:run_report_guard'}
+  - {<<: *reading_upload, job: read, step: 'id:report_guard'}
   - &w46 {<<: [*checkout, *base], workflow: .github/workflows/ci-results.yaml, events: [push, schedule], job: go-checks, step: 'uses:actions/checkout#1'}
   - {<<: [*setup_go, *w46], job: go-checks, step: 'id:setup-go'}
   - {<<: [*checkout, *w46], job: formal-models, step: 'uses:actions/checkout#1'}

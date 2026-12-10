@@ -46,7 +46,7 @@ var table = []Class{
 	{Name: "sql", Tools: []string{Sqruff}},
 	{Name: "yaml", Tools: []string{Ryl}},
 	{Name: "markdown", Tools: []string{Markdownlint}},
-	{Name: "python", Reason: "The report runs no Python tool and installs no Python: each Python file is to be deleted, and no change is to add one, so a Python linter would measure only files on their way out."},
+	{Name: "python", Reason: "The report runs no Python tool and installs no Python: each Python file is to be deleted, and no change is to add one but the CI reading's reader, tools/ci-reading/ci-reading.py, and the tests beside it, which the test job runs, so a Python linter would measure only files on their way out or that one reader."},
 	{Name: "lean", Reason: "The formal-models job builds Lean models with warnings as errors and checks their axioms."},
 	{Name: "quint", Reason: "The formal-models job checks Quint models with the pinned tools."},
 	{Name: "jq", Reason: "No standard jq linter. Each program runs under the test of the script that calls it."},

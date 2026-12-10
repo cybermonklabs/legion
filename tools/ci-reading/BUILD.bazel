@@ -1,0 +1,32 @@
+load("//bazel/sh:defs.bzl", "harness_test")
+
+# Job test: the CI reading's reader self-test, ci-reading.test.sh, which runs
+# `ci-reading.py --self-test` against the reader's own stand-ins. One case makes a git repository
+# of its own, so it needs git on the PATH; it reads no network and no file outside this directory.
+harness_test(
+    name = "ci_reading_test",
+    src = "ci-reading.test.sh",
+    data = glob(
+        ["**"],
+        exclude = ["ci-reading.test.sh"],
+    ),
+)
+
+# Job test: the reader's inventory rows, the unittest module test_reader_inventory.py, which loads
+# ci-reading.py from beside its own file.
+harness_test(
+    name = "unittest_test",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "tools/ci-reading",
+        "test_reader_inventory",
+    ],
+    data = glob(["**"]),
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
