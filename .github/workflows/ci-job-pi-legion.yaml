@@ -64,19 +64,21 @@ jobs:
     # for the test step (520: its two commands, below), the pack, the upload and the ci-ok report (4), the post
     # steps with the containers stopped (5), and the seconds the job's own clock holds over the
     # sum of its steps (5). That is 616 s, 10 m 16 s, with the typecheck and the pack. It is no
-    # ceiling: the longest pi-legion job of the record that package.json's test:score note names
-    # (each job that concluded success and started from 2026-11-27T20:47Z to 2026-12-02T09:03Z)
-    # took 1 085 s (run 46835106710, job 143301957264), its bun install 529 s, and that note
-    # sizes that command's guard inside 40 minutes less that run and the 20 s that command adds.
+    # ceiling: in the record of earlier heads' runs that package.json's test:score note names
+    # (each job that concluded success and started from 2026-11-27T20:47Z to 2026-12-02T09:03Z),
+    # the longest pi-legion job took 1 085 s (run 46835106710, job 143301957264), its bun install
+    # 529 s, and that note sizes that command's guard inside 40 minutes less that run and the 20 s
+    # that command adds.
     # The test step's first command, the package's `test:main` script, runs the package's files but
     # score.test.ts in four workers (`bun test --parallel=4 --timings=test-timings.json`; README.md,
     # "Development", says why the count is fixed and why the slowest files start first), one per
     # CPU of this runner, so it lasts as long as its slowest worker. The 500 s allowance is over
-    # the single Test pi-legion command's measured 442 s (run 46871977679, job 143429515410).
+    # the 442 s an earlier single Test pi-legion command took (run 46871977679, job 143429515410).
     # Run one after another, the files took a median 774 s on 2026-11-22. The step's second
     # command, `test:score`, runs score.test.ts alone, which gives the other 20: in main's
-    # merge-group runs 45723571545, 45721434343 and 45721301880 the file took at most 20 s inside
-    # the single `--parallel` run of main's test step, which had no second command.
+    # merge-group runs 45723571545, 45721434343 and 45721301880 an earlier score.test.ts took
+    # at most 20 s inside the single `--parallel` run of main's test step, which had no second
+    # command.
     # A job its own limit cuts off reports `cancelled`, which ci-ok fails, and 10 did that to
     # the merge groups of 2026-11-08T23:22Z and 2026-11-09T00:53Z with every step of the job
     # concluded `success`, when the files still ran one after another under a 10-minute limit.
@@ -147,6 +149,7 @@ jobs:
       - name: Run the reached pi-legion targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: pi-legion
           changes: ${{ inputs.ci-ok-changes }}
           unit: pi-legion
@@ -200,12 +203,14 @@ jobs:
       - name: Run the reached pi-legion-build targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: pi-legion-build
           changes: ${{ inputs.ci-ok-changes }}
           unit: pi-legion-build
       # The pack target's tarball, from its undeclared outputs, which the step above keeps beside
-      # its BEP file. The pack runs only on a run that reaches it, so a run with no tarball uploads
-      # none.
+      # its BEP file; a pass Bazel reused keeps its tarball there too. A run that does not reach the
+      # pack target has no tarball, and uploads none. Nothing in CI reads it.
+      # why: .github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: pi-legion-pr

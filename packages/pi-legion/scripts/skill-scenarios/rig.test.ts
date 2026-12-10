@@ -532,15 +532,10 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
   // (JUDGE_OMP_ENVIRONMENT): a Docker daemon that stalls less than a call's bound costs the row
   // time, and one that stalls longer ends the judge with the rig's refusal naming the call, and,
   // at the rows' own Docker bound, the row with it.
-  const judge = (
-    kind: string,
-    dir: string,
-    output = "answer.json",
-    env: Record<string, string> = {}
-  ) => {
+  const judge = (kind: string, dir: string, env: Record<string, string> = {}) => {
     const result = childSpawn(
       { ...JUDGE_OMP, part: `rig.sh judge-omp ${kind}` },
-      ["bash", path.join(import.meta.dir, "rig.sh"), "judge-omp", kind, dir, output],
+      ["bash", path.join(import.meta.dir, "rig.sh"), "judge-omp", kind, dir, "answer.json"],
       {
         ...JUDGE_OMP_ENVIRONMENT,
         USER: "rig",
@@ -665,7 +660,7 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
   test("a run that does not end within the daemon's bound and omp's own ends the judge, naming both", () => {
     const docker = stalledDocker();
     const dir = judgeDir();
-    const result = judge("bare", dir, "answer.json", { ...SHORT, PATH: docker.PATH });
+    const result = judge("bare", dir, { ...SHORT, PATH: docker.PATH });
     expect({ code: result.exitCode, refusals: refusals(result) }).toEqual({
       code: 1,
       refusals: [
@@ -703,7 +698,7 @@ printf 'eyJhbGciOiJub25lIn0.%s.c2ln\\n' "$payload"
       );
     });
     const gatewayJudge = (kind: string, dir: string, env: Record<string, string> = {}) =>
-      judge(kind, dir, "answer.json", {
+      judge(kind, dir, {
         PATH: `${fakeBin}:${callerPath}`,
         SKILL_SCENARIOS_WORK: gatewayWork,
         SKILL_SCENARIOS_JUDGE_ENV: `OUTSIDE=${outside} OPERATOR_HOME=${operatorHome} WORK=${gatewayWork}`,
@@ -1782,9 +1777,8 @@ esac
    * as a run leaves it, under a random name in <work>/runs with the map's link to it under the
    * run's name and its label's built-from in the map (map_run, cmd_run; a world.json naming its
    * launch; the HOME copy, the pane, the launch's request and answer and two secrets directories,
-   * each of which can hold a credential; a symlink, a FIFO and two hard-linked files), records the
-   * launch, and fails when FAIL_RUN is set; and score.ts's `runs --run`, which writes the run's
-   * scored row. */
+   * each of which can hold a credential; a symlink, a FIFO and two hard-linked files), and fails
+   * when FAIL_RUN is set; and score.ts's `runs --run`, which writes the run's scored row. */
   function plantLaunch(): string {
     const here = freshDir("launch");
     writeFileSync(
@@ -1797,7 +1791,6 @@ ln -s "../../runs/$(basename "$dir")" "$SKILL_SCENARIOS_WORK/maps/runs/$2-$SKILL
 mkdir -p "$SKILL_SCENARIOS_WORK/maps/built-from"
 printf 'checkout /checkouts/%s\nmodel planted/launch-%s\n' "$3" "$4" >"$SKILL_SCENARIOS_WORK/maps/built-from/$2-$SKILL_SCENARIOS_OWNER_WALK_CASE-$3-$4"
 mkdir -p "$dir/home/.omp" "$dir/texts" "$dir/cwd" "$dir/secrets" "$dir/state/secrets" "$dir/state/home/.local"
-printf '%s\n' "$4" >>"$SKILL_SCENARIOS_WORK/launches"
 printf '{"launch":%s}\n' "$4" >"$dir/world.json"
 echo 'NATS_URLS=nats://user:secret@nats.invalid:4222' >"$dir/pane.env"
 echo '{"natsUrls":["nats://user:secret@nats.invalid:4222"]}' >"$dir/texts/launch-request.json"
@@ -2152,39 +2145,31 @@ function git(dir: string, ...args: string[]): string {
 const FAKE_OMP = String.raw`#!/usr/bin/env bash
 run=$SKILL_SCENARIO_RUN plan=$FAKE_OMP_PLAN
 env >"$run/fake-omp.env"
-note() { jq -cn --argjson at "$(date +%s%3N)" --argjson e "$1" '{at: $at} + $e' >>"$run/fake-omp.jsonl"; }
 now() { date -u +%Y-%m-%dT%H:%M:%S.%3NZ; }
 report() {
   jq -cn --arg at "$(now)" --argjson r "$(jq -c '.reports[0] // {running: false}' "$plan")" \
     '{at: $at, path: "/legion/v1/claims/activity", status: 204,
       body: {at: $at, backgroundWork: {running: $r.running, kinds: ($r.kinds // [])}, phase: {nextReminderAt: ($r.next // null)}}}' >>"$run/daemon.log"
-  note '{"report": 0}'
 }
 turn() {
   : >"$run/fake-omp.streaming"
   echo '{"type":"agent_start"}'
-  note "{\"agentStart\": \"$1\"}"
   sleep 0.2
   report
   rm -f "$run/fake-omp.streaming"
   echo '{"type":"agent_end"}'
-  note "{\"agentEnd\": \"$1\"}"
 }
 (sleep 0.5 &&
-  jq -cn --arg at "$(now)" '{at: $at, path: "/legion/v1/claims/ready", status: 204}' >>"$run/daemon.log" &&
-  note '{"ready": true}') &
-turns=0
+  jq -cn --arg at "$(now)" '{at: $at, path: "/legion/v1/claims/ready", status: 204}' >>"$run/daemon.log") &
 while IFS= read -r line; do
   id=$(jq -r .id <<<"$line")
   case $(jq -r .type <<<"$line") in
   prompt)
-    note "$(jq -c '{prompt: .message}' <<<"$line")"
     if [ -e "$run/fake-omp.streaming" ]; then
       jq -cn --arg id "$id" '{type: "response", id: $id, command: "prompt", success: false}'
     else
       jq -cn --arg id "$id" '{type: "response", id: $id, command: "prompt", success: true}'
-      turn "$turns" &
-      turns=$((turns + 1))
+      turn &
     fi
     ;;
   get_state)
@@ -2194,11 +2179,11 @@ while IFS= read -r line; do
     ;;
   esac
 done
-note '{"stdinClosed": true}'
+exit 0
 `;
 
 interface FakeOmpPlan {
-  reports?: { running: boolean; kinds?: string[]; next?: string | null }[];
+  reports?: { running: boolean }[];
 }
 
 /** Run launch_rpc with an isolated pane, fake Oh My Pi and the real RPC shell functions. */
@@ -2206,9 +2191,9 @@ function rpcRun(
   name: string,
   plan: FakeOmpPlan,
   starts: string[],
-  pane: { bin?: string; lines?: string[] } = {}
+  pane: { bin: string; lines: string[] }
 ) {
-  const panePath = pane.bin === undefined ? callerPath : `${pane.bin}:${callerPath}`;
+  const panePath = `${pane.bin}:${callerPath}`;
   const fakeOmpRelease = fakeRelease(FAKE_OMP, "1.2.3-4");
   const R = freshDir(name);
   const bin = path.join(R, "omp-install/bin");
@@ -2224,7 +2209,7 @@ function rpcRun(
       `PATH=${panePath}`,
       `SKILL_SCENARIO_RUN=${R}`,
       `FAKE_OMP_PLAN=${path.join(R, "plan.json")}`,
-      ...(pane.lines ?? []),
+      ...pane.lines,
       "",
     ].join("\n")
   );
@@ -2246,7 +2231,7 @@ function rpcRun(
   const result = bash(script, [root, R, ...startFiles], {
     SKILL_SCENARIOS_OMP: path.join(bin, "omp"),
     SKILL_SCENARIOS_OMP_RELEASES: fakeOmpRelease.base,
-    ...(pane.bin === undefined ? {} : { PATH: panePath }),
+    PATH: panePath,
   });
   return {
     ...result,
@@ -2303,8 +2288,8 @@ describe("launch_rpc", () => {
 
 describe("scored-job.sh", () => {
   /** A repository holding a copy of scored-job.sh beside a planted rig.sh, and a planted bun on
-   * PATH that answers `install` and `owner-walk.ts cases`. The planted rig.sh records each call and
-   * the variables it was handed, and plays one scored run and one rig error of the case, each
+   * PATH that answers `install` and `owner-walk.ts cases`. The planted rig.sh records the variables
+   * its batch-scored call was handed, and plays one scored run and one rig error of the case, each
    * under the name the map gives it (rig.sh's header, "the map"). */
   function plantedJob() {
     const repo = freshDir("job-repo");
@@ -2315,7 +2300,6 @@ describe("scored-job.sh", () => {
       path.join(here, "rig.sh"),
       String.raw`#!/usr/bin/env bash
 work=$SKILL_SCENARIOS_WORK
-printf '%s\n' "$*" >>"$work/rig-calls"
 case $1 in
 batch-scored)
   printf 'case=%s model=%s route=%s provider=%s pg=%s nats=%s omp=%s plans=%s\n' "$SKILL_SCENARIOS_OWNER_WALK_CASE" "$SKILL_SCENARIOS_MODEL" \
@@ -2341,7 +2325,7 @@ esac
       path.join(bin, "bun"),
       String.raw`#!/bin/sh
 case "$1 $2" in
-"install --frozen-lockfile") printf 'install %s\n' "$PWD" >>"$SKILL_SCENARIOS_WORK/rig-calls" ;;
+"install --frozen-lockfile") exit 0 ;;
 *"/owner-walk.ts cases") printf 'root-A-claude 3\nroot-B-claude 3\nchild-B-claude 3\nroot-D-claude 3\nroot-E-claude 3\nroot-B-gpt 3\n' ;;
 *) echo "the planted bun has no answer to $*" >&2; exit 9 ;;
 esac
@@ -2349,26 +2333,20 @@ esac
       { mode: 0o755 }
     );
     const work = freshDir("job-work");
-    const run = (
-      env: Record<string, string>,
-      args = ["owner-walk", "head", "--case", "root-B-claude", "--count", "1"]
-    ) => {
+    const run = (env: Record<string, string>, args: string[]) => {
       const result = childSpawn(
         { ...RIG_STEP, part: "scored-job.sh" },
         ["bash", path.join(here, "scored-job.sh"), ...args],
         { PATH: `${bin}:${callerPath}`, SKILL_SCENARIOS_WORK: work, ...env }
       );
-      const read = (file: string) =>
-        existsSync(path.join(work, file)) ? readFileSync(path.join(work, file), "utf8") : "";
+      const rigEnv = path.join(work, "rig-env");
       return {
         code: result.exitCode,
-        stdout: result.stdout.toString(),
         stderr: result.stderr.toString(),
-        calls: read("rig-calls"),
-        env: read("rig-env"),
+        env: existsSync(rigEnv) ? readFileSync(rigEnv, "utf8") : "",
       };
     };
-    return { repo: realpathSync(repo), work, run };
+    return { work, run };
   }
   const pod = {
     LEGION_TEST_PG_DSN: "postgres://ci@127.0.0.1:5432/postgres",

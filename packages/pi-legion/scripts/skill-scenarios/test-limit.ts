@@ -133,7 +133,8 @@ export const VCS_COMMAND: Wait = { part: "a git or jj command", boundMs: 60_000 
 /**
  * One of this directory's scripts run by bun as a process of its own (`score.ts`,
  * `visible-world.ts`, `gh-standin.ts`). The slowest measured was score.ts over its staged runs,
- * 8.2 s at a load of 268, and a row of score.test.ts that runs it took 37 s at a load of 410.
+ * 8.2 s at a load of 268, and a row of an earlier score.test.ts that ran it took 37 s at a load of
+ * 410; score.test.ts now runs it once, in a beforeAll hook.
  */
 export const SCRIPT_RUN: Wait = { part: "a bun script", boundMs: 120_000 };
 
