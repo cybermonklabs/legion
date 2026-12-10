@@ -329,8 +329,11 @@ func TestAFrameTooLargeToPublishIsNoticedOnceAcrossARelayRestart(t *testing.T) {
 // each send writes its own; the ack floor stays short of the message until the done and passes it
 // after. The second row answers progress, then done: nothing more before a later marker, one line,
 // and the floor short of the message until the done.
-// In both rows the floor's passing is read behind a fence, a later frame the session answers done
-// after its done to the notice (requireSettledBeforeFence).
+// In both rows a fence, a later frame the session answers done, reads the floor. Before the session
+// answers the notice nak or progress, the fence shows the message still unacknowledged
+// (requireUnsettledBefore), so a relay that acknowledged it itself fails at once rather than leaving
+// the first row to wait for a notice sent again that never comes; after the session's done to the
+// notice, a second fence shows the floor past it (requireSettledBeforeFence).
 func TestANakOfTheTooLargeNoticeSendsTheNoticeAgain(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -352,7 +355,13 @@ func TestANakOfTheTooLargeNoticeSendsTheNoticeAgain(t *testing.T) {
 
 			sent := standIn.receive(t, 1)[0]
 			requireFrames(t, []relayedFrame{sent}, notice)
+			fence, fenceSeq := rig.storeEvent(t, agent)
+			fenceFrame := standIn.receive(t, 1)[0]
+			requireFrames(t, []relayedFrame{fenceFrame}, fence)
 			standIn.reply(sent, relayReplyReceived)
+			standIn.reply(fenceFrame, relayReplyReceived)
+			standIn.reply(fenceFrame, relayReplyDone)
+			requireUnsettledBefore(t, rig.consumers, row.sessionID, bandSeq, fenceSeq)
 			standIn.reply(sent, row.answer)
 			for send := 2; send <= row.sends; send++ {
 				again := standIn.receive(t, 1)[0]

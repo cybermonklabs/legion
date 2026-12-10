@@ -672,6 +672,36 @@ func requireSettledBefore(t *testing.T, consumers *bus.SessionConsumers, session
 	awaitAcked(t, consumers, sessionID, fenceSeq)
 }
 
+// requireUnsettledBefore requires sessionID's message of seq to await an acknowledgement still, read
+// off the consumer once it processed the done of a later frame, the fence at fenceSeq: the mirror of
+// requireSettledBefore, for a message whose frame the session has answered nothing that settles it.
+// The caller delivers the fence, so it awaits an acknowledgement until its done, and answers it done
+// while seq's frame holds no done or nak, with nothing else of the session awaiting an
+// acknowledgement. So while seq's message awaits one, the consumer holds at most one message for an
+// acknowledgement only once it processed the fence's done, and the wait ends then, with the ack
+// floor short of seq. A relay that acknowledged seq's message itself as it sent seq's frame did so
+// before it sent the fence's, which comes after it in stream order, and on the connection it
+// acknowledges the fence on at its done (sessionRelays.onReply), so the server processed that
+// acknowledgement first: the wait ends with the ack floor at seq or past it, which fails at once,
+// not at the shared give-up.
+func requireUnsettledBefore(t *testing.T, consumers *bus.SessionConsumers, sessionID string, seq, fenceSeq uint64) {
+	t.Helper()
+	info := testwait.Until(t, fmt.Sprintf("the consumer of %s to hold at most one message for an acknowledgement, as it does once it processed the done of the frame of %d", sessionID, fenceSeq), func() (*jetstream.ConsumerInfo, bool) {
+		info, err := consumers.Info(testwait.Context(t), sessionID)
+		if errors.Is(err, bus.ErrSessionConsumerNotFound) {
+			return nil, false
+		}
+		if err != nil {
+			t.Fatalf("read the consumer of %s: %v", sessionID, err)
+		}
+		return info, info.NumAckPending <= 1
+	})
+	if info.AckFloor.Stream >= seq {
+		t.Fatalf("the relay acknowledged the message of %d before the session answered its frame anything that settles it: once the consumer of %s processed the done of the frame after it (%d), %d messages await an acknowledgement and the ack floor is %d, want the message of %d still awaiting one",
+			seq, sessionID, fenceSeq, info.NumAckPending, info.AckFloor.Stream, seq)
+	}
+}
+
 // requireSettledBeforeFence requires standIn's answer to sessionID's frame of seq, given before the
 // call, to have settled its message, behind a fence of its own (requireSettledBefore): a message
 // stored on the session's agent subject, which every consumer of the session captures
