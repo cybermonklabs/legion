@@ -557,8 +557,9 @@ func (r *SessionRegistry) unlockAndNotify() {
 	r.notifyChanged(changed...)
 }
 
-// OpenSessionRegistry opens the session bucket on conn, creating or raising it to the registry's
-// copies (bus.EnsureKeyValue) for as long as ctx lasts, and starts its cache.
+// OpenSessionRegistry opens the existing session bucket on conn, raises its copies to the
+// registry's (bus.EnsureKeyValue) within ctx, and starts its cache. A missing bucket is
+// bus.ErrBucketMissing.
 func OpenSessionRegistry(ctx context.Context, conn *nats.Conn, options ...SessionRegistryOption) (*SessionRegistry, error) {
 	opts := sessionRegistryOpts{replicas: 1, ttl: BucketMaxAge, liveWindow: LiveWindow, goneHorizon: GoneHorizon, lastSeenRetention: LastSeenMemory, requestWait: sessionBucketRequestWait, now: time.Now}
 	for _, o := range options {

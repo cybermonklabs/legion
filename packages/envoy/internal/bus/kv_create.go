@@ -1,5 +1,6 @@
-// The create of a KV bucket's stream, nats.go's CreateKeyValue made one request at a time, beside
-// EnsureKeyValue, which creates every bucket a start finds missing through it.
+// This file implements KV bucket stream creation, nats.go's CreateKeyValue made one request at a
+// time, beside EnsureKeyValue. EnsureKeyValue opens copied buckets and creates a missing bucket
+// only when it is not copied or the connection belongs to a test fixture.
 
 package bus
 
