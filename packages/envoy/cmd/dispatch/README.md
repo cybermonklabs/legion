@@ -2013,7 +2013,6 @@ pgvector on PostgreSQL 18 with `pg_textsearch` 1.5.1 preloaded, whose `vector` a
 The migrations also need `btree_gin`, a contrib extension that PostgreSQL includes.
 A migration creates each of the three extensions.
 `pg_textsearch` provides the BM25 index access method that search's keyword half will rank by.
-The indexes ship in a later release.
 A server that does not load it in `shared_preload_libraries` fails that migration, and the boot says so (`explainMigrateError`).
 On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
 The script refuses a `dispatch-pg` on any other image or major and prints the commands that dump that container's databases and restore them into a new container on the pinned image.
