@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -32,8 +33,10 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// errNotBuilt is what each call answers until the processor is built.
-var errNotBuilt = errors.New("intake processor: not built")
+// DrainLimit is the processor's drain limit, which the program passes to serviceboot.Run (R19):
+// the durables' acknowledgement wait, after which a delivery the processor has not acknowledged
+// comes back to its durable anyway.
+const DrainLimit = 30 * time.Second
 
 // Publisher publishes an envelope on each of its topics, keyed on its publication id, as the
 // listener's publish path does (ghrename.Publishing over bus.Client): published is called for each
@@ -128,6 +131,9 @@ type Config struct {
 	MentionTrigger string
 	// Verify is the listener's ENVOY_CI_VERIFY: a settlement waits for a read of its head.
 	Verify bool
+	// MergeWindowApp is the listener's ENVOY_MERGE_WINDOW_APP_ID, the App whose merge-window runs the
+	// fold marks as the merge window's own (cistore.WithMergeWindowApp); empty marks no run.
+	MergeWindowApp string
 	// Clock is the clock each copy's age, each wait before a step's next try, the fold's waits and
 	// its summary loop, each held record's next try and each object's age are read on.
 	Clock clock.Clock
@@ -167,6 +173,12 @@ type Processor struct {
 	reclaimMu     sync.Mutex
 	firstListed   map[string]time.Time
 	pendingListed map[string]time.Time
+
+	// draining is closed by Drain, which stops the pulls of Run; started is closed once Run has
+	// opened the fold and started its pulls, and done once Run has returned.
+	drainOnce               sync.Once
+	draining, started, done chan struct{}
+	running                 atomic.Bool
 }
 
 // buckets are the key-value buckets the processor opens on its one client.
@@ -246,6 +258,9 @@ func New(config Config) (*Processor, error) {
 		heldFull:      map[delivery.Route]int{},
 		firstListed:   map[string]time.Time{},
 		pendingListed: map[string]time.Time{},
+		draining:      make(chan struct{}),
+		started:       make(chan struct{}),
+		done:          make(chan struct{}),
 	}
 	if err := p.openHeld(); err != nil {
 		return nil, err
@@ -260,12 +275,16 @@ func New(config Config) (*Processor, error) {
 }
 
 // Run hosts the fold on envoy_ci_state and its summary loop, and takes the stored deliveries of
-// both durables and processes each, until ctx ends. It returns once its pulls, the deliveries in
-// hand and the summary loop have stopped; a delivery in hand when ctx ends is not acknowledged, so
-// its durable gives it again after its acknowledgement wait.
+// both durables and processes each, until ctx ends or Drain stops it. An end of ctx is a kill: it
+// returns once its pulls, the deliveries in hand and the summary loop have stopped, and a delivery
+// in hand is not acknowledged, so its durable gives it again after its acknowledgement wait. Drain
+// stops the pulls alone, and Run returns once each delivery in hand is processed to its end.
 func (p *Processor) Run(ctx context.Context) error {
+	p.running.Store(true)
+	defer close(p.done)
 	fold, err := cistore.Open(ctx, p.config.Bus.Connection(), p.config.Logger,
-		cistore.WithKeyValue(p.buckets.ciState), cistore.WithVerify(p.config.Verify), cistore.WithClock(p.config.Clock))
+		cistore.WithKeyValue(p.buckets.ciState), cistore.WithVerify(p.config.Verify), cistore.WithClock(p.config.Clock),
+		cistore.WithMergeWindowApp(p.config.MergeWindowApp))
 	if err != nil {
 		return fmt.Errorf("intake processor: host the CI fold on %s: %w", bus.CIStateBucket, err)
 	}
@@ -274,34 +293,62 @@ func (p *Processor) Run(ctx context.Context) error {
 	if p.config.CI != nil {
 		ci = p.config.CI
 	}
-	summary := cistore.StartSummaryLoop(ctx, fold, settlements{ctx: ctx, publisher: p.config.Publisher}, SummaryDebounce, SummaryTick, p.legacyHeld, p.config.Logger)
+	// pulling ends at Drain or at ctx's end: the pulls of the three durables, the held records'
+	// timer, which gives up its lease as it returns, and the reclaim. ctx alone ends the handling
+	// of a delivery or a pending copy in hand, and settling ends once that handling has.
+	pulling, stopPulls := context.WithCancel(ctx)
+	defer stopPulls()
+	go func() {
+		select {
+		case <-p.draining:
+			stopPulls()
+		case <-pulling.Done():
+		}
+	}()
+	settling, stopSettling := context.WithCancel(ctx)
+	defer stopSettling()
+	summary := cistore.StartSummaryLoop(settling, fold, settlements{ctx: settling, publisher: p.config.Publisher}, SummaryDebounce, SummaryTick, p.legacyHeld, p.config.Logger)
 	var pulls, handling sync.WaitGroup
-	pulls.Add(1)
-	go func() {
-		defer pulls.Done()
-		_ = p.heldTimer.Run(ctx)
-	}()
-	pulls.Add(1)
-	go func() {
-		defer pulls.Done()
-		p.runReclaim(ctx)
-	}()
-	pulls.Add(1)
-	go func() {
-		defer pulls.Done()
-		p.lane.Run(ctx)
-	}()
+	pulls.Go(func() { _ = p.heldTimer.Run(pulling) })
+	pulls.Go(func() { p.runReclaim(pulling) })
+	pulls.Go(func() { p.lane.Run(pulling, ctx) })
 	for _, route := range delivery.Routes() {
-		pulls.Add(1)
-		go func() {
-			defer pulls.Done()
-			p.pull(ctx, route, ci, &handling)
-		}()
+		pulls.Go(func() { p.pull(pulling, ctx, route, ci, &handling) })
 	}
+	close(p.started)
 	pulls.Wait()
 	handling.Wait()
+	stopSettling()
 	<-summary
 	return nil
+}
+
+// Started is closed once Run has opened the fold and started its pulls.
+func (p *Processor) Started() <-chan struct{} { return p.started }
+
+// Drain stops the processor as the program's first signal does (R19): Run stops pulling from the
+// durables envoy-intake-github, envoy-intake-slack and envoy-intake-ci-pending, processes each
+// delivery and pending copy in hand to its acknowledgement, stops the summary loop and the fold's
+// watch, and the held records' timer gives up its lease; then the processor's NATS client drains.
+// It returns once all of that is done, or with ctx's error once ctx ends first, when the program
+// exits with no further wait.
+func (p *Processor) Drain(ctx context.Context) error {
+	p.drainOnce.Do(func() { close(p.draining) })
+	if p.running.Load() {
+		select {
+		case <-p.done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	limit := DrainLimit
+	if deadline, ok := ctx.Deadline(); ok {
+		limit = time.Until(deadline)
+	}
+	if limit <= 0 {
+		return context.DeadlineExceeded
+	}
+	return p.config.Bus.Drain(limit)
 }
 
 // settlements is the summary loop's publisher (cistore.Publisher) over the processor's one

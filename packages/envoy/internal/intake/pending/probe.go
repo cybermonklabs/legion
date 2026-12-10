@@ -21,12 +21,13 @@ import (
 const maxPullBackoff = time.Minute
 
 // Run pulls the pending durable envoy-intake-ci-pending until ctx ends: one copy at a time, in the
-// order the stream stored them, each published and acknowledged before the next is taken (take).
-// A pull that finds the durable gone marks it absent, so no more copies are made, and binds it
-// again after a backoff.
-func (l *Lane) Run(ctx context.Context) {
+// order the stream stored them, each published and acknowledged under work before the next is
+// taken (take), so a copy taken before ctx ended is processed to its end unless work ends too. A
+// pull that finds the durable gone marks it absent, so no more copies are made, and binds it again
+// after a backoff.
+func (l *Lane) Run(ctx, work context.Context) {
 	for failures := 1; ctx.Err() == nil; failures++ {
-		err := l.pull(ctx)
+		err := l.pull(ctx, work)
 		if ctx.Err() != nil {
 			return
 		}
@@ -50,8 +51,9 @@ func (l *Lane) absent() {
 	}
 }
 
-// pull binds the pending durable and takes its copies until ctx ends or a pull fails.
-func (l *Lane) pull(ctx context.Context) error {
+// pull binds the pending durable and takes its copies until ctx ends or a pull fails, each copy
+// it took under work.
+func (l *Lane) pull(ctx, work context.Context) error {
 	js := l.config.Bus.JS()
 	info, err := js.ConsumerInfo(bus.IntakeCIPendingStream, bus.IntakeCIPendingDurable, nats.Context(ctx))
 	if err != nil {
@@ -72,7 +74,7 @@ func (l *Lane) pull(ctx context.Context) error {
 		msgs, err := sub.Fetch(1, nats.Context(waiting))
 		cancel()
 		for _, msg := range msgs {
-			if err := l.take(ctx, msg, ackWait); err != nil {
+			if err := l.take(work, msg, ackWait); err != nil {
 				return err
 			}
 		}

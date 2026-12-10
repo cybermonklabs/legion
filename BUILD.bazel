@@ -795,6 +795,7 @@ filegroup(
         "//packages/envoy/cmd/github-native-cost:all_files",
         "//packages/envoy/cmd/intake-hooks:all_files",
         "//packages/envoy/cmd/intake-hooks/internal/hookstest:all_files",
+        "//packages/envoy/cmd/intake-processor:all_files",
         "//packages/envoy/cmd/intake-receiver:all_files",
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/cmd/mcp:all_files",

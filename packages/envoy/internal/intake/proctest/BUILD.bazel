@@ -8,6 +8,7 @@ go_library(
         "cluster.go",
         "raft.go",
         "rig.go",
+        "settings.go",
         "wire.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/intake/proctest",
@@ -15,6 +16,7 @@ go_library(
     deps = select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/cipherclient",
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/ghrename",
@@ -35,6 +37,7 @@ go_library(
         ],
         "@rules_go//go/platform:android": [
             "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/cipherclient",
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/ghrename",
@@ -55,6 +58,7 @@ go_library(
         ],
         "@rules_go//go/platform:darwin": [
             "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/cipherclient",
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/ghrename",
@@ -75,6 +79,7 @@ go_library(
         ],
         "@rules_go//go/platform:dragonfly": [
             "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/cipherclient",
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/ghrename",
@@ -95,6 +100,7 @@ go_library(
         ],
         "@rules_go//go/platform:freebsd": [
             "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/cipherclient",
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/ghrename",
@@ -115,6 +121,7 @@ go_library(
         ],
         "@rules_go//go/platform:illumos": [
             "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/cipherclient",
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/ghrename",
@@ -135,6 +142,7 @@ go_library(
         ],
         "@rules_go//go/platform:ios": [
             "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/cipherclient",
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/ghrename",
@@ -155,6 +163,7 @@ go_library(
         ],
         "@rules_go//go/platform:linux": [
             "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/cipherclient",
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/ghrename",
@@ -175,6 +184,7 @@ go_library(
         ],
         "@rules_go//go/platform:netbsd": [
             "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/cipherclient",
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/ghrename",
@@ -195,6 +205,7 @@ go_library(
         ],
         "@rules_go//go/platform:openbsd": [
             "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/cipherclient",
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/ghrename",
@@ -215,6 +226,7 @@ go_library(
         ],
         "@rules_go//go/platform:solaris": [
             "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/cipherclient",
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/ghrename",

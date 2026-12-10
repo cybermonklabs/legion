@@ -399,8 +399,9 @@ func WithInboxPrefix(prefix string) DialOption {
 
 // WithRemoteNATSAuthorization supplies a trusted service's authorization to reach
 // its configured NATS servers. It is the typed counterpart of the environment
-// opt-in for Dial only; URL and credential checks remain unchanged. Never derive
-// this decision from request input. Without it, Dial keeps the environment policy.
+// opt-in, which Dial, Connect and ConnectOwningStream honour; URL and credential
+// checks remain unchanged. Never derive this decision from request input. Without
+// it, each keeps the environment policy.
 func WithRemoteNATSAuthorization(authorized bool) DialOption {
 	return func(o *connectOpts) { o.remoteNATSAuthorized = authorized }
 }
@@ -1070,8 +1071,10 @@ func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client,
 	if err != nil {
 		return nil, err
 	}
-	if err := refuseRemoteNATS(configured, opts.environment); err != nil {
-		return nil, err
+	if !opts.remoteNATSAuthorized {
+		if err := refuseRemoteNATS(configured, opts.environment); err != nil {
+			return nil, err
+		}
 	}
 	credential, err := credential(opts.environment)
 	if err != nil {

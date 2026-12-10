@@ -46,12 +46,13 @@ const (
 var errMalformed = errors.New("malformed")
 
 // pull takes route's stored deliveries through its durable until ctx ends, and hands each to a
-// handling of its own, which records into ci, so a delivery whose step waits to be tried again
-// holds no other delivery up; the durable's own bound of unacknowledged deliveries bounds how many
-// it holds. A pull that fails is bound again after a backoff.
-func (p *Processor) pull(ctx context.Context, route delivery.Route, ci CIRecorder, handling *sync.WaitGroup) {
+// handling of its own under work, which records into ci, so a delivery whose step waits to be
+// tried again holds no other delivery up, and a delivery taken before ctx ended is processed to
+// its end unless work ends too; the durable's own bound of unacknowledged deliveries bounds how
+// many it holds. A pull that fails is bound again after a backoff.
+func (p *Processor) pull(ctx, work context.Context, route delivery.Route, ci CIRecorder, handling *sync.WaitGroup) {
 	for failures := 1; ctx.Err() == nil; failures++ {
-		err := p.pullFrom(ctx, route, ci, handling)
+		err := p.pullFrom(ctx, work, route, ci, handling)
 		if ctx.Err() != nil {
 			return
 		}
@@ -67,7 +68,7 @@ func (p *Processor) pull(ctx context.Context, route delivery.Route, ci CIRecorde
 
 // pullFrom binds route's durable and pulls from it until ctx ends or a pull fails. It asks for as
 // many deliveries as it has room to hold, up to the durable's bound of unacknowledged deliveries.
-func (p *Processor) pullFrom(ctx context.Context, route delivery.Route, ci CIRecorder, handling *sync.WaitGroup) error {
+func (p *Processor) pullFrom(ctx, work context.Context, route delivery.Route, ci CIRecorder, handling *sync.WaitGroup) error {
 	js := p.config.Bus.JS()
 	durable := delivery.Durable(route)
 	info, err := js.ConsumerInfo(bus.IntakeDeliveriesStream, durable, nats.Context(ctx))
@@ -109,7 +110,7 @@ func (p *Processor) pullFrom(ctx context.Context, route delivery.Route, ci CIRec
 			go func() {
 				defer handling.Done()
 				defer func() { <-slots }()
-				p.handle(ctx, route, msg, ci, ackWait)
+				p.handle(work, route, msg, ci, ackWait)
 			}()
 		}
 		switch {

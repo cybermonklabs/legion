@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/stretchr/testify/require"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -119,10 +120,12 @@ func (r *heldRig) errorLines() []map[string]any {
 // between the two; a copy of a held delivery; a try refused again, whose backoff grows to at most
 // an hour; the cause repaired, so the next due try publishes and deletes the record with its
 // object; the timer's lease holder dying; the held bucket full, which leaves the delivery
-// unacknowledged, logged at ERROR once and counted, and its freeing; and the route's bound of
-// unacknowledged deliveries filled with such deliveries, which stops the route and drops nothing.
-// Each row runs a receiver and processors on a real NATS server, on the stores of the declaration
-// on an account of its own (proctest.Rig), the processors' timers on fake clocks.
+// unacknowledged, logged at ERROR once and counted, and its freeing; the route's bound of
+// unacknowledged deliveries filled with such deliveries, which stops the route and drops nothing;
+// and more records due than the timer's workers start, whose rest wait in due order, none dropped
+// or deleted while its tries still fail, the gauge at the oldest waiting record's lag. Each row
+// runs a receiver and processors, or the held records' timer, on a real NATS server, on the
+// stores of the declaration on an account of its own (proctest.Rig), the timers on fake clocks.
 func TestTheHeldRecordStateTable(t *testing.T) {
 	t.Parallel()
 
@@ -308,5 +311,79 @@ func TestTheHeldRecordStateTable(t *testing.T) {
 		require.Equal(t, uint64(3), rig.Stored(t), "the stopped route dropped a delivery")
 		rig.freeHeldBucket(t)
 		rig.awaitHeld(t, 3)
+	})
+
+	t.Run("more records due than the workers start: the rest wait in due order, none dropped or deleted, the lag reported", func(t *testing.T) {
+		t.Parallel()
+		rig := newHeldRig(t)
+		base := time.Date(2026, 12, 10, 15, 0, 0, 0, time.UTC)
+		clk := clocktest.New(base)
+		store := openHeld(t, rig.Rig, clk)
+		// Three records more than a route's workers, each due a second after the one before.
+		ids := make([]string, held.ConcurrentTriesPerRoute+3)
+		due := func(i int) time.Time { return base.Add(time.Duration(i+1) * time.Second) }
+		for i := range ids {
+			ids[i] = fmt.Sprintf("more-due-%02d", i)
+			_, err := store.Hold(t.Context(), delivery.Delivery{Route: delivery.GitHub, SenderID: ids[i]}, "refused")
+			require.NoError(t, err)
+			require.NoError(t, store.SetNextTry(t.Context(), delivery.GitHub, ids[i], due(i)))
+		}
+		// Each try fails, its worker held 9 seconds (slowPublisher).
+		pub := newSlowPublisher(clk, func(string) bool { return false })
+		timer, registry := timerWithMetrics(t, rig.Rig, store, clk, pub.publish)
+		every := due(len(ids) - 1)
+		clk.Set(every)
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- timer.Run(ctx) }()
+		defer func() {
+			cancel()
+			require.NoError(t, testwait.Receive(t, "the timer stopped", done))
+		}()
+
+		clk.AwaitArmedCountAt(t, "every worker holding the oldest due records' tries", every.Add(9*time.Second), held.ConcurrentTriesPerRoute)
+		waiting := testwait.Until(t, "the records the workers did not start waiting", func() ([]string, bool) {
+			var waiting []string
+			for _, r := range timer.Waiting(delivery.GitHub) {
+				waiting = append(waiting, r.Delivery.SenderID)
+			}
+			return waiting, len(waiting) == 3
+		})
+		require.Equal(t, ids[held.ConcurrentTriesPerRoute:], waiting, "the records waiting are other than the newest due, in due order")
+		for _, id := range ids[:held.ConcurrentTriesPerRoute] {
+			_, started := pub.started(id)
+			require.True(t, started, "the older due record %s waits while a newer one runs", id)
+		}
+		wantLag := int64(every.Sub(due(held.ConcurrentTriesPerRoute)) / time.Second)
+		testwait.Until(t, "the lag of the oldest waiting record", func() (int64, bool) {
+			lag := intaketest.Count(registry, held.RetryLagMetric, map[string]string{"route": string(delivery.GitHub)})
+			return lag, lag == wantLag
+		})
+		require.Len(t, rig.HeldKeys(t), len(ids), "a record left the held bucket while its tries failed")
+
+		// The workers come free: the waiting records start in due order, and every record whose
+		// tries still fail stays held.
+		clk.Set(every.Add(9 * time.Second))
+		clk.AwaitArmedCountAt(t, "the waiting records' tries", every.Add(18*time.Second), 3)
+		var order []string
+		for _, line := range intaketest.LinesOf(t, rig.Logs, "intake held try") {
+			if id, _ := line["delivery"].(string); slices.Contains(ids[held.ConcurrentTriesPerRoute:], id) && !slices.Contains(order, id) {
+				order = append(order, id)
+			}
+		}
+		require.Equal(t, ids[held.ConcurrentTriesPerRoute:], order, "the waiting records started out of due order")
+		require.Len(t, rig.HeldKeys(t), len(ids), "a record left the held bucket while its tries failed")
+		testwait.Until(t, "each record of the first wave tried once and kept", func() (map[string]int, bool) {
+			tries := map[string]int{}
+			for _, record := range rig.records(t) {
+				tries[record.Delivery.SenderID] = record.Tries
+			}
+			for _, id := range ids[:held.ConcurrentTriesPerRoute] {
+				if tries[id] != 1 {
+					return tries, false
+				}
+			}
+			return tries, len(tries) == len(ids)
+		})
 	})
 }

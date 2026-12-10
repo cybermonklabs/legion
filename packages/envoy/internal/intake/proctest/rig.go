@@ -107,6 +107,10 @@ type ProcessorSetup struct {
 	// Fold has the processor record its CI observations into the fold it hosts on envoy_ci_state,
 	// as in production, rather than into the rig's CI.
 	Fold bool
+	// Verify and MergeWindowApp are the listener's ENVOY_CI_VERIFY and ENVOY_MERGE_WINDOW_APP_ID,
+	// which the fold the processor hosts takes (processor.Config).
+	Verify         bool
+	MergeWindowApp string
 	// URL routes this processor through a wire proxy; the rig's URL where empty.
 	URL string
 	// Clock is the processor's clock; the wall clock where nil.
@@ -166,15 +170,17 @@ func (r *Rig) NewProcessor(t *testing.T, setup ProcessorSetup) *Processor {
 	}
 	registry := metrics.New()
 	running, err := processor.New(processor.Config{
-		Bus:         client,
-		Publisher:   publisher,
-		CIPublisher: ciPublisher,
-		CI:          ci,
-		Hooks:       HookList(),
-		Holder:      holder,
-		Clock:       setup.Clock,
-		Logger:      logger,
-		Metrics:     registry,
+		Bus:            client,
+		Publisher:      publisher,
+		CIPublisher:    ciPublisher,
+		CI:             ci,
+		Hooks:          HookList(),
+		Holder:         holder,
+		Verify:         setup.Verify,
+		MergeWindowApp: setup.MergeWindowApp,
+		Clock:          setup.Clock,
+		Logger:         logger,
+		Metrics:        registry,
 	})
 	if err != nil {
 		t.Fatalf("start the processor %s: %v", holder, err)
