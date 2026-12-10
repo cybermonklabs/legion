@@ -287,6 +287,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `src/tests/block-schema.test.ts` drives a fixture schema through parsing, editing, JSON, Yjs, Markdown and the DOM copy rules, including zero defaults and refused values.
     Its written-value corpus is `packages/contracts/fixtures/minutes-attribute-values.json`, shared with Go's behavior tests.
 
+82. `src/lib.ts` installs `cellLineWidthsPlugin` from `./cell-line-widths-plugin`, with a comment naming `./cell-line-widths.ts`: a hidden box at the end of each table cell holds the cell's one-line width for the host's table rules, written into the box's own DOM, so no transaction redraws the view.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

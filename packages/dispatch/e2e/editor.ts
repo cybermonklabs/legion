@@ -14,7 +14,7 @@ import type { Ask } from "../web/src/api/types";
 import type { DocumentCounts } from "../web/src/features/doc/document-counters";
 
 import { createIssue, createProject, getArtifactBlocks, getArtifactText, getIssue } from "./api";
-import { settledState } from "./settled";
+import { clickWithRendererDiagnosis, settledState } from "./settled";
 import { asUser } from "./users";
 
 export function documentEditor(page: Page): Locator {
@@ -73,7 +73,10 @@ export async function openSpecAndAwaitHeadingIds(
  *  answers the list, which its text box narrows: its options are the document's versions and
  *  its current text. */
 export async function openVersions(page: Page): Promise<Locator> {
-  await page.getByRole("button", { name: /^Version(?: |$)/ }).click();
+  await clickWithRendererDiagnosis(
+    "the document's Version control",
+    page.getByRole("button", { name: /^Version(?: |$)/ })
+  );
   return page.getByRole("listbox", { name: "Version options" });
 }
 
@@ -313,7 +316,10 @@ export async function setSheet(page: Page, project: string, open: boolean): Prom
   ]);
   if (shown !== (open ? "open" : "shut")) {
     if (open) {
-      await page.getByRole("button", { name: /Open review panel/ }).click();
+      await clickWithRendererDiagnosis(
+        "the margin's review panel control",
+        page.getByRole("button", { name: /Open review panel/ })
+      );
     } else {
       await page.mouse.click(1, 1);
     }

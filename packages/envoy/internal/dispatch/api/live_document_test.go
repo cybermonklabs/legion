@@ -98,7 +98,7 @@ func newDocumentViewRig(t *testing.T, rereads *clocktest.Fake) *documentViewRig 
 	testcleanup.Add(t, httpServer.Close)
 	return &documentViewRig{
 		handler: handler, database: database, documents: documents, served: served,
-		url:   "ws" + strings.TrimPrefix(httpServer.URL, "http") + liveSocketPattern,
+		url:   "ws" + strings.TrimPrefix(httpServer.URL, "http") + liveSocketPattern + "?" + contracts.LiveSocketWebBuildParam + "=dev",
 		reads: reads, listener: listener, listening: listening,
 	}
 }

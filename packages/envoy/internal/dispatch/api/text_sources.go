@@ -8,6 +8,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -18,7 +19,7 @@ import (
 // A text-keyed slot can fill several documents' trees. Each has its own live sources and only
 // those sources, never the display cache, decide which IDs and marks go on the answer.
 type currentTextField struct {
-	field      *model.CurrentTextTree
+	field      *displaymodel.CurrentTextTree
 	artifactID string
 	live       docs.TextSources
 }
@@ -27,14 +28,14 @@ type currentTextField struct {
 // of artifactID. The tree carries anchor marks only where marks, which is a request that sent
 // `Dispatch-Marks: 1` (wantsAnchorMarks); every other tree takes only the top-level IDs, which the
 // JSON stamp writes into the tree's bytes (currentTextField.stamp).
-func (r *displayTreeReader) currentText(field *model.CurrentTextTree, artifactID, markdown string, live docs.TextSources, marks bool) {
+func (r *displayTreeReader) currentText(field *displaymodel.CurrentTextTree, artifactID, markdown string, live docs.TextSources, marks bool) {
 	if r == nil || markdown == "" {
 		return
 	}
 	if _, atCut := asof.CutFrom(r.ctx); atCut || live.WrittenIDsOnly {
 		// At a cut the tree is historical. The unloadable-history fallback already logged the
 		// absence of proof and can keep only the IDs the Markdown itself writes.
-		r.textInto(func(tree json.RawMessage) { *field = model.CurrentTextTree(tree) }, markdown)
+		r.textInto(func(tree json.RawMessage) { *field = displaymodel.CurrentTextTree(tree) }, markdown)
 		return
 	}
 	if !marks {
@@ -163,7 +164,7 @@ func (r *displayTreeReader) resolveCurrentTextSources() {
 	}
 }
 
-func (c currentTextField) stamp(tree json.RawMessage, sources pmdoc.DisplaySources, marks map[textAnchorKey]textAnchorRecord) model.CurrentTextTree {
+func (c currentTextField) stamp(tree json.RawMessage, sources pmdoc.DisplaySources, marks map[textAnchorKey]textAnchorRecord) displaymodel.CurrentTextTree {
 	warn := func(message string, args ...any) {
 		slog.Warn("dispatch: "+message, append(args, "artifact", c.artifactID)...)
 	}
@@ -196,22 +197,22 @@ func (c currentTextField) stamp(tree json.RawMessage, sources pmdoc.DisplaySourc
 		// With no mark to draw, only top-level IDs change, and the JSON stamp writes them into
 		// the tree's bytes without decoding the tree. It declines a tree it cannot copy exactly.
 		if stamped, ok := pmdoc.StampTopLevelBlockIDsJSON(tree, sources, c.live.TopLevel, warn); ok {
-			return model.CurrentTextTree(stamped)
+			return displaymodel.CurrentTextTree(stamped)
 		}
 	}
 	var served pmdoc.Node
 	if err := pmdoc.UnmarshalServedTree(tree, &served); err != nil {
 		slog.Warn("dispatch: decode current display tree failed", "artifact", c.artifactID, "error", err)
-		return model.CurrentTextTree(tree)
+		return displaymodel.CurrentTextTree(tree)
 	}
 	pmdoc.StampTopLevelBlockIDs(&served, sources, c.live.TopLevel, warn)
 	pmdoc.StampAnchorMarks(&served, sources, c.live.TopLevel, anchors, warn)
 	encoded, err := pmdoc.MarshalServedTree(&served)
 	if err != nil {
 		slog.Warn("dispatch: encode current display tree failed", "artifact", c.artifactID, "error", err)
-		return model.CurrentTextTree(tree)
+		return displaymodel.CurrentTextTree(tree)
 	}
-	return model.CurrentTextTree(encoded)
+	return displaymodel.CurrentTextTree(encoded)
 }
 
 type textAnchorKey struct {

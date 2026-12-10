@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -551,11 +552,11 @@ func openAPISchemaChild(document, schema map[string]any, step string) map[string
 	return nil
 }
 
-// displayTreeSchema is what model.DisplayTree tells the emitter its bytes are, which is the
+// displayTreeSchema is what displaymodel.DisplayTree tells the emitter its bytes are, which is the
 // schema every tree field of the document carries.
 func displayTreeSchema(t *testing.T) map[string]any {
 	t.Helper()
-	raw, err := model.DisplayTree{}.JSONSchemaBytes()
+	raw, err := displaymodel.DisplayTree{}.JSONSchemaBytes()
 	if err != nil {
 		t.Fatalf("the display tree's own schema: %v", err)
 	}
@@ -679,7 +680,7 @@ func TestASearchHitCarriesTheTreeOfItsSnippet(t *testing.T) {
 	createInteractionIssue(t, handler, "SNIP", "Astrolabe", "The **astrolabe** measures altitude.")
 	const target = "/api/v1/search?q=astrolabe"
 
-	var bare model.SearchResponse
+	var bare displaymodel.SearchResponse
 	if err := json.Unmarshal(treesRequest(t, handler, target, false).Body.Bytes(), &bare); err != nil {
 		t.Fatalf("decode the search answer: %v", err)
 	}
@@ -692,7 +693,7 @@ func TestASearchHitCarriesTheTreeOfItsSnippet(t *testing.T) {
 		}
 	}
 
-	var marked model.SearchResponse
+	var marked displaymodel.SearchResponse
 	if err := json.Unmarshal(treesRequest(t, handler, target, true).Body.Bytes(), &marked); err != nil {
 		t.Fatalf("decode the search answer: %v", err)
 	}
