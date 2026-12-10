@@ -1,7 +1,9 @@
-// The one way the suite starts a script that runs one Oh My Pi session in an OS process of its own
-// and prints one JSON report, and reads that report: `test/session-pod-report.ts` and
-// `test/relay-session-report.ts` start theirs through it. The script runs under the preload that
-// supplies the host package the extension imports (`scripts/role-takeover/host-stub.ts`).
+// The one way the suite starts a script in an OS process of its own that prints one JSON report,
+// and reads that report: `test/session-pod-report.ts` and `test/relay-session-report.ts` start
+// theirs through it, each a script that runs one Oh My Pi session, and so does
+// `test/lazy-schema-checks.ts`, for `test/lazy-schemas-at-import.ts`, which imports one plugin
+// entry. The script runs under the preload that supplies the host modules a plugin entry imports
+// (`scripts/role-takeover/host-stub.ts`).
 import { join } from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { settled } from "@legion/test-fixtures/wait";

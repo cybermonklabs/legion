@@ -5,7 +5,7 @@
  * (`ENVOY_SESSION_ROLE_SESSION`).
  *
  * Run it as `bun --preload <dir>/host-stub.ts session-pod-process.ts <session id> [spawn]`: the
- * preload (`scripts/role-takeover/host-stub.ts`) supplies the host package the extension imports.
+ * preload (`scripts/role-takeover/host-stub.ts`) supplies the host modules the extension imports.
  * It loads the real `extensions/envoy.ts` with the environment the process started with, hands it
  * the suite's stand-in host (`createStandInHost`), a NATS connection that takes every subscription
  * and delivers nothing, and a listener in `globalThis.fetch` that accepts every registration and

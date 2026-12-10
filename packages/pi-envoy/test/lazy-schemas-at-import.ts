@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
  * lazy-schemas-at-import.ts — imports one plugin entry in an OS process of its own and prints the
- * name of each lazy schema the import built (`@legion/contracts/lazy-schema`), for the start rows
+ * name of each lazy schema the import built (`@legion/contracts/lazy-schema`), for the import rows
  * of `extensions/lazy-schemas-at-start.test.ts` and of pi-legion's `extensions/legion.test.ts`.
  * A `bun test` process has imported every module long before such a row runs, and Bun evaluates a
  * module once per process, so only a process of its own shows what a plugin's load builds.

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
-import { lazySchema, lazySchemasBuilt, watchLazySchemaUses } from "./lazy-schema";
+import { lazyList, lazySchema, lazySchemasBuilt, watchLazySchemaUses } from "./lazy-schema";
 
 // `lazySchemasBuilt` is the whole process's record, and `bun test` runs every file of the package
 // in one process, so each row names its schemas uniquely and reads what its own steps added.
@@ -182,5 +182,49 @@ describe("lazySchema", () => {
     expect(z.toJSONSchema(fieldDescribed)).toEqual(
       z.toJSONSchema(z.object({ x: z.number().describe("across") }))
     );
+  });
+});
+
+describe("lazyList", () => {
+  test("builds its list once at the first read, and reads as the native list it builds", () => {
+    const specs = () =>
+      [
+        { name: "first", count: 1 },
+        { name: "second", count: 2 },
+      ] as const;
+    const native = specs();
+    let builds = 0;
+    const list = lazyList("LazyListOfSpecs", () => {
+      builds += 1;
+      return specs();
+    });
+
+    // Array.isArray asks the Proxy's target, which is an array, and reaches no trap.
+    expect(builtDuring(() => expect(Array.isArray(list)).toBe(true))).toEqual([]);
+    expect(builds).toBe(0);
+
+    const serialized = builtDuring(() => {
+      expect(JSON.stringify(list)).toBe(JSON.stringify(native));
+    });
+    expect(serialized).toEqual(["LazyListOfSpecs"]);
+    expect(JSON.stringify(list)).toBe('[{"name":"first","count":1},{"name":"second","count":2}]');
+    expect(Object.prototype.toString.call(list)).toBe("[object Array]");
+    expect(list.length).toBe(2);
+    const head: unknown[] = ["head"];
+    expect(head.concat(list)).toEqual(["head", ...native]);
+    expect(head.concat(list)).toHaveLength(3);
+    expect([...list]).toEqual([...native]);
+    expect(list.map((spec) => spec.name)).toEqual(["first", "second"]);
+    expect(Array.isArray(list.map((spec) => spec.count))).toBe(true);
+    expect(Object.keys(list)).toEqual(["0", "1"]);
+    expect(Object.entries(list)).toEqual(Object.entries(native));
+
+    const length = Object.getOwnPropertyDescriptor(list, "length");
+    expect(length).toEqual({ value: 2, writable: true, enumerable: false, configurable: false });
+    expect(length).toEqual(Object.getOwnPropertyDescriptor(native, "length"));
+    expect(Object.getOwnPropertyDescriptor(list, "0")).toEqual(
+      Object.getOwnPropertyDescriptor(native, "0")
+    );
+    expect(builds).toBe(1);
   });
 });

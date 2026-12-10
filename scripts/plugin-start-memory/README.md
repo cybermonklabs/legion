@@ -29,7 +29,9 @@ Set `TMPDIR` to the scratch directory to use.
 ## What a start measures
 
 Each start runs one `omp`, and `probe.ts`, an Oh My Pi extension, is the last extension it loads.
-25 000 ms after the spawn the probe runs a full garbage collection (`Bun.gc(true)`), then reads `/proc/self/smaps` and `heapStats()` of `bun:jsc`, and writes one reading as JSON:
+25 000 ms after the spawn the probe runs a full garbage collection (`Bun.gc(true)`), then reads `heapStats()` of `bun:jsc`, then `/proc/self/smaps`, and writes one reading as JSON.
+It reads the heap's figures first, so they leave out the smaps text and the lines it splits that text into.
+The reading holds:
 
 - `anonKiB`: the sum of every mapping's `Anonymous:` line, the memory the process holds that no file backs.
   This is the number `combine` and `attribute` compare.
@@ -41,9 +43,10 @@ Each start runs one `omp`, and `probe.ts`, an Oh My Pi extension, is the last ex
 - `heapSize`, `heapCapacity`, `extraMemorySize` and `objectCount` from `heapStats()`, in bytes and cells, `functions` (its `objectTypeCounts.Function`), `moduleRecords` (its `objectTypeCounts.ModuleRecord`, the ES modules the process has loaded, Oh My Pi's own among them) and `topTypes`, the 15 most numerous object types.
   Unlike the anonymous memory, the two counts hardly vary between starts of one arm, so they show whether a change stopped building objects or loading modules.
 
-- `takenAtMs`, the moment of the reading (after the collection, before smaps is read), and `msAfterSpawn`, its distance from the spawn.
+- `takenAtMs`, the moment of the reading (after the collection, before `heapStats()` and smaps are read), and `msAfterSpawn`, its distance from the spawn.
 
-The probe imports only node builtins and `bun:jsc`, so its own cost is the same in every arm.
+The probe imports only node builtins and `bun:jsc`.
+Every arm loads the same probe, which reads in the same order, and no figure has the probe's own allocations subtracted from it.
 
 ## The conditions of a start
 
@@ -491,12 +494,12 @@ A set recorded at another harness commit is read with that commit's `attribute`.
 
 ### An overlap of 20 MiB or more
 
-The overlap meets c-parts, the parts check, only when its size, of either sign, is under 20 MiB: `abs(overlapMiB) < 20`, with `overlapMiB` from `attribution` in the summary.
+An overlap needs no mechanism of its own only when its size, of either sign, is under 20 MiB: `abs(overlapMiB) < 20`, with `overlapMiB` from `attribution` in the summary.
 `attribute` does not apply that check, and no subcommand runs a set or runs one again.
 An overlap of 20 MiB or more in size is a part that no mechanism explains yet, and no reason to run the set again:
 
 1. Find what holds it with an arm that changes one thing, such as one plugin loaded alone against both loaded in each order, or the allocator's load peak read with one plugin and with both.
 
-2. Post that arm's readings before and after, and add the part to the table of parts under its mechanism.
+2. Report that arm's readings before and after with the set's result, and the mechanism they show holds the part.
 
-3. If the evidence shows that the part cannot be cut where it is made, post that evidence before any change to the bound.
+3. If the evidence shows that the part cannot be cut where it is made, report that evidence before any change to the bound.

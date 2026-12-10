@@ -37,7 +37,7 @@ import {
   uploadTypeFrom,
 } from "./dispatch-tools-constants";
 import { goBlankPattern, goTrimSpace } from "./go-blank";
-import { lazySchema } from "./lazy-schema";
+import { lazyList } from "./lazy-schema";
 import { LEGION_PLAN_RATING_LEAST, LEGION_PLAN_RATING_MOST } from "./legion-roles";
 import type { SchemaApi, SchemaNode, ToolArgumentsShape } from "./tool-schema";
 
@@ -4316,10 +4316,11 @@ const buildDispatchToolSpecs = () =>
     },
   ] as const satisfies readonly DispatchToolSpec[];
 
-/** Every Dispatch tool's spec, built at its first read as a lazy schema is (`lazySchema`): no
- *  role's start reads it. The call is marked `@__PURE__`, so a bundle that never reads the table
- *  (pi-legion's, which takes only this module's constants) leaves it out whole. */
-export const dispatchToolSpecs = /* @__PURE__ */ lazySchema(
+/** Every Dispatch tool's spec, built at its first read as a lazy list (`lazyList`): no role's start
+ *  reads it. The builder's `as const` types the list and freezes nothing, as `lazyList` requires.
+ *  The call is marked `@__PURE__`, so a bundle that never reads the table (pi-legion's, which
+ *  takes only this module's constants) leaves it out whole. */
+export const dispatchToolSpecs = /* @__PURE__ */ lazyList(
   "dispatchToolSpecs",
   buildDispatchToolSpecs
 );

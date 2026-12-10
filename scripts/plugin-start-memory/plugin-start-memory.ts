@@ -218,7 +218,7 @@ interface RoundResult {
   /** The start that failed and ended the round, or null when all four gave a reading. */
   failure: {
     arm: Arm;
-    /** null when the start failed before omp was spawned. */
+    /** null when the harness itself failed before the start ended, such as a failed cache copy. */
     spawnedAtMs: number | null;
     reason: string;
     /** What the probe wrote, if anything: a late reading, or one beside a load failure. */

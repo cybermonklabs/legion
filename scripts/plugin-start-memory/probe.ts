@@ -1,8 +1,9 @@
 // The Oh My Pi extension that plugin-start-memory.ts, beside it, loads into each omp it starts,
 // after the run's plugins. At a fixed time after omp was spawned it runs a full garbage collection,
-// reads the process's memory and writes one JSON reading. omp parses and loads this file as it
-// does any extension, so it imports only node builtins and bun:jsc: its own cost is the same in
-// every arm.
+// reads heapStats() and then the process's memory from smaps, and writes one JSON reading. omp
+// parses and loads this file as it does any extension, so it imports only node builtins and
+// bun:jsc. Every arm loads this same file, which reads in the same order; what the probe itself
+// allocates is not subtracted from any figure it writes.
 import { heapStats } from "bun:jsc";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 
@@ -23,7 +24,7 @@ const KIB_FIELD = /^(\w+):\s+(\d+) kB$/;
 
 /** What the probe writes: sizes from smaps in KiB, sizes from heapStats() in bytes. */
 export interface Reading {
-  /** Epoch ms of the reading, taken after the collection and before smaps is read. */
+  /** Epoch ms of the reading: after the collection, before heapStats() and smaps are read. */
   takenAtMs: number;
   msAfterSpawn: number;
   /** The sum of every mapping's `Anonymous:` line. */
@@ -48,6 +49,9 @@ export interface Reading {
 function takeReading(spawnedAt: number, out: string): void {
   Bun.gc(true);
   const takenAtMs = Date.now();
+  // Read before smaps, so the heap figures leave out what this function allocates to read it: the
+  // smaps text, its lines and the totals by mapping.
+  const stats = heapStats();
   let anonKiB = 0;
   let rssKiB = 0;
   let mapping = "(unnamed)";
@@ -67,7 +71,6 @@ function takeReading(spawnedAt: number, out: string): void {
       rssKiB += Number(field[2]);
     }
   }
-  const stats = heapStats();
   const largestFirst = (a: [string, number], b: [string, number]) => b[1] - a[1];
   const kept = [...byMapping].filter(([, kib]) => kib >= MAPPING_FLOOR_KIB).sort(largestFirst);
   const reading: Reading = {

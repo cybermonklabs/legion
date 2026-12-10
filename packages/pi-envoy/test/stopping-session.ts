@@ -13,7 +13,7 @@
  * Oh My Pi.
  *
  * Run it as `bun --preload ../scripts/role-takeover/host-stub.ts stopping-session.ts`: the preload
- * supplies the host package the extension imports.
+ * supplies the host modules the extension imports.
  *
  * The environment says what the process does:
  *  - `STOPPING_SESSION_ID`: the session the host has open.
