@@ -15,7 +15,17 @@ import { myRepliesOwnerQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, DisplayTree } from "../../api/types";
 import { isHuman } from "../../hooks/useIsHuman";
 import { textMutedOnCanvas } from "../../theme/classes";
-import { keepTheReadersPlace, moveTheScroll } from "../doc/readers-place";
+import {
+  firstBlockOnScreen,
+  keepTheReadersPlace,
+  moveTheScroll,
+  scrollportHeight,
+  scrollportTop,
+  thePageLeftItThere,
+  whatScrolls,
+  whereTheReaderIs,
+} from "../doc/readers-place";
+import { theReaderIsScrolling } from "../doc/readers-scroll";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
@@ -1461,12 +1471,20 @@ export function IssueTree({
   }, [landing]);
 
   const { acknowledgment, place: placeAcknowledgment } = useDrawingRows(body, pending);
-  // One callback fixes the order even after resubscription: landing geometry before pending text.
+  // The row the reader is at stays where they last saw it while later slices draw rows above
+  // it, whatever the browser's own scroll anchoring does: its place is read as each slice starts
+  // (`readersRow`) and held after the slice (`holdReadersRow`), where no landing place holds a row
+  // of its own. One callback fixes the order even after resubscription: that read before the
+  // slice draws, then landing geometry, the reader's row, then pending text.
   useLayoutEffect(
     () =>
-      paint.afterBatch(() => {
-        placeLanding();
-        placeAcknowledgment();
+      paint.aroundSlices(() => {
+        const reader = readersRow(body.current);
+        return () => {
+          placeLanding();
+          if (landingPlace.current === undefined) holdReadersRow(body.current, reader);
+          placeAcknowledgment();
+        };
       }),
     [paint, placeAcknowledgment, placeLanding]
   );
@@ -1743,6 +1761,88 @@ export function landOnRow(
 function holdInPlaceOf(row: HTMLElement, held: RefObject<AbortController | undefined>): void {
   held.current?.abort();
   held.current = holdOnScreen(row);
+}
+
+/** The row the reader is at as a slice of the outline's rows starts (`readersRow`). */
+interface ReadersRow {
+  /** The row: the tree's focused row, or its first drawn row on screen. */
+  readonly row: Element;
+  /** The row's top as the slice started. */
+  readonly top: number;
+  /** The row of the tree that held the focus as the slice started, or null where none did. */
+  readonly focused: HTMLElement | null;
+  /** The box that scrolls the tree - the page itself where null - and how far down it stood. */
+  readonly scroller: HTMLElement | null;
+  readonly offset: number;
+}
+
+/**
+ * The row the reader is at in `tree` as a slice of its rows starts, before the slice draws any:
+ * the row that holds the focus or contains it, where its box meets the scrollport of the box that
+ * scrolls the tree (`readers-place.ts`), else the first drawn row whose box meets it; undefined
+ * where no row's does. Taken before the slice writes anything, its reads meet the layout last
+ * painted, and a scroll the reader made since the last slice is in it, never undone.
+ */
+function readersRow(tree: HTMLElement | null): ReadersRow | undefined {
+  if (tree === null) return undefined;
+  const scroller = whatScrolls(tree);
+  const edge = scrollportTop(scroller);
+  const foot = edge + scrollportHeight(scroller);
+  const focused = focusedRowIn(tree);
+  const box = focused?.getBoundingClientRect();
+  const read =
+    focused !== null && box !== undefined && box.bottom > edge && box.top < foot
+      ? { box, row: focused }
+      : firstRowBelow(tree, edge);
+  if (read === undefined || read.box.top >= foot) return undefined;
+  return {
+    focused,
+    offset: whereTheReaderIs(scroller),
+    row: read.row,
+    scroller,
+    top: read.box.top,
+  };
+}
+
+/** The first drawn row of `tree` whose foot is below `edge`, with its box. The rows stand one
+ *  under another in their order, as a document's blocks do, so the binary search that finds a
+ *  document's first block on screen finds it among thousands of rows (`readers-place.ts`'s
+ *  `firstBlockOnScreen`). What that search does about a document's folds leaves every row as it
+ *  is: those folds are the Proof editor's (`data-outline-hidden`), and no row stands in one.
+ *  Undefined where every row's foot is above. */
+function firstRowBelow(
+  tree: HTMLElement,
+  edge: number
+): { readonly box: DOMRect; readonly row: Element } | undefined {
+  const at = firstBlockOnScreen(tree, edge);
+  const row = at === undefined ? undefined : tree.children[at];
+  return row === undefined ? undefined : { box: row.getBoundingClientRect(), row };
+}
+
+/**
+ * Puts the row `reader` read as the slice started back where it stood then, now that the slice
+ * has drawn its rows: scrolls the box that carries the tree by the row's distance from that top
+ * (`moveTheScroll`, the page's own scroll, which ends no landing, hold or watch over the reader's
+ * acts), so rows the slice drew above it leave it where the reader last saw it. A distance of 0
+ * writes nothing, so a row the browser's own scroll anchoring already held is not moved twice. A
+ * row the slice took off the page is held no more. Nor is any row where the slice placed the
+ * reader itself: the focus went to another row, or the page scrolled itself to place a row
+ * (`thePageLeftItThere`), as a key's move to a row the slice drew does, and that row as it takes
+ * the focus and places itself on screen. Undoing that scroll would take the reader off the row it
+ * brought on screen. Nothing is written either while the reader's own scroll may still be moving
+ * the page (`readers-scroll.ts`'s `theReaderIsScrolling`), which a script's scroll ends in WebKit:
+ * the rows stand where the slice drew them, and the next slice reads the row's place again.
+ */
+function holdReadersRow(tree: HTMLElement | null, reader: ReadersRow | undefined): void {
+  if (tree === null || reader === undefined || !reader.row.isConnected) return;
+  if (theReaderIsScrolling()) return;
+  const focused = focusedRowIn(tree);
+  if (focused !== null && focused !== reader.focused) return;
+  const moved = reader.row.getBoundingClientRect().top - reader.top;
+  if (moved === 0) return;
+  const offset = whereTheReaderIs(reader.scroller);
+  if (offset !== reader.offset && thePageLeftItThere(reader.scroller)) return;
+  moveTheScroll(tree, moved);
 }
 
 /** Whether the first line of `row` - the line its bullet stands on - is whole on screen: below

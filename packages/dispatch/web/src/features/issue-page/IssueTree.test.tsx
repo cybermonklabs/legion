@@ -59,6 +59,7 @@ import type {
 } from "../../api/types";
 import { pageFocusedRow } from "../../theme/classes";
 import { createEditor, type EditorHandle } from "../doc/editor";
+import { theReaderIsScrolling } from "../doc/readers-scroll";
 import { compiledBlockSchema } from "../doc/schema";
 import { writePin } from "../issue/pin-write";
 import { MarginProvider } from "../margin/margin-context";
@@ -14328,6 +14329,145 @@ test("rows drawn above the row an address landed on leave that row where it land
     frames.restore();
     boxes.mockRestore();
     scrolled.mockRestore();
+  }
+});
+
+/** The page `rowsStackedOnThePage` lays the outline's rows out on. */
+interface StackedPage {
+  readonly restore: () => void;
+  readonly scrolled: Mock<typeof window.scrollBy>;
+  readonly scrolledTo: () => number;
+}
+
+/** The outline's rows laid out on a page, as happy-dom lays nothing out: each row 100 px tall,
+ *  stacked in the outline's order from 300 px down the window, less the page's scroll, which
+ *  `window.scrollBy` moves as the page's own scroll does (`readers-place.ts`'s `moveTheScroll`).
+ *  The page's placing port is the window (`document.documentElement.clientHeight`, which
+ *  happy-dom lays out as 0). `restore` gives back the boxes, the scroll and the port. */
+function rowsStackedOnThePage(): StackedPage {
+  let scrolledTo = 0;
+  const boxes = htmlBoxes(function (this: HTMLElement) {
+    if (!this.matches("[data-node-row]")) return new DOMRect();
+    const above = [...(this.parentElement?.querySelectorAll("[data-node-row]") ?? [])].indexOf(
+      this
+    );
+    return new DOMRect(0, 300 + 100 * above - scrolledTo, 800, 100);
+  });
+  const scrolled = spyOn(window, "scrollBy").mockImplementation(((_x: number, y: number) => {
+    scrolledTo += y;
+  }) as typeof window.scrollBy);
+  const root = document.documentElement;
+  const port = Object.getOwnPropertyDescriptor(root, "clientHeight");
+  Object.defineProperty(root, "clientHeight", {
+    configurable: true,
+    get: () => window.innerHeight,
+  });
+  return {
+    restore: () => {
+      boxes.mockRestore();
+      scrolled.mockRestore();
+      if (port === undefined) Reflect.deleteProperty(root, "clientHeight");
+      else Object.defineProperty(root, "clientHeight", port);
+    },
+    scrolled,
+    scrolledTo: () => scrolledTo,
+  };
+}
+
+// Rows a later slice draws above the row the reader is at would move that row down the screen,
+// and the page does not leave holding it to the browser's own scroll anchoring: the tree reads
+// the row's top as each slice starts and, where no landing holds a row of its own, scrolls the
+// page after the slice by the row's distance from that top. The same hold writes nothing where a
+// slice draws rows below the reader's row alone: the row stands at the top it was read at, a
+// distance of 0. Here the page opens on its first row, with no address, and a read then brings
+// two rows above it, or two below it. Nothing else holds that row: no landing ran, the row the
+// page opens on places itself nowhere, and the page's keeper keeps no reader still above the
+// outline's first row (`readers-place.ts`'s `keepTheReadersPlace`).
+for (const [title, where, drawn, written] of [
+  [
+    "rows a later slice draws above the row the reader is at move the page by their height, so that row stays where the reader saw it",
+    "above",
+    ["one", "two", "placed"],
+    (page: StackedPage) =>
+      expect(page.scrolledTo(), "the page moved by other than the two rows' 200 px").toBe(200),
+  ],
+  [
+    "a slice that draws rows only below the row the reader is at writes no scroll",
+    "below",
+    ["placed", "one", "two"],
+    (page: StackedPage) =>
+      expect(
+        page.scrolled,
+        "a slice that drew rows below the reader's row alone scrolled the page"
+      ).not.toHaveBeenCalled(),
+  ],
+] as const) {
+  test(title, async () => {
+    setViewport(1440);
+    const placed = addressedComment("placed", "The entry the page opened on.");
+    const brought = ["one", "two"].map((id) =>
+      addressedComment(id, `The ${id} entry a read brought.`)
+    );
+    const page = rowsStackedOnThePage();
+    const view = renderTree(issueOf([placed]));
+    const top = () => rowsFor(view.container, "placed")[0]?.getBoundingClientRect().top;
+    try {
+      await waitFor(() => expect(focusedRow(view.container)).toBe("placed"));
+      await waitForRows(view.container);
+      expect(top(), "the row the page opened on stood elsewhere than its draw put it").toBe(300);
+      view.reread(issueOf(where === "above" ? [...brought, placed] : [placed, ...brought]));
+      await waitForRows(view.container);
+      expect(drawnRowIds(view.container), `the read drew no rows ${where}`).toEqual([...drawn]);
+      expect(focusedRow(view.container), "the read moved the focus").toBe("placed");
+      expect(top(), `the rows drawn ${where} the reader's row moved it`).toBe(300);
+      written(page);
+    } finally {
+      view.unmount();
+      page.restore();
+    }
+  });
+}
+
+// The hold writes nothing while the reader's own scroll may still be moving the page, which a
+// script's scroll ends in WebKit (`readers-scroll.ts`'s `theReaderIsScrolling`): the rows a
+// slice draws above the reader's row then move it down the screen, and the slice after that
+// scroll reads its place again. A turn of the wheel is that scroll, which lasts until frames
+// pass with no scroll. The frames are held, so it lasts past the slice, which the queue starts
+// once its wait for a frame runs out (`after-components.ts`'s `FRAME_WAIT_MS`).
+test("rows a slice draws above the row the reader is at while the reader is scrolling write no scroll", async () => {
+  setViewport(1440);
+  const placed = addressedComment("placed", "The entry the page opened on.");
+  const brought = ["one", "two"].map((id) =>
+    addressedComment(id, `The ${id} entry a read brought.`)
+  );
+  const page = rowsStackedOnThePage();
+  const view = renderTree(issueOf([placed]));
+  const top = () => rowsFor(view.container, "placed")[0]?.getBoundingClientRect().top;
+  let frames: HeldFrames | undefined;
+  try {
+    await waitFor(() => expect(focusedRow(view.container)).toBe("placed"));
+    await waitForRows(view.container);
+    expect(top(), "the row the page opened on stood elsewhere than its draw put it").toBe(300);
+    frames = framesByHand();
+    view.reread(issueOf([...brought, placed]));
+    await act(async () => window.dispatchEvent(new Event("wheel")));
+    expect(theReaderIsScrolling(), "the wheel began no scroll of the reader's").toBe(true);
+    await waitForRows(view.container);
+    expect(drawnRowIds(view.container), "the read drew no rows above").toEqual([
+      "one",
+      "two",
+      "placed",
+    ]);
+    expect(focusedRow(view.container), "the read moved the focus").toBe("placed");
+    expect(
+      page.scrolled,
+      "a slice drawn while the reader was scrolling scrolled the page"
+    ).not.toHaveBeenCalled();
+    expect(top(), "the reader's row stood elsewhere than the rows drawn above put it").toBe(500);
+  } finally {
+    view.unmount();
+    frames?.restore();
+    page.restore();
   }
 });
 

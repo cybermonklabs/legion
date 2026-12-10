@@ -63,10 +63,11 @@ export function scrollportHeight(scroller: HTMLElement | null): number {
  * The first child of `drawn` the top of the scrollport is in or above, by a binary search over
  * the children rather than a scan of them: the run is in document order, so `bottom > edge` is
  * false for every block above the scrollport and true from the reader's own block on, and the
- * document this is asked about holds thousands of blocks. `undefined` where every block is
- * above the scrollport, which is a reader past the end of the document.
+ * document this is asked about holds thousands of blocks; so does the outline whose rows are
+ * asked the same (`IssueTree.tsx`'s `firstRowBelow`). `undefined` where every block is above
+ * the scrollport, which is a reader past the end of the document.
  */
-function firstBlockOnScreen(drawn: HTMLElement, edge: number): number | undefined {
+export function firstBlockOnScreen(drawn: HTMLElement, edge: number): number | undefined {
   const blocks = drawn.children;
   let low = 0;
   let high = blocks.length - 1;

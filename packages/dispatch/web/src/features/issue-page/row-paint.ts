@@ -6,10 +6,11 @@ import { paintAcrossTasks, type SliceYield } from "../../lib/paint-tasks";
 
 /** How long `RowPaint`'s `#slices` draws rows before it yields their batch (`yield "page"`),
  *  which ends the task (`paintSlice`): it draws one row after another until this much time has
- *  passed, the last of them whole. What the task does after that batch - publishing it and
- *  placing the landing and the pending line (`#batch`) - is bounded neither by this nor by a
- *  document paint's bound (`lib/paint-tasks.ts`'s `SLICE_MS`). The bound is elapsed time, not a
- *  row count: rows have different bodies and controls. */
+ *  passed, the last of them whole. What the task does around those rows - reading the tree's
+ *  geometry before them, and after their batch publishing it and placing the landing, the
+ *  reader's row and the pending line (`#batch`) - is bounded neither by this nor by a document
+ *  paint's bound (`lib/paint-tasks.ts`'s `SLICE_MS`). The bound is elapsed time, not a row count:
+ *  rows have different bodies and controls. */
 const ROW_SLICE_MS = 25;
 
 /** The mark of the line an outline draws while it holds rows it has not drawn yet. */
@@ -35,8 +36,10 @@ export class RowPaint {
   readonly #arrivalWatchers = new Map<string, Set<() => void>>();
   /** Independent draw waits by row key; `undefined` waits for the next batch. */
   readonly #waits = new Map<string | undefined, Set<object>>();
-  /** Geometry after each batch, independent of tree renders. */
-  #place: (() => void) | undefined;
+  /** Geometry around each slice (`aroundSlices`), independent of tree renders. */
+  #around: (() => () => void) | undefined;
+  /** What the read at this slice's start answered, which places after the slice's batch. */
+  #placing: (() => void) | undefined;
   #seen = false;
   /** Whether this batch drew a row the tree waits on. */
   #woken = false;
@@ -91,12 +94,14 @@ export class RowPaint {
     };
   }
 
-  /** Registers geometry after every batch, in the same task before paint.
-   *  The tree owns one callback; a later registration replaces it. */
-  afterBatch(place: () => void): () => void {
-    this.#place = place;
+  /** Registers geometry around every slice: `read` runs as the slice starts, before it draws any
+   *  row, so its reads meet the layout last painted, and the placing it answers runs after the
+   *  slice's batch, in the same task before paint. The tree owns one callback; a later
+   *  registration replaces it. */
+  aroundSlices(read: () => () => void): () => void {
+    this.#around = read;
     return () => {
-      if (this.#place === place) this.#place = undefined;
+      if (this.#around === read) this.#around = undefined;
     };
   }
 
@@ -162,6 +167,7 @@ export class RowPaint {
 
   *#slices(): Generator<SliceYield> {
     while (this.#due.size > 0) {
+      this.#placing = this.#around?.();
       const until = performance.now() + ROW_SLICE_MS;
       do {
         const draw = this.#next();
@@ -231,7 +237,9 @@ export class RowPaint {
       }
     }
     // Run after any published commit and its effects have finished changing the rows.
-    this.#place?.();
+    const placing = this.#placing;
+    this.#placing = undefined;
+    placing?.();
   };
 
   /** Cancels queued work and releases the tree's arrivals, waits and geometry callback. */
@@ -241,7 +249,8 @@ export class RowPaint {
     this.#due.clear();
     this.#arrivals.clear();
     this.#waits.clear();
-    this.#place = undefined;
+    this.#around = undefined;
+    this.#placing = undefined;
     this.#seen = false;
     this.#woken = false;
     this.#state = { pending: false };
