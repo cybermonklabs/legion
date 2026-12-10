@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -99,14 +100,14 @@ const (
 )
 
 type recordedResult struct {
-	Result model.CheckResult `json:"result"`
-	Line   string            `json:"line"`
+	Result displaymodel.CheckResult `json:"result"`
+	Line   string                   `json:"line"`
 }
 
 type issueResults struct {
-	Issue                  string             `json:"issue"`
-	VerificationArtifactID string             `json:"verification_artifact_id"`
-	Checks                 []model.CheckBlock `json:"checks"`
+	Issue                  string                    `json:"issue"`
+	VerificationArtifactID string                    `json:"verification_artifact_id"`
+	Checks                 []displaymodel.CheckBlock `json:"checks"`
 }
 
 // resultBody is a well-formed record body with the given check and verdict. It states a negative
@@ -201,7 +202,7 @@ func readResults(t *testing.T, handler http.Handler, issue string) issueResults 
 }
 
 // checkOf is the check of the read with that block id.
-func checkOf(t *testing.T, read issueResults, blockID string) model.CheckBlock {
+func checkOf(t *testing.T, read issueResults, blockID string) displaymodel.CheckBlock {
 	t.Helper()
 	for _, check := range read.Checks {
 		if check.BlockID == blockID {
@@ -209,7 +210,7 @@ func checkOf(t *testing.T, read issueResults, blockID string) model.CheckBlock {
 		}
 	}
 	t.Fatalf("the read holds no check %s: %+v", blockID, read.Checks)
-	return model.CheckBlock{}
+	return displaymodel.CheckBlock{}
 }
 
 // writeHead stores one pull request head row directly, as the intake's write of a
@@ -501,7 +502,7 @@ func TestCheckResultsComeBackNewestFirst(t *testing.T) {
 	if len(results) != 3 {
 		t.Fatalf("k1's results = %+v, want the three recorded", results)
 	}
-	for position, want := range []model.CheckResult{last.Result, earlier.Result, near.Result} {
+	for position, want := range []displaymodel.CheckResult{last.Result, earlier.Result, near.Result} {
 		if results[position].ID != want.ID {
 			t.Fatalf("results[%d] = %s recorded at %s, want %s recorded at %s: the read answers newest first",
 				position, results[position].ID, results[position].CreatedAt, want.ID, want.CreatedAt)
@@ -628,7 +629,7 @@ func TestBeforeMergeResultFollowsTheHeadAndTheChecksWords(t *testing.T) {
 }
 
 // resultRead is one result of one check as the read answered it.
-func resultRead(t *testing.T, read issueResults, blockID, resultID string) model.CheckResult {
+func resultRead(t *testing.T, read issueResults, blockID, resultID string) displaymodel.CheckResult {
 	t.Helper()
 	for _, result := range checkOf(t, read, blockID).Results {
 		if result.ID == resultID {
@@ -636,7 +637,7 @@ func resultRead(t *testing.T, read issueResults, blockID, resultID string) model
 		}
 	}
 	t.Fatalf("check %s holds no result %s", blockID, resultID)
-	return model.CheckResult{}
+	return displaymodel.CheckResult{}
 }
 
 // standsAt asserts the two facts the surface states apart for one result, and answers where
@@ -3872,7 +3873,7 @@ func ciUnconcludedLineOf(blockID, run, ciCase string) string {
 }
 
 // assertCI asserts what the read says of a check CI proves: its run, state, case and line.
-func assertCI(t *testing.T, check model.CheckBlock, run, state, ciCase, line string) {
+func assertCI(t *testing.T, check displaymodel.CheckBlock, run, state, ciCase, line string) {
 	t.Helper()
 	if check.CI == nil {
 		t.Fatalf("check %s carries no ci, want state %s (%s)", check.BlockID, state, ciCase)
@@ -3885,7 +3886,7 @@ func assertCI(t *testing.T, check model.CheckBlock, run, state, ciCase, line str
 
 // assertDerived asserts that the check's one result is the one derived from run id, which
 // concluded conclusion at sha, and that it stands at the head it was read at.
-func assertDerived(t *testing.T, check model.CheckBlock, id int64, run, conclusion, verdict, sha string) model.CheckResult {
+func assertDerived(t *testing.T, check displaymodel.CheckBlock, id int64, run, conclusion, verdict, sha string) displaymodel.CheckResult {
 	t.Helper()
 	if len(check.Results) != 1 {
 		t.Fatalf("check %s holds %+v, want the one result derived from run %d", check.BlockID, check.Results, id)
@@ -3962,9 +3963,9 @@ func TestCIResultReadsEachOutcomeOfTheNamedRun(t *testing.T) {
 			} else {
 				assertCI(t, check, ciCheckRun, test.state, test.ciCase, ciVerdictLineOf("c1", ciCheckRun, test.state, head))
 				assertDerived(t, check, test.run, ciCheckRun, test.ciCase, test.state, head)
-				wantStands := model.CheckPassStands{Answer: model.PassStandsNo}
+				wantStands := displaymodel.CheckPassStands{Answer: model.PassStandsNo}
 				if test.state == model.CIStatePass {
-					wantStands = model.CheckPassStands{Answer: model.PassStandsYes, Roles: []string{"ci"}}
+					wantStands = displaymodel.CheckPassStands{Answer: model.PassStandsYes, Roles: []string{"ci"}}
 				}
 				if check.PassStands.Answer != wantStands.Answer || !slices.Equal(check.PassStands.Roles, wantStands.Roles) {
 					t.Fatalf("c1 pass_stands = %+v, want %+v", check.PassStands, wantStands)
@@ -3980,7 +3981,7 @@ func TestCIResultReadsEachOutcomeOfTheNamedRun(t *testing.T) {
 // assertUnread asserts that a check CI proves reads as GitHub unread, with each of words in its
 // detail and no token, and holds no result and a pass standing that is not known: a failed read
 // is neither a pass nor a fail.
-func assertUnread(t *testing.T, check model.CheckBlock, words ...string) {
+func assertUnread(t *testing.T, check displaymodel.CheckBlock, words ...string) {
 	t.Helper()
 	assertCI(t, check, ciCheckRun, model.CIStateUnread, "github_unreadable",
 		ciUnconcludedLineOf(check.BlockID, ciCheckRun, "github_unreadable"))

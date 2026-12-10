@@ -255,7 +255,6 @@ import {
   type SessionIdentityContext,
   subagentSessionCheck,
 } from "@legion/pi-shared/subagent-session";
-import { publishTaskSignal } from "@legion/pi-shared/task-values";
 import { toolFailure, toolSuccess } from "@legion/pi-shared/tool-result";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
 import type { AgentRef } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
@@ -1800,15 +1799,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   // How a card that starts a turn goes, and the wake for one the host folds into the context with
   // no turn (`../src/card-wake`). A card the host's dispose flushes at shutdown wakes nothing. The
-  // start-turn mark the Legion entry keeps and the task-turn mark, which no plugin of this release
-  // sets, as published at this build's interface version, each hold an idle card back while it
-  // names the session open here (`sessionOpen`: this instance's own and the host's live one),
-  // never a `task` subagent's.
+  // start-turn mark the Legion entry keeps, as published at this build's interface version, holds
+  // an idle card back while it names the session open here (`sessionOpen`: this instance's own and
+  // the host's live one), never a `task` subagent's.
   const cardWake = new CardWake({
     now: () => Date.now(),
     sendMessage: (message, options) => pi.sendMessage(message, options),
     startupTurn: () => publishedInterface?.startupTurn,
-    taskTurnPending: () => publishedInterface?.taskTurnPending,
     isOwnSession: (session) => sessionOpen(session),
     // The tests' record of the startup phase, written only where ENVOY_CARD_WAKE_RECORD_FILE
     // names a file.
@@ -3838,11 +3835,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
    *  pass while that session has no relay yet (the start's dial failed before one existed). */
   let passFailure: { readonly sessionID: string; readonly text: string } | undefined;
 
-  // The Legion entry's taker of the task values throwing is that entry's failure, not the
-  // relay's: it is logged, and the relay goes on.
-  const logTaker = (message: string, error: unknown): void =>
-    logger.warn(`envoy: ${message}`, { error: messageFor(error) });
-
   // A relay frame for a session the host is no longer on (a switch, before the next pass closes
   // its relay), or one that drains in while the session shuts down, is one the session cannot
   // take: `nak`, so the listener sends it again to whoever takes the session next.
@@ -3890,14 +3882,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             `envoy: ${message}`,
             error === undefined ? undefined : { error: messageFor(error) }
           ),
-        // A claim's task value, which the listener relays to the session holding the claim's
-        // role: handed through the interface to the Legion entry's taker, if one is set
-        // (`@legion/pi-shared/task-values`). A relay this instance has closed, or one that drains
-        // in while the session shuts down, hands over nothing.
-        onTaskValue: (value) => {
-          if (shuttingDown || relay?.delivery !== delivery) return;
-          publishTaskSignal(publishedInterface, { kind: "value", session: id, value }, logTaker);
-        },
       },
       publish: (reply, body) => {
         if (connection === undefined) throw new Error("no NATS connection");
@@ -4074,20 +4058,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // What a registration's answer says of consumer delivery, for the session it registered and
   // the relay it asked for. An answer for a session this instance has left, or for a relay since
   // closed, changes nothing.
-  //
-  // The first answer of each epoch of the relay (its first subscription, a resubscribe, a NATS
-  // reconnect) tells the Legion entry's taker, if one is set, that the relay began again: a task
-  // frame the listener relayed while this session was not subscribed is lost, so the taker is to
-  // read its claim's value again (`@legion/pi-shared/task-values`). It goes once the listener has
-  // answered, which is when it relays to this session's subject again.
   const takeDeliveryAnswer = (
     registeredSession: string,
     asked: Relay,
     result: SubscribeResult
   ): void => {
     if (sessionID !== registeredSession || relay !== asked) return;
-    if (!asked.delivery.answered(result.delivery)) return;
-    publishTaskSignal(publishedInterface, { kind: "epoch", session: asked.sessionID }, logTaker);
+    asked.delivery.answered(result.delivery);
   };
 
   // The live agent conversation stream. This session's own turns, tool calls and
