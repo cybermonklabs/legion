@@ -713,6 +713,42 @@ export default function silentCommand(pi) {
 `;
 }
 
+/** The command `heldCommandExtension` registers, as a person's Send names it. Oh My Pi has no
+ *  built-in of that name, so the host runs the extension's handler (a built-in such as `/slow`
+ *  would run in its place). */
+export const HELD_COMMAND = "/held";
+
+/**
+ * An Oh My Pi extension that registers `/held`, a command that prints nothing and runs until
+ * `holdFile` is gone: its handler appends `started` to `startedFile`, waits while `holdFile`
+ * exists, then appends `ran` to `ranFile`, so a case reads when the host started the command and
+ * when it ended it. Oh My Pi runs an extension's command as soon as it is typed, during a running
+ * turn too, and answers the typed input once the handler returns.
+ */
+export function heldCommandExtension(
+  startedFile: string,
+  ranFile: string,
+  holdFile: string
+): string {
+  return `import { appendFileSync, existsSync } from "node:fs";
+
+export default function heldCommand(pi) {
+  pi.registerCommand(${JSON.stringify(HELD_COMMAND.slice(1))}, {
+    description: "Run until released, and print nothing",
+    handler: async () => {
+      appendFileSync(${JSON.stringify(startedFile)}, "started\\n");
+      while (existsSync(${JSON.stringify(holdFile)})) {
+        const { promise, resolve } = Promise.withResolvers();
+        setTimeout(resolve, 50);
+        await promise;
+      }
+      appendFileSync(${JSON.stringify(ranFile)}, "ran\\n");
+    },
+  });
+}
+`;
+}
+
 /**
  * An Oh My Pi extension, to be written at `file`, that loads the plugin at `entry` on a host
  * without typed input: the host's own extension API, every member as the host gives it, but with

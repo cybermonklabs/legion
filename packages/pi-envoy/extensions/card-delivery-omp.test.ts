@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
-import { writeFile } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import {
   DISPATCH_AS_OF_HEADER,
@@ -45,7 +45,9 @@ import {
   entriesWhere,
   expectedListBlock,
   forSession,
+  HELD_COMMAND,
   handledAttemptNaming,
+  heldCommandExtension,
   ISSUE,
   type JournalEntry,
   journalEvidence,
@@ -241,6 +243,21 @@ function silentRanFile(root: string): string {
   return path.join(root, "silent-ran");
 }
 
+/** The files of a session's `/held` (`heldCommandExtension`), in the session's root: the line its
+ *  handler appends when the host starts it, the line it appends when it ends, and the file whose
+ *  presence holds it. */
+function heldFiles(root: string): {
+  readonly started: string;
+  readonly ran: string;
+  readonly hold: string;
+} {
+  return {
+    started: path.join(root, "held-started"),
+    ran: path.join(root, "held-ran"),
+    hold: path.join(root, "held-hold"),
+  };
+}
+
 /** A running session with pi-envoy, a real NATS connection to it, and what it sent the stand-in. */
 interface CardSession {
   readonly root: string;
@@ -358,7 +375,8 @@ async function until<T>(
  * row's time left, so it is never the bound. With `holdSetup` it holds the first open-asks read,
  * which the host's prompt setup awaits (`before_agent_start`), until `releaseSetup`. With
  * `silentCommand` every life also loads `silentCommandExtension`, whose `/silent` writes its line
- * to `silentRanFile(root)` each time the host runs it.
+ * to `silentRanFile(root)` each time the host runs it, and with `heldCommand` it loads
+ * `heldCommandExtension`, whose `/held` runs while `heldFiles(root).hold` exists.
  */
 async function startSession(
   options: {
@@ -368,6 +386,7 @@ async function startSession(
     readonly plugin?: Plugin;
     readonly mainRecords?: boolean;
     readonly silentCommand?: boolean;
+    readonly heldCommand?: boolean;
   } = {}
 ): Promise<CardSession> {
   const {
@@ -377,6 +396,7 @@ async function startSession(
     plugin = "envoy",
     mainRecords = false,
     silentCommand = false,
+    heldCommand = false,
   } = options;
   const { binary, nats } = setup();
   const { root, home, workspace, sessions } = await ompRoot(binary, "card-delivery-omp-", cleanup);
@@ -528,6 +548,12 @@ async function startSession(
     if (silentCommand) {
       const command = path.join(root, "silent-command.ts");
       await writeFile(command, silentCommandExtension(silentRanFile(root)));
+      loaded.push(command);
+    }
+    if (heldCommand) {
+      const command = path.join(root, "held-command.ts");
+      const files = heldFiles(root);
+      await writeFile(command, heldCommandExtension(files.started, files.ran, files.hold));
       loaded.push(command);
     }
     return loaded;
@@ -2186,6 +2212,83 @@ test.skipIf(skip)(
         (entry) => userMessageTagged(silent.id)(entry) || cardNaming(silent.id)(entry)
       ),
       "a conversation message of the command, which enters none"
+    ).toEqual([]);
+  }
+);
+
+// A `/` command the host runs during a running turn, against main's list of the same rows. Oh My
+// Pi runs an extension's command as soon as the plugin hands it over, while the turn goes on, and
+// answers the typed input only once the command's handler returns (`#dispatchPrompt` in the
+// pinned build's agent-session.ts). So the running turn makes model requests between the hand-off
+// and the command's end: those read its item `not_known`, as a command still running reads, and
+// leave it out. Once the host has ended it, its take record brings it into the lists after it,
+// with its mark as main prints it. The command is the stand-in extension's `/held`
+// (`heldCommandExtension`), which runs until the case removes its hold file.
+test.skipIf(skip)(
+  "a `/` command the host runs during a running turn is in no request of that turn while it runs, and in the lists after it ends",
+  async () => {
+    const session = await startSession({ heldCommand: true });
+    const sid = session.sid;
+    const now = Date.now();
+    const files = heldFiles(session.root);
+    const held: PersonMessage = { id: randomUUID(), body: HELD_COMMAND };
+    const rest = background(sid, now, await recordedAnswers(), [held.id]);
+    const delivered = routeResponse(
+      sid,
+      newestFirst([commandItem(sid, held, 1, "not_known", now), ...rest.items]),
+      { now }
+    );
+    const lists = new ListChecks();
+    session.answers(withoutItems(delivered, [held.id]));
+    await writeFile(files.hold, "");
+    cleanup.push(() => rm(files.hold, { force: true }));
+    await session.command({ type: "prompt", message: "Start case h." });
+    const first = await session.nextTurn("the running turn's first request");
+    lists.record(first, gatedAt(first, rest.untaken), "the request before the hand-off");
+
+    // The turn is running: its first request is held. The plugin hands the command to the host,
+    // which starts it at once.
+    await session.send("held", held);
+    session.answers(delivered);
+    await session.until("the host to start the `/held` command during the turn", async () =>
+      (await Bun.file(files.started).exists()) ? true : undefined
+    );
+    first.reply([call("read", { path: "." })]);
+    const during = await session.nextTurn("the running turn's next request after the hand-off");
+    expect(await Bun.file(files.ran).exists(), "the `/held` command ended before the request").toBe(
+      false
+    );
+    lists.record(
+      during,
+      gatedAt(during, [...rest.untaken, held.id]),
+      "the running turn's request while the command runs"
+    );
+    // The host is not idle while the command runs, so the case reads the session file now.
+    const whileRunning = await session.journal();
+    during.reply([text("The command still runs.")]);
+
+    await rm(files.hold, { force: true });
+    await session.until("the host to end the `/held` command", async () =>
+      (await Bun.file(files.ran).exists()) ? true : undefined
+    );
+    await session.until("the take record of the ended command", async () =>
+      entriesWhere(await session.journal(), takeRecordNaming(held.id)).length > 0 ? true : undefined
+    );
+    await session.settled();
+    await session.command({ type: "prompt", message: "After the command ended." });
+    const after = await session.nextTurn("the request after the command ended");
+    const newest =
+      lists.record(after, gatedAt(after, rest.untaken), "the request after it ended").at(-1) ?? "";
+    after.reply([text("Read it.")]);
+    await session.settled();
+    lists.settle();
+    expect(newest, "the newest list after the command ended").toContain(
+      `Command history ${held.id}`
+    );
+    expect(session.replied(held.id), "a reply to the command, which printed nothing").toBe(false);
+    expect(
+      entriesWhere(whileRunning, takeRecordNaming(held.id)),
+      "a take record of the command while it ran"
     ).toEqual([]);
   }
 );
