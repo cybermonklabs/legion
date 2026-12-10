@@ -62,8 +62,9 @@ import (
 //     (startMidPhaseMembers, over workflow.OpenStepWorkers and record.Store.IssueClaims).
 //
 // Each row's control narrows that walk's read of the claim to the role's own token (claim.NewToken
-// of the role, in place of the row's ClaimOf), which leaves the second claim untouched, so that row
-// alone fails.
+// of the role, in place of the row's ClaimOf), except the store's legacy cancel row. That row
+// already reads a stop with no claim as the role's own token; its control widens the read to every
+// claim of the role, wrongly resuming the second claim. Each control fails its own row alone.
 func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
