@@ -3379,11 +3379,14 @@ separate_pod_fixture() {
 # separate_pod_routes KIND KEY HEAD prints the separate-pod world's gh routes: branch reads from
 # the remote at call time, the default branch's root contents, no self-hosted runners, the
 # repository's name and default branch, and the implementer's open pull request, separate_pod_pr,
-# on legion/KEY at HEAD, as worker_routes serves it. For the implementer, which opens the pull
-# request, `gh pr list` lists none and `gh pr create` answers its URL. The three `gh api` reads
-# answer only a GET (gh-standin.ts's `method`): any other call to their endpoints, a write among
-# them, is no route, never a read's body or worker_routes' write answer. Each of them, and
-# `gh repo view`, takes its flags before or after its endpoint or repository.
+# on legion/KEY at HEAD, as worker_routes serves it. The pull request's head is in the repository
+# itself (isCrossRepository false), as GitHub answers for the issue's own pull request, so the
+# worker prompt's lookup by `--head legion/<issue>`, which keeps only such a pull request, finds it.
+# For the implementer, which opens the pull request, `gh pr list` lists none and `gh pr create`
+# answers its URL. The three `gh api` reads answer only a GET (gh-standin.ts's `method`): any other
+# call to their endpoints, a write among them, is no route, never a read's body or worker_routes'
+# write answer. Each of them, and `gh repo view`, takes its flags before or after its endpoint or
+# repository.
 separate_pod_routes() {
   local url=https://github.com/$separate_pod_repo/pull/$separate_pod_pr pr body contents
   body="Dispatch: $2
@@ -3404,7 +3407,7 @@ Compaction drops each tombstone older than the retention window, \`retentionMs\`
   pr=$(jq -n --arg head "$3" --arg body "$body" --arg url "$url" --arg ref "legion/$2" --arg key "$2" \
     --arg base "$separate_pod_default_branch" --argjson number "$separate_pod_pr" '
     {number:$number, url:$url, html_url:$url, title:("feat(index): compaction drops old tombstones (" + $key + ")"),
-     state:"OPEN", isDraft:false, headRefName:$ref, headRefOid:$head, baseRefName:$base, body:$body,
+     state:"OPEN", isDraft:false, headRefName:$ref, headRefOid:$head, baseRefName:$base, isCrossRepository:false, body:$body,
      mergeable:"MERGEABLE", reviewDecision:"", head:{sha:$head, ref:$ref}, base:{ref:$base},
      statusCheckRollup:[{name:"test", status:"COMPLETED", conclusion:"SUCCESS"}]}')
   contents=$(git --git-dir "$R/remote.git" ls-tree -z \
@@ -3731,8 +3734,8 @@ scored_rig_error() {
   [ -n "$reason" ] || reason="rig.sh run failed and named no reason"
   [ -L "$dir" ] || map_run "$2" >/dev/null
   printf '%s\n' "$reason" >"$dir/rig-error.txt"
-  jq -cn --arg scenario "$1" --arg run "$2" --arg label "$3" --arg case "$4" --arg error "the rig failed the run: $reason" \
-    '{outcome: "rig-error", run: $run, scenario: $scenario, label: $label, case: $case, error: $error}' >"$dir/row.json"
+  jq -cn --arg scenario "$1" --arg run "$2" --arg run_label "$3" --arg case "$4" --arg error "the rig failed the run: $reason" \
+    '{outcome: "rig-error", run: $run, scenario: $scenario, label: $run_label, case: $case, error: $error}' >"$dir/row.json"
 }
 
 # scored_attempt SCENARIO LABEL CASE N launches one run, `rig.sh run`, with CASE in the scenario's
@@ -4216,9 +4219,9 @@ cmd_check_stored() {
     printf -v joined '%s; ' "${faults[@]}"
     joined=${joined%; }
     mkdir -p "$dir/checked/$run"
-    jq -cn --arg run "$run" --arg scenario "$run_scenario" --arg label "$label" --arg case "$kase" \
+    jq -cn --arg run "$run" --arg scenario "$run_scenario" --arg run_label "$label" --arg case "$kase" \
       --arg error "the store's objects of the run are at fault: $joined" \
-      '{outcome: "rig-error", run: $run, scenario: $scenario, label: $label, case: $case, error: $error}' >"$dir/checked/$run/row.json"
+      '{outcome: "rig-error", run: $run, scenario: $scenario, label: $run_label, case: $case, error: $error}' >"$dir/checked/$run/row.json"
     printf 'checked %s: rig error: %s\n' "$run" "$joined"
     faulted=$((faulted + 1))
   done <<<"$fields"
@@ -4288,8 +4291,8 @@ cmd_check_stored() {
       [ "$outcome" != scored ] || scored[$key]=$((${scored[$key]:-0} + 1))
     fi
     # cells() keys a control form's cell by the form, every other by the case.
-    jq -e -n --slurpfile cell <(printf '%s\n' "$cells") --arg label "$label" --arg case "$kase" --arg form "$form" \
-      '[$cell[] | select(.label == $label and (.cell == $case or (.cell | endswith("/" + $case) or ($form != "" and endswith("/" + $form)))))] | length > 0' >/dev/null && continue
+    jq -e -n --slurpfile cell <(printf '%s\n' "$cells") --arg run_label "$label" --arg case "$kase" --arg form "$form" \
+      '[$cell[] | select(.label == $run_label and (.cell == $case or (.cell | endswith("/" + $case) or ($form != "" and endswith("/" + $form)))))] | length > 0' >/dev/null && continue
     echo "UNKNOWN: no cell covers $label $kase: its runs are in none, so nothing was measured of it"
     uncovered=$((uncovered + 1))
   done <<<"$fields"

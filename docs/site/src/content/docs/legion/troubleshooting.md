@@ -3040,9 +3040,14 @@ tells nothing: that completion decides the issue.
   [Secrets Broker](/legion/broker/) with its own ServiceAccount token, read from `token_file`, at
   every start and again before each credential expires; pods wait to be enrolled until a login
   succeeds. The answer says why: `ACCOUNT_NOT_LISTED` (the broker's `BROKER_SERVICE_LOGINS` does not
-  name the daemon's ServiceAccount for `legion-daemon`: add it and redeploy the broker),
-  `TOKEN_EXPIRED` or `TOKEN_INVALID` (the token file is stale, or not a token for the broker's
-  issuer and audience: check the daemon's projected-token volume), `TOKEN_TOO_LONG_LIVED` (the
+  name the daemon's ServiceAccount for `legion-daemon`, or its entry does not name the issuer of the
+  daemon's own cluster: add it and redeploy the broker), `TOKEN_EXPIRED` or `TOKEN_INVALID` (the
+  token file is stale, or not a token of an issuer the broker's `BROKER_K8S_OIDC_ISSUER` names for
+  its audience: check the daemon's projected-token volume), `ISSUER_UNAVAILABLE` (a `503` with
+  `Retry-After`: the broker has not read the issuer of the daemon's cluster yet, which its boot line
+  `broker: kubernetes issuer … read=false` says, or the token names a key the broker does not hold
+  while it cannot read that issuer's key set, which it logs as
+  `broker: kubernetes issuer cannot be read`), `TOKEN_TOO_LONG_LIVED` (the
   token lives longer than an hour from its issue: set the projected token's `expirationSeconds`,
   or `kubectl create token`'s `--duration`, to at most an hour), `TOKEN_LOGIN_OFF` (the broker
   trusts no Kubernetes token issuer), `read the ServiceAccount token` (the file is missing), a
@@ -3051,17 +3056,17 @@ tells nothing: that completion decides the issue.
   asked. The line names the class the failure was sorted into (`class`), the retry schedule that
   class takes (`schedule`), the wait before the next login (`retry_in`) and the cause (`error`).
   When a login got no HTTP answer, or a 408, a 429 or a 5xx answer from the broker or its front
-  door (the broker is down, out of reach, cannot reach its database, cannot read the key set of
-  the cluster's token issuer, or will not take a login yet), the daemon retries 2 s later,
-  doubling to at most 10 s, so it logs in within about 10 s of the broker serving again. After a
-  429 it waits at least as long as the answer's `Retry-After` asks, at most 5 minutes, and after a
-  503 at least as long as its `Retry-After` asks, at most a minute: the broker answers
-  `503 ISSUER_UNAVAILABLE` with `Retry-After` while it cannot read that key set, and the daemon
-  sends nothing to the route that answered so (its login, a pod's enrollment, a session's
-  registration or a release) before the wait has passed. After any other failure it retries 30 s
-  later, doubling to at most 5 minutes: a refusal the broker decided (any other 4xx), a token file
-  it could not read, and a fault on the daemon's own side — a TLS handshake that failed, or a host
-  name that does not resolve — which no wait of seconds fixes.
+  door (the broker is down, out of reach, cannot reach its database, cannot read the discovery
+  document or the key set of the token's issuer, or will not take a login yet), the daemon retries
+  2 s later, doubling to at most 10 s, so it logs in within about 10 s of the broker serving again.
+  After a 429 it waits at least as long as the answer's `Retry-After` asks, at most 5 minutes, and
+  after a 503 at least as long as its `Retry-After` asks, at most a minute: the broker answers
+  `503 ISSUER_UNAVAILABLE` with `Retry-After` while it cannot read that discovery document or key
+  set, and the daemon sends nothing to the route that answered so (its login, a pod's enrollment, a
+  session's registration or a release) before the wait has passed. After any other failure it
+  retries 30 s later, doubling to at most 5 minutes: a refusal the broker decided (any other 4xx), a
+  token file it could not read, and a fault on the daemon's own side — a TLS handshake that failed,
+  or a host name that does not resolve — which no wait of seconds fixes.
 
   ```sh
   legion state --config legion.yaml --json | jq .agentSecretsLogin
@@ -3079,9 +3084,10 @@ tells nothing: that completion decides the issue.
   and enrolls the key with it; check the two hosts' clocks.
 - **`supervise: agent-secrets: enrollment refused; waiting for the shim's next hello`** with
   `403 POD_IDENTITY_MISMATCH: the projected token does not identify this pod`. The token is not
-  this pod's: it names another pod UID, it is not signed by the cluster the broker trusts
-  (`BROKER_K8S_OIDC_ISSUER`), or it is for another audience. An expired token is answered
-  `POD_TOKEN_EXPIRED` instead, and a token the broker cannot check, because it cannot read that
-  cluster's key set, `503 ISSUER_UNAVAILABLE`: the daemon logs `enrollment failed; retrying on the
-  next observation`, keeps the pod's key and enrolls it again no sooner than the answer's
-  `Retry-After` allows.
+  this pod's: it names another pod UID, it is not signed by an issuer the broker's
+  `BROKER_K8S_OIDC_ISSUER` names, or it is for another audience. An expired token is answered
+  `POD_TOKEN_EXPIRED` instead, and a token the broker cannot check, because it cannot read the
+  discovery document or the key set of the token's issuer, `503 ISSUER_UNAVAILABLE`, which decides
+  nothing about the pod: the daemon logs
+  `supervise: agent-secrets: enrollment failed; retrying on the next observation`, keeps the pod's
+  key and enrolls it again no sooner than the answer's `Retry-After` allows.
