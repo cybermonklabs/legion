@@ -5,6 +5,9 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -75,7 +78,8 @@ func TestAnAnswerKeepsAnUnchangedQuestionsReferencesAndSettlesItsQueues(t *testi
 // askReferenceQueues is every queue that owes a source an index of its references: the whole
 // grammar's, the forms queue, and the three a delete from the forms queue relays into.
 var askReferenceQueues = []string{
-	"refs_grammar_owed", "refs_forms_owed", "refs_store_forms_owed", "refs_decisions_forms_owed", "refs_decisions_forms_seed_owed",
+	refs.RefsGrammarOwed.Table(), refs.RefsFormsOwed.Table(), refs.RefsStoreFormsOwed.Table(),
+	refs.RefsDecisionsFormsOwed.Table(), refs.RefsDecisionsFormsSeedOwed.Table(),
 }
 
 // askRefRows is every refs row of the ask, each whole as Postgres spells the row.
@@ -87,16 +91,8 @@ func askRefRows(t *testing.T, database *store.Store, askID string) []string {
 	if err != nil {
 		t.Fatalf("read the refs rows of ask %s: %v", askID, err)
 	}
-	defer rows.Close()
-	written := []string{}
-	for rows.Next() {
-		var row string
-		if err := rows.Scan(&row); err != nil {
-			t.Fatalf("scan a refs row of ask %s: %v", askID, err)
-		}
-		written = append(written, row)
-	}
-	if err := rows.Err(); err != nil {
+	written, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
 		t.Fatalf("read the refs rows of ask %s: %v", askID, err)
 	}
 	return written

@@ -42,22 +42,16 @@ func openAnchoredMarksQuery(target anchorTarget) string {
 		`, commentMarkType(target.table), target.table, target.anchoredOn(), target.open)
 }
 
-// anchorSource is what openAnchoredMarks reads through: a transaction or a pool, either of which
-// sends the read of every anchored table as one batch.
-type anchorSource interface {
-	SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults
-}
-
 // openAnchoredMarks lists artifactID's open anchors - the open anchored asks, then the unresolved
 // anchored comments, each by creation time and id, so a refresh announces its rows, and an upload
 // re-anchors them, in the same order every time it runs over the same rows - as the transaction
-// sees them: the rows source holds, with the anchored rows the transaction has queued writes of
+// sees them: the rows tx holds, with the anchored rows the transaction has queued writes of
 // and registered (RegisterPendingAnchor) merged in as they will stand. A stored row so registered
 // is read as registered, in its place, or left out once closed; a registered row the table does
 // not list follows the stored rows of its table, in the order it was registered. The reads of the
 // tables (anchorTargets) go out in one batch, one round trip, and none depends on another; their
 // results are read in order, and the first that fails is the error answered.
-func (s *Service) openAnchoredMarks(ctx context.Context, source anchorSource, artifactID string) ([]anchoredMark, error) {
+func (s *Service) openAnchoredMarks(ctx context.Context, tx pgx.Tx, artifactID string) ([]anchoredMark, error) {
 	pending := pendingAnchorsOf(ctx, artifactID)
 	tables := make([][]anchoredMark, len(anchorTargets))
 	b := &pgx.Batch{}
@@ -80,7 +74,7 @@ func (s *Service) openAnchoredMarks(ctx context.Context, source anchorSource, ar
 			return nil
 		})
 	}
-	if err := source.SendBatch(ctx, b).Close(); err != nil {
+	if err := tx.SendBatch(ctx, b).Close(); err != nil {
 		return nil, err
 	}
 	var marks []anchoredMark

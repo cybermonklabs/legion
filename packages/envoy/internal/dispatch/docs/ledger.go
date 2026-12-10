@@ -387,6 +387,10 @@ func queueWrites(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
 func (l *Ledger) runQueue(ctx context.Context, after func(context.Context) error) error {
 	l.sealed = true
 	l.lockedRooms = nil
+	l.settleReads = nil
+	l.partReads = nil
+	l.liveAhead = nil
+	l.membersAhead = nil
 	queue := l.queue
 	l.queue = nil
 	// The batch is built for ctx, so the write phase is made for the run of the command bar ctx
@@ -1620,6 +1624,14 @@ func (l *Ledger) Discard() {
 	l.seeds = nil
 	l.rooms = nil
 	l.lockedRooms = nil
+	// A write refused before its plans ran leaves its read phase's reads untaken
+	// (readTransitionAsk's), and the pooled context keeps them as it keeps the rest.
+	l.settleReads = nil
+	l.partReads = nil
+	l.owners = nil
+	l.lockedOwners = nil
+	l.liveAhead = nil
+	l.membersAhead = nil
 	l.events = nil
 	l.restored = nil
 	l.endRebuilds()

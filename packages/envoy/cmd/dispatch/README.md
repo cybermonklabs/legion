@@ -2147,11 +2147,11 @@ DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
 go test -count=1 -run '^TestExpertPressStatementCounts$' ./packages/envoy/internal/dispatch/api
 ```
 
-Each of the six route subtests checks an exact SQL statement count, including every statement in a batch.
+Each of the nine route subtests checks an exact SQL statement count, every statement of a batch included, and an exact round-trip count, a batch counting once.
 The fixture has multiple comments, ask replies, and ask followers so that a query per row changes the count.
 These counts set no timing bound.
 
-Check the same six response bodies against the pre-change bytes:
+Check the same nine response bodies against the bytes the server answered at the head the baseline names for each:
 
 ```sh
 DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \

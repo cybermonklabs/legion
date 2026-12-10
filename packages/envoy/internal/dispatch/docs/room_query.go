@@ -159,9 +159,8 @@ const roomQueryMembersStatement = `
 	             and objid = (hashtext($1)::bigint & 4294967295)::oid)
 	` + roomSyncMembership
 
-func readRoomQueryMembers(ctx context.Context, q store.Queryer, room string, checkLock bool) (members []string, locked bool, err error) {
-	read, err := scanRoomQueryMembers(q.QueryRow(ctx, roomQueryMembersStatement, room, checkLock))
-	return read.members, read.locked, err
+func readRoomQueryMembers(ctx context.Context, q store.Queryer, room string, checkLock bool) (roomMembersRead, error) {
+	return scanRoomQueryMembers(q.QueryRow(ctx, roomQueryMembersStatement, room, checkLock))
 }
 
 // roomMembersRead is one read of a room's members (roomQueryMembersStatement): the members, and
@@ -218,11 +217,11 @@ func (r *roomQueries) ask(ctx context.Context, q store.Queryer, room, kind strin
 // flush holding it is a mistake in this package's lock order (see joinLiveWrite), logged at ERROR,
 // and the flush is skipped.
 func (r *roomQueries) askMembers(ctx context.Context, q store.Queryer, room, kind string) (answers []roomAnswer, members, unanswered []string, err error) {
-	members, locked, err := readRoomQueryMembers(ctx, q, room, kind == roomQueryFlush)
+	read, err := readRoomQueryMembers(ctx, q, room, kind == roomQueryFlush)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	return r.askRead(ctx, roomMembersRead{members: members, locked: locked}, room, kind)
+	return r.askRead(ctx, read, room, kind)
 }
 
 // askRead is askMembers over read, the members a read in the caller's transaction found, with,

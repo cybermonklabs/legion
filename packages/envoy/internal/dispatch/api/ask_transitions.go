@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 // askTransition is one way of closing or changing an ask's answer. Its writes are the
@@ -620,12 +619,9 @@ func (s *server) closeAsk(ctx context.Context, id string, actor model.Actor, tra
 		return model.Ask{}, err
 	}
 	s.publish(ctx, appendedEvents(events...)...)
-	// What the transition wrote: an answer's own words, and the reason a resolution recorded.
-	// Which of the two the ask holds is the transition's, so both are read from the ask it left,
-	// through the one walk of an ask's stored texts (texttrees.VisitAskTexts), so an answer or
-	// resolution text added to that walk is stored by this write too.
-	written := texttrees.AppendAskTexts(nil, texttrees.AskContent{Answer: ask.Answer, Resolution: ask.Resolution})
-	s.storeDisplayTrees(ctx, ask.ID, written...)
+	// Publishing stores the trees of the texts the transition wrote: the ask event carries the
+	// answer's text and the resolution's reason whole, each held to the event's bound before the
+	// transaction opened.
 	return ask, nil
 }
 
