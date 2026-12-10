@@ -56,9 +56,9 @@ copies:
   - {path: "packages/contracts/src/dispatch-api-messages.ts", symbol: "messageFields/literal", schema: "DispatchTargetedMessagePayload", child: "events"}
   - {path: "packages/contracts/src/dispatch-api.test.ts", symbol: "event", at: "const event = {#1", schema: "DispatchEvent", child: "events"}
   - {path: "packages/daemon/internal/admit/dispatch_shape_test.go", symbol: "event", at: "var event struct {", schema: "DispatchEvent", child: "events"}
-  - {path: "packages/daemon/internal/daemon/awaiting_catchup_test.go", symbol: "event", at: "var event struct {", schema: "DispatchEvent", child: "events"}
+  - {path: "packages/daemon/internal/daemon/awaiting_catchup_test.go", symbol: "event", at: "var event struct {#1", schema: "DispatchEvent", child: "events"}
   - {path: "packages/daemon/internal/daemon/hash_gate_seed_test.go", symbol: "event", at: "var event struct {", schema: "DispatchEvent", child: "events"}
-  - {path: "packages/daemon/internal/dispatch/client.go", symbol: "event", at: "var event struct {", schema: "DispatchEvent", child: "events"}
+  - {path: "packages/daemon/internal/dispatch/client.go", symbol: "event", at: "var event struct {#1", schema: "DispatchEvent", child: "events"}
   - {path: "packages/daemon/internal/intake/decode.go", symbol: "dispatchEvent", schema: "DispatchEvent", child: "events"}
   - {path: "packages/daemon/internal/intake/resolved_decode_test.go", symbol: "event", at: "var event struct {#1", schema: "DispatchEvent", child: "events"}
   - {path: "packages/daemon/internal/intake/resolved_decode_test.go", symbol: "event", at: "var event struct {#2", schema: "DispatchEvent", child: "events"}

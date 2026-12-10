@@ -603,6 +603,18 @@ copies:
   - {path: "packages/contracts/src/legion-api.ts", symbol: "legionWhyView", schema: "SearchAsk", child: "daemon-api"}
   - {path: "packages/contracts/src/legion-api.ts", symbol: "pauseFields/literal", schema: "ResolveAskStateInput", child: "daemon-api"}
   - {path: "packages/contracts/src/legion-api.ts", symbol: "pauseFields/literal", schema: "RetractResultStateInput", child: "daemon-api"}
+  - {path: "packages/contracts/src/legion-api.ts", symbol: "LegionOperatorPodReleaseConfirmationRequest", schema: "ResolveAskStateInput", child: "daemon-api"}
+  - {path: "packages/contracts/src/legion-api.ts", symbol: "LegionOperatorPodReleaseConfirmationRequest", schema: "RetractResultStateInput", child: "daemon-api"}
+  - {path: "packages/contracts/src/legion-api.ts", symbol: "LegionPodReleaseConfirmationRequest", schema: "ResolveAskStateInput", child: "daemon-api"}
+  - {path: "packages/contracts/src/legion-api.ts", symbol: "LegionPodReleaseConfirmationRequest", schema: "RetractResultStateInput", child: "daemon-api"}
+  - {path: "packages/contracts/src/legion-api.ts", symbol: "legionPodReleaseRecords/confirmations", schema: "ResolveAskStateInput", child: "daemon-api"}
+  - {path: "packages/contracts/src/legion-api.ts", symbol: "legionPodReleaseRecords/confirmations", schema: "RetractResultStateInput", child: "daemon-api"}
+  - {path: "packages/contracts/src/legion-api.ts", symbol: "legionPodReleaseRecords/confirmations.caller", schema: "ArtifactReferenceV2", child: "daemon-api"}
+  - {path: "packages/contracts/src/legion-api.ts", symbol: "legionPodReleaseRecords/confirmations.caller", schema: "CheckBasis", child: "daemon-api"}
+  - {path: "packages/contracts/src/legion-api.ts", symbol: "legionPodReleaseRecords/confirmations.caller", schema: "LegionIssueWaitingOn", child: "daemon-api"}
+  - {path: "packages/contracts/src/legion-api.ts", symbol: "legionPodReleaseRecords/confirmations.caller", schema: "ProjectControllerInput", child: "daemon-api"}
+  - {path: "packages/contracts/src/legion-api.ts", symbol: "legionPodReleaseRecords/confirmations.caller", schema: "SearchOwner", child: "daemon-api"}
+  - {path: "packages/contracts/src/legion-api.ts", symbol: "legionPodReleaseRecords/confirmations.caller", schema: "ToolField", child: "daemon-api"}
   - {path: "packages/contracts/src/legion-handoff.ts", symbol: "LegionAgentHandoffSchema", schema: "CreateIssueInput", child: "envelope"}
   - {path: "packages/contracts/src/legion-handoff.ts", symbol: "LegionAgentHandoffSchema", schema: "SearchFiltersV2", child: "envelope"}
   - {path: "packages/daemon/cmd/legion/rank_readers.go", symbol: "rankReaderProject", schema: "AdmissionBlock", child: "dispatch-copies"}
@@ -741,8 +753,6 @@ copies:
   - {path: "packages/daemon/internal/daemon/retro_return_test.go", symbol: "readMessage/Message", schema: "TextWording", child: "dispatch-copies"}
   - {path: "packages/daemon/internal/daemon/role_holders_real_sessions_live_test.go", symbol: "read/Holders", schema: "IssueRoleHolderSetEntry", child: "dispatch-copies"}
   - {path: "packages/daemon/internal/daemon/role_holders_real_sessions_live_test.go", symbol: "sent/Holders", schema: "IssueRoleHolderSetEntry", child: "dispatch-copies"}
-  - {path: "packages/daemon/internal/daemon/running_task_text_wait_test.go", symbol: "moved/struct", schema: "CreatePriorityInput", child: "dispatch-copies"}
-  - {path: "packages/daemon/internal/daemon/running_task_text_wait_test.go", symbol: "moved/struct", schema: "SearchRecordResult", child: "dispatch-copies"}
   - {path: "packages/daemon/internal/daemon/step_models_live_test.go", symbol: "created/struct", at: "var created struct {#1", schema: "SearchRecordResult", child: "dispatch-copies"}
   - {path: "packages/daemon/internal/daemon/step_models_live_test.go", symbol: "created/struct", at: "var created struct {#2", schema: "AnchorInput", child: "dispatch-copies"}
   - {path: "packages/daemon/internal/daemon/step_records_rig_test.go", symbol: "created/struct", schema: "SearchRecordResult", child: "dispatch-copies"}
@@ -1502,6 +1512,8 @@ copies:
   - {path: "packages/daemon/internal/daemon/retro_return_test.go", symbol: "readMessage/Message", schema: "CommentBodyInput", child: "dispatch-copies"}
   - {path: "packages/daemon/internal/dispatch/client.go", symbol: "message/struct", schema: "CommentBodyInput", child: "dispatch-copies"}
   - {path: "packages/daemon/internal/dispatch/client.go", symbol: "response/Message", schema: "CommentBodyInput", child: "dispatch-copies"}
+  - {path: "packages/daemon/internal/dispatch/client.go", symbol: "event/struct", at: "var event struct {#3", schema: "CreateIssueInput", child: "dispatch-copies"}
+  - {path: "packages/daemon/internal/dispatch/client.go", symbol: "event/struct", at: "var event struct {#3", schema: "SearchFiltersV2", child: "dispatch-copies"}
   - {path: "packages/daemon/internal/dispatch/wire.go", symbol: "stepCommitsWrite", schema: "ArtifactReferenceV2", child: "dispatch-copies"}
   - {path: "packages/daemon/internal/dispatch/wire.go", symbol: "stepCommitsWrite", schema: "CheckBasis", child: "dispatch-copies"}
   - {path: "packages/daemon/internal/dispatch/wire.go", symbol: "stepCommitsWrite", schema: "IssueRoleHolderSetEntry", child: "dispatch-copies"}
@@ -1510,6 +1522,13 @@ copies:
   - {path: "packages/daemon/internal/dispatch/wire.go", symbol: "stepCommitsWrite", schema: "SearchOwner", child: "dispatch-copies"}
   - {path: "packages/daemon/internal/dispatch/wire.go", symbol: "stepCommitsWrite", schema: "StepRecordInput", child: "dispatch-copies"}
   - {path: "packages/daemon/internal/dispatch/wire.go", symbol: "stepCommitsWrite", schema: "ToolField", child: "dispatch-copies"}
+  - {path: "packages/daemon/internal/dispatch/wire.go", symbol: "approvalResponse", schema: "ArtifactApproval", child: "dispatch-copies"}
+  - {path: "packages/daemon/internal/dispatch/wire.go", symbol: "approvalResponse", schema: "ArtifactApprovalWithTrees", child: "dispatch-copies"}
+  - {path: "packages/daemon/internal/dispatch/wire.go", symbol: "reviewResponse", schema: "ArtifactReferenceV2", child: "dispatch-copies"}
+  - {path: "packages/daemon/internal/dispatch/wire.go", symbol: "reviewResponse", schema: "CheckBasis", child: "dispatch-copies"}
+  - {path: "packages/daemon/internal/dispatch/wire.go", symbol: "reviewResponse", schema: "LegionIssueWaitingOn", child: "dispatch-copies"}
+  - {path: "packages/daemon/internal/dispatch/wire.go", symbol: "reviewResponse", schema: "SearchOwner", child: "dispatch-copies"}
+  - {path: "packages/daemon/internal/dispatch/wire.go", symbol: "reviewResponse", schema: "ToolField", child: "dispatch-copies"}
   - {path: "packages/envoy/loadtest/replay_plan.go", symbol: "rpComment", schema: "CommentBodyInput", child: "events"}
   - {path: "packages/envoy/loadtest/replay_plan.go", symbol: "rpMessage", schema: "CommentBodyInput", child: "events"}
   - {path: "packages/envoy/loadtest/replay_reconstruct.go", symbol: "wireComment", schema: "CommentBodyInput", child: "events"}
@@ -2149,6 +2168,11 @@ copies:
   - {path: "packages/daemon/internal/intake/decode.go", symbol: "artifact/struct", at: "var artifact struct {#1", schema: "RetractResultStateInput", child: "events"}
   - {path: "packages/daemon/internal/intake/decode.go", symbol: "group/struct", schema: "PriorityWorkParkedV2", child: "events"}
   - {path: "packages/daemon/internal/intake/decode.go", symbol: "group/struct", schema: "WorkUnderNoPriorityV2", child: "events"}
+  - {path: "packages/daemon/internal/intake/decode.go", symbol: "artifact/struct", at: "var artifact struct {#1", schema: "ArtifactReferenceV2", child: "events"}
+  - {path: "packages/daemon/internal/intake/decode.go", symbol: "artifact/struct", at: "var artifact struct {#1", schema: "CheckBasis", child: "events"}
+  - {path: "packages/daemon/internal/intake/decode.go", symbol: "artifact/struct", at: "var artifact struct {#1", schema: "LegionIssueWaitingOn", child: "events"}
+  - {path: "packages/daemon/internal/intake/decode.go", symbol: "artifact/struct", at: "var artifact struct {#1", schema: "SearchOwner", child: "events"}
+  - {path: "packages/daemon/internal/intake/decode.go", symbol: "artifact/struct", at: "var artifact struct {#1", schema: "ToolField", child: "events"}
   - {path: "packages/daemon/internal/runtime/sandbox/live_secrets_test.go", symbol: "answer/struct", schema: "ArtifactReferenceV2", child: "broker-api"}
   - {path: "packages/daemon/internal/runtime/sandbox/live_secrets_test.go", symbol: "answer/struct", schema: "CheckBasis", child: "broker-api"}
   - {path: "packages/daemon/internal/runtime/sandbox/live_secrets_test.go", symbol: "answer/struct", schema: "LegionIssueWaitingOn", child: "broker-api"}
@@ -4908,6 +4932,11 @@ kept_matches:
   - {path: "packages/daemon/internal/daemon/review_body.go", symbol: "answer/struct", schema: "CommentBodyInput", reason: "answer/struct reads the body of a GitHub pull-request review from GitHub's /pulls/{number}/reviews/{id} to restore a review delivered cut short. It is GitHub's answer, not a Dispatch comment-body save input."}
   - {path: "packages/daemon/internal/daemon/review_reads.go", symbol: "githubReview", schema: "CommentBodyInput", reason: "githubReview is one review as GitHub lists a pull request's reviews (GET /pulls/{number}/reviews): id, author login, body, state, commit and submission time. Its body is a GitHub review's text, not a Dispatch comment-body replacement request."}
   - {path: "packages/daemon/internal/dispatch/wire.go", symbol: "daemonWrite", schema: "CommentBodyInput", reason: "daemonWrite is the daemon's issue-write body for status changes, claim release and message posts to POST /api/v1/issues/{key}/messages. It holds CreateMessageInput, listed under copies of dispatch-api-v1:CreateMessageInput with dispatch-copies, which deletes it. CommentBodyInput is the dashboard editor's ETag-guarded PUT /api/v2/comments/{id}/body, which this body never sends; the match is its body member alone."}
+  - {path: "packages/daemon/internal/dispatch/wire.go", symbol: "approvalResponse", schema: "ArtifactReferenceV2", reason: "matches ArtifactReferenceV2 by members alone; holds ArtifactApproval, listed under copies of dispatch-api-v2:ArtifactApproval with dispatch-copies"}
+  - {path: "packages/daemon/internal/dispatch/wire.go", symbol: "approvalResponse", schema: "CheckBasis", reason: "matches CheckBasis by members alone; holds ArtifactApproval, listed under copies of dispatch-api-v2:ArtifactApproval with dispatch-copies"}
+  - {path: "packages/daemon/internal/dispatch/wire.go", symbol: "approvalResponse", schema: "LegionIssueWaitingOn", reason: "matches LegionIssueWaitingOn by members alone; holds ArtifactApproval, listed under copies of dispatch-api-v2:ArtifactApproval with dispatch-copies"}
+  - {path: "packages/daemon/internal/dispatch/wire.go", symbol: "approvalResponse", schema: "SearchOwner", reason: "matches SearchOwner by members alone; holds ArtifactApproval, listed under copies of dispatch-api-v2:ArtifactApproval with dispatch-copies"}
+  - {path: "packages/daemon/internal/dispatch/wire.go", symbol: "approvalResponse", schema: "ToolField", reason: "matches ToolField by members alone; holds ArtifactApproval, listed under copies of dispatch-api-v2:ArtifactApproval with dispatch-copies"}
   - {path: "packages/daemon/internal/githubrest/pullrequest.go", symbol: "PullRequest", schema: "CommentBodyInput", reason: "PullRequest is GitHub's REST answer for one pull request, or a row of its list: number, state, page, body, base and head, update time and merge state. Its body is the pull request's description on GitHub, not the request that replaces a Dispatch comment's body."}
   - {path: "packages/daemon/internal/githubtest/gitrepo_test.go", symbol: "captured", schema: "CommentBodyInput", reason: "captured is one of GitHub's captured answers in the test data: its HTTP status and its raw body, or none. It is not Dispatch comment text."}
   - {path: "packages/daemon/internal/launcher/metadata_test.go", symbol: "recordedAnswer", schema: "CommentBodyInput", reason: "recordedAnswer is one recorded answer of the GKE metadata server: its name, path, request and response headers, HTTP status and body. It is not a Dispatch comment-body replacement request."}
@@ -4953,3 +4982,14 @@ kept_matches:
   - {path: "packages/envoy/consumernames/record.go", symbol: "Op", schema: "SearchOwner", reason: "Op is the operation a consumer-name selection record holds in flight (create, replace or delete), with its owner, candidate, old name and reservation time, as the consumernames package stores it. Its kind is that operation's kind, not a block attribute, check basis, waiting state, search owner, tool field or artifact reference kind."}
   - {path: "packages/envoy/consumernames/record.go", symbol: "Op", schema: "ToolField", reason: "Op is the operation a consumer-name selection record holds in flight (create, replace or delete), with its owner, candidate, old name and reservation time, as the consumernames package stores it. Its kind is that operation's kind, not a block attribute, check basis, waiting state, search owner, tool field or artifact reference kind."}
   - {path: "packages/envoy/consumernames/record.go", symbol: "Record", schema: "EditOp", reason: "Record is one logical consumer name's selection record as the consumernames stores keep it: its key, current physical name, operation in flight, saved start, last floor and retired names. Its op is the consumer operation in flight, not a document edit operation."}
+  - {path: "packages/daemon/internal/api/pod_release.go", symbol: "OperatorPodReleaseConfirmationRequest", schema: "ResolveAskStateInput", reason: "OperatorPodReleaseConfirmationRequest is the daemon API's own body of POST /legion/v1/operator/issues/pod-release-confirmation, the operator's confirmation that lets an issue's pod go. It is not a Dispatch ask resolution or result retraction; it matches by its reason member alone."}
+  - {path: "packages/daemon/internal/api/pod_release.go", symbol: "OperatorPodReleaseConfirmationRequest", schema: "RetractResultStateInput", reason: "OperatorPodReleaseConfirmationRequest is the daemon API's own body of POST /legion/v1/operator/issues/pod-release-confirmation, the operator's confirmation that lets an issue's pod go. It is not a Dispatch ask resolution or result retraction; it matches by its reason member alone."}
+  - {path: "packages/daemon/internal/api/pod_release.go", symbol: "PodReleaseConfirmationRequest", schema: "ResolveAskStateInput", reason: "PodReleaseConfirmationRequest is the daemon API's own body of POST /legion/v1/issues/pod-release-confirmation, a person's confirmation that lets an issue's pod go. It is not a Dispatch ask resolution or result retraction; it matches by its reason member alone."}
+  - {path: "packages/daemon/internal/api/pod_release.go", symbol: "PodReleaseConfirmationRequest", schema: "RetractResultStateInput", reason: "PodReleaseConfirmationRequest is the daemon API's own body of POST /legion/v1/issues/pod-release-confirmation, a person's confirmation that lets an issue's pod go. It is not a Dispatch ask resolution or result retraction; it matches by its reason member alone."}
+  - {path: "packages/daemon/internal/api/pod_release.go", symbol: "PodReleaseConfirmationView", schema: "ResolveAskStateInput", reason: "PodReleaseConfirmationView is the daemon API's own view of a pod-release confirmation on record. It is not a Dispatch ask resolution or result retraction; it matches by its reason member alone."}
+  - {path: "packages/daemon/internal/api/pod_release.go", symbol: "PodReleaseConfirmationView", schema: "RetractResultStateInput", reason: "PodReleaseConfirmationView is the daemon API's own view of a pod-release confirmation on record. It is not a Dispatch ask resolution or result retraction; it matches by its reason member alone."}
+  - {path: "packages/daemon/internal/store/workspace_release.go", symbol: "payload/struct", schema: "ArtifactReferenceV2", reason: "payload is the daemon's read of the kind of its own outbox row's notice payload (workspace-no-reader). It is no Dispatch contract; it matches by its kind member alone."}
+  - {path: "packages/daemon/internal/store/workspace_release.go", symbol: "payload/struct", schema: "CheckBasis", reason: "payload is the daemon's read of the kind of its own outbox row's notice payload (workspace-no-reader). It is no Dispatch contract; it matches by its kind member alone."}
+  - {path: "packages/daemon/internal/store/workspace_release.go", symbol: "payload/struct", schema: "LegionIssueWaitingOn", reason: "payload is the daemon's read of the kind of its own outbox row's notice payload (workspace-no-reader). It is no Dispatch contract; it matches by its kind member alone."}
+  - {path: "packages/daemon/internal/store/workspace_release.go", symbol: "payload/struct", schema: "SearchOwner", reason: "payload is the daemon's read of the kind of its own outbox row's notice payload (workspace-no-reader). It is no Dispatch contract; it matches by its kind member alone."}
+  - {path: "packages/daemon/internal/store/workspace_release.go", symbol: "payload/struct", schema: "ToolField", reason: "payload is the daemon's read of the kind of its own outbox row's notice payload (workspace-no-reader). It is no Dispatch contract; it matches by its kind member alone."}
