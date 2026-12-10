@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "envoyload",
+    srcs = ["capture_scrub.go"],
+    importpath = "github.com/sjawhar/envoy/loadtest/envoyload",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "envoyload_test",
+    srcs = [
+        "capture_scrub_test.go",
+        "captured_privacy_test.go",
+        "spike_observer_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":envoyload"],
+    embedsrcs = ["spike/observe.py"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/testwait",
+    ],
+)

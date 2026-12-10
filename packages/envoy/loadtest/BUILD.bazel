@@ -117,6 +117,7 @@ go_library(
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/oauthrefusal",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/loadtest/envoyload",
         "//packages/envoy/loadtest/listenerclient",
         "//packages/envoy/natsconn",
         "@com_github_go_jose_go_jose_v4//:go-jose",
