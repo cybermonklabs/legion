@@ -25,10 +25,10 @@ const catchupBucket = "envoy_catchup_test"
 // (RequestTimeout), a bound of one send, and it serves only requests that are sent again when the
 // member leaves them unanswered, which never draws an answer later: a start's (EnsureKeyValue;
 // sentAgain, awaitStream), a keeper's raise (raiseReplicas; readAgain, updateStream) and a row's
-// own wait that asks again (testwait.Until). A request of a row's own that is sent once goes
-// through a context of the same connection that waits to the test's deadline (testnats.MaxWait),
-// and so does a start's bucket lookup where the row then reads or writes through the handle the
-// start answered with (deadlineHandleJetStream).
+// own wait or read that asks again (testwait.Until, rowRead). A request of a row's own that is
+// sent once goes through a context of the same connection that waits to the test's deadline
+// (testnats.MaxWait), and so does a start's bucket lookup where the row then reads or writes
+// through the handle the start answered with (deadlineHandleJetStream).
 func memberJetStream(t *testing.T, cluster *testnats.Cluster, i int) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
 	conn := testnats.Connect(t, cluster.Servers[i].URL())
