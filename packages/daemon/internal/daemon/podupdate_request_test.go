@@ -582,7 +582,7 @@ func TestPodUpdateTheControllerAsksForBetweenAWalksReadAndItsTurnWritesNoSecondL
 // boots now restores.
 func (r *fleetRig) storedRound(issue string) map[claim.Role]string {
 	r.t.Helper()
-	claims, err := r.sup.Claims(r.ctx)
+	claims, err := r.sup.IssueClaims(r.ctx, issue)
 	if err != nil {
 		r.t.Fatalf("read the stored claims: %v", err)
 	}

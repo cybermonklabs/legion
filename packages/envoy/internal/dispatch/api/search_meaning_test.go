@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embed/embedtest"
@@ -31,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -294,7 +296,7 @@ func TestSearchAskStateRidesAMeaningMatch(t *testing.T) {
 	processAllPending(t, database, embedder)
 
 	response := searchRequest(t, handler, "q=wibbleflorp")
-	if degraded := decodeBody[model.SearchResponse](t, response).Degraded; degraded != "" {
+	if degraded := decodeBody[displaymodel.SearchResponse](t, response).Degraded; degraded != "" {
 		t.Fatalf("Degraded = %q, want empty: the embedder is configured and did not fail", degraded)
 	}
 	hit := rawSearchHit(t, rawSearchResults(t, response), "ask", askID)
@@ -416,7 +418,7 @@ func TestSearchStaysNonDegradedWhileEmbedqueueIsThrottled(t *testing.T) {
 		if raw.Code != http.StatusOK {
 			t.Fatalf("search request %d: status=%d body=%s", i, raw.Code, raw.Body.String())
 		}
-		response := decodeBody[model.SearchResponse](t, raw)
+		response := decodeBody[displaymodel.SearchResponse](t, raw)
 		if response.Degraded != "" {
 			t.Errorf("search request %d: Degraded = %q, want empty - a live query must stay non-degraded while only background document traffic is throttled", i, response.Degraded)
 		}
@@ -770,13 +772,15 @@ func requireEveryStretchEmbedded(t *testing.T, owner, body string, embedded []st
 
 // TestSearchAndWritesRideOutAnAzureOutage drives the real embed.AzureClient against a stand-in
 // Azure endpoint. While it answers 500, search answers its keyword hits and says it is
-// degraded, a comment is still written, and the queue keeps the comment's row pending rather
+// degraded, a message is still written, and the queue keeps the message's row pending rather
 // than dead-lettering it (the canary call fails too, so the failure is never the row's own).
-// Once the endpoint answers 200 and the queue runs again, the comment is embedded under the
+// Once the endpoint answers 200 and the queue runs again, the message is embedded under the
 // Azure identity, the coverage report says so, and search ranks it by meaning, not degraded.
+// The post is a message because the present's meaning search reads message windows and reads
+// no comment window (searchMeaningUnindexedKinds).
 func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 	t.Parallel()
-	const commentBody = "Recalibrate the theodolite before the survey."
+	const messageBody = "Recalibrate the theodolite before the survey."
 	var healthy atomic.Bool
 	azure := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !healthy.Load() {
@@ -798,11 +802,11 @@ func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 		}
 		data := make([]item, len(request.Input))
 		for i, text := range request.Input {
-			// The comment's own text reaches this endpoint inside the window of its blocks: the
+			// The message's own text reaches this endpoint inside the window of its blocks: the
 			// issue's title, which gives the block its context, and then the block.
 			vector := defaultVector()
 			switch {
-			case strings.Contains(text, commentBody):
+			case strings.Contains(text, messageBody):
 				vector = angledVector(0.9, 2)
 			case text == "wibbleflorp":
 				vector = queryVector()
@@ -812,7 +816,7 @@ func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
 	}))
-	t.Cleanup(azure.Close)
+	testcleanup.Add(t, azure.Close)
 	client, err := embed.NewAzure(embed.AzureConfig{
 		Endpoint: azure.URL + "/models", Deployment: "embed-v-4-0", TokensPerMinute: 300_000,
 		APIKey: "test-key", HTTPClient: azure.Client(),
@@ -830,25 +834,25 @@ func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 	if len(degraded.Results) != 1 || degraded.Results[0].ID != issue.Key {
 		t.Fatalf("Results = %+v while Azure answers 500, want the one keyword match %q", degraded.Results, issue.Key)
 	}
-	comment := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": commentBody}, "alice")
-	if comment.Code != http.StatusCreated {
-		t.Fatalf("create comment while Azure answers 500: status=%d body=%s", comment.Code, comment.Body.String())
+	message := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{"body": messageBody}, "alice")
+	if message.Code != http.StatusCreated {
+		t.Fatalf("create message while Azure answers 500: status=%d body=%s", message.Code, message.Body.String())
 	}
-	commentID := decodeBody[model.Comment](t, comment).ID
+	messageID := decodeBody[model.Message](t, message).ID
 
 	ctx := context.Background()
-	// The comment's windows are the tick's to write, and it writes them while Azure is down:
-	// a window is a row, not a vector (INFRA-988).
+	// The message's windows are the tick's to write, and it writes them while Azure is down:
+	// a window is a row, not a vector.
 	windowOwedOwners(t, deps)
 	fillCoverageCounts(t, database)
 	processAllPending(t, database, client)
 	var embeddedDuringOutage, dead bool
-	commentWindow := "select %s from embeddings where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1"
-	if err := database.Pool.QueryRow(ctx, fmt.Sprintf(commentWindow, "embedding is not null, dead"), commentID).Scan(&embeddedDuringOutage, &dead); err != nil {
-		t.Fatalf("read the window of the comment's blocks: %v", err)
+	messageWindow := "select %s from embeddings where kind = 'message_block' and split_part(id, '#', 1) = 'message/' || $1"
+	if err := database.Pool.QueryRow(ctx, fmt.Sprintf(messageWindow, "embedding is not null, dead"), messageID).Scan(&embeddedDuringOutage, &dead); err != nil {
+		t.Fatalf("read the window of the message's blocks: %v", err)
 	}
 	if embeddedDuringOutage || dead {
-		t.Fatalf("comment row embedded=%v dead=%v while Azure answers 500, want pending: not embedded, not dead", embeddedDuringOutage, dead)
+		t.Fatalf("message row embedded=%v dead=%v while Azure answers 500, want pending: not embedded, not dead", embeddedDuringOutage, dead)
 	}
 
 	// The outage put every row into retry backoff; bring their next attempt to now rather than
@@ -861,29 +865,29 @@ func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 
 	var identity string
 	var current bool
-	if err := database.Pool.QueryRow(ctx, fmt.Sprintf(commentWindow, "coalesce(model, ''), embedding is not null and embedded_hash = content_hash"), commentID).Scan(&identity, &current); err != nil {
-		t.Fatalf("read the window of the comment's blocks: %v", err)
+	if err := database.Pool.QueryRow(ctx, fmt.Sprintf(messageWindow, "coalesce(model, ''), embedding is not null and embedded_hash = content_hash"), messageID).Scan(&identity, &current); err != nil {
+		t.Fatalf("read the window of the message's blocks: %v", err)
 	}
 	if !current || identity != client.Identity() {
-		t.Fatalf("the comment's window current=%v model=%q once Azure answers 200, want current under %q", current, identity, client.Identity())
+		t.Fatalf("the message's window current=%v model=%q once Azure answers 200, want current under %q", current, identity, client.Identity())
 	}
 	report := searchCoverageResponse(t, handler)
 	requireCoverageIdentity(t, report, client.Identity(), "azure", "embed-v-4-0")
-	if report.Kinds.CommentBlock.Current != 1 || report.Kinds.CommentBlock.Lacking != 0 {
-		t.Errorf("comment_block coverage = %+v, want the comment's one window current", report.Kinds.CommentBlock)
+	if report.Kinds.MessageBlock.Current != 1 || report.Kinds.MessageBlock.Lacking != 0 {
+		t.Errorf("message_block coverage = %+v, want the message's one window current", report.Kinds.MessageBlock)
 	}
 
 	recovered := searchResponse(t, handler, "q=wibbleflorp")
 	if recovered.Degraded != "" {
 		t.Fatalf("Degraded = %q once Azure answers 200, want empty", recovered.Degraded)
 	}
-	if len(recovered.Results) != 1 || recovered.Results[0].ID != commentID {
-		t.Fatalf("Results = %+v once Azure answers 200, want the comment %q as a meaning hit", recovered.Results, commentID)
+	if len(recovered.Results) != 1 || recovered.Results[0].Kind != "message" || recovered.Results[0].ID != messageID {
+		t.Fatalf("Results = %+v once Azure answers 200, want the message %q as a meaning hit", recovered.Results, messageID)
 	}
 }
 
 // searchHit is the one result of kind and id, failing the test when the page lacks it.
-func searchHit(t *testing.T, response model.SearchResponse, kind, id string) model.SearchResult {
+func searchHit(t *testing.T, response displaymodel.SearchResponse, kind, id string) displaymodel.SearchResult {
 	t.Helper()
 	for _, result := range response.Results {
 		if result.Kind == kind && result.ID == id {
@@ -891,7 +895,7 @@ func searchHit(t *testing.T, response model.SearchResponse, kind, id string) mod
 		}
 	}
 	t.Fatalf("results = %+v, want a %s hit %q", response.Results, kind, id)
-	return model.SearchResult{}
+	return displaymodel.SearchResult{}
 }
 
 // requireNoKeywordHit fails unless the keyword leg alone (?keywords_only=true) finds nothing for
@@ -905,68 +909,124 @@ func requireNoKeywordHit(t *testing.T, handler http.Handler, query string) {
 	}
 }
 
-// TestMeaningSearchFindsACommentByItsBestBlock: a comment of three paragraphs is embedded as one
+// TestMeaningSearchFindsAMessageByItsBestBlock: a message of three paragraphs is embedded as one
 // window over all three, and a hit on that window names the block whose own text ranks highest
-// for the query, not the comment's first block.
-func TestMeaningSearchFindsACommentByItsBestBlock(t *testing.T) {
+// for the query, not the message's first block. A message keeps no block texts of its own, so
+// each covered block is ranked on the excerpt its row holds (searchPageAndTailReading), which
+// for paragraphs this short is the whole paragraph.
+func TestMeaningSearchFindsAMessageByItsBestBlock(t *testing.T) {
 	t.Parallel()
 	const query = "theodolite recalibration"
 	embedder := &fakeEmbedder{vectors: map[string][]float32{query: queryVector()}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "BEST", "Survey gear", "Body text.")
-	comment := createThreadComment(t, handler, issue.Key, map[string]any{
+	message := createIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Alpha notes on the mounting bracket.\n\nBeta notes on the tripod legs.\n\nThe theodolite needs recalibration before the survey.",
 	}, "alice")
-	windows := windowTexts(t, database, "comment_block", "comment/"+comment.ID)
+	windows := windowTexts(t, database, "message_block", "message/"+message.ID)
 	if len(windows) != 1 || windows["b1"] == "" {
-		t.Fatalf("the comment's windows = %v, want one window named for its first block", windows)
+		t.Fatalf("the message's windows = %v, want one window named for its first block", windows)
 	}
-	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment.ID, angledVector(0.9, 2))
+	embedWindowsAs(t, database, embedder, "message_block", "message/"+message.ID, angledVector(0.9, 2))
 	processAllPending(t, database, embedder)
 
 	response := searchResponse(t, handler, "q="+url.QueryEscape(query))
 	if response.Degraded != "" {
 		t.Fatalf("Degraded = %q, want empty", response.Degraded)
 	}
-	hit := searchHit(t, response, "comment", comment.ID)
+	hit := searchHit(t, response, "message", message.ID)
 	if hit.BlockID == nil || *hit.BlockID != "b3" {
 		t.Fatalf("block_id = %v, want b3, the block holding the query's words", hit.BlockID)
 	}
 }
 
-// TestALongBlocksTailIsFoundByMeaning is what windows are for: one document block longer than
-// embed.MaxInputRunes, whose only distinctive passage is at its end. The whole-text row this
-// replaced carried the document's first MaxInputRunes runes, so that passage had no vector and
-// no query reached it; the block is now embedded as the pieces that cover it, and the piece
-// holding its tail is the only one this query matches. The query shares no term with the
-// document, so no keyword leg can find it, and the hit names the long block and opens the
-// document at it.
+// TestALongBlocksTailIsFoundByMeaning is what windows are for: one message block of the most
+// text a block may hold (contracts.DispatchBlockUnits), many times what one window holds, whose
+// only distinctive passage is at its end. The block is embedded as the pieces that cover it
+// (itemblocks.Windows), and the piece holding its tail is the only one this query matches. The
+// query shares no term with the message, so no keyword leg can find it, and the hit names the
+// long block. The block is a message's because the present's meaning search reads no document
+// or comment window (searchMeaningUnindexedKinds).
 func TestALongBlocksTailIsFoundByMeaning(t *testing.T) {
 	t.Parallel()
 	const tail = "Vernier scales are read against the limb."
+	const line = "Routine survey notes repeated at length. "
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
-	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
+	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "TAIL", "Long block", "Body text.")
+	body := strings.Repeat(line, (contracts.DispatchBlockUnits-len(tail))/len(line)) + tail
+	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": body}, "alice")
+
+	// The piece holding the tail is the only window mapped to a match: it is a later piece of
+	// one block, so the passage it holds is past the block's first window.
+	block := embedLongBlocksTail(t, database, embedder, "message_block", "message/"+message.ID, tail)
+	processAllPending(t, database, embedder)
+
+	requireNoKeywordHit(t, handler, "q=wibbleflorp")
+	response := searchResponse(t, handler, "q=wibbleflorp")
+	if response.Degraded != "" {
+		t.Fatalf("Degraded = %q, want empty", response.Degraded)
+	}
+	hit := searchHit(t, response, "message", message.ID)
+	if hit.BlockID == nil || *hit.BlockID != block {
+		t.Fatalf("block_id = %v, want the long block %q", hit.BlockID, block)
+	}
+}
+
+// TestALongDocumentBlocksTailIsFoundByMeaningAtACut is TestALongBlocksTailIsFoundByMeaning's
+// document: one document block longer than embed.MaxInputRunes, whose only distinctive passage is
+// at its end. The whole-text row windows replaced carried the document's first MaxInputRunes
+// runes, so that passage had no vector and no query reached it; the block is embedded as the
+// pieces that cover it, and the piece holding its tail is the only one this query matches. The
+// query shares no term with the document, so no keyword leg can find it, and the hit names the
+// long block and opens the document at it. The search is at a cut taken once the pieces were
+// embedded, since the present's meaning search reads no document window
+// (searchMeaningUnindexedKinds) and a search at a cut does (searchAsOfMeaningBody).
+func TestALongDocumentBlocksTailIsFoundByMeaningAtACut(t *testing.T) {
+	t.Parallel()
+	const tail = "Vernier scales are read against the limb."
+	w := newSearchAtCutWorld(t, "TAIL", "Long block", "Body text.")
 	filler := strings.Repeat("Routine survey notes repeated at length. ", 1+(embed.MaxInputRunes+2000)/40)
 	body := filler + tail + "\n"
-	uploaded := multipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "long.md"},
-		"body.md", "text/markdown", []byte(body), "alice")
-	if uploaded.Code != http.StatusCreated {
-		t.Fatalf("upload the long document: status=%d body=%.200s", uploaded.Code, uploaded.Body.String())
-	}
-	artifact := decodeBody[struct {
-		Artifact model.Artifact `json:"artifact"`
-	}](t, uploaded).Artifact
 	if len(body) <= embed.MaxInputRunes {
 		t.Fatalf("the document is %d characters, want more than embed.MaxInputRunes (%d)", len(body), embed.MaxInputRunes)
 	}
+	artifact := uploadSearchDocument(t, w.handler, w.issue, "long.md", body)
 
-	// The upload records the document's blocks and leaves their windows to the tick.
-	windowOwedOwners(t, deps)
+	// The upload records the document's blocks and leaves their windows to the tick. The piece
+	// holding the tail is the only window mapped to a match: it is a later piece of one block, so
+	// the passage it holds is past where a whole-text row ever reached.
+	windowOwedOwners(t, w.served.deps)
+	block := embedLongBlocksTail(t, w.database, w.embedder, "document_block", artifact.ID, tail)
+	processAllPending(t, w.database, w.embedder)
+	cut := w.cut(t)
+	w.fill(t, cut)
 
-	// The piece holding the tail is the only window mapped to a match: it is a later piece of
-	// one block, so the passage it holds is past where a whole-text row ever reached.
-	windows := windowTexts(t, database, "document_block", artifact.ID)
+	if words := w.searchAt(t, keywords(searchAtCutQuery), cut); words.hit("document", artifact.ID) != nil {
+		t.Fatalf("the keyword search at the cut finds the document, so its hit below need not be the meaning arm's: %+v", words.Results)
+	}
+	at := w.searchAt(t, meaning(searchAtCutQuery), cut)
+	if at.Degraded != "" {
+		t.Fatalf("the search at the cut answered degraded %q: its meaning arms did not run", at.Degraded)
+	}
+	hit := at.hit("document", artifact.ID)
+	if hit == nil {
+		t.Fatalf("the search at the cut misses the document whose tail its query matches: %+v", at.Results)
+	}
+	if hit.BlockID == nil || *hit.BlockID != block {
+		t.Fatalf("block_id = %v, want the long block %q", hit.BlockID, block)
+	}
+	if want := "#b-" + text.EncodeBlockID(block); !strings.HasSuffix(hit.Href, want) {
+		t.Fatalf("href = %q, want it to end at the block that matched (%s)", hit.Href, want)
+	}
+}
+
+// embedLongBlocksTail maps the one window of ownerKey's windows of kind that holds tail to a
+// vector near the query, fails t unless that window is a piece of one long block past its first
+// (itemblocks' pieces, `<block>/p<n>`), and answers that block's id.
+func embedLongBlocksTail(t *testing.T, database *store.Store, embedder *fakeEmbedder, kind, ownerKey, tail string) string {
+	t.Helper()
+	windows := windowTexts(t, database, kind, ownerKey)
 	piece := ""
 	for suffix, held := range windows {
 		if strings.Contains(held, tail) {
@@ -977,21 +1037,7 @@ func TestALongBlocksTailIsFoundByMeaning(t *testing.T) {
 	if piece == "" || strings.HasSuffix(piece, "/p1") || !strings.Contains(piece, "/p") {
 		t.Fatalf("the window holding the tail is %q of %d windows, want a piece of the long block past its first", piece, len(windows))
 	}
-	block := strings.Split(piece, "/p")[0]
-	processAllPending(t, database, embedder)
-
-	requireNoKeywordHit(t, handler, "q=wibbleflorp")
-	response := searchResponse(t, handler, "q=wibbleflorp")
-	if response.Degraded != "" {
-		t.Fatalf("Degraded = %q, want empty", response.Degraded)
-	}
-	hit := searchHit(t, response, "document", artifact.ID)
-	if hit.BlockID == nil || *hit.BlockID != block {
-		t.Fatalf("block_id = %v, want the long block %q", hit.BlockID, block)
-	}
-	if want := "#b-" + text.EncodeBlockID(block); !strings.HasSuffix(hit.Href, want) {
-		t.Fatalf("href = %q, want it to end at the block that matched (%s)", hit.Href, want)
-	}
+	return strings.Split(piece, "/p")[0]
 }
 
 // TestAnOptionIsTheHitThroughTheWindowHoldingItsQuestion: an ask's parts stand in one window,
@@ -1036,56 +1082,49 @@ func uploadSearchDocument(t *testing.T, handler http.Handler, issueKey, name, bo
 	}](t, uploaded).Artifact
 }
 
-// TestMeaningSearchFindsOtherItemsPastOneLongDocumentsWindows is why a window arm takes
+// TestMeaningSearchFindsOtherItemsPastOneLongMessagesWindows is why a window arm takes
 // searchWindowCandidates candidates rather than the contracts.SearchKindDepth items it keeps.
-// One document of more than that many windows, every one of them matching the query more
-// closely than anything else, fills the document arm on its own; the arm's `distinct on (id)`
-// then yields that one document, and every other document the query matches by meaning is
-// lost. A comment, whose arm is its own, stands beside them as the rest of the page.
+// One message of more than that many windows, every one of them matching the query more
+// closely than anything else, fills the message arm on its own; the arm's `distinct on (id)`
+// then yields that one message, and every other message the query matches by meaning is lost.
+// An ask, whose arm is its own, stands beside them as the rest of the page.
 //
-// This test drops embeddings_cosine in its own database so the document and comment arms read an
-// exact order: only their candidate depth decides which items survive. With HNSW, an approximate
-// walk can miss the short document or comment among the long document's nearer windows even at
-// the correct candidate depth. The index walk's reach is searchMeaningScan's concern, not this
-// test's subject.
-func TestMeaningSearchFindsOtherItemsPastOneLongDocumentsWindows(t *testing.T) {
+// The message arm reads an exact order here with no index dropped: its walk of the message
+// windows' own index (searchMeaningCandidates) finds fewer rows than its limit in a corpus this
+// small, so the arm takes the exact sort of the same rows instead, and only the candidate depth
+// decides which items survive.
+func TestMeaningSearchFindsOtherItemsPastOneLongMessagesWindows(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
-	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
+	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "CROWD", "Crowded windows", "Body text.")
 	// One block per window: a block of exactly the most block text a window holds
 	// (embed's windowTextChars) leaves no room for the one after it.
 	const windowChars = 1200
 	paragraphs := make([]string, contracts.SearchKindDepth+1)
 	for index := range paragraphs {
-		line := fmt.Sprintf("Passage %04d of the long document. ", index)
+		line := fmt.Sprintf("Passage %04d of the long message. ", index)
 		paragraphs[index] = strings.Repeat(line, 1+windowChars/len(line))[:windowChars]
 	}
-	long := uploadSearchDocument(t, handler, issue.Key, "long.md", strings.Join(paragraphs, "\n\n")+"\n")
-	short := uploadSearchDocument(t, handler, issue.Key, "short.md", "A short note on the same subject.\n")
-	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "One remark on the same subject."}, "alice")
+	long := createIssueMessage(t, handler, issue.Key, map[string]any{"body": strings.Join(paragraphs, "\n\n")}, "alice")
+	short := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "A short note on the same subject."}, "alice")
+	ask := createIssueAsk(t, handler, issue.Key, "One question on the same subject?")
 
-	// The uploads and the comment record their blocks; their windows are the tick's.
-	windowOwedOwners(t, deps)
-	windows := windowTexts(t, database, "document_block", long.ID)
+	// The posts record their blocks; windowTexts writes the windows the tick owes them first.
+	windows := windowTexts(t, database, "message_block", "message/"+long.ID)
 	if len(windows) <= contracts.SearchKindDepth {
-		t.Fatalf("the long document holds %d windows, want more than the %d items an arm keeps", len(windows), contracts.SearchKindDepth)
+		t.Fatalf("the long message holds %d windows, want more than the %d items an arm keeps", len(windows), contracts.SearchKindDepth)
 	}
-	// The long document's windows are the nearest rows of the document arm, so at a candidate
+	// The long message's windows are the nearest rows of the message arm, so at a candidate
 	// depth of SearchKindDepth they are all of it. Each window has a vector of its own, a hair
-	// apart from the next and every one nearer the query than the short document's, so the exact
+	// apart from the next and every one nearer the query than the short message's, so the exact
 	// order below has one total order. The lowest of them, 0.9 - 0.0001 x the window count, stays
-	// far above the short document's 0.5.
+	// far above the short message's 0.5.
 	for index, id := range slices.Sorted(maps.Keys(windows)) {
 		embedder.vectors[windows[id]] = angledVector(0.9-float64(index)*0.0001, 10+index)
 	}
-	embedWindowsAs(t, database, embedder, "document_block", short.ID, angledVector(0.5, 3))
-	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment.ID, angledVector(0.5, 4))
-	// newTestServer gives this test its own database clone; no other test loses the index. It goes
-	// before the vectors are written, so none of them is inserted into the graph this test never reads.
-	if _, err := database.Pool.Exec(context.Background(), `drop index embeddings_cosine`); err != nil {
-		t.Fatalf("drop embeddings_cosine, so the document and comment arms read an exact order: %v", err)
-	}
+	embedWindowsAs(t, database, embedder, "message_block", "message/"+short.ID, angledVector(0.5, 3))
+	embedWindowsAs(t, database, embedder, "ask_part", "ask/"+ask, angledVector(0.5, 4))
 	processAllPending(t, database, embedder)
 
 	requireNoKeywordHit(t, handler, "q=wibbleflorp")
@@ -1093,51 +1132,9 @@ func TestMeaningSearchFindsOtherItemsPastOneLongDocumentsWindows(t *testing.T) {
 	if response.Degraded != "" {
 		t.Fatalf("Degraded = %q, want empty", response.Degraded)
 	}
-	searchHit(t, response, "document", long.ID)
-	searchHit(t, response, "document", short.ID)
-	searchHit(t, response, "comment", comment.ID)
-}
-
-// TestProjectScopedSearchFindsItsCommentPastOtherProjectsNearerComments is the trade
-// searchMeaningCommentArm makes, held to its bound. The arm takes its nearest comment windows
-// before the project filter runs, so comments of every project stand in the candidate set a
-// project-scoped search then filters: the project's own comment is returned while fewer than
-// searchWindowCandidates comments of other projects are nearer to the query than it is. More
-// such comments than the contracts.SearchKindDepth items the arm keeps stand ahead of it here,
-// which is what the arm's ten-times-deeper candidate set buys - at a candidate depth of
-// SearchKindDepth they would be the whole arm and the project's own comment would be lost.
-func TestProjectScopedSearchFindsItsCommentPastOtherProjectsNearerComments(t *testing.T) {
-	t.Parallel()
-	nearer := contracts.SearchKindDepth + 1
-	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
-	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
-	loud := createInteractionIssue(t, handler, "LOUD", "Another project's issue", "Body text.")
-	mine := createInteractionIssue(t, handler, "MINE", "This project's issue", "Body text.")
-
-	// Every other project's comment is nearer to the query than this project's own, and each
-	// stands at a distance of its own so the arm's ordering over them is total.
-	loudComments := make(map[string]bool, nearer)
-	for index := range nearer {
-		comment := createThreadComment(t, handler, loud.Key,
-			map[string]any{"body": fmt.Sprintf("Nearer remark %d of the other project.", index)}, "alice")
-		loudComments[comment.ID] = true
-		embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment.ID, angledVector(0.95-0.001*float64(index), 1))
-	}
-	own := createThreadComment(t, handler, mine.Key, map[string]any{"body": "The remark this project wants back."}, "alice")
-	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+own.ID, angledVector(0.5, 2))
-	processAllPending(t, database, embedder)
-
-	requireNoKeywordHit(t, handler, "q=wibbleflorp&project=MINE")
-	response := searchResponse(t, handler, "q=wibbleflorp&project=MINE")
-	if response.Degraded != "" {
-		t.Fatalf("Degraded = %q, want empty", response.Degraded)
-	}
-	searchHit(t, response, "comment", own.ID)
-	for _, result := range response.Results {
-		if result.Kind == "comment" && loudComments[result.ID] {
-			t.Fatalf("results = %+v, want no comment of the other project; %q is one of its %d", response.Results, result.ID, nearer)
-		}
-	}
+	searchHit(t, response, "message", long.ID)
+	searchHit(t, response, "message", short.ID)
+	searchHit(t, response, "ask", ask)
 }
 
 // crowdCommentWindows writes as many comment windows of project as rows says, every one of
@@ -1161,45 +1158,68 @@ func crowdCommentWindows(t *testing.T, database *store.Store, embedder embed.Emb
 	}
 }
 
-// TestProjectScopedSearchFindsItsCommentsPastMoreNearerWindowsThanTheArmTakes is INFRA-988's
-// defect, held as a test. The comment arm takes searchWindowCandidates windows through the
-// index; while its project filter stood above that limit, the windows of every project filled
-// the candidate set and the filter then kept whichever of them happened to belong to the
-// project that asked - on the load-test deployment, 2 of the 800 windows a small project held,
-// because another project's 703,365 were nearer. The filter is now a predicate on the window
-// row itself (searchQueryMeaningScoped, migration 20261109120000), so the limit is spent on
-// that project alone.
-//
-// The crowd here is one window more than the arm takes, every one of them nearer to the query
-// than anything the project owns, which is the shape above at the smallest size that has it.
-// The control is the same query with no project: unscoped, the arm's whole candidate set is
-// the crowd, and the project's own comments are returned by nothing - which is what every
-// scoped search met before this change, and what makes the scoped assertion below a test of
-// the predicate's place rather than of the fixture.
+// TestProjectScopedSearchFindsItsMessagesPastMoreNearerWindowsThanTheArmTakes holds a window
+// arm's project predicate inside its candidate limit. The arm takes searchWindowCandidates
+// windows through its index. A project filter above that limit would let the windows of every
+// project fill the candidate set, and would then keep whichever of them belong to the project
+// that asked, so a small project's windows lose to a larger project's nearer ones. The message
+// arm reads the project on the window row itself (meaningProjectScope.candidateProject) inside
+// its candidate select, so the limit is spent on that project alone.
 //
 // The fill's row is recorded done, because this is the world the column's own predicate is
 // read in: every row here was written by this release's writers and carries its project
 // already, and a deployment reaches that state at the boot after the pass finishes
-// (meaningStatementFor). Until it does, a scoped search reads the owner each arm joins and
-// this arm is the one measured above - which is what
-// TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling stands on.
-func TestProjectScopedSearchFindsItsCommentsPastMoreNearerWindowsThanTheArmTakes(t *testing.T) {
+// (meaningStatementFor). Until it does, a scoped search reads the owner each arm joins, which
+// the test below and TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling stand on.
+func TestProjectScopedSearchFindsItsMessagesPastMoreNearerWindowsThanTheArmTakes(t *testing.T) {
 	t.Parallel()
+	requireMessagesPastAnotherProjectsCrowd(t, true)
+}
+
+// TestProjectScopedSearchFindsItsMessagesPastThatCrowdWhileTheFillIsStillLabelling is the test
+// above in the one state it does not cover: the fill window, where meaningStatementFor serves
+// the joined statement because the progress row does not read done yet. The joined message arm
+// reads the project off the message's issue (i.project_key) inside its candidate select, as the
+// scoped arm reads the row's own column there, so the other project's crowd takes none of the
+// arm's candidates in that window either.
+func TestProjectScopedSearchFindsItsMessagesPastThatCrowdWhileTheFillIsStillLabelling(t *testing.T) {
+	t.Parallel()
+	requireMessagesPastAnotherProjectsCrowd(t, false)
+}
+
+// requireMessagesPastAnotherProjectsCrowd is the two tests above, with the fill's progress row
+// recorded as filled says. Project MINE holds three messages at cosine 0.5, and project LOUD a
+// crowd one window more than the message arm takes, every one of them nearer to the query than
+// anything MINE owns. A search scoped to MINE finds all three of its messages.
+//
+// The crowd is windows of one real message of LOUD (crowdOneItemsWindows): the message arm joins
+// each window to its message inside the candidate select, so a window of no message
+// (crowdCommentWindows' shape) would be dropped before the limit and crowd nothing. The control
+// is the same query with no project: unscoped, the arm's whole candidate set is the crowd, and
+// MINE's messages are returned by nothing, which makes the scoped assertion a test of the
+// predicate's place rather than of the fixture.
+func requireMessagesPastAnotherProjectsCrowd(t *testing.T, filled bool) {
+	t.Helper()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
-	createInteractionIssue(t, handler, "LOUD", "Another project's issue", "Body text.")
+	loud := createInteractionIssue(t, handler, "LOUD", "Another project's issue", "Body text.")
 	mine := createInteractionIssue(t, handler, "MINE", "This project's issue", "Body text.")
 
 	own := make([]string, 0, 3)
 	for index := range cap(own) {
-		comment := createThreadComment(t, handler, mine.Key,
-			map[string]any{"body": fmt.Sprintf("Remark %d this project wants back.", index)}, "alice")
-		own = append(own, comment.ID)
-		embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment.ID, angledVector(0.5, 2+index))
+		message := createIssueMessage(t, handler, mine.Key,
+			map[string]any{"body": fmt.Sprintf("Message %d this project wants back.", index)}, "alice")
+		own = append(own, message.ID)
+		embedWindowsAs(t, database, embedder, "message_block", "message/"+message.ID, angledVector(0.5, 2+index))
 	}
-	crowdCommentWindows(t, database, embedder, "LOUD", searchWindowCandidates+1, angledVector(0.9, 1))
+	crowd := createIssueMessage(t, handler, loud.Key, map[string]any{"body": "A message of another project."}, "alice")
+	crowdOneItemsWindows(t, database, embedder, "message", refs.ItemMessage.WindowOwnerKey(crowd.ID), "LOUD",
+		searchWindowCandidates+1, angledVector(0.9, 1))
 	processAllPending(t, database, embedder)
-	recordEmbeddingProjectKeyFill(t, database, true)
+	recordEmbeddingProjectKeyFill(t, database, filled)
+	if done := embeddingProjectKeyFillIsDone(t, database); done != filled {
+		t.Fatalf("the progress row reads done=%t, want %t, so this fixture is not the state it is written for", done, filled)
+	}
 
 	requireNoKeywordHit(t, handler, "q=wibbleflorp&project=MINE")
 	response := searchResponse(t, handler, "q=wibbleflorp&project=MINE")
@@ -1207,133 +1227,72 @@ func TestProjectScopedSearchFindsItsCommentsPastMoreNearerWindowsThanTheArmTakes
 		t.Fatalf("Degraded = %q, want empty", response.Degraded)
 	}
 	for _, id := range own {
-		searchHit(t, response, "comment", id)
+		searchHit(t, response, "message", id)
 	}
 
 	// The control: with no project named, the crowd is the whole candidate set and none of this
-	// project's comments is reachable at all.
+	// project's messages is reachable at all.
 	unscoped := searchResponse(t, handler, "q=wibbleflorp")
+	searchHit(t, unscoped, "message", crowd.ID)
 	for _, result := range unscoped.Results {
-		if result.Kind == "comment" && slices.Contains(own, result.ID) {
+		if result.Kind == "message" && slices.Contains(own, result.ID) {
 			t.Fatalf("the unscoped search returned %s, so the crowd of %d windows does not fill the arm's %d candidates and this test proves nothing",
 				result.ID, searchWindowCandidates+1, searchWindowCandidates)
 		}
 	}
 }
 
-// TestProjectScopedSearchFindsItsCommentsPastThatCrowdWhileTheFillIsStillLabelling is the test
-// above in the one state it does not cover: the fill window, where meaningStatementFor serves
-// the joined statement because the progress row does not read done yet.
-//
-// The switch's own claim is that the joined shape is what the release before this change did, so
-// a caller is never worse off while the fill runs. For four of the five arms that holds: each
-// carries its joined predicate inside its own candidate CTE. The comment arm does not.
-// searchMeaningCommentArm hoists both the project predicate and the comments join above the
-// candidate limit under meaningOneProjectJoined, where main keeps them inside the ordered,
-// limited select, so another project's crowd fills the arm's candidates again and this project's
-// comments are lost - the defect this whole change exists to end, for the length of the window.
-//
-// Measured on a Dispatch of this head against a real Postgres, with a crowd of
-// searchWindowCandidates+1 real comment windows of another project at cosine 1.000: the joined
-// shape answered 4 hits - ask, document, issue, message - with the comment gone, where the
-// scoped shape and a build of main both answered 5. The crowd is exactly the threshold: 1,001
-// windows lose it, 999 do not (INFRA-988).
-//
-// The fixture is the one above with the progress row left as a migrated database leaves it. Its
-// sibling records the fill done, which is what keeps that test green and is the honest state for
-// what that test measures; this is the half of the pair nothing covered.
-func TestProjectScopedSearchFindsItsCommentsPastThatCrowdWhileTheFillIsStillLabelling(t *testing.T) {
-	t.Parallel()
-	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
-	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
-	createInteractionIssue(t, handler, "LOUD", "Another project's issue", "Body text.")
-	mine := createInteractionIssue(t, handler, "MINE", "This project's issue", "Body text.")
-
-	own := make([]string, 0, 3)
-	for index := range cap(own) {
-		comment := createThreadComment(t, handler, mine.Key,
-			map[string]any{"body": fmt.Sprintf("Remark %d this project wants back.", index)}, "alice")
-		own = append(own, comment.ID)
-		embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment.ID, angledVector(0.5, 2+index))
-	}
-	crowdCommentWindows(t, database, embedder, "LOUD", searchWindowCandidates+1, angledVector(0.9, 1))
-	processAllPending(t, database, embedder)
-	recordEmbeddingProjectKeyFill(t, database, false)
-	if embeddingProjectKeyFillIsDone(t, database) {
-		t.Fatal("the progress row reads done, so this fixture is not the fill window it is written for")
-	}
-
-	requireNoKeywordHit(t, handler, "q=wibbleflorp&project=MINE")
-	response := searchResponse(t, handler, "q=wibbleflorp&project=MINE")
-	if response.Degraded != "" {
-		t.Fatalf("Degraded = %q, want empty", response.Degraded)
-	}
-	for _, id := range own {
-		searchHit(t, response, "comment", id)
-	}
-}
-
-// TestAFilteredMeaningSearchFindsTheCommentItsFiltersKeep is the defect at the other boundary:
-// not the project's, but q's own three filters (searchRowFilters). The route says ?status=,
-// ?author= and ?updated_since= narrow every leg of the search (the route files of GET
-// /api/v1/search), and main applies all three inside the comment arm's ordered, limited
-// candidate select. The arm this change buys takes the nearest searchWindowCandidates comment
-// windows first and applies them above that limit, so one crowd of windows the filter would
-// have cut fills the candidate set and the comment the filter keeps is answered by nothing at
-// all - unscoped, and scoped once the fill's row reads done, which are the two statements that
-// arm belongs to. A filtered search therefore runs the joined statement, whose comment arm is
-// main's, whatever project it names (meaningStatementFor).
-//
-// Which filters move, and so which this test covers. Of everything the comment arm applies, the
-// floor (searchMeaningFloor) and the per-item window dedup (`distinct on`) run above the
-// candidate limit in main's arm too, and the project predicate runs inside it in both (on the
-// row's own column here, on the owner there). Of what filters a candidate, the three of
-// searchRowFilters are what moved and what a request can name, so there is a case here for each
-// of them, unscoped and scoped. One more filter moved and no request names it: the inner join to
-// comments, which drops a window whose comment row is gone and runs above the limit here where
-// main runs it inside. It costs no row today, because no path deletes a comment row
-// (searchMeaningCommentArm says what would change that), so no test here covers it.
+// TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep holds q's own three filters
+// (searchRowFilters) inside a window arm's candidate limit. The route says ?status=, ?author= and
+// ?updated_since= narrow every leg of the search (the route files of GET /api/v1/search), and the
+// message arm applies all three inside its ordered, limited candidate select
+// (buildSearchMeaningBody), in every project scope. A filter applied above that limit would let
+// one crowd of windows the filter cuts fill the candidate set, and the message the filter keeps
+// would be answered by nothing at all. A filtered search runs the joined statement whatever
+// project it names (meaningStatementFor), so there is a case here for each filter, unscoped and
+// scoped.
 //
 // The fixture is the crowd test's above with one filter's other side on every row of the crowd:
 // searchWindowCandidates+1 windows, one more than the arm takes and every one of them nearer to
-// the query than the comment under test, of one real comment - of bob rather than alice, on an
+// the query than the message under test, of one real message - of bob rather than alice, on an
 // issue in todo rather than in triage, written before the watermark rather than after it. Real,
-// because each filter reads the comment's own row and its issue, which a window of no comment
-// (crowdCommentWindows) never reaches: such a window is dropped by the arm's own join instead,
-// which is a different thing and would not hold this defect. The crowd is of the same project
-// as the comment, so a project predicate cannot be what cuts it in the scoped case either.
+// because each filter reads the message's own row and its issue, and a window of no message
+// (crowdCommentWindows' shape) is dropped by the arm's own join instead, which would hold nothing
+// about the filters. The crowd is of the same project as the message, so a project predicate
+// cannot be what cuts it in the scoped case either. The control is the same search with no
+// filter, unscoped and scoped: there the crowd is the arm's whole candidate set, so the message
+// under test is not found, and what finds it in each case is the filter.
 //
-// The fill's row reads done, which is the state the column's own predicate is read in: with it
-// not done the scoped search already takes the joined statement, and the scoped case here would
-// prove nothing about the filters.
-func TestAFilteredMeaningSearchFindsTheCommentItsFiltersKeep(t *testing.T) {
+// The fill's row reads done, so the unfiltered scoped control runs the statement a deployment
+// past the fill runs, which reads the project on the window row (meaningStatementFor).
+func TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep(t *testing.T) {
 	t.Parallel()
 	const project = "FLTR"
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	loud := createInteractionIssue(t, handler, project, "The issue every filter cuts", "Body text.")
-	crowd := createThreadComment(t, handler, loud.Key,
-		map[string]any{"body": "A remark every filter cuts."}, "bob")
+	crowd := createIssueMessage(t, handler, loud.Key,
+		map[string]any{"body": "A message every filter cuts."}, "bob")
 	if patch := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+loud.Key,
 		map[string]any{"status": "todo"}, "alice"); patch.Code != http.StatusOK {
 		t.Fatalf("move the crowd's issue to todo: status=%d body=%s", patch.Code, patch.Body.String())
 	}
 
 	// The watermark is the database's own clock, the clock every row's time is written by, read
-	// between the two comments: the crowd's is behind it and the comment under test ahead of it.
+	// between the two messages: the crowd's is behind it and the message under test ahead of it.
 	var cut time.Time
 	if err := database.Pool.QueryRow(context.Background(), "select now()").Scan(&cut); err != nil {
 		t.Fatalf("read the database's clock: %v", err)
 	}
 
 	// The project is the first issue's, so the second is created in it rather than with it
-	// (createSearchIssue): both comments have to be of one project for the scoped case to turn
+	// (createSearchIssue): both messages have to be of one project for the scoped case to turn
 	// on the filter rather than on the project predicate.
 	mine := createSearchIssue(t, handler, project, "The issue every filter keeps", "Body text.")
-	kept := createThreadComment(t, handler, mine,
-		map[string]any{"body": "A remark this search wants back."}, "alice")
-	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+kept.ID, angledVector(0.5, 2))
-	crowdOneItemsWindows(t, database, embedder, "comment", refs.ItemComment.WindowOwnerKey(crowd.ID), project,
+	kept := createIssueMessage(t, handler, mine,
+		map[string]any{"body": "A message this search wants back."}, "alice")
+	embedWindowsAs(t, database, embedder, "message_block", "message/"+kept.ID, angledVector(0.5, 2))
+	crowdOneItemsWindows(t, database, embedder, "message", refs.ItemMessage.WindowOwnerKey(crowd.ID), project,
 		searchWindowCandidates+1, angledVector(0.9, 1))
 	processAllPending(t, database, embedder)
 	recordEmbeddingProjectKeyFill(t, database, true)
@@ -1341,13 +1300,26 @@ func TestAFilteredMeaningSearchFindsTheCommentItsFiltersKeep(t *testing.T) {
 	// One baseline for the three queries: the word is in no row of the corpus, so every hit
 	// below came from the meaning leg, and each filter only narrows that further.
 	requireNoKeywordHit(t, handler, "q=wibbleflorp")
+	scopes := []struct{ name, project string }{{"unscoped", ""}, {"scoped", project}}
+	for _, scope := range scopes {
+		query := url.Values{"q": {"wibbleflorp"}}
+		if scope.project != "" {
+			query.Set("project", scope.project)
+		}
+		unfiltered := searchResponse(t, handler, query.Encode())
+		searchHit(t, unfiltered, "message", crowd.ID)
+		if hit := searchResultOf(unfiltered, "message", kept.ID); hit != nil {
+			t.Fatalf("the unfiltered %s search found the message %s, so the crowd of %d windows does not fill the arm's %d candidates and the filters' cases prove nothing",
+				scope.name, kept.ID, searchWindowCandidates+1, searchWindowCandidates)
+		}
+	}
 	// Each case's name is the parameter's own name, which is what the query binds it under.
 	for _, filter := range []struct{ name, value string }{
 		{"author", "alice"},
 		{"status", model.IssueStatusTriage},
 		{"updated_since", cut.Format(time.RFC3339Nano)},
 	} {
-		for _, scope := range []struct{ name, project string }{{"unscoped", ""}, {"scoped", project}} {
+		for _, scope := range scopes {
 			t.Run(filter.name+" "+scope.name, func(t *testing.T) {
 				query := url.Values{"q": {"wibbleflorp"}, filter.name: {filter.value}}
 				if scope.project != "" {
@@ -1357,7 +1329,7 @@ func TestAFilteredMeaningSearchFindsTheCommentItsFiltersKeep(t *testing.T) {
 				if response.Degraded != "" {
 					t.Fatalf("Degraded = %q, want empty", response.Degraded)
 				}
-				searchHit(t, response, "comment", kept.ID)
+				searchHit(t, response, "message", kept.ID)
 			})
 		}
 	}
@@ -1407,7 +1379,7 @@ func embeddingProjectKeyFillIsDone(t *testing.T, database *store.Store) bool {
 // resultProject is the project a search result belongs to, read off the page as a person
 // reading it would: an issue-owned hit from its issue's key, a document-owned one from the
 // owner's own project. It is how the test below filters an unscoped page by hand.
-func resultProject(result model.SearchResult) string {
+func resultProject(result displaymodel.SearchResult) string {
 	if result.Owner.Kind == "issue" {
 		project, _, _ := strings.Cut(result.Owner.Key, "-")
 		return project
@@ -1417,7 +1389,7 @@ func resultProject(result model.SearchResult) string {
 
 // searchResultKeys is a page as a set of "<kind>/<id>" in one order, for comparing two pages by
 // what they hold rather than by the order fusion ranked them in.
-func searchResultKeys(results []model.SearchResult) []string {
+func searchResultKeys(results []displaymodel.SearchResult) []string {
 	keys := make([]string, 0, len(results))
 	for _, result := range results {
 		keys = append(keys, result.Kind+"/"+result.ID)
@@ -1436,21 +1408,24 @@ func searchResultKeys(results []model.SearchResult) []string {
 // the release before it: the read path serves the predicate on the owner each arm joins until
 // the fill's own row reads done (meaningStatementFor, meaningProjectScope).
 //
-// The fixture is one row of each kind a meaning arm reads - an issue, a comment, a message, an
-// ask and a document - in one project, each embedded to a word the corpus does not hold, so
-// only the meaning leg can answer at all (requireNoKeywordHit). The distance is cosine 0.9,
-// well clear of searchMeaningFloor rather than near it: a row at the floor itself is one
+// The fixture is one row of each kind a window arm is written for - an issue, a comment, a
+// message, an ask and a document - in one project, each embedded to a word the corpus does not
+// hold, so only the meaning leg can answer at all (requireNoKeywordHit). The distance is cosine
+// 0.9, well clear of searchMeaningFloor rather than near it: a row at the floor itself is one
 // rounding away from being cut by the floor, and a test that lost a row that way would read
 // as this defect. The rows are then unlabelled the only way a test can unlabel them, as the
 // fill's own test does (embedding_project_key_test.go), and the fill's row is left not done:
 // that pair is a database the migrations have reached and the pass has not.
 //
 // What it asserts is the scoped page against the unscoped page filtered by hand to this project
-// - the answer that does not depend on the column at all - and each of the five items by name,
-// so a fixture that quietly stopped embedding one of them fails here rather than passing on two
-// short pages. The issue's own auto-created spec document is a sixth embeddings row and is in
-// neither page: nothing maps its text, so it embeds at cosine 0 and stands below
-// searchMeaningFloor, which is why five rather than six is the whole answer.
+// - the answer that does not depend on the column at all - and by name each of the three items
+// the present's meaning statement reads, the issue, the message and the ask, so a fixture that
+// quietly stopped embedding one of them fails here rather than passing on two short pages. The
+// comment and the document are in neither page: the present's meaning statement reads no
+// comment or document window (searchMeaningUnindexedKinds), and neither shares a word with the
+// query for its keyword arm to find. The issue's own auto-created spec document is a sixth
+// embeddings row and is in neither page for the same reason, which is why three rather than six
+// is the whole answer.
 func TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling(t *testing.T) {
 	t.Parallel()
 	const project, title, spec = "UNFL", "An unlabelled subject", "Body text."
@@ -1491,23 +1466,29 @@ func TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling(t *testing.T) {
 	}
 	for _, want := range []struct{ kind, id string }{
 		{"issue", issue.Key},
-		{"comment", comment.ID},
 		{"message", message.ID},
 		{"ask", ask},
-		{"document", document.ID},
 	} {
 		searchHit(t, scoped, want.kind, want.id)
 	}
+	for _, unread := range []struct{ kind, id string }{
+		{"comment", comment.ID},
+		{"document", document.ID},
+	} {
+		if hit := searchResultOf(scoped, unread.kind, unread.id); hit != nil {
+			t.Fatalf("the scoped search found the %s %s, want none: the present's meaning statement reads no %s window", unread.kind, unread.id, unread.kind)
+		}
+	}
 
 	unscoped := searchResponse(t, handler, "q=wibbleflorp")
-	owned := make([]model.SearchResult, 0, len(unscoped.Results))
+	owned := make([]displaymodel.SearchResult, 0, len(unscoped.Results))
 	for _, result := range unscoped.Results {
 		if resultProject(result) == project {
 			owned = append(owned, result)
 		}
 	}
-	if len(owned) != 5 {
-		t.Fatalf("the unscoped search found %d rows of %s, want the fixture's five; this test compares the two pages, so an unscoped page missing one proves nothing: %+v",
+	if len(owned) != 3 {
+		t.Fatalf("the unscoped search found %d rows of %s, want the fixture's three the present reads by meaning; this test compares the two pages, so an unscoped page missing one proves nothing: %+v",
 			len(owned), project, unscoped.Results)
 	}
 	if got, want := searchResultKeys(scoped.Results), searchResultKeys(owned); !slices.Equal(got, want) {
@@ -1516,13 +1497,15 @@ func TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling(t *testing.T) {
 	}
 }
 
-// unlabelledFillWindow is the fixture the two tests below stand on: one project holding an
-// issue and a comment, each embedded to a word the corpus does not hold, with every embeddings
+// unlabelledFillWindow is the fixture the three tests below stand on: one project holding an
+// issue and a message, each embedded to a word the corpus does not hold, with every embeddings
 // row set back to unlabelled. That is a database the migrations have reached and the fill has
 // not, which is the one state in which what a scoped search finds turns on the read of the
 // fill's progress row: the joined statement answers from the owner each arm joins, and the
 // column's own predicate would answer nothing at all. It answers the handler, the store, the
-// server's dependencies, and the two items a scoped search has to come back with.
+// server's dependencies, and the two items a scoped search has to come back with. The post is a
+// message because the present's meaning search reads no comment window
+// (searchMeaningUnindexedKinds).
 func unlabelledFillWindow(t *testing.T, project string) (http.Handler, *store.Store, Deps, string, string) {
 	t.Helper()
 	const title, spec = "A subject no fill has labelled", "Body text."
@@ -1532,8 +1515,8 @@ func unlabelledFillWindow(t *testing.T, project string) (http.Handler, *store.St
 	}}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, project, title, spec)
-	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "A remark to find."}, "alice")
-	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment.ID, angledVector(0.9, 3))
+	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "A message to find."}, "alice")
+	embedWindowsAs(t, database, embedder, "message_block", "message/"+message.ID, angledVector(0.9, 3))
 	processAllPending(t, database, embedder)
 	if _, err := database.Pool.Exec(context.Background(), "update embeddings set project_key = null"); err != nil {
 		t.Fatalf("unlabel the stored rows: %v", err)
@@ -1541,7 +1524,7 @@ func unlabelledFillWindow(t *testing.T, project string) (http.Handler, *store.St
 	if labelled := countRows(t, database, "select count(*) from embeddings where project_key is not null"); labelled != 0 {
 		t.Fatalf("%d embeddings rows are still labelled, so this is not the database a fill has yet to reach", labelled)
 	}
-	return handler, database, deps, issue.Key, comment.ID
+	return handler, database, deps, issue.Key, message.ID
 }
 
 // A progress row this process cannot read serves the joined statement and a complete page, and
@@ -1557,7 +1540,7 @@ func unlabelledFillWindow(t *testing.T, project string) (http.Handler, *store.St
 func TestAProjectScopedSearchAnswersWhenTheFillsProgressTableIsMissing(t *testing.T) {
 	t.Parallel()
 	const project = "NOTB"
-	handler, database, _, issueKey, commentID := unlabelledFillWindow(t, project)
+	handler, database, _, issueKey, messageID := unlabelledFillWindow(t, project)
 	if _, err := database.Pool.Exec(context.Background(), "drop table embeddings_project_key_backfill"); err != nil {
 		t.Fatalf("drop the fill's progress table: %v", err)
 	}
@@ -1568,7 +1551,7 @@ func TestAProjectScopedSearchAnswersWhenTheFillsProgressTableIsMissing(t *testin
 		t.Fatalf("Degraded = %q, want empty: the embedder is configured and did not fail", response.Degraded)
 	}
 	searchHit(t, response, "issue", issueKey)
-	searchHit(t, response, "comment", commentID)
+	searchHit(t, response, "message", messageID)
 }
 
 // The same promise, broken the other way the round measured: the row is there and holds a value
@@ -1581,7 +1564,7 @@ func TestAProjectScopedSearchAnswersWhenTheFillsProgressTableIsMissing(t *testin
 func TestAProjectScopedSearchAnswersWhenTheFillsProgressRowCannotBeScanned(t *testing.T) {
 	t.Parallel()
 	const project = "BADV"
-	handler, database, deps, issueKey, commentID := unlabelledFillWindow(t, project)
+	handler, database, deps, issueKey, messageID := unlabelledFillWindow(t, project)
 	// The search runs on a store of one connection, so the connection that holds the cached
 	// plan is the connection it searches on (storetest.SingleConnection, as the issue read's
 	// own prepared-statement test uses it). Preparing the read on every connection of the
@@ -1614,7 +1597,7 @@ func TestAProjectScopedSearchAnswersWhenTheFillsProgressRowCannotBeScanned(t *te
 		t.Fatalf("Degraded = %q, want empty: the embedder is configured and did not fail", response.Degraded)
 	}
 	searchHit(t, response, "issue", issueKey)
-	searchHit(t, response, "comment", commentID)
+	searchHit(t, response, "message", messageID)
 }
 
 // The third way the progress read can go wrong, and the one that costs a search time rather
@@ -1633,7 +1616,7 @@ func TestAProjectScopedSearchAnswersWhenTheFillsProgressRowCannotBeScanned(t *te
 func TestAProjectScopedSearchDoesNotWaitOutTheStatementBoundForALockedProgressRow(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	const project = "LCKD"
-	handler, database, _, issueKey, commentID := unlabelledFillWindow(t, project)
+	handler, database, _, issueKey, messageID := unlabelledFillWindow(t, project)
 	ctx := context.Background()
 	// The lock is held for the search and released with this transaction, which is rolled back
 	// whatever the test does next: a lock left on that table would stall every later test of
@@ -1677,7 +1660,7 @@ func TestAProjectScopedSearchDoesNotWaitOutTheStatementBoundForALockedProgressRo
 		t.Fatalf("Degraded = %q, want empty: the embedder is configured and did not fail", response.Degraded)
 	}
 	searchHit(t, response, "issue", issueKey)
-	searchHit(t, response, "comment", commentID)
+	searchHit(t, response, "message", messageID)
 }
 
 // cacheTheProgressRead reads the fill's progress row once on database's connection, which leaves
