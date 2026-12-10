@@ -2,6 +2,7 @@ kind: Fixed
 body: >-
     Remove avoidable wait, build, fixture and cold-template costs from leg-3 tests in startup, sessionanswers, architecture, dispatch-modules, processes and cmd/dispatch without weakening assertions.
     A storetest Built copies template1 where its From is storetest.Template1, and storetest's own tests prove eager-Built templates, and Open/OpenFrom/OpenFilled cleanup under plain Main, in two child processes.
+    The two storetest tests that make and drop templates for the Template1 and eager-Built proofs run in go test's serial phase, so the package's parallel template tests do not wait on the checkpoints those creates and drops force.
     excerpt-writes.sh checks registration in one psql session.
     When its psql session fails, the registration check prints psql's error and exits 1.
     Embedding startup logs queue launches synchronously when an embedder is configured.

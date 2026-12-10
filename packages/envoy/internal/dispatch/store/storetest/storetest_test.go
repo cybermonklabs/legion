@@ -86,7 +86,9 @@ func execOnBuild(ctx context.Context, databaseURL string, statements ...string) 
 // which inserts into the table only the prefix's Build creates, and no schema_migrations, which
 // Open's template holds.
 func TestABuiltFromTemplate1StartsEmptyAndTheBuiltsThatCopyItShareOneBuild(t *testing.T) {
-	t.Parallel()
+	// Not parallel: making its templates and clones (`create database … strategy file_copy`) and
+	// dropping the clones (`drop database`) each force a checkpoint on the server's one checkpointer.
+	// The package's parallel template tests wait on each, so it runs in the serial phase, before them.
 	var prefixBuilds, firstBuilds, secondBuilds atomic.Int64
 	prefix := Built{Key: filledKey(t), From: Template1, Build: func(ctx context.Context, databaseURL string) error {
 		prefixBuilds.Add(1)
