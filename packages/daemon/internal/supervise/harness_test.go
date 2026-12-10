@@ -649,7 +649,7 @@ func (s *memStore) fail(method string, err error) {
 	s.failures[method] = err
 }
 
-// load is the claim as Claims would read it back after a restart: the row and its delivery.
+// load is the claim as a daemon start would read it back after a restart: the row and its delivery.
 func (s *memStore) load(token claim.Token) Claim {
 	s.mu.Lock()
 	defer s.mu.Unlock()
