@@ -1034,8 +1034,7 @@ func TestOnOneBuildAVersionTakenBeforeSettlementKeepsOnlyTheAsksStateAndCarriesT
 // one build and bob has answered, a named version drops the state and carries her approval (the
 // server-owned attributes' case), and a reading added under bob's answer carries it again (the
 // reading case). Each carry's reason opens with alice's own version, the one she approved
-// (approvalOrigin), as the Legion daemon's intake reads a carry by that opening
-// (intake.CarriedApprovalReasonPrefix).
+// (approvalOrigin).
 func TestACarryOfACarriedApprovalNamesTheVersionThePersonApproved(t *testing.T) {
 	t.Parallel()
 	const spec = "Context\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"

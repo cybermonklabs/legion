@@ -47,7 +47,11 @@ func seededActDocument(t *testing.T) (*store.Store, *Service, string) {
 	artifactID := createDocument(t, database, actAnswerSpec)
 	service := New(Deps{Store: database, Events: events.NewBroker(), Clock: clocktest.Held()})
 	service.SetFormGate(formKept)
-	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
+	testcleanup.Add(t, func() {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
+			t.Errorf("shutdown document service: %v", err)
+		}
+	})
 	seedServiceText(t, service, artifactID, actAnswerSpec)
 	service.SettleNow(artifactID)
 	testwait.Until(t, "settlement to index both blocks", func() (int, bool) {
