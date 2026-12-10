@@ -1347,26 +1347,28 @@ func TestDisplayPlacesCountTheByteOrderMark(t *testing.T) {
 }
 
 // offsetsBack maps nothing for a text that starts with no byte order mark and holds no CR LF and no
-// U+0000, whose every byte stands at its own offset, as it did before the mark was read; behind a
-// mark, each byte of the text the display read writes stands three bytes later in the text as given,
-// a second mark and the line endings and U+0000 after the mark among them, and the end maps to the
-// end of the text.
+// U+0000, whose every byte stands at its own offset; behind a mark, each byte of the text the
+// display read writes stands three bytes later in the text as given, a second mark and the line
+// endings and U+0000 after the mark among them, and the end maps to the end of the text. A text
+// that holds no CR LF and no U+0000 after its mark answers the mark's three bytes and no table,
+// since the mark alone moves each of its bytes.
 func TestOffsetsBackCountTheByteOrderMark(t *testing.T) {
 	t.Parallel()
 	const plain = "Para `code` end.\n\n```go\nx := 1\n```\n"
-	if back := offsetsBack(plain); back != nil {
-		t.Errorf("offsetsBack(%q) = %v, want nil: every byte stands at its own offset", plain, back)
+	if back, mark := offsetsBack(plain); back != nil || mark != 0 {
+		t.Errorf("offsetsBack(%q) = %v, %d, want nil, 0: every byte stands at its own offset", plain, back, mark)
 	}
 	for _, test := range []struct {
 		markdown string
 		want     []int
 	}{
-		{"\ufeffab", []int{3, 4, 5}},
-		{"\ufeff\ufeff", []int{3, 4, 5, 6}},
+		{"\ufeffab", nil},
+		{"\ufeff\ufeff", nil},
 		{"\ufeffa\r\nb\x00", []int{3, 4, 6, 7, 7, 7, 8}},
+		{"\ufeff\ufeff\x00", []int{3, 4, 5, 6, 6, 6, 7}},
 	} {
-		if got := offsetsBack(test.markdown); !slices.Equal(got, test.want) {
-			t.Errorf("offsetsBack(%q) = %v, want %v", test.markdown, got, test.want)
+		if got, mark := offsetsBack(test.markdown); !slices.Equal(got, test.want) || (got == nil) != (test.want == nil) || mark != 3 {
+			t.Errorf("offsetsBack(%q) = %v, %d, want %v, 3", test.markdown, got, mark, test.want)
 		}
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/yuin/goldmark/ast"
 	extensionast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/parser"
@@ -314,12 +315,12 @@ func (s DocumentSize) TooHeavy() bool { return !s.Counted || s.Elements > MaxDoc
 // one-cell rows measured 407 elements where it weighs 82,111 written whole. The renderer refuses a
 // tree nested that deep, and writes such short rows only where it leaves browser-made spans
 // unwritten. A byte order mark the markdown starts with is dropped before the front matter and
-// the blocks are read (withoutLeadingMark), as the upload's parse drops it, so the elements are
-// those of the markdown without it; Bytes counts the markdown as given, the mark included.
+// the blocks are read (text.WithoutLeadingMark), as the upload's parse drops it, so the elements
+// are those of the markdown without it; Bytes counts the markdown as given, the mark included.
 func MeasureDocument(markdown string) DocumentSize {
 	size := DocumentSize{Bytes: len(markdown)}
-	text, _ := withoutLeadingMark(markdown)
-	source := []byte(text)
+	unmarked, _ := text.WithoutLeadingMark(markdown)
+	source := []byte(unmarked)
 	_, rest, unclosedFrontmatter := parseFrontmatterBlock(source)
 	root, count, pc, err := blockReader.read(source[rest:], unclosedFrontmatter, NewWriteBudget(), 0)
 	if err != nil || count.passed() {

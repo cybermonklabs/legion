@@ -7,6 +7,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/yuin/goldmark/ast"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // DecisionCard is where the browser reader draws a decision card in a body: Position is the place,
@@ -39,8 +41,8 @@ type DecisionCard struct {
 // refuses nothing, mints no block id, stores nothing and touches no tree, budget or document of its
 // caller's. Every existing parse, refusal and schema rule stands as it did; a body this names is
 // refused by its caller, never here. It reads the body as Parse does: a byte order mark the body
-// starts with is dropped before its first line (withoutLeadingMark), as the reader drops it, so an
-// `ask` opened behind one mark is found, and one behind two is not.
+// starts with is dropped before its first line (text.WithoutLeadingMark), as the reader drops it,
+// so an `ask` opened behind one mark is found, and one behind two is not.
 func FindDecisionCard(markdown string) (DecisionCard, bool) {
 	card, err := findDecisionCard(markdown)
 	if err != nil {
@@ -53,8 +55,8 @@ func FindDecisionCard(markdown string) (DecisionCard, bool) {
 
 func findDecisionCard(markdown string) (card DecisionCard, err error) {
 	defer recoverPanic(&card, &err, "finding a decision card")
-	text, _ := withoutLeadingMark(markdown)
-	source := []byte(nulAsReplacement(text))
+	unmarked, _ := text.WithoutLeadingMark(markdown)
+	source := []byte(nulAsReplacement(unmarked))
 	if card := cardInSource(source); card.Position > 0 {
 		return card, nil
 	}

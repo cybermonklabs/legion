@@ -56,7 +56,7 @@
 // they are written into, and the server keeps a mark a piece starts with as its first character
 // (pmdoc.ParseFragmentHolding), so a line behind it opens no block.
 
-import { readAskBlocks } from "@legion/contracts";
+import { type BlockReading, readAskBlocks, type TypedOpenerFrame } from "@legion/contracts";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import { typedOpenerAt } from "./typed-block-opener";
 
@@ -181,10 +181,7 @@ export function askBlocks(markdown: string): NewAsk[] {
 /** How `scanAsks` reads a string: its front matter first, where `frontMatter` is set, and as a
  *  whole text that drops one leading byte order mark, where `wholeText` is set
  *  (`BlockReading` in @legion/contracts). */
-interface AskScan {
-  readonly frontMatter: boolean;
-  readonly wholeText: boolean;
-}
+type AskScan = Pick<BlockReading<TypedOpenerFrame>, "frontMatter" | "wholeText">;
 
 /** A whole text a call writes, an issue's spec or an artifact's content, read as the server reads
  *  it (ParseWritten): the one byte order mark it may start with dropped, then its front matter. */

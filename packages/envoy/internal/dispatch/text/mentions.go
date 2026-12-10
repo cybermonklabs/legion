@@ -351,10 +351,10 @@ func keyEnds(body string, end int) bool {
 // of ( [ " ' * _ > ` ~ |, the characters that open a parenthesis, a link's text, a quote,
 // emphasis, a quote block, a code span, strikethrough or a table cell. A text that starts with a
 // byte order mark starts past it, as a reader of the whole text drops the mark
-// (withoutLeadingMark), so a candidate right after the mark stands at the start; a second mark is
+// (WithoutLeadingMark), so a candidate right after the mark stands at the start; a second mark is
 // text, and no candidate starts after it.
 func mentionStart(body string, offset int) bool {
-	if offset == 0 || offset == len(byteOrderMark) && strings.HasPrefix(body, byteOrderMark) {
+	if offset == 0 || offset == len(ByteOrderMark) && strings.HasPrefix(body, ByteOrderMark) {
 		return true
 	}
 	before, _ := utf8.DecodeLastRuneInString(body[:offset])

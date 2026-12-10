@@ -7,6 +7,8 @@ import (
 
 	"github.com/yuin/goldmark/ast"
 	extensionast "github.com/yuin/goldmark/extension/ast"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type TaskProgress struct {
@@ -20,15 +22,15 @@ type TaskProgress struct {
 // Parse reads them, since the task-list extension sets each item's checkbox on the goldmark tree
 // and conversion only copies it (taskCheckbox, which parseListItem reads too). Front matter is
 // read as Parse reads it, an unclosed opener included, and so is a byte order mark the markdown
-// starts with, dropped before the first line (withoutLeadingMark), so the two agree on every
+// starts with, dropped before the first line (text.WithoutLeadingMark), so the two agree on every
 // document both can read; a task item emptied of its text is skipped as CountTasks skips it. What
 // is still an error is what the reader itself refuses: markdown nested past its bounds
 // (parseSource). A read-back's budget counts no elements and this read checks no table padding,
 // so neither refuses.
 func CountTasksMarkdown(markdown string) (progress TaskProgress, err error) {
 	defer recoverPanic(&progress, &err, "counting task items")
-	text, _ := withoutLeadingMark(markdown)
-	source := []byte(LineFeeds(text))
+	unmarked, _ := text.WithoutLeadingMark(markdown)
+	source := []byte(LineFeeds(unmarked))
 	_, rest, unclosed := parseFrontmatterBlock(source)
 	root, _, _, err := blockReader.read(source[rest:], unclosed, readBackBudget(), 0)
 	if err != nil {

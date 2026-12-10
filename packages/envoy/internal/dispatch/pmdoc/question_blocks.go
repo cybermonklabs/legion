@@ -5,6 +5,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/yuin/goldmark/util"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // QuestionBlock is one question block a document's text declares: its id and, for a copy, the
@@ -52,13 +54,14 @@ type QuestionBlock struct {
 //     front-matter opener that no later line closes, no quote, list, footnote definition or typed
 //     block opens at the document's level (frontmatterAttempt).
 //   - A byte order mark the document starts with is dropped before its first line is read
-//     (withoutLeadingMark), as the parser drops it, so front matter behind it is front matter and
-//     an `ask` opened behind it opens; a second mark after it is the first line's first character.
+//     (text.WithoutLeadingMark), as the parser drops it, so front matter behind it is front matter
+//     and an `ask` opened behind it opens; a second mark after it is the first line's first
+//     character.
 //
 // HTML blocks, which the server refuses in a write, are not read.
 func QuestionBlocks(markdown string) []QuestionBlock {
-	text, _ := withoutLeadingMark(markdown)
-	lines := strings.Split(text, "\n")
+	unmarked, _ := text.WithoutLeadingMark(markdown)
+	lines := strings.Split(unmarked, "\n")
 	for index, line := range lines {
 		lines[index] = strings.TrimSuffix(line, "\r")
 	}
@@ -71,9 +74,9 @@ func QuestionBlocks(markdown string) []QuestionBlock {
 	}
 	document := &scanBlock{kind: scanDocument}
 	var line scanLine
-	for index, text := range scan.lines {
+	for index, written := range scan.lines {
 		scan.index = index
-		line = scanLine{text: text}
+		line = scanLine{text: written}
 		scan.readLine(document, &line)
 	}
 	return scan.blocks

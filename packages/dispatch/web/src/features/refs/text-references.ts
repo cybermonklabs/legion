@@ -4,7 +4,7 @@ import { stepCharacters } from "@legion/contracts/text-cut";
 
 import { dispatchOrigins } from "../../api/origins";
 import { routeItem } from "./block-reference";
-import { codeRanges, isInCode } from "./code-ranges";
+import { codeRanges, isInCode, leadingMarkLength } from "./code-ranges";
 import { countReferenceRead } from "./reference-reads";
 import {
   buildDispatchReference,
@@ -232,7 +232,7 @@ function endsWithWhitespaceReference(prefix: string): boolean {
  *  start; a second mark is text, and no candidate starts after it. Positions are still offsets
  *  into `text` as given. */
 function isMentionStart(text: string, at: number): boolean {
-  if (at === 0 || (at === 1 && text.charCodeAt(0) === 0xfeff)) {
+  if (at === 0 || at === leadingMarkLength(text)) {
     return true;
   }
   const before = characterBefore(text, at);

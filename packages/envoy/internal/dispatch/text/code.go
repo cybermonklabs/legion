@@ -71,7 +71,7 @@ const (
 // extraction goes through (extractSpans), and read with inCode.
 //
 // body is read as a whole text from its start, as the browser's reader reads it: the byte order
-// mark it may start with is dropped before its first line is read (withoutLeadingMark), so a
+// mark it may start with is dropped before its first line is read (WithoutLeadingMark), so a
 // fence, an indented line or a container's marker on the line behind the mark opens what it
 // opens at the text's start, and each range is an offset into body as given, the mark's three
 // bytes past where it stands in the text without it.
@@ -180,8 +180,8 @@ const (
 //     or a block of HTML ends carries on for this reader, so a run opened before one can be
 //     closed by a run after it.
 func codeRanges(body string) []codeRange {
-	text, mark := withoutLeadingMark(body)
-	ranges := readCodeRanges(text)
+	unmarked, mark := WithoutLeadingMark(body)
+	ranges := readCodeRanges(unmarked)
 	if mark > 0 {
 		for index := range ranges {
 			ranges[index].start += mark
@@ -210,18 +210,18 @@ func readCodeRanges(text string) []codeRange {
 	return appendCodeSpans(ranges, &html, at, len(text), breaks)
 }
 
-// byteOrderMark is U+FEFF, which a reader of a whole text drops where the text starts with it, as
+// ByteOrderMark is U+FEFF, which a reader of a whole text drops where the text starts with it, as
 // the browser's reader does (micromark's preprocess) and pmdoc's parse does: one, before the
 // text's first line. A second after it, and one anywhere else, is text.
-const byteOrderMark = "\ufeff"
+const ByteOrderMark = "\ufeff"
 
-// withoutLeadingMark is text without the one byte order mark it may start with, and mark, how many
+// WithoutLeadingMark is text without the one byte order mark it may start with, and mark, how many
 // bytes that dropped: 3, or 0 where text does not start with it. It reads text's first bytes alone
 // and answers a slice of text, so a text without the mark costs nothing.
-func withoutLeadingMark(text string) (rest string, mark int) {
-	rest, found := strings.CutPrefix(text, byteOrderMark)
+func WithoutLeadingMark(text string) (rest string, mark int) {
+	rest, found := strings.CutPrefix(text, ByteOrderMark)
 	if found {
-		mark = len(byteOrderMark)
+		mark = len(ByteOrderMark)
 	}
 	return rest, mark
 }

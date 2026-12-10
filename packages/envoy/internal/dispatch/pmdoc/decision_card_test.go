@@ -284,7 +284,7 @@ func TestFindDecisionCardMissesAnOpenerALoneCarriageReturnEnds(t *testing.T) {
 
 // A body whose opening line stands behind one byte-order mark is read as the browser's parser
 // reads it: that parser drops one U+FEFF before it reads the first line, and so does this read
-// (withoutLeadingMark), so the ask block opened on that line is found at its own place, with
+// (text.WithoutLeadingMark), so the ask block opened on that line is found at its own place, with
 // attributes or without. A second mark after the first is the line's first character to both, so
 // the line is a paragraph and no card is found behind two marks.
 func TestFindDecisionCardReadsAnOpenerBehindOneByteOrderMark(t *testing.T) {

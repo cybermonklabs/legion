@@ -13,6 +13,8 @@ import (
 	extensionast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/parser"
 	"github.com/yuin/goldmark/util"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // DisplayMode is which of a stored text's three readings for display ReadForDisplay makes: a
@@ -157,13 +159,13 @@ func displayModeSteps(doc *Node, mode DisplayMode) *Node {
 // read of where a text draws code (readDisplayPlaces) goes through it too, in the mode of the tree
 // its reader is shown, so that read is of the trees ReadForDisplay draws.
 func readForDisplay(markdown string, mode DisplayMode, visit displayVisitor) *Node {
-	text, _ := withoutLeadingMark(markdown)
-	return displayDocument(nulAsReplacement(LineFeeds(text)), mode, visit)
+	unmarked, _ := text.WithoutLeadingMark(markdown)
+	return displayDocument(nulAsReplacement(LineFeeds(unmarked)), mode, visit)
 }
 
 // displayVisitor is handed, by the display read (displayDocument), where what it draws stands in
-// the text it reads, which is the text as ReadForDisplay writes it (withoutLeadingMark, LineFeeds,
-// nulAsReplacement).
+// the text it reads, which is the text as ReadForDisplay writes it (text.WithoutLeadingMark,
+// LineFeeds, nulAsReplacement).
 type displayVisitor interface {
 	// spans is where the body starts in the text, past the front matter, and the body's top-level
 	// blocks, each a span of the body (displaySpans), handed before any tree is drawn.

@@ -135,7 +135,7 @@ func HeadRefs(value string, limit int, ellipsis string, origins Origins) string 
 	if !over {
 		return value
 	}
-	_, mark := withoutLeadingMark(value)
+	_, mark := WithoutLeadingMark(value)
 	return headOf(value[:window], window < len(value), cut, mark, ellipsis, origins) + ellipsis
 }
 
@@ -152,7 +152,7 @@ func headWork() uint64 { return headBytes.Load() }
 // headOf is the head of window, value's first runes, cut at cut (HeadRefs), without its ellipsis:
 // window up to where the walk back ends (headEnd), or, where that leaves nothing past floor, the
 // cut by length with what it leaves open closed (closeCut). Floor is where a whole head's text
-// starts, past the byte order mark value may start with (withoutLeadingMark), and the first byte
+// starts, past the byte order mark value may start with (WithoutLeadingMark), and the first byte
 // of a link's words where those words are cut to leave room for the rest of the link.
 func headOf(window string, truncated bool, cut, floor int, ellipsis string, origins Origins) string {
 	headBytes.Add(uint64(len(window)))
@@ -412,7 +412,7 @@ type linkRange struct {
 // goldmark records where a link opens (ast.Node.Pos) but not where it closes, so its link parser
 // is wrapped to note where the reader stands once it has read one (rangedLinkParser). body is
 // read from the start of the text it opens, as the browser's reader reads that text: the byte
-// order mark it may start with is dropped before the parse (withoutLeadingMark), which goldmark
+// order mark it may start with is dropped before the parse (WithoutLeadingMark), which goldmark
 // would read as the first line's first character, so the line behind it opens the block it opens
 // at the text's start - indented code holding no link, a reference definition a later `[words]`
 // links to - and each range is an offset into body as given, the mark's three bytes on.
@@ -420,11 +420,11 @@ func linkRanges(body string) []linkRange {
 	if !strings.Contains(body, "[") {
 		return nil
 	}
-	text, mark := withoutLeadingMark(body)
+	unmarked, mark := WithoutLeadingMark(body)
 	var ranges []linkRange
 	context := parser.NewContext()
 	context.Set(linkRangesKey, &ranges)
-	linkReader.Parse(markdowntext.NewReader([]byte(text)), parser.WithContext(context))
+	linkReader.Parse(markdowntext.NewReader([]byte(unmarked)), parser.WithContext(context))
 	slices.SortFunc(ranges, func(left, right linkRange) int { return left.open - right.open })
 	if mark > 0 {
 		for index := range ranges {

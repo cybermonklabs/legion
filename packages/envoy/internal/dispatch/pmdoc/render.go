@@ -27,7 +27,7 @@ import (
 //
 // Version 7 writes a U+FEFF a text starts with as the reference `&#xFEFF;` where it would be the
 // rendering's first character, since the parser now drops a U+FEFF a whole text starts with as a
-// byte order mark (withoutLeadingMark), as the browser editor's parser does.
+// byte order mark (text.WithoutLeadingMark), as the browser editor's parser does.
 //
 // Version 6 writes a paragraph line with its colon escaped where the browser editor's reading
 // would refuse it as a directive after whitespace it trims, such as a no-break space.

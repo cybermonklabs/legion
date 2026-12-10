@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // PremortemConverter is the actor `envoy-dispatch premortem-convert` writes as: the server's own
@@ -302,8 +303,8 @@ func markdownHeading(line string) (int, string) {
 // missing, a risk numbered twice, and a risk without its early warning or its prevention are
 // refused, naming what is wrong.
 func parsePremortem(markdown string) (premortem, error) {
-	text, _ := strings.CutPrefix(markdown, "\ufeff")
-	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	unmarked, _ := text.WithoutLeadingMark(markdown)
+	lines := strings.Split(strings.ReplaceAll(unmarked, "\r\n", "\n"), "\n")
 	var headings []documentHeading
 	fenced := ""
 	for index, line := range lines {
@@ -311,8 +312,8 @@ func parsePremortem(markdown string) (premortem, error) {
 		if fenced, fenceLine = fenceAfter(fenced, line); fenceLine || fenced != "" {
 			continue
 		}
-		if level, text := markdownHeading(line); level > 0 {
-			headings = append(headings, documentHeading{line: index, level: level, text: text})
+		if level, title := markdownHeading(line); level > 0 {
+			headings = append(headings, documentHeading{line: index, level: level, text: title})
 		}
 	}
 	// section is the text under the heading at headings[at], to the next heading of its level or

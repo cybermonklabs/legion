@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // Keep is one rule of what a rewrite keeps.
@@ -346,7 +347,7 @@ func keepFenceLines(was, now string) *NotApplied {
 // holds it as it is written, mark and all.
 func readLine(line string, first bool) string {
 	if first {
-		line, _ = strings.CutPrefix(line, "\ufeff")
+		line, _ = dispatchtext.WithoutLeadingMark(line)
 	}
 	return line
 }

@@ -1226,13 +1226,14 @@ func TestABareEmailLinkIsWhatTheTransformLinksWhole(t *testing.T) {
 	}
 }
 
-// A whole text's reader drops the U+FEFF it starts with as a byte order mark (withoutLeadingMark),
-// so a paragraph whose text starts with U+FEFF where the rendering starts has that character
-// written as the reference `&#xFEFF;`, which reads back as the character: a U+FEFF written
-// `&#65279;` or `&#xFEFF;`, the second of two marks the whole text behind them keeps, and one
-// before a tilde the run is written again for, whose every spelling writes the reference. The
-// rendering reads back as the paragraph, and a write of the markdown stores that rendering rather
-// than refusing it as a misread. A U+FEFF after the first character is written as it is.
+// A whole text's reader drops the U+FEFF it starts with as a byte order mark
+// (text.WithoutLeadingMark), so a paragraph whose text starts with U+FEFF where the rendering
+// starts has that character written as the reference `&#xFEFF;`, which reads back as the
+// character: a U+FEFF written `&#65279;` or `&#xFEFF;`, the second of two marks the whole text
+// behind them keeps, and one before a tilde the run is written again for, whose every spelling
+// writes the reference. The rendering reads back as the paragraph, and a write of the markdown
+// stores that rendering rather than refusing it as a misread. A U+FEFF after the first character
+// is written as it is.
 func TestRenderWritesALeadingByteOrderMarkOfTheTextAsAReference(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

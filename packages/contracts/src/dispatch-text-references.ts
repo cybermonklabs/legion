@@ -1040,12 +1040,12 @@ function inCodeRow(written: string, body: string): DispatchTextReferenceRow {
  * mark (U+FEFF) the text may start with, which a reader of the whole text drops; after whitespace
  * (or a numeric reference to whitespace, such as the `&#32;` stored markdown writes a space at a
  * mark's edge as); or after one of ( [ " ' * _ > ` ~ |. A second byte order mark is text, so a
- * candidate right after two stands alone nowhere. A key ends at the end of the text or at a
- * character that is not a letter, a digit, `-`, `/`, `#` or `@`, and the sentence punctuation
- * and delimiters `.` `,` `:` `;` `_` `*` `~` end it only when no letter or digit follows them. A
- * `#id` is `#` and the longest run of `[A-Za-z0-9_-]`, or that run without its trailing `_` and
- * `-` where no question holds the whole run; the `{#id …}` an `:::ask` declares its question
- * with is no candidate.
+ * candidate right after two byte order marks stands alone nowhere. A key ends at the end of the
+ * text or at a character that is not a letter, a digit, `-`, `/`, `#` or `@`, and the sentence
+ * punctuation and delimiters `.` `,` `:` `;` `_` `*` `~` end it only when no letter or digit
+ * follows them. A `#id` is `#` and the longest run of `[A-Za-z0-9_-]`, or that run without its
+ * trailing `_` and `-` where no question holds the whole run; the `{#id …}` an `:::ask` declares
+ * its question with is no candidate.
  *
  * The id a reference names may be a prefix of the id it means: a hex digit and seven or more of
  * `[0-9a-f-]` after it, read without case. Where one id of `items` starts with it, the reference
@@ -1062,10 +1062,10 @@ function inCodeRow(written: string, body: string): DispatchTextReferenceRow {
  * worded link's address is the ordinary mention and is delivered to. Each of the three is read
  * inside the containers the body holds, as CommonMark reads it, and from the text's start past
  * the byte order mark it may start with: a fence or an indented block written in a block quote or
- * a list item, or on the line behind that mark, is code there, and the indentation an ordinary
- * nested item carries is that item's own text. Those rows, and the edges of each of the three
- * rules, are `CODE_CONTEXT` (`dispatch-text-references-code.ts`): the two deciders of where code
- * begins and ends are held to them, and to nothing either language keeps on its own.
+ * a list item, or on the line behind that byte order mark, is code there, and the indentation an
+ * ordinary nested item carries is that item's own text. Those rows, and the edges of each of the
+ * three rules, are `CODE_CONTEXT` (`dispatch-text-references-code.ts`): the two deciders of where
+ * code begins and ends are held to them, and to nothing either language keeps on its own.
  */
 export const DISPATCH_TEXT_REFERENCES: readonly DispatchTextReferenceRow[] = [
   ...WRITTEN,

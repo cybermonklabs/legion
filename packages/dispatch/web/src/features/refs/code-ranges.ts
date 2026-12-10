@@ -1293,14 +1293,22 @@ function appendCodeSpans(
  *  offset into `text` as given, the mark's one code unit past where it stands in the text without
  *  it. A second mark after it, and one anywhere else, is text. */
 export function codeRanges(text: string): CodeRange[] {
-  if (text.charCodeAt(0) !== BYTE_ORDER_MARK) {
+  const mark = leadingMarkLength(text);
+  if (mark === 0) {
     return readCodeRanges(text);
   }
-  return readCodeRanges(text.slice(1)).map((range) => ({
+  return readCodeRanges(text.slice(mark)).map((range) => ({
     block: range.block,
-    end: range.end + 1,
-    start: range.start + 1,
+    end: range.end + mark,
+    start: range.start + mark,
   }));
+}
+
+/** How many code units the one U+FEFF, a byte order mark, that `text` may start with takes: 1
+ *  where `text` starts with it, which a reader of a whole text drops before its first line, and
+ *  0 where it does not. A second mark after it is text, so it counts nothing here. */
+export function leadingMarkLength(text: string): number {
+  return text.charCodeAt(0) === BYTE_ORDER_MARK ? 1 : 0;
 }
 
 /** `codeRanges` of `text`, a text that starts with no byte order mark, each range an offset into

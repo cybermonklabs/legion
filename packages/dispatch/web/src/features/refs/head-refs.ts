@@ -2,7 +2,7 @@ import { referenceSpans } from "@legion/contracts/reference-spans";
 import { stepCharacters } from "@legion/contracts/text-cut";
 
 import { dispatchOrigins } from "../../api/origins";
-import { type CodeRange, codeRanges } from "./code-ranges";
+import { type CodeRange, codeRanges, leadingMarkLength } from "./code-ranges";
 import { type InlineLink, inlineLinks } from "./party-references";
 import { buildDispatchReference, referenceRouteFromHref } from "./routes";
 import { readTextReferences } from "./text-references";
@@ -34,9 +34,6 @@ const BACKTICK_RUN = /`+/gu;
  *  `longestWholeReferenceRunes` (`packages/envoy/internal/dispatch/text/runes.go`), so the two
  *  copies read the same window of a text and agree on a reference that runs past it. */
 const LONGEST_WHOLE_REFERENCE = 1024;
-
-/** U+FEFF, the byte order mark a reader of a whole text drops where the text starts with it. */
-const BYTE_ORDER_MARK = 0xfeff;
 
 /**
  * `text` cut to at most `limit` characters, `ellipsis` included, at a place no reference crosses:
@@ -118,7 +115,7 @@ export function headRefs(
     at += character.length;
   }
   if (!over) return text;
-  const floor = text.charCodeAt(0) === BYTE_ORDER_MARK ? 1 : 0;
+  const floor = leadingMarkLength(text);
   return `${headOf(text.slice(0, windowEnd), windowEnd < text.length, cut, floor, ellipsis, origins)}${ellipsis}`;
 }
 

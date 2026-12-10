@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/yuin/goldmark/ast"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // displayPlaces is where the display read of a text draws code, where the text's top-level blocks
@@ -26,7 +28,7 @@ type displayPlaces struct {
 	// fenced block opens it draws a code block, so that one holding no line still draws code there.
 	fences []textRange
 	// blocks is the text's top-level blocks, in order, every byte of the text in one of them but
-	// the byte order mark the read drops (withoutLeadingMark), which belongs to no block: the
+	// the byte order mark the read drops (text.WithoutLeadingMark), which belongs to no block: the
 	// front matter, and each block of the body from where it opens to where the next one opens
 	// (displaySpans).
 	blocks []textRange
@@ -53,15 +55,15 @@ func readDisplayPlaces(markdown string, mode DisplayMode, start, stop string) di
 	var read placesRead
 	_, marks := highlightSnippet(displayModeSteps(readForDisplay(markdown, mode, &read), mode), start, stop, false)
 	if read.noTree {
-		_, mark := withoutLeadingMark(markdown)
-		return displayPlaces{blocks: []textRange{{mark, len(markdown)}}, marks: marks}
+		_, begin := text.WithoutLeadingMark(markdown)
+		return displayPlaces{blocks: []textRange{{begin, len(markdown)}}, marks: marks}
 	}
-	back := offsetsBack(markdown)
+	back, shift := offsetsBack(markdown)
 	return displayPlaces{
-		code:    mergedRanges(mappedBack(read.code, back)),
-		skipped: mergedRanges(mappedBack(read.skipped, back)),
-		fences:  mergedRanges(mappedBack(read.fences, back)),
-		blocks:  mappedBack(read.blocks, back),
+		code:    mergedRanges(mappedBack(read.code, back, shift)),
+		skipped: mergedRanges(mappedBack(read.skipped, back, shift)),
+		fences:  mergedRanges(mappedBack(read.fences, back, shift)),
+		blocks:  mappedBack(read.blocks, back, shift),
 		marks:   marks,
 	}
 }
@@ -168,42 +170,51 @@ func (read *placesRead) skip(opened int) {
 	}
 }
 
-// offsetsBack is, for markdown as ReadForDisplay writes it (withoutLeadingMark, LineFeeds, then
-// nulAsReplacement), the byte of markdown each byte of the written text stands for, and the end of
-// markdown after them; nil where every byte stands at its own offset, which is markdown that
-// starts with no byte order mark and holds no CR LF and no U+0000. The written text holds no mark,
-// so each of its bytes stands the mark's three bytes later in markdown. The line feed a CR LF is
-// written as stands for the carriage return, so a range that holds it holds both bytes, and each
-// of the three bytes of the U+FFFD a U+0000 is written as stands for the U+0000. A lone carriage
-// return is written as one line feed, which stands at its own offset.
-func offsetsBack(markdown string) []int {
-	text, mark := withoutLeadingMark(markdown)
-	if mark == 0 && !strings.Contains(text, "\r\n") && strings.IndexByte(text, 0) < 0 {
-		return nil
+// offsetsBack is, for markdown as ReadForDisplay writes it (text.WithoutLeadingMark, LineFeeds,
+// then nulAsReplacement), where the written text stands in markdown: mark, the bytes of the byte
+// order mark the read drops, 3 or 0, and back, the byte of markdown each byte of the written text
+// stands for and the end of markdown after them. The written text holds no mark, so each of its
+// bytes stands mark bytes later in markdown. The line feed a CR LF is written as stands for the
+// carriage return, so a range that holds it holds both bytes, and each of the three bytes of the
+// U+FFFD a U+0000 is written as stands for the U+0000. A lone carriage return is written as one
+// line feed, which stands at its own offset. back is nil where markdown holds no CR LF and no
+// U+0000: mark alone then moves every byte (mappedBack), so a text that starts with the mark and
+// holds neither builds no table.
+func offsetsBack(markdown string) (back []int, mark int) {
+	unmarked, mark := text.WithoutLeadingMark(markdown)
+	if !strings.Contains(unmarked, "\r\n") && strings.IndexByte(unmarked, 0) < 0 {
+		return nil, mark
 	}
-	back := make([]int, 0, len(text)+2*strings.Count(text, "\x00")+1)
-	for at := 0; at < len(text); at++ {
+	back = make([]int, 0, len(unmarked)+2*strings.Count(unmarked, "\x00")+1)
+	for at := 0; at < len(unmarked); at++ {
 		switch {
-		case text[at] == '\r' && at+1 < len(text) && text[at+1] == '\n':
+		case unmarked[at] == '\r' && at+1 < len(unmarked) && unmarked[at+1] == '\n':
 			back = append(back, mark+at)
 			at++
-		case text[at] == 0:
+		case unmarked[at] == 0:
 			back = append(back, mark+at, mark+at, mark+at)
 		default:
 			back = append(back, mark+at)
 		}
 	}
-	return append(back, len(markdown))
+	return append(back, len(markdown)), mark
 }
 
 // mappedBack is ranges, ranges of a normalized text, in place as ranges of the text it was
-// written from (offsetsBack), or ranges as they stand where back is nil.
-func mappedBack(ranges []textRange, back []int) []textRange {
-	if back == nil {
-		return ranges
-	}
-	for index, each := range ranges {
-		ranges[index] = textRange{back[each.start], back[each.stop]}
+// written from (offsetsBack): each mapped through back where there is one, and else each moved
+// mark bytes on, past the byte order mark the text was written without, which moves none where
+// mark is 0.
+func mappedBack(ranges []textRange, back []int, mark int) []textRange {
+	switch {
+	case back != nil:
+		for index, each := range ranges {
+			ranges[index] = textRange{back[each.start], back[each.stop]}
+		}
+	case mark > 0:
+		for index := range ranges {
+			ranges[index].start += mark
+			ranges[index].stop += mark
+		}
 	}
 	return ranges
 }

@@ -207,12 +207,12 @@ func containmentCycles(ids []string, components map[string]Component, firstFile 
 // with no front matter is all body, its mark included, and a second mark is
 // the first line's text, so the line behind two opens no front matter.
 func splitFrontMatter(content []byte) (frontMatter, string, error) {
-	text := string(content)
+	markdown := string(content)
 	var matter frontMatter
-	withoutMark, _ := strings.CutPrefix(text, "\ufeff")
+	withoutMark, _ := text.WithoutLeadingMark(markdown)
 	opener, rest, found := strings.Cut(withoutMark, "\n")
 	if strings.TrimSuffix(opener, "\r") != "---" {
-		return matter, text, nil
+		return matter, markdown, nil
 	}
 	if !found {
 		return matter, "", errors.New("unclosed front matter (missing closing ---)")
