@@ -6,32 +6,36 @@
 // under test through that binary's own `legion launcher role-init`, so one harness drives a binary
 // built at another commit, or the one an image carries, the same way.
 //
-// `reviewclonereplay state -work <dir> -pids <n>` builds, with the image's plain git and jj, the
-// state every launch starts from, under <dir>/scenario. An origin and a shared clone replay the
-// life of a branch beside the issue's, `legion/ACME-4.behavior`: fetched into the shared clone at
-// depth one at b1, above a b0 the shared clone never holds, and again after its advance to b2, so
-// the shared clone's .git/shallow lists both; b3, a child of b2, force-pushed over a sibling and
-// fetched with no depth; the issue's branch moved to the next head under review and fetched by
-// name; and the branch deleted at origin while the shared clone keeps its tracking ref at b3. The
-// reviewer's clone is made as legion-v26.106.2 made one, before that branch existed, each git of it
-// with the environment of that release's refresh fetch: `git clone --no-checkout
-// --filter=blob:none` of the shared clone; that refresh fetch, run once there as the release ran it
-// at a clone's making; the ref of the head under review; a checkout of it; and jj colocated. After
-// the deletion that refresh fetch runs in the review clone once more, with lazy fetching on: the
-// step the state plants, which on this history fetches what it lacks again from inside its own
-// fetch, process after process, and leaves the clone holding b2 and b3, lacking b1, with no
-// .git/shallow. Each of the two fetches runs within a minute, in a process group of its own that
-// the deadline kills whole: that kill and the Job's memory limit bound the burst. The step records
-// each fetch's exit, whether the deadline ended it, how long it ran, the peak of the container's
-// processes but the harness's own while it ran and what it printed, and what the review clone
-// holds after the second. It also reads back with getrlimit the `ulimit -u` the Job set (-pids)
-// and refuses another, so the record names that limit, which under gVisor does not bound the
-// burst. The scenario is then copied whole to <dir>/pristine, and the record written to
+// `reviewclonereplay state -work <dir>` builds, with the image's plain git and jj, the state every
+// launch starts from, under <dir>/scenario. An origin and a shared clone replay the life of a
+// branch beside the issue's, `legion/ACME-4.behavior`: fetched into the shared clone at depth one
+// at b1, above a b0 the shared clone never holds, and again after its advance to b2, so the shared
+// clone's .git/shallow lists both; b3, a child of b2, force-pushed over a sibling and fetched with
+// no depth; the issue's branch moved to the next head under review and fetched by name; and the
+// branch deleted at origin while the shared clone keeps its tracking ref at b3. The reviewer's
+// clone is made as legion-v26.106.2 made one, before that branch existed, each git of it with the
+// environment of that release's refresh fetch: `git clone --no-checkout --filter=blob:none` of the
+// shared clone; that refresh fetch, run once there as the release ran it at a clone's making; the
+// ref of the head under review; a checkout of it; and jj colocated. The fetch runs within a
+// minute, in a process group of its own that the deadline kills whole, and the step records its
+// exit, whether the deadline ended it, how long it ran, the peak of the container's processes but
+// the harness's own while it ran and what it printed.
+//
+// After the deletion the step plants in the review clone, at every run, the state that refresh
+// fetch left in such a clone on this history, as the workspace tests plant it: git's pack of b3's
+// history above b1 (`pack-objects --revs` in the shared clone), indexed into the review clone
+// (`index-pack --stdin`), and the stale tracking ref set at b3, so that the clone holds b2 and b3,
+// lacks b1 and has no .git/shallow. The step does not run that fetch there: on this history the
+// fetch fetches what it lacks again from inside its own fetch, process after process, and in a
+// gVisor Job that loop never leaves the state within a bound (it ran to its deadline at peaks
+// above 10,000 processes), while a replay of that release whose loop ended when its forks failed
+// left exactly this state. The step records what the review clone holds after the plant; the
+// scenario is then copied whole to <dir>/pristine, and the record written to
 // <dir>/out/state.json.
 //
-// `reviewclonereplay binary -work <dir> -name <name> -legion <path> -source <text> -pids <n>
-// [-fixed]` runs one legion binary over its own copy of that state (`cp -a` of <dir>/pristine back
-// to <dir>/scenario, whose paths every clone's configuration names): two launches of the
+// `reviewclonereplay binary -work <dir> -name <name> -legion <path> -source <text> [-fixed]` runs
+// one legion binary over its own copy of that state (`cp -a` of <dir>/pristine back to
+// <dir>/scenario, whose paths every clone's configuration names): two launches of the
 // reviewer's role-init, and, for a binary expected to hold the fix (-fixed), two more whose
 // provision fails on purpose, the second with a process planted in role-init's user namespace.
 // Each launch runs role-init as the launcher of a gVisor issue pod runs it: the argv
@@ -42,9 +46,9 @@
 // during and after it, the shared clone's refs and .git/shallow hashed before and after, and the
 // review clone's refs after.
 //
-// `reviewclonereplay report -work <dir> -run <id> -harness <commit> -image <ref> -pids <n>
-// -binary <name>…` prints the state's record and each binary's as one JSON document, the Job's
-// result; scripts/e2e/review-clone-refs-job.sh judges it.
+// `reviewclonereplay report -work <dir> -run <id> -harness <commit> -image <ref> -binary <name>…`
+// prints the state's record and each binary's as one JSON document, the Job's result;
+// scripts/e2e/review-clone-refs-job.sh judges it.
 //
 // `reviewclonereplay shim` is each launch's shim: it prints the directory it starts in and the
 // commit `git rev-parse HEAD` reads there, then exits 0.
@@ -78,7 +82,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -111,8 +114,8 @@ const (
 const v26UploadPack = "git -c uploadpack.allowFilter=true upload-pack"
 
 const (
-	// v26FetchDeadline bounds each of legion-v26.106.2's refresh fetches; its whole process group
-	// is killed at it, which with the Job's memory limit bounds the burst of processes it may make.
+	// v26FetchDeadline bounds legion-v26.106.2's refresh fetch at the review clone's making; its
+	// whole process group is killed at it, so no process of it outlives the step.
 	v26FetchDeadline = time.Minute
 	// launchDeadline bounds one launch; role-init is killed at it, and its PID namespace with it.
 	launchDeadline = 5 * time.Minute
@@ -208,9 +211,9 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprint(os.Stderr, `usage: reviewclonereplay state -work <dir> -pids <n>
-       reviewclonereplay binary -work <dir> -name <name> -legion <path> -source <text> -pids <n> [-fixed]
-       reviewclonereplay report -work <dir> -run <id> -harness <commit> -image <ref> -pids <n> -binary <name>...
+	fmt.Fprint(os.Stderr, `usage: reviewclonereplay state -work <dir>
+       reviewclonereplay binary -work <dir> -name <name> -legion <path> -source <text> [-fixed]
+       reviewclonereplay report -work <dir> -run <id> -harness <commit> -image <ref> -binary <name>...
        reviewclonereplay shim
 `)
 	os.Exit(2)
@@ -241,40 +244,6 @@ type stringList []string
 
 func (l *stringList) String() string     { return strings.Join(*l, ",") }
 func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
-
-// pidLimit is the process's RLIMIT_NPROC, -1 for none.
-type pidLimit struct {
-	Soft int64 `json:"soft"`
-	Hard int64 `json:"hard"`
-}
-
-func readPidLimit() (pidLimit, error) {
-	var limit unix.Rlimit
-	if err := unix.Getrlimit(unix.RLIMIT_NPROC, &limit); err != nil {
-		return pidLimit{Soft: -1, Hard: -1}, err
-	}
-	value := func(v uint64) int64 {
-		if v > math.MaxInt64 {
-			return -1
-		}
-		return int64(v)
-	}
-	return pidLimit{Soft: value(limit.Cur), Hard: value(limit.Max)}, nil
-}
-
-// underLimit refuses a process limit other than pids, soft and hard: the harness runs under the
-// `ulimit -u` the Job set and under no other, so each record names the limit its step ran with.
-// Under gVisor that limit does not bound the burst of legion-v26.106.2's fetch (the package
-// comment).
-func underLimit(limit pidLimit, err error, pids int) error {
-	if err != nil {
-		return fmt.Errorf("read the process limit: %w", err)
-	}
-	if limit.Soft != int64(pids) || limit.Hard != int64(pids) {
-		return fmt.Errorf("the process limit is soft %d, hard %d, not the %d the Job set, and nothing here runs under another", limit.Soft, limit.Hard, pids)
-	}
-	return nil
-}
 
 // tools are the image's compiled git and jj, as role-init takes them (launcher.CompiledOnPath).
 type tools struct{ git, jj string }
@@ -410,11 +379,10 @@ type commits struct {
 }
 
 // stateRecord is the state step's record. Error is what stopped it, "" where it ran whole.
-// V26FetchAtMaking is legion-v26.106.2's refresh fetch at the review clone's making, and V26Fetch
-// the one after the branch's deletion, the planted step.
+// V26FetchAtMaking is legion-v26.106.2's refresh fetch at the review clone's making, and Planted
+// what the review clone holds once the state after the branch's deletion is planted in it.
 type stateRecord struct {
 	Error            string        `json:"error"`
-	PidLimit         pidLimit      `json:"pid_limit"`
 	Git              string        `json:"git"`
 	GitVersion       string        `json:"git_version"`
 	JJ               string        `json:"jj"`
@@ -427,7 +395,6 @@ type stateRecord struct {
 	Commits          commits       `json:"commits"`
 	SharedShallow    []string      `json:"shared_shallow"`
 	V26FetchAtMaking *fetchRecord  `json:"v26_fetch_at_making"`
-	V26Fetch         *fetchRecord  `json:"v26_fetch"`
 	Planted          *plantedState `json:"planted"`
 }
 
@@ -451,9 +418,9 @@ type countRecord struct {
 	After  int `json:"after"`
 }
 
-// plantedState is what the review clone holds after the planted fetch, read without fetching: each
-// of b1, b2 and b3 as a commit, whether it has a .git/shallow, the commit its stale ref names, and
-// git's walk of every ref (`rev-list --count --all`), its exit and what it printed.
+// plantedState is what the review clone holds after the plant, read without fetching: each of b1,
+// b2 and b3 as a commit, whether it has a .git/shallow, the commit its stale ref names, and git's
+// walk of every ref (`rev-list --count --all`), its exit and what it printed.
 type plantedState struct {
 	B1Held      bool   `json:"b1_held"`
 	B2Held      bool   `json:"b2_held"`
@@ -467,29 +434,22 @@ type plantedState struct {
 func stateCommand(args []string) int {
 	flags := flag.NewFlagSet("state", flag.ExitOnError)
 	work := flags.String("work", "", "the Job's work directory, on its disk volume")
-	pids := flags.Int("pids", 0, "the ulimit -u the Job set; the step reads it back and runs under no other")
 	_ = flags.Parse(args)
-	if *work == "" || *pids <= 0 || flags.NArg() > 0 {
+	if *work == "" || flags.NArg() > 0 {
 		usage()
 	}
-	record := buildState(*work, *pids)
+	record := buildState(*work)
 	if record.Error != "" {
 		logf("state: %s", record.Error)
 	}
 	return writeRecord(filepath.Join(*work, outDir, stateFile), record)
 }
 
-// buildState builds the scenario under work, runs legion-v26.106.2's two refresh fetches in it and
-// copies it to pristine, as the package comment says.
-func buildState(work string, pids int) (record stateRecord) {
+// buildState builds the scenario under work, runs legion-v26.106.2's refresh fetch at the review
+// clone's making, plants the review clone's state after the branch's deletion and copies the
+// scenario to pristine, as the package comment says.
+func buildState(work string) (record stateRecord) {
 	record = stateRecord{Repository: repository, Issue: issue}
-	limit, err := readPidLimit()
-	record.PidLimit = limit
-	logf("state: the process limit (ulimit -u) is soft %d, hard %d; under gVisor it does not bound a burst of processes", limit.Soft, limit.Hard)
-	if err := underLimit(limit, err, pids); err != nil {
-		record.Error = err.Error()
-		return record
-	}
 	t, err := imageTools()
 	if err != nil {
 		record.Error = err.Error()
@@ -552,7 +512,7 @@ func buildState(work string, pids int) (record stateRecord) {
 	s.runIn(v26Env, parent, g, "clone", "--quiet", "--no-checkout", "--filter=blob:none", "--upload-pack="+v26UploadPack,
 		"--config", "remote.origin.uploadpack="+v26UploadPack, "file://"+located.Clone, review)
 	if s.err == nil {
-		making := v26Fetch("at the review clone's making", ownPIDs(), v26Env, g, review)
+		making := v26Fetch(ownPIDs(), v26Env, g, review)
 		record.V26FetchAtMaking = &making
 	}
 	s.runIn(v26Env, review, g, "update-ref", reviewHeadRef, first)
@@ -595,12 +555,17 @@ func buildState(work string, pids int) (record stateRecord) {
 		record.Error = fmt.Sprintf("the shared clone's %s stands at %s and its .git/shallow lists %q (%v), want b3 %s, and b1 and b2 listed", record.StaleRef, tracked, record.SharedShallow, err, c.B3)
 		return record
 	}
-	fetch := v26Fetch("after the branch's deletion", ownPIDs(), v26Env, g, review)
-	record.V26Fetch = &fetch
+	// The state legion-v26.106.2's refresh fetch left in the review clone after the deletion,
+	// planted at every run in place of that fetch (the package comment), then read back.
+	plantErr := plantStaleBranch(env, g, located.Clone, review, *c, record.StaleRef)
 	planted := readPlantedState(env, g, review, *c, record.StaleRef)
 	record.Planted = &planted
-	logf("state: after the planted fetch the review clone holds b1 %t, b2 %t, b3 %t, a .git/shallow %t, %s at %q; rev-list --count --all exits %d: %s",
+	logf("state: after the plant the review clone holds b1 %t, b2 %t, b3 %t, a .git/shallow %t, %s at %q; rev-list --count --all exits %d: %s",
 		planted.B1Held, planted.B2Held, planted.B3Held, planted.ShallowFile, record.StaleRef, planted.StaleRefAt, planted.WalkExit, planted.WalkOutput)
+	if plantErr != nil {
+		record.Error = fmt.Sprintf("plant the review clone's state after the branch's deletion: %v", plantErr)
+		return record
+	}
 	if err := copyTree(root, pristine); err != nil {
 		record.Error = err.Error()
 	}
@@ -608,11 +573,11 @@ func buildState(work string, pids int) (record stateRecord) {
 }
 
 // v26Fetch runs legion-v26.106.2's refresh fetch in the review clone at review, as that release
-// ran it (fetchForReview), with env, in a process group of its own that v26FetchDeadline kills
-// whole, and counts the container's processes but known before it, every sampleEvery while it
-// runs and a second after it. The group is killed once more after the fetch, whatever ended it, so
-// no process of its own is left to the steps after it. what says which of the two fetches it is.
-func v26Fetch(what string, known map[int]bool, env []string, git, review string) fetchRecord {
+// ran it at a clone's making (fetchForReview), with env, in a process group of its own that
+// v26FetchDeadline kills whole, and counts the container's processes but known before it, every
+// sampleEvery while it runs and a second after it. The group is killed once more after the fetch,
+// whatever ended it, so no process of its own is left to the steps after it.
+func v26Fetch(known map[int]bool, env []string, git, review string) fetchRecord {
 	record := fetchRecord{Exit: -1, Argv: []string{git, "--git-dir=" + filepath.Join(review, ".git"), "fetch", "--quiet", "--no-tags", "--prune",
 		"--recurse-submodules=no", "--upload-pack=" + v26UploadPack, "origin", "+refs/remotes/origin/*:refs/remotes/origin/*"}}
 	ctx, cancel := context.WithTimeout(context.Background(), v26FetchDeadline)
@@ -643,11 +608,38 @@ func v26Fetch(what string, known map[int]bool, env []string, git, review string)
 	}
 	text := output.String()
 	record.Output, record.OutputLines = keepEnds(text), strings.Count(text, "\n")
-	logf("state: legion-v26.106.2's refresh fetch %s: %s", what, strings.Join(record.Argv, " "))
+	logf("state: legion-v26.106.2's refresh fetch at the review clone's making: %s", strings.Join(record.Argv, " "))
 	logf("state: it ended in %.1f s, exit %d (%v), deadline reached %t; the container's processes: before %d, peak %d, after %d; it printed %d lines:",
 		record.Seconds, record.Exit, err, record.TimedOut, record.Processes.Before, record.Processes.Peak, record.Processes.After, record.OutputLines)
 	fmt.Print(text)
 	return record
+}
+
+// plantStaleBranch puts into the review clone at review what legion-v26.106.2's refresh fetch left
+// in such a clone after the branch's deletion, as the workspace tests plant it (plantStaleBranch,
+// packInto): git's pack of the commits `rev-list <b3> ^<b1>` lists in the shared clone at shared
+// (`pack-objects --revs`), indexed into the review clone (`index-pack --stdin`), and staleRef set
+// at b3. b2, the oldest commit of that range, still names its parent b1, so the clone then holds a
+// commit whose parent it lacks. Each git of the review clone runs with GIT_NO_LAZY_FETCH, so none
+// fetches from the shared clone what the review clone lacks.
+func plantStaleBranch(env []string, git, shared, review string, c commits, staleRef string) error {
+	var stderr bytes.Buffer
+	pack := exec.Command(git, "pack-objects", "--revs", "--stdout")
+	pack.Dir, pack.Env, pack.Stdin, pack.Stderr = shared, env, strings.NewReader(c.B3+"\n^"+c.B1+"\n"), &stderr
+	packed, err := pack.Output()
+	if err != nil {
+		return fmt.Errorf("git pack-objects --revs of %s ^%s in %s: %w: %s", c.B3, c.B1, shared, err, strings.TrimSpace(stderr.String()))
+	}
+	inspect := inspectEnv(env)
+	index := exec.Command(git, "index-pack", "--stdin")
+	index.Dir, index.Env, index.Stdin = review, inspect, bytes.NewReader(packed)
+	indexed, err := index.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("git index-pack --stdin of %s ^%s in %s: %w: %s", c.B3, c.B1, review, err, strings.TrimSpace(string(indexed)))
+	}
+	logf("state: the pack of %s ^%s, %d bytes, indexed into the review clone: %s", c.B3, c.B1, len(packed), strings.TrimSpace(string(indexed)))
+	_, err = run(inspect, review, git, "update-ref", staleRef, c.B3)
+	return err
 }
 
 func readPlantedState(env []string, git, review string, c commits, staleRef string) plantedState {
@@ -942,15 +934,14 @@ func treeHash(root string, names ...string) (string, error) {
 }
 
 // binaryRecord is one binary's record: its name, where it came from, its path, whether it is
-// expected to hold the fix, its `legion version`, the process limit its launches ran under, what
-// stopped its step, "" where it ran, and each launch.
+// expected to hold the fix, its `legion version`, what stopped its step, "" where it ran, and each
+// launch.
 type binaryRecord struct {
 	Name     string         `json:"name"`
 	Source   string         `json:"source"`
 	Legion   string         `json:"legion"`
 	Fixed    bool           `json:"fixed"`
 	Version  string         `json:"version"`
-	PidLimit pidLimit       `json:"pid_limit"`
 	Error    string         `json:"error"`
 	Launches []launchRecord `json:"launches"`
 }
@@ -1047,13 +1038,12 @@ func binaryCommand(args []string) int {
 	name := flags.String("name", "", "the binary's name in the result")
 	legion := flags.String("legion", "", "the legion binary under test")
 	source := flags.String("source", "", "where the binary came from: a commit built here, or an image")
-	pids := flags.Int("pids", 0, "the ulimit -u the Job set; the step reads it back and runs under no other")
 	fixed := flags.Bool("fixed", false, "the binary is expected to hold the fix: run the forced failure and the planted leak too")
 	_ = flags.Parse(args)
-	if *work == "" || !regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`).MatchString(*name) || *legion == "" || *pids <= 0 || flags.NArg() > 0 {
+	if *work == "" || !regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`).MatchString(*name) || *legion == "" || flags.NArg() > 0 {
 		usage()
 	}
-	record := runBinary(*work, *name, *legion, *source, *pids, *fixed)
+	record := runBinary(*work, *name, *legion, *source, *fixed)
 	if record.Error != "" {
 		logf("binary %s: %s", *name, record.Error)
 	}
@@ -1075,18 +1065,13 @@ type binaryRun struct {
 	inspect           []string
 }
 
-func runBinary(work, name, legion, source string, pids int, fixed bool) binaryRecord {
+func runBinary(work, name, legion, source string, fixed bool) binaryRecord {
 	record := binaryRecord{Name: name, Source: source, Legion: legion, Fixed: fixed}
 	fail := func(err error) binaryRecord {
 		record.Error = err.Error()
 		return record
 	}
-	limit, err := readPidLimit()
-	record.PidLimit = limit
-	logf("binary %s: %s, %s; the process limit is soft %d, hard %d", name, source, legion, limit.Soft, limit.Hard)
-	if err := underLimit(limit, err, pids); err != nil {
-		return fail(err)
-	}
+	logf("binary %s: %s, %s", name, source, legion)
 	raw, err := os.ReadFile(filepath.Join(work, outDir, stateFile))
 	if err != nil {
 		return fail(fmt.Errorf("read the state step's record: %w", err))
@@ -1599,14 +1584,13 @@ func shim() {
 	os.Exit(0)
 }
 
-// result is the Job's result: its run, the harness's commit, the worker image, the process limit
-// it set, the state step's record and each binary's, in the order the run named them. A record
-// that is missing stands as one whose error says so.
+// result is the Job's result: its run, the harness's commit, the worker image, the state step's
+// record and each binary's, in the order the run named them. A record that is missing stands as
+// one whose error says so.
 type result struct {
 	RunID    string            `json:"run_id"`
 	Harness  string            `json:"harness"`
 	Image    string            `json:"image"`
-	Pids     int               `json:"pids"`
 	State    json.RawMessage   `json:"state"`
 	Binaries []json.RawMessage `json:"binaries"`
 }
@@ -1617,14 +1601,13 @@ func reportCommand(args []string) int {
 	runID := flags.String("run", "", "the run, which the harness script checks the result against")
 	harness := flags.String("harness", "", "the commit this program was built at")
 	image := flags.String("image", "", "the worker image")
-	pids := flags.Int("pids", 0, "the process limit the Job set")
 	var names stringList
 	flags.Var(&names, "binary", "a binary's name, once for each, in order")
 	_ = flags.Parse(args)
 	if *work == "" || *runID == "" || flags.NArg() > 0 {
 		usage()
 	}
-	r := result{RunID: *runID, Harness: *harness, Image: *image, Pids: *pids, Binaries: []json.RawMessage{}}
+	r := result{RunID: *runID, Harness: *harness, Image: *image, Binaries: []json.RawMessage{}}
 	// The result goes to stdout, so what the report says of a missing record goes to stderr.
 	read := func(path string, standIn func(reason string) any) json.RawMessage {
 		raw, err := os.ReadFile(path)

@@ -6,17 +6,21 @@
 # before. The Job builds packages/daemon/internal/launcher/reviewclonereplay at --harness, whose
 # package comment says what it does: it replays, with plain git, the history after which a shared
 # clone keeps the tracking ref of a branch origin deleted at a commit whose history it holds only
-# down to shallow roots, makes the reviewer's clone as legion-v26.106.2 made one, that release's
-# refresh fetch at the clone's making among it, and runs that fetch on it once more after the
-# branch's deletion, which leaves the clone holding a ref's tip and its parent without the commit
-# below them. Each of those fetches may make a burst of processes: its deadline of a minute, which
-# kills its process group, and the Job's memory limit bound it. Each binary under test then
-# runs from its own copy of that state: its real `legion launcher role-init` for the reviewer, as a
-# gVisor issue pod's launcher runs it, twice; and for a binary that holds the fix, a third launch
-# whose provision fails at its first fetch after starting a child in a session of its own, and a
-# fourth that does the same with a process planted in role-init's user namespace, which role-init's
-# teardown cannot reach. The harness counts the role's processes by their user namespace before,
-# at their peak during, and after each launch, beside a count of the whole container.
+# down to shallow roots, and makes the reviewer's clone as legion-v26.106.2 made one, that
+# release's refresh fetch at the clone's making among it, which runs with a deadline of a minute
+# that kills its process group. After the branch's deletion it plants in that clone, at every run,
+# the state that refresh fetch left there, with the pack the workspace unit tests use: the clone
+# holds a ref's tip and its parent without the commit below them. It does not run that fetch
+# there: on this history the fetch's lazy fetches of what it lacks loop, and in a gVisor Job they
+# never leave the state within a bound (it ran to its deadline at peaks above 10,000 processes),
+# while a replay of that release whose loop ended when its forks failed left exactly this state.
+# Each binary under test then runs from its own copy of that state: its real `legion launcher
+# role-init` for the reviewer, as a gVisor issue pod's launcher runs it, twice; and for a binary
+# that holds the fix, a third launch whose provision fails at its first fetch after starting a
+# child in a session of its own, and a fourth that does the same with a process planted in
+# role-init's user namespace, which role-init's teardown cannot reach. The harness counts the
+# role's processes by their user namespace before, at their peak during, and after each launch,
+# beside a count of the whole container.
 #
 # One harness drives every binary: --harness names the commit reviewclonereplay is built at, which
 # is the head at both commits of c-reproduce. Each --build is a commit whose ./cmd/legion the Job
@@ -58,11 +62,6 @@
 #   --label <key=value>             repeatable: a label on the Job's metadata and on its pod
 #                                   template's, as the namespace's admission requires.
 #   --annotation <key=value>        repeatable: an annotation on both, the same way.
-#   --pids <n>                      the process limit, `ulimit -u`, each container's shell sets
-#                                   and logs before anything else (default 1200); the harness reads
-#                                   it back and runs under no other. Under gVisor it does not bound
-#                                   the burst of legion-v26.106.2's fetch: that fetch's deadline,
-#                                   which kills its process group, and the Job's memory do.
 #   --out gs://<bucket>/<prefix>    required: where the Job writes <prefix>/<run>.json, its result,
 #                                   and <prefix>/<run>.log, its log, <run> being this run's own id.
 #   --prefix <generateName prefix>  the Job's metadata.generateName, ending in a hyphen (default
@@ -76,9 +75,8 @@
 # dropped and the RuntimeDefault seccomp profile, as an issue pod's; activeDeadlineSeconds 3600 on
 # the Job and its pod; ttlSecondsAfterFinished; backoffLimit 2 with podReplacementPolicy Failed, so
 # a pod lost with its machine is followed by a whole new attempt; no service account token; 8 GiB
-# of memory, which with each legion-v26.106.2 fetch's deadline bounds its burst of processes; and
-# an emptyDir with no medium, on the node's disk, for role-init's layout, the clones and the
-# builds: role-init's overlay over the home is made only on a disk (`CheckRoleNamespaces`).
+# of memory; and an emptyDir with no medium, on the node's disk, for role-init's layout, the clones
+# and the builds: role-init's overlay over the home is made only on a disk (`CheckRoleNamespaces`).
 #
 # The verdict is this script's, read from the result's fields; each check prints one PASS or FAIL
 # line, and the rules are in scripts/e2e/docs/review-clone-refs-job.md. Exit statuses:
@@ -123,7 +121,6 @@ kubeconfig=""
 node_selector=""
 labels=()
 annotations=()
-pids=1200
 out=""
 prefix=review-clone-refs-
 dry_run=0
@@ -136,7 +133,7 @@ usage: scripts/e2e/review-clone-refs-job.sh --image <ref>@sha256:<64 hex> --harn
                                             --namespace <namespace> [--kubeconfig <path>]
                                             --node-selector <key=value>[,<key=value>…]
                                             [--label <key=value>]… [--annotation <key=value>]…
-                                            [--pids <n>] --out gs://<bucket>/<prefix>
+                                            --out gs://<bucket>/<prefix>
                                             [--prefix <name->] [--dry-run]
 
   --image          the worker image, by digest: its go builds, its git and jj make the state.
@@ -150,8 +147,6 @@ usage: scripts/e2e/review-clone-refs-job.sh --image <ref>@sha256:<64 hex> --harn
   --node-selector  the compute class the pod selects; it must admit runtimeClassName: gvisor.
   --label          a label on the Job and on its pod template; repeatable.
   --annotation     an annotation on the Job and on its pod template; repeatable.
-  --pids           the ulimit -u each container sets first and logs (default 1200); under gVisor
-                   it does not bound a burst of processes.
   --out            the Cloud Storage prefix the result and the log are written under.
   --prefix         the Job's metadata.generateName, ending in a hyphen.
   --dry-run        render and validate the manifest, print it, create nothing, and exit.
@@ -190,7 +185,6 @@ while [ $# -gt 0 ]; do
     --node-selector) node_selector=$value ;;
     --label) labels+=("$value") ;;
     --annotation) annotations+=("$value") ;;
-    --pids) pids=$value ;;
     --out) out=$value ;;
     --prefix) prefix=$value ;;
     *) refuse "unknown option $option" ;;
@@ -221,7 +215,6 @@ for ref in "${from_images[@]}"; do
   [[ $ref =~ $digest_shape ]] || refuse "--from-image $ref is not a digest reference <ref>@sha256:<64 hex>"
 done
 [ $((${#builds[@]} + ${#from_images[@]})) -gt 0 ] || refuse "no --build and no --from-image: name the binaries to run"
-[[ $pids =~ ^[1-9][0-9]*$ ]] || refuse "--pids $pids is no whole number of processes"
 case "$prefix" in
   *-) ;;
   *) refuse "the prefix $prefix does not end in a hyphen; the API server appends five characters to it" ;;
@@ -341,17 +334,14 @@ for pair in "${annotations[@]}"; do
 done
 
 # ---------------------------------------------------------------------------------------------
-# What each container of the Job's pod runs. Every container's shell first sets the process limit
-# and appends everything it prints to /work/run.log, the log the last container uploads; the
-# prepare container and each image's container exit 0 whatever happened, so the containers after
-# them still run, and what failed is in the log and in the records.
+# What each container of the Job's pod runs. Every container's shell first appends everything it
+# prints to /work/run.log, the log the last container uploads; the prepare container and each
+# image's container exit 0 whatever happened, so the containers after them still run, and what
+# failed is in the log and in the records.
 # ---------------------------------------------------------------------------------------------
 read -r -d '' prelude << 'SH' || true
-ulimit -u "$RCR_PIDS"
-limit_status=$?
 exec 8>&1 >> /work/run.log 2>&1
 echo "== review-clone-refs: $RCR_CONTAINER, $(date -u +%FT%TZ), uid $(id -u), gid $(id -g)"
-echo "process limit: ulimit -u $RCR_PIDS exited $limit_status; soft $(ulimit -S -u), hard $(ulimit -H -u)"
 export HOME=/work/home TMPDIR=/work/tmp
 mkdir -p /work/bin /work/src /work/out /work/home /work/tmp
 SH
@@ -392,13 +382,13 @@ for build in $RCR_BUILDS; do
     fail "$name: ./cmd/legion did not build at $commit"
   echo "built $name, expected $expect, at $commit, in $src"
 done
-/work/bin/reviewclonereplay state -work /work -pids "$RCR_PIDS" || echo "prepare: the state step wrote no record"
+/work/bin/reviewclonereplay state -work /work || echo "prepare: the state step wrote no record"
 for build in $RCR_BUILDS; do
   IFS=: read -r name commit expect <<< "$build"
   fixed=()
   if [ "$expect" = fixed ]; then fixed=(-fixed); fi
   /work/bin/reviewclonereplay binary -work /work -name "$name" -legion "/work/bin/legion-$name" \
-    -source "build of $commit" -pids "$RCR_PIDS" "${fixed[@]}" || echo "prepare: $name wrote no record"
+    -source "build of $commit" "${fixed[@]}" || echo "prepare: $name wrote no record"
 done
 exit 0
 SH
@@ -409,7 +399,7 @@ if [ -x /work/bin/reviewclonereplay ]; then
   fixed=()
   if [ "$RCR_FIXED" = fixed ]; then fixed=(-fixed); fi
   /work/bin/reviewclonereplay binary -work /work -name "$RCR_CONTAINER" -legion /opt/legion/bin/legion \
-    -source "image $RCR_SOURCE" -pids "$RCR_PIDS" "${fixed[@]}" || echo "$RCR_CONTAINER: it wrote no record"
+    -source "image $RCR_SOURCE" "${fixed[@]}" || echo "$RCR_CONTAINER: it wrote no record"
 else
   echo "$RCR_CONTAINER: no reviewclonereplay was built, so nothing runs here"
 fi
@@ -436,7 +426,7 @@ binaries=()
 for name in $RCR_BINARIES; do binaries+=(-binary "$name"); done
 if [ -x /work/bin/reviewclonereplay ]; then
   /work/bin/reviewclonereplay report -work /work -run "$RCR_RUN" -harness "$RCR_HARNESS" -image "$RCR_IMAGE" \
-    -pids "$RCR_PIDS" "${binaries[@]}" > /work/out/result.json
+    "${binaries[@]}" > /work/out/result.json
 fi
 if ! jq -e .run_id /work/out/result.json > /dev/null 2>&1; then
   jq -n --arg run "$RCR_RUN" \
@@ -476,7 +466,7 @@ container() {
               ephemeral-storage: "${ephemeral_storage}"
           env:
 YAML
-  for pair in "RCR_CONTAINER=$name" "RCR_RUN=$run" "RCR_PIDS=$pids" "$@"; do
+  for pair in "RCR_CONTAINER=$name" "RCR_RUN=$run" "$@"; do
     printf '            - name: %s\n              value: %s\n' "${pair%%=*}" "$(yaml_quote "${pair#*=}")"
   done
   cat << 'YAML'
@@ -560,7 +550,6 @@ echo "harness:       $harness, from $repo_url"
 for i in "${!binary_names[@]}"; do
   echo "binary:        ${binary_names[$i]}: ${binary_sources[$i]}, expected ${binary_fixed[$i]}"
 done
-echo "process limit: $pids"
 echo "out:           gs://$out_bucket/$out_prefix/<run>.json and .log"
 echo "selector:"
 printf '%s' "$selector_yaml"
@@ -755,7 +744,8 @@ def check(ok; name; detail):
   + ((detail // "" | tostring | gsub("\\s+$"; "") | gsub("\n"; " ")) as $text | if $text == "" then "" else ": " + $text end);
 def counts($l):
   "the role's processes before \($l.before.role), peak \($l.peak.role), after \($l.after.role); the container's before \($l.before.container), peak \($l.peak.container), after \($l.after.container)";
-# fetched($f): one of legion-v26.106.2's refresh fetches as the state step recorded it.
+# fetched($f): legion-v26.106.2's refresh fetch at the review clone's making as the state step
+# recorded it.
 def fetched($f):
   "exit \($f.exit), deadline reached \($f.timed_out), \($f.seconds) s; the container's processes before \($f.processes.before), peak \($f.processes.peak), after \($f.processes.after)";
 def named($list): ($list // []) | map("\(.pid):\(.comm) [\(.cmdline)] in \(.place // "?")") | join(", ");
@@ -829,14 +819,12 @@ def named($list): ($list // []) | map("\(.pid):\(.comm) [\(.cmdline)] in \(.plac
          "after the kill: the role's \($l4.after_kill.role), the container's \($l4.after_kill.container)")];
   [ check($r.run_id == $run; "the result is this run's"; "run \($r.run_id), want \($run)"),
     check(($s.error // "missing") == ""; "the state was built"; $s.error),
-    check($s.pid_limit.soft == $pids and $s.pid_limit.hard == $pids;
-      "the state step read back the ulimit -u the Job set, which it logs and which under gVisor does not bound the burst";
-      "soft \($s.pid_limit.soft), hard \($s.pid_limit.hard), want \($pids)"),
     check($s.v26_fetch_at_making.exit == 0 and $s.v26_fetch_at_making.timed_out == false;
       "legion-v26.106.2's refresh fetch at the review clone's making completed"; fetched($s.v26_fetch_at_making)),
-    check($s.planted.b2_held == true and $s.planted.b3_held == true and $s.planted.b1_held == false and $s.planted.shallow_file == false;
-      "after legion-v26.106.2's refresh fetch after the branch's deletion the review clone holds b2 and b3, lacks b1 and has no .git/shallow";
-      "b1 \($s.planted.b1_held), b2 \($s.planted.b2_held), b3 \($s.planted.b3_held), .git/shallow \($s.planted.shallow_file); the fetch's \(fetched($s.v26_fetch))"),
+    check($s.planted.b2_held == true and $s.planted.b3_held == true and $s.planted.b1_held == false and $s.planted.shallow_file == false
+        and ($s.planted.stale_ref_at // "") == $c.b3;
+      "after the branch's deletion the review clone, planted with the workspace tests' pack, holds b2 and b3, lacks b1, has no .git/shallow and holds the stale ref at b3";
+      "b1 \($s.planted.b1_held), b2 \($s.planted.b2_held), b3 \($s.planted.b3_held), .git/shallow \($s.planted.shallow_file), \($s.stale_ref) at [\($s.planted.stale_ref_at)]; want b3 \($c.b3)"),
     ($expect[] as $e
       | ([($r.binaries // [])[] | select(.name == $e.name)] | first) as $b
       | if $b == null then check(false; "\($e.name) (\($e.source)): it has a record"; "")
@@ -844,8 +832,6 @@ def named($list): ($list // []) | map("\(.pid):\(.comm) [\(.cmdline)] in \(.plac
           check(($b.error // "missing") == "" and $b.fixed == $e.fixed and (($b.launches // []) | length) == (if $e.fixed then 4 else 2 end);
             "\($b.name) (\($e.source)): its launches ran, \(if $e.fixed then "four, as a binary that holds the fix" else "two, as one that does not" end)";
             $b.error),
-          check($b.pid_limit.soft == $pids and $b.pid_limit.hard == $pids;
-            "\($b.name): its step read back the ulimit -u the Job set"; "soft \($b.pid_limit.soft), hard \($b.pid_limit.hard)"),
           (if $e.fixed then fixed($b)[] else unfixed($b)[] end)
         end)
   ]
@@ -858,7 +844,7 @@ expect=$(for i in "${!binary_names[@]}"; do
 done | jq -cs .)
 echo
 echo "======== the verdict"
-if ! lines=$(jq -r --arg run "$run" --argjson pids "$pids" --argjson expect "$expect" "$verdict" "$result"); then
+if ! lines=$(jq -r --arg run "$run" --argjson expect "$expect" "$verdict" "$result"); then
   echo "the result could not be judged"
   exit 2
 fi

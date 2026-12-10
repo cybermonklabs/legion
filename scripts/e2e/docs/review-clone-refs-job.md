@@ -16,12 +16,10 @@
 
 The harness replays with plain git the history after which a shared clone keeps the tracking ref of a branch origin deleted, `refs/remotes/origin/legion/ACME-4.behavior`, at b3, whose parent b2 and grandparent b1 are both shallow roots of the shared clone.
 It makes the reviewer's clone as legion-v26.106.2 made one, before that branch existed, each git of it with the environment of that release's refresh fetch: `git clone --no-checkout --filter=blob:none` of the shared clone; that refresh fetch, once, as the release ran it at a clone's making; the ref of the head under review; a checkout of it; and jj colocated.
-After the branch's deletion it runs that refresh fetch in the clone once more, with lazy fetching on.
-Each of the two fetches runs with a deadline of a minute, in a process group of its own that the deadline kills whole.
-That kill and the Job's memory limit, 8 GiB, bound the burst of processes such a fetch may make.
-`--pids` sets `ulimit -u` in each container, and the harness logs it and reads it back, but under gVisor it does not bound that burst.
-For each fetch the harness records its exit, whether its deadline ended it, how long it ran, the container's peak of processes while it ran and what it printed.
-It checks that the first completed, and what the second left: b2 and b3 held, b1 absent, no `.git/shallow`.
+That fetch runs with a deadline of a minute, in a process group of its own that the deadline kills whole, and the harness records its exit, whether its deadline ended it, how long it ran, the container's peak of processes while it ran and what it printed.
+After the branch's deletion the harness plants in the clone, at every run, the state that refresh fetch left in such a clone on this history, with the pack the workspace unit tests use (`plantStaleBranch` in `packages/daemon/internal/workspace/reviewclone_test.go`): `git pack-objects --revs --stdout` of `<b3> ^<b1>` in the shared clone, `git index-pack --stdin` of that pack in the review clone with `GIT_NO_LAZY_FETCH=1`, and `git update-ref` of the stale ref at b3.
+It does not run that fetch there: on this history the fetch fetches what it lacks again from inside its own fetch, process after process, and in a gVisor Job that loop never leaves the state within a bound (it ran to its deadline at peaks above 10,000 processes), while a replay of that release whose loop ended when its forks failed left exactly this state.
+It checks that the fetch at the clone's making completed, and that the planted clone holds b2 and b3, lacks b1, has no `.git/shallow` and holds the stale ref at b3.
 
 Each binary then runs from its own `cp -a` of that state.
 Each launch is its real `legion launcher role-init` for the reviewer, with the argv `launcher.RoleInitArgv` writes and its first word the binary, cloned into a user, mount, PID and IPC namespace of its own (`launcher.RoleNamespaceAttr`), over the layout `CheckRoleNamespaces` runs over (`launcher.LayOutRole`), on the Job's disk.
@@ -44,7 +42,7 @@ bash scripts/e2e/review-clone-refs-job.sh \
   --harness <head> --build <merge base> --build <head> \
   --namespace <namespace> --kubeconfig <kubeconfig of the cluster that takes the Job> \
   --node-selector <key=value> --label <key=value> … --annotation <key=value> … \
-  --pids 1200 --out gs://<bucket>/<prefix>
+  --out gs://<bucket>/<prefix>
 ```
 
 `c-production` keeps `--harness` at the merge commit and passes `--from-image` in place of each `--build`, once with the image the deployment runs and once with the image of the release before the merge, and `--fixed <the image the deployment runs>`.
@@ -57,10 +55,10 @@ A launch's fields are under `binaries[].launches[]`, the state's under `state`.
 | Expected result | Fields | Rule |
 | --- | --- | --- |
 | The result is this run's. | `run_id` | it is the id the harness gave the Job |
-| The state was built, and the state step read back the `ulimit -u` the Job set, which it logs; under gVisor that limit does not bound the burst. | `state.error`, `state.pid_limit` | no error; soft and hard both `--pids` |
+| The state was built. | `state.error` | no error |
 | legion-v26.106.2's refresh fetch at the review clone's making completed. | `state.v26_fetch_at_making.exit`, `timed_out` | exit 0, and its deadline did not end it; the line also prints how long it ran and its process counts |
-| After legion-v26.106.2's refresh fetch after the branch's deletion the review clone holds b2 and b3, lacks b1 and has no `.git/shallow`; a state that differs fails the run. | `state.planted.b1_held`, `b2_held`, `b3_held`, `shallow_file` | b2 and b3 held, b1 not, no `.git/shallow`; the line also prints `state.v26_fetch`'s exit, whether its deadline ended it, how long it ran and its process counts |
-| Each binary the run named ran its launches, and its step read back the `ulimit -u` the Job set. | `binaries[].error`, `fixed`, `launches`, `pid_limit` | no error, the expectation the run gave, four launches for a binary that holds the fix and two for one that does not, soft and hard both `--pids` |
+| After the branch's deletion the review clone, planted with the workspace tests' pack, holds b2 and b3, lacks b1, has no `.git/shallow` and holds the stale ref at b3; a state that differs fails the run. | `state.planted.b1_held`, `b2_held`, `b3_held`, `shallow_file`, `stale_ref_at`, `state.commits.b3` | b2 and b3 held, b1 not, no `.git/shallow`, the stale ref at b3 |
+| Each binary the run named ran its launches. | `binaries[].error`, `fixed`, `launches` | no error, the expectation the run gave, four launches for a binary that holds the fix and two for one that does not |
 | Every launch: the harness ran it whole, and role-init ended inside its bound of five minutes. | `error`, `timed_out` | no error; not timed out |
 | Throughout: the shared clone's refs and `.git/shallow` hash the same before and after every launch. | `shared_before`, `shared_after` | not empty, and equal |
 | After every launch the count by user namespace and the count of the container agree. | `after.role`, `after.container`, `after.unread` | equal, and no process whose user namespace could not be read |
