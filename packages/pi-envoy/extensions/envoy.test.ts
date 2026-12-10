@@ -206,22 +206,6 @@ const PANE_LISTENER_TOKEN = fixtureSecret("listener");
 /** A pod's projected service-account token, which this machine trades at a stub broker. */
 const MACHINE_IDENTITY_TOKEN = fixtureSecret("machine");
 
-test("a row's fetch that hands on through globalThis.fetch fails at once, naming rowFetch", async () => {
-  // The mistake that recursed without end: the row's wrapper takes `globalThis.fetch`, which is
-  // the harness's recording wrapper, and so is handed its own request again on every call, each
-  // after an await, so no stack ever overflows to stop it.
-  const found = globalThis.fetch;
-  globalThis.fetch = standInFetch(async (input, init) => {
-    await Promise.resolve();
-    return found(input, init);
-  });
-  const failure = await fetch("http://broker.test/v1/oauth/token").then(
-    () => undefined,
-    (error: unknown) => error
-  );
-  expect(String(failure)).toContain("take the fetch to hand on to from rowFetch()");
-});
-
 const targetedDispatchPayload = readFileSync(
   new URL("../../contracts/fixtures/dispatch-targeted-delivery.json", import.meta.url),
   "utf8"

@@ -1298,17 +1298,33 @@ const RELATED_CHECK_RESULT =
   "which items it found and how it searched, that it searched and found nothing, or that no " +
   "check was made, why, and the dispatch search to run instead.";
 
+/** The document-block refusal shared by reasoning tools and unpinned document-block reads. */
+const BLOCK_INDEX_OWED_RULE =
+  "Document visibility and issue-scope checks run first. " +
+  "A block address in a visible document whose newest markdown version is not indexed returns " +
+  "409 BLOCK_INDEX_OWED, naming the document and version. Visible stored decision or reading " +
+  "nodes that are not gone still resolve, but all other block ids answer alike, whether unknown " +
+  "or hidden. The refusal's Retry-After is a retry interval, not an indexing deadline: unsaved " +
+  "edits can keep the index owed, so a new call can be refused again. Send the call again after " +
+  "its Retry-After, as a new call: a write sent again under the same Idempotency-Key gets this " +
+  "refusal back";
+
 /** The node a reasoning tool names under an issue, written once for the tools that name one: the
  *  node a lens looks at and the node a pointer goes out of. Dispatch finds it under the issue
  *  (`FindNodeUnderIssue` in packages/envoy/internal/dispatch/api/node_address.go) and answers one
- *  it does not hold there, or one the caller may not see, as a node that does not exist. */
+ *  it does not hold there, or one the caller may not see, as a node that does not exist. A block
+ *  of a visible document of the issue whose block index is owed is 409 BLOCK_INDEX_OWED instead,
+ *  but for a decision or a reading the caller may see, which resolves through its node
+ *  (`owedBlock`). The text names that refusal alone: each tool's description states its rule once
+ *  (`BLOCK_INDEX_OWED_RULE`). */
 const NODE_UNDER_ISSUE =
   "the dispatch:// address of a node of the issue you may see: the issue itself " +
   "(dispatch://KEY-1), a document (dispatch://KEY-1/spec) or one of its blocks " +
   "(dispatch://KEY-1/spec#b-<id>), an ask, a comment or a message or one of their blocks, or a " +
   "lens (dispatch://lens/<uuid>), a finding (dispatch://lens/<uuid>#b-<id>), a risk " +
   "(dispatch://risk/<uuid>) or a constraint (dispatch://constraint/<uuid>) of the issue; any " +
-  "other node is 404 NOT_FOUND";
+  "other node is 404 NOT_FOUND, but a block of a visible document of the issue whose block " +
+  "index is owed is 409 BLOCK_INDEX_OWED";
 
 /** How a lens names its kind, written once for dispatch_lens's description and its argument. */
 const LENS_KIND_RULE =
@@ -3126,8 +3142,10 @@ export const dispatchToolSpecs = [
       "A block read prints `Block:`, `Type:` for a block of a document, `Document:`, every attribute a typed block carries " +
       "(a `check`'s serves, surface, run, when, negative_control and ci_check; a `plan_task`'s serves and needs), `Changed in version:` " +
       "and `Text:`, then those two sections; a pinned one adds " +
-      "the block's text at that version and whether it is unchanged, changed or removed since, and an absent block, unpinned, " +
-      "reads `No block <id> in <document>.` " +
+      "the block's text at that version and whether it is unchanged, changed or removed since; on the 404 path, an absent block, unpinned, " +
+      "reads `No block <id> in <document>.` Unpinned document-block references follow this rule: " +
+      `${BLOCK_INDEX_OWED_RULE}. For this read, the owed version must also hold a decision or reading whose node resolves. ` +
+      "Otherwise the read returns 409 BLOCK_INDEX_OWED even if the node still stands. " +
       "The pictures the shown messages, asks and comments embed come back as images you see, newest first, at most 8 " +
       "and 10 MiB of them per read, each a PNG, JPEG, GIF or WebP of at most 3,750,000 bytes (5 MB of base64); a `Pictures:` section names each " +
       "one shown, in order, and the rest by reference, for dispatch doc-read. A picture this session was already shown is named, not sent again " +
@@ -3207,7 +3225,10 @@ export const dispatchToolSpecs = [
       "corpus holds still: content added, changed, or removed between two offsets can shift rows " +
       "across a page boundary, so one hit can come back twice and another never. " +
       `kind narrows the search to the kinds it names (${SEARCH_KINDS.join(", ")}), which are then ` +
-      "the only kinds ranked, counted and paged; with no kind named every kind is searched.",
+      "the only kinds ranked, counted and paged; with no kind named every kind is searched. " +
+      "Issues, asks and messages are also found by meaning; until comments and documents have " +
+      "vector indexes of their own, a live search finds them by keyword only, and a search at a " +
+      "past time (as_of) is unchanged.",
     arguments: (z) => ({
       query: z
         .string({
@@ -3259,8 +3280,9 @@ export const dispatchToolSpecs = [
       "each with its state, a link to the ask and its project, ranked by meaning alone " +
       "and claiming nothing about whether they answer your question. The GET form of that " +
       "route, which the dashboard's new-issue dialog calls, lists none of them. " +
-      "It searches by meaning and by the text's rarest words, and says how it searched; when " +
-      "meaning search cannot run it searches by keywords only and says why. When it could not " +
+      "It searches by meaning and by the text's rarest words, and says how it searched; until " +
+      "comments and documents have vector indexes of their own it finds them by their words only. " +
+      "When meaning search cannot run it searches by keywords only and says why. When it could not " +
       "search at all it says why and names the dispatch search to run instead. exclude_issues " +
       "leaves each named issue's own items out of the results, at most 50 of them, so a draft " +
       "under a parent can leave out that parent and its children without changing how rare the " +
@@ -3857,13 +3879,15 @@ export const dispatchToolSpecs = [
     description:
       "Invoke a lens on one node of an issue: one analysis, of one kind of the lens catalogue, " +
       `logged under the node it looks at. ${LENS_KIND_RULE}, and a call naming no kind with 400 ` +
-      `LENS_KIND_REQUIRED. on is ${NODE_UNDER_ISSUE}; an on that is gone is refused with 409 ` +
+      `LENS_KIND_REQUIRED. on is ${NODE_UNDER_ISSUE}. An on that is gone is refused with 409 ` +
       "NODE_GONE, naming it. verdict is what the analysis concluded. " +
       "Each findings item is one finding of the lens, in order; add one later with dispatch " +
       "finding. A pre-mortem's findings are its risks: write each with dispatch risk. " +
       "triggered_by is the dispatch://lens/<uuid> address of the lens of the issue whose " +
-      "finding asked for this one. Change a lens's kind, or add or remove a triggered_by, with " +
-      "dispatch pointer; a lens of kind pre-mortem keeps that kind. The result names the lens's " +
+      "finding asked for this one. For document blocks supplied as on or triggered_by, this " +
+      `rule takes precedence: ${BLOCK_INDEX_OWED_RULE}. ` +
+      "Change a lens's kind, or add or remove a triggered_by, with dispatch pointer; " +
+      "a lens of kind pre-mortem keeps that kind. The result names the lens's " +
       "dispatch://lens/<uuid> address and each finding's dispatch://lens/<uuid>#b-<id> address. " +
       `${REASONING_WRITE_RULE} ${ISSUE_REFERENCE}`,
     arguments: (z) => ({
@@ -3897,7 +3921,8 @@ export const dispatchToolSpecs = [
       "after every finding it holds, at an address of its own, dispatch://lens/<uuid>#b-<id>. " +
       "lens is the lens's dispatch://lens/<uuid> address; a lens outside the issue, or one you " +
       "may not see, is 404 NOT_FOUND, a gone lens is 409 NODE_GONE, naming it, and a node that " +
-      "is no lens is 400 INVALID_POINTER. With no visibility the finding is for whoever its " +
+      "is no lens is 400 INVALID_POINTER. For a document block supplied as lens, this rule takes precedence: " +
+      `${BLOCK_INDEX_OWED_RULE}. With no visibility the finding is for whoever its ` +
       "lens is for, and project under a lens kept for its author is refused with 400 " +
       "VISIBILITY_WIDER_THAN_PARENT, naming the finding and the lens. A pre-mortem's " +
       "findings are its risks: write each with dispatch risk. The result names the finding's " +
@@ -3933,8 +3958,8 @@ export const dispatchToolSpecs = [
       "two naming the check. Add a second check, or move one, with dispatch pointer. A lens " +
       "outside the issue, and a lens or a check you may not see, are 404 NOT_FOUND, and a gone " +
       "lens is 409 NODE_GONE, naming it. The result names the risk's dispatch://risk/<uuid> " +
-      "address. " +
-      `${REASONING_WRITE_RULE} ${ISSUE_REFERENCE}`,
+      "address. For document blocks supplied as lens or prevented_by, this rule takes precedence: " +
+      `${BLOCK_INDEX_OWED_RULE}. ${REASONING_WRITE_RULE} ${ISSUE_REFERENCE}`,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE),
       lens: z
@@ -4033,7 +4058,8 @@ export const dispatchToolSpecs = [
       "no issue, and a prevented_by's check of another issue of the project), one you may not " +
       "see, and a pointer to retract or retarget that the node does not hold are 404 NOT_FOUND; " +
       "a gone far end answers the same, and a gone node, the one the pointer goes out of, is 409 " +
-      "NODE_GONE, naming it. No pointer moves a node to another " +
+      "NODE_GONE, naming it. For document blocks supplied as node, to or from, this rule takes precedence: " +
+      `${BLOCK_INDEX_OWED_RULE}. No pointer moves a node to another ` +
       `parent. ${REASONING_WRITE_RULE} ${ISSUE_REFERENCE}`,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE),
@@ -4069,7 +4095,8 @@ export const dispatchToolSpecs = [
       "triggered lenses they stand in. on is the dispatch:// address of any node you may see: an " +
       "issue, a document or a block of one, an ask, a comment or a message, or a lens " +
       "(dispatch://lens/<uuid>), a finding, a risk or a constraint; a node that does not exist " +
-      "and one you may not see are both 404 NOT_FOUND. Each lens comes whole: its " +
+      "and one you may not see are both 404 NOT_FOUND, except for unpinned document-block addresses under this rule: " +
+      `${BLOCK_INDEX_OWED_RULE}. Each lens comes whole: its ` +
       "dispatch://lens/<uuid> address, its kind with the words a person reads for it, the node " +
       "it stands on, who invoked it (a person or a session: under the deployment's shared agent " +
       "token the session the call named, and nobody where the write named only a workload or " +
@@ -4121,8 +4148,8 @@ export const dispatchToolSpecs = [
       "node, and an agent only on a node whose author is the author its credential proves; " +
       "any other is refused with 403 STATE_NOT_PERMITTED, naming the node, so the " +
       "deployment's shared agent token makes no such move, ends no proposal and takes nothing " +
-      "out. The result names the node's state before and after. " +
-      `${REASONING_WRITE_RULE} ${ISSUE_REFERENCE}`,
+      "out. The result names the node's state before and after. For a document block supplied as node, this rule takes precedence: " +
+      `${BLOCK_INDEX_OWED_RULE}. ${REASONING_WRITE_RULE} ${ISSUE_REFERENCE}`,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE),
       node: z.string({ min: 1 }).describe(`The node whose state to write: ${NODE_UNDER_ISSUE}.`),
@@ -4149,7 +4176,8 @@ export const dispatchToolSpecs = [
       "an :::ask block returns 409 ASK_HOLDS_STATE and writes nothing, naming the ask whose " +
       "node holds the question's state (its own ask or the source ask for a copy) or saying " +
       "no ask holds it yet. Any other node not at proposed is refused with 409 NODE_NOT_PROPOSED. " +
-      "dispatch proposed lists the issue's proposed nodes. " +
+      "For a document block supplied as node, this rule takes precedence: " +
+      `${BLOCK_INDEX_OWED_RULE}. dispatch proposed lists the issue's proposed nodes. ` +
       `${REASONING_WRITE_RULE} ${ISSUE_REFERENCE}`,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE),
@@ -4204,8 +4232,12 @@ export const dispatchToolSpecs = [
       "and an entry naming a check of another project, of a retired document or of the document " +
       "itself, which the conversion retires, with 400 INVALID_POINTER, naming the entry, its " +
       "risk and the check, with preview as without it; nothing is written and the document " +
-      "stays unretired. preview answers what the conversion would write and writes nothing; " +
-      "run it first. A document converted already is answered as such, naming its lens, and " +
+      "stays unretired. For check addresses in the map, this document-block rule takes precedence: " +
+      `${BLOCK_INDEX_OWED_RULE}. A map entry whose block lookup returns BLOCK_INDEX_OWED wraps that refusal, ` +
+      "naming the entry, its risk, the document and owed version, with preview as without it. " +
+      "A decision or reading that resolves is no check, so its entry remains 400 ARTIFACT_INPUT. " +
+      "preview answers what the conversion would write and writes nothing; run it first. " +
+      "A document converted already is answered as such, naming its lens, and " +
       "nothing is written. The result names the lens's dispatch://lens/<uuid> address and each " +
       "risk's dispatch://risk/<uuid> address. The conversion appends one event, the document's " +
       "document.retired, whose reason names the lens; a refused call stores nothing. " +
