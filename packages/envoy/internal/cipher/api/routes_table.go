@@ -552,14 +552,16 @@ func routes() []apiRoute {
 		// List the live grants the named person's Live grants page shows: each grant whose
 		// recorded approver is the person, the model judge's approvals in the person's stead
 		// included; each grant whose approver is a group whose last good read lists the person,
-		// however old that read is; and each grant of a session that acts for the person now
-		// (operatorOf), automatic or approved. A grant the model judge approved for a shared
-		// secret records anyone as its approver, and an automatic grant records none, so each is
-		// listed only to the person whose session holds it now: an automatic grant of a pod that
-		// acts for no person (a service's pod, or a person's pod BROKER_POD_OPERATORS no longer
-		// maps) is on no list. A grant whose approver is the person, or whose session acts for
-		// them, is listed whatever project it touches. The former person of a pod
-		// BROKER_POD_OPERATORS no longer maps lists only the pod's grants whose recorded approver
+		// however old that read is; each per-key grant with a granted, unrevoked key whose approver
+		// is the person or one of their groups; and each grant of a session that acts for the
+		// person now (operatorOf), automatic or approved. A grant the model judge approved for a
+		// shared secret records anyone as its approver, and an automatic grant records none, so
+		// each is listed only to the person whose session holds it now, as is a per-key grant
+		// through a shared key, whose approver is anyone: an automatic grant of a pod that acts for
+		// no person (a service's pod, or a person's pod BROKER_POD_OPERATORS no longer maps) is on
+		// no list. A grant whose approver is the person, or whose session acts for them, is listed
+		// whatever project it touches. The former person of a pod BROKER_POD_OPERATORS no longer
+		// maps lists only the pod's grants whose recorded approver, or a granted key's approver,
 		// is that person or one of their groups, naming no operator. Any other grant of a private
 		// project the person may not see is left out, and one Dispatch cannot answer for is left
 		// out while it cannot. A person Dispatch calls a restricted member lists the grants of the
@@ -669,7 +671,9 @@ func routes() []apiRoute {
 		{http.MethodPost, "/v1/operator/machines/{id}/retire", launcherEndAuth((*server).retireOperatorMachine)},
 		// List the operator's grants exactly as Dispatch's Live grants page lists them (GET
 		// /v1/grants): each live grant whose recorded approver is the operator or a group that
-		// lists the operator, and each live grant of a session that acts for the operator now.
+		// lists the operator, each per-key grant with a granted, unrevoked key whose approver is
+		// the operator or one of their groups, and each live grant of a session that acts for the
+		// operator now.
 		{http.MethodGet, "/v1/operator/grants", launcherEndAuth((*server).listOperatorGrants)},
 		// End a grant as the operator: the revocation Dispatch's page offers, which also withholds an
 		// automatic grant's secrets from its session. It answers as the person's own revoke of the

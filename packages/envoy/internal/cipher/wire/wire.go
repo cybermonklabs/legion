@@ -205,9 +205,12 @@ type DismissResponse struct {
 }
 
 // ApproverGrantResp is one grant in GET /v1/grants?approver=<login>: a live grant, on any session,
-// whose recorded approver is the login or a group that lists the login, or a live grant of a
-// session that acts for the login now, automatic or approved. The list holds no other grant. It is
-// not the set of grants the login may revoke by id: the revoke route decides that by its own rule.
+// whose recorded approver is the login or a group that lists the login; a per-key grant with a
+// granted, unrevoked key whose approver is the login or a group that lists the login; or a live
+// grant of a session that acts for the login now, automatic or approved. The list holds no other
+// grant: a shared key, whose approver is "anyone", lists its per-key grant only to the person
+// whose session holds it. It is not the set of grants the login may revoke by id: the revoke route
+// decides that by its own rule.
 type ApproverGrantResp struct {
 	// The grant's id, which the revoke route takes.
 	GrantID string `json:"grant_id"`
@@ -253,7 +256,8 @@ type ApproverGrantResp struct {
 // ApproverGrantsResponse is GET /v1/grants's answer.
 type ApproverGrantsResponse struct {
 	// The named person's live grants, newest first: each one whose recorded approver is the person
-	// or a group that lists them, and each one of a session that acts for them now.
+	// or a group that lists them, each per-key grant with a granted, unrevoked key whose approver is
+	// the person or one of their groups, and each one of a session that acts for them now.
 	Grants []ApproverGrantResp `json:"grants"`
 }
 

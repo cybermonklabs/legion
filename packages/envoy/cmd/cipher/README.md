@@ -636,8 +636,10 @@ agent-secrets-helper sessions
 ```
 
 `machine list` shows your machines' logins and your pods' logins, `grant list` your live grants
-(each grant, on any session, whose recorded approver is you or a group that lists you, and each
-grant of a session that acts for you now), and `agent-secrets-helper sessions` the sessions this
+(each grant, on any session, whose recorded approver is you or a group that lists you, each
+per-key grant with a granted key whose approver is you or one of your groups, and each grant of a
+session that acts for you now; a shared key, whose approver is `anyone`, lists its per-key grant
+only to the person whose session holds it), and `agent-secrets-helper sessions` the sessions this
 machine's helper holds.
 `grant revoke` takes a grant's id, whether or not `grant list` shows it: from your own shell it is
 the operator's revoke, which the broker allows by the same rule as **Revoke** on Dispatch's **Live

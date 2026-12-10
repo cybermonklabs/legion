@@ -34,8 +34,10 @@ func (s *server) listGrantsForApprover(w http.ResponseWriter, r *http.Request, _
 }
 
 // writeApproverGrants answers approver's grant list (requests.Machine.GrantsForApprover): each
-// live grant whose recorded approver is approver or a group that lists approver, and each live
-// grant of a session that acts for approver now, automatic or approved. Dispatch's Live grants
+// live grant whose recorded approver is approver or a group that lists approver, each per-key
+// grant with a granted, unrevoked key whose approver is approver or one of their groups, and each
+// live grant of a session that acts for approver now, automatic or approved; a shared key, whose
+// approver is anyone, lists its per-key grant only through that session. Dispatch's Live grants
 // page and the operator's own grant list both answer through it, so the two agree. The list is
 // not the set of grants approver may revoke by id: revokeGrantAs decides that by its own rule.
 func (s *server) writeApproverGrants(w http.ResponseWriter, r *http.Request, approver string) {

@@ -843,8 +843,9 @@ type OperatorGrants struct {
 
 // OperatorGrants lists the calling machine login's operator's grants as Dispatch's Live grants page
 // lists them: each live grant whose recorded approver is the operator or a group that lists the
-// operator, and each live grant of a session that acts for the operator now. It also returns the
-// raw body for --json.
+// operator, each per-key grant with a granted, unrevoked key whose approver is the operator or one
+// of their groups, and each live grant of a session that acts for the operator now. It also returns
+// the raw body for --json.
 func (c *client) OperatorGrants(ctx context.Context, signer proofSigner) (OperatorGrants, []byte, error) {
 	raw, err := c.doProof(ctx, signer, http.MethodGet, "/v1/operator/grants", nil)
 	if err != nil {
