@@ -411,9 +411,26 @@ func logLines(logs *lockedBuffer, msg string) int {
 // covers: that one is deleted rather than skipped, and the two must not be confused.
 func TestTheRoleClaimReaperGoesPastAClaimItCouldNotRead(t *testing.T) {
 	t.Parallel()
-	reg, raw, _, _ := clockedColdRegistry(t)
+	// The pass (ReapRoleClaims) and the holder read (RoleHolder) use the role bucket alone, so the
+	// registry holds that bucket, a logger of the test's own and a fake clock of the test's own
+	// (Registry.now, Registry.timers).
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	raw, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Replicas: 1, Storage: natsgo.FileStorage})
+	if err != nil {
+		t.Fatalf("create the role bucket: %v", err)
+	}
+	roleKV, err := bus.WrapKeyValue(conn, raw)
+	if err != nil {
+		t.Fatalf("wrap the role bucket: %v", err)
+	}
 	logs, logger := ownLogs()
-	reg.log = logger
+	fake := clocktest.New(time.Date(2026, 11, 6, 9, 30, 0, 0, time.UTC))
+	reg := &Registry{roleKV: roleKV, log: logger, now: fake.Now, timers: fake}
 	const unreadable = "legion-controller"
 	roles := []string{"legion-architect", unreadable, "legion-merger", "legion-reviewer"}
 	for _, role := range roles {
