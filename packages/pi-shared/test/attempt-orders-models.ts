@@ -26,6 +26,7 @@ import {
   type AttemptOrder,
   type AttemptState,
   advanceOrderState,
+  beginOrderSettlement,
   expectedOutcome,
   formatOrderStep,
   handoffModesFor,
@@ -38,8 +39,10 @@ import {
   type OrderModelState,
   type OrderStep,
   type OrderVariant,
+  orderArrivals,
   orderStateKey,
   settleOrderState,
+  settleOrderStep,
 } from "./attempt-table";
 
 const host = ATTEMPT_HOSTS.find((name) => name === process.env.ATTEMPT_ORDERS_MODEL_HOST);
@@ -278,6 +281,83 @@ for (const kind of ATTEMPT_KINDS) {
       expect(label).toContain(formatOrder(drawn.orders[count - 1]));
       console.log(selectionSummary(generated, drawn));
     });
+  }
+}
+
+/** How many replies to attempt 1 have arrived at Dispatch: `orderArrivals` marks the retry's
+ *  requests `#2`, so a reply of attempt 1 reads `<generation>/reply/<ordinal>`. */
+function primaryReplyPosts(state: OrderModelState): number {
+  return orderArrivals(state).filter((arrival) => /^\d+\/reply\/\d+$/.test(arrival)).length;
+}
+/** The most settlement steps one window witness may take. Its few held requests settle in far
+ *  fewer, and a settlement that never posts the owed Stop error recovers the attempt forever. */
+const WINDOW_SETTLEMENT_STEPS = 256;
+
+// Claude Code's saved window keeps the Stop's error reply of a withdrawal that a process before
+// the restart made out of every step of an order: only settlement posts it, once
+// `beginOrderSettlement` has expired the window. The cell cover takes no settlement step as a
+// cell, so this check of it stands in for `withdrawn-stop-answer-lost/reply/order` and
+// `withdrawn-stop-answer-lost/reply-answer/order`, which only Oh My Pi's orders reach.
+if (host === "claude") {
+  for (const kind of ATTEMPT_KINDS) {
+    for (const mode of handoffModesFor(host)) {
+      test(`claude/${kind}/${mode}: the cell cover ends an order inside a named withdrawal's Stop answer window, and only settlement posts its one Stop error`, () => {
+        const variant = { host, kind, mode };
+        const cover = cellCover(ordersFor(host, kind, mode));
+        let witnesses = 0;
+        for (const [index, order] of cover.orders.entries()) {
+          let state = initialOrderState();
+          let firstPostAfter: string | null = null;
+          for (const step of order) {
+            state = advanceOrderState(state, step, variant);
+            if (firstPostAfter === null && primaryReplyPosts(state) > 0)
+              firstPostAfter = formatOrderStep(step);
+          }
+          // Attempt 1, which a Stop of the process before the restart withdrew and named, still
+          // waits out the saved window of that Stop's answer: Dispatch recorded no answer of that
+          // Stop, the Stop's error reply is not owed yet, and the message has no retry.
+          if (
+            state.retry !== null ||
+            !state.withdrawn ||
+            state.stopGeneration >= state.generation ||
+            state.stopDue ||
+            state.stored !== "none"
+          )
+            continue;
+          witnesses++;
+          const label = formatSelectedOrder(cover, index);
+          // No reply of attempt 1, the Stop's error among them, posts along the order.
+          expect({ label, firstPostAfter }).toEqual({ label, firstPostAfter: null });
+          // Settlement as `settleOrderState` runs it, one step at a time: the window expires
+          // first, and then exactly one reply of attempt 1 posts, the Stop's error.
+          let settling = beginOrderSettlement(state);
+          expect({ label, expired: settling.stopDue }).toEqual({ label, expired: true });
+          for (let steps = 1; ; steps++) {
+            if (steps > WINDOW_SETTLEMENT_STEPS)
+              throw new Error(
+                `${label}\nsettlement did not end in ${WINDOW_SETTLEMENT_STEPS} steps: attempt 1 posted ${primaryReplyPosts(settling)} replies and stores ${settling.stored}`
+              );
+            const next = settleOrderStep(settling, variant);
+            settling = next.state;
+            if (primaryReplyPosts(settling) > 1)
+              throw new Error(
+                `${label}\nsettlement posted a second reply of attempt 1 at its step ${steps}`
+              );
+            if (next.settled) break;
+          }
+          expect({
+            label,
+            posts: primaryReplyPosts(settling),
+            replyPosts: settling.replyPosts,
+            stored: settling.stored,
+          }).toEqual({ label, posts: 1, replyPosts: 1, stored: "stop-error" });
+        }
+        if (witnesses === 0)
+          throw new Error(
+            `no cell-cover order of claude/${kind}/${mode} ends inside a named withdrawal's Stop answer window`
+          );
+      });
+    }
   }
 }
 

@@ -73,7 +73,9 @@ export const ATTEMPT_STATES = {
   "restored-unwritten-no-live-hold":
     "The restored Send has no saved native write, command result or hold by the live host.",
   "restored-written-unsaved":
-    "The host wrote the restored Send's tagged row into its transcript, and the process died before the plugin saved the write.",
+    "The host wrote the restored Send's own row into its transcript, and the process died before the plugin saved the write. Claude Code's guarded bridge writes that row under the attempt's exact UUID; Oh My Pi tags it.",
+  "claude-write-unknown":
+    "Claude Code's bridge evidence of the reserved Send cannot be tied to its attempt (`UserTurnState.writeUnknown`): a row or the answer `taken` under its message's legacy UUID alone, which Dispatch's thread has not shown to hold this one attempt, or a guarded bridge's hold of its line for an earlier release's row or line of the message, which proves no write.",
   "codex-held-unwritten":
     "Codex already holds the queued Send, whose native write is still unconfirmed.",
   "handled-live-written-or-withdrawn":
@@ -203,6 +205,8 @@ export const ATTEMPT_EVENTS = {
   "admission-unavailable-frame": "A second frame finds the host admission path unavailable.",
   "malformed-frame": "A malformed frame still names this already-handled attempt.",
   "queue-bound": "A queue-bound refusal would act on this attempt.",
+  "thread-read":
+    "Dispatch answers the session's read of the message's thread (`getMessageThread`), which waited outside the attempt's owner.",
   retry:
     "The person retries the Send as an Aside: Dispatch opens attempt 2 of the message to the same session, and the relay delivers attempt 2's one frame to the live process. It is an Aside because Dispatch keys a message's send by message and mode, the same for every attempt (the send's `key` in `deliverMessageResuming`, `packages/envoy/internal/dispatch/api/message_delivery.go`), so a retry in the Send's own mode repeats its dedupe key, which the stream and the host drop as a repeat inside the duplicate window (`DELIVERY_DUPLICATE_WINDOW_MS` in `packages/contracts/src/dispatch-api-constants.ts`).",
   "agent-reply":
@@ -287,6 +291,8 @@ const claudeStateTests = "packages/claude-envoy/tests/user-turn-state.test.ts";
 const claudeStopTests = "packages/claude-envoy/tests/claude-stop.test.ts";
 const claudeOrderTests = "packages/claude-envoy/tests/attempt-orders-claude.test.ts";
 const claudeRestoreTests = "packages/claude-envoy/tests/restored-native-writes.test.ts";
+const claudeAttemptRowTests = "packages/claude-envoy/tests/restored-attempt-rows.test.ts";
+const claudeInboxTests = "packages/claude-envoy/tests/legion-inbox.test.ts";
 const channelTests = "packages/claude-envoy/tests/envoy-channel-server.test.ts";
 const codexTests = "packages/claude-envoy/tests/codex-session.test.ts";
 const codexOrderTests = "packages/claude-envoy/tests/attempt-orders-codex.test.ts";
@@ -1142,7 +1148,9 @@ const sourceRows = [
     "redelivered-frame-after-restart",
     ["claude", "pi"],
     "the Stop's error reply once, no write",
-    ["finishWithdrawal (owed at once for an earlier process's record)"],
+    [
+      "finishWithdrawal (Claude Code keeps the saved Stop-answer window; Oh My Pi owes the error at restore)",
+    ],
     [
       {
         file: claudeRouterTests,
@@ -1453,13 +1461,20 @@ const sourceRows = [
     "bridge-inbox-rejected",
     "redelivered-same-attempt",
     claude,
-    "drop the expected row, so the frame hands the Send to the inbox again and it is written once",
-    ["inject inbox branch: forgetRow on rejection"],
+    "drop the expected row, so the frame hands the Send to the inbox again and it is written once; a guarded bridge's hold of the line (`legacy_unknown`, `superseded`) is no such rejection: it wrote nothing and proves no write, and no frame hands that Send over again (`claude-write-unknown/stop`)",
+    [
+      "inject inbox branch: forgetRow on rejection",
+      "inject inbox branch: InboxLegacyConflictError → UserTurnState.legacyConflict",
+    ],
     [
       {
         file: claudeRouterTests,
         title:
           "in a Legion pane a Send the inbox rejected is handed to the inbox again by a redelivered frame of its attempt",
+      },
+      {
+        file: claudeInboxTests,
+        title: `a guarded bridge's \${code} answer rejects with its code, apart from a refusal`,
       },
     ],
   ],
@@ -2529,11 +2544,12 @@ export function nextOrderSteps(state: OrderModelState, variant: OrderVariant): O
   }
   // A write the process's death interrupts before the plugin saves it is the generation's restart
   // and its native write together. It is enumerated where the restored process reads the write
-  // back from the host's own transcript, by the Send's tagged row, before any Stop: Claude Code's
-  // bridge writes the row with the Send's message id as its uuid, and Oh My Pi tags the message
-  // with that id. A bound, not an impossibility claim: a Claude Code terminal prompt's row carries
-  // Claude Code's own uuid and no tag, so nothing restored reads that write back, and Codex reads
-  // its marked row by a rule of its own (`hostWrote`, `packages/claude-envoy/src/codex/`).
+  // back from the host's own transcript, by the Send's own row, before any Stop: Claude Code's
+  // guarded bridge writes that row under the attempt's exact UUID (`inboxAttemptUUID`), which
+  // proves that attempt's write alone, and Oh My Pi tags the message with its message id. A bound,
+  // not an impossibility claim: a Claude Code terminal prompt's row carries Claude Code's own uuid
+  // and no tag, so nothing restored reads that write back, and Codex reads its marked row by a
+  // rule of its own (`hostWrote`, `packages/claude-envoy/src/codex/`).
   if (
     generation === 0 &&
     (state.used & gateBits.write) === 0 &&
@@ -2600,7 +2616,12 @@ function restartAttempt(attempt: AttemptModel, variant: OrderVariant): void {
   attempt.frameOwns = false;
   attempt.frameWaits = false;
   attempt.frameFlushes = false;
-  if (attempt.withdrawn) attempt.stopDue = true;
+  // A withdrawal's Stop answer is owed once Dispatch can no longer record that answer. Claude Code
+  // saves when it recorded each withdrawal its Stop's answer names (`withdrawn_recorded_at`), and
+  // each withdrawal a Stop makes here is named, so a restarted process waits out that same window
+  // (`beginOrderSettlement`): its restart leaves `stopDue` as it was. Oh My Pi owes the answer of a
+  // withdrawal it restores at once.
+  if (attempt.withdrawn && variant.host !== "claude") attempt.stopDue = true;
   // Claude Code saves that a command started, never its result: its restart answers the
   // command as interrupted. The old process's result request can still commit first.
   if (
@@ -2619,11 +2640,6 @@ function restartProcess(state: OrderModelState, variant: OrderVariant): void {
   if (state.retry !== null) {
     state.retry.behind = 0;
     state.retry.walkPending = false;
-    // Claude Code saved when its Stop withdrew a retry it never handled and holds no reservation
-    // of, so a restarted process still waits out that Stop's own answer window
-    // (`beginOrderSettlement`) before the refusal's answer is owed; every other withdrawal's
-    // answer is owed at once (`restartAttempt`).
-    if (variant.host === "claude" && !state.retry.asked) state.retry.stopDue = false;
   }
   // Oh My Pi's `session_start` restores, then at once runs the work its heartbeat runs: one
   // pass's walk that is the restart's own effect, not one of the bounded passes.
@@ -3057,7 +3073,7 @@ export function modelStateName(state: OrderModelState): AttemptState {
   if (state.withdrawn)
     return state.stored === "withdrawn"
       ? "withdrawn-stop-answer-recorded"
-      : state.stopDue
+      : state.stopGeneration < state.generation
         ? "withdrawn-stop-answer-lost"
         : state.accepted
           ? "withdrawn"
@@ -3341,8 +3357,11 @@ const orderCellOutcomes: Readonly<Partial<Record<OrderCellKey, string>>> = {
 /**
  * The `/order` cells fewer hosts' variants reach than the rule below lists: a Codex refusal
  * reply before the Send is ready, the Stop answer of a Claude mod's live prompt, which the Stop
- * does not withdraw, and a write the process's death interrupts before the plugin saves it, which
- * the orders hold only for Claude Code's bridge and Oh My Pi (`nextOrderSteps`).
+ * does not withdraw, a write the process's death interrupts before the plugin saves it, which
+ * the orders hold only for Claude Code's bridge and Oh My Pi (`nextOrderSteps`), and the Stop's
+ * error reply of a withdrawal a process before the restart made, which only Oh My Pi owes at once:
+ * Claude Code's saved window keeps it out of every step of an order (`restartAttempt`), and only
+ * settlement posts it, which the Claude Code model suite checks of its cell cover instead.
  */
 const orderCellHosts: Readonly<Partial<Record<string, readonly AttemptHost[]>>> = {
   "accept-open/reply": codex,
@@ -3351,6 +3370,8 @@ const orderCellHosts: Readonly<Partial<Record<string, readonly AttemptHost[]>>> 
   "restored-unwritten-no-live-hold/reply": codex,
   "retried-card/unsaved-write": ["claude", "pi"],
   "retried-turn/unsaved-write": ["claude", "pi"],
+  "withdrawn-stop-answer-lost/reply": pi,
+  "withdrawn-stop-answer-lost/reply-answer": pi,
 };
 export const ORDER_ATTEMPT_CELLS: readonly AttemptCell[] = Object.entries(modelStateEvents).flatMap(
   ([key, events]) =>
@@ -3459,6 +3480,11 @@ export const RECOVERY_ATTEMPT_CELLS = [
           "a restored Send never written stays a Stop candidate, and the scan reads no row older than its first handled record",
       },
       {
+        file: claudeAttemptRowTests,
+        title:
+          "two histories that leave one turn file are told apart by the row the bridge wrote: Z/1's own Send row counts Z/1 written, and the retry card's row does not, so a Stop withdraws Z/1",
+      },
+      {
         file: orderTests,
         title:
           "Stop before a host effect stays schedulable, including before the restored process's first pass",
@@ -3471,11 +3497,15 @@ export const RECOVERY_ATTEMPT_CELLS = [
     event: "stop",
     hosts: ["claude", "pi"],
     outcome:
-      "Claude Code's bridge and Oh My Pi read the restored Send's tagged row before Stop. The Send counts as written even if the plugin never saved its write: Stop neither withdraws nor names it, no frame hands it over again, and recovery confirms it. The bridge's row names no attempt, so Dispatch must authorize that attempt first. An unreadable transcript proves no Send unwritten. Codex keeps its own rule; a Claude Code terminal prompt has no tag.",
+      "In Claude Code's bridge mode and in Oh My Pi, the restored process reads the Send's own row back before any Stop. The Send counts as written even if the plugin never saved its write: Stop neither withdraws nor names it, no frame hands it over again, and recovery confirms it once Dispatch authorizes that attempt. Claude Code's guarded bridge writes that row under the attempt's exact UUID (`inboxAttemptUUID`: the message's legacy UUID with its low 31 bits XORed with the attempt), read at the restore or appended live, and the live view maps such a row to its message. An exact row proves its own attempt's write only: another attempt's row, a retry's card included, proves nothing of this one. A row under the message's legacy UUID alone counts no attempt written (`claude-write-unknown/stop`). An unreadable transcript proves no Send unwritten. Codex keeps its own rule; a Claude Code terminal prompt has no tag.",
     codePaths: [
       "restoreTurns",
       "readClaudeNativeUserRows",
+      "restoredNativeCandidates",
       "userTurnState",
+      "inboxAttemptUUID",
+      "UserTurnState.nativeRow",
+      "UserTurnState.messageOf",
       "NativeWriteReceipts.restore",
       "writtenUserTurnAttempts",
     ],
@@ -3495,6 +3525,41 @@ export const RECOVERY_ATTEMPT_CELLS = [
         title: `restore reads native rows before routing and fails closed only for candidates (\${mode})`,
       },
       {
+        file: claudeRestoreTests,
+        title:
+          "a restored Send whose tagged row the bridge writes after the restore's transcript read counts written at once, so a Stop leaves it and its frame hands nothing over again",
+      },
+      {
+        file: claudeStateTests,
+        title:
+          "a live user row under a restored reservation's own row id counts it written at once, and leaves a withdrawal alone",
+      },
+      {
+        file: claudeAttemptRowTests,
+        title:
+          "two histories that leave one turn file are told apart by the row the bridge wrote: Z/1's own Send row counts Z/1 written, and the retry card's row does not, so a Stop withdraws Z/1",
+      },
+      {
+        file: claudeAttemptRowTests,
+        title:
+          "a redelivered frame of the refused Send is handed to the bridge under its own attempt's id, which the retry card's row does not answer as taken",
+      },
+      {
+        file: claudeAttemptRowTests,
+        title:
+          "the live view maps a restored exact row and a late exact append with no awaited handoff to their messages, without taking another attempt's row as proof",
+      },
+      {
+        file: claudeInboxTests,
+        title:
+          "on a guarded bridge a native Send and a card of its own attempt carry one UUID despite different envelope ids and text, another attempt's card carries its own, and each names its message's tag",
+      },
+      {
+        file: claudeInboxTests,
+        title:
+          "a guarded line's row id is its message's tag with the low 31 bits XORed with the attempt, for attempts 1 to 2,147,483,647, and no other attempt is written",
+      },
+      {
         file: piOrderTests,
         title:
           "a tagged write whose save death interrupts is restored before a Stop and confirmed at startup",
@@ -3503,6 +3568,225 @@ export const RECOVERY_ATTEMPT_CELLS = [
         file: piReceiptTests,
         title:
           "a restored Send whose tagged row stands before a compaction is no Stop candidate and is confirmed only through recovery",
+      },
+    ],
+  },
+  {
+    key: "claude-write-unknown/stop",
+    state: "claude-write-unknown",
+    event: "stop",
+    hosts: claude,
+    outcome:
+      "The Stop neither withdraws nor names the attempt, with its attempt or with `null`: the Send may have run, and a withdrawal would show it Not run and keep Dispatch from storing its real reply. Where the bridge withdrew a line of that message, stderr says so and the Stop goes on, unlike a bridge withdrawal of an attempt the session cannot identify, which refuses the Stop. A row under the message's legacy UUID alone, which an earlier release or a bridge without the guard writes, or that bridge's answer `taken`, counts no attempt as written, and neither does a guarded bridge's hold of the line. No frame hands the Send to Claude Code or shows it as a card: each returns to the listener, and a miss on the attempt's exact UUID beside such a row writes nothing. Dispatch's thread can settle a legacy row or answer (`claude-write-unknown/thread-read`); otherwise recovery answers the attempt (`claude-write-unknown/recovery`).",
+    codePaths: [
+      "envoy-channel-server.ts markWaitingPersonMessages finish (`canWithdraw`, `writeUnknown`)",
+      "user-turn-router.ts prepare and inject (`nativeUnknown`, `nativeUnknownReason`)",
+      "withdrawalCandidate (`nativeUnknown`)",
+      "UserTurnState.nativeRow and readNativeWrites (a legacy row → `legacyUnknown`)",
+      "UserTurnState.legacyAnswer",
+      "inject inbox branch: InboxLegacyConflictError → UserTurnState.legacyConflict",
+      "createInboxNotifier (`InboxRows`)",
+    ],
+    tests: [
+      {
+        file: claudeAttemptRowTests,
+        title:
+          "an earlier release's row of a message whose thread holds two attempts marks no attempt written, and a Stop neither withdraws nor names the reserved attempt, also where the bridge names the message",
+      },
+      {
+        file: claudeAttemptRowTests,
+        title:
+          "rows under the message's id alone leave one turn file and transcript in history A, where Z/1 was written and its retry card deduplicated, and history B, where the inbox refused Z/1 and the card was written: a Stop withdraws neither attempt, and Z/1 gets recovery's error reply with no handoff",
+      },
+      {
+        file: claudeAttemptRowTests,
+        title: `on a guarded bridge a Send behind an earlier release's line of its message, \${old}, is held back unwritten: it counts no write even where the thread holds that one attempt, no Stop withdraws it, recovery answers it with an error, and the message is written once`,
+      },
+      {
+        file: claudeAttemptRowTests,
+        title:
+          "on a bridge without the guard a Send's taken answer, which another attempt's row of its message earns, counts no write of it: no write receipt, no Stop entry, and recovery's error reply",
+      },
+      {
+        file: claudeAttemptRowTests,
+        title:
+          "a miss on the attempt's own row id beside an ambiguous earlier release's row hands nothing to the bridge",
+      },
+      {
+        file: claudeAttemptRowTests,
+        title:
+          "an earlier release's row appended after the restore's read holds the restored Send before any handoff",
+      },
+      {
+        file: claudeAttemptRowTests,
+        title:
+          "an earlier release's row appended while a frame of the restored Send waits on Dispatch stops its handoff",
+      },
+      {
+        file: claudeAttemptRowTests,
+        title:
+          "a superseded answer to a Send's line holds the Send unknown on a bridge without the guard too: no write, no second handoff, and recovery's error reply",
+      },
+      {
+        file: claudeStateTests,
+        title:
+          "a row under a message's tag alone counts no restored attempt written and leaves each unknown until Dispatch's thread or its own row settles it",
+      },
+      {
+        file: claudeStateTests,
+        title:
+          "a guarded bridge's hold leaves an attempt unknown that no thread settles until a row of its message's tag appears, and a taken answer under the tag is message-scoped evidence",
+      },
+      {
+        file: claudeInboxTests,
+        title:
+          "a line carries its attempt's own row id beside its message's tag only where the guard variable names this inbox, and the message's tag alone otherwise",
+      },
+      {
+        file: claudeInboxTests,
+        title: `a guarded bridge's \${code} answer rejects with its code, apart from a refusal`,
+      },
+    ],
+  },
+  {
+    key: "claude-write-unknown/recovery",
+    state: "claude-write-unknown",
+    event: "recovery",
+    hosts: claude,
+    outcome:
+      "A recovery pass walks the attempt apart from the other reservations (`recoverUnknownWrites`), after Dispatch's thread had its chance to settle a legacy row or answer (`claude-write-unknown/thread-read`): Claude Code gets nothing, and no write receipt is posted. Where Dispatch answers the attempt accepted and unsettled, the pass posts one error reply under the attempt's owner, which says that whether the Send reached the session cannot be told (`NATIVE_WRITE_UNKNOWN_REPLY`), and then records it; Dispatch's final refusal retires the reservation with no reply. An error sets no reply, so where the Send did run, Dispatch still stores the session's later real reply as the attempt's reply, and the attempt reads sent.",
+    codePaths: [
+      "recover → recoverUnknownWrites → recoverReservations (`writeUnknown` attempts only)",
+      "answerUnknownWrite → postHeld (`NATIVE_WRITE_UNKNOWN_REPLY`)",
+      "message_delivery.go answerMessageDelivery (a later body reply clears the error and reads sent)",
+    ],
+    tests: [
+      {
+        file: claudeAttemptRowTests,
+        title:
+          "an earlier release's row beside a lone reserved Send and a retired retry card does not count the Send written: no handoff, no write receipt, and an error reply that its write cannot be told",
+      },
+      {
+        file: claudeAttemptRowTests,
+        title:
+          "rows under the message's id alone leave one turn file and transcript in history A, where Z/1 was written and its retry card deduplicated, and history B, where the inbox refused Z/1 and the card was written: a Stop withdraws neither attempt, and Z/1 gets recovery's error reply with no handoff",
+      },
+      {
+        file: claudeAttemptRowTests,
+        title:
+          "an earlier release's row of an accepted retry does not protect the earlier attempt whose accept never committed",
+      },
+      {
+        file: claudeAttemptRowTests,
+        title:
+          "an unavailable thread read leaves a lone attempt under an earlier release's row unknown: no write receipt, no handoff, and an error reply that its write cannot be told",
+      },
+      {
+        file: claudeAttemptRowTests,
+        title:
+          "an earlier release's row appended after the restore's read holds the restored Send before any handoff",
+      },
+      {
+        file: claudeAttemptRowTests,
+        title: `on a guarded bridge a Send behind an earlier release's line of its message, \${old}, is held back unwritten: it counts no write even where the thread holds that one attempt, no Stop withdraws it, recovery answers it with an error, and the message is written once`,
+      },
+      {
+        file: claudeAttemptRowTests,
+        title:
+          "on a bridge without the guard a Send's taken answer, which another attempt's row of its message earns, counts no write of it: no write receipt, no Stop entry, and recovery's error reply",
+      },
+      {
+        file: claudeAttemptRowTests,
+        title:
+          "a superseded answer to a Send's line holds the Send unknown on a bridge without the guard too: no write, no second handoff, and recovery's error reply",
+      },
+    ],
+  },
+  {
+    key: "claude-write-unknown/thread-read",
+    state: "claude-write-unknown",
+    event: "thread-read",
+    hosts: claude,
+    outcome:
+      "Dispatch's thread decides only message-scoped evidence (`legacyUnknown`): a row under the message's legacy UUID alone, or the answer `taken` of a bridge without the guard, becomes the attempt's write only where the thread holds this attempt and no other (`threadHoldsOnly`). Under the attempt's owner (`acceptThreadProof`), the session checks again that its id has not moved, that no Stop withdrew the attempt and that the legacy evidence still stands; only then does it count that evidence as the attempt's write, in memory (`acceptLegacyRow`). Recovery then confirms the write once Dispatch authorizes the attempt, or the live answer's write records and confirms it, and nothing is handed to Claude Code. A thread that holds another attempt or two attempts, or cannot be read, proves nothing, and an answer that arrives after the attempt settled under its owner, or after the session moved, confirms nothing. A guarded bridge's hold of the line proves no write even where the thread holds that one attempt: the thread can settle that attempt only after Claude Code appends a row of the message's legacy UUID.",
+    codePaths: [
+      "recoverUnknownWrites → threadProves (`getMessageThread`, `threadHoldsOnly`) → acceptThreadProof (`actOnAttempt`) → UserTurnState.acceptLegacyRow",
+      "inject → messageTagWrite (a bridge without the guard: `UserTurnState.legacyAnswer`) → threadProves → acceptThreadProof → write",
+      "UserTurnState.legacyConflict (no write proof)",
+    ],
+    tests: [
+      {
+        file: claudeAttemptRowTests,
+        title:
+          "an earlier release's row of a message whose thread holds one attempt is that attempt's write: no handoff under the new id, and its receipt is confirmed",
+      },
+      {
+        file: claudeAttemptRowTests,
+        title:
+          "an earlier release's row of a message whose thread holds only another attempt proves no write of the restored attempt: no handoff, no write receipt, and an error reply",
+      },
+      {
+        file: claudeAttemptRowTests,
+        title:
+          "an unavailable thread read leaves a lone attempt under an earlier release's row unknown: no write receipt, no handoff, and an error reply that its write cannot be told",
+      },
+      {
+        file: claudeAttemptRowTests,
+        title: `on a guarded bridge a Send behind an earlier release's line of its message, \${old}, is held back unwritten: it counts no write even where the thread holds that one attempt, no Stop withdraws it, recovery answers it with an error, and the message is written once`,
+      },
+      {
+        file: claudeAttemptRowTests,
+        title:
+          "on a guarded bridge a held-back Send whose earlier release's line is then written counts written once its row appears and Dispatch's thread holds that one attempt",
+      },
+      {
+        file: claudeAttemptRowTests,
+        title:
+          "on a bridge without the guard a Send behind an earlier release's queued line of its message is written once, and counts its write once Dispatch's thread holds that one attempt",
+      },
+      {
+        file: claudeAttemptRowTests,
+        title:
+          "on a bridge without the guard a Send's taken answer counts its write once Dispatch's thread holds that one attempt",
+      },
+      {
+        file: claudeAttemptRowTests,
+        title: `a thread proof for \${path} cannot confirm a write after the attempt \${race} while its read waits`,
+      },
+      {
+        file: claudeStateTests,
+        title:
+          "a row under a message's tag alone counts no restored attempt written and leaves each unknown until Dispatch's thread or its own row settles it",
+      },
+      {
+        file: claudeStateTests,
+        title:
+          "a guarded bridge's hold leaves an attempt unknown that no thread settles until a row of its message's tag appears, and a taken answer under the tag is message-scoped evidence",
+      },
+    ],
+  },
+  {
+    key: "accepted-queued-or-writing/write/claude-pane-row",
+    state: "accepted-queued-or-writing",
+    event: "write",
+    hosts: claude,
+    outcome:
+      "In a Legion pane the awaited row carries the UUID the inbox line used (`AwaitedRow.uuid`): only that row tags the row as the Send's message and runs its write callback. On a guarded bridge it is the attempt's exact UUID and proves that attempt's write; on an older bridge it is the message's legacy tag, so the callback still requires Dispatch's singleton-thread proof before recording or confirming a write. A row of any other UUID, another attempt's or another message's with the same words, neither consumes the awaited entry nor proves the write, and the live view tags it by the session's own record (`messageOf`). A terminal session's mod prompt row carries no such UUID and is still matched by its words.",
+    codePaths: [
+      "createUserTurnRouter observe (`AwaitedRow.uuid`)",
+      "inject → expectRow (`inboxLineRows`)",
+      "UserTurnState.messageOf",
+    ],
+    tests: [
+      {
+        file: claudeAttemptRowTests,
+        title:
+          "a pending guarded Send ignores another attempt's same-text native row until its own row arrives",
+      },
+      {
+        file: claudeAttemptRowTests,
+        title:
+          "a pending guarded Send ignores another message's same-text row, which the live view shows as that message's, until its own row arrives",
       },
     ],
   },

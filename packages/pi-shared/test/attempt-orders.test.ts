@@ -1490,7 +1490,12 @@ describe("Dispatch at the held HTTP and agent-stream boundaries", () => {
         answer: { attempt: 3, withdrawn_at: "2026-09-30T00:00:00Z" },
         stored: ["withdrawn", "withdrawn", "withdrawn"],
       },
-    ];
+    ] satisfies {
+      withdrawn: number[];
+      accepted: boolean;
+      answer: Record<string, string | number>;
+      stored: ReturnType<FakeDispatch["observation"]>["stored"][];
+    }[];
     for (const { withdrawn, accepted, answer, stored } of cases) {
       const dispatch = new FakeDispatch();
       dispatch.openRetry();
@@ -1653,6 +1658,8 @@ describe("Claude Code's refusal of a retry a Stop withdrew before its frame's pr
             stopDue: false,
             confirmed: false,
           });
+          // Attempt 1, which the same Stop withdrew and named, waits out that same window.
+          expect(restarted).toMatchObject({ withdrawn: true, stopDue: false });
           expect(restarted.replyPosts).toBe(0);
           const settled = settleOrderState(restarted, variant);
           expect(settled.retry).toMatchObject({
