@@ -297,9 +297,8 @@ func (f *FakeSecretManager) AddSecretVersion(_ context.Context, req *secretmanag
 	// The version's replication status, as the real API reports it: a secret whose replication
 	// names a customer-managed key reports that key's version on every version it holds, and one
 	// on Google's default key reports no customer-managed key at all. The GCP store reads this
-	// field to decide whether a secret is on the deployment's key (Store.onKey, store.go:304), so
-	// a fake that left it empty would make every version a writer adds here read as Google's
-	// default key.
+	// field to decide whether a secret is on the deployment's key (Store.onKey), so a fake that
+	// left it empty would make every version a writer adds here read as Google's default key.
 	status := &secretmanagerpb.ReplicationStatus_AutomaticStatus{}
 	if key := entry.Secret.GetReplication().GetAutomatic().GetCustomerManagedEncryption().GetKmsKeyName(); key != "" {
 		status.CustomerManagedEncryption = &secretmanagerpb.CustomerManagedEncryptionStatus{KmsKeyVersionName: key + "/cryptoKeyVersions/3"}

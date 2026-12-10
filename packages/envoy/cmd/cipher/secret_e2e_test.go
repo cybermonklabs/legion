@@ -169,8 +169,8 @@ func onePasswordE2ETitle(t *testing.T, prefix, name string) string {
 	return prefix + slug
 }
 
-// onE2EStores runs test on every store of the registry, by name: the e2e tests cover each store
-// the deleted store-forms-check.sh covered, and each store's case expects what that store does.
+// onE2EStores runs test on every store of the registry, by name, and each store's case expects
+// what that store does.
 func onE2EStores(t *testing.T, test func(t *testing.T, store string)) {
 	for _, store := range []string{"aws", "gcp", "memory", "onepassword"} {
 		t.Run(store, func(t *testing.T) { test(t, store) })
