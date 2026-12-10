@@ -102,7 +102,7 @@ if [ -z "$base_bin" ]; then
     status=$(ci_log_guard_stderr curl -sS --max-time 60 -o "$work/compare.json" -w '%{http_code}' \
       -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/cybermonklabs/legion/compare/main...$head") ||
       fail "could not read GitHub's compare of main...$head"
-    base_sha=$(merge_base_sha "$status" "$work/compare.json") || fail "GitHub's compare of main...$head gave no usable merge base"
+    base_sha=$(ci_log_guard_stderr merge_base_sha "$status" "$work/compare.json") || fail "GitHub's compare of main...$head gave no usable merge base"
     [ "$base_sha" != "$head" ] || fail "$head is its own merge base with main; use a branch head or set BASE_COMMIT or BASE_BIN"
     fetch_base_commit "$base_sha" || fail "could not fetch $base_sha from origin"
   else
