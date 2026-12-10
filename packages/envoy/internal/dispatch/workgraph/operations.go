@@ -21,7 +21,9 @@ func Commit(ctx context.Context, tx pgx.Tx, op preparedOperation) (WorkOperation
 }
 
 // commit changes the composition and all named control records together.
-// A stale expected revision returns before any projection or graph fact is written.
+// A stale expected revision returns before any projection or graph fact is written, and so does
+// a binding into a view the actor may not take (authorizeView), before any consent is recorded.
+// It asks each distinct manager's consent once (distinctManagers), as a transition does.
 // The caller rolls back on any error, including a later binding/reservation refusal.
 func (in SelectionInput) commit(ctx context.Context, tx pgx.Tx, op preparedOperation) (WorkOperationReceipt, error) {
 	if in.SelectedVersions == nil {
@@ -101,6 +103,13 @@ func (in SelectionInput) commit(ctx context.Context, tx pgx.Tx, op preparedOpera
 	if err := lockKeys(ctx, tx, "view", views); err != nil {
 		return WorkOperationReceipt{}, err
 	}
+	// A view the caller may not take is refused here, before any consent is recorded or any
+	// pending operation stored.
+	for _, view := range views {
+		if err := authorizeView(op.Actor, view); err != nil {
+			return WorkOperationReceipt{}, err
+		}
+	}
 	// Check handover authority before a requested release could hide a live holder.
 	for _, disposition := range in.Dispositions {
 		if err := checkDisposition(ctx, tx, disposition, in.ExpectedManagementRevisions[disposition.WorkID], works); err != nil {
@@ -109,7 +118,7 @@ func (in SelectionInput) commit(ctx context.Context, tx pgx.Tx, op preparedOpera
 	}
 	var participants []WorkConsent
 	for _, disposition := range in.Dispositions {
-		required, err := dispositionConsent(ctx, tx, disposition)
+		required, err := dispositionConsent(ctx, tx, disposition, in.ExpectedManagementRevisions)
 		if err != nil {
 			return WorkOperationReceipt{}, err
 		}
@@ -131,7 +140,7 @@ func (in SelectionInput) commit(ctx context.Context, tx pgx.Tx, op preparedOpera
 		}
 		participants = append(participants, holderConsent(held)...)
 	}
-	if pending, err := collectConsent(ctx, tx, &op, works, participants, OperationSelection); pending != nil || err != nil {
+	if pending, err := collectConsent(ctx, tx, &op, works, distinctManagers(participants), OperationSelection); pending != nil || err != nil {
 		if pending != nil {
 			return *pending, err
 		}
@@ -570,7 +579,7 @@ func (in TransitionInput) commit(ctx context.Context, tx pgx.Tx, op preparedOper
 		if err := checkDisposition(ctx, tx, *in.Disposition, in.ExpectedManagementRevision, works); err != nil {
 			return WorkOperationReceipt{}, err
 		}
-		required, err := dispositionConsent(ctx, tx, *in.Disposition)
+		required, err := dispositionConsent(ctx, tx, *in.Disposition, in.ExpectedManagementRevisions)
 		if err != nil {
 			return WorkOperationReceipt{}, err
 		}
@@ -736,12 +745,30 @@ func authorizeReservation(actor Actor, work WorkRecord, binding *WorkBindingReco
 	return ErrUnauthorized
 }
 
-func dispositionConsent(ctx context.Context, q store.Queryer, disposition WorkDispositionRecord) ([]WorkConsent, error) {
+// dispositionConsent is the consent a disposition needs, before its caller's distinctManagers:
+// the work's current manager's; that of the manager of the containing workflow the work leaves,
+// where it has one, since a transfer and a cancel each change that workflow's composition; a
+// transfer's destination's manager's; and a cancel's execution holder's. The work's containing
+// workflow is known only once the work's binding is read under its lock, so the request must name
+// that workflow in named, its expected management revisions: the writer has then locked it and
+// checked its revision, and reads its manager at that revision. A request that does not name it
+// is refused ErrRevisionConflict before any write.
+func dispositionConsent(ctx context.Context, q store.Queryer, disposition WorkDispositionRecord, named map[string]int64) ([]WorkConsent, error) {
 	binding, err := activeBinding(ctx, q, disposition.WorkID)
 	if err != nil {
 		return nil, err
 	}
 	participants := managerConsent(binding)
+	if binding != nil && binding.ContainingWorkflowID != nil {
+		if _, ok := named[*binding.ContainingWorkflowID]; !ok {
+			return nil, fmt.Errorf("%w: a disposition names the containing workflow the work leaves in expected_management_revisions", ErrRevisionConflict)
+		}
+		containing, err := activeBinding(ctx, q, *binding.ContainingWorkflowID)
+		if err != nil {
+			return nil, err
+		}
+		participants = append(participants, managerConsent(containing)...)
+	}
 	if disposition.DestinationWorkID != nil {
 		destination, err := activeBinding(ctx, q, *disposition.DestinationWorkID)
 		if err != nil {

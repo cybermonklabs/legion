@@ -24,7 +24,10 @@ func TestMain(m *testing.M) {
 	os.Exit(storetest.MainEager(m))
 }
 
-var sourceDaemon = Actor{Login: "alice@example.com", Session: "source-daemon:ACME", Sources: []string{"ACME-1", "ACME-2", "ACME-3", "ACME-4"}}
+// sourceDaemon writes each issue of ACME: the originals' issues (Sources), and each issue as a view
+// it may bind a work into (Views).
+var sourceDaemon = Actor{Login: "alice@example.com", Session: "source-daemon:ACME", Sources: []string{"ACME-1", "ACME-2", "ACME-3", "ACME-4"},
+	Views: []string{"ACME-1", "ACME-2", "ACME-3", "ACME-4"}}
 
 func newDatabase(t *testing.T) *store.Store {
 	t.Helper()
@@ -294,8 +297,8 @@ func TestWorkSelectionCASIsAtomic(t *testing.T) {
 		request := SelectionInput{Operation: operation("unregistered-source"), CompositionIssue: composition.OriginIssue,
 			CompositionWorkID: composition.WorkID, Registrations: []WorkRegistration{composition, source},
 			SelectedVersions: []CanonicalSourceVersion{}}
-		// The actor writes the composition and the view; another writer owns the source.
-		request.Operation.Actor.Sources = []string{composition.OriginIssue, "ACME-2"}
+		// The actor writes the composition and takes the view; another writer owns the source.
+		request.Operation.Actor.Sources, request.Operation.Actor.Views = []string{composition.OriginIssue}, []string{"ACME-2"}
 		binding := bindingFor(source.Work(), "ACME-2")
 		binding.SourceWriter = source.SourceWriter
 		request.Bindings = []BindWorkInput{binding}
@@ -1000,17 +1003,24 @@ func TestTransferHistoryKeepsCompositionQualifiedRevisions(t *testing.T) {
 	running = reserve(t, database, ReservationInput{Operation: operation("transfer-worker-consume"), WorkID: work.WorkID,
 		Kind: ReservationExecution, Action: "consume", ExpectedRevision: running.Revision,
 		HolderSession: "worker", HolderClaim: "worker-claim", HolderClaimIssue: "ACME-1", StepRef: "ACME-1/1/build/1/worker-claim"})
-	// Each transfer gathers fresh consent; the previous transfer supplies none.
+	// Each transfer gathers fresh consent; the previous transfer supplies none. From the second
+	// transfer on, the work leaves the destination of the transfer before, so each request names that
+	// workflow's expected management revision too.
 	var receipts []WorkOperationReceipt
 	for index, composition := range compositions {
 		destinationID := composition.WorkID
 		disposition := WorkDispositionRecord{WorkID: work.WorkID, Kind: "transfer", Reason: "Continue under the destination workflow",
 			DestinationWorkID: &destinationID}
+		prepared := map[string]int64{destinationID: 0}
+		selected := map[string]int64{work.WorkID: int64(index), destinationID: 0}
+		if index > 0 {
+			prepared[compositions[index-1].WorkID], selected[compositions[index-1].WorkID] = 0, 0
+		}
 		preparation := operation(fmt.Sprintf("prepare-transfer-%d", index))
 		inTransaction(t, database, func(tx pgx.Tx) error {
 			receipt, err := commitDecision(t.Context(), tx, TransitionInput{Operation: preparation,
 				WorkID: work.WorkID, ExpectedManagementRevision: int64(index), Disposition: &disposition,
-				ExpectedManagementRevisions: map[string]int64{destinationID: 0}})
+				ExpectedManagementRevisions: prepared})
 			if err == nil && receipt.Status != "pending" {
 				return fmt.Errorf("transfer preparation = %s, want pending", receipt.Status)
 			}
@@ -1020,7 +1030,7 @@ func TestTransferHistoryKeepsCompositionQualifiedRevisions(t *testing.T) {
 		acknowledgePending(t, database, preparation.ID)
 		selection := SelectionInput{Operation: commit, CompositionIssue: composition.OriginIssue, CompositionWorkID: composition.WorkID,
 			Registrations:    registrationsFor(composition, work),
-			SelectedVersions: []CanonicalSourceVersion{}, ExpectedManagementRevisions: map[string]int64{work.WorkID: int64(index), destinationID: 0},
+			SelectedVersions: []CanonicalSourceVersion{}, ExpectedManagementRevisions: selected,
 			Dispositions: []WorkDispositionRecord{disposition}}
 		prepareTestConsent(t, database, selection)
 		inTransaction(t, database, func(tx pgx.Tx) error {
@@ -1030,6 +1040,18 @@ func TestTransferHistoryKeepsCompositionQualifiedRevisions(t *testing.T) {
 			}
 			return err
 		})
+	}
+	// The second transfer's selection takes the work out of the first destination, whose manager,
+	// manager-b, is the work's own manager after the first transfer: manager-b consents once.
+	var asked []WorkConsent
+	for _, participant := range receipts[1].Required {
+		if participant.Kind == ConsentManager && participant.Session == "manager-b" {
+			asked = append(asked, participant)
+		}
+	}
+	if len(asked) != 1 {
+		t.Fatalf("the second transfer's selection asked manager-b, the manager of the work and of the workflow it leaves, for %d consents %+v, want one",
+			len(asked), asked)
 	}
 	view := issueWork(t, database, "ACME-1")
 	history := readFactHistory[WorkDispositionRecord](t, database, work.WorkID, "canonical_disposition")

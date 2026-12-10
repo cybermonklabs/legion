@@ -754,6 +754,12 @@ func (s *server) canonicalResolution(ctx context.Context, r *http.Request, q que
 		sourceIssues = append(sourceIssues, dependency.Work.OriginIssue)
 		documents = append(documents, dependency.Work.DefinitionDocument)
 		if dependency.Binding != nil {
+			// The write walks each named work's binding as its read does (canonicalBindingAccess),
+			// its containing workflow among the rest, so no write answers a binding that
+			// GET /api/v2/work-operations/{operation} then refuses to its caller.
+			if err := canonicalBindingAccess(ctx, q, viewer, *dependency.Binding); err != nil {
+				return resolved, err
+			}
 			issues = append(issues, dependency.Binding.ViewIssue)
 			documents = append(documents, dependency.Binding.DefinitionDocument)
 			built.Claims = append(built.Claims, canonicalClaim{dependency.Binding.ManagerSession, dependency.Binding.ManagerClaim, dependency.Binding.ManagerClaimIssue})
@@ -804,15 +810,16 @@ func (s *server) canonicalResolution(ctx context.Context, r *http.Request, q que
 		}
 		resolved.Owners = append(resolved.Owners, store.ProjectOwner(legionProjectOf(issue)), store.IssueOwner(issue))
 	}
-	// workgraph refuses a binding whose view is not one of the caller's sources (authorizeView), so
-	// a view joins them where the caller is its recorded source writer, as an original's issue does.
+	// workgraph refuses a binding whose view is not one of the caller's views (authorizeView): an
+	// issue whose own recorded source writer the caller is, the writer of that issue's newest plan
+	// (canonicalViewWriter). An original's issue in Sources is no view.
 	for _, binding := range built.Bindings {
 		writer, err := canonicalViewWriter(ctx, q, binding.ViewIssue)
 		if err != nil {
 			return resolved, err
 		}
 		if writes(binding.ViewIssue, writer) {
-			resolved.Actor.Sources = append(resolved.Actor.Sources, binding.ViewIssue)
+			resolved.Actor.Views = append(resolved.Actor.Views, binding.ViewIssue)
 		}
 	}
 	for _, claim := range built.ConsentedClaims {
@@ -826,13 +833,14 @@ func (s *server) canonicalResolution(ctx context.Context, r *http.Request, q que
 		resolved.Built.Input = built.Input.WithAuthority(resolved.Actor, slices.Compact(sourceIssues), writers, registrations)
 	}
 	// Actor's authority is deliberately excluded from intent JSON, but the locked
-	// resolution must still compare the current canonical claims and source proof.
+	// resolution must still compare the current canonical claims, source proof and views.
 	resolved.Snapshot, err = json.Marshal(struct {
 		Built        canonicalBuild
 		Dependencies []canonicalDependency
 		Claims       []workgraph.ClaimReference
 		Sources      []string
-	}{resolved.Built, resolved.Dependencies, resolved.Actor.Claims, resolved.Actor.Sources})
+		Views        []string
+	}{resolved.Built, resolved.Dependencies, resolved.Actor.Claims, resolved.Actor.Sources, resolved.Actor.Views})
 	return resolved, err
 }
 
@@ -1111,9 +1119,10 @@ const canonicalWriteDescription = "New entry is disabled by default (409 CANONIC
 	"Missing operation-bound consent returns a durable 202 without structural mutation; liveness supplies no consent and there is no forced release. " +
 	"Reusing an HTTP Idempotency-Key replays that request's stored 202/4xx answer, without evaluating it again, filtered for the caller as below. A fresh HTTP key may re-evaluate the same pending intent. " +
 	"A committed durable operation replays its stored receipt without a second structural write. A different intent under its operation_id is refused. " +
-	"All originals, views, destinations and claim owners must be accessible under the owner locks. " +
-	"A binding's view_issue must be an issue whose recorded source writer the caller is (the writer of that issue's newest plan, else its project's Legion daemon); " +
-	"any other view is refused 403 WORK_UNAUTHORIZED and nothing changes. " +
+	"All originals, views, destinations and claim owners must be accessible under the owner locks, and so must each named work's binding as a read of it walks it, its containing workflow included: " +
+	"a write that names a work whose binding GET /api/v2/work-operations/{operation} would refuse its caller is refused with the read's refusal, and nothing changes. " +
+	"A binding's view_issue must be an issue whose recorded source writer the caller is itself (the writer of that issue's newest plan, else its project's Legion daemon); " +
+	"writing an original whose issue is that view is no such authority. Any other view is refused 403 WORK_UNAUTHORIZED before any consent is recorded, and nothing changes. " +
 	"In the answer and in a replay of its key, an operation's intent holds only the agreed-verification entries the caller can see, " +
 	"and a committed selection's receipt only the agreed-verification entries and dispositions the caller can see. " +
 	"Final fact application and scheduling stay in the source daemon."

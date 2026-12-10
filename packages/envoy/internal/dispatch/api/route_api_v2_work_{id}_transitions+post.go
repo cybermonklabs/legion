@@ -18,8 +18,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"and so is a disposition that also names a manager, parent_change or allocation_change. " +
 			"It needs the consent of each distinct manager whose workflow it changes, the work's current manager and the managers of the containing workflow the work leaves and of the one it joins, " +
 			"and of the manager it hands over to; a manager who holds two of these consents gives one. " +
+			"A disposition, a transfer or a cancel, takes the work out of its containing workflow, so it needs that workflow's manager's consent too, " +
+			"beside the work's current manager's, a transfer's destination's manager's and a cancel's execution holder's. " +
 			"The caller's own proven authority counts only for what it manages. " +
-			"Every containing workflow a parent change names, and every destination, names its expected management revision in expected_management_revisions. " +
+			"Every containing workflow a parent change names, the containing workflow a disposition takes the work out of, and every destination, names its expected management revision in expected_management_revisions; " +
+			"a disposition that does not name the work's current containing workflow there is refused 409 WORK_REVISION_CONFLICT before any write, and is never stored pending. " +
 			"Consent and the immutable prepared source-state reference are checked under all owner locks. " +
 			"A handover preserves the running execution reservation and original source identity. " + canonicalWriteDescription,
 		Handler: s.postWorkTransition, Resource: "transitions", Kind: kindCollection,

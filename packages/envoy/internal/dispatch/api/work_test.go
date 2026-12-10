@@ -835,9 +835,46 @@ func TestCanonicalReceiptAndContextViewKeepSourceAccess(t *testing.T) {
 	canonicalCode(t, rig.send(t, "legion-daemon:ACME", http.MethodGet, "/api/v2/issues/"+rig.view+"/work?as_of=2020-01-01T00:00:00Z", nil, ""), http.StatusBadRequest, "QUERY_KEY_UNKNOWN")
 }
 
+// TestAWriteRefusesABindingWhoseContainingWorkflowItsReadRefuses: the subject is bound inside the
+// workflow of an issue of OTHER, and a handover of it has every consent. Once OTHER is private,
+// ACME's source writer cannot see that workflow, so the read of the subject's view refuses it 404
+// WORK_NOT_FOUND. The handover names no parent change, yet it walks the work's binding as the read
+// does, its containing workflow included: it is refused as the read is, and changes nothing.
+func TestAWriteRefusesABindingWhoseContainingWorkflowItsReadRefuses(t *testing.T) {
+	t.Parallel()
+	rig := newCanonicalRig(t, true)
+	foreign := createTestIssue(t, rig.handler, "OTHER", "Foreign containing workflow")
+	canonicalStatus(t, rig.send(t, "legion-daemon:ACME", http.MethodPut, "/api/v2/issues/"+foreign+"/plans/"+uuid.NewString(),
+		map[string]any{"generation": 1, "source": "default", "tasks": []map[string]any{{"id": "build", "steps": []string{"implementer"}}}}, "foreign-workflow-plan"), http.StatusOK)
+	parent := canonicalWorkSource{Kind: "workflow", Issue: foreign, Generation: 1}.workID()
+	activation := rig.selection("bind-inside-a-foreign-workflow")
+	activation.SelectedVersions = append(activation.SelectedVersions, workgraph.CanonicalSourceVersion{Issue: foreign, Generation: 1})
+	activation.Bindings[0].ContainingWorkflowID = &parent
+	canonicalStatus(t, rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work-selections", activation, "bind-inside-a-foreign-workflow"), http.StatusOK)
+	path := "/api/v2/work/" + rig.subject.workID() + "/transitions"
+	handover := rig.transition("handover-inside-a-hidden-workflow")
+	pending := rig.send(t, "legion-daemon:ACME", http.MethodPost, path, handover, "hidden-workflow-pending")
+	canonicalStatus(t, pending, http.StatusAccepted)
+	operation := decodeBody[workgraph.WorkOperationReceipt](t, pending)
+	canonicalStatus(t, rig.acknowledge(t, "manager-a", operation, "hidden-workflow-manager-a"), http.StatusAccepted)
+	canonicalStatus(t, rig.acknowledge(t, "manager-b", operation, "hidden-workflow-manager-b"), http.StatusAccepted)
+	rig.makePrivate(t, "OTHER")
+	canonicalCode(t, rig.send(t, "legion-daemon:ACME", http.MethodGet, "/api/v2/issues/"+rig.view+"/work", nil, ""), http.StatusNotFound, "WORK_NOT_FOUND")
+	before := rig.structuralState(t)
+	committed := rig.send(t, "legion-daemon:ACME", http.MethodPost, path, handover, "hidden-workflow-commit")
+	if committed.Code != http.StatusNotFound {
+		t.Fatalf("a handover of a work inside a workflow its caller cannot see answered %d %s, want 404 WORK_NOT_FOUND as the read answers",
+			committed.Code, committed.Body.String())
+	}
+	canonicalCode(t, committed, http.StatusNotFound, "WORK_NOT_FOUND")
+	rig.unchanged(t, before)
+}
+
 // TestABindingIntoAnotherSourcesIssueIsRefused: a binding's view is an issue whose recorded source
 // writer the selection's actor is. ACME's source writer binding its own original into an issue of
-// OTHER's source is refused 403 WORK_UNAUTHORIZED and changes nothing, so that issue's one view slot
+// OTHER's source is refused 403 WORK_UNAUTHORIZED at once, though the same selection also releases
+// manager-a's management reservation, which waits for manager-a's consent: the view is checked
+// before any consent, so no operation is stored and nothing changes. That issue's one view slot
 // stays free: OTHER's own source writer then binds a work of its own there.
 func TestABindingIntoAnotherSourcesIssueIsRefused(t *testing.T) {
 	t.Parallel()
@@ -849,11 +886,16 @@ func TestABindingIntoAnotherSourcesIssueIsRefused(t *testing.T) {
 	selection := rig.selection("foreign-view")
 	selection.ExpectedCompositionRevision = 1
 	selection.Bindings[0].Source, selection.Bindings[0].ViewIssue = subject, foreign
-	selection.ExpectedManagementRevisions = map[string]int64{subject.workID(): 0}
-	selection.Reservations = nil
+	selection.ExpectedManagementRevisions = map[string]int64{subject.workID(): 0, rig.subject.workID(): 1}
+	selection.Reservations = []canonicalReservationChange{{WorkID: rig.subject.workID(), Kind: "management", Action: "release", ExpectedRevision: 1}}
 	before := rig.structuralState(t)
-	canonicalCode(t, rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work-selections", selection, "foreign-view"), http.StatusForbidden, "WORK_UNAUTHORIZED")
+	refused := rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work-selections", selection, "foreign-view")
+	if refused.Code != http.StatusForbidden {
+		t.Fatalf("a binding into another source's issue answered %d %s, want 403 WORK_UNAUTHORIZED before any consent", refused.Code, refused.Body.String())
+	}
+	canonicalCode(t, refused, http.StatusForbidden, "WORK_UNAUTHORIZED")
 	rig.unchanged(t, before)
+	canonicalCode(t, rig.send(t, "legion-daemon:ACME", http.MethodGet, "/api/v2/work-operations/"+selection.OperationID, nil, ""), http.StatusNotFound, "WORK_NOT_FOUND")
 
 	writer := liveNamedToken(rig.caller.jkt)
 	writer.Session, writer.Projects, writer.Scope = "legion-daemon:OTHER", []string{"OTHER"}, ciphertoken.ScopeLegionStatus
@@ -872,6 +914,50 @@ func TestABindingIntoAnotherSourcesIssueIsRefused(t *testing.T) {
 	canonicalStatus(t, read, http.StatusOK)
 	if view := decodeBody[workgraph.IssueWorkView](t, read); len(view.Bindings) != 1 || view.Bindings[0].WorkID != own.workID() || view.Bindings[0].ViewIssue != foreign {
 		t.Fatalf("%s does not view OTHER's own work: %+v", foreign, view)
+	}
+}
+
+// TestAViewIsAnIssueWhoseOwnWriterTheCallerIs: a binding's view is an issue whose own recorded
+// source writer the caller is, the writer of that issue's newest plan. ACME's source writer wrote
+// the first plan of an issue of OTHER and registered that plan's workflow, so it is the recorded
+// writer of a work whose origin is that issue; then OTHER's daemon wrote the issue's newest plan.
+// A selection that names that work and binds another work into the issue is refused 403
+// WORK_UNAUTHORIZED: no consent and no binding is recorded, and the issue's view slot stays free.
+func TestAViewIsAnIssueWhoseOwnWriterTheCallerIs(t *testing.T) {
+	t.Parallel()
+	rig := newCanonicalRig(t, true)
+	foreign := createTestIssue(t, rig.handler, "OTHER", "Another source's planned issue")
+	plan := func(generation int64) map[string]any {
+		return map[string]any{"generation": generation, "source": "default", "tasks": []map[string]any{{"id": "build", "steps": []string{"implementer"}}}}
+	}
+	canonicalStatus(t, rig.send(t, "legion-daemon:ACME", http.MethodPut, "/api/v2/issues/"+foreign+"/plans/"+uuid.NewString(), plan(1), "first-foreign-plan"), http.StatusOK)
+	// The activation also selects that first plan, which registers its workflow, written by the caller.
+	written := canonicalWorkSource{Kind: "workflow", Issue: foreign, Generation: 1}
+	activation := rig.selection("register-a-written-foreign-workflow")
+	activation.SelectedVersions = append(activation.SelectedVersions, workgraph.CanonicalSourceVersion{Issue: foreign, Generation: 1})
+	canonicalStatus(t, rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work-selections", activation, "register-a-written-foreign-workflow"), http.StatusOK)
+	writer := liveNamedToken(rig.caller.jkt)
+	writer.Session, writer.Projects, writer.Scope = "legion-daemon:OTHER", []string{"OTHER"}, ciphertoken.ScopeLegionStatus
+	rig.broker.Says("other-writer", writer)
+	canonicalStatus(t, rig.send(t, "other-writer", http.MethodPut, "/api/v2/issues/"+foreign+"/plans/"+uuid.NewString(), plan(2), "newest-foreign-plan"), http.StatusOK)
+	subject := rig.subject
+	subject.Block = "test"
+	selection := rig.selection("view-of-a-written-work")
+	selection.ExpectedCompositionRevision = 1
+	selection.SelectedVersions, selection.AgreedVerification, selection.Reservations = []workgraph.CanonicalSourceVersion{}, nil, nil
+	selection.Bindings[0].Source, selection.Bindings[0].ViewIssue = subject, foreign
+	selection.ExpectedManagementRevisions = map[string]int64{subject.workID(): 0, written.workID(): 0}
+	before := rig.structuralState(t)
+	refused := rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work-selections", selection, "view-of-a-written-work")
+	if refused.Code != http.StatusForbidden {
+		t.Fatalf("a binding into an issue whose newest plan another session wrote answered %d %s, want 403 WORK_UNAUTHORIZED",
+			refused.Code, refused.Body.String())
+	}
+	canonicalCode(t, refused, http.StatusForbidden, "WORK_UNAUTHORIZED")
+	rig.unchanged(t, before)
+	canonicalCode(t, rig.send(t, "legion-daemon:ACME", http.MethodGet, "/api/v2/work-operations/"+selection.OperationID, nil, ""), http.StatusNotFound, "WORK_NOT_FOUND")
+	if view := rig.read(t, foreign); len(view.Bindings) != 0 {
+		t.Fatalf("the refused binding took %s's view slot: %+v", foreign, view.Bindings)
 	}
 }
 
@@ -1346,6 +1432,139 @@ func TestCanonicalDispositionSelectionHasOneCommitDecision(t *testing.T) {
 	composition := compositionView.Selection
 	if composition == nil || composition.CompositionRevision != 1 || !strings.Contains(string(composition.AgreedVerification), `"build"`) {
 		t.Fatalf("disposition lost its selected revision or agreed verification: %+v", composition)
+	}
+}
+
+// bindInsideAManagedWorkflow binds the rig's subject, with no manager, into the view inside a
+// containing workflow that manager-b manages: the unplanned workflow of an issue of its own, bound
+// to that issue. It also binds the unplanned workflow of rig.destination to rig.destination, with no
+// manager, as the destination a transfer names. It answers the containing workflow's and the
+// destination's work ids; the selection leaves rig.composition at revision 1.
+func (rig *canonicalRig) bindInsideAManagedWorkflow(t *testing.T) (parent, destination string) {
+	t.Helper()
+	created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "ACME", "title": "Containing workflow"}, "alice")
+	canonicalStatus(t, created, http.StatusCreated)
+	parentIssue := decodeBody[model.Issue](t, created).Key
+	parentSource := canonicalWorkSource{Kind: "workflow", Issue: parentIssue, Generation: 1}
+	destinationSource := canonicalWorkSource{Kind: "workflow", Issue: rig.destination, Generation: 1}
+	parent, destination = parentSource.workID(), destinationSource.workID()
+	selection := rig.selection("bind-inside-a-managed-workflow")
+	selection.ExpectedManagementRevisions = map[string]int64{rig.subject.workID(): 0, parent: 0, destination: 0}
+	selection.Bindings = []canonicalBindingInput{
+		{Source: rig.subject, ViewIssue: rig.view, ContainingWorkflowID: &parent, SourceWriter: "legion-daemon:ACME"},
+		{Source: parentSource, ViewIssue: parentIssue, SourceWriter: "legion-daemon:ACME",
+			ManagerSession: "manager-b", ManagerClaim: rig.destinationClaim, ManagerClaimIssue: rig.destination},
+		{Source: destinationSource, ViewIssue: rig.destination, SourceWriter: "legion-daemon:ACME"},
+	}
+	selection.Reservations = nil
+	response := rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work-selections", selection, "bind-inside-a-managed-workflow")
+	canonicalStatus(t, response, http.StatusOK)
+	if receipt := decodeBody[workgraph.WorkOperationReceipt](t, response); receipt.Status != "committed" {
+		t.Fatalf("binding the subject inside a managed workflow did not commit: %+v", receipt)
+	}
+	return parent, destination
+}
+
+// TestADispositionWaitsForTheManagerOfTheWorkflowTheWorkLeaves: a transfer and a cancel each take
+// the work out of its containing workflow, so each changes that workflow's composition and waits
+// for its manager's consent. The work has no manager and the destination none, so the consent of
+// manager-b, the containing workflow's manager, is the one the caller does not give itself: without
+// manager-b's acknowledgement the selection answers 202, stays pending and changes nothing; with it
+// the same selection commits the disposition.
+func TestADispositionWaitsForTheManagerOfTheWorkflowTheWorkLeaves(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"transfer", "cancel"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			rig := newCanonicalRig(t, true)
+			parent, destination := rig.bindInsideAManagedWorkflow(t)
+			disposition := canonicalDispositionInput{WorkID: rig.subject.workID(), Kind: kind, Reason: "The composition no longer holds this work",
+				ArchivalRefs: json.RawMessage(`[{"repository":"acme/widget","head":"retained-head","tag":"archive/disposed"}]`)}
+			selection := rig.selection(kind + "-out-of-its-workflow")
+			selection.ExpectedCompositionRevision = 1
+			selection.ExpectedManagementRevisions = map[string]int64{rig.subject.workID(): 0, parent: 0}
+			selection.Bindings, selection.Reservations = nil, nil
+			if kind == "transfer" {
+				disposition.DestinationWorkID = &destination
+				selection.ExpectedManagementRevisions[destination] = 0
+			}
+			selection.Dispositions = []canonicalDispositionInput{disposition}
+			leaving := workgraph.WorkConsent{WorkID: parent, Kind: "manager", Session: "manager-b", Claim: rig.destinationClaim, ClaimIssue: rig.destination}
+			before := rig.structuralState(t)
+			response := rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work-selections", selection, kind+"-pending")
+			if response.Code != http.StatusAccepted {
+				t.Fatalf("a %s that the manager of the workflow the work leaves has not acknowledged answered %d %s, want 202 pending",
+					kind, response.Code, response.Body.String())
+			}
+			pending := decodeBody[workgraph.WorkOperationReceipt](t, response)
+			if pending.Status != "pending" || !slices.Contains(pending.Required, leaving) || slices.Contains(pending.Acknowledgements, leaving) {
+				t.Fatalf("a %s does not wait for the consent of the manager of the workflow the work leaves, %+v: %+v", kind, leaving, pending)
+			}
+			rig.unchanged(t, before)
+			canonicalStatus(t, rig.send(t, "manager-b", http.MethodPost, "/api/v2/work/"+parent+"/reservations",
+				canonicalReservationInput{OperationID: pending.OperationID, Digest: pending.PayloadSHA256, Action: "acknowledge", Kind: "manager",
+					HolderClaim: rig.destinationClaim, HolderClaimIssue: rig.destination}, kind+"-leaving-manager"), http.StatusAccepted)
+			rig.unchanged(t, before)
+			committed := rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work-selections", selection, kind+"-commit")
+			canonicalStatus(t, committed, http.StatusOK)
+			if receipt := decodeBody[workgraph.WorkOperationReceipt](t, committed); receipt.Status != "committed" {
+				t.Fatalf("a %s that every manager acknowledged did not commit: %+v", kind, receipt)
+			}
+			if view := rig.read(t, rig.source); !slices.ContainsFunc(view.Dispositions, func(written workgraph.WorkDispositionRecord) bool {
+				return written.WorkID == rig.subject.workID() && written.Kind == kind
+			}) {
+				t.Fatalf("the committed %s is not the subject's disposition: %+v", kind, view.Dispositions)
+			}
+			if kind == "transfer" {
+				if view := rig.read(t, rig.view); len(view.Bindings) != 1 || view.Bindings[0].ContainingWorkflowID == nil ||
+					*view.Bindings[0].ContainingWorkflowID != destination {
+					t.Fatalf("the committed transfer did not move the subject into its destination %s: %+v", destination, view.Bindings)
+				}
+			}
+		})
+	}
+}
+
+// TestADispositionNamesTheWorkflowItTakesTheWorkOutOf: a disposition reads the work's containing
+// workflow only under the work's lock, so its request names that workflow in
+// expected_management_revisions, which locks it and checks its revision. A selection and a
+// transition preparation that leave it out are each refused 409 WORK_REVISION_CONFLICT before any
+// write: nothing changes, and neither is stored pending, nor with any consent.
+func TestADispositionNamesTheWorkflowItTakesTheWorkOutOf(t *testing.T) {
+	t.Parallel()
+	rig := newCanonicalRig(t, true)
+	rig.bindInsideAManagedWorkflow(t)
+	cancel := canonicalDispositionInput{WorkID: rig.subject.workID(), Kind: "cancel", Reason: "The composition no longer holds this work",
+		ArchivalRefs: json.RawMessage(`[{"repository":"acme/widget","head":"retained-head","tag":"archive/cancelled"}]`)}
+	selection := rig.selection("cancel-naming-no-workflow")
+	selection.ExpectedCompositionRevision = 1
+	selection.ExpectedManagementRevisions = map[string]int64{rig.subject.workID(): 0}
+	selection.Bindings, selection.Reservations = nil, nil
+	selection.Dispositions = []canonicalDispositionInput{cancel}
+	preparation := canonicalTransitionInput{OperationID: "prepare-cancel-naming-no-workflow",
+		PreparedState: json.RawMessage(`{"reference":"cancel-prepared-source-state"}`), Disposition: &cancel}
+	before := rig.structuralState(t)
+	for _, request := range []struct {
+		path, operation string
+		body            any
+	}{
+		{"/api/v2/work-selections", selection.OperationID, selection},
+		{"/api/v2/work/" + rig.subject.workID() + "/transitions", preparation.OperationID, preparation},
+	} {
+		response := rig.send(t, "legion-daemon:ACME", http.MethodPost, request.path, request.body, request.operation)
+		if response.Code != http.StatusConflict {
+			t.Fatalf("a cancel that does not name the workflow it takes the work out of answered %d %s through %s, want 409 WORK_REVISION_CONFLICT",
+				response.Code, response.Body.String(), request.path)
+		}
+		canonicalCode(t, response, http.StatusConflict, "WORK_REVISION_CONFLICT")
+		rig.unchanged(t, before)
+		// The refusal is kept as every revision conflict is, refused and with no consent.
+		stored := rig.send(t, "legion-daemon:ACME", http.MethodGet, "/api/v2/work-operations/"+request.operation, nil, "")
+		canonicalStatus(t, stored, http.StatusOK)
+		if operation := decodeBody[workgraph.WorkOperationReceipt](t, stored); operation.Status != "refused" ||
+			operation.ErrorCode != "WORK_REVISION_CONFLICT" || len(operation.Acknowledgements) != 0 {
+			t.Fatalf("a cancel refused through %s for the workflow it does not name was stored %+v, want refused with no consent", request.path, operation)
+		}
 	}
 }
 

@@ -80,12 +80,17 @@ var (
 
 // Actor contains authority established by the API from the authenticated
 // credential and locked source records. Sources names recorded progress writers,
-// not projects inferred from a body or a same-spelled role.
+// not projects inferred from a body or a same-spelled role. Views names the issues a
+// binding may take as its view: each issue whose own recorded source writer the caller is, the
+// writer of that issue's newest plan, else its project's Legion daemon. Sources grants no view:
+// the origin issue of a work the caller writes at that work's generation is no view of the caller's
+// unless the caller also writes the issue itself.
 type Actor struct {
 	Login   string           `json:"-"`
 	Session string           `json:"-"`
 	Claims  []ClaimReference `json:"-"`
 	Sources []string         `json:"-"`
+	Views   []string         `json:"-"`
 }
 
 // ClaimReference is an opaque source-issued reference qualified by its public

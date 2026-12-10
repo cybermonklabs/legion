@@ -104,7 +104,7 @@ func bindWork(ctx context.Context, tx pgx.Tx, in BindWorkInput, facts *factBatch
 	if err := lockKeys(ctx, tx, "view", []string{in.ViewIssue}); err != nil {
 		return WorkBindingRecord{}, err
 	}
-	if err := authorizeView(in); err != nil {
+	if err := authorizeView(in.Actor, in.ViewIssue); err != nil {
 		return WorkBindingRecord{}, err
 	}
 	held, err := activeBinding(ctx, tx, in.WorkID)
@@ -227,10 +227,12 @@ func authorizeSource(actor Actor, work WorkRecord, binding *WorkBindingRecord) e
 	return nil
 }
 
-// authorizeView refuses a binding whose view is not an issue the actor is a recorded source writer
-// of (Actor.Sources), as the composition's issue is: a view takes that issue's one view slot.
-func authorizeView(in BindWorkInput) error {
-	if !slices.Contains(in.Actor.Sources, in.ViewIssue) {
+// authorizeView refuses a binding of the view issue unless actor is the recorded source writer of
+// that issue itself (Actor.Views): a view takes that issue's one view slot. Actor.Sources grants
+// no view. A selection checks each binding's view before it collects any consent, and bindWork
+// and commitBinding check it again under the selection's locks.
+func authorizeView(actor Actor, view string) error {
+	if !slices.Contains(actor.Views, view) {
 		return ErrUnauthorized
 	}
 	return nil
@@ -426,8 +428,8 @@ func writeCanonicalGraph(ctx context.Context, tx pgx.Tx, nodes []graphstore.Node
 
 // commitBinding lets selection replace definition provenance, but not manager,
 // parent, view or progress writer. Those changes require a prepared transition.
-// Each path checks the view's authority under the selection's locks: bindWork for
-// a new binding, and this function for a held one.
+// The selection checks each view's authority before it collects consent, and each path checks it
+// again under the selection's locks: bindWork for a new binding, and this function for a held one.
 func commitBinding(ctx context.Context, tx pgx.Tx, in BindWorkInput, expected int64, works map[string]WorkRecord, facts *factBatch) error {
 	held, err := activeBinding(ctx, tx, in.WorkID)
 	if err != nil {
@@ -443,7 +445,7 @@ func commitBinding(ctx context.Context, tx pgx.Tx, in BindWorkInput, expected in
 	if err := authorizeSource(in.Actor, works[in.WorkID], held); err != nil {
 		return err
 	}
-	if err := authorizeView(in); err != nil {
+	if err := authorizeView(in.Actor, in.ViewIssue); err != nil {
 		return err
 	}
 	if err := checkRevision(expected, held.ManagementRevision); err != nil {

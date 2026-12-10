@@ -157,8 +157,10 @@ func (in SelectionInput) workIDs() []string {
 func (in ReservationInput) workIDs() []string { return []string{in.WorkID} }
 
 // workIDs of a transition hold both workflows a parent change names, the one it names as the
-// work's current containing workflow and the one it moves the work into: each is locked, its
-// expected management revision checked, and its manager asked when the work leaves or joins it.
+// work's current containing workflow and the one it moves the work into, and every work its
+// expected management revisions name, among them the containing workflow a disposition takes the
+// work out of: each is locked, its expected management revision checked, and its manager asked
+// when the work leaves or joins it.
 func (in TransitionInput) workIDs() []string {
 	ids := []string{in.WorkID}
 	for id := range in.ExpectedManagementRevisions {
@@ -477,6 +479,9 @@ func RecordRefusal(ctx context.Context, tx pgx.Tx, in preparedOperation, kind st
 	return finishOperation(ctx, tx, in, kind, StatusRefused, httpStatus, code, receipt)
 }
 
+// consentedActor is op's actor with the origin issue of each work whose source consent op holds
+// added to its Sources, so the commit writes as each consenting source. It adds no view: a source's
+// consent is no authority to take one of that source's issues as a binding's view (Actor.Views).
 func consentedActor(op preparedOperation, works map[string]WorkRecord) Actor {
 	actor := op.Actor
 	actor.Sources = slices.Clone(actor.Sources)
