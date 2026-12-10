@@ -1,11 +1,11 @@
 package delivery
 
 // reconcile_ciresults.go is the reconcile's repair of the CI-results runs no event brought
-// (repairCIResultsRuns): the last step of each pass, which lists the runs of the two CI-results
-// workflows of each repository a project defaults to and reads each completed run whose read is
-// not recorded with the reader of CI-results runs (CIResults), as the intake reads the run a
-// workflow_run event names. It needs no delivery setting, so it runs whether or not delivery is
-// configured, and however the pass's other steps ended.
+// (repairCIResultsRuns): a step of each pass, before the pass reads its delivery settings and under
+// a bound of its own, which lists the runs of the two CI-results workflows of each repository a
+// project defaults to and reads each completed run whose read is not recorded with the reader of
+// CI-results runs (CIResults), as the intake reads the run a workflow_run event names. It needs no
+// delivery setting, so it runs whether or not delivery is configured.
 
 import (
 	"context"
@@ -73,6 +73,15 @@ const CIResultsRecentReach = time.Hour
 // watermark, and a sweep's resume position, stop at the first of them (readRunsOf).
 const CIResultsReadsPerPass = 100
 
+// CIResultsShare is the part of the delivery reconcile's interval the repair takes at most in a
+// pass, one part in CIResultsShare: its bound, ReconcileInterval/CIResultsShare, a minute of the
+// five-minute interval (repairCIResultsRuns). The steps a backlog can make long run after the
+// repair, so their backlog never keeps the runs from being read, and the bound keeps the repair
+// from holding those steps back by more than that minute. What the repair leaves at its bound the
+// next pass goes on with, from the watermark or the sweep's position (readRunsOf). At its pace
+// (ciResultsPace) a minute holds at most about 120 of its calls of GitHub.
+const CIResultsShare = 5
+
 // CIResultsSweepInterval is how often a listing sweeps, starting at CIResultsSweepReach ago rather
 // than at its watermark (readRunsOf): a re-run of a run keeps the run's creation time, so a later
 // attempt of a run created before the watermark, whose workflow_run event was lost, is listed only
@@ -98,9 +107,10 @@ const ciResultsPace = 500 * time.Millisecond
 // ciResultsPaths is the two workflow files the repair lists the runs of, in the order it lists them.
 var ciResultsPaths = [...]string{contracts.CIResultsPushPath, contracts.CIResultsPath}
 
-// errRunsEnded ends a listing's walk (ListWorkflowRuns) where the pass's context or a rate limit
-// ended the repair: before a page, or at a run the visit reached. errRunsCapped ends it after the
-// window in which CIResultsReadsPerPass first left a run unread.
+// errRunsEnded ends a listing's walk (ListWorkflowRuns) where the repair's context (the pass's,
+// under the repair's bound) or a rate limit ended the repair: before a page, or at a run the visit
+// reached. errRunsCapped ends it after the window in which CIResultsReadsPerPass first left a run
+// unread.
 var (
 	errRunsEnded  = errors.New("the repair of CI-results runs ended in a listing of them")
 	errRunsCapped = errors.New("the repair read as many CI-results runs as one pass reads")
@@ -144,20 +154,31 @@ type ciResultsCounts struct {
 }
 
 // repairCIResultsRuns reads the CI-results runs an event missed (readCIResultsRuns), with until as
-// the end of every listing, and logs one INFO line of what it did: the pages it asked GitHub for,
-// the runs it listed, read, recorded, refused, found pending, failed on and left to the cap, and
-// whether a rate limit ended it, with where. With no GitHub App there is no reader, and it does
-// nothing.
+// the end of every listing, under a bound of its own, and logs one INFO line of what it did: the
+// pages it asked GitHub for, the runs it listed, read, recorded, refused, found pending, failed on
+// and left to the cap, whether a rate limit ended it, with where, and whether its bound had passed
+// when it ended. With no GitHub App there is no reader, and it does nothing.
 //
-// It runs after every other step of the pass, whichever way they ended, and with or without
-// delivery settings: its runs are each project's default repository's, which no delivery setting
-// names. Its failures are its own: each is logged and noted on the pass's attempt (githubreads),
-// and none reaches delivery_settings.last_error, so a repair that fails leaves a delivery pass that
+// It runs once in each pass, after the head pass, the prune of applied deliveries and the close
+// step, and before the pass reads its delivery settings (reconcileTimeline): its runs are each
+// project's default repository's, which no delivery setting names, so it runs with or without
+// delivery settings, and ahead of every step a backlog can make long. Its bound is
+// ReconcileInterval/CIResultsShare on the pass's clock, or the end a test gives in its place
+// (ciResultsDeadline): the repair's context is the pass's under that bound, which ends the repair
+// alone, and is released as the repair returns, so the steps after it run under the pass's
+// context as before. What it leaves at the bound the next pass goes on with, from the watermark or
+// the sweep's position (readRunsOf).
+//
+// Its failures are its own: each is logged and noted on the pass's attempt (githubreads), and none
+// reaches delivery_settings.last_error, so a repair that fails leaves a delivery pass that
 // succeeded recorded as succeeded (RecordReconcileSuccess), as the runs backfills do.
 func (r *Reconcile) repairCIResultsRuns(ctx context.Context, until time.Time) {
 	if r.ciResults == nil {
 		return
 	}
+	pass := ctx
+	ctx, release := r.ciResultsDeadline.WithTimeout(r.clock, pass, ReconcileInterval/CIResultsShare)
+	defer release()
 	// The reader's page reads wait between their tries on the pass's clock, as every read the pass
 	// makes does.
 	r.ciResults.clock = r.clock
@@ -166,6 +187,7 @@ func (r *Reconcile) repairCIResultsRuns(ctx context.Context, until time.Time) {
 	attrs := []any{
 		"pages", c.pages, "listed", c.listed, "read", c.read, "recorded", c.recorded, "refused", c.refused,
 		"pending", c.pending, "failed", c.failed, "capped", c.capped, "rate_limited", limit != nil,
+		"bound_reached", ctx.Err() != nil && pass.Err() == nil,
 	}
 	if limit != nil {
 		attrs = append(attrs, "rate_limited_at", where)
@@ -191,11 +213,12 @@ func (r *Reconcile) repairCIResultsRuns(ctx context.Context, until time.Time) {
 // window in the next pass.
 //
 // It leaves its pace before each page of a listing and each read but its first (paceCIResults).
-// The end of the pass's context ends it where it stands. A rate limit, one GitHub answers or one
-// the shared ledger holds, which the client refuses the request with (githubapp's Limits), ends it
-// at the listing or the run it reached, and it answers that limit, with where. A run it did not
-// reach is the next pass's. A listing or a read that fails otherwise is named at WARN and noted on
-// the pass's attempt (githubreads), and the repair goes on with the next.
+// The end of its context, the pass's under the repair's bound (repairCIResultsRuns), ends it where
+// it stands. A rate limit, one GitHub answers or one the shared ledger holds, which the client
+// refuses the request with (githubapp's Limits), ends it at the listing or the run it reached, and
+// it answers that limit, with where. A run it did not reach is the next pass's. A listing or a read
+// that fails otherwise is named at WARN and noted on the pass's attempt (githubreads), and the
+// repair goes on with the next.
 func (r *Reconcile) readCIResultsRuns(ctx context.Context, c *ciResultsCounts, until time.Time) (*githubapp.RateLimitError, string) {
 	defaults, err := ciResultsDefaults(ctx, r.pool)
 	if err != nil {
@@ -291,8 +314,8 @@ func (r *Reconcile) readRecentRuns(ctx context.Context, c *ciResultsCounts, proj
 // CIResultsRetention before until where the watermark is earlier or the process has none, to
 // until, and reads each completed one whose latest attempt no read is recorded of, for project
 // (readCIResultsRuns); a sweep starts the listing earlier (below). ended reports that the repair
-// ends here: at the end of the pass's context, or at a rate limit, which it answers as limit, with
-// where it ended.
+// ends here: at the end of the repair's context, or at a rate limit, which it answers as limit,
+// with where it ended.
 //
 // The listing walks its windows oldest first (ListWorkflowRuns), and reads each window's runs
 // oldest first, so the runs a pass did not reach are all newer than those it read. After each
@@ -301,7 +324,7 @@ func (r *Reconcile) readRecentRuns(ctx context.Context, c *ciResultsCounts, proj
 // CIResultsReadsPerPass left unread, so the next pass lists that run again; and where it finished
 // every run it has seen, to the start of the window it just finished, so the next pass lists the
 // newest window again and a run GitHub lists late in it is not missed. A window the end of the
-// pass's context or a rate limit cut short moves nothing, so the next pass goes on from the last
+// repair's context or a rate limit cut short moves nothing, so the next pass goes on from the last
 // window this one finished; the window in which CIResultsReadsPerPass first left a run unread is
 // the last it lists, so the watermark stops at that run, the oldest the cap left.
 //
@@ -317,7 +340,7 @@ func (r *Reconcile) readRecentRuns(ctx context.Context, c *ciResultsCounts, proj
 // it completes. The sweep is done only once that position reaches where the listing from the
 // watermark started, the runs from there on being the watermark's; the interval to the next sweep
 // runs from then. Until then each pass's listing starts at the position, so a sweep the end of the
-// pass's context, a rate limit or the cap cut short, or one that left a run pending or unread
+// repair's context, a rate limit or the cap cut short, or one that left a run pending or unread
 // after a failed read, goes on from where it stopped before the runs from the watermark. The
 // watermark, the position and the sweep's time are held in memory alone: a process's first
 // listing, a new holder of the reconcile's lease's among them, is a sweep, and lists every run of
@@ -417,7 +440,7 @@ func (r *Reconcile) listRuns(ctx context.Context, c *ciResultsCounts, project, o
 
 // paceCIResults leaves ciResultsPace on the pass's clock before each call of GitHub the repair
 // makes but its first (ciResultsCounts.calls), so a repair of one call takes no longer than that
-// call. The end of the pass's context ends the pause, and the call after it then fails on that
+// call. The end of the repair's context ends the pause, and the call after it then fails on that
 // context.
 func (r *Reconcile) paceCIResults(ctx context.Context, c *ciResultsCounts) {
 	if c.calls == 0 {
@@ -504,8 +527,8 @@ func noRunsListed(err error) bool {
 // is recorded already (specresults.ReadOf), which costs no request, or the repair has read
 // CIResultsReadsPerPass runs already, which leaves it to the next pass; and it counts what the read
 // did. finished reports that the run needs no later read: its read is recorded, before or by this
-// one. stopped reports that the repair ends at the run: at the end of the pass's context, or at a
-// rate limit, which it answers as limit, with where it ended.
+// one. stopped reports that the repair ends at the run: at the end of the repair's context, or at
+// a rate limit, which it answers as limit, with where it ended.
 func (r *Reconcile) readRun(ctx context.Context, c *ciResultsCounts, project string, key specresults.RunKey) (finished bool, limit *githubapp.RateLimitError, where string, stopped bool) {
 	_, found, err := specresults.ReadOf(ctx, r.pool, key)
 	switch {

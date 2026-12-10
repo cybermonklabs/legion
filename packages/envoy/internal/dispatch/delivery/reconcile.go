@@ -68,19 +68,24 @@ type Reconcile struct {
 	// clock is what a pass reads its moment from (runOnce, and Run's first pass at its start),
 	// the moment the pass stamps on its success (RecordReconcileSuccess) and on each head row it
 	// refreshes or marks checked, and every window it reads ends at, and what every GitHub page
-	// read of a pass waits on between its tries (readGitHubPage) and its repair of CI-results runs
-	// paces its calls on (paceCIResults): clock.Real, which NewReconcile gives it, and a test's
-	// clocktest.Fake, set before the pass, which names the pass's moment and on which a page GitHub
-	// answered its own timeout is asked again only once the test moves the fake past the wait
-	// before it.
+	// read of a pass waits on between its tries (readGitHubPage), its repair of CI-results runs
+	// paces its calls on (paceCIResults) and that repair's bound runs on (repairCIResultsRuns):
+	// clock.Real, which NewReconcile gives it, and a test's clocktest.Fake, set before the pass,
+	// which names the pass's moment and on which a page GitHub answered its own timeout is asked
+	// again only once the test moves the fake past the wait before it.
 	clock reconcileClock
-	// ciResults is the reader of CI-results runs the pass's last step reads each run an event
-	// missed with (repairCIResultsRuns): NewReconcile builds it on the pool, the App client and the
+	// ciResults is the reader of CI-results runs the pass's repair reads each run an event missed
+	// with (repairCIResultsRuns): NewReconcile builds it on the pool, the App client and the
 	// attributor's rename pairs, and nil without the App, which repairs nothing. ciRuns is the
 	// state of each listing of a CI-results workflow's runs of a repository (ciRunsListing). It is
 	// in memory alone, so a process's first pass sweeps. Only runOnce touches them.
 	ciResults *CIResults
 	ciRuns    map[ciRunsKey]ciRunsListing
+	// ciResultsDeadline is the end a test gives the repair's bound in place of
+	// ReconcileInterval/CIResultsShare (repairCIResultsRuns). Its zero value, which NewReconcile
+	// leaves, is production's; no end at all leaves the repair under the pass's context alone,
+	// for a test that moves the pass's clock past each wait armed on it.
+	ciResultsDeadline clock.Deadline
 	// recentSince and recentUntil fix the creation window of this process's first listings
 	// (readRecentRuns), including retries in later passes. The first pass sets recentSince one
 	// loop period and CIResultsRecentReach before its start. The first recent listing fixes
@@ -89,11 +94,13 @@ type Reconcile struct {
 	recentSince, recentUntil time.Time
 }
 
-// reconcileClock is the part of a clock a reconcile pass reads: its moment (Now), and the waits of
-// its page reads (pageClock). A narrowing of clock.Clock.
+// reconcileClock is the part of a clock a reconcile pass reads: its moment (Now), the waits of
+// its page reads (pageClock), and the bound of its repair of CI-results runs (WithTimeout, which
+// clock.Deadline arms the bound on). A narrowing of clock.Clock.
 type reconcileClock interface {
 	pageClock
 	Now() time.Time
+	WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
 }
 
 // NewReconcile builds a Reconcile, which attributes pull requests and keys their head rows with
@@ -198,12 +205,13 @@ func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time
 	duty.Exclusive(ctx, nil, leases, deliveryReconcileLease, due, duty.LeasePeriod(r.tickInterval()), r.runOnce)
 }
 
-// runOnce runs one reconcile pass at the pass's moment on its clock: the delivery timeline's steps
-// (reconcileTimeline), then the repair of the CI-results runs no event brought
-// (repairCIResultsRuns). The repair runs whichever way the timeline's steps ended, with delivery
-// settings missing or malformed, a permission refused or a step failed among them, since it reads
-// each project's default repository and no delivery setting. It runs after them, so a failure of
-// its own reaches no last_error and leaves a timeline pass that succeeded recorded as succeeded.
+// runOnce runs one reconcile pass at the pass's moment on its clock (reconcileTimeline): the
+// steps that read no delivery setting, then, once in the pass and under a bound of its own, the
+// repair of the CI-results runs no event brought (repairCIResultsRuns), then the steps the
+// delivery settings gate. The repair runs before the settings are read, since it reads each
+// project's default repository and no delivery setting, so it runs with delivery settings missing
+// or malformed too, and before every step whose backlog can last the pass. A failure of its own
+// reaches no last_error and leaves a timeline pass that succeeded recorded as succeeded.
 //
 // It is the pass the lease runs (leasedPass), so it is one attempt at reading GitHub
 // (githubreads), recorded through RecordGitHubReads' recorder when it ends: the GitHub client
@@ -226,14 +234,14 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 		r.recentSince = now.Add(-r.tickInterval() - CIResultsRecentReach)
 	}
 	r.reconcileTimeline(ctx, now)
-	r.repairCIResultsRuns(ctx, r.clock.Now())
 }
 
 // reconcileTimeline runs the delivery timeline's steps of the pass at now: it refreshes pull
-// request heads, then runs the close step if enabled. Where delivery is configured, it also checks
-// permissions (so a missing Actions or Pull-requests read grant is named, never confused with a
-// transient failure), searches for merged pull requests, reads the deploy and PR-checks workflows'
-// runs and jobs, and completes any partial rows.
+// request heads, then runs the close step if enabled, then repairs the CI-results runs no event
+// brought (repairCIResultsRuns). Where delivery is configured, it also checks permissions (so a
+// missing Actions or Pull-requests read grant is named, never confused with a transient failure),
+// searches for merged pull requests, reads the deploy and PR-checks workflows' runs and jobs, and
+// completes any partial rows.
 // Each windowed step keeps its own progress (delivery_reconcile_progress), so a step that
 // fails part way through resumes where it stopped
 // rather than restarting its whole window: a 28-day backfill of a busy deploy repository is tens
@@ -258,6 +266,17 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 // A person must grant that permission. Waiting for the grant is not a failed read and does not
 // leave last_reconcile_at or the Delivery page's freshness row stale.
 //
+// The repair of the CI-results runs no event brought runs next, once in the pass and before the
+// settings are read: it reads each project's default repository and no delivery setting, so it
+// runs whatever the settings say. It also runs before every step a backlog can make long: the
+// merged pull-request search, both workflows' runs, the runs backfills and the attribution steps.
+// A pass has no time bound (duty.Exclusive runs it for as long as its work takes), and those
+// steps share the installation's rate limit, so a repair behind their backlog could find the pass
+// long and the limit reached in every pass. The repair's own bound
+// (ReconcileInterval/CIResultsShare) ends the repair alone, so it holds the steps after it back by
+// at most that bound, and the next pass goes on with what it left. Its failures are its own: none
+// reaches last_error or holds last_reconcile_at back.
+//
 // Every other step stays gated on the settings and on that check, in that order: the merged
 // pull-request search, the partial rows, both workflows' runs, the runs backfills, the
 // attribution of stored pull requests and RecordDeployedEvents all read a setting (the
@@ -281,6 +300,7 @@ func (r *Reconcile) reconcileTimeline(ctx context.Context, now time.Time) {
 	if r.prCloses != nil {
 		closeErr = r.prCloses.ClosePass(ctx, now)
 	}
+	r.repairCIResultsRuns(ctx, r.clock.Now())
 	// Before record exists, the head refresh and close cannot add their failures to last_error.
 	// If GetSettings fails, there is no readable delivery_settings row. If the deploy_repo split
 	// or permission check fails, r.fail records the failure that ended the pass. In either case,

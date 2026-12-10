@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
@@ -62,6 +63,9 @@ func (h *repairRig) passAtRepairBound() *repairDeadlineClock {
 	defer cancel()
 	paced := &repairDeadlineClock{Fake: h.waits, cutoff: h.waits.Now().Add(ReconcileInterval / expectedShare), stop: cancel}
 	h.reconciler.clock = clocktest.WithNow(paced, h.moments.Now)
+	// The zero deadline is production's: the repair arms its own bound on paced, which moves only
+	// through the pass's own pauses, in place of the rig's unbounded repair (useClient).
+	h.reconciler.ciResultsDeadline = clock.Deadline{}
 	h.lastSent = h.github.count()
 	h.reconciler.runOnce(ctx)
 	h.attempts = h.recorder.take()

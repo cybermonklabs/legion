@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -344,6 +345,11 @@ func (h *repairRig) useClient(client *githubapp.Client) {
 	h.t.Helper()
 	h.reconciler = NewReconcile(h.pool, client, events.NewBroker(), unrenamed()).RecordGitHubReads(h.recorder.record)
 	h.reconciler.clock = clocktest.WithNow(h.waits, h.moments.Now)
+	// pass moves h.waits past each deadline armed on it (movePastPageRetries), so the repair's
+	// production bound would end the repair at whatever moment the move found it armed. The rig's
+	// passes run the repair with no end; passAtRepairBound arms the production bound on a clock
+	// that moves only through the pass's own pauses.
+	h.reconciler.ciResultsDeadline = clock.DeadlineAt(time.Time{}, false)
 }
 
 func (h *repairRig) pass() {
