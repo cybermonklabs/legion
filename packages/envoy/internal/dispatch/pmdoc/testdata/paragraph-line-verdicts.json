@@ -317,7 +317,7 @@
     },
     {
       "case": "a paragraph in a quote: a no-break space then `:0{x}`",
-      "markdown": "> a\n>  :0{x}\n",
+      "markdown": "> a\n> \u00a0:0{x}\n",
       "refusedLine": null
     },
     {
@@ -394,6 +394,113 @@
       "case": "a task item in a quote, checkbox on its own line: `::x`, then `:0{x}`",
       "markdown": "> - [ ]\n>   ::x\n>   :0{x}\n",
       "refusedLine": 2
+    },
+    {
+      "case": "a paragraph: `:::` then two spaces on its last line, four columns past the prefixes",
+      "markdown": "a\n    :::  \n",
+      "refusedLine": null
+    },
+    {
+      "case": "a paragraph: `:::` then a tab on its last line, four columns past the prefixes",
+      "markdown": "a\n    :::\t\n",
+      "refusedLine": null
+    },
+    {
+      "case": "a list item: `:::` then two spaces on its last line, four columns past the item's content",
+      "markdown": "- a\n      :::  \n",
+      "refusedLine": null
+    },
+    {
+      "case": "a list item: `:::` then a tab on its last line, four columns past the item's content",
+      "markdown": "- a\n      :::\t\n",
+      "refusedLine": null
+    },
+    {
+      "case": "a paragraph: `:::` then two spaces on a middle line, four columns past the prefixes",
+      "markdown": "a\n    :::  \nc\n",
+      "refusedLine": 3
+    },
+    {
+      "case": "a paragraph: `:::` then a tab on a middle line, four columns past the prefixes",
+      "markdown": "a\n    :::\t\nc\n",
+      "refusedLine": 3
+    },
+    {
+      "case": "a list item: `:::` then two spaces on a middle line, four columns past the item's content",
+      "markdown": "- a\n      :::  \n  c\n",
+      "refusedLine": 3
+    },
+    {
+      "case": "a list item: `:::` then a tab on a middle line, four columns past the item's content",
+      "markdown": "- a\n      :::\t\n  c\n",
+      "refusedLine": 3
+    },
+    {
+      "case": "a paragraph: `:::` then two spaces on its last line, three columns past the prefixes",
+      "markdown": "a\n   :::  \n",
+      "refusedLine": 2
+    },
+    {
+      "case": "a paragraph: `:::` then a tab on its last line, three columns past the prefixes",
+      "markdown": "a\n   :::\t\n",
+      "refusedLine": 2
+    },
+    {
+      "case": "a list item: `:::` then two spaces on its last line, three columns past the item's content",
+      "markdown": "- a\n     :::  \n",
+      "refusedLine": 2
+    },
+    {
+      "case": "a list item: `:::` then a tab on its last line, three columns past the item's content",
+      "markdown": "- a\n     :::\t\n",
+      "refusedLine": 2
+    }
+  ],
+  "namedLines": [
+    {
+      "case": "a task item in a quote, checkbox on its own line: `::x`, then `:0{x}`",
+      "markdown": "> - [ ]\n>   ::x\n>   :0{x}\n",
+      "line": 2
+    },
+    {
+      "case": "a paragraph: `:::` then two spaces on a middle line, four columns past the prefixes",
+      "markdown": "a\n    :::  \nc\n",
+      "line": 2
+    },
+    {
+      "case": "a paragraph: `:::` then a tab on a middle line, four columns past the prefixes",
+      "markdown": "a\n    :::\t\nc\n",
+      "line": 2
+    },
+    {
+      "case": "a list item: `:::` then two spaces on a middle line, four columns past the item's content",
+      "markdown": "- a\n      :::  \n  c\n",
+      "line": 2
+    },
+    {
+      "case": "a list item: `:::` then a tab on a middle line, four columns past the item's content",
+      "markdown": "- a\n      :::\t\n  c\n",
+      "line": 2
+    },
+    {
+      "case": "a paragraph in a quote: `:0{x}`",
+      "markdown": "> a\n> :0{x}\n",
+      "line": 2
+    },
+    {
+      "case": "a paragraph in a quote: `:0{x}` on its third line",
+      "markdown": "> a\n> b\n> :0{x}\n",
+      "line": 3
+    },
+    {
+      "case": "a task item in a quote, checkbox on its own line: `:0{x}` on the paragraph's third line",
+      "markdown": "> - [ ]\n>   a\n>   :0{x}\n",
+      "line": 3
+    },
+    {
+      "case": "a typed opening continuing a paragraph",
+      "markdown": "a\n    :::a{x=1}\n",
+      "line": 2
     }
   ]
 }
