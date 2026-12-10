@@ -868,6 +868,58 @@ func TestStartedDependentsReceiveEachHeadOnceAcrossReplayAndRestart(t *testing.T
 	}
 }
 
+// A pass by a step between two implementation steps of a task, read at the head the task's last
+// step then passed at, reaches each started dependent of the task. Task a walks `implementer tester
+// implementer`, and d, an implementer that needs a, is at work on its own step. a's first implementer
+// passes at h1-a; its tester reads h1-a, pushes t1-a and passes a there; its second implementer
+// pushes nothing and passes at t1-a, so a passes its own steps with t1-a as its final head. The
+// tester's pass judged h1-a, an earlier head, and read t1-a, the final one: d's implementer is told
+// once that a passed attestation at head t1-a, and a later settle tells it nothing more.
+//
+// The fault it catches, with its one-site control and the line the test fails at: a pass told only
+// where it judged the task's final head (tellAttestedHeads's `a.SourceHead != task.PassedHead &&
+// a.ReadHead != task.PassedHead` reading `a.SourceHead != task.PassedHead`), under which d is never
+// told: "once a passed its own steps, d's implementer was told 0 times that a passed attestation at
+// head t1-a, want once: ...".
+func TestAMidStepsPassAtTheTasksFinalHeadReachesItsStartedDependents(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer", "tester", "implementer"}, agents: []claim.Agent{"implementer", "tester", "implementer-2"},
+			state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+	deliverStart(t, f.pool, f.issue.Key, "a", claim.RoleImplementer)
+	implementsAt(t, f, "implementer", "h1-a", "a-implemented")
+	deliverStart(t, f.pool, f.issue.Key, "a", claim.RoleTester)
+	mustTake(t, "a's tester passing a at t1-a, a commit of its own above h1-a",
+		applyFactsRaw(t, f.pool, f.engine)("a-tested", attestsAt(f, claim.RoleTester, "tester", "pass", "t1-a", "h1-a", "a-tested")))
+	deliverStart(t, f.pool, f.issue.Key, "a", claim.RoleImplementer)
+	implementsAt(t, f, "implementer-2", "t1-a", "a-implemented-again")
+	if a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]; a.State != record.TaskPassed || a.PassedHead != "t1-a" {
+		t.Fatalf("once a's second implementer passed at t1-a, a stands %+v: want it passed at t1-a", a)
+	}
+	if tested, _ := evidenceOf(f.evidence(), "a", "a", 2); tested.Verdict != "pass" || tested.SourceHead != "h1-a" || tested.ReadHead != "t1-a" {
+		t.Fatalf("a's tester's evidence is %+v: want its pass of a at h1-a, read at t1-a", tested)
+	}
+	toldOnce := func(when string) {
+		t.Helper()
+		messages := attestationMessages(t, f.pool, f.issue.Key)
+		told := 0
+		for _, message := range messages {
+			if message.Claim == agentClaim(t, f.issue.Key, "impl-d") && strings.Contains(message.Body, "passed attestation at head t1-a") {
+				told++
+			}
+		}
+		if told != 1 {
+			t.Fatalf("%s, d's implementer was told %d times that a passed attestation at head t1-a, want once: %+v", when, told, messages)
+		}
+	}
+	toldOnce("once a passed its own steps")
+	applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+		return f.engine.settleAttestations(ctx, tx, []string{f.issue.Key})
+	})
+	toldOnce("after a later settle")
+}
+
 func TestAnAttestationWaitKeepsTheHeadOfItsLastOwnStepPass(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,

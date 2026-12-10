@@ -2008,13 +2008,20 @@ func (e *Engine) tellInputHead(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return nil
 }
 
+// tellAttestedHeads tells each started dependent of an implementing task that passed its own steps
+// each head at which a step passed that task's final work (tellInputHead): a pass that judged the
+// task's final implementation head (PassedHead), or one whose read head is that final head. The
+// second is the pass of a step between two implementation steps of the task that read the head of
+// the one before it (readsEarlierHead) and pushed a commit of its own, at which the last
+// implementation step then passed with no commit of its own. tellInputHead's processed mark tells
+// each head once to each dependent.
 func (e *Engine) tellAttestedHeads(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, evidence []record.Attestation) error {
 	for _, task := range stored.Tasks {
 		if !stored.Implements(task.Task) || !task.State.StepsPassed() {
 			continue
 		}
 		for _, a := range evidence {
-			if a.Task != task.Task || a.SourceHead != task.PassedHead || a.Verdict != "pass" {
+			if a.Task != task.Task || a.SourceHead != task.PassedHead && a.ReadHead != task.PassedHead || a.Verdict != "pass" {
 				continue
 			}
 			if err := e.tellInputHead(ctx, tx, issue, stored, task.Task, task.PassedHead, "passed", a.ReadHead); err != nil {
