@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "bustest",
@@ -6,6 +6,7 @@ go_library(
         "bustest.go",
         "client.go",
         "narrow.go",
+        "provision.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/bus/bustest",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -15,6 +16,92 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/testnatsstream",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
+)
+
+go_test(
+    name = "bustest_test",
+    srcs = ["provision_test.go"],
+    deps = select({
+        "@rules_go//go/platform:aix": [
+            ":bustest",
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/testnats",
+            "@com_github_nats_io_nats_go//:nats_go",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:android": [
+            ":bustest",
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/testnats",
+            "@com_github_nats_io_nats_go//:nats_go",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:darwin": [
+            ":bustest",
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/testnats",
+            "@com_github_nats_io_nats_go//:nats_go",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:dragonfly": [
+            ":bustest",
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/testnats",
+            "@com_github_nats_io_nats_go//:nats_go",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:freebsd": [
+            ":bustest",
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/testnats",
+            "@com_github_nats_io_nats_go//:nats_go",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:illumos": [
+            ":bustest",
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/testnats",
+            "@com_github_nats_io_nats_go//:nats_go",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:ios": [
+            ":bustest",
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/testnats",
+            "@com_github_nats_io_nats_go//:nats_go",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:linux": [
+            ":bustest",
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/testnats",
+            "@com_github_nats_io_nats_go//:nats_go",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:netbsd": [
+            ":bustest",
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/testnats",
+            "@com_github_nats_io_nats_go//:nats_go",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:openbsd": [
+            ":bustest",
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/testnats",
+            "@com_github_nats_io_nats_go//:nats_go",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:solaris": [
+            ":bustest",
+            "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/testnats",
+            "@com_github_nats_io_nats_go//:nats_go",
+            "@com_github_stretchr_testify//require",
+        ],
+        "//conditions:default": [],
+    }),
 )

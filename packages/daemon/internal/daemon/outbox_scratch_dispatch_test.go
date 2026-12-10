@@ -27,6 +27,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -529,10 +530,9 @@ func startScratchDispatch(t *testing.T) (string, string) {
 }
 
 // startScratchDispatchWithNATS is startScratchDispatch with its events turned on: the same server,
-// publishing every issue event on natsURL, which is the NATS server the test holds
-// (testnats.URL). Dispatch reconciles the ENVOY_NOTIFICATIONS stream there on its first
-// connection, which it makes in the background once it starts, so the caller creates none — and
-// must take the NATS server before this call, since testnats.URL empties it of every stream.
+// publishing every issue event on natsURL. Take that server from testnats.URL first, since it
+// removes all streams; startScratchDispatchOn provisions ENVOY_NOTIFICATIONS before it boots
+// Dispatch.
 func startScratchDispatchWithNATS(t *testing.T, natsURL string) (string, string) {
 	t.Helper()
 	if natsURL == "" {
@@ -641,6 +641,11 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 	if err := os.MkdirAll(d.home, 0o700); err != nil {
 		t.Fatalf("create scratch Dispatch home: %v", err)
 	}
+	if d.natsURL != "" {
+		if _, err := testnatsstream.Provision([]string{d.natsURL}, testnatsstream.Settings{Environment: environLookup(d.env)}); err != nil {
+			t.Fatalf("provision scratch Dispatch's bus: %v", err)
+		}
+	}
 	t.Cleanup(func() { d.stop() })
 	d.start()
 	return d
@@ -690,10 +695,7 @@ func (d *scratchDispatch) start() {
 			command.Env = append(command.Env, entry)
 		}
 	}
-	// The bus is the one difference between the two forms, startScratchDispatch and
-	// startScratchDispatchWithNATS: NATS off, or the test's own server, whose ENVOY_NOTIFICATIONS
-	// stream Dispatch reconciles on its first connection there, which it makes in the background,
-	// so start can return before it.
+	// Run with NATS off, or use the test's bus that startScratchDispatchOn already provisioned.
 	bus := "DISPATCH_NATS_DISABLED=1"
 	if d.natsURL != "" {
 		bus = "NATS_URLS=" + d.natsURL

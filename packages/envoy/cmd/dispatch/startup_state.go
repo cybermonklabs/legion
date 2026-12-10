@@ -52,6 +52,7 @@ type startupState struct {
 	cancel context.CancelFunc
 
 	natsClient     *bus.Client
+	presence       *streamPresence
 	agentStream    agentstream.Source
 	agentPublisher api.AgentPublisher
 

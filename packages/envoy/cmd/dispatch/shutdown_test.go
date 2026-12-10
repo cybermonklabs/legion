@@ -34,6 +34,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -56,6 +57,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/envoy/testpool"
 )
 
@@ -890,7 +892,8 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 		t.Fatalf("seed the delivery settings: %v", err)
 	}
 	_, natsURL := testnats.Start(t)
-	publisher, err := bus.ConnectOwningStream([]string{natsURL})
+	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
+	publisher, err := bus.Connect([]string{natsURL})
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -1044,8 +1047,8 @@ func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	_, natsURL := testnats.Start(t)
-	// The publisher owns the stream, as the server's does, so the intakes bind their durables.
-	publisher, err := bus.ConnectOwningStream([]string{natsURL})
+	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
+	publisher, err := bus.Connect([]string{natsURL})
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -1886,6 +1889,10 @@ type dispatchOptions struct {
 	// sets DISPATCH_NATS_DISABLED=1 instead, which is what every test but the multiprocess
 	// ones wants: they have no NATS to reach.
 	NATSURL string
+	// SkipProvision skips the harness's call to bustest.ProvisionStream.
+	SkipProvision bool
+	// BindPort makes Dispatch bind this port itself instead of inheriting a listening socket.
+	BindPort int
 	// SigningKey is DISPATCH_SIGNING_KEY, the HMAC key session cookies are signed with. Empty
 	// leaves it unset, so the process writes one of its own into its data dir.
 	SigningKey string
@@ -1929,6 +1936,7 @@ func startDispatchProcessWithSettleDelay(t *testing.T, databaseURL string, settl
 // caller's environment, and a loopback port the kernel chose and the test holds from that moment,
 // which the process inherits as DISPATCH_LISTEN_FD and serves on, so no other program can take the
 // port before it serves. DISPATCH_PORT names the same port, which Dispatch checks against the socket.
+// BindPort instead lets a test prove the process never tries to bind.
 // A process whose Env names ENVOY_URL and neither of Dispatch's identity settings presents an
 // identity of its own at that listener, as a deployment does: without one Dispatch refuses every
 // send (envoy.ErrNoListenerIdentity). Its ENVOY_ACCOUNT_TOKEN_FILE holds any token, since the
@@ -1958,7 +1966,12 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		webDist = home
 	}
 	cmd := exec.Command(binary)
-	held := cmdtest.HoldPort(t)
+	port := options.BindPort
+	var held *cmdtest.HeldPort
+	if port == 0 {
+		held = cmdtest.HoldPort(t)
+		port = held.Port
+	}
 	cmd.Dir = home
 	environment := map[string]string{
 		"HOME":                             home,
@@ -1969,7 +1982,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
 		"DISPATCH_LISTEN_HOST":             "127.0.0.1",
-		"DISPATCH_PORT":                    strconv.Itoa(held.Port),
+		"DISPATCH_PORT":                    strconv.Itoa(port),
 		"DISPATCH_WEB_DIST":                webDist,
 		"DISPATCH_TEST_HOOKS":              "1",
 		// Both thresholds, so the stall warning arrives and repeats inside a test's patience
@@ -1981,6 +1994,9 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		environment["DISPATCH_NATS_DISABLED"] = "1"
 	} else {
 		environment["NATS_URLS"] = options.NATSURL
+		if !options.SkipProvision {
+			bustest.ProvisionStream(t, []string{options.NATSURL}, testnatsstream.Settings{})
+		}
 	}
 	if options.SigningKey != "" {
 		environment["DISPATCH_SIGNING_KEY"] = options.SigningKey
@@ -2004,7 +2020,9 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	for name, value := range environment {
 		cmd.Env = append(cmd.Env, name+"="+value)
 	}
-	held.Pass(cmd, "DISPATCH_LISTEN_FD")
+	if held != nil {
+		held.Pass(cmd, "DISPATCH_LISTEN_FD")
+	}
 	// Sorted, so a failure's process listing and a test's own log read the same whichever run
 	// printed them: Go's map iteration order is not.
 	slices.Sort(cmd.Env)
@@ -2018,7 +2036,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	return &dispatchProcess{Process: cmdtest.StartThen(t, "Dispatch", cmd, func() {
 		releaseConnections()
 		releaseSlot()
-	}), port: held.Port, database: config.Database, databaseURL: databaseURL, budget: budget}
+	}), port: port, database: config.Database, databaseURL: databaseURL, budget: budget}
 }
 
 func (p *dispatchProcess) url(path string) string {

@@ -32,6 +32,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -39,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // ───── the pair ─────────────────────────────────────────────────────────────
@@ -49,7 +51,9 @@ import (
 // server's own listings (/connz, dispatchPair.natsServer).
 func multiprocessNATS(t *testing.T) (*testnats.Server, string) {
 	t.Helper()
-	return testnats.Start(t)
+	server, url := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	return server, url
 }
 
 // multiprocessSigningKey is the one DISPATCH_SIGNING_KEY every process of a pair carries: a

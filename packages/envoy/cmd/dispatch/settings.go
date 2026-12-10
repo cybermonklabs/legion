@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/url"
 	"os"
 	"regexp"
@@ -110,6 +111,13 @@ var removedSettings = []struct{ Name, Replacement string }{
 	{"DISPATCH_DEFAULT_PROJECT", "an import names its project in the create's `project`"},
 }
 
+// retiredSettings are no longer read, but an older deployment may still set them when a
+// new binary starts. Warn without refusing so the configuration and the image can change
+// independently.
+var retiredSettings = []struct{ Name, Replacement string }{
+	{"ENVOY_STREAM_MAX_BYTES", "the stream's byte limit is the listener's setting"},
+}
+
 // noSharedBrokerBearer is why the secrets broker's shared bearer and its file are gone: the
 // broker (BROKER_UI_TOKEN removed with it) now identifies Dispatch by Dispatch's own projected
 // Kubernetes ServiceAccount token, which DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE names.
@@ -126,13 +134,21 @@ func refuseRemovedSettings(env settingValues) error {
 	return nil
 }
 
+func warnRetiredSettings(env settingValues) {
+	for _, retired := range retiredSettings {
+		if _, set := env.lookup(retired.Name); set {
+			slog.Warn(retired.Name + " is no longer read by Dispatch: " + retired.Replacement)
+		}
+	}
+}
+
 // fileVariable is the _FILE form of a setting that has one.
 func (s setting) fileVariable() string {
 	return s.Name + "_FILE"
 }
 
 // settingValues is the environment as the table read it: each row's variable, the _FILE form of a
-// row that has one, and each removed setting, with whether it was set.
+// row that has one, and each removed or retired setting, with whether it was set.
 type settingValues map[string]settingValue
 
 type settingValue struct {
@@ -140,10 +156,10 @@ type settingValue struct {
 	set   bool
 }
 
-// readSettings looks up every variable the table lists, and every removed setting, once.
+// readSettings looks up every variable the table lists, including removed and retired settings, once.
 func readSettings(lookup func(string) (string, bool)) settingValues {
 	rows := settings()
-	values := make(settingValues, len(rows)+len(removedSettings))
+	values := make(settingValues, len(rows)+len(removedSettings)+len(retiredSettings))
 	read := func(name string) {
 		value, set := lookup(name)
 		values[name] = settingValue{value: value, set: set}
@@ -157,6 +173,9 @@ func readSettings(lookup func(string) (string, bool)) settingValues {
 	for _, removed := range removedSettings {
 		read(removed.Name)
 	}
+	for _, retired := range retiredSettings {
+		read(retired.Name)
+	}
 	return values
 }
 
@@ -166,9 +185,9 @@ func processSettings() settingValues {
 	return readSettings(os.LookupEnv)
 }
 
-// lookup answers as os.LookupEnv does, for a variable the table lists or a removed setting. Any
-// other name panics: a reader of a variable missing from the table is a bug the settings tests
-// catch, never a value.
+// lookup answers as os.LookupEnv does for a variable the table lists, including removed and
+// retired settings. Any other name panics: a reader of a variable missing from the table is a bug
+// the settings tests catch, never a value.
 func (values settingValues) lookup(name string) (string, bool) {
 	value, ok := values[name]
 	if !ok {

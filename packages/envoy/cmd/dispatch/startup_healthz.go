@@ -18,6 +18,20 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
+// notificationStreamName is the stream the server reads and names: the start check and the
+// presence watcher log it (stream_presence.go), registerStreamMetric labels its sample with it,
+// and healthzHandler reports it in missing_streams. startup_healthz.go names it because its
+// import of internal/bus is one that .golangci-boundaries.yml excludes, and stream_presence.go
+// imports no internal/bus.
+const notificationStreamName = bus.Stream
+
+// natsHealth is the connection and notification stream presence reported by /healthz.
+// Both are nil when NATS is disabled.
+type natsHealth struct {
+	client   *bus.Client
+	presence *streamPresence
+}
+
 // dispatchHandler mounts the three probes the process serves - /healthz, /livez and /metrics -
 // above every dashboard and API route, so each is answered whatever the router is doing. Go's
 // ServeMux prefers the longer pattern, so "GET /healthz", "GET /livez" and "GET /metrics" win
@@ -29,12 +43,12 @@ import (
 //
 // The handler it returns is the server's root handler, so refuseContentSniffing around it holds
 // every answer the process writes.
-func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
+func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
 	issuers issuers, reads *gitHubReads) http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("GET /healthz", healthzHandler(database, natsClient, publisher, fileStore, commit, announcer,
+	mux.Handle("GET /healthz", healthzHandler(database, nats, publisher, fileStore, commit, announcer,
 		// kept for one release: decisions-step
 		decisions,
 		issuers, reads))
@@ -42,6 +56,26 @@ func dispatchHandler(handler http.Handler, registry *metrics.Registry, database 
 	mux.Handle("GET /metrics", registry.Handler())
 	mux.Handle("/", handler)
 	return refuseContentSniffing(routes.ServiceDescLink(mux))
+}
+
+// registerStreamMetric publishes a sample only when a read determined presence. With NATS
+// disabled, the metric family itself is absent.
+func registerStreamMetric(registry *metrics.Registry, presence *streamPresence) {
+	if presence == nil {
+		return
+	}
+	labels := [][2]string{{"stream", notificationStreamName}}
+	samples := []metrics.GaugeSample{{Labels: labels}, {Labels: labels, Value: 1}}
+	registry.NewGaugeSetFunc("envoy_dispatch_nats_stream_missing", "Whether the last read found the NATS stream missing", func() []metrics.GaugeSample {
+		switch presence.state() {
+		case streamPresent:
+			return samples[:1]
+		case streamMissing:
+			return samples[1:]
+		default:
+			return nil
+		}
+	})
 }
 
 // refuseContentSniffing writes `X-Content-Type-Options: nosniff` on every answer, before the
@@ -178,6 +212,11 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 // when no packet comes back to say so (bus.WithSilentCutDetection), so the field follows the bus
 // that closely. A check that needs the bus asserts `nats: true` itself, as the e2e scripts do.
 //
+// `missing_streams` is [] when the last accepted read found the notification stream,
+// ["ENVOY_NOTIFICATIONS"] when it found the stream missing, and null when presence is unknown
+// or NATS is disabled. It reads this process's cached answer, adds no bus request, and never
+// decides `ok` or the status.
+//
 // Where a file store is configured, `files` reports whether its bucket answered, and likewise
 // never decides `ok`: a bucket outage, a slow HeadBucket or a grant someone changed would
 // otherwise take documents, asks and comments down with the files. A deploy check that wants the
@@ -236,7 +275,7 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 // has counted - the boot's pass counts nothing (docs.DecisionStep.Boot), and
 // DISPATCH_TEST_HOLD_DECISIONS_STEP holds the tick for as long as it is set - and it is read from
 // the step, so the probe adds no statement to the database. It never decides `ok`.
-func healthzHandler(database *store.Store, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
+func healthzHandler(database *store.Store, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
 	issuers issuers, reads *gitHubReads) http.HandlerFunc {
@@ -244,6 +283,7 @@ func healthzHandler(database *store.Store, natsClient *bus.Client, publisher *ou
 	if commit != "" {
 		reportedCommit = &commit
 	}
+	notificationStream := []string{notificationStreamName}
 	return func(w http.ResponseWriter, req *http.Request) {
 		var filesOK *bool
 		filesProbed := make(chan struct{})
@@ -276,8 +316,8 @@ func healthzHandler(database *store.Store, natsClient *bus.Client, publisher *ou
 			}
 		}
 		var natsOK *bool
-		if natsClient != nil {
-			connected := natsClient.Connected()
+		if nats.client != nil {
+			connected := nats.client.Connected()
 			natsOK = &connected
 		}
 		var signInOK, serviceTokensOK *bool
@@ -295,12 +335,20 @@ func healthzHandler(database *store.Store, natsClient *bus.Client, publisher *ou
 		if !ok {
 			status = http.StatusServiceUnavailable
 		}
+		var missingStreams []string
+		switch nats.presence.state() {
+		case streamPresent:
+			missingStreams = []string{}
+		case streamMissing:
+			missingStreams = notificationStream
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(struct {
 			OK              bool               `json:"ok"`
 			DB              bool               `json:"db"`
 			NATS            *bool              `json:"nats"`
+			MissingStreams  []string           `json:"missing_streams"`
 			Files           *bool              `json:"files"`
 			SignIn          *bool              `json:"signin"`
 			ServiceTokens   *bool              `json:"service_tokens"`
@@ -313,7 +361,7 @@ func healthzHandler(database *store.Store, natsClient *bus.Client, publisher *ou
 			// kept for one release: decisions-step
 			DecisionsStepOwed *int64 `json:"decisions_step_owed,omitempty"`
 		}{
-			OK: ok, DB: databaseOK, NATS: natsOK, Files: filesOK, SignIn: signInOK, ServiceTokens: serviceTokensOK,
+			OK: ok, DB: databaseOK, NATS: natsOK, MissingStreams: missingStreams, Files: filesOK, SignIn: signInOK, ServiceTokens: serviceTokensOK,
 			GitHub: reads.member(), Commit: reportedCommit, FleetCommit: announcer.FleetCommit(), SchemaVersion: schemaVersion,
 			OutboxPublisher: publisher.Publishing(), IdempotencyKeys: true,
 			// kept for one release: decisions-step

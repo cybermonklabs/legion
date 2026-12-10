@@ -19,9 +19,9 @@ _PACK_DATA = _PACKAGE + [
     "//skills:tree",
 ]
 
-# What the tests read outside the package: the pack's inputs, the
-# test helpers of pi-shared and envoy-client, contracts' fixtures, the script the prepack test
-# packs with, and the daemon's prompts.
+# Inputs shared by the package's tests and typecheck: the pack's inputs, the test helpers of
+# pi-shared and envoy-client, contracts' fixtures, the script the prepack test packs with, and
+# the daemon's prompts.
 _TEST_DATA = _PACK_DATA + [
     "//packages/contracts:reads_pi_envoy",
     "//packages/daemon/internal/prompts:markdown",
@@ -39,12 +39,15 @@ _TEST_DATA = _PACK_DATA + [
 # does. @legion/envoy-client/test/route-answers, which envoy.test.ts and the stand-ins import,
 # reads packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall
 # assembles from the committed entries, so the copy assembles it first (GEN_API).
+# The retention regression runs the real role takeover preflight, which reads channel_server.
 bun_test(
     name = "bun_test",
     timeout = "long",
     srcs = glob(["**/*.test.ts"]),
     before = GEN_API,
-    data = _TEST_DATA,
+    data = _TEST_DATA + [
+        "//packages/claude-envoy:channel_server",
+    ],
     env = {"LEGION_E2E": "1"},
     tags = [
         "no-sandbox",
