@@ -326,6 +326,9 @@ func (b *Bot) treeIntentRun(ctx context.Context, c TreeCheck) (StagingRun, bool,
 			}
 		}
 	}
+	// A candidate has no cancellation authority until its conditional binding succeeds.
+	// A terminal start failure has decided there is no canonical run, so all later runs are extras.
+	canCancel := c.CIRun != 0 || c.State == TreeDone
 	var canonical StagingRun
 	found := false
 	for _, run := range runs {
@@ -333,7 +336,7 @@ func (b *Bot) treeIntentRun(ctx context.Context, c TreeCheck) (StagingRun, bool,
 			canonical, found = run, true
 			continue
 		}
-		if !run.Completed {
+		if canCancel && !run.Completed {
 			if err := b.Writes.CancelCI(ctx, c.Repo, run.ID); err != nil {
 				return StagingRun{}, false, err
 			}

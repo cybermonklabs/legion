@@ -340,3 +340,51 @@ func TestMergeBotGroupCheckRecordedGroupTimeBoundsReconciliationWithoutAQueueRea
 		})
 	}
 }
+
+type staleIntentReads struct {
+	mergebot.GitHubReads
+	started, release chan struct{}
+	first            bool
+}
+
+func (g *staleIntentReads) IntentRuns(ctx context.Context, repo, sha, intent string) ([]mergebot.StagingRun, error) {
+	if !g.first {
+		g.first = true
+		close(g.started)
+		<-g.release
+		return []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 100}}, {GroupRun: mergebot.GroupRun{ID: 200}}}, nil
+	}
+	return g.GitHubReads.IntentRuns(ctx, repo, sha, intent)
+}
+
+func TestMergeBotGroupCheckStalePodCannotCancelStoredCanonicalRun(t *testing.T) {
+	t.Run("control_later_visible_earlier_run_is_extra", TestMergeBotGroupCheckDuplicateCIRunsNeverChangeTheCanonicalResult)
+	t.Run("stale_first_follow_loses_to_stored_binding", func(t *testing.T) {
+		h := newTreeHarness(t)
+		h.w.visible = false
+		h.group(treeQueue())
+		h.step()
+		h.gh.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 200}}}
+		h.gh.jobsByRun[200] = []mergebot.RunJob{{Name: "ci-ok (dispatch)", Status: "completed", Conclusion: "cancelled"}}
+		barrier := &staleIntentReads{GitHubReads: h.gh, started: make(chan struct{}), release: make(chan struct{})}
+		stale := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, Store: h.st, GitHub: barrier, Writes: h.w}
+		done := make(chan struct{})
+		go func() { defer close(done); stale.TreeStepForTest(t.Context(), treeRepo) }()
+		<-barrier.started
+		h.step()
+		before := h.row()
+		close(barrier.release)
+		<-done
+		if before.CIRun != 200 {
+			t.Fatalf("control failed to bind run 200: %+v", before)
+		}
+		for _, id := range h.w.cancels {
+			if id == 200 {
+				t.Fatalf("stale pod cancelled stored canonical run 200: cancellations=%v after=%+v", h.w.cancels, h.row())
+			}
+		}
+		if after := h.row(); after.CIRun != 200 || after.Conclusion == "cancelled" {
+			t.Fatalf("stale pod changed the canonical result: %+v", after)
+		}
+	})
+}
