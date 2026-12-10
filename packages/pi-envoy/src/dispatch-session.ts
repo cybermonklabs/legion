@@ -3,8 +3,9 @@
 // (`extensions/askgate/askgate.ts`). The configuration is resolved at each call, so a Dispatch that
 // moved — a new `dispatch.serverUrl` in the session's envoy.json, or a checkout's own
 // `.envoy/envoy.json` under the directory a gated command runs in — takes effect without a reload.
+import { dispatchServerUrls } from "@legion/envoy-client/dispatch-commands/check";
+import { linkBaseOf } from "@legion/envoy-client/dispatch-commands/links";
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config";
-import { dispatchServerUrls, linkBaseOf } from "@legion/envoy-client/dispatch-execute";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import {
   type SessionConfigFile,

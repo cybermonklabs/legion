@@ -18,12 +18,14 @@ import {
   OPEN_BLOCK_ASK_THE_HUMAN,
   OPEN_BLOCK_SETTLES,
   OPEN_BLOCK_WAIVED,
-  parseDispatchRef,
   refuseOpenDecisionBlocks,
+} from "@legion/envoy-client/dispatch-commands/decision-blocks";
+import {
   resolveIssueDocument,
   resolveIssueDocumentId,
-} from "@legion/envoy-client/dispatch-execute";
+} from "@legion/envoy-client/dispatch-commands/document-targets";
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http";
+import { parseDispatchRef } from "@legion/envoy-client/dispatch-owner";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   type DaemonRestartRetry,
