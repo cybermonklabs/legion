@@ -307,7 +307,8 @@ it while it ran the daemon's Go suite and does not now), go-docs (docs, and the 
 of docs-pages.yaml, which saves it), go-envoy (envoy-e2e-local, envoy-session-stall and
 envoy-refill, which build the same listener and natsd, listener-server-change and
 envoy-go-build, which build the listener, and envoy-go-checks, whose script tests run under the
-setup they had in envoy-go-build's job), go-envoy-test (envoy-go, whose Bazel tests start host go
+setup they had in envoy-go-build's job, whose readme-guard job builds the Dispatch server
+twice), go-envoy-test (envoy-go, whose Bazel tests start host go
 builds, the multiprocess
 and visual jobs of dispatch-browser.yaml, which build the Dispatch server with cgo on out of
 that same set, the two jobs of ci-job-dispatch-two-builds.yaml,
@@ -811,7 +812,7 @@ it.
 Every step that checks a merge group's change reads this one commit, which
 edited-migrations-base.sh finds: the changes job's plan, and through it the workflow rule,
 bazel/affected.sh's diff and the answer,
-envoy-go-build's edited-migrations check, README guard and the pmdoc differential that takes its base,
+envoy-go-build's edited-migrations check and the pmdoc differential that takes its base, the README guard of its readme-guard job,
 text-checks' step "Point origin/main at the commit this run's tree lands onto", the lint job's
 daemon API contract check and its ShellCheck step, which both read the commit the job's step
 "Find main's commit under this merge group" found once, the tool-fallback job's checkout of the
@@ -2808,19 +2809,28 @@ The docs build reads Dispatch through `//docs/site:commands_go_srcs` and every E
 Gazelle and `bazel/tree-aggregates.sh` add new packages to these aggregates.
 No selector or limit-owner list needs an edit.
 
-### Why envoy-go-build guards the Dispatch server README
+### Why a job of its own guards the Dispatch server README
 
 The Dispatch server README links to the generated settings and API references instead of copying their lists.
 The guard refuses a README edit when the same change adds a setting, an API route, a test hook, or a path outside the route table.
 Otherwise, README edits are allowed.
 
-The guard uses the same base commit as the migration check.
+The guard runs in `readme-guard`, the second job of `.github/workflows/ci-job-envoy-go-build.yaml`, on a runner of its own.
+When the README changed it builds the base and the head servers with the host Go: 206 s to 472 s, and up to 658 s of CPU, which beside envoy-go-build's Bazel tests and darwin vet took their cores until that job no longer fit its 15-minute limit.
+It is not a job of ci.yaml: ci.yaml calls 45 reusable workflows, the most it may (#two-jobs-that-call-one-file), and its size is near check-workflow-files.sh's limit, so the guard's job is a second job of the file its caller already calls.
+It runs whenever envoy-go-build runs, and envoy-go-build's step target holds the whole envoy tree, so most envoy changes start it.
+Its first steps check out the tree, write the base and read whether the change edits the README, the guard's own first test; where it does not, the job ends there, before setup-go and the cache restore.
+A failure of the job fails the envoy-go-build job of ci.yaml, so ci-ok fails with it, and its last step reports ci-ok for envoy-go-build as the first job's does.
+
+The guard uses the same base commit as the migration check (`.github/scripts/edited-migrations-base.sh`).
 If the README is unchanged, the guard exits without building either server.
 If the README changed, it builds the base and current servers and compares the identities their commands print, not their descriptions or source files.
 The base is built in a separate Git worktree, not from the head's Bazel graph.
+A build without `-trimpath` keys each package's cache entry on its directory, so the base's build compiles again each envoy package the server imports: 135 of its 137, after a head build the cache held whole (measured in an issue pod).
+Building both sides with `-trimpath` would let the base reuse the head's packages, but the go-envoy entry the job restores holds builds without it, so the head's build would then compile the whole closure of the server, 982 packages; the builds stay without it.
 If the base server has no `mounted-paths` command, the guard reports that it compared only settings and API routes.
 
-The job's primary Bazel unit runs `//packages/envoy/cmd/dispatch-readme-guard:dispatch-readme-guard_test`.
+The first job's unit runs `//packages/envoy/cmd/dispatch-readme-guard:dispatch-readme-guard_test`, which a change to the README reaches through its data.
 `.github/go-legs.yaml` lists that package under `elsewhere: envoy-go-build`, so the native Envoy unit legs do not run it again.
 Its data declares its own fixtures and `//packages/envoy/cmd/dispatch:README.md`.
 The guard tests use `testcheckout` for Git access to the real checkout and run outside the sandbox, while their scratch repositories remain separate.

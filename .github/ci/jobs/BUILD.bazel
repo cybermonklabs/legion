@@ -785,7 +785,7 @@ job_steps_test(
 # .github/actions, .github/scripts and scripts (spec-check/guard.go, ciDirs). The walk does not
 # reach those directories or OpenAPI entries, so they are named here.
 # The full Envoy tree below holds the declarations that the link gate reads and the Go closure of
-# the commands the README guard builds, so an unlinked operating_limits.go selects the job.
+# the server the README guard's job builds, so an unlinked operating_limits.go selects the job.
 job_steps_test(
     name = "envoy-go-build_steps",
     data = [
