@@ -2097,8 +2097,8 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           'scripts/e2e/approved-version-news.sh:411: "${BASH_REMATCH[1]}": an expansion whose variable this reader cannot name',
           'scripts/e2e/approved-version-news.sh:414: "${BASH_REMATCH[2]}": an expansion whose variable this reader cannot name',
           'scripts/e2e/dispatch-live-stop.sh:398: "${!2}": an expansion whose variable this reader cannot name',
-          'scripts/e2e/lib/live-daemon-proof.sh:116: "${BASH_REMATCH[1]}": an expansion whose variable this reader cannot name',
-          'scripts/e2e/lib/live-daemon-proof.sh:116: "${BASH_REMATCH[2]}": an expansion whose variable this reader cannot name',
+          'scripts/e2e/lib/live-daemon-proof.sh:119: "${BASH_REMATCH[1]}": an expansion whose variable this reader cannot name',
+          'scripts/e2e/lib/live-daemon-proof.sh:119: "${BASH_REMATCH[2]}": an expansion whose variable this reader cannot name',
           ...[142, 98].map(
             (line) =>
               "scripts/e2e/lib/loopback-dsn.sh:" +
