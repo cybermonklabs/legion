@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -207,7 +208,11 @@ func seedDryRunDocument(t *testing.T, database *store.Store, service *docs.Servi
 			defer ledger.Discard()
 			var indexed graphstore.Uncaused
 			if index == 0 {
-				written, err := service.SeedText(joined, id, markdown, alice)
+				prepared, err := docs.PrepareSeed(markdown, text.Origins{})
+				if err != nil {
+					return err
+				}
+				written, err := service.SeedText(joined, id, prepared, alice)
 				if err != nil {
 					return err
 				}
