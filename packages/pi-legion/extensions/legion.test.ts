@@ -10161,8 +10161,8 @@ describe("the stall watch the plugin's entry arms", () => {
  * The inventory of what this plugin gives a Legion session: every tool, slash command, notice
  * renderer and event handler `legion.ts` registers with Oh My Pi, in a pane that binds the Envoy
  * entry beside it as a Legion pane does, and every skill its package stages. The `legion` tool is
- * registered only once a claimed pane's `session_start` boots its claim, or a controller's runs,
- * so each row drives one of those paths before it reads the inventory.
+ * registered by a Legion session's `session_start`, or by `/legion-claim-controller` in a
+ * hand-started session. Each row drives its startup and claim path before reading the inventory.
  */
 describe("the Legion plugin's inventory", () => {
   // `stageSkills` stages into `tmpdir()` and leaves the removal to its caller: this describe's own
@@ -10170,7 +10170,7 @@ describe("the Legion plugin's inventory", () => {
   // made there.
   temporaryTmpdir("legion-inventory");
 
-  /** The skill directories the package stages, staged once for both rows. */
+  /** The skill directories the package stages, staged once for all rows. */
   let skills: readonly string[] = [];
   // Registered below `temporaryTmpdir`, so it stages into this describe's TMPDIR.
   beforeAll(() => {
@@ -10220,7 +10220,7 @@ describe("the Legion plugin's inventory", () => {
 
   // What this plugin registers and stages today, each name once per registration and each event
   // with the number of handlers it gets. A change that drops a tool, command, renderer, event
-  // handler or staged skill, or registers one twice, fails both rows below; one that adds one
+  // handler or staged skill, or registers one twice, fails every row below; one that adds one
   // adds it here.
   const LEGION_INVENTORY = {
     tools: ["legion"],
@@ -10271,6 +10271,25 @@ describe("the Legion plugin's inventory", () => {
     const sessionId = "ses_inventory_controller";
     const { pane: controller, calls } = await recordedPane(() => launchedController({ sessionId }));
     await startOperatorController(controller, controller.context(sessionId));
+
+    expect(inventory(calls, skills)).toEqual(LEGION_INVENTORY);
+  });
+
+  test("a controller pane claimed by /legion-claim-controller registers every tool, command, renderer and event handler of the inventory, and the package stages every skill of it", async () => {
+    const sessionId = "ses_inventory_claimed_controller";
+    const { pane: controller, calls } = await recordedPane(() => launchedController({ sessionId }));
+    // A hand-started takeover keeps the controller capability, but has no launch markers.
+    delete process.env.LEGION_CONTROLLER;
+    delete process.env.LEGION_ROLE;
+    delete process.env.LEGION_CONTROLLER_START_MESSAGE;
+    const context = controller.context(sessionId);
+    await controller.handlers.get("session_start")?.({}, context);
+    expect(calls.tools).not.toContain("legion");
+    const claimCommand = controller.commands.find(
+      (command) => command.name === "legion-claim-controller"
+    );
+    if (claimCommand === undefined) throw new Error("controller claim command was not registered");
+    await claimCommand.handler("", commandContext(context));
 
     expect(inventory(calls, skills)).toEqual(LEGION_INVENTORY);
   });
