@@ -100,6 +100,7 @@ go_test(
         "run_test.go",
         "runs_test.go",
         "sessions_test.go",
+        "spike_check_test.go",
         "spike_observer_test.go",
         "storage_test.go",
         "workload_test.go",
@@ -116,7 +117,10 @@ go_test(
         "//packages/envoy/scripts:files_fixtures_github_any",
     ],
     embed = [":envoyload"],
-    embedsrcs = ["spike/observe.py"],
+    embedsrcs = [
+        "spike/observe.py",
+        "spike/check.py",
+    ],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/ciphertest",
