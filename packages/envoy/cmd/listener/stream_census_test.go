@@ -1,0 +1,714 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/censusstate"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
+)
+
+// censusMessageOn is a stored message on subject as a census fetch hands it over, with no
+// header: an envelope whose topic is subject, whose source session is source and whose role mark
+// is role, empty for none.
+func censusMessageOn(t *testing.T, subject, source, role string) bus.CensusMessage {
+	t.Helper()
+	item := listenerTestEnvelope(subject, "census-"+subject)
+	item.SourceSession = source
+	item.Role = role
+	return censusRecordOn(subject, marshalListenerEnvelope(t, item))
+}
+
+// censusRecordOn is a stored message on subject whose body is data, with no header, as a census
+// fetch hands it over: a record of the listener's own lanes is no envelope.
+func censusRecordOn(subject string, data []byte) bus.CensusMessage {
+	return bus.CensusMessage{Sequence: 1, Subject: subject, StoredSize: len(subject) + len(data), Data: data}
+}
+
+// readCensusDurables reads the stream's consumer list as the census does
+// (bus.SessionConsumers.ListConsumers) and takes it into durables, failing a read that asks
+// whether a consumer is gone, which none of these rows leaves one to be. It answers the list.
+func readCensusDurables(t *testing.T, rig *knownSessionRig, durables *censusDurables) bus.ConsumerList {
+	t.Helper()
+	list, err := rig.consumers.ListConsumers(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("read the stream's consumer list: %v", err)
+	}
+	durables.read(list, func(name string) bool {
+		t.Fatalf("the census asked whether %s is gone after a read that left out no durable it held", name)
+		return false
+	})
+	return list
+}
+
+// judgedCensus is the census's judgment of batch on d (judgeCensusBatch), failing a batch it
+// judges not ready.
+func judgedCensus(t *testing.T, d *listenerDeps, durables *censusDurables, batch ...bus.CensusMessage) []censusCount {
+	t.Helper()
+	counts, err := judgeCensusBatch(testwait.Context(t), d, durables, batch)
+	if err != nil {
+		t.Fatalf("the census judged a batch on %v not ready: %v", censusSubjects(batch), err)
+	}
+	return counts
+}
+
+// censusSubjects are the subjects of batch, for a failure message.
+func censusSubjects(batch []bus.CensusMessage) []string {
+	subjects := make([]string, len(batch))
+	for i, message := range batch {
+		subjects[i] = message.Subject
+	}
+	return subjects
+}
+
+// recordKnownSession writes sessionID's known-session record naming topics and waits until the
+// store holds it.
+func recordKnownSession(t *testing.T, rig *knownSessionRig, sessionID string, topics ...string) {
+	t.Helper()
+	if err := rig.known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: sessionID, Topics: topics}); err != nil {
+		t.Fatalf("write %s's known-session record naming %v: %v", sessionID, topics, err)
+	}
+	waitFor(t, "the known-session store to hold "+sessionID+"'s record", func() bool {
+		record, ok := rig.known.Get(sessionID)
+		return ok && !slices.ContainsFunc(topics, func(topic string) bool { return !slices.Contains(record.Topics, topic) })
+	})
+}
+
+// The census counts each stored message's distinct eligible recipients by kind, from the
+// listener's own copies over a real server, by the rules of docs/architecture.md's "Recipients of
+// a stored message".
+//
+// Sessions: each row of the one judgment of a stored topic that the publish route's count and the
+// filter built from a stored row share (judgedTopicRows), in both stores, with its premises
+// checked as that test checks them, counts what the publish route's count counts: each kind of
+// topic the judgment drops counts no session, the lane of a held controller role and a team topic
+// one. A narrowed stream's rows are left out: a stream that does not capture the subject stores no
+// message for the census to read. A message on a session's own agent subject, in either form,
+// counts that session though its topics leave the inbox out, from its known-session record or its
+// interest row alone, where the publish route's count, which follows topics, counts none; a
+// subject id with neither counts no session, and the envelope's source session is never one.
+//
+// Roles: a role forward, a message on a session's agent subject marked for a role, counts its role
+// and not that session; a kept copy on a role's lane, default or timed, counts its role; a drain
+// cursor, an expiry notice, a resume record and a takeover record count no session and no role.
+//
+// Service durables: each durable of the census's last read of the consumer list whose filter takes
+// the subject, or that has none, the listener's own lanes included, and never a session consumer,
+// a passed-over counter, an ephemeral consumer or the census itself. A durable a later read names
+// missing or offline keeps its entry, and one a read leaves out keeps it until the server answers
+// that it holds no such consumer.
+func TestTheCensusCountsRecipientsByKind(t *testing.T) {
+	t.Parallel()
+	t.Run("the stored-topic judgment's rows", func(t *testing.T) {
+		for _, row := range judgedTopicRows() {
+			if row.narrowed {
+				continue
+			}
+			for _, store := range judgedTopicStores {
+				t.Run(row.name+", in its "+store, func(t *testing.T) {
+					rig, _ := newJudgedTopicRig(t, row, store)
+					filter := requireJudgedTopicPremises(t, rig, row)
+					durables := &censusDurables{}
+					readCensusDurables(t, rig, durables)
+					count := judgedCensus(t, rig.deps, durables, censusMessageOn(t, row.subject, lostLaneSender, ""))[0]
+					published, _ := recipientCounts(t.Context(), rig.deps, row.subject, lostLaneSender, true)
+					if count.sessions != row.want || count.roles != 0 || published == nil || *published != count.sessions {
+						t.Fatalf("the census counts %d sessions and %d roles for a message on %s with %s's %s naming %v, and the publish route %d; want %d sessions, no role and the publish route's count: the filter built from those topics is %v",
+							count.sessions, count.roles, row.subject, judgedTopicSession, store, row.topics, countOrNone(published), row.want, filter)
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("own agent subjects, senders, roles and the listener's records", func(t *testing.T) {
+		rig := newKnownSessionRig(t)
+		waitForRegistry(t, rig.harness.registry)
+		const (
+			recorded  = "ses_census_recorded"
+			rowOnly   = "ses_census_row_only"
+			unknown   = "ses_census_unknown"
+			follower  = "ses_census_follower"
+			sender    = "ses_census_sender"
+			elsewhere = "ses_census_elsewhere"
+			inbox     = "notifications.team.census-inbox"
+			team      = "notifications.team.census-sender"
+			keptRole  = "census-kept"
+			forwarded = "census-forwarded"
+		)
+		recordKnownSession(t, rig, recorded, inbox)
+		recordKnownSession(t, rig, follower, team)
+		recordKnownSession(t, rig, sender, team)
+		storeRawRow(t, rig.harness.registry, rig.harness.client, rowOnly, inbox)
+		if _, known := rig.known.Get(rowOnly); known {
+			t.Fatalf("UNKNOWN: %s has a known-session record, so its row is not its one candidate", rowOnly)
+		}
+		if _, row := rig.harness.registry.Cached(recorded); row {
+			t.Fatalf("UNKNOWN: %s has an interest row, so its record is not its one candidate", recorded)
+		}
+		_, known := rig.known.Get(unknown)
+		if _, row := rig.harness.registry.Cached(unknown); known || row {
+			t.Fatalf("UNKNOWN: %s has a record (%t) or a row (%t)", unknown, known, row)
+		}
+		durables := &censusDurables{}
+		if list := readCensusDurables(t, rig, durables); len(*durables.listed.Load()) != 0 {
+			t.Fatalf("UNKNOWN: the stream holds service durables before the rows make any: %d consumers listed", len(list.Consumers))
+		}
+		// A kept copy carries its role's topic in its envelope, as the listener keeps one.
+		keptCopy := func(subject string) bus.CensusMessage {
+			return censusRecordOn(subject, marshalListenerEnvelope(t, listenerTestEnvelope(contracts.RoleTopicPrefix+keptRole, "census-kept-"+subject)))
+		}
+		for _, row := range []struct {
+			name     string
+			message  bus.CensusMessage
+			sessions int
+			roles    int
+			// ownInbox marks a message on a candidate's own agent subject whose topics leave the
+			// inbox out, which the publish route's count, following topics alone, counts as none.
+			ownInbox bool
+		}{
+			{"a session's own agent subject in the old form, its record naming no inbox", censusMessageOn(t, contracts.LegacyAgentSubject(recorded), elsewhere, ""), 1, 0, true},
+			{"a session's own agent subject in the project form, its record naming no inbox", censusMessageOn(t, contracts.AgentSubject("PRIV", recorded), elsewhere, ""), 1, 0, true},
+			{"a session's own agent subject in the old form, its row naming no inbox", censusMessageOn(t, contracts.LegacyAgentSubject(rowOnly), elsewhere, ""), 1, 0, true},
+			{"a session's own agent subject in the project form, its row naming no inbox", censusMessageOn(t, contracts.AgentSubject("PRIV", rowOnly), elsewhere, ""), 1, 0, true},
+			{"the agent subject of an id with no record and no row, in the old form", censusMessageOn(t, contracts.LegacyAgentSubject(unknown), elsewhere, ""), 0, 0, false},
+			{"the agent subject of an id with no record and no row, in the project form", censusMessageOn(t, contracts.AgentSubject("PRIV", unknown), elsewhere, ""), 0, 0, false},
+			{"a message a session sent to its own agent subject", censusMessageOn(t, contracts.LegacyAgentSubject(recorded), recorded, ""), 0, 0, false},
+			{"a team topic its sender follows", censusMessageOn(t, team, sender, ""), 1, 0, false},
+			{"control: a team topic from a session that follows none of it", censusMessageOn(t, team, elsewhere, ""), 2, 0, false},
+			{"a role forward to a session's old-form agent subject", censusMessageOn(t, contracts.LegacyAgentSubject(recorded), elsewhere, forwarded), 0, 1, false},
+			{"a role forward to a session's project-form agent subject", censusMessageOn(t, contracts.AgentSubject("PRIV", rowOnly), elsewhere, forwarded), 0, 1, false},
+			{"a kept copy on a role's default lane", keptCopy(bus.KeptRoleSubject(keptRole)), 0, 1, false},
+			{"a kept copy on a role's timed lane", keptCopy(bus.KeptRoleForSubject(5*time.Minute, keptRole)), 0, 1, false},
+			{"a drain cursor of a role's default lane", censusRecordOn(bus.KeptRoleCursorSubject(keptRole), []byte(`{"seq":1}`)), 0, 0, false},
+			{"a drain cursor of a role's timed lane", censusRecordOn(bus.KeptRoleForCursorSubject(5*time.Minute, keptRole), []byte(`{"seq":1}`)), 0, 0, false},
+			{"an expiry notice", censusMessageOn(t, bus.KeptExpiredSubject(keptRole), elsewhere, ""), 0, 0, false},
+			{"a resume record of a session with a record", censusRecordOn(bus.SessionResumeSubject(recorded), []byte(`{"floor":1}`)), 0, 0, false},
+			{"a takeover record naming a session with a record", censusRecordOn(bus.TakeoverSubject(keptRole, recorded, "attempt-1"), []byte(`{}`)), 0, 0, false},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				if row.ownInbox {
+					if published, _ := recipientCounts(t.Context(), rig.deps, row.message.Subject, elsewhere, true); published == nil || *published != 0 {
+						t.Fatalf("UNKNOWN: the publish route counts %d recipients on %s, so the session's topics follow its inbox", countOrNone(published), row.message.Subject)
+					}
+				}
+				count := judgedCensus(t, rig.deps, durables, row.message)[0]
+				if count.sessions != row.sessions || count.roles != row.roles || count.serviceDurables != 0 {
+					t.Fatalf("the census counts %d sessions, %d roles and %d service durables for a message on %s; want %d sessions, %d roles and none",
+						count.sessions, count.roles, count.serviceDurables, row.message.Subject, row.sessions, row.roles)
+				}
+			})
+		}
+	})
+
+	t.Run("service durables", func(t *testing.T) {
+		rig := newKnownSessionRig(t)
+		waitForRegistry(t, rig.harness.registry)
+		ctx := testwait.Context(t)
+		js, err := jetstream.New(testnats.Connect(t, rig.url))
+		if err != nil {
+			t.Fatalf("open JetStream: %v", err)
+		}
+		const (
+			filtered  = "census-filtered"
+			github    = "census-github"
+			whole     = "census-whole"
+			passed    = "p-census-counter"
+			teamTopic = "notifications.team.census-durables"
+		)
+		sessionConsumer, _ := bus.SessionConsumerName("ses_census_consumer")
+		listener := bus.ListenerDurable("census-machine")
+		for _, config := range []jetstream.ConsumerConfig{
+			{Durable: filtered, FilterSubject: "notifications.team.>"},
+			{Durable: github, FilterSubject: "notifications.github.>"},
+			{Durable: whole},
+			{Durable: listener, FilterSubjects: bus.StreamSubjects()},
+			{Durable: sessionConsumer, FilterSubject: teamTopic},
+			{Name: passed, FilterSubject: "notifications.team.>", InactiveThreshold: time.Hour},
+		} {
+			if _, err := js.CreateOrUpdateConsumer(ctx, bus.Stream, config); err != nil {
+				t.Fatalf("make the consumer %+v: %v", config, err)
+			}
+		}
+		ephemeral, err := js.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{FilterSubject: "notifications.team.>", InactiveThreshold: time.Hour})
+		if err != nil {
+			t.Fatalf("make an ephemeral consumer: %v", err)
+		}
+		if err := rig.consumers.MakeCensusConsumer(ctx, bus.CensusMinPinnedTTL); err != nil {
+			t.Fatalf("make the census durable: %v", err)
+		}
+		durables := &censusDurables{}
+		list := readCensusDurables(t, rig, durables)
+		for _, name := range []string{filtered, github, whole, listener, sessionConsumer, passed, ephemeral.CachedInfo().Name, bus.CensusDurable} {
+			if !slices.ContainsFunc(list.Consumers, func(info *jetstream.ConsumerInfo) bool { return info.Name == name }) {
+				t.Fatalf("UNKNOWN: the consumer list does not hold %s", name)
+			}
+		}
+		for _, info := range list.Consumers {
+			if (info.Name == passed || info.Name == ephemeral.CachedInfo().Name) && info.Config.Durable != "" {
+				t.Fatalf("UNKNOWN: %s carries the durable name %q", info.Name, info.Config.Durable)
+			}
+		}
+		team := censusMessageOn(t, teamTopic, "ses_census_elsewhere", "")
+		pushed := censusMessageOn(t, "notifications.github.census.widgets.push", "ses_census_elsewhere", "")
+		resume := censusRecordOn(bus.SessionResumeSubject("ses_census_durables"), []byte(`{"floor":1}`))
+		cursor := censusRecordOn(bus.KeptRoleCursorSubject("census-kept"), []byte(`{"seq":1}`))
+		requireDurables := func(t *testing.T, what string, want map[string]int, batch ...bus.CensusMessage) {
+			t.Helper()
+			for i, count := range judgedCensus(t, rig.deps, durables, batch...) {
+				if subject := batch[i].Subject; count.serviceDurables != want[subject] {
+					t.Fatalf("%s: the census counts %d service durables for a message on %s, want %d", what, count.serviceDurables, subject, want[subject])
+				}
+			}
+		}
+		requireDurables(t, "the first read", map[string]int{
+			// census-filtered, census-whole and the listener's machine durable.
+			team.Subject: 3,
+			// census-github, census-whole and the listener's machine durable.
+			pushed.Subject: 3,
+			// census-whole alone: the machine durable's filters name none of the listener's own lanes.
+			resume.Subject: 1,
+			cursor.Subject: 1,
+		}, team, pushed, resume, cursor)
+
+		others := slices.DeleteFunc(slices.Clone(list.Consumers), func(info *jetstream.ConsumerInfo) bool { return info.Name == filtered })
+		durables.read(bus.ConsumerList{Consumers: others, Missing: []string{filtered}}, func(name string) bool {
+			t.Fatalf("the census asked whether %s is gone, which the read names missing", name)
+			return false
+		})
+		requireDurables(t, "a read that names census-filtered missing", map[string]int{team.Subject: 3}, team)
+		durables.read(bus.ConsumerList{Consumers: others, Missing: []string{filtered}, Offline: map[string]string{filtered: "a configuration only a newer server runs"}}, func(name string) bool {
+			t.Fatalf("the census asked whether %s is gone, which the read names offline", name)
+			return false
+		})
+		requireDurables(t, "a read that names census-filtered offline", map[string]int{team.Subject: 3}, team)
+		var asked []string
+		durables.read(bus.ConsumerList{Consumers: others}, func(name string) bool {
+			asked = append(asked, name)
+			return false
+		})
+		if !slices.Equal(asked, []string{filtered}) {
+			t.Fatalf("a read that left census-filtered out asked whether %v are gone, want census-filtered alone", asked)
+		}
+		requireDurables(t, "a read that leaves census-filtered out, the server still holding it", map[string]int{team.Subject: 3}, team)
+		durables.read(bus.ConsumerList{Consumers: others}, func(string) bool { return true })
+		requireDurables(t, "a read that leaves census-filtered out, the server holding no such consumer", map[string]int{team.Subject: 2}, team)
+	})
+}
+
+// censusSeriesOn registers the census's series on a registry of its own over a census store on
+// rig's connection, as the listener registers them once its grant is proven, and answers both.
+func censusSeriesOn(t *testing.T, rig *knownSessionRig) (*metrics.Registry, *streamCensusSeries) {
+	t.Helper()
+	store, err := censusstate.New(rig.harness.client.Conn)
+	if err != nil {
+		t.Fatalf("build the census store: %v", err)
+	}
+	met := metrics.New()
+	return met, registerStreamCensusSeries(met, store)
+}
+
+// countCensusBatch is a holder's count of batch: its judgment, and then the observation of every
+// count of a batch judged ready, and of no other.
+func countCensusBatch(t *testing.T, series *streamCensusSeries, d *listenerDeps, durables *censusDurables, batch ...bus.CensusMessage) ([]censusCount, error) {
+	t.Helper()
+	counts, err := judgeCensusBatch(testwait.Context(t), d, durables, batch)
+	if err == nil {
+		series.observe(counts)
+	}
+	return counts, err
+}
+
+// censusSample is the value of the sample line series, its name and its labels as the registry
+// writes them, on met, and fails where met writes no such line.
+func censusSample(t *testing.T, met *metrics.Registry, name, series string) float64 {
+	t.Helper()
+	for line := range strings.Lines(string(met.Text(name, name+"_max"))) {
+		if value, ok := strings.CutPrefix(strings.TrimSpace(line), series+" "); ok {
+			parsed, err := strconv.ParseFloat(value, 64)
+			if err != nil {
+				t.Fatalf("the sample %q: %v", line, err)
+			}
+			return parsed
+		}
+	}
+	t.Fatalf("the registry writes no sample %s:\n%s", series, met.Text(name, name+"_max"))
+	return 0
+}
+
+// censusObserved is how many stored messages met's census series observed: the sum of
+// envoy_stream_messages_stored_total over every family, which the size histogram's counts must
+// match, since a message is observed in both or neither.
+func censusObserved(t *testing.T, met *metrics.Registry) int {
+	t.Helper()
+	stored, sized := 0.0, 0.0
+	for _, family := range bus.SubjectFamilies() {
+		stored += censusSample(t, met, streamMessagesStoredMetric, fmt.Sprintf("%s{family=%q}", streamMessagesStoredMetric, family))
+		sized += censusSample(t, met, streamMessageSizeMetric, fmt.Sprintf("%s_count{family=%q}", streamMessageSizeMetric, family))
+	}
+	if stored != sized {
+		t.Fatalf("the census counted %v stored messages and observed %v sizes", stored, sized)
+	}
+	return int(stored)
+}
+
+// requireNotReady fails unless the count of a batch was judged not ready, with no count, and the
+// census series still hold observed messages alone.
+func requireNotReady(t *testing.T, what string, met *metrics.Registry, observed int, counts []censusCount, err error) {
+	t.Helper()
+	if !errors.Is(err, errCensusNotReady) || counts != nil {
+		t.Fatalf("%s: the census judged the batch %v with the error %v; want no count and errCensusNotReady", what, counts, err)
+	}
+	if got := censusObserved(t, met); got != observed {
+		t.Fatalf("%s: the census series observed %d stored messages, want the %d observed before", what, got, observed)
+	}
+}
+
+// censusLaneRead is one read of a controller role's claim from the role bucket's leader that
+// censusLaneReads holds: the role, the context the read is bounded by, and answer, which the row
+// closes to let the read go on to the leader.
+type censusLaneRead struct {
+	role   string
+	ctx    context.Context
+	answer chan struct{}
+}
+
+// censusLaneReads is a role bucket handle that holds each read of the claim of one of roles from
+// the bucket stream's leader (bus.LeaderReads) until the row answers it or its context ends, and
+// hands it to the row on reads; every other read and call is the bucket's own.
+type censusLaneReads struct {
+	natsgo.KeyValue
+	leader bus.KeyValue
+	roles  []string
+	reads  chan<- censusLaneRead
+}
+
+func (kv censusLaneReads) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	if !slices.Contains(kv.roles, key) {
+		return kv.leader.NewestFromLeader(ctx, key)
+	}
+	read := censusLaneRead{role: key, ctx: ctx, answer: make(chan struct{})}
+	kv.reads <- read
+	select {
+	case <-read.answer:
+		return kv.leader.NewestFromLeader(ctx, key)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// The census counts nothing of a batch until every input of its eligibility is there, and then
+// counts every message of it: a batch judged before any read of the consumer list, while the
+// known-session store is not open, or while the interest copy is past its stale bound is judged
+// not ready, and so is one whose controller notice lane's holders could not be read, which leaves
+// even its team message, judged before the lane, uncounted. Each row has no count and no
+// observation, and its control, with the input back, counts and observes the batch.
+//
+// The batch's distinct controller notice lanes are read under one budget of 500 ms
+// (recipientLaneReadTimeout) for the whole batch: where the first lane's read answers 400 ms in,
+// the second's ends 100 ms later, at the batch's 500 ms, and the batch is judged not ready. A
+// budget for each lane would leave the second read waiting 400 ms more.
+func TestTheCensusWaitsForCompleteEligibilityEvidence(t *testing.T) {
+	t.Parallel()
+	const (
+		team     = "notifications.team.census-evidence"
+		follower = "ses_census_evidence"
+	)
+	t.Run("the copies, the consumer list and a failed lane read", func(t *testing.T) {
+		rig := newRecipientRig(t)
+		listened := &listenerClock{now: time.Now()}
+		copies := rig.watchCopiesOn(t, listened)
+		claimRoles(t, rig.harness.registry, follower, lostLaneRole)
+		recordKnownSession(t, rig.knownSessionRig, follower, team, lostLane)
+		met, series := censusSeriesOn(t, rig.knownSessionRig)
+		durables := &censusDurables{}
+		message := censusMessageOn(t, team, lostLaneSender, "")
+
+		counts, err := countCensusBatch(t, series, rig.deps, durables, message)
+		requireNotReady(t, "before any read of the consumer list", met, 0, counts, err)
+		readCensusDurables(t, rig.knownSessionRig, durables)
+		if counts, err := countCensusBatch(t, series, rig.deps, durables, message); err != nil || len(counts) != 1 || counts[0].sessions != 1 || censusObserved(t, met) != 1 {
+			t.Fatalf("control: once the consumer list is read the census judged %v with %v, want one session and the message observed", counts, err)
+		}
+
+		known := rig.deps.known
+		rig.deps.known = nil
+		counts, err = countCensusBatch(t, series, rig.deps, durables, message)
+		requireNotReady(t, "with no known-session store open", met, 1, counts, err)
+		rig.deps.known = known
+
+		copies["interest"].Disconnected()
+		listened.Advance(staleBound + time.Second)
+		if copies["interest"].Servable() == nil {
+			t.Fatal("UNKNOWN: the interest copy is still served past its stale bound")
+		}
+		counts, err = countCensusBatch(t, series, rig.deps, durables, message)
+		requireNotReady(t, "with the interest copy past its stale bound", met, 1, counts, err)
+		if err := copies["interest"].Rewatch(testwait.Context(t), rig.harness.client.Conn); err != nil {
+			t.Fatalf("read the interest bucket again: %v", err)
+		}
+		awaitCopiesServable(t, copies, "the interest copy to be served once it read its bucket again")
+		if counts, err := countCensusBatch(t, series, rig.deps, durables, message); err != nil || len(counts) != 1 || counts[0].sessions != 1 || censusObserved(t, met) != 2 {
+			t.Fatalf("control: once the interest copy is served again the census judged %v with %v, want one session and the message observed", counts, err)
+		}
+
+		notice := censusMessageOn(t, lostLane, lostLaneSender, "")
+		if counts, err := countCensusBatch(t, series, rig.deps, durables, message, notice); err != nil || len(counts) != 2 || counts[1].sessions != 1 || censusObserved(t, met) != 4 {
+			t.Fatalf("control: with the lane's holder read the census judged %v with %v, want the holder counted for the notice and both messages observed", counts, err)
+		}
+		reads := failRoleClaimReads(t, rig.harness.registry)
+		counts, err = countCensusBatch(t, series, rig.deps, durables, message, notice)
+		requireNotReady(t, "with the read of the lane's holder failed", met, 4, counts, err)
+		if reads.Load() == 0 {
+			t.Fatal("UNKNOWN: the census made no read of the lane's holder, so none failed")
+		}
+	})
+
+	t.Run("two lanes share one budget", func(t *testing.T) {
+		rig := newKnownSessionRig(t)
+		waitForRegistry(t, rig.harness.registry)
+		first, second := lostLaneRole, contracts.ControllerRoleToken("cen")
+		secondLane, ok := bus.ControllerNoticeLane(second)
+		if !ok {
+			t.Fatalf("UNKNOWN: %s names no controller notice lane", second)
+		}
+		durables := &censusDurables{}
+		readCensusDurables(t, rig, durables)
+		reads := make(chan censusLaneRead, 2)
+		swapRegistryRoleHandle(t, rig.harness.registry, func(old bus.KeyValue) bus.KeyValue {
+			return bus.NewKeyValue(censusLaneReads{KeyValue: old.Legacy(), leader: old, roles: []string{first, second}, reads: reads}, old.WatchHandle(), old.Streams())
+		})
+		fake := clocktest.New(time.Now())
+		rig.deps.clock = fake
+		start := fake.Now()
+		judged := make(chan error, 1)
+		go func() {
+			_, err := judgeCensusBatch(testwait.Context(t), rig.deps, durables, []bus.CensusMessage{
+				censusMessageOn(t, lostLane, lostLaneSender, ""),
+				censusMessageOn(t, secondLane, lostLaneSender, ""),
+			})
+			judged <- err
+		}()
+		fake.AwaitArmedAt(t, "the budget of the batch's lane reads", start.Add(recipientLaneReadTimeout))
+		read := testwait.Receive(t, "the read of the first lane's holder", reads)
+		if read.role != first {
+			t.Fatalf("the census read the holder of %s first, want %s, the lane of the batch's first message", read.role, first)
+		}
+		fake.Advance(400 * time.Millisecond)
+		close(read.answer)
+		read = testwait.Receive(t, "the read of the second lane's holder", reads)
+		t.Cleanup(func() {
+			select {
+			case <-read.answer:
+			default:
+				close(read.answer)
+			}
+		})
+		if read.role != second || read.ctx.Err() != nil {
+			t.Fatalf("the census's second lane read is of %s with %v, want %s with budget left", read.role, read.ctx.Err(), second)
+		}
+		fake.Advance(100 * time.Millisecond)
+		if read.ctx.Err() == nil {
+			t.Fatalf("at %s past the batch's first lane read the second lane's read still waits: each lane took a budget of its own", fake.Now().Sub(start))
+		}
+		if err := testwait.Receive(t, "the census's judgment of the batch", judged); !errors.Is(err, errCensusNotReady) {
+			t.Fatalf("the census judged the batch whose second lane read ran out of the budget with %v, want errCensusNotReady", err)
+		}
+	})
+}
+
+// The census observes each stored message's size, its subject, its headers and its data as the
+// stream stores them, by the family of its subject, read through the census durable's own fetch
+// (bus.CensusPull.Fetch): each family's size histogram counts its messages and sums their sizes,
+// its maximum gauge holds the largest, envoy_stream_messages_stored_total counts each message once,
+// and envoy_stream_message_recipients observes each message once for each kind; a family that
+// stored nothing observes nothing.
+func TestTheCensusMeasuresTheStoredSizeByFamily(t *testing.T) {
+	t.Parallel()
+	rig := newKnownSessionRig(t)
+	waitForRegistry(t, rig.harness.registry)
+	ctx := testwait.Context(t)
+	if err := rig.consumers.MakeCensusConsumer(ctx, bus.CensusMinPinnedTTL); err != nil {
+		t.Fatalf("make the census durable: %v", err)
+	}
+	pull, err := rig.consumers.OpenCensus(ctx)
+	if err != nil {
+		t.Fatalf("open the census: %v", err)
+	}
+	js, err := jetstream.New(testnats.Connect(t, rig.url))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	const msgID = "census-size-with-header"
+	envelope := func(subject, summary string) []byte {
+		item := listenerTestEnvelope(subject, "census-size-"+summary)
+		item.PayloadSummary = summary
+		return marshalListenerEnvelope(t, item)
+	}
+	stored := []struct {
+		family string
+		msg    *natsgo.Msg
+		size   int
+	}{
+		{"team", &natsgo.Msg{Subject: "notifications.team.census-size", Data: envelope("notifications.team.census-size", "short")}, 0},
+		{"team", &natsgo.Msg{Subject: "notifications.team.census-size", Header: natsgo.Header{"Nats-Msg-Id": []string{msgID}},
+			Data: envelope("notifications.team.census-size", strings.Repeat("a longer team message ", 40))}, len("NATS/1.0\r\n") + len("Nats-Msg-Id: "+msgID+"\r\n") + len("\r\n")},
+		{"agent", &natsgo.Msg{Subject: contracts.LegacyAgentSubject("ses_census_size"), Data: envelope(contracts.LegacyAgentSubject("ses_census_size"), "direct")}, 0},
+		{"envoy_kept", &natsgo.Msg{Subject: bus.KeptRoleCursorSubject("census-size"), Data: []byte(`{"seq":7}`)}, 0},
+		{"envoy_resume", &natsgo.Msg{Subject: bus.SessionResumeSubject("ses_census_size"), Data: []byte(`{"floor":3}`)}, 0},
+	}
+	type family struct {
+		count int
+		sum   int
+		max   int
+	}
+	want := map[string]family{}
+	for i := range stored {
+		stored[i].size += len(stored[i].msg.Subject) + len(stored[i].msg.Data)
+		if _, err := js.PublishMsg(ctx, stored[i].msg); err != nil {
+			t.Fatalf("store a message on %s: %v", stored[i].msg.Subject, err)
+		}
+		f := want[stored[i].family]
+		f.count++
+		f.sum += stored[i].size
+		f.max = max(f.max, stored[i].size)
+		want[stored[i].family] = f
+	}
+	var fetched []bus.CensusMessage
+	testwait.Until(t, "the census's fetches to hand over every stored message", func() (int, bool) {
+		batch, err := pull.Fetch()
+		if err != nil {
+			t.Fatalf("fetch the census: %v", err)
+		}
+		fetched = append(fetched, batch...)
+		return len(fetched), len(fetched) >= len(stored)
+	})
+	durables := &censusDurables{}
+	readCensusDurables(t, rig, durables)
+	met, series := censusSeriesOn(t, rig)
+	series.observe(judgedCensus(t, rig.deps, durables, fetched...))
+
+	for _, name := range bus.SubjectFamilies() {
+		f := want[name]
+		label := fmt.Sprintf("{family=%q}", name)
+		for _, sample := range []struct {
+			series string
+			metric string
+			want   int
+		}{
+			{streamMessagesStoredMetric + label, streamMessagesStoredMetric, f.count},
+			{streamMessageSizeMetric + "_count" + label, streamMessageSizeMetric, f.count},
+			{streamMessageSizeMetric + "_sum" + label, streamMessageSizeMetric, f.sum},
+			{streamMessageSizeMetric + "_max" + label, streamMessageSizeMetric, f.max},
+		} {
+			if got := censusSample(t, met, sample.metric, sample.series); got != float64(sample.want) {
+				t.Errorf("%s = %v, want %d", sample.series, got, sample.want)
+			}
+		}
+		for _, kind := range []string{censusKindSession, censusKindRole, censusKindServiceDurable, metrics.Other} {
+			observed := f.count
+			if kind == metrics.Other {
+				observed = 0
+			}
+			line := fmt.Sprintf("%s_count{family=%q,kind=%q}", streamMessageRecipientsMetric, name, kind)
+			if got := censusSample(t, met, streamMessageRecipientsMetric, line); got != float64(observed) {
+				t.Errorf("%s = %v, want %d", line, got, observed)
+			}
+		}
+	}
+}
+
+// A listener whose NATS user holds a host's grant (natsgrant.Host), which carries none of the
+// session consumers' calls, serves no line of any census series, not a TYPE line either, once its
+// probe of that grant was refused and it holds its binding. One whose user holds the listener's
+// grant (natsgrant.Listener) serves every one of them.
+func TestAListenerWithoutTheConsumerCallsRunsNoCensus(t *testing.T) {
+	t.Parallel()
+	const machineID = "census-grant"
+	for _, row := range []struct {
+		name   string
+		grant  natsgrant.Permissions
+		serves bool
+	}{
+		{"a host's grant", natsgrant.Host(machineID), false},
+		{"control: the listener's grant", natsgrant.Listener(machineID), true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			seed, public := testnats.User(t)
+			server := testnats.StartNkeyGranted(t, public, row.grant.Publish...)
+			listener := listenertest.Start(t, listenertest.Options{NATSURL: server.URL, MachineID: machineID, Token: listenerTestToken, Env: []string{"NATS_NKEY_SEED=" + seed}})
+			t.Cleanup(func() {
+				if t.Failed() {
+					t.Logf("listener %s:\n%s", machineID, listener.Output.String())
+				}
+			})
+			listener.WaitForOutput(t, readyLine)
+			scrape := func() string {
+				status, body := callListener(t, listener.Port, http.MethodGet, "/metrics", "")
+				if status != http.StatusOK {
+					t.Fatalf("/metrics answered %d: %s", status, body)
+				}
+				return body
+			}
+			if !row.serves {
+				listener.WaitForOutput(t, "the NATS user may not manage session consumers")
+				for line := range strings.Lines(scrape()) {
+					if strings.Contains(line, "envoy_stream_") {
+						t.Fatalf("a listener whose grant holds no session consumer call serves the census line %q", strings.TrimSpace(line))
+					}
+				}
+				return
+			}
+			testwait.Until(t, "the listener to serve every census series", func() ([]string, bool) {
+				body := scrape()
+				missing := slices.DeleteFunc(slices.Clone(censusSeriesNames), func(name string) bool { return strings.Contains(body, "# TYPE "+name+" ") })
+				return missing, len(missing) == 0
+			})
+		})
+	}
+}
+
+// The census's PinnedTTL is 30 s in a build that sets none, and a test build's own where it sets
+// one at or above the census durable's shortest (bus.CensusMinPinnedTTL); a value below it, or one
+// that is no positive duration, stops the binary naming main.censusPinnedTTLBuild.
+func TestTheCensusPinnedTTLIsThirtySecondsOrATestBuildsOwnAtLeastTheFloor(t *testing.T) {
+	t.Parallel()
+	if listenerCensusPinnedTTL != 30*time.Second {
+		t.Fatalf("this test binary, which sets no censusPinnedTTLBuild, runs the census at a PinnedTTL of %s, want 30s", listenerCensusPinnedTTL)
+	}
+	for value, want := range map[string]time.Duration{bus.CensusMinPinnedTTL.String(): bus.CensusMinPinnedTTL, "5s": 5 * time.Second} {
+		if got := censusPinnedTTLOf(value); got != want {
+			t.Errorf("censusPinnedTTLOf(%q) = %s, want %s", value, got, want)
+		}
+	}
+	for _, value := range []string{(bus.CensusMinPinnedTTL - time.Millisecond).String(), "0s", "-3s", "soon"} {
+		func() {
+			defer func() {
+				if stopped := fmt.Sprint(recover()); !strings.Contains(stopped, "main.censusPinnedTTLBuild") {
+					t.Errorf("censusPinnedTTLOf(%q) stopped with %q, want a stop naming main.censusPinnedTTLBuild", value, stopped)
+				}
+			}()
+			got := censusPinnedTTLOf(value)
+			t.Errorf("censusPinnedTTLOf(%q) = %s, want the build stopped", value, got)
+		}()
+	}
+}

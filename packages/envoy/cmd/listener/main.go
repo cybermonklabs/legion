@@ -2074,8 +2074,10 @@ func main() {
 	// envoy_census. Like the task relay it opens the bucket only once this listener gives consumer
 	// delivery, the evidence of a listener grant that carries the bucket, and then registers the
 	// bucket with this client's keeper; nothing it meets ends the start or reaches the self-health
-	// monitor (startCensusStore). An edge listener runs none (census nil).
-	census := startCensusStore(relays, cfg.NATSReplicas)
+	// monitor (startCensusStore). The same evidence registers every census series on met, so a
+	// listener whose grant lacks the session consumers' calls serves none of them. An edge listener
+	// runs none and serves none (census nil).
+	census := startCensusStore(relays, cfg.NATSReplicas, met)
 	// The parts a shutdown ends, gathered once: every end of a start that serves /v1 passes them
 	// to shutdownListener.
 	parts := listenerParts{

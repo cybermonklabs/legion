@@ -472,7 +472,7 @@ A listener that may not run the census ("The counting listener", below) serves n
 | `envoy_session_consumer_restarts_total` | listener | counter | `reason`: `redeliver`, `lost`, `repair`, `other` | each recreation of a session consumer, by its reason | sum |
 | `envoy_listener_durable_outcomes_total` | listener | counter | `delivery_status` (above) | the outcome for each recipient of the machine durable's deliveries and of role sends, not a receipt | sum |
 | `envoy_stream_messages_stored_total` | listener | counter | `family`: each family of "Subject families", below | each stored message the census counts, once, by the family of its subject | sum |
-| `envoy_stream_message_recipients` | listener | histogram | `family`; `kind`: `session`, `role`, `service_durable`, `other` | the distinct eligible recipients of each stored message the census counts, observed once for each kind, 0 included ("Recipients of a stored message", below) | sum of the buckets |
+| `envoy_stream_message_recipients` | listener | histogram | `family`; `kind`: `session`, `role`, `service_durable`, `other` | the distinct eligible recipients of each stored message the census counts, observed once for each of `session`, `role` and `service_durable`, 0 included; `other` is the fixed list's value for a kind outside it and is never observed ("Recipients of a stored message", below) | sum of the buckets |
 | `envoy_stream_message_recipients_max` | listener | gauge | `family`; `kind` | the largest recipients observation of the last 2 minutes, 0 for a window with none ("Maximum gauges", below) | maximum |
 | `envoy_stream_message_size_bytes` | listener | histogram | `family` | the stored size of each stored message the census counts: its subject, headers and data; the histogram's count is the count of stored messages a reading takes | sum of the buckets |
 | `envoy_stream_message_size_bytes_max` | listener | gauge | `family` | the largest stored size of the last 2 minutes, 0 for a window with none | maximum |
@@ -840,7 +840,7 @@ For each message it counts, the census observes the message's family ("Subject f
   That rule needs the candidate's session record or row and never makes a session from an unknown subject id, and the source session is still left out.
   Another session's private inbox interest goes through `keeps`, which leaves it out.
 
-- `role`: a stored role forward, an agent subject whose envelope carries a role mark, counts its role and not the session that holds it, and a kept copy on `notifications.envoy.kept.role.<role>` counts its role.
+- `role`: a stored role forward, an agent subject whose envelope the relay reads as a role message (`readRoleFrame`), counts its role and not the session that holds it, and a kept copy on a role's kept lane, `notifications.envoy.kept.role.<role>` or a timed lane `notifications.envoy.kept.for.<minutes>.role.<role>`, counts its role.
   Each counts one role, never the sessions that hold it.
   A drain cursor (`notifications.envoy.kept.cursor.`), an expiry notice (`notifications.envoy.kept.expired.`), a resume record and a takeover record have no session and no role recipient: no session or role reads them, and the listener reads them itself.
 
@@ -857,6 +857,7 @@ Before it observes a batch, the census requires the known-session copy to be ope
 It gathers the batch's distinct controller notice lanes and reads the holders of each once (`store.Registry.ReadLaneHolders`), all within one shared budget of 500 ms (`recipientLaneReadTimeout`) for the whole batch, not one budget for each lane or message.
 A read that did not answer is no empty set of holders.
 Until every input is available, the census makes no histogram observation, records no message as counted and acknowledges nothing.
+The first read of the consumer list is among the inputs, so no batch is ready before it.
 It prepares every eligibility result of a batch before it publishes the batch's first observation, so a retry in the same process cannot observe a prefix again.
 A start commit made before the evidence is complete can still keep awaited sequences and classify proved removals, and never records an unjudged message as counted.
 
