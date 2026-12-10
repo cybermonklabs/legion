@@ -786,7 +786,11 @@ func TestARequirementOfASpecRebuildRefsMarkedAnswersFromItsIndex(t *testing.T) {
 //     version where version 1 is stamped base, and at version 1 where both are stamped math.
 //
 // Each read answers the same changed_version once a reconciliation pass indexes the owed version,
-// so the block's last change does not move when the index lands.
+// so the block's last change does not move when the index lands. The stamps are written over
+// versions this build stored, so the room still holds this build's base-grammar tree, which reads
+// apart from the math-stamped markdown; the room's settlement mark is taken off, as a settled
+// room has none, so the pass indexes the owed version from its stored markdown by its stamp
+// rather than wait for a settlement.
 func TestTheReferencesReadOfAnOwedBlockReadsItByItsVersionsStamp(t *testing.T) {
 	t.Parallel()
 	base, math := pmdoc.RendererVersion, pmdoc.MathRendererVersion
@@ -834,6 +838,10 @@ func TestTheReferencesReadOfAnOwedBlockReadsItByItsVersionsStamp(t *testing.T) {
 			if read.ChangedVersion != want {
 				t.Fatalf("?to= d0 of version %d stamped %d, after version 1 stamped %d, answers changed_version %d while owed, want %d",
 					owed, row.owedStamp, row.first, read.ChangedVersion, want)
+			}
+			if _, err := database.Pool.Exec(context.Background(),
+				`delete from doc_settlements_pending where artifact_id = $1`, issue.PrimaryArtifactID); err != nil {
+				t.Fatalf("take the spec's settlement mark off: %v", err)
 			}
 			reconcileBlockIndexPass(t, deps)
 			if indexed := blockIndexVersion(t, database, issue.PrimaryArtifactID); indexed == nil || *indexed != owed {
