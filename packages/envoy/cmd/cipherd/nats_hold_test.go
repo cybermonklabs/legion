@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -72,7 +73,7 @@ func TestTheStartRefusesTheHoldReadWithoutItsOperator(t *testing.T) {
 	)
 	key := []ed25519.PublicKey{make(ed25519.PublicKey, ed25519.PublicKeySize)}
 	parse := func(raw string) []config.NATSService {
-		services, err := config.ParseNATSServices(raw)
+		services, err := config.ParseNATSServices(raw, identityboot.Settings{})
 		if err != nil {
 			t.Fatal(err)
 		}
