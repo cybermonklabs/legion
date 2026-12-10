@@ -10233,7 +10233,7 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/issues/{key}/tree?view=&kind=&cursor=&comments_before=` (GET; cookie, trusted header, or bearer)
 
-  Read an unswitched issue from its existing sources without changing any existing endpoint: `{issue, converted, documents, nodes, document_nodes, tuples, cursor, remaining, comments_before}`.
+  Read an unswitched issue from its existing sources without changing any existing endpoint: `{issue, converted, view, kinds, documents, nodes, document_nodes, tuples, cursor, remaining, comments_before}`, with `view` only on a view read and `kinds` only on a kind read.
   `converted` is always `false`; `documents` holds the spec, Verification and plan artifact ids, with `null` for a missing role.
   The issue node repeats these fields.
   Blocks use their store addresses (`refs.BlockAddress`, `<ref_key>#<block_id>`), not their document-local `block_id`.
@@ -11155,6 +11155,7 @@ Without `view` or `kind`, the route preserves the original unswitched skeleton a
 Plan is not served.
 Repeated `kind` selects an OR-set through the same builder, order, placement and pager, with unselected visible ancestors as context.
 Kinds are deduplicated and sorted, so reordering an equivalent filter does not invalidate its cursor.
+A kind read answers `kinds`, the kinds it applied in that order, and a view read answers `view`; a server that reads neither parameter answers the whole walk with neither field, so a reader tells a selected answer from the whole tree.
 `callout` selects only the opening memo; `ask` selects the existing ask UUID, not a second block copy; `check` does not select results unless `kind=result` is also supplied; and `issue` selects child issues, not the requested root.
 Typed-block kinds come from the installed schema, not a separate producer list.
 Generic `block`, empty and unknown kinds are refused.
@@ -11200,6 +11201,7 @@ Both bounds include context; the byte bound includes tuples, the envelope, reque
 A test process alone may reduce the node bound with `DISPATCH_TEST_TREE_PAGE_NODES` under `DISPATCH_TEST_HOOKS=1`; the byte bound never changes.
 The separate comment page holds the newest 200 by creation time and then id.
 A cursor also binds its issue, reader, canonical view/kind selection and visible legacy-source contents and order; a changed source returns `400 INVALID_QUERY`, asking the reader to restart instead of silently losing or repeating a moved node.
+The source digest covers each node as this build encodes it, so a cursor an earlier build answered for a tree holding a question ask or a decision, whose encoding this build extends, is refused the same way; the reader reads the first page again and loses nothing.
 `comments_before` names its oldest comment when older ones remain, otherwise `null`.
 Node cursors retain the same comment window and input `comments_before`.
 `remaining` is the exact positive count of the walk's nodes after a nonfinal node page, and of the context nodes the later pages answer; both it and the node cursor are `null` at the end.

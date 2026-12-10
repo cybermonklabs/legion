@@ -87,7 +87,7 @@ func (p *treePagePlanner) page() (treePageResult, error) {
 	p.minimumFits = map[int]bool{}
 	p.contextCounts = map[treeTailKey]int{}
 	read := model.IssueTreeRead{
-		Issue: walk.key, Documents: &walk.documents, View: asked.view,
+		Issue: walk.key, Documents: &walk.documents, View: asked.view, Kinds: asked.kinds,
 		Nodes: []model.IssueTreeNode{}, DocumentNodes: []model.IssueTreeDocumentNode{}, Tuples: []model.IssueTreeTuple{},
 	}
 	if walk.first && asked.cursor == nil {

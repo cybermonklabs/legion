@@ -13,8 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -95,11 +93,14 @@ func SeedTreeViewFixture(t testing.TB, database Database, send TreeSend, project
 	f := TreeViewFixture{Project: project}
 	spec := ":::callout{#memo}\nOpening memo.\n:::\n\n:::callout{#not-memo}\nNot the opening memo.\n:::\n\n" +
 		"::::callout{#outer}\nRequirement context.\n\n:::requirement{#r1}\nFirst requirement.\n:::\n::::\n\n" +
-		":::requirement{#r2}\nSecond requirement.\n:::\n\n:::requirement{#unserved}\nCompulsory unserved requirement.\n:::\n\n" +
-		"::::decision{#d1 uncertainty=\"low\"}\nKeep the original sources.\n\n:::reading{#g1}\nThe recorded reading.\n:::\n::::\n"
+		":::requirement{#r2}\nSecond requirement.\n:::\n\n:::requirement{#unserved}\nCompulsory unserved requirement.\n:::\n"
 	created := TreeRequire(t, send, http.MethodPost, "/api/v1/issues", map[string]any{"project": project, "title": "Views of one walk", "spec": spec, "force": true}, "", 201)
 	f.Issue, f.Spec = TreeCreatedIssue(t, created)
 	f.SpecKey = TreeRefKey(t, database, f.Spec)
+	// d1 shapes r1, and only a pointer at the issue's own spec names r1, so the decision is
+	// written once the issue's key is known: the block index states its shaped tuple.
+	TreeRequire(t, send, http.MethodPost, "/api/v1/artifacts/"+f.Spec+"/edits", map[string]any{"ops": []map[string]any{{"op": "insert", "after": "end",
+		"markdown": "\n::::decision{#d1 uncertainty=\"low\" shaped=\"dispatch://" + f.Issue + "/spec#b-r1\"}\nKeep the original sources.\n\n:::reading{#g1}\nThe recorded reading.\n:::\n::::\n"}}}, "", 200)
 	verification := ":::check{#c1 serves=\"dispatch://" + f.Issue + "/spec#b-r1 dispatch://" + f.Issue + "/spec#b-r2\" surface=\"api\" run=\"go test ./tree\"}\nOwn check.\n:::\n"
 	f.Verification = TreeUploadedDocument(t, send, f.Issue, "verification.md", verification)
 	f.VerificationKey = TreeRefKey(t, database, f.Verification)
@@ -139,12 +140,9 @@ func SeedTreeViewFixture(t testing.TB, database Database, send TreeSend, project
 		return TreeWriteID(t, TreeRequire(t, send, http.MethodPost, "/api/v1/issues/"+f.Issue+"/comments", map[string]any{"body": "On " + quote,
 			"anchor": map[string]any{"artifact": document, "quote": quote}}, "tree-agent", 201))
 	}
+	// Each comment keeps the time the comment route stated for it, newer than the one before it
+	// and than every ask above, so the walk orders them as written.
 	f.OnRequirement, f.OnCheck, f.OnUnselectedText = anchored(f.Spec, "First requirement."), anchored(f.Verification, "Own check."), anchored(f.Spec, "Not the opening memo.")
-	for index, id := range []string{f.OnRequirement, f.OnCheck, f.OnUnselectedText} {
-		if _, err := database.Exec(ctx, `update comments set created_at = $2 where id = $1::uuid`, id, time.Date(2026, 1, 3, 0, 0, index, 0, time.UTC)); err != nil {
-			t.Fatal(err)
-		}
-	}
 	for _, doc := range []struct{ name, block, session, title string }{
 		{"titled.md", "t1", "tree-titled", "The stamped tree title"}, {"untitled.md", "u1", "tree-untitled", ""},
 	} {
@@ -166,20 +164,12 @@ func SeedTreeViewFixture(t testing.TB, database Database, send TreeSend, project
 			f.Untitled = id
 		}
 	}
-	f.Constraint = uuid.NewString()
-	if _, err := database.Exec(ctx, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		values ('constraint', $1, 'constraint', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)`, f.Constraint); err != nil {
-		t.Fatal(err)
-	}
-	for _, tuple := range []struct{ fromKind, from, kind, toKind, to string }{
-		{"constraint", f.Constraint, "part_of", "issue", f.Issue}, {"constraint", f.Constraint, "text", "value", "Retain the complete context."},
-		{"block", f.SpecKey + "#r1", "constrained_by", "constraint", f.Constraint}, {"block", f.SpecKey + "#d1", "shaped", "block", f.SpecKey + "#r1"},
-	} {
-		if _, err := database.Exec(ctx, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-			values ($1, $2, $3, $4, $5, now(), '{"kind":"user","id":"alice"}', 0, true)`, tuple.fromKind, tuple.from, tuple.kind, tuple.toKind, tuple.to); err != nil {
-			t.Fatal(err)
-		}
-	}
+	// The constraint and r1's constrained_by go through the routes that write them, since
+	// graphstore's writers are the one way into its tables.
+	f.Constraint = TreeWriteID(t, TreeRequire(t, send, http.MethodPost, "/api/v1/issues/"+f.Issue+"/constraints",
+		map[string]any{"standard": "Retain the complete context.", "reference": "the tree read's retained skeleton"}, "", http.StatusCreated))
+	TreeRequire(t, send, http.MethodPost, "/api/v1/issues/"+f.Issue+"/nodes/"+url.PathEscape(f.SpecKey+"#r1")+"/pointers",
+		map[string]any{"kind": "constrained_by", "action": "append", "to": "dispatch://constraint/" + f.Constraint}, "", http.StatusOK)
 	return f
 }
 

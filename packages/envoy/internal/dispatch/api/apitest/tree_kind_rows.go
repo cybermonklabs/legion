@@ -2,9 +2,15 @@ package apitest
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 )
 
 // TreeKindThreadFixture names the source identities for the block-ask and human-thread rows.
@@ -69,16 +75,25 @@ type TreeDescendantFixture struct {
 	Issue, SpecKey, Child, Grandchild, Check string
 }
 
+// TreeStore is a Database that opens a transaction, which graphseedtest seeds the store in: a
+// *pgx.Conn and the test store's *store.Pool each are one.
+type TreeStore interface {
+	Database
+	Begin(ctx context.Context) (pgx.Tx, error)
+}
+
 // CheckTreeDescendantScope proves a grandchild's serving state, actual owner identity and the
 // visibility-safe subtree boundary using the legacy scope readers, not placement-derived coverage.
-func CheckTreeDescendantScope(t testing.TB, database Database, send TreeSend, project string) TreeDescendantFixture {
+func CheckTreeDescendantScope(t testing.TB, database TreeStore, send TreeSend, project string) TreeDescendantFixture {
 	t.Helper()
 	var f TreeDescendantFixture
 	root := TreeRequire(t, send, http.MethodPost, "/api/v1/issues", map[string]any{"project": project, "title": "Ancestor requirements", "spec": ":::requirement{#r1}\nA descendant can serve this requirement.\n:::\n", "force": true}, "", 201)
 	var document string
 	f.Issue, document = TreeCreatedIssue(t, root)
 	f.SpecKey = TreeRefKey(t, database, document)
-	child := TreeRequire(t, send, http.MethodPost, "/api/v1/issues", map[string]any{"project": project, "title": "Intermediate child", "parent": f.Issue, "spec": ":::callout{#own}\nThe child's own spec.\n:::\n", "force": true}, "", 201)
+	// A session makes the intermediate child, so it is no node of alice, the reader, once it is
+	// reserved for its author below.
+	child := TreeRequire(t, send, http.MethodPost, "/api/v1/issues", map[string]any{"project": project, "title": "Intermediate child", "parent": f.Issue, "spec": ":::callout{#own}\nThe child's own spec.\n:::\n", "force": true}, "tree-child-author", 201)
 	f.Child, _ = TreeCreatedIssue(t, child)
 	grandchild := TreeRequire(t, send, http.MethodPost, "/api/v1/issues", map[string]any{"project": project, "title": "Evidence owner", "parent": f.Child, "spec": ":::callout{#own}\nThe grandchild's own spec.\n:::\n", "force": true}, "", 201)
 	f.Grandchild, _ = TreeCreatedIssue(t, grandchild)
@@ -112,9 +127,21 @@ func CheckTreeDescendantScope(t testing.TB, database Database, send TreeSend, pr
 			t.Errorf("C01 the same descendant check becomes serving evidence when live: %+v", node)
 		}
 	}
-	// No legacy route sets author-only issue visibility, so the fixture writes that stored fact.
-	if _, err := database.Exec(context.Background(), `update graph_nodes set visibility = 'author', made_by = '{"kind":"user","id":"bob"}' where kind = 'issue' and id = $1`, f.Child); err != nil {
-		t.Fatal(err)
+	// No route reserves an issue for its author, and graphstore's writers refuse an issue at that
+	// visibility (graphstore.CheckVisibilityAdmitted), so graphseedtest, which seeds the rows those
+	// writers refuse, reserves the child for the session that made it.
+	ctx := context.Background()
+	if err := pgx.BeginFunc(ctx, database, func(tx pgx.Tx) error {
+		node, found, err := graphstore.ReadAnyNode(ctx, tx, graphstore.KindIssue, f.Child)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return fmt.Errorf("the store holds no node of the issue %s", f.Child)
+		}
+		return graphseedtest.SeedAuthorOnly(ctx, tx, node)
+	}); err != nil {
+		t.Fatalf("reserve the child %s for its author: %v", f.Child, err)
 	}
 	hidden := TreeJSON(t, send(http.MethodGet, "/api/v1/issues/"+f.Issue+"/tree?view=verification", nil, ""))
 	TreeSelection(t, hidden, "query", nil, []string{"issue:" + f.Issue, "block:" + f.SpecKey + "#r1"})

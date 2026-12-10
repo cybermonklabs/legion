@@ -8,8 +8,10 @@ import "time"
 //
 // Issue is the issue read. Converted is false for a legacy issue whose documents remain artifacts.
 // Documents holds its role-document ids (IssueTreeDocuments). The issue's own node carries both again.
-// View is present only for spec, verification or decisions selection. Without view or kind the
-// response is the retained skeleton. Kind filters use the same builder and ordering.
+// View is present only for spec, verification or decisions selection. Kinds is present only on a
+// kind read: the kinds it filters by, sorted and each once, as its cursor binds them, so a reader
+// tells a filtered answer from the whole walk a server that reads no kind answers. Without view or
+// kind the response is the retained skeleton. Kind filters use the same builder and ordering.
 //
 // Nodes is the page's nodes: first the nodes of the tree, each before its children, in the walk's
 // order, then the context nodes the page's nodes name - a parent the read holds no tree node of,
@@ -39,6 +41,7 @@ type IssueTreeRead struct {
 	Converted      bool                    `json:"converted"`
 	Documents      *IssueTreeDocuments     `json:"documents"`
 	View           string                  `json:"view,omitempty" enum:"spec,verification,decisions"`
+	Kinds          []string                `json:"kinds,omitempty"`
 	Nodes          []IssueTreeNode         `json:"nodes" nullable:"false"`
 	DocumentNodes  []IssueTreeDocumentNode `json:"document_nodes" nullable:"false"`
 	Tuples         []IssueTreeTuple        `json:"tuples" nullable:"false"`

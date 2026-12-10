@@ -265,7 +265,7 @@ func (s *server) readIssueTree(ctx context.Context, who model.Actor, key string,
 		// The issue's own node reads its facts beside the first comment page's other items.
 		items = append(items, b.issue)
 	}
-	narrowing := asked.view != "" || len(asked.kinds) != 0
+	narrowing := asked.selects()
 	// No view keeps a message or a comment, and neither stands above anything but its own kind,
 	// so a view or kind read reads each only where its kinds select it.
 	if b.first && (!narrowing || slices.Contains(asked.kinds, graphstore.KindMessage)) {
@@ -567,8 +567,10 @@ func (b *issueTreeBuilder) readDocument(artifact model.Artifact, band int, role 
 			memo = index
 		}
 	}
-	if !role {
-		// A named block needs its typed ancestors, but no unrelated document subtree.
+	if !role && b.selection.selects() {
+		// A read a view or a kind selects keeps each named block's typed ancestors, though no
+		// unrelated subtree of its document. A read with neither enters the named blocks alone,
+		// each under the nearest typed block the tree holds, as the retained skeleton does.
 		for _, index := range placements {
 			if !named[[2]string{artifact.ID, unique[index].ID}] {
 				continue

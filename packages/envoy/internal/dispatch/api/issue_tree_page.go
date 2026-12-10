@@ -91,6 +91,12 @@ func (q treeQuery) beforeText() string {
 	return q.before.String()
 }
 
+// selects reports whether q names a view or a kind: a read that selects from the walk rather
+// than answering its retained skeleton.
+func (q treeQuery) selects() bool {
+	return q.view != "" || len(q.kinds) != 0
+}
+
 // treeReaderDigest binds a cursor to the credential used by the visibility predicate, including
 // the author it proved. It stores a digest, not the credential.
 func treeReaderDigest(who model.Actor) string {

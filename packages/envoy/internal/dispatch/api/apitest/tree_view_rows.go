@@ -210,10 +210,13 @@ func TreeKindCursorError(name, cursor string) TreeQueryError {
 }
 
 // TreeCursorQueryErrors are the refusals of cursor, a TreeKindCursor of f's issue, sent back
-// beside another kind filter, beside a view, and beside another comment window.
+// beside another kind filter, beside one that walks the same nodes, beside a view, and beside
+// another comment window. f holds no plan task, so beside kind=plan_task the read walks the
+// cursor's own nodes and its source digest agrees: only the cursor's own filter refuses it.
 func TreeCursorQueryErrors(f TreeViewFixture, cursor string) []TreeQueryError {
 	return []TreeQueryError{
 		{Name: "wrong-filter", Query: url.Values{"kind": {"ask"}, "cursor": {cursor}}.Encode(), Parameter: "cursor"},
+		{Name: "same-walk-other-filter", Query: url.Values{"kind": {"check", "plan_task", "result"}, "cursor": {cursor}}.Encode(), Parameter: "cursor"},
 		{Name: "wrong-view", Query: url.Values{"view": {"spec"}, "cursor": {cursor}}.Encode(), Parameter: "cursor"},
 		{Name: "wrong-comment-window", Query: url.Values{"kind": {"check", "result"}, "cursor": {cursor}, "comments_before": {TreePagePosition(time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC), f.OnRequirement)}}.Encode(), Parameter: "cursor"},
 	}
