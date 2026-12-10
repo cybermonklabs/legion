@@ -133,10 +133,10 @@ type Credential struct {
 	// minted from a read entry or narrowed to reading because its trade asked for read; and a
 	// read-only personal token, a row of agent_read_tokens, which a person made holding read
 	// alone or beside person (personalTokenActor in internal/dispatch/api). Dispatch answers it
-	// 403 READ_ONLY_TOKEN on every route it does not serve such a token on (refuseLimitedToken),
-	// before anything else the route does. The scope itself is not among Scopes: those are what a
-	// route can require of a credential, and read meets no route's requirement; it narrows what
-	// this credential may call rather than widening it. whoami lists it as ScopeRead after
+	// 403 READ_ONLY_TOKEN outside the read class and caller-introspection routes
+	// (refuseLimitedToken), before anything else the route does. The scope itself is not among
+	// Scopes: those are what a route can require of a credential, and read meets no route's
+	// requirement; it narrows what this credential may call. Whoami lists it as ScopeRead after
 	// Scopes. False for every other credential: a cookie, the deployment's shared token, a
 	// service-account token, and a broker-issued or personal token that may write.
 	ReadOnly bool
@@ -145,9 +145,9 @@ type Credential struct {
 	// mints for a person's approve grant, binds to its own pod's key and spends through its proxy,
 	// never released. It acts as its person with ScopePerson and ScopeApprove, never ScopeP0
 	// (brokerApproveOnlyScopes), and Dispatch serves it on the routes whose declaration states
-	// ApproveOnly (api's routeDecl.ApproveOnly) alone, answering it 403 APPROVE_ONLY_TOKEN on every
-	// other (refuseLimitedToken), before anything else the route does. False for every other
-	// credential.
+	// ApproveOnly (api's routeDecl.ApproveOnly), their /api/v2 successors and caller-introspection
+	// routes, answering it 403 APPROVE_ONLY_TOKEN on every other route (refuseLimitedToken),
+	// before anything else the route does. False for every other credential.
 	ApproveOnly bool
 	// SignInApprove marks a box sign-in's broker token that holds approve, not the broker's
 	// approve-only proxy token. It cannot create or approve credentials.
@@ -183,9 +183,9 @@ type Credential struct {
 	// checks (ciphertoken.ScopeResults): one the secrets broker minted from a result entry for one
 	// CI run, naming a person, one project and the run. The person stays inside the server: a
 	// result, an answer and the access log name the run (SpecCheckRecorder). Dispatch serves it on
-	// the routes whose declaration states ResultsScope (api's routeDecl.ResultsScope) alone and
-	// answers it 403 RESULTS_ONLY_TOKEN on every other (refuseLimitedToken), before anything else
-	// the route does. False for every other credential.
+	// the routes whose declaration states ResultsScope (api's routeDecl.ResultsScope) and on
+	// caller-introspection routes. Every other route answers it 403 RESULTS_ONLY_TOKEN
+	// (refuseLimitedToken) before anything else the route does. False for every other credential.
 	ResultsOnly bool
 	// CI is the run a ResultsOnly credential was minted for, read whole by the verifier
 	// (ciphertoken.Caller.CI, oauthwire.ParseCIRun): what that credential writes is held to the
@@ -1222,11 +1222,11 @@ type SearchResult struct {
 	Issue    *SearchIssue    `json:"issue,omitempty"`
 	Artifact *SearchArtifact `json:"artifact,omitempty"`
 	ID       string          `json:"id"`
-	// BlockID is the block of the hit whose own text matched, read from the window of blocks the
-	// meaning leg found (INFRA-370): for a document the block of the document, for a comment or
-	// a message a block of its body, for an ask the part of its question, options or answer. It
-	// is nil on an issue hit, which has no blocks, and on a hit only the keyword list found,
-	// which matched the item's whole text rather than one of its windows.
+	// BlockID is the block of the hit whose own text matched, among the blocks the window the
+	// meaning leg found covers: for a document a block of the document, for a comment or a message
+	// a block of its body, for an ask the part of its question, options or answer. It is nil on an
+	// issue hit, which has no blocks, and on a hit only the keyword list found, which matched the
+	// item's whole text rather than one of its windows.
 	BlockID *string `json:"block_id,omitempty"`
 	Snippet string  `json:"snippet"`
 	// SnippetTree is the ProseMirror tree the snippet is shown as, with the match marked
@@ -3312,8 +3312,8 @@ type MyAnswerReply struct {
 	DeletedBy *Actor      `json:"deleted_by,omitempty"`
 }
 
-// MyAnswerRow is one answer or reply written by the caller, newest first.
-type MyAnswerRow struct {
+// MyAnswerItem is the frozen v2 answer row, shared with the v1 row.
+type MyAnswerItem struct {
 	Kind     string    `json:"kind"`
 	At       time.Time `json:"at"`
 	AskID    string    `json:"ask_id"`
@@ -3331,9 +3331,42 @@ type MyAnswerRow struct {
 	Reply        *MyAnswerReply     `json:"reply,omitempty"`
 }
 
+// MyAnswerRow adds the v1 history's optional issue context without widening the
+// closed v2 wire shape. A standalone project document has no issue tree.
+type MyAnswerRow struct {
+	MyAnswerItem
+	Project string `json:"project,omitempty"`
+	Root    string `json:"root,omitempty"`
+}
+
 // MyAnswersResponse is a page of the caller's answers and ask replies.
 type MyAnswersResponse struct {
 	Rows   []MyAnswerRow `json:"rows"`
+	Total  int           `json:"total"`
+	Limit  int           `json:"limit"`
+	Offset int           `json:"offset"`
+}
+
+// MyReviewDocument identifies the document a direct review was given on.
+type MyReviewDocument struct {
+	ID      string `json:"id"`
+	Project string `json:"project"`
+	Slug    string `json:"slug"`
+	Name    string `json:"name"`
+}
+
+// MyReviewRow is a person's document review made without an approval ask.
+type MyReviewRow struct {
+	ArtifactReview
+	Document MyReviewDocument `json:"document"`
+	Ref      string           `json:"ref"`
+	Project  string           `json:"project,omitempty"`
+	Root     string           `json:"root,omitempty"`
+}
+
+// MyReviewsResponse is one offset page of direct document reviews.
+type MyReviewsResponse struct {
+	Rows   []MyReviewRow `json:"rows"`
 	Total  int           `json:"total"`
 	Limit  int           `json:"limit"`
 	Offset int           `json:"offset"`
