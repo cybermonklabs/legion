@@ -158,9 +158,8 @@ const (
 	// wait while it is still this listener's. A run whose pull itself failed (pullEnded) keeps
 	// that pull and its frames, as one whose pull ended with relayReconnected does
 	// (relayRun.lost), and a restart that failed keeps those of a pull that ended before it. A
-	// relayRetry because the stream's identity was unread, a frame could not be published, or a
-	// message too large to relay could not be acknowledged forgets the frames and stops the pull
-	// (relayNATS).
+	// relayRetry because the stream's identity was unread or a frame could not be published
+	// forgets the frames and stops the pull (relayNATS).
 	relayRetry
 	// relayReconnected: the pull's request was lost with its connection
 	// (bus.ErrSessionPullReconnected), or a consumer call of the restart before it was
@@ -1383,8 +1382,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	// keeps the pull and its frames, since the run can still lose its session before its next
 	// restart starts a pull (relayRun.lost, sessionRelays.relay); one that ended for any other
 	// reason of its own - a pause, the session having answered no frame within the receipt wait,
-	// the stream's identity unread, a frame it could not publish, a message too large to relay
-	// that it could not acknowledge - leaves them where they are.
+	// the stream's identity unread, or a frame it could not publish - leaves them where they are.
 	endedByPull := false
 	defer func() {
 		// When the pull last heard the server is read before anything below detaches or stops

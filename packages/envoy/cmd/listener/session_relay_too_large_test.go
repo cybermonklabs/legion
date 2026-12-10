@@ -36,7 +36,6 @@ func TestRelayStoredNearLimitEnvelopeDoesNotBlockFollowingFrame(t *testing.T) {
 			standIn.reply(first, reply)
 		}
 		marker := rig.noneThroughMarker(t, standIn, sessionID)
-		// Keep main's check that an acknowledged marker leaves no unanswered frame in its run.
 		var run *relayRun
 		withHeldRelayFrame(t, rig, marker, func(held *relayFrame) { run = held.run })
 		for _, reply := range answerDone(marker) {

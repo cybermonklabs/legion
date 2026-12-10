@@ -129,9 +129,9 @@ const StreamIDBytes = 32
 // RelayFrameHeaderBytes is the most bytes the headers of the relay frame of a message stored on
 // subject take (relayFrameHeaderBase): the room against the server's max payload that the
 // listener's own checks of a message leave beside its envelope, so a message they accept reaches a
-// session whole. Those checks are TooLargeToPublish, which both message routes ask first, the
-// publish of an envelope on its own topic (publishJetStream, by ownTopicTooLarge), and a role
-// send's forward to a live holder (RelayFrameTooLarge). Every other stored write is held to the
+// session whole. Those checks are TooLargeToPublish, the publish of an envelope on its own topic
+// (publishJetStream, by ownTopicTooLarge), and a role send's forward to a live holder
+// (RelayFrameTooLarge). Every other stored write is held to the
 // stream's bound alone: a publish window's sends (Dispatch's outbox), PublishStoredAck and
 // PublishStoredAs (a role's kept copy, a delivery exception), the raw stored writes, and the
 // forwards no sender waits on - the kept lane's walk, which hands on a copy the stream already

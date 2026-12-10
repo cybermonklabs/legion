@@ -1003,8 +1003,7 @@ func refuseTooLargeToPublish(w http.ResponseWriter, d *listenerDeps, record *req
 // stoppedDeliveryModeVerdict for one with only a record) is the 403 naming it. Every one of those
 // answers is written through record, so this route's one line per request is written with it.
 //
-// Before any of them, a message past the size bound is the 413 refuseTooLargeToPublish writes,
-// then a sender at its limit gets 429 (senderLimit.admit). A counted message costs one where a
+// A sender at its limit gets 429 (senderLimit.admit). A counted message costs one where a
 // wake is reported; the publish or hand-off's acknowledgement settles the rest
 // (senderCharge.published). A stored or possibly stored copy costs one, an existing copy nothing,
 // and a publish that sent nothing costs only a wake already reported.
