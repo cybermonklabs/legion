@@ -265,8 +265,9 @@ func TestAPassKeepsALapsedClaimThatNamesNoProcessWhileItsHolderIsAlive(t *testin
 // restoredRoleClaimRegistry seeds the role bucket through the bucket's own handle and then opens
 // a registry whose machine began serving after that seed, so every claim seed stores is one the
 // bucket held from before the service start: no other claim is given the grace
-// (releaseReadExpiredRoleClaim). seed is handed that handle and the moment the registry's clock
-// starts at, a clocktest fake of the test's own (WithClock), and the advance returned sets that
+// (releaseReadExpiredRoleClaim). seed is handed that handle and the moment it is called at
+// (start); after seed returns, the registry opens with its service start and a clocktest fake of
+// the test's own (WithClock) both read at that later moment, and the advance returned sets that
 // clock that far past the service start.
 func restoredRoleClaimRegistry(t *testing.T, seed func(roles natsgo.KeyValue, start time.Time)) (*Registry, func(time.Duration)) {
 	t.Helper()
@@ -301,12 +302,12 @@ func restoredRoleClaimRegistry(t *testing.T, seed func(roles natsgo.KeyValue, st
 	return reg, func(since time.Duration) { fake.Set(serviceSince.Add(since)) }
 }
 
-// The restart grace is untouched by the rule above it. A registry that restored a claim at its
-// own start gives that claim one sessionTTL before it can be freed, whatever the claim's renewal
-// says, so a holder that was there before the restart has that long to register again
-// (releaseReadExpiredRoleClaim). The claim here names a process, its renewal lapsed long before
-// the restart and its holder session is gone, which is exactly the claim a pass frees on sight;
-// past the grace the same pass frees it.
+// The restart grace is untouched by the rule above it. A claim the role bucket held from before the
+// machine's service start (WithServiceSince) is kept for one sessionTTL from that start before it
+// can be freed, whatever the claim's renewal says, so a holder that was there before the restart
+// has that long to register again (releaseReadExpiredRoleClaim). The claim here names a process,
+// its renewal lapsed long before the service start and its holder session is gone, which is
+// exactly the claim a pass frees on sight; past the grace the same pass frees it.
 func TestTheRestartGraceOfARestoredClaimStillHolds(t *testing.T) {
 	t.Parallel()
 	const (

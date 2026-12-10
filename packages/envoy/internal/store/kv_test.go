@@ -3493,26 +3493,6 @@ func TestARewatchWhoseInterestWatcherCannotMoveMovesNothing(t *testing.T) {
 	}
 }
 
-// pending counts the requests sub has received. A flush of the connection (FlushWithContext) has
-// already round-tripped every request the store sent, so the server has echoed each one back to sub
-// before this reads the count.
-func pending(t *testing.T, sub *natsgo.Subscription) int {
-	t.Helper()
-	count, _, err := sub.Pending()
-	if err != nil {
-		t.Fatalf("pending on %s: %v", sub.Subject, err)
-	}
-	return count
-}
-
-// stagedAhead is the session TTL a row of this package hands the release of a role claim the
-// registry restored at its open (releaseReadExpiredRoleClaim), when the row means the claim to be
-// within the grace a restart owes its holder: the release keeps such a claim for one session TTL
-// after the open, on the registry's clock. It is staged state for that clock, not a wait: a day, so
-// the restored claim reads within its grace whatever moves the row makes of the clock it gives the
-// registry (WithClock) before it asks.
-const stagedAhead = 24 * time.Hour
-
 // putRoleClaim stores holder's claim on role straight to the role bucket kv, stamped at now's
 // reading, and returns its revision. now is the clock of the registry that reads the claim
 // (WithClock, Registry.now): a pass weighs a claim's renewal by that stamp against that clock

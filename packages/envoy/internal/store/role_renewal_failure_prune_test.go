@@ -35,6 +35,7 @@ func recordedRenewalFailures(reg *Registry) []renewalFailureKey {
 // as the window it is asked about leaves the record, so a pod that never runs the reaper does not
 // keep every failure it ever recorded. A younger failure stays.
 func TestARenewalFailureRecordIsPrunedOnAPodThatRunsNoReaper(t *testing.T) {
+	t.Parallel()
 	const (
 		holder    = "ses_standby_failed_registration"
 		other     = "ses_standby_other_registration"
@@ -74,6 +75,7 @@ func TestARenewalFailureRecordIsPrunedOnAPodThatRunsNoReaper(t *testing.T) {
 // (RenewalFailedWithin prunes too, so a row that reads the record first cannot tell whether the
 // pass pruned anything): a failure as old as the pass's window leaves the record.
 func TestTheRoleClaimReaperPrunesTheRenewalFailureRecordWithNoReadBeforeIt(t *testing.T) {
+	t.Parallel()
 	const (
 		holder = "ses_reaped_failed_registration"
 		role   = "reaped-role"

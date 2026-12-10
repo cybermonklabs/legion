@@ -921,8 +921,8 @@ func (w *Watcher) completes(generation uint64) bool {
 // took, the live keys the scan delivered, the delete markers it streamed past to find them, and how
 // it ended, so a restart's own log names what a slow readiness spent. Every read logs
 // one, so a re-read after a timed-out scan or a recreate is in the log too. The two counts are
-// disjoint, as the role restore line's are: a marker is not a key the cache keeps, and one total of
-// both reads as keys the warm-up failed to apply.
+// disjoint: a marker is not a key the cache keeps, and one total of both reads as keys the warm-up
+// failed to apply.
 // entries counts what the scan delivered, which is what sizes the replay; a cache can hold fewer,
 // since each one evicts a value it cannot decode. A scan the idle wait ended logs the same line at
 // WARN, since the read behind it is incomplete and is read again.

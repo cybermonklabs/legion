@@ -23,11 +23,10 @@ func openGracePod(t *testing.T, startedAgo time.Duration, since func() time.Time
 	elapsed := &atomic.Int64{}
 	elapsed.Store(int64(-startedAgo))
 	clock := func() time.Time { return time.Now().Add(time.Duration(elapsed.Load())) }
-	reg, err := Open(t.Context(), conn, WithReplicas(1), WithClock(clock), WithServiceSince(since))
+	reg, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1), WithClock(clock), WithServiceSince(since))
 	if err != nil {
 		t.Fatalf("open the registry: %v", err)
 	}
-	t.Cleanup(reg.StopWatch)
 	elapsed.Store(0)
 	return gracePod{Registry: reg, elapsed: elapsed}
 }
@@ -65,7 +64,9 @@ const graceTestTTL = 5 * time.Minute
 // keep a claim made long after the machine's service began. With no record to read (a gap, or a
 // listener without the bucket) a pod counts from its own start.
 func TestEveryPodGivesARoleClaimTheGraceOfTheMachinesServiceStart(t *testing.T) {
+	t.Parallel()
 	t.Run("a claim made after the service start has no grace on any pod", func(t *testing.T) {
+		t.Parallel()
 		serviceSince := time.Now().Add(-10 * time.Minute)
 		since := func() time.Time { return serviceSince }
 		a := openGracePod(t, 10*time.Minute, since)
@@ -82,6 +83,7 @@ func TestEveryPodGivesARoleClaimTheGraceOfTheMachinesServiceStart(t *testing.T) 
 	})
 
 	t.Run("a claim from before the service start keeps its grace on every pod for one TTL", func(t *testing.T) {
+		t.Parallel()
 		var serviceSince atomic.Pointer[time.Time]
 		since := func() time.Time {
 			if at := serviceSince.Load(); at != nil {
@@ -110,6 +112,7 @@ func TestEveryPodGivesARoleClaimTheGraceOfTheMachinesServiceStart(t *testing.T) 
 	})
 
 	t.Run("with no lease record each pod counts from its own start", func(t *testing.T) {
+		t.Parallel()
 		none := func() time.Time { return time.Time{} }
 		a := openGracePod(t, 10*time.Minute, none)
 		a.claim(t, "role-a", "ses_gone_a")
