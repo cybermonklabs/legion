@@ -4,7 +4,6 @@ import (
 	"time"
 
 	envoyclock "github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
 // SetupNATS is setupNATS for the package's external tests, so they connect to the package's shared
@@ -30,13 +29,5 @@ func withKnownSessionTimers(c envoyclock.Clock) KnownSessionsOption {
 func withKnownSessionRetry(first, longest time.Duration) KnownSessionsOption {
 	return func(o *knownSessionsOpts) {
 		o.retryFirst, o.retryMax = first, longest
-	}
-}
-
-// withKnownSessionWatch adds options to the ones the store's watcher is built with: a clock that
-// moves past the stale bound (kvwatch.WithNow), say. It is test-only: no deployment sets them.
-func withKnownSessionWatch(options ...kvwatch.Option) KnownSessionsOption {
-	return func(o *knownSessionsOpts) {
-		o.watch = append(o.watch, options...)
 	}
 }

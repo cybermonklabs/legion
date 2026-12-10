@@ -408,8 +408,8 @@ type summarizer struct {
 	held  map[string]struct{}
 	// heldLogged holds, for each key whose held line was owed (oweHeldLocked), the record's
 	// snapshot and the hold the line named, so the line is logged once for each. A key's entry is
-	// dropped when its record settles or leaves the cache, and every entry when the cache is
-	// emptied for a recreated bucket (takeChanges).
+	// dropped when its record settles or leaves the cache, and every entry when the cache enters
+	// a new revision space (a recreated bucket, or a stream that went back), as takeChanges reports.
 	heldLogged map[string]heldMark
 	// owed holds the held lines filing owed (oweHeldLocked) and the pass has not logged yet: the
 	// pass logs them once it has let mu go (logOwed), since each reads its record from the bucket.
@@ -418,13 +418,13 @@ type summarizer struct {
 	// (verify.go): each holds its claim while the record's VerifiedRev has not reached the claim's
 	// one request. A wait is looked at when its record changes and when it falls due
 	// (verifyWait.due), and is dropped once it publishes, its claim is gone or its episode is
-	// given up (giveUp). Every wait goes when the cache is emptied for a recreated bucket, whose
-	// records hold none of the claims.
+	// given up (giveUp). Every wait goes when the cache enters a new revision space (a recreated
+	// bucket, or a stream that went back), since each wait belongs to the old revision space.
 	verifying map[string]verifyWait
 	// reads holds, for each held record this loop asked Dispatch to read (oweReadLocked), the
 	// snapshot it asked for, how often, and when it asks again (read_requests.go). A key's entry
 	// is dropped when its record settles, leaves the cache or stops waiting on an end, and every
-	// entry when the cache is emptied for a recreated bucket.
+	// entry when the cache enters a new revision space (a recreated bucket, or a stream that went back).
 	reads map[string]readAsk
 	// owedReads holds the read requests filing owed (oweReadLocked) and the pass has not written
 	// yet: the pass writes them once it has let mu go (askOwedReads).

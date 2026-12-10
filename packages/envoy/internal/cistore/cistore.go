@@ -418,12 +418,13 @@ type Store struct {
 	// marks and read epoch (kvwatch.Copy), which every write site reaches through. A record it
 	// removes is a change for the summary loop (removedLocked).
 	cache kvwatch.Copy[cachedRecord]
-	// watcher feeds the cache and holds the handle the store writes through. Every watcher it
-	// installs reads the whole bucket again (ciCache): the cache keeps every record through the
-	// read and removes those the read found no evidence of only once it completes. The summary
-	// loop schedules from the cache alone (no KV fallback) and learns of its changes through the
-	// change feed, so a dead watcher silently stops summaries; Ping exposes its terminal error to
-	// the listener, which re-establishes the watcher or exits for Docker to restart.
+	// watcher feeds the cache and holds the handle the store writes through. A rewatch resumes
+	// when its continuity check passes and reads the whole bucket otherwise (ciCache). The cache
+	// keeps its records through either read. Only a completed whole read removes records it found
+	// no evidence of. The summary loop schedules from the cache alone (no KV fallback) and learns
+	// of its changes through the change feed, so a dead watcher silently stops summaries. Ping
+	// exposes its terminal error to the listener, which re-establishes the watcher or exits for
+	// Docker to restart.
 	watcher *kvwatch.Watcher
 
 	// kv is the one seam a store reaches its bucket through: every record read and write takes
@@ -436,9 +437,9 @@ type Store struct {
 
 	// The change feed, guarded by mu. feedAttached says a summary loop consumes it
 	// (attachSummary). While it is set, changed holds the keys whose cached record changed since
-	// the loop last took them (takeChanges), and cacheReset says the cache was emptied for a
-	// recreated bucket since then. changedWake carries one wake-up for any number of changes; a
-	// send never blocks.
+	// the loop last took them (takeChanges), and cacheReset says BeginRead entered a new revision
+	// space (a recreated bucket, or a stream that went back) since then. changedWake carries one
+	// wake-up for any number of changes. A send never blocks.
 	feedAttached bool
 	changed      map[string]struct{}
 	cacheReset   bool
@@ -891,7 +892,7 @@ func (c ciCache) BeginRead(read kvwatch.Read) {
 	defer s.mu.Unlock()
 	s.cache.BeginRead(read)
 	if read.Recreated && s.feedAttached {
-		// Reset every queue from the old revision space. The copy's fence now names only the
+		// Reset every queue from the old revision space. The copy's fence names only the
 		// new space's accepted results, including writes taken before BeginRead. Refile those
 		// rows even if a summary pass already consumed their changes: reset discards that
 		// pass's queue, and replay of the same revision reports no change.
@@ -1069,9 +1070,9 @@ func (s *Store) detachSummary() {
 	s.mu.Unlock()
 }
 
-// takeChanges returns the keys whose cached record changed since the last call, and whether the
-// bucket was recreated under the cache since then, and clears both. The caller owns the map
-// it returns.
+// takeChanges returns the keys whose cached record changed since the last call and whether the
+// cache entered a new revision space (a recreated bucket, or a stream that went back) since then.
+// It clears both. The caller owns the map it returns.
 func (s *Store) takeChanges() (keys map[string]struct{}, reset bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

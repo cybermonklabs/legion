@@ -388,9 +388,10 @@ func (s lastSeenSession) expired(now time.Time) bool {
 // GET /v1/sessions. This mirrors store.Registry, which already solved the same
 // problem for the interest registry.
 //
-// Every watcher the registry's watcher installs reads the whole bucket again (kvwatch.Cache): the
-// cache keeps every row through the read and removes the rows the read found no evidence of only
-// once it completes (sessionCache), so a list served during the read is the copy it had.
+// A rewatch resumes when its continuity check passes and reads the whole bucket otherwise
+// (kvwatch.Cache). The cache keeps every row through either read. Only a completed whole read
+// removes rows it found no evidence of (sessionCache), so a list served during a read uses the
+// copy's entries.
 type SessionRegistry struct {
 	now func() time.Time
 	// clock arms the expiry timer; nil, as in a registry built from a struct literal, is the wall

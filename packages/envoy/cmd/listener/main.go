@@ -367,9 +367,10 @@ func endListenerKVWatchers(ctx context.Context, caches []listenerCache) {
 
 // hookListenerKVWatchers ties every cache's KV watcher to the client's connection. KV watchers are
 // not bus subscriptions, so a disconnect tells each cache that its copy stopped following its
-// bucket (nats.go keeps a watcher's subscription open through an outage, so nothing else would),
-// every recovered connection rewatches them, which reads each bucket again, and the drain ends
-// them before the connection's own.
+// bucket (nats.go keeps a watcher's subscription open through an outage, so nothing else would).
+// Every recovered connection rewatches them: each resumes when its continuity check passes and
+// reads the whole bucket otherwise. Only a completed whole read removes entries it found no
+// evidence of. The drain ends the watchers before the connection's own.
 func hookListenerKVWatchers(client *bus.Client, caches []listenerCache) {
 	client.AddDisconnectHook(func() {
 		for _, c := range caches {
@@ -1880,8 +1881,9 @@ func main() {
 	knownCacheReadyCancel()
 
 	// KV watchers are not bus subscriptions: tie them to the connection, so a disconnect stops each
-	// copy following its bucket, every recovered connection reads each bucket again, and the drain
-	// ends them before the connection's own.
+	// copy following its bucket. Every recovered connection resumes each watcher when its
+	// continuity check passes and reads the whole bucket otherwise. Only a completed whole read
+	// removes entries it found no evidence of. The drain ends the watchers before the connection's own.
 	caches := listenerCaches(registry, sessions, ciStore)
 	hookListenerKVWatchers(client, caches)
 	client.AddReconnectHook(legionAgents.reconnect)

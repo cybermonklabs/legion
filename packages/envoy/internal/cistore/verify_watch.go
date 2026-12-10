@@ -24,40 +24,43 @@ import (
 // its oldest verify message to its end, on the server that holds the watch's consumer.
 //
 // The watch is a kvwatch.Watcher of the verify keys alone (kvwatch.WithKeys), which the first
-// listing makes and which follows every put and every delete the bucket takes. Six events make a
+// listing makes and which follows every put and every delete the bucket takes. These events make a
 // new watch:
-//   - the bucket deleted and created again, which the watcher's stream probe finds;
+//   - a new revision space, from a recreated bucket or a stream that went back, which the watcher's
+//     stream reads find;
 //   - the watcher ended: its connection closed, or nats.go met a failure it does not retry while it
 //     made its ordered consumer again;
+//   - a reconnect, found through nats.go's reconnect count when the watcher checks a delivered record
+//     or the scan's end (readLife);
 //   - a read whose scan delivers nothing for kvwatch.BackoffScanIdleTimeout;
 //   - a read whose completion check cannot read the bucket's stream;
 //   - reads of the stream failing without a break for longer than verifyStaleBound, after which the
 //     copy stops following until a read completes;
 //   - a read of the stream answered "stream not found" for the stream the watch reads.
 //
-// The four the watcher handles itself -- the recreated bucket, the idle scan, the failed completion
-// check and the stale bound -- are re-reads, each a walk of the bucket whole from the oldest verify
+// The events the watcher handles itself -- a new revision space, the idle scan, the failed completion
+// check and the stale bound -- cause re-reads, each a walk of the bucket whole from the oldest verify
 // message and each waiting by verifyRereads. While a re-read waits, the watch keeps no consumer:
 // the watcher stops the read it is to re-read when it arms the re-read, which deletes that read's
 // consumer, so nats.go does not make it again in the wait (kvwatch.BackoffScanIdleTimeout says why
-// a stalled read is stopped in time). The ended watcher, a watcher whose connection closed while a
-// re-read waited (kvwatch.Watcher.NeedsRead), and the "stream not found" probe are made again by a
-// listing (list), on the writer's connection, by verifyRereads too: the first attempt at once, each
-// later one after the backoff's next wait, and the next at once again once a listing has found the
-// copy following. Such a watch (kvwatch.Watcher.Rewatch) resumes after the revision the copy is
-// complete through when its continuity check passes, since no program purges this bucket's markers
-// (kvwatch.WithResumeAge, kvwatch.NoMarkerPurge), and walks the bucket whole otherwise. So a hub
+// a stalled read is stopped in time). An ended watcher, a read whose reconnect count moved, a watcher
+// whose connection closed while a re-read waited (kvwatch.Watcher.NeedsRead), and the "stream not
+// found" probe are repaired by a listing (list), on the writer's connection, by verifyRereads too:
+// the first attempt runs at once. Each later attempt waits the backoff's next wait. A listing that
+// finds the copy following resets the backoff. Such a watch (kvwatch.Watcher.Rewatch) resumes after
+// the revision the copy is complete through when its continuity check passes, since no program
+// purges this bucket's markers (kvwatch.WithResumeAge, kvwatch.NoMarkerPurge), and walks the bucket
+// whole otherwise. So a hub
 // that stalls costs each process at most one walk of the bucket whole per verifyRereads.Max once
 // the backoff has reached it, starting from verifyRereads.First again after each read that
 // completes.
 //
-// Anything else nats.go rides out without a new watch: after a reconnect, and at each check of the
-// consumer's idle heartbeats, every 10 s, that finds nothing heard from it since the check before,
-// its ordered consumer is made again starting at the record after the last verify record it
+// While the connection stays in the same readLife, nats.go can replace a lost ordered consumer
+// without a new kvwatch watch. Its idle-heartbeat check runs every 10 s. A check that heard nothing
+// since the preceding check makes the consumer again, starting after the last verify record it
 // delivered. The server walks the stream from there, every block written since that record, which
 // is little while requests arrive every few seconds and more after a quiet spell. A watch that has
-// delivered no record yet starts at the stream's first sequence, a walk of the bucket whole, which a
-// reconnect or a missed heartbeat check costs.
+// delivered no record yet starts at the stream's first sequence, a walk of the bucket whole.
 //
 // End ends it at the process's shutdown.
 type VerifyWatch struct {
@@ -70,10 +73,10 @@ type VerifyWatch struct {
 	ended   bool
 	// requests is the copy of the verify keys: each request the bucket holds, at the revision it
 	// holds it at, with when the bucket stored it (decodeVerifyRequest). stream is the identity of
-	// the stream the last read that completed read, which every request a listing answers carries:
-	// a listing answers only while the copy follows its bucket, and the copy then holds that
-	// stream's requests alone, since the read swept every request it did not deliver. maxAge is
-	// that stream's MaxAge, past which list forgets a request.
+	// the stream the last completed read read, which every request a listing answers carries.
+	// Listings are served only while the copy follows its bucket. A completed whole read removes
+	// requests it found no evidence of. A resumed read applies changes without sweeping unchanged
+	// requests. maxAge is that stream's MaxAge, past which list forgets a request.
 	requests kvwatch.Copy[verifyEntry]
 	stream   time.Time
 	maxAge   time.Duration

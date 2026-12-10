@@ -149,9 +149,9 @@ type knownSessionsOpts struct {
 	// serveWait is the wait of every bucket call after the open (openKnownBucket),
 	// knownBucketServeWait unless a test sets it (WithKnownSessionServeWait).
 	serveWait time.Duration
-	// watch is what a test adds to the options the store's watcher is built with
-	// (withKnownSessionWatch, export_test.go): a clock to move past the stale bound, or a short
-	// scan idle timeout. No deployment sets it.
+	// watch holds the options WithKnownSessionWatch adds after the watcher's defaults.
+	// Tests use them to observe the row and chunk adapter or control the watcher's clock
+	// and scan idle timeout.
 	watch []kvwatch.Option
 }
 

@@ -5003,8 +5003,18 @@ For `listener` and `webhook-listener` admissions only, it uses `natsgrant.Admitt
 That purge is granted by stream, not by the subject or sequence in its request.
 The reaper's marker collector uses it for old role markers; a refused or unanswered purge stops
 the batch, logs its failure once while the listener serves, and leaves the next pass to retry.
-No rendered grant gains it: `Listener`, `ListenerHost`, `WebhookListener`, `WebhookListenerHost`,
-`Host`, `Dispatch` and `Edge` keep their existing lists.
+The rendered grants `Listener`, `ListenerHost`, `WebhookListener`, `WebhookListenerHost`,
+`Host`, `Dispatch` and `Edge` do not hold this purge.
+A listener whose NATS user is rendered rather than admitted, such as a VM hub's listener, a
+`ListenerHost` or `WebhookListenerHost` user, or an `aws:WebhookListener` with a seed, lacks that
+purge grant. While old role markers remain, each reaper pass sends one refused purge, every
+5 minutes by default (`ENVOY_ROLE_CLAIM_REAP_INTERVAL`).
+The listener logs the publish refusal at ERROR once per connection and repeats it at DEBUG.
+The collector warns once per process, but nats-server records a `Publish Violation` for every
+refused request.
+An `aws:NatsService`'s `auth-error` metric filter counts each server line into `AuthErrors`
+(`aws/rendering/metricfilters.go`), so these refusals keep that metric from staying at 0 on such
+deployments.
 Below, `<m>` is the machine id as `bus.ListenerDurable` spells it: each space as
 `-`, and each character NATS refuses in a consumer name as `%` and two hex digits.
 
@@ -5148,7 +5158,7 @@ server refuses both to every other set built on these entries:
 - `notifications.github.>`, GitHub's lane. Only the user of the listener that receives GitHub's
   webhook publishes it: that listener's webhook route and CI summary loop publish every GitHub
   event there. `WebhookListenerHostPermissions` takes this lane off its deny, and so does the auth
-  service's `webhook-listener` kind (`natsgrant.WebhookListener`). Its `listener` kind keeps the
+  service's `webhook-listener` kind (`natsgrant.AdmittedWebhookListener`). Its `listener` kind keeps the
   deny.
 
 The Legion daemon trusts an event on Dispatch's lane as Dispatch's, and it applies a merge and a
@@ -5313,8 +5323,8 @@ receives GitHub's webhook, whose `ENVOY_WEBHOOKS` names `github`: `ListenerHostP
 with GitHub's lane, `notifications.github.>`, taken off its publish deny. It still denies
 Dispatch's lane. A `gcp:NatsHub` user with `listenerMachineId` and `githubWebhook: true` holds it.
 The auth service answers such a listener, listed as a `webhook-listener` entry of
-`BROKER_NATS_SERVICES`, with the same grant in its `ListenerPermissions` form,
-`natsgrant.WebhookListener`. A listener that receives GitHub's webhook under any other set or
+`BROKER_NATS_SERVICES`, with `natsgrant.AdmittedWebhookListener`: `natsgrant.WebhookListener` plus
+`$JS.API.STREAM.PURGE.KV_envoy_roles`. A listener that receives GitHub's webhook under any other set or
 kind has every GitHub event it publishes refused, its webhook deliveries and its CI settlements
 alike.
 
