@@ -243,6 +243,7 @@ go_test(
         "node_read_coverage_test.go",
         "node_read_rollout_test.go",
         "node_read_tree_default_test.go",
+        "node_read_tree_scopes_test.go",
         "node_read_tree_test.go",
         "node_read_tree_views_test.go",
         "nosniff_test.go",

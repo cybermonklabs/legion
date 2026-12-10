@@ -9,6 +9,9 @@
     "converted": {
       "type": "boolean"
     },
+    "counts": {
+      "$ref": "#/components/schemas/IssueTreeCounts"
+    },
     "cursor": {
       "type": [
         "null",
@@ -54,6 +57,8 @@
     },
     "view": {
       "enum": [
+        "conversation",
+        "graph",
         "spec",
         "verification",
         "decisions"

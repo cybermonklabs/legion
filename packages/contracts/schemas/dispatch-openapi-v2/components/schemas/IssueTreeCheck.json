@@ -1,0 +1,42 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "changed_version": {
+      "type": "integer"
+    },
+    "ci": {
+      "$ref": "#/components/schemas/CheckCI"
+    },
+    "compared_nothing": {
+      "enum": [
+        "no_pull_request_or_branch",
+        "repository_unreadable",
+        "read_failed",
+        "not_merged"
+      ],
+      "type": "string"
+    },
+    "compared_with": {
+      "items": {
+        "$ref": "#/components/schemas/CheckBasis"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "pass_stands": {
+      "$ref": "#/components/schemas/CheckPassStands"
+    },
+    "text_sha256": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "text_sha256",
+    "changed_version",
+    "compared_with",
+    "pass_stands"
+  ],
+  "type": "object"
+}

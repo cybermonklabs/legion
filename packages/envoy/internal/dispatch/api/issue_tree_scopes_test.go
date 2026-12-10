@@ -13,13 +13,18 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func TestTreeScopesHoldEveryRequiredMember(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the fixture uses the process-wide staged-element hook to seed a plan_role.
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
 	send := treeTestSender(t, handler)
+	restore := pmdoc.CreateStagedForTest()
+	testcleanup.Add(t, restore)
 	f := apitest.SeedTreeScopeFixture(t, database.Pool, send, "SCOPES")
+	restore() // All scope reads use the ordinary reader-first schema.
 	for _, view := range []string{"conversation", "graph"} {
 		t.Run(view+"-scope", func(t *testing.T) {
 			apitest.CheckTreeScopeMembers(t, f, send, "/api/v1", view)
@@ -219,7 +224,7 @@ func TestTreeRequirementCountsEqualVisibleServingChecks(t *testing.T) {
 	t.Parallel()
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
 	send := treeTestSender(t, handler)
-	f := apitest.SeedTreeViewFixture(t, database.Pool, send, "VISIBLECHECKS")
+	f := apitest.SeedTreeViewFixture(t, database.Pool, send, "VISCHECKS")
 	outside := apitest.TreeUploadedDocument(t, send, f.Child, "other.md", checkServing("outside", "dispatch://"+f.Issue+"/spec#b-r1"))
 	outsideKey := apitest.TreeRefKey(t, database.Pool, outside)
 	for _, id := range []string{f.VerificationKey + "#c1", f.ChildVerificationKey + "#cx", f.SpecKey + "#unserved"} {

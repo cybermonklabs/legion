@@ -26,11 +26,13 @@ type TreeScopeFixture struct {
 	ChildComment, ChildAsk, ChildMessage, ChildStatement, ChildDecision string
 }
 
+// SeedTreeScopeFixture needs a staged writer for its plan_role, which this build reads but does
+// not yet create. Callers restore the ordinary schema before checking any tree answer.
 func SeedTreeScopeFixture(t testing.TB, database Database, send TreeSend, project string) TreeScopeFixture {
 	t.Helper()
 	f := TreeScopeFixture{TreeViewFixture: SeedTreeViewFixture(t, database, send, project)}
 	plan := TreeUploadedDocument(t, send, f.Issue, "plan.md",
-		":::plan_task{#same}\nOwn task.\n:::\n\n:::plan_role{#role}\nUnscheduled role.\n:::\n")
+		":::plan_task{#same}\nOwn task.\n:::\n\n:::plan_role{#role type=\"testing\" model=\"tree-model\"}\nUnscheduled role.\n:::\n")
 	f.Task = TreeRefKey(t, database, plan) + "#same"
 	childPlan := TreeUploadedDocument(t, send, f.Child, "plan.md",
 		":::plan_task{#same serves=\"dispatch://"+f.Issue+"/spec#b-r1\"}\nChild serving task.\n:::\n")

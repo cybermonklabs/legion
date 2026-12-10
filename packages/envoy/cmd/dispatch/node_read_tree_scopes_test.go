@@ -55,7 +55,8 @@ func TestNodeReadTreeScopes(t *testing.T) {
 	}
 	dsn := storetest.Empty(t)
 	builds.start(t, baselineBuild, dsn, dispatchOptions{SettleDelay: time.Hour})
-	builds.start(t, headBuild, dsn, dispatchOptions{SettleDelay: time.Hour})
+	// The staged writer seeds the readable-but-not-yet-creatable plan_role through the real API.
+	builds.start(t, headBuild, dsn, dispatchOptions{SettleDelay: time.Hour, Env: map[string]string{"DISPATCH_TEST_CREATE_STAGED": "1"}})
 	conn, err := pgx.Connect(context.Background(), dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -63,6 +64,9 @@ func TestNodeReadTreeScopes(t *testing.T) {
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
 	send := treeBuildSender(t, builds, headBuild, false)
 	f := apitest.SeedTreeScopeFixture(t, conn, send, "NSCOPES")
+	// Prove the stored role through an ordinary reader, not a process that enables staged writes.
+	builds.start(t, headBuild, dsn, dispatchOptions{SettleDelay: time.Hour})
+	send = treeBuildSender(t, builds, headBuild, false)
 	keepTreeFixture(t, builds, "scopes-source-oracle", f)
 
 	t.Run("conversation-scope", func(t *testing.T) {
