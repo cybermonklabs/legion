@@ -141,17 +141,22 @@ def has_twin($filters):
         and $b[:$s.at] == $a[:$s.at] and $b[$s.at + 1:] == $a[$s.at:]
         and ($b[$s.at] == "*" or ($s.project != null and $b[$s.at] == $s.project)));
 
-# build_token is the build a NATS connection's name ends with, its last space-separated token, or
-# the token before a last `privacy-required` (natsgrant.PrivacyRequiredSuffix, which a listener in
-# required privacy mode keeps last, its build before it: internal/bus's connectionName), or null
-# when it names none: `legion@<commit>` for a build of this repository's commit (a Go binary
-# stamped with buildversion's commit, or a client plugin carrying the build-commit stamp its image
-# writes beside its bundle), or `<package>@<version>` for a released client plugin, judged by the
-# commit of its release tag. Every Envoy client appends its build to its connection name
-# (internal/bus, the daemon's natsauth, @legion/envoy-client's clientConnectionName).
+# build_token is the build a NATS connection's name ends with: its last space-separated token once
+# every trailing `selection-ttl`, `privacy-required` and `probe` is taken off, or null when it names
+# none. internal/bus's connectionName names the build after the client's name, then
+# `selection-ttl` (bus.SelectionTTLWord, the mark of a build that writes the session consumers'
+# selection records with their TTL), then `privacy-required` where a listener in required privacy
+# mode keeps it last (natsgrant.PrivacyRequiredSuffix); natscred's renewal probe of an older build
+# put `probe` after its connection's build. The build is `legion@<commit>` for a build of this
+# repository's commit (a Go binary stamped with buildversion's commit, or a client plugin carrying
+# the build-commit stamp its image writes beside its bundle), or `<package>@<version>` for a
+# released client plugin, judged by the commit of its release tag. Every Envoy client appends its
+# build to its connection name (internal/bus, the daemon's natsauth, @legion/envoy-client's
+# clientConnectionName).
 def build_token:
   if type != "string" then null
-  else split(" ") as $w
-    | (if ($w | length) > 1 and $w[-1] == "privacy-required" then $w[-2] else $w[-1] // "" end) as $t
+  else split(" ")
+    | until(length <= 1 or (.[-1] | . != "selection-ttl" and . != "privacy-required" and . != "probe"); .[:-1])
+    | (.[-1] // "") as $t
     | if ($t | test("^legion@[0-9a-f]{40}$")) or ($t | test("^@sjawhar/(pi-envoy|claude-envoy|codex-envoy)@[0-9]+\\.[0-9]+\\.[0-9]+$")) then $t else null end
   end;

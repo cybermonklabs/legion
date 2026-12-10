@@ -4,12 +4,14 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -200,7 +202,7 @@ func probe(nc *nats.Conn, user, token string) error {
 	opts := nats.GetDefaultOptions()
 	opts.Url, opts.Servers, opts.NoRandomize, opts.IgnoreDiscoveredServers = from.Url, from.Servers, from.NoRandomize, from.IgnoreDiscoveredServers
 	opts.InProcessServer = from.InProcessServer
-	opts.Name = strings.TrimSpace(from.Name + " probe")
+	opts.Name = probeName(from.Name)
 	opts.Secure, opts.TLSConfig, opts.TLSHandshakeFirst = from.Secure, from.TLSConfig, from.TLSHandshakeFirst
 	opts.TLSCertCB, opts.RootCAsCB = from.TLSCertCB, from.RootCAsCB
 	opts.Timeout, opts.Dialer, opts.CustomDialer, opts.SkipHostLookup = from.Timeout, from.Dialer, from.CustomDialer, from.SkipHostLookup
@@ -214,6 +216,24 @@ func probe(nc *nats.Conn, user, token string) error {
 	}
 	conn.Close()
 	return nil
+}
+
+// probeName is the name the probe of a connection named name connects with: the word probe after
+// the client's name, before the build internal/bus names after it and every word after the build
+// (`<client> probe legion@<commit> selection-ttl privacy-required`, bus.connectionName), so the
+// probe names its connection's build and marks in the order every connection does, the build
+// readable where legacy-subjects-gate.sh reads it, bus.SelectionTTLWord kept and a trailing
+// privacy-required still last, and an auth service that admits a writer by those words admits the
+// probe as it admits the connection. A name that holds no build word (buildversion's form,
+// legion@<commit>), a binary's with no commit to name among them, takes probe at its end.
+func probeName(name string) string {
+	words := strings.Split(name, " ")
+	for i := len(words) - 1; i >= 0; i-- {
+		if buildversion.IsConnectionBuild(words[i]) {
+			return strings.Join(slices.Insert(words, i, "probe"), " ")
+		}
+	}
+	return strings.TrimSpace(name + " probe")
 }
 
 // sleep waits d, reporting false when ctx ended first.

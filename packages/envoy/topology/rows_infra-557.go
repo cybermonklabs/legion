@@ -21,10 +21,6 @@ const (
 // bucket at or raises it to: 20 minutes.
 const listenerStateMaxAge = 20 * time.Minute
 
-// notificationConsumersReadAt is the evaluation time of
-// testdata/notification-consumers-2026-12-10.json: 2026-12-10T11:07:00Z.
-var notificationConsumersReadAt = time.Unix(1796900820, 0).UTC()
-
 // subjectsReadAt is the evaluation time of the subjects reading of
 // testdata/measured-2026-12-10.json: 2026-12-10T01:36:35Z.
 var subjectsReadAt = time.Unix(1796866595, 0).UTC()
@@ -56,8 +52,9 @@ var lastSeenRecordBytes = recordBytes(len("$KV."+LastSeenBucket+".seen.")+maxSes
 
 // listenerStateSizing is ListenerStateBucket's input: each machine's delivery lease, the
 // clean-hand-back marks of its stopping pods, its delivery ledger, and the hold barrier. A lease
-// record and a mark name a pod's instance, which no code bounds in length, and no code bounds or
-// production measures the rate of the marks or of the ledger's keys, so those numbers are owed.
+// record and a mark name a pod's instance, at most 63 bytes (listenerInstance), beside what else
+// they keep, and the bucket's keys are counted by the direct read of its subject count once
+// production has run #6206's build for 7 days, so those numbers are owed.
 func listenerStateSizing() *Sizing {
 	hold := func(why string) *Number {
 		return &Number{Value: strconv.Itoa(int(listenerStateMaxAge / time.Second)), Source: why + "; the bucket's 20-minute age (listenerStateMaxAge) removes it"}
@@ -65,19 +62,14 @@ func listenerStateSizing() *Sizing {
 	return &Sizing{
 		Terms: []Term{
 			{
-				What: "delivery leases",
-				Size: Number{Owed: "INFRA-557: a bound on a lease record's bytes. Its value names the holding pod's instance, ENVOY_INSTANCE_ID or the host name, which no code bounds in length (" + partFBranch + ", cmd/listener/main.go listenerInstance), and keeps every key a newer build adds (cmd/listener/lease_record.go leaseRecord), so only the hub's max payload bounds it"},
-				Count: &Number{
-					Value:       "29140",
-					Source:      "one lease key per listener machine, lease.<its durable> (internal/bus ListenerLeaseKey; natsgrant.ListenerState grants each machine its own lease key alone), which nothing deletes and the bucket's 20-minute age removes (" + leaseBranch + ", cmd/listener/lease.go). A machine whose lease the bucket keeps ran a listener in those 20 minutes, which binds its durable listener-<machine id> on ENVOY_NOTIFICATIONS once it holds the lease (internal/bus ListenerDurable) and keeps it 7 days idle (cmd/listener/durable.go consumerInactiveThreshold), so those machines are at most the stream's consumers: 2,914 at most in the 7 days before the reading (testdata/notification-consumers-2026-12-10.json), and ten times that is 29,140",
-					Query:       `max by (stream_name) (max_over_time(nats_stream_consumer_count{namespace="envoy",stream_name="ENVOY_NOTIFICATIONS"}[7d]))`,
-					EvaluatedAt: notificationConsumersReadAt,
-				},
+				What:    "delivery leases",
+				Size:    Number{Owed: "INFRA-557: a bound on a lease record's bytes. Its value names the holding pod's instance, ENVOY_INSTANCE_ID or the host name, at most 63 bytes (cmd/listener/main.go listenerInstance), and keeps the instances of its former boots and every key a newer build adds (" + partFBranch + ", cmd/listener/lease_record.go leaseRecord); the bucket's MaxValueSize, the largest lease record a test builds, comes once #6206 has merged (dispatch://INFRA-7052/comment/c4e29965-8206-4afa-9679-7994672ba44f item 5)"},
+				Count:   &Number{Owed: "INFRA-7052: the direct read of the bucket's keys (dispatch://INFRA-7052/comment/1130fafc-b6a3-4372-9058-989ed2d847d6), which replaces any count of leases from ENVOY_NOTIFICATIONS' consumers: a lease can exist with no durable, since lease.acquire runs before the durable's create. With history 1 and the 20-minute age, KV_envoy_listener's subject count is every lease, ledger key and hand-back mark the bucket holds, every writer's included; the 7-day maximum of max by (stream_name) (nats_stream_subject_count{namespace=\"envoy\",stream_name=\"KV_envoy_listener\"}), read once production has run #6206's build for 7 full days, bounds them all, and until then this part stops"},
 				History: oneRecordPerKey(),
 			},
 			{
 				What: "clean-hand-back marks",
-				Size: Number{Owed: "INFRA-557: a bound on a mark's bytes. Its value names the writing pod's instance, ENVOY_INSTANCE_ID or the host name, which no code bounds in length (" + partFBranch + ", cmd/listener/lease_handback.go handBackMark)"},
+				Size: Number{Owed: "INFRA-557: a bound on a mark's bytes. Its value names the writing pod's instance, ENVOY_INSTANCE_ID or the host name, at most 63 bytes (cmd/listener/main.go listenerInstance), beside what else it keeps (" + partFBranch + ", cmd/listener/lease_handback.go handBackMark)"},
 				Rate: &Rate{
 					Number: Number{Owed: "INFRA-557: the rate of graceful lease releases, each of which writes one mark handback.<durable>.<revision> (" + partFBranch + ", cmd/listener/lease_handback.go MarkHandBack); no code bounds it, and no production listener writes the marks"},
 					Basis:  Today,

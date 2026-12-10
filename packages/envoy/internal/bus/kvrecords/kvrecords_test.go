@@ -21,6 +21,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -146,11 +147,14 @@ func (r *rig) keyStates(t *testing.T, bucketName string) map[string]keyState {
 }
 
 // restore publishes each of records into the fresh bucket named fresh as a restore does: its key's
-// subject there, with its headers and data, in order. Each publish must be accepted.
+// subject there, with its headers and data, in order. Each publish must be accepted. The fresh
+// bucket allows a per-message TTL (allowTTL), as the session bucket's row does, since ForRestore
+// gives every record one.
 func (r *rig) restore(t *testing.T, fresh string, records []kvrecords.Record) {
 	t.Helper()
 	_, err := r.js.CreateKeyValue(&nats.KeyValueConfig{Bucket: fresh})
 	require.NoError(t, err)
+	r.allowTTL(t, fresh)
 	for _, record := range records {
 		msg := nats.NewMsg("$KV." + fresh + "." + record.Key)
 		for _, header := range record.Headers {
@@ -160,6 +164,19 @@ func (r *rig) restore(t *testing.T, fresh string, records []kvrecords.Record) {
 		_, err := r.js.PublishMsg(msg)
 		require.NoError(t, err, "the restore's publish of sequence %d (%s, headers %v)", record.Seq, record.Key, record.Headers)
 	}
+}
+
+// allowTTL lets bucketName's stream take a per-message TTL (Nats-TTL), with no subject
+// delete-marker TTL, as the session bucket's topology row has it: nats.go's KeyValueConfig sets
+// neither apart from the other, so it updates the stream the create made.
+func (r *rig) allowTTL(t *testing.T, bucketName string) {
+	t.Helper()
+	info, err := r.js.StreamInfo("KV_" + bucketName)
+	require.NoError(t, err)
+	config := info.Config
+	config.AllowMsgTTL = true
+	_, err = r.js.UpdateStream(&config)
+	require.NoError(t, err)
 }
 
 // fillBucket makes the bucket with every kind of stored message a copy must keep: puts, a put
@@ -331,6 +348,72 @@ func TestARestoreTakesKeysWrittenWithARevision(t *testing.T) {
 	original, restored := r.keyStates(t, bucket), r.keyStates(t, "envoy_session_consumers_restored")
 	require.Equal(t, keyState{operation: "DEL"}, original["s-deleted"])
 	require.Equal(t, original, restored)
+}
+
+// A restore writes every record of the session bucket back with the record TTL a live write
+// carries, consumernames.RecordTTL, and writes neither system key: a session's record stored with
+// no TTL, as a build before the TTL wrote it, one stored with another TTL, a durable's record and a
+// deleted key's marker each come back with exactly one Nats-TTL of 720h0m0s, while the sentinel and
+// the barrier key are left out, so no restored message stays for good and no system key expires.
+//
+// Run by hand, the control is a ForRestore that keeps the copy's headers as they are: the record
+// with no TTL comes back with none, and the one with a TTL of an hour keeps that hour.
+func TestARestoreGivesEveryRecordTheRecordTTLAndNoSystemKeyOne(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	kv, err := r.js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket})
+	require.NoError(t, err)
+	r.allowTTL(t, bucket)
+	_, err = kv.Put(kvrecords.SentinelKey, []byte(`{"id":"bucket-1"}`))
+	require.NoError(t, err)
+	_, err = kv.Put("s-plain", []byte(`{"name":"plain"}`))
+	require.NoError(t, err)
+	hour := nats.NewMsg("$KV." + bucket + ".s-hour")
+	hour.Header.Set(nats.MsgTTLHdr, "1h")
+	hour.Data = []byte(`{"name":"hour"}`)
+	_, err = r.js.PublishMsg(hour)
+	require.NoError(t, err)
+	_, err = kv.Put(kvrecords.DurableKeyPrefix+"d1", []byte(`{"current":"listener-d1"}`))
+	require.NoError(t, err)
+	_, err = kv.Put("s-gone", []byte(`{"name":"gone"}`))
+	require.NoError(t, err)
+	require.NoError(t, kv.Delete("s-gone"))
+	_, err = kv.Put(kvrecords.HoldBarrierKey, []byte("h1"))
+	require.NoError(t, err)
+
+	dir := filepath.Join(t.TempDir(), "copy")
+	written, err := kvrecords.Write(t.Context(), r.operator, bucket, dir, r.key)
+	require.NoError(t, err)
+	_, records, err := kvrecords.Read(dir, bucket, r.keys, written.ManifestSHA256)
+	require.NoError(t, err)
+	restore, err := kvrecords.ForRestore(records, nil)
+	require.NoError(t, err)
+	want := consumernames.RecordTTL.String()
+	require.Equal(t, "720h0m0s", want)
+	kept := map[string]bool{}
+	for _, record := range restore {
+		kept[record.Key] = true
+		var ttls []string
+		for _, header := range record.Headers {
+			if strings.EqualFold(header.Name, nats.MsgTTLHdr) {
+				ttls = append(ttls, header.Values...)
+			}
+		}
+		require.Equal(t, []string{want}, ttls, "ForRestore's entry of %s (headers %v)", record.Key, record.Headers)
+	}
+	require.Equal(t, map[string]bool{"s-plain": true, "s-hour": true, kvrecords.DurableKeyPrefix + "d1": true, "s-gone": true}, kept,
+		"ForRestore wrote back other keys than the records, or a system key")
+
+	const fresh = "envoy_session_consumers_restored"
+	r.restore(t, fresh, restore)
+	stored := r.storedMessages(t, "KV_"+fresh)
+	require.Len(t, stored, len(restore))
+	for _, message := range stored {
+		header, err := nats.DecodeHeadersMsg(message.Header)
+		require.NoError(t, err, "sequence %d's headers", message.Seq)
+		require.Equal(t, []string{want}, header.Values(nats.MsgTTLHdr), "the restored %s's Nats-TTL", message.Subject)
+	}
+	require.Equal(t, "DEL", r.keyStates(t, fresh)["s-gone"].operation, "the deleted key's marker came back as no marker")
 }
 
 // captureWalk makes a stream that captures the walk's first STREAM.MSG.GET request of the bucket's

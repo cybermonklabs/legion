@@ -1323,6 +1323,50 @@ func (m *sessionRelays) recordLastFloor(ctx context.Context, sessionID string, s
 	}
 }
 
+// relayRecordRenewEvery is how often a relay whose pull runs asks the session's selection record
+// to be renewed (renewWhilePulling): a day, so a record is renewed within a day of passing
+// consumernames.RecordRenewAge, 15 days, long before its consumernames.RecordTTL of 30 ends it. A
+// read that finds the record younger writes nothing.
+const relayRecordRenewEvery = 24 * time.Hour
+
+// renewWhilePulling renews, in the fresh mode, sessionID's selection record every
+// relayRecordRenewEvery while the run's pull runs (bus.SessionConsumers.RenewRecord), until the
+// stop it answers is called or ctx ends: a pull can run for weeks with no restart, and a restart's
+// floor write (recordLastFloor) is then the record's only other renewal. An edge listener renews
+// nothing, since its grant writes no session's record. A renewal that fails is logged and tried
+// again the next day. Its ticker is the real clock's, never the relay's: a day is no wait a test
+// moves, and a fake clock's waits count no ticker of its.
+func (m *sessionRelays) renewWhilePulling(ctx context.Context, sessionID string) (stop func()) {
+	if m.repositories != nil || !m.delivery.consumers.Fresh() {
+		return func() {}
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(relayRecordRenewEvery)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				callCtx, callCancel := context.WithTimeout(ctx, sessionConsumerCallTimeout)
+				err := m.delivery.consumers.RenewRecord(callCtx, sessionID)
+				callCancel()
+				if err != nil && ctx.Err() == nil {
+					m.logger.Warn("session relay could not renew the session's selection record; it tries again in a day",
+						slog.String("session_id", sessionID), slog.String("error", err.Error()))
+				}
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
 // relayRestartCallBudget bounds a relay restart's consumer calls: sessionConsumerCallTimeout, or
 // storeRequestWait in a test build that set storeRequestWaitBuild (storeRequestWaitOr), the wait
 // that build gives a registration's own consumer call too.
@@ -1452,6 +1496,8 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	if pull == nil {
 		return outcome
 	}
+	// A pull can run for weeks with no restart, so the session's record is renewed while it runs.
+	defer m.renewWhilePulling(ctx, sessionID)()
 	// A pull that itself ended (relayRun.lost) is given up once a restart has started this one:
 	// this pull has published nothing yet, so every frame the run holds is the ended pull's, and
 	// the restart at the ack floor delivers their messages again. A restart that failed, and the

@@ -205,6 +205,11 @@ type Store struct {
 	// either class for the rows sized by a rate, CIRevisionsStream and DPoPProofBucket. Nil for a
 	// row whose limit comes from its measured bytes alone.
 	Sizing *Sizing
+	// AllowMsgTTL is, for a bucket, whether its stream takes a per-message TTL (Nats-TTL) on its
+	// keys (nats.StreamConfig.AllowMsgTTL), with no subject delete-marker TTL: nats.go's
+	// KeyValueConfig allows the one only beside the other (the jetstream package's LimitMarkerTTL),
+	// and no row sets a marker TTL, so the row states it here and Config renders it.
+	AllowMsgTTL bool
 
 	// stamps are the metadata the row's rendered configuration carries (Config): VersionMetadataKey
 	// and InputsMetadataKey, and on Stream StreamGenerationMetadataKey too. DeclaredFor sets them.
@@ -419,6 +424,9 @@ func (s Store) Config() nats.StreamConfig {
 		config = *s.Stream
 		config.Subjects = slices.Clone(config.Subjects)
 		config.Metadata = maps.Clone(config.Metadata)
+	}
+	if s.Bucket != nil && s.AllowMsgTTL {
+		config.AllowMsgTTL = true
 	}
 	if len(s.stamps) > 0 {
 		if config.Metadata == nil {

@@ -157,35 +157,51 @@ var connectionBuild = buildversion.ConnectionBuild
 // it, so connectionName keeps it last.
 const PrivacyRequiredSuffix = " privacy-required"
 
+// SelectionTTLWord is the word every connection of a build that writes the session consumers'
+// selection records with their Nats-TTL (consumernames.RecordTTL) names after its build
+// (connectionName), so a reader of the hub's connections, and the auth service, tell a writer of
+// that bucket that keeps the TTL from an older one that writes records which never expire.
+const SelectionTTLWord = "selection-ttl"
+
 // connectionName is the name a connection presents: the client's name, then a space and this
-// binary's build when it has one, before PrivacyRequiredSuffix when the client's name ends with it
-// (`<name> legion@<commit> privacy-required`). legacy-subjects-gate.sh reads each connection's
-// build from the end of its name in the hub's census of connections ($SYS.REQ.SERVER.PING.CONNZ),
-// the last word or the one before a trailing privacy-required, and a connection that names none
-// keeps the gate from opening.
+// binary's build when it has one, then a space and SelectionTTLWord, then PrivacyRequiredSuffix
+// when the client's name ends with it (`<name> legion@<commit> selection-ttl privacy-required`).
+// legacy-subjects-gate.sh reads each connection's build from the end of its name in the hub's
+// census of connections ($SYS.REQ.SERVER.PING.CONNZ), the last word but a trailing selection-ttl,
+// privacy-required or a renewal probe's probe (lib/legacy-subjects-gate-forms.jq, build_token), and
+// a connection that names none keeps the gate from opening. A binary with no build to name, a test
+// binary among them, names neither the build nor the word: the TTL build is one stamped with its
+// commit.
 func connectionName(name string) string {
 	build := connectionBuild()
 	if build == "" {
 		return name
 	}
 	if client, required := strings.CutSuffix(name, PrivacyRequiredSuffix); required {
-		return client + " " + build + PrivacyRequiredSuffix
+		return client + " " + build + " " + SelectionTTLWord + PrivacyRequiredSuffix
 	}
-	return name + " " + build
+	return name + " " + build + " " + SelectionTTLWord
 }
 
-// CutConnectionBuild is name less the build connectionName appends after a client's name - a
-// space and a word of buildversion.ConnectionBuild's form, legion@<commit> - and whether name ended
-// with one; any other name it returns as it is. A reader of another binary's connection name that
-// holds the name to a mark of its own at its end, as the writer hold's report holds the auth
-// service's to ` hold-aware` (infra/writerhold), reads that end here first: every connection of a
-// stamped binary names its build last.
+// CutConnectionBuild is name less what connectionName appends after a client's name - a space and
+// a word of buildversion.ConnectionBuild's form, legion@<commit>, then a space and
+// SelectionTTLWord where name carries it - keeping a trailing PrivacyRequiredSuffix, and whether
+// name carried such a build; any other name it returns as it is. A reader of another binary's
+// connection name that holds the name to a mark of its own at its end, as the writer hold's report
+// holds the auth service's to ` hold-aware` (infra/writerhold), reads that end here first: every
+// connection of a stamped binary names its build after its name, an older build's last and this
+// build's before SelectionTTLWord.
 func CutConnectionBuild(name string) (string, bool) {
-	i := strings.LastIndexByte(name, ' ')
-	if i < 0 || !buildversion.IsConnectionBuild(name[i+1:]) {
+	rest, required := strings.CutSuffix(name, PrivacyRequiredSuffix)
+	rest = strings.TrimSuffix(rest, " "+SelectionTTLWord)
+	i := strings.LastIndexByte(rest, ' ')
+	if i < 0 || !buildversion.IsConnectionBuild(rest[i+1:]) {
 		return name, false
 	}
-	return name[:i], true
+	if required {
+		return rest[:i] + PrivacyRequiredSuffix, true
+	}
+	return rest[:i], true
 }
 
 // streamConfig is the stream ConnectOwningStream ensures: streamCfg at the deployment's replica
@@ -293,12 +309,13 @@ func WithEnvironment(lookup func(string) (string, bool)) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.environment = lookup })
 }
 
-// WithName names the client, in place of "envoy": the name, with this binary's build after it or
-// before its trailing PrivacyRequiredSuffix (connectionName), that the NATS server's connection
-// listings (its /connz endpoint, `nats server report connections`, $SYS.REQ.SERVER.PING.CONNZ)
-// show for the connection the client dials first and for each one it dials to replace a closed
-// one, and the name field of the client's lifecycle log lines (`envoy nats disconnected`, `envoy
-// nats recovery attempt` and the rest). Dial takes its name as a parameter, and not this option.
+// WithName names the client, in place of "envoy": the name, with this binary's build and
+// SelectionTTLWord after it, before its trailing PrivacyRequiredSuffix (connectionName), that the
+// NATS server's connection listings (its /connz endpoint, `nats server report connections`,
+// $SYS.REQ.SERVER.PING.CONNZ) show for the connection the client dials first and for each one it
+// dials to replace a closed one, and the name field of the client's lifecycle log lines (`envoy
+// nats disconnected`, `envoy nats recovery attempt` and the rest). Dial takes its name as a
+// parameter, and not this option.
 func WithName(name string) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.name = name })
 }

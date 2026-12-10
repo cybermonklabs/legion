@@ -36,11 +36,13 @@ func serverConnectionNames(t *testing.T, srv *testnats.Server) []string {
 	return names
 }
 
-// TestTheConnectionNameTheServerSeesEndsWithTheBuild holds every connection this package opens to
-// the binary's build after its name: a client's, under WithName and under the default name, and a
-// Dial's. legacy-subjects-gate.sh's fact (a2) reads each connection's build from the end of the name
-// the hub's census of connections lists.
-func TestTheConnectionNameTheServerSeesEndsWithTheBuild(t *testing.T) {
+// TestTheConnectionNameTheServerSeesNamesTheBuildThenTheSelectionTTLWord holds every connection this
+// package opens to the binary's build after its name, then SelectionTTLWord: a client's, under
+// WithName and under the default name, and a Dial's. legacy-subjects-gate.sh's fact (a2) reads each
+// connection's build from the end of the name the hub's census of connections lists, past that
+// word, and the auth service tells a writer of the selection bucket that keeps its records' TTL by
+// it. Run with the connectionName that names the build alone, the server lists none of the three.
+func TestTheConnectionNameTheServerSeesNamesTheBuildThenTheSelectionTTLWord(t *testing.T) {
 	// Not parallel: it swaps connectionBuild, the package variable every connection's name is
 	// built from.
 	const build = "legion@0123456789abcdef0123456789abcdef01234567"
@@ -65,7 +67,8 @@ func TestTheConnectionNameTheServerSeesEndsWithTheBuild(t *testing.T) {
 	}
 	t.Cleanup(dialled.Close)
 
-	want := []string{"envoy-listener-test " + build, "envoy " + build, "dial-test " + build}
+	marks := " " + build + " " + SelectionTTLWord
+	want := []string{"envoy-listener-test" + marks, "envoy" + marks, "dial-test" + marks}
 	testwait.UntilPolling(t, 50*time.Millisecond, "the server to list every connection under its name and build", func() (string, bool) {
 		names := serverConnectionNames(t, srv)
 		missing := slices.DeleteFunc(slices.Clone(want), func(name string) bool { return slices.Contains(names, name) })
@@ -76,8 +79,8 @@ func TestTheConnectionNameTheServerSeesEndsWithTheBuild(t *testing.T) {
 // TestARequiredModeListenersNameEndsWithTheSuffixAndNamesItsBuild: a client whose name ends with
 // PrivacyRequiredSuffix, as a listener in required privacy mode names its connections, keeps the
 // suffix last, since the auth service admits a listener on a hub with private projects only when
-// its name ends with it, and still names its build, in the word before the suffix, where
-// legacy-subjects-gate.sh reads it.
+// its name ends with it, and still names its build and SelectionTTLWord before the suffix, where
+// legacy-subjects-gate.sh and the auth service read them.
 func TestARequiredModeListenersNameEndsWithTheSuffixAndNamesItsBuild(t *testing.T) {
 	// Not parallel: it swaps connectionBuild, the package variable every connection's name is
 	// built from.
@@ -93,7 +96,7 @@ func TestARequiredModeListenersNameEndsWithTheSuffixAndNamesItsBuild(t *testing.
 	}
 	t.Cleanup(client.Close)
 
-	want := "envoy-listener-test " + build + PrivacyRequiredSuffix
+	want := "envoy-listener-test " + build + " " + SelectionTTLWord + PrivacyRequiredSuffix
 	testwait.UntilPolling(t, 50*time.Millisecond, "the server to list the connection under its name, build and suffix", func() (string, bool) {
 		names := serverConnectionNames(t, srv)
 		return fmt.Sprintf("the server lists the connections %q, and none named %q", names, want), slices.Contains(names, want)
@@ -113,27 +116,34 @@ func TestAConnectionOfABuildThatHoldsNoCommitNamesNoBuild(t *testing.T) {
 	}
 }
 
-// TestCutConnectionBuildTakesOffTheOneBuildWordConnectionNameAppends: what connectionName appended
-// in a stamped binary, CutConnectionBuild takes off again, whatever the client's name, as the
-// writer hold's report reads the auth service's name. Controls: a name with no build, a word after
-// the build, a build that is not a whole commit id, and a commit with no `legion@` are each
-// returned as they are, so a reader of the end of a name sees no build where there is none.
-func TestCutConnectionBuildTakesOffTheOneBuildWordConnectionNameAppends(t *testing.T) {
+// TestCutConnectionBuildTakesOffTheBuildAndTheWordConnectionNameAppends: what connectionName
+// appended in a stamped binary, CutConnectionBuild takes off again, whatever the client's name, as
+// the writer hold's report reads the auth service's name, keeping a trailing privacy suffix; and it
+// takes the build off an older build's name, which names no SelectionTTLWord. Controls: a name with
+// no build, a word after the build that is not SelectionTTLWord, a build that is not a whole commit
+// id, and a commit with no `legion@` are each returned as they are, so a reader of the end of a
+// name sees no build where there is none. Run with the CutConnectionBuild that reads the build as
+// the last word, every name this build makes is returned as it is.
+func TestCutConnectionBuildTakesOffTheBuildAndTheWordConnectionNameAppends(t *testing.T) {
 	// Not parallel: it swaps connectionBuild, the package variable every connection's name is
 	// built from.
 	const build = "legion@0123456789abcdef0123456789abcdef01234567"
 	previous := connectionBuild
 	connectionBuild = func() string { return build }
 	t.Cleanup(func() { connectionBuild = previous })
-	for _, name := range []string{"envoy", "envoy-auth 0123456789ab hold-aware"} {
+	for _, name := range []string{"envoy", "envoy-auth 0123456789ab hold-aware", "envoy-listener-m1" + PrivacyRequiredSuffix} {
 		if got, cut := CutConnectionBuild(connectionName(name)); !cut || got != name {
 			t.Fatalf("CutConnectionBuild(%q) = %q, %v; want %q, true", connectionName(name), got, cut, name)
 		}
 	}
+	if got, cut := CutConnectionBuild("envoy-auth 0123456789ab hold-aware " + build); !cut || got != "envoy-auth 0123456789ab hold-aware" {
+		t.Fatalf("CutConnectionBuild of an older build's name = %q, %v; want the name before its build, true", got, cut)
+	}
 	for _, name := range []string{
 		"envoy-auth 0123456789ab hold-aware",
 		"envoy-auth 0123456789ab hold-aware " + build + " extra",
-		"envoy-auth 0123456789ab hold-aware " + build[:len(build)-1],
+		"envoy-auth 0123456789ab hold-aware " + build + " extra " + SelectionTTLWord,
+		"envoy-auth 0123456789ab hold-aware " + build[:len(build)-1] + " " + SelectionTTLWord,
 		"envoy-auth 0123456789ab hold-aware " + build[len("legion@"):],
 	} {
 		if got, cut := CutConnectionBuild(name); cut || got != name {

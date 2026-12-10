@@ -21,7 +21,8 @@
 //
 // Every stored message is in the copy, whatever its key: the sentinel envoy.bucket, the hold
 // barrier hold.barrier, each listener durable's record durable.<name>, and any other key. A
-// restore writes back only ForRestore's entries.
+// restore writes back only ForRestore's entries, each with the Nats-TTL a record's live write
+// carries (consumernames.RecordTTL), and neither system key.
 package kvrecords
 
 import (
@@ -45,6 +46,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/clock"
 )
@@ -92,15 +94,20 @@ const (
 )
 
 // ForRestore is the records a restore writes back, in file order, each with only the headers a
-// fresh stream takes (restorable). It skips every key skip names, which the restore's caller
-// chooses, and the system keys, SentinelKey and HoldBarrierKey, by name. It keeps
+// fresh stream takes (restorable) and the Nats-TTL every write of a record of the session bucket
+// carries (withRecordTTL), so a restored record leaves as a live one does, RecordTTL after its
+// write, whatever TTL its copy held, a record an older build wrote with none among them. It skips
+// every key skip names, which the restore's caller chooses, and the system keys, SentinelKey and
+// HoldBarrierKey, by name: neither is written back, so neither takes a TTL, and the bucket's
+// re-creation writes its own sentinel, with none (consumernames.KVStore.WriteSentinel). It keeps
 // each DurableKeyPrefix key and every key holding no '.', and refuses any other key holding a '.',
 // naming the key and its sequence: such a key may be a system key of a later build, and a restore
 // that guessed could drop a record or write a stale marker. Any client that may send a JetStream
 // request can have the server store its answer under a key of its choosing, a dotted one among
 // them, so the caller that finds one names it in skip rather than lose the whole restore. It
 // decodes no value: each reader of the restored bucket decodes its values strictly and fails
-// closed on one that is not an exact record of its key's kind.
+// closed on one that is not an exact record of its key's kind. A kept delete or purge marker takes
+// the TTL too, as every message of a record's key does, so no restored message stays for good.
 func ForRestore(records []Record, skip []string) ([]Record, error) {
 	var restore []Record
 	for _, record := range records {
@@ -110,7 +117,7 @@ func ForRestore(records []Record, skip []string) ([]Record, error) {
 		case record.Key == SentinelKey || record.Key == HoldBarrierKey:
 			continue
 		case strings.HasPrefix(record.Key, DurableKeyPrefix) || !strings.Contains(record.Key, "."):
-			record.Headers = restorable(record.Headers)
+			record.Headers = withRecordTTL(restorable(record.Headers))
 			restore = append(restore, record)
 		default:
 			return nil, fmt.Errorf("kvrecords: sequence %d holds the key %q, a dotted key this format does not know; a restore neither writes nor skips it unless its caller names it to skip",
@@ -118,6 +125,19 @@ func ForRestore(records []Record, skip []string) ([]Record, error) {
 		}
 	}
 	return restore, nil
+}
+
+// withRecordTTL is headers with one Nats-TTL (nats.MsgTTLHdr), consumernames.RecordTTL in the form
+// consumernames.KVStore writes it, in place of any the copy held, matched by name whatever its
+// case, the other headers kept in their order, last. headers is not changed.
+func withRecordTTL(headers Headers) Headers {
+	kept := Headers{}
+	for _, header := range headers {
+		if !strings.EqualFold(header.Name, nats.MsgTTLHdr) {
+			kept = append(kept, header)
+		}
+	}
+	return append(kept, Header{Name: nats.MsgTTLHdr, Values: []string{consumernames.RecordTTL.String()}})
 }
 
 // restorable is headers without those that bind a message to the stream it was first written to,

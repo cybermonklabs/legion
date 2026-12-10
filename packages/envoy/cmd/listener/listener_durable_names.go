@@ -25,6 +25,12 @@ import (
 // the start's check and bind, as the JetStream handle's own wait bounds each of today's reads.
 const durableNamesTimeout = 10 * time.Second
 
+// durableNamesClock is the clock the steps on the listener's durable's record read
+// (consumernames.Config.Now), the age of the record's last write among them, which durableRead
+// renews past consumernames.RecordRenewAge: the real clock. Only a test moves it, to read a record
+// as older than it is.
+var durableNamesClock = time.Now
+
 // durableServer is the listener's durables on the stream as consumernames.Server, through the
 // client's JetStream handle, so a read the grant refuses is bus.ErrPublishDenied as today's is.
 type durableServer struct{ client *bus.Client }
@@ -86,6 +92,7 @@ func durableNames(client *bus.Client, durable string) *consumernames.Names {
 		// creates among them: the bound a create's candidate is kept named for once retired.
 		CreateBound: durableNamesTimeout,
 		Metadata:    naming.Metadata,
+		Now:         func() time.Time { return durableNamesClock() },
 		Owner:       fmt.Sprintf("%s/%s/%d", durable, host, os.Getpid()),
 		// The candidate as the server answers it, against the whole configuration the durable's
 		// create gives (durableCreateConfig, bus.Client.ConsumerAdoptable): one that differs in a
@@ -171,8 +178,21 @@ func boundedContext(ctx context.Context) (context.Context, context.CancelFunc) {
 // none included, is nats.ErrConsumerNotFound, so every reader of today's sees what it saw for a
 // missing durable; a refused or missing selection state is its own error. Every reader of the
 // durable reads it here: the start's check (listenerDurable), the monitor's probe (durableProbe),
-// the bound wait (awaitDurableBound) and /healthz.
+// the bound wait (awaitDurableBound) and /healthz (durableRead). In the fresh mode each read also
+// renews the durable's record when it is due (durableRead).
 func durableInfo(ctx context.Context, client *bus.Client, durable string) (*nats.ConsumerInfo, error) {
+	info, _, err := durableRead(ctx, client, durable)
+	return info, err
+}
+
+// durableRead is durableInfo, and in the fresh mode the renewal of the durable's record, which it
+// answers as renewal: a record the bucket last wrote more than consumernames.RecordRenewAge ago is
+// written again as it is, over the revision this read took (consumernames.Names.Renew), so the
+// record of a listener that reads its durable, as its monitor does every 30 seconds, never reaches
+// its consumernames.RecordTTL. A renewal that fails changes nothing of the read, which answers as
+// it would have: /healthz reports it (listenerHealth), and the next read tries it again, with half
+// the TTL still left.
+func durableRead(ctx context.Context, client *bus.Client, durable string) (info *nats.ConsumerInfo, renewal, err error) {
 	ctx, cancel := boundedContext(ctx)
 	defer cancel()
 	if client.ConsumerNames() == consumernames.ModeFresh {
@@ -180,18 +200,23 @@ func durableInfo(ctx context.Context, client *bus.Client, durable string) (*nats
 		key := consumernames.DurableKey(durable)
 		sel, err := names.Resolve(ctx, key)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
+		}
+		if _, err := names.Renew(ctx, sel); err != nil {
+			renewal = fmt.Errorf("renew the selection record of %s: %w", durable, err)
 		}
 		if sel.Record.Current == "" {
-			return nil, fmt.Errorf("%w: the selection of %s names no current", nats.ErrConsumerNotFound, durable)
+			return nil, renewal, fmt.Errorf("%w: the selection of %s names no current", nats.ErrConsumerNotFound, durable)
 		}
-		info, err := ownedDurable(ctx, client, names, key, sel.Record.Current)
+		owned, err := ownedDurable(ctx, client, names, key, sel.Record.Current)
 		if err != nil {
-			return nil, err
+			return nil, renewal, err
 		}
-		return natsInfo(info)
+		info, err = natsInfo(owned)
+		return info, renewal, err
 	}
-	return client.JS().ConsumerInfo(bus.Stream, durable, nats.Context(ctx))
+	info, err = client.JS().ConsumerInfo(bus.Stream, durable, nats.Context(ctx))
+	return info, nil, err
 }
 
 // ownedDurable reads the listener's durable consumer name, which key's record names, as the server

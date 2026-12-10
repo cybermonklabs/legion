@@ -28,6 +28,7 @@ go_library(
 go_test(
     name = "streams_test",
     srcs = [
+        "census_msgttl_test.go",
         "census_pages_test.go",
         "census_test.go",
         "command_test.go",
