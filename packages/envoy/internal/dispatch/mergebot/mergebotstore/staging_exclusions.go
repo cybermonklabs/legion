@@ -7,10 +7,14 @@ import (
 
 // Exclusions have no age expiry. The current candidates bound the lookup through
 // merge_bot_staging_left_excluded's repository, number and head keys.
-const excludedHeadsQuery = `select distinct l.number,l.head
- from unnest($2::int[],$3::text[]) as wanted(number,head)
+const excludedHeadsQuery = `with wanted as (select * from unnest($2::int[],$3::text[]) as keys(number,head))
+ select l.number,l.head from wanted
  join merge_bot_staging_left l on l.repo=$1 and l.number=wanted.number and l.head=wanted.head
- where l.reason in ('own_failure','conflict') order by l.number,l.head`
+ where l.reason in ('own_failure','conflict')
+ union
+ select l.number,l.head from wanted
+ join merge_bot_staging_left l on l.repo=$1 and l.number=wanted.number and l.head=wanted.head
+ where l.reason='stale_stack' order by 1,2`
 
 func (s *Store) ExcludedHeads(ctx context.Context, repo string, candidates []mergebot.Member) (map[int][]string, error) {
 	out := map[int][]string{}

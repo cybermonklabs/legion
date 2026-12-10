@@ -104,6 +104,7 @@ type BotStore interface {
 	ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string) (counts map[string]int, ok bool, err error)
 	EndStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, verdict StagingVerdict, left []StagingLeft, halves [][]int) (bool, error)
 	EndUnknownStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, reason string) (bool, error)
+	EndStalledStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, reason string) (bool, error)
 	StagingHold(ctx context.Context, repo string, members []Member) (StagingHold, error)
 	StagingUnitHold(ctx context.Context, repo string, members []Member) (StagingHold, error)
 	NextHalf(ctx context.Context, repo string) (split Staging, members []int, ok bool, err error)

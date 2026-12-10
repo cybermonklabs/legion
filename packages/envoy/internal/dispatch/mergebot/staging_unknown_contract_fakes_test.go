@@ -24,3 +24,7 @@ func (s *finalReviewStore) RecordStagingCompletion(context.Context, string, uuid
 func (s *finalReviewStore) LastAuthoritativeStaging(context.Context, string) (Staging, bool, error) {
 	return Staging{}, false, errors.ErrUnsupported
 }
+
+func (s *finalReviewStore) EndStalledStaging(context.Context, string, uuid.UUID, int, int64, string) (bool, error) {
+	return false, errors.ErrUnsupported
+}
