@@ -1556,6 +1556,19 @@ func refuseDispatchPost(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 		record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, dispatchPostField)
 		return true
 	}
+	_, _, sizeExpectsReply := validateMessageBody(request.MessageBody)
+	sizeKey := bus.PublishDedupePrefix + id.New()
+	switch {
+	case request.DedupeKey != "":
+		sizeKey = request.DedupeKey
+	case request.IdempotencyKey != "":
+		sizeKey = bus.PublishDedupePrefix + request.IdempotencyKey
+	}
+	sizeProbe := contracts.MessageEnvelope(listenerMessage(request.MessageBody, sizeExpectsReply), request.Topic, sizeKey)
+	sizeProbe.SourceEventID = bus.DispatchPostEventID(*post)
+	if refuseTooLargeToPublish(w, d, record, sizeProbe) {
+		return true
+	}
 	var message string
 	switch {
 	case !strings.HasPrefix(request.Topic, contracts.RoleTopicPrefix):
