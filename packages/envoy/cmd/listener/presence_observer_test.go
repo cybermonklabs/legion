@@ -132,7 +132,7 @@ func (r *presenceRig) owe(sessionID, streamID string, seqs ...uint64) {
 	run := r.runs[sessionID]
 	if run == nil {
 		run = &relayRun{sessionID: sessionID}
-		r.relays.relayFor(sessionID, nil, run)
+		r.relays.relayFor(sessionID, nil, run, relayStartRegistration)
 		r.runs[sessionID] = run
 	}
 	for _, seq := range seqs {

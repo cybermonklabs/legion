@@ -789,7 +789,31 @@ func stopOutcomeRelays(t *testing.T, rig *outcomeRig) {
 // whose run returned at once and one whose run is live at its exit, once.
 func TestARelayEndCountsItsOpenReceiptsAndARunEndDoesNot(t *testing.T) {
 	t.Parallel()
-	rows := []relayEndRow{
+	rows := relayEndRows()
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			c := relayEndCase{sessionID: "ses_outcome_end_" + id.New()}
+			if row.lapses {
+				c.rig, c.clock = sessionClockRig(t)
+			} else {
+				c.rig = newOutcomeRig(t)
+			}
+			c.rig.relays.setOwned(true)
+			c.standIn, c.open = c.rig.openReceipt(t, c.sessionID)
+			before, _ := c.rig.relayOf(c.sessionID)
+			row.end(t, c)
+			requireRelayEnd(t, c.rig, c.sessionID, before.id, row.ends)
+		})
+	}
+	relayEndRowsBeyondTheTable(t)
+}
+
+// relayEndRows is every run end of the run-end inventory that a row makes on a relay holding one
+// open receipt (relayEndCase): TestARelayEndCountsItsOpenReceiptsAndARunEndDoesNot reads each
+// one's counts, and TestEachRelayEventWritesItsRecordWhenTheSettingIsOn its relay_end record.
+func relayEndRows() []relayEndRow {
+	return []relayEndRow{
 		{name: "not_ours: the session moved to another machine while the run pulled", ends: true,
 			end: func(t *testing.T, c relayEndCase) {
 				run := c.rig.runOf(t, c.open)
@@ -854,23 +878,11 @@ func TestARelayEndCountsItsOpenReceiptsAndARunEndDoesNot(t *testing.T) {
 				requireFrames(t, c.standIn.receive(t, 2), c.open.item, unanswered.item)
 			}},
 	}
-	for _, row := range rows {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			c := relayEndCase{sessionID: "ses_outcome_end_" + id.New()}
-			if row.lapses {
-				c.rig, c.clock = sessionClockRig(t)
-			} else {
-				c.rig = newOutcomeRig(t)
-			}
-			c.rig.relays.setOwned(true)
-			c.standIn, c.open = c.rig.openReceipt(t, c.sessionID)
-			before, _ := c.rig.relayOf(c.sessionID)
-			row.end(t, c)
-			requireRelayEnd(t, c.rig, c.sessionID, before.id, row.ends)
-		})
-	}
+}
 
+// relayEndRowsBeyondTheTable is the run ends of the inventory that need a rig of their own: a
+// refused grant, the edge's refused admission, a pull restart and a cache notice with no run.
+func relayEndRowsBeyondTheTable(t *testing.T) {
 	t.Run("restartFailed's relayEnded: the grant refused", func(t *testing.T) {
 		t.Parallel()
 		// A refused grant returns the outcome a session with no consumer returns, relayEnded with the

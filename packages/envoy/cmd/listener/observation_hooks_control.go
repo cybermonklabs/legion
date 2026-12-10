@@ -220,6 +220,13 @@ func observeRelayAfterRestart(ctx context.Context, sessionID string, boundary ob
 	})
 }
 
+// observeRelayStartBeforeRecord holds a gain's relay start at
+// relay-start-after-judgment-before-record, for point, on ctx, the relays' own context, which the
+// listener's stop ends: never the run's, so a record held here outlives its run's cancellation.
+func observeRelayStartBeforeRecord(ctx context.Context, point observationPoint) {
+	listenerObservation.wait(ctx, barrierRelayStartAfterJudgmentBeforeRecord, point, nil)
+}
+
 func observeBeforeBind(ctx context.Context) {
 	listenerObservation.wait(ctx, barrierListenerBeforeBind, observationPoint{}, nil)
 }

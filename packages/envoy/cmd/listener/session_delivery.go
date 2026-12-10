@@ -199,6 +199,10 @@ type sessionDelivery struct {
 	// previous entry named another machine id sets before its entry write (registrationMove); nil,
 	// which keeps no mark, until startSessionRelays sets it.
 	moves *relayMoveMarks
+	// registrations is the registrations under way the relay's start causes read
+	// (sessionRelays.registrations), which each registration begins and settles
+	// (registrationMove); nil, which keeps none, until startSessionRelays sets it.
+	registrations *relayRegistrations
 	// marks is the last mark taken (mark).
 	marks atomic.Uint64
 	// now is the clock of the no-grant backoff; time.Now unless a test sets it.

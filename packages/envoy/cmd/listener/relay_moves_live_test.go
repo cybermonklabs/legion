@@ -18,9 +18,11 @@ func moveListenerBinary(t *testing.T) string {
 	return listenertest.Binary(t, listenertest.Build{Tags: []string{listenertest.ObservationTag}, X: []string{"main.storeRequestWaitBuild=150s"}})
 }
 
-func startMoveListener(t *testing.T, uri, machine string, held bool) *listenertest.Listener {
+// startMoveListener starts the observation build for machine on uri, held at its first bind when
+// held, with env added to its settings.
+func startMoveListener(t *testing.T, uri, machine string, held bool, env ...string) *listenertest.Listener {
 	t.Helper()
-	options := listenertest.Options{Binary: moveListenerBinary(t), NATSURL: uri, MachineID: machine, Token: listenerTestToken, Observe: true}
+	options := listenertest.Options{Binary: moveListenerBinary(t), NATSURL: uri, MachineID: machine, Token: listenerTestToken, Observe: true, Env: env}
 	if held {
 		options.Holds = []string{barrierListenerBeforeBind}
 	}

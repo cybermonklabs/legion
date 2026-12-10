@@ -11,6 +11,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -23,8 +24,10 @@ const ownershipEvidenceWait = 65 * time.Second
 
 // A loss followed by a gain before the relay loop drains still ends the lost binding's relays.
 // The package rows cover returned runs and repeated callbacks. The executable row holds the loop
-// while both real health/rebound callers run; its per-run request trace is checked against an
-// independent core subscription, including an empty renewal and a canceled initial request.
+// while both real health/rebound callers run, with the relay log on; its per-run request trace is
+// checked against an independent core subscription, including an empty renewal and a canceled
+// initial request, and its relay log records against the metrics and the trace: each old relay
+// ends once naming binding_lost, and the new relay's start carries the rebind's bind id.
 func TestOwnershipLossThenGainBeforeLoopDrainEndsTheOldRelay(t *testing.T) {
 	t.Parallel()
 	t.Run("package timing rows", ownershipTimingRows)
@@ -121,7 +124,7 @@ func ownershipTimingRows(t *testing.T) {
 func ownershipLossBeforeDrain(t *testing.T) {
 	uri := testnats.URL(t)
 	const machine, sessionID, initialSession = "ownership-coalesced", "ses_ownership_coalesced", "ses_ownership_initial"
-	listener := startMoveListener(t, uri, machine, false)
+	listener := startMoveListener(t, uri, machine, false, config.RelayLogEnvVar+"=1")
 	control := listener.Control
 	health := control.Arm(t, barrierListenerBeforeHealthCheck, listenertest.Selector{})
 	publisher := connectPublisher(t, uri)
@@ -207,8 +210,8 @@ func ownershipLossBeforeDrain(t *testing.T) {
 	control.Release(t, oldHold.ID)
 	control.Release(t, initialHold.ID)
 
-	// Record-stage seams: the later relay-log test adds the old relay_end's binding_lost cause
-	// and the new relay_start's join to the new bind id here. Metrics and requests stand alone.
+	// The record stage reads, after the release, the old relays' relay_end records and the gain's
+	// bind record joined to the new relay's start; the metrics and requests below stand alone.
 	var newFirst listenertest.Event
 	oldExited, initialExited, newRenewed := false, false, false
 	ctx, cancel := context.WithTimeout(testwait.Context(t), ownershipEvidenceWait)
@@ -251,6 +254,11 @@ func ownershipLossBeforeDrain(t *testing.T) {
 	if !oldExited && processSeries(t, listener, openReceiptsMetric) != 0 {
 		t.Errorf("the old receipt's gauge contribution was not retired after the loop pass")
 	}
+	requireOwnershipRecords(t, listener, ownershipRecordIDs{
+		sessionID: sessionID, oldRelay: first.RelayID, oldRun: first.RunID,
+		initialRelay: initial.RelayID, initialRun: initial.RunID,
+		openEnded: int(ended - before), newStart: newFirst,
+	})
 
 	// Complete every outstanding copy after measuring retirement, then prove a new message is
 	// delivered. In the mutant this still works through the old run and must not hide the failures.
@@ -323,6 +331,89 @@ func ownershipLossBeforeDrain(t *testing.T) {
 		t.Fatal(fmt.Errorf("encode the complete event trace: %w", err))
 	}
 	t.Logf("complete ownership event trace (release %d, pass %d):\n%s", released.Seq, pass.Seq, raw)
+}
+
+// ownershipRecordIDs is what the live loss-and-gain row knows of the relays its relay log records
+// name: the old relay of the session and its run, the old relay held before its first pull and its
+// run, the open receipts /metrics added at the old relay's end, and the first request of the new
+// relay, as the pull observer named it (zero when none came).
+type ownershipRecordIDs struct {
+	sessionID                string
+	oldRelay, oldRun         string
+	initialRelay, initialRun string
+	openEnded                int
+	newStart                 listenertest.Event
+}
+
+// requireOwnershipRecords collects, without stopping at the first, every relay log record the
+// loss and gain before one loop drain must leave: one relay_end of each old relay naming
+// binding_lost, the old session's naming the open receipt /metrics counted at its end; the bind
+// record of the rebind, branch same; and the new relay's relay_start, of the run the observer
+// named, carrying that bind's id, as the observer's request does. Each wait is bounded, so the
+// no-latch copy reports each missing record.
+func requireOwnershipRecords(t *testing.T, listener *listenertest.Listener, ids ownershipRecordIDs) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(testwait.Context(t), ownershipEvidenceWait)
+	defer cancel()
+	records := func(event string, where map[string]any, n int) []map[string]any {
+		var found []map[string]any
+		for {
+			found = relayRecordsIn(listener.Output.String(), event, where)
+			if len(found) >= n {
+				return found
+			}
+			select {
+			case <-ctx.Done():
+				return found
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+	}
+	for _, old := range []struct {
+		what, relay, run string
+		open             int
+	}{
+		{"the old relay", ids.oldRelay, ids.oldRun, ids.openEnded},
+		{"the old relay held before its first pull", ids.initialRelay, ids.initialRun, 0},
+	} {
+		ends := records(relayEventEnd, map[string]any{"relay_id": old.relay}, 1)
+		switch {
+		case len(ends) == 0:
+			t.Errorf("missing old end: %s %s wrote no relay_end record", old.what, old.relay)
+		case len(ends) > 1:
+			t.Errorf("%s %s ended %d times: %v", old.what, old.relay, len(ends), ends)
+		default:
+			end := ends[0]
+			if end["cause"] != "binding_lost" || end["run_id"] != old.run || end["open_receipts"] != float64(old.open) {
+				t.Errorf("%s's relay_end %v, want binding_lost, run %s and the %d open receipt(s) /metrics counted at its end", old.what, end, old.run, old.open)
+			}
+		}
+	}
+	binds := records(relayEventBind, nil, 2)
+	if len(binds) != 2 {
+		t.Errorf("bind records %v, want the first bind's and the rebind's", binds)
+		return
+	}
+	rebind := binds[1]
+	if rebind["branch"] != bindBranchSame || rebind["read_at_source"] != bindReadStreamInfo {
+		t.Errorf("the rebind's record %v, want branch same, read after the deleted durable's not-found from the stream info answer", rebind)
+	}
+	if ids.newStart.Seq == 0 {
+		t.Errorf("missing new relay start: no request of a new relay of %s to join to its record", ids.sessionID)
+		return
+	}
+	starts := records(relayEventStart, map[string]any{"relay_id": ids.newStart.RelayID}, 1)
+	if len(starts) != 1 {
+		t.Errorf("missing new relay start record of relay %s: %v", ids.newStart.RelayID, starts)
+		return
+	}
+	start := starts[0]
+	if start["session_id"] != ids.sessionID || start["run_id"] != ids.newStart.RunID || start["cause"] != string(relayStartBinding) || start["bind_id"] != rebind["bind_id"] || start["move_counted"] != false {
+		t.Errorf("the new relay's start %v, want session %s, run %s, made by the gain of the rebind %v with no move", start, ids.sessionID, ids.newStart.RunID, rebind["bind_id"])
+	}
+	if ids.newStart.BindID != rebind["bind_id"] {
+		t.Errorf("the observer names the new relay's request with bind %q, want the rebind's %v", ids.newStart.BindID, rebind["bind_id"])
+	}
 }
 
 func processSeries(t *testing.T, listener *listenertest.Listener, series string) float64 {

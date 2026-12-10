@@ -143,11 +143,21 @@ func listenerDurableRefusal(consumer string, config nats.ConsumerConfig) error {
 // nothing and names that refusal itself (bus.Client.ConsumerInfoWithTime, built as bus.Client.JS
 // is). It sends the one CONSUMER.INFO request it always sent, and keeps the time the server wrote
 // on that answer: acquisition, the acquisition of the binding the read is an attempt of (nil for
-// a read that is none), takes a read that finds another process holding the binding as its
-// evidence (bindAcquisition.read).
+// a read that is none), takes the read (bindAcquisition.read), the one that finds another
+// process holding the binding as its evidence. A not-found answer carries no time, so for an
+// acquisition the read then reads the server's time from a stream info answer
+// (bus.Client.StreamInfoTime) and the acquisition takes that (bindAcquisition.readMissing); that
+// read's error is the attempt's, retried as a lookup's is, and no local time stands in for it.
 func listenerDurable(client *bus.Client, consumer string, acquisition *bindAcquisition) (*nats.ConsumerInfo, error) {
 	info, at, err := client.ConsumerInfoWithTime(bus.Stream, consumer)
 	if errors.Is(err, nats.ErrConsumerNotFound) {
+		if acquisition != nil {
+			at, err := client.StreamInfoTime(bus.Stream)
+			if err != nil {
+				return nil, err
+			}
+			acquisition.readMissing(at)
+		}
 		return nil, nil
 	}
 	if err != nil {
@@ -274,13 +284,13 @@ type durableBind struct {
 //
 // Every attempt belongs to acquisition, whose first read that found another process holding the
 // binding stands through them all, and a bind, by an attempt or by the auto-resubscribe, publishes
-// the acquisition's evidence (bindAcquisition.bound) before it returns, so before its caller calls
-// setOwned(true). A nil acquisition keeps none.
+// the acquisition's evidence and writes its bind record (bindAcquisition.bound) before it returns,
+// so before its caller calls setOwned(true). A nil acquisition keeps none.
 func bindListenerDurable(ctx context.Context, clk clock.Clock, client *bus.Client, consumer string, handler nats.MsgHandler, logger *logging.Logger, interval, deadline time.Duration, acquisition *bindAcquisition) (durableBind, error) {
 	start := clk.Now()
 	var bind durableBind
 	bound := func(autoResubscribe bool) (durableBind, error) {
-		acquisition.bound()
+		acquisition.bound(client.SubSubject())
 		logger.Info("durable bound",
 			slog.Int("attempts", bind.attempts),
 			slog.Int64("waited_ms", bind.waited.Milliseconds()),

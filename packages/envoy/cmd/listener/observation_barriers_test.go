@@ -49,11 +49,12 @@ const readyLine = `"msg":"envoy-listener ready (NATS connected)"`
 // listener-before-ownership-drain holds the relay loop, whose pass completes only at its release.
 // Last, a SIGTERM stops the listener while the loop is held there.
 //
-// relay-start-after-judgment-before-record has no call site yet, so its row holds the barrier
-// itself: a hold armed by session and acquisition ordinal catches that session's reach of that
-// acquisition and no other, its reached event names the bind id of the reach, it waits on the
-// context it is given (the listener's stopping one), and a hold armed by bind id selects the same
-// reach directly.
+// relay-start-after-judgment-before-record's row holds the barrier primitive itself: a hold armed
+// by session and acquisition ordinal catches that session's reach of that acquisition and no
+// other, its reached event names the bind id of the reach, it waits on the context it is given
+// (the listener's stopping one), and a hold armed by bind id selects the same reach directly. Its
+// call site, a gain's relay start (sessionRelays.startRecordHold), is held in a listener process
+// by TestTheRelayLogRecordsSplitByListenerRelayAndRun.
 func TestEachObservationBarrierHoldsItsSessionUntilReleased(t *testing.T) {
 	t.Parallel()
 	if !slices.Equal(observationBarrierNames, listenertest.Barriers) {
