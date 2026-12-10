@@ -62,7 +62,7 @@ func TestLandWritesDispatchesWithTheScopedTokenAndIntent(t *testing.T) {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
-	if err := mergebotgithub.NewLandWrites(client).StartCI(t.Context(), repo, "refs/heads/gh-readonly-queue/main/pr-7-parent", "base", "intent"); err != nil {
+	if err := mergebotgithub.NewLandWrites(client, nil).StartCI(t.Context(), repo, "refs/heads/gh-readonly-queue/main/pr-7-parent", "base", "intent"); err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]any{"ref": "refs/heads/gh-readonly-queue/main/pr-7-parent", "inputs": map[string]any{"migration-base": "base", "merge-bot-intent": "intent"}}
@@ -133,7 +133,7 @@ func TestLandWritesCancelsTheExtraIntentRunWithActionsWrite(t *testing.T) {
 		}
 		w.WriteHeader(http.StatusAccepted)
 	})
-	if err := mergebotgithub.NewLandWrites(client).CancelCI(t.Context(), repo, 800); err != nil {
+	if err := mergebotgithub.NewLandWrites(client, nil).CancelCI(t.Context(), repo, 800); err != nil {
 		t.Fatal(err)
 	}
 }

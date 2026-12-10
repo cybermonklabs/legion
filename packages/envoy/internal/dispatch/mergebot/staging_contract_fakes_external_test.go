@@ -585,3 +585,16 @@ func (s *failCauseOnce) TreeChecksToReconcile(context.Context, string, int) ([]m
 func (s *failCauseOnce) RecordTreeReconciled(context.Context, string, uuid.UUID, []int64, bool) error {
 	return errors.ErrUnsupported
 }
+
+func (s *failGroupOnce) ClaimTreeStep(context.Context, string, time.Duration) (bool, error) {
+	return false, errors.ErrUnsupported
+}
+func (s *outcomeWriteFailure) ClaimTreeStep(context.Context, string, time.Duration) (bool, error) {
+	return false, errors.ErrUnsupported
+}
+func (s failGroupRecords) ClaimTreeStep(context.Context, string, time.Duration) (bool, error) {
+	return false, errors.ErrUnsupported
+}
+func (s *failCauseOnce) ClaimTreeStep(context.Context, string, time.Duration) (bool, error) {
+	return false, errors.ErrUnsupported
+}
