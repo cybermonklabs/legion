@@ -3,6 +3,9 @@ package registry_test
 import (
 	"context"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -153,5 +156,70 @@ func TestRegistryReportPreservesRangeHistoryAndReadFailures(t *testing.T) {
 				t.Fatalf("registryReport with no origin/main = %v; want a read failure naming %s", err, main)
 			}
 		})
+	}
+}
+
+// childTest runs the tests run names in a child of this binary, with none of this run's no-base
+// fact or event inputs and with the variables given, and returns its verbose output.
+func childTest(t *testing.T, run string, env ...string) (string, error) {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), self, "-test.run="+run, "-test.v", "-test.count=1")
+	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(variable string) bool {
+		for _, name := range []string{"CI_COMPARISON_KIND=", "GITHUB_EVENT_NAME=", "GITHUB_REF="} {
+			if strings.HasPrefix(variable, name) {
+				return true
+			}
+		}
+		return false
+	}), env...)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// With the no-base fact, CI_COMPARISON_KIND=none, TestRegistryMoves skips and reads no history,
+// whatever event the environment names: stand-ins for git and jj, first on PATH, log every run
+// and fail, and the fact leaves their log empty, where the same test without it runs them. The
+// fact of another value fails the test. A fixture test of this package, which reads its own
+// history, still runs and passes under the fact.
+func TestRegistryMovesWithNoBase(t *testing.T) {
+	bin, log := t.TempDir(), filepath.Join(t.TempDir(), "runs.log")
+	for _, tool := range []string{"git", "jj"} {
+		if err := os.WriteFile(filepath.Join(bin, tool), []byte("#!/bin/sh\necho \"$0 $*\" >> \"$STAND_IN_LOG\"\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	standIns := []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"), "STAND_IN_LOG=" + log}
+	runs := func() string {
+		raw, err := os.ReadFile(log)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	for _, event := range [][]string{nil, {"GITHUB_EVENT_NAME=merge_group", "GITHUB_REF=refs/heads/gh-readonly-queue/main/pr-1"}} {
+		out, err := childTest(t, "^TestRegistryMoves$", append(append(standIns, event...), "CI_COMPARISON_KIND=none")...)
+		if err != nil || !strings.Contains(out, "--- SKIP: TestRegistryMoves ") || !strings.Contains(out, "this run has no base (CI_COMPARISON_KIND=none)") {
+			t.Fatalf("TestRegistryMoves with no base and %q = %v, want a skip naming the missing base:\n%s", event, err, out)
+		}
+		if got := runs(); got != "" {
+			t.Fatalf("TestRegistryMoves with no base and %q ran git or jj:\n%s", event, got)
+		}
+	}
+	if out, err := childTest(t, "^TestRegistryMoves$", standIns...); err == nil || runs() == "" {
+		t.Fatalf("TestRegistryMoves with no fact = %v and ran no stand-in, so the stand-ins prove nothing:\n%s", err, out)
+	}
+	for _, kind := range []string{"commit", "", "NONE"} {
+		out, err := childTest(t, "^TestRegistryMoves$", append(standIns, "CI_COMPARISON_KIND="+kind)...)
+		if err == nil || !strings.Contains(out, "--- FAIL: TestRegistryMoves ") || !strings.Contains(out, "CI_COMPARISON_KIND is \""+kind+"\"") {
+			t.Errorf("TestRegistryMoves with CI_COMPARISON_KIND %q = %v, want a failure naming it:\n%s", kind, err, out)
+		}
+	}
+	const fixture = "TestRegistryReportPreservesRangeHistoryAndReadFailures"
+	if out, err := childTest(t, "^"+fixture+"$", "CI_COMPARISON_KIND=none"); err != nil || !strings.Contains(out, "--- PASS: "+fixture+" ") {
+		t.Errorf("%s under the no-base fact = %v, want a pass:\n%s", fixture, err, out)
 	}
 }

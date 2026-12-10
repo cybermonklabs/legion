@@ -6,6 +6,8 @@ load("//bazel/go:defs.bzl", "go_test")
 # resolves to (TestMain). A move's map is a file of this package, so a change to one reaches
 # the target through its all_files. GITHUB_EVENT_NAME and GITHUB_REF choose its mode: a merge
 # group and a manual run on main check each registry-changing commit against its own first parent.
+# CI_COMPARISON_KIND=none, the no-base fact of a run outside CI with no base, skips the check of
+# the maps against a base (registry_test.go says why).
 go_test(
     name = "registry_test",
     srcs = [
@@ -13,6 +15,7 @@ go_test(
         "report_test.go",
     ],
     env_inherit = [
+        "CI_COMPARISON_KIND",
         "GITHUB_EVENT_NAME",
         "GITHUB_REF",
     ],  # keep

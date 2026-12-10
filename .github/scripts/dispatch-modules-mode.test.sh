@@ -13,8 +13,9 @@
 # edits of the list, and only the diff from the first parent is the change. A merge-group entry is
 # a commit on main, and a push's or a schedule's commit is main's tip. Each case clones its ref one
 # commit deep, as actions/checkout leaves a run's tree (over file://, so git honours --depth), and
-# runs the script there with the event Actions would hand it. The last case runs it where the first
-# parent cannot be fetched, and at a commit that has none.
+# runs the script there with the event Actions would hand it. The last cases run it where the first
+# parent cannot be fetched, at a commit that has none, and with the no-base fact of a run outside
+# CI, CI_COMPARISON_KIND=none, under which it chooses check, reads no event and fetches nothing.
 #
 # Run from anywhere: .github/scripts/dispatch-modules-mode.test.sh
 # CI runs it in ci.yaml's test job.
@@ -29,6 +30,8 @@ while read -r name; do
   unset "$name"
 done < <(compgen -e GIT_)
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+# The no-base cases set the no-base fact themselves.
+unset CI_COMPARISON_KIND
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 script="$script_dir/dispatch-modules-mode.sh"
@@ -269,5 +272,58 @@ check "at a commit with no first parent it exits 2 too" "$(is "$status" 2)"
 check "and prints no check" "$(is "$out" "")"
 check "and names the commit" \
   "$(contains "$err" "^::error file=.github/scripts/dispatch-modules-mode.sh::$root, the commit this pull_request run checked out, has no first parent this checkout can read, ")"
+
+# choose_no_base <dir> [<event>]: runs the script in <dir> with the no-base fact of a run outside
+# CI, CI_COMPARISON_KIND=none, and the event where one is given, else none; sets out, err and
+# status as choose does.
+choose_no_base() {
+  local event=()
+  if [ -n "${2:-}" ]; then event=("GITHUB_EVENT_NAME=$2"); fi
+  set +e
+  out=$(cd "$1" && env -u GITHUB_EVENT_NAME CI_COMPARISON_KIND=none "${event[@]}" timeout 60 "$script" 2> "$work/err")
+  status=$?
+  set -e
+  err=$(cat "$work/err")
+}
+
+echo "case: a run with no base and no event runs check, on a change a pull request would hold to check --exact"
+dir=$(checkout pr-list)
+choose_no_base "$dir"
+check "it answers" "$(is "$status" 0)"
+check "it prints check" "$(is "$out" check)"
+check "it names why" \
+  "$(contains "$err" "^dispatch-modules mode: check: this run has no base (CI_COMPARISON_KIND=none), so it reads no change against one and no event\$")"
+check "it raises no error" "$(is "$(contains "$err" '::error')" false)"
+check "it fetches nothing: the merge's first parent is not in the checkout" "$(is "$(holds "$dir" "$registry")" false)"
+
+echo "case: with no base an event in the environment chooses nothing and fetches nothing"
+dir=$(checkout pr-list)
+git -C "$dir" remote set-url origin "file://$work/gone.git"
+choose_no_base "$dir" pull_request
+check "it answers with its origin gone" "$(is "$status" 0)"
+check "it prints check, not check --exact" "$(is "$out" check)"
+check "the merge's first parent is still not in the checkout" "$(is "$(holds "$dir" "$registry")" false)"
+
+echo "case: CI_COMPARISON_KIND of another value exits 2 and prints no check"
+dir=$(checkout main)
+for kind in commit '' NONE; do
+  set +e
+  out=$(cd "$dir" && CI_COMPARISON_KIND=$kind GITHUB_EVENT_NAME=merge_group timeout 60 "$script" 2> "$work/err")
+  status=$?
+  set -e
+  err=$(cat "$work/err")
+  check "CI_COMPARISON_KIND='$kind': it exits 2" "$(is "$status" 2)"
+  check "CI_COMPARISON_KIND='$kind': it prints no check" "$(is "$out" '')"
+  check "CI_COMPARISON_KIND='$kind': it names the value" \
+    "$(contains "$err" "^::error file=.github/scripts/dispatch-modules-mode.sh::CI_COMPARISON_KIND is '$kind': a run with no base passes none")"
+done
+
+echo "case: a run with neither an event nor the no-base fact still fails"
+set +e
+out=$(cd "$dir" && env -u GITHUB_EVENT_NAME timeout 60 "$script" 2> "$work/err")
+status=$?
+set -e
+check "it does not answer" "$(is "$(is "$status" 0)" false)"
+check "it prints no check" "$(is "$out" '')"
 
 summary "the choice of check or check --exact for each event and change"

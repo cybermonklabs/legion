@@ -8,6 +8,7 @@
 // the base's file is or names. A base file whose version the head has no file for is refused.
 //
 //	go build -o edited-migrations ./internal/pgmigrate/cmd/edited-migrations && ./edited-migrations --base <commit>
+//	CI_COMPARISON_KIND=none ./edited-migrations
 //
 // The base is the commit the change is merged onto: its merge base with main, or, in CI, the first
 // parent of the commit the run checked out, or the bypass run's migration-base. The command reads
@@ -15,6 +16,13 @@
 // exits 0 when both stores compared at least one file and refused none, 1 when a file was refused
 // or a store compared nothing, and 2 when the check could not be taken. Built and run, as above,
 // it keeps those codes; `go run` reports every failure as exit 1.
+//
+// CI_COMPARISON_KIND=none is the explicit no-base fact of a run outside CI that has no base to
+// compare with. With no base no migration can be compared and none is invented: it loads this
+// tree's set of each store, as a comparison does, prints that the store has no base to compare
+// with and exits 0, or 2 where a set does not load. The fact beside --base, given even empty,
+// exits 2, and so does CI_COMPARISON_KIND of another value; a blank --base without the fact
+// exits 2 as ever.
 package main
 
 import (
@@ -50,8 +58,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	if strings.TrimSpace(*base) == "" || flags.NArg() != 0 {
-		fmt.Fprintln(stderr, "usage: edited-migrations --base <commit>")
+	comparison, noBase := os.LookupEnv("CI_COMPARISON_KIND")
+	baseGiven := false
+	flags.Visit(func(f *flag.Flag) { baseGiven = baseGiven || f.Name == "base" })
+	switch {
+	case noBase && comparison != "none":
+		fmt.Fprintf(stderr, "edited-migrations: CI_COMPARISON_KIND is %q: a run with no base passes none, and a run with a base passes no CI_COMPARISON_KIND\n", comparison)
+		return 2
+	case noBase && baseGiven:
+		fmt.Fprintf(stderr, "edited-migrations: --base %q names a base, and CI_COMPARISON_KIND=none says this run has none\n", *base)
+		return 2
+	case flags.NArg() != 0 || (!noBase && strings.TrimSpace(*base) == ""):
+		fmt.Fprintln(stderr, "usage: edited-migrations --base <commit>, or CI_COMPARISON_KIND=none edited-migrations")
 		return 2
 	}
 	root, err := git("rev-parse", "--show-toplevel")
@@ -60,6 +78,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	repository := strings.TrimSpace(string(root))
+	if noBase {
+		for _, store := range stores {
+			head, err := pgmigrate.Load(os.DirFS(repository), store.dir)
+			if err != nil {
+				fmt.Fprintf(stderr, "edited-migrations: %s: load this tree's %s: %v\n", store.name, store.dir, err)
+				return 2
+			}
+			fmt.Fprintf(stdout, "edited-migrations: %s: NO BASE: this run has no base (CI_COMPARISON_KIND=none), so none of this tree's %d migrations is compared\n", store.name, len(head))
+		}
+		fmt.Fprintln(stdout, "edited-migrations: no base: nothing compared")
+		return 0
+	}
 	failed := false
 	for _, store := range stores {
 		check, err := checkStore(repository, *base, store.name, store.dir, store.former)

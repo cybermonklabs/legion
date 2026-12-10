@@ -52,11 +52,15 @@ exports_files(
 )
 
 # envoy-go-build's fixed differential step runs differential.sh
-# (//.github/ci/jobs:envoy-go-build_steps).
+# (//.github/ci/jobs:envoy-go-build_steps), and pmdoc's tests run its refusals of the no-base
+# fact (//packages/envoy/internal/dispatch/pmdoc:pmdoc_test).
 # keep
 exports_files(
     ["differential.sh"],
-    visibility = ["//.github/ci/jobs:__pkg__"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
+    ],
 )
 
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).

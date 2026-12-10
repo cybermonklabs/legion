@@ -51,7 +51,11 @@
  *     and on a `workflow_dispatch` that names none; and on a local run (no GITHUB_EVENT_NAME)
  *     `git merge-base HEAD origin/main`. A pull request's or a dispatch's base commit that the
  *     checkout lacks is fetched from origin, one commit deep and without blobs. A base with no
- *     baseline passes.
+ *     baseline passes. CI_COMPARISON_KIND=none is the explicit no-base fact of a run outside CI
+ *     that has no base to compare with: then the gate reads no base, no event and no event file
+ *     and runs no `git merge-base`, the ratchet compares nothing and says so, and the scan, the
+ *     marks and the head's own baseline are checked as ever. The fact beside `--base`, and
+ *     CI_COMPARISON_KIND of another value, are faults.
  *
  * `--update-baseline` first rewrites the baseline from the tree on disk (jscpd's own
  * `--update-baseline`), then runs the three parts, so the ratchet still refuses a baseline that
@@ -148,7 +152,8 @@ interface Ran {
   stderr: string;
 }
 
-type Base = { sha: string; what: string } | { error: string };
+/** The ratchet's base: a commit, a fault, or the no-base fact with its reason. */
+type Base = { sha: string; what: string } | { error: string } | { none: string };
 
 type Side =
   | { kind: "none" }
@@ -630,6 +635,20 @@ function mergeGroupBase(top: string): Base {
 
 /** The commit the ratchet reads the base's baseline at; see the header's part (3). */
 function baseCommit(given: string | undefined, top: string): Base {
+  const comparison = process.env.CI_COMPARISON_KIND;
+  if (comparison !== undefined) {
+    if (comparison !== "none") {
+      return {
+        error: `CI_COMPARISON_KIND is "${comparison}": a run with no base passes none, and a run with a base passes no CI_COMPARISON_KIND`,
+      };
+    }
+    if (given !== undefined) {
+      return {
+        error: `--base ${given} names a base, and CI_COMPARISON_KIND=none says this run has none`,
+      };
+    }
+    return { none: "this run has no base (CI_COMPARISON_KIND=none)" };
+  }
   if (given !== undefined) {
     const done = git(["rev-parse", "--verify", "--end-of-options", `${given}^{commit}`]);
     if (done.code !== 0)
@@ -734,9 +753,31 @@ function headSide(path: string): Side {
   }
 }
 
+/** The faults of the head's own baseline, which the ratchet reads with a base or without one. */
+function headFaults(head: Side, path: string, fault: Fault): void {
+  if (head.kind === "none") {
+    fault(
+      annotation(
+        `clone baseline: the head has no baseline at ${path}: write it with \`bun run check:clones --update-baseline\``,
+        path
+      )
+    );
+  }
+  if (head.kind === "invalid") {
+    fault(annotation(`clone baseline: the head's baseline is unreadable: ${head.why}`, path));
+  }
+}
+
 function ratchet(given: string | undefined, path: string, top: string, fault: Fault): void {
   const base = baseCommit(given, top);
   const head = headSide(path);
+  if ("none" in base) {
+    console.log(
+      `clone baseline: ${base.none}, so the ratchet compares no base's baseline; head holds ${describeSide(head)}`
+    );
+    headFaults(head, path, fault);
+    return;
+  }
   const baseRead = "error" in base ? null : baseSide(base.sha, path, fault);
   const baseText =
     "error" in base || baseRead === null
@@ -753,17 +794,7 @@ function ratchet(given: string | undefined, path: string, top: string, fault: Fa
       )
     );
   }
-  if (head.kind === "none") {
-    fault(
-      annotation(
-        `clone baseline: the head has no baseline at ${path}: write it with \`bun run check:clones --update-baseline\``,
-        path
-      )
-    );
-  }
-  if (head.kind === "invalid") {
-    fault(annotation(`clone baseline: the head's baseline is unreadable: ${head.why}`, path));
-  }
+  headFaults(head, path, fault);
   if (head.kind !== "read" || baseRead === null || baseRead.kind === "invalid") return;
   const baseline = baseRead.kind === "read" ? baseRead.baseline : null;
   for (const line of compareBaselines(baseline, head.baseline)) {

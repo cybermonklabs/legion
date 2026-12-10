@@ -23,7 +23,19 @@ const main = "origin/main"
 // manual main run instead check each registry-changing commit on HEAD's first-parent line after
 // origin/main against its own first parent. Either mode fails where it cannot read its history;
 // it never passes having checked nothing.
+//
+// With CI_COMPARISON_KIND=none, the explicit no-base fact of a run outside CI that has no base to
+// compare with, there is no base to hold a map to: the test skips, naming the missing base, and
+// reads neither origin/main nor any history, whatever event the environment names. The other
+// tests of this package read their own fixtures' histories and run as ever. CI_COMPARISON_KIND
+// of another value fails the test.
 func TestRegistryMoves(t *testing.T) {
+	if comparison, set := os.LookupEnv("CI_COMPARISON_KIND"); set {
+		if comparison != "none" {
+			t.Fatalf("CI_COMPARISON_KIND is %q: a run with no base passes none, and a run with a base passes no CI_COMPARISON_KIND", comparison)
+		}
+		t.Skipf("this run has no base (CI_COMPARISON_KIND=none): no registry map is checked against a base, and %s is not read in its place", main)
+	}
 	ctx := context.Background()
 	report, err := registryReport(ctx)
 	if err != nil {
