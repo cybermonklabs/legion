@@ -26,8 +26,9 @@ const CLOSE = "</span>";
 
 /** Whether `written` ends in a backslash that escapes the character after it: an odd run. */
 function endsInAnEscape(written: string): boolean {
-  const run = /\\+$/.exec(written)?.[0].length ?? 0;
-  return run % 2 === 1;
+  let at = written.length;
+  while (at > 0 && written.charCodeAt(at - 1) === 92 /* \ */) at--;
+  return (written.length - at) % 2 === 1;
 }
 
 /**
@@ -97,15 +98,13 @@ function withoutAsks(nodes: MdastNode[]): MdastNode[] {
   return rebuilt ?? nodes;
 }
 
-/** remark-stringify `proofMark` handler. Called without the writer's state, it answers what the
- *  fork's handler writes. */
+/** remark-stringify `proofMark` handler. */
 export function proofMarkHandler(
   node: ProofMarkNode,
-  _parent?: unknown,
-  state?: State,
-  info?: Info
+  _parent: unknown,
+  state: State,
+  info: Info
 ): string {
-  if (!state || !info) return forkProofMarkHandler.call(undefined, node);
   const emptySpan = forkProofMarkHandler.call(undefined, { ...node, children: [] });
   const children = node.children ?? [];
   const words = withoutAsks(children);

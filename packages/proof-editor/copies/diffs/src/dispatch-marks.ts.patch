@@ -317,7 +317,14 @@
  function escapeAttr(value: string): string {
    return value
      .replace(/&/g, "&amp;")
-@@ -439,11 +573,14 @@ export function dispatchMarkHandler(
+@@ -434,16 +568,20 @@ function renderDispatchMarkNode(node: MdastNode & DispatchMarkNode): string {
+   return `<span ${parts.join(" ")}>${content}</span>`;
+ }
+ 
+-/** Register on `remarkStringifyOptionsCtx.handlers.dispatchMark` alongside `proofMark: proofMarkHandler`. */
++/** Register on `remarkStringifyOptionsCtx.handlers.dispatchMark` alongside
++ *  `proofMark: proofMarkHandler` from `./proof-mark-writer`. */
+ export function dispatchMarkHandler(
    this: unknown,
    node: MdastNode & DispatchMarkNode,
    _parent?: unknown,
@@ -335,7 +342,7 @@
  
  // ============================================================================
  // Mutation helpers — plain ProseMirror mark add/remove/find, independent of
-@@ -474,13 +611,17 @@ export function createAskMark(
+@@ -474,13 +612,17 @@ export function createAskMark(
    return { id, from: range.from, to: range.to };
  }
  
@@ -356,7 +363,7 @@
        }
      }
      return true;
-@@ -495,18 +636,16 @@ export function findAskMarkRange(doc: ProseMirrorNode, markId: string): MarkRang
+@@ -495,18 +637,16 @@ export function findAskMarkRange(doc: ProseMirrorNode, markId: string): MarkRang
    return { from: ranges[0].from, to: ranges[ranges.length - 1].to };
  }
  

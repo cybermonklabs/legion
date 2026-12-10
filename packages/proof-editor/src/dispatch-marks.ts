@@ -568,7 +568,8 @@ function renderDispatchMarkNode(node: MdastNode & DispatchMarkNode): string {
   return `<span ${parts.join(" ")}>${content}</span>`;
 }
 
-/** Register on `remarkStringifyOptionsCtx.handlers.dispatchMark` alongside `proofMark: proofMarkHandler`. */
+/** Register on `remarkStringifyOptionsCtx.handlers.dispatchMark` alongside
+ *  `proofMark: proofMarkHandler` from `./proof-mark-writer`. */
 export function dispatchMarkHandler(
   this: unknown,
   node: MdastNode & DispatchMarkNode,

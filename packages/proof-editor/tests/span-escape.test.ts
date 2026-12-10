@@ -332,11 +332,14 @@ test("dispatchMarkHandler's stateless proofMarkHandler call writes clean nested 
 });
 
 test("the comparison fixtures hold every case's control and six marks, plus unchanged plain/code/ask shapes", async () => {
-  expect(fixture.comparisonFixtures.map((entry) => entry.name)).toEqual([
-    ...fixture.cases.map((row) => `span-escape-${row.name}`),
+  const controls = [
     "span-escape-plain-marked",
     "span-escape-code-in-mark",
     "span-escape-ask-in-comment",
+  ] as const;
+  expect(fixture.comparisonFixtures.map((entry) => entry.name)).toEqual([
+    ...fixture.cases.map((row) => `span-escape-${row.name}`),
+    ...controls,
   ]);
   for (const row of fixture.cases) {
     const entry = fixture.comparisonFixtures.find(
@@ -354,13 +357,14 @@ test("the comparison fixtures hold every case's control and six marks, plus unch
         expect(engine.serializeMarkdown(documentFromJSON(engine.schema, entry.pm_json))).toBe(
           entry.rendered_by_milkdown
         );
-        if (!entry.name.match(/-(plain-marked|code-in-mark|ask-in-comment)$/)) continue;
+        if (!(controls as readonly string[]).includes(entry.name)) continue;
         const code = entry.name === "span-escape-code-in-mark";
-        const want = entry.name.endsWith("ask-in-comment")
-          ? `${markNamed("proofComment").openTag}the quick fox</span>\n`
-          : fixture.marks
-              .map((mark) => `Alpha ${mark.openTag}${code ? "`**Zed**`" : "Zed"}</span> Bravo\n`)
-              .join("\n");
+        const want =
+          entry.name === "span-escape-ask-in-comment"
+            ? `${markNamed("proofComment").openTag}the quick fox</span>\n`
+            : fixture.marks
+                .map((mark) => `Alpha ${mark.openTag}${code ? "`**Zed**`" : "Zed"}</span> Bravo\n`)
+                .join("\n");
         expect(entry.rendered_by_milkdown).toBe(want);
         handle.setDocumentJSON(entry.pm_json);
         expect(handle.getMarkdown()).toBe(want);
