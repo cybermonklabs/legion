@@ -16,6 +16,7 @@ import (
 )
 
 func TestTailPrintsEnvelopesOnTheSubject(t *testing.T) {
+	t.Parallel()
 	server, url := testnats.Start(t)
 	// The deadline bounds the tail, not the server's start: the server runs in this process and
 	// is accepting connections by the time Start returns, so the only thing left to outlive its
@@ -70,6 +71,7 @@ func TestTailPrintsEnvelopesOnTheSubject(t *testing.T) {
 // exactly that tail as a subscriber that stays silent: it must pass the probe over and go on
 // tailing, rather than end on a message that carries no envelope.
 func TestTailPassesOverTheListenersConnectionProbe(t *testing.T) {
+	t.Parallel()
 	server, url := testnats.Start(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

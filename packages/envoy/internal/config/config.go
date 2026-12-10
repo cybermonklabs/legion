@@ -19,6 +19,9 @@ import (
 type Service struct {
 	MachineID string
 	NATSURLs  []string
+	// InboxPrefix is ENVOY_INBOX_PREFIX, used as written. Empty keeps NATS's default, or an
+	// edge listener's machine-scoped default; an explicit edge prefix must fit its existing grant.
+	InboxPrefix string
 	// NATSReplicas is ENVOY_NATS_REPLICAS (bus.ParseNATSReplicas): the deployment's replica count
 	// for the stream and every bucket the listener opens, which the listener raises them to at
 	// start and every keeper period after (bus.ConnectOwningStream).
@@ -172,6 +175,7 @@ func Load(defaultPort int) (Service, error) {
 		return Service{}, err
 	}
 	return Service{
+		InboxPrefix:              os.Getenv("ENVOY_INBOX_PREFIX"),
 		AllowedHosts:             allowedHosts,
 		MachineID:                machine,
 		NATSURLs:                 urls,

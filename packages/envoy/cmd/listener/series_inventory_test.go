@@ -69,6 +69,7 @@ func listenerInventoryRegistry(t *testing.T) *metrics.Registry {
 	bus.NewDurableAcks(met)
 	process := metrics.NewProcessIdentity()
 	metrics.RegisterProcessLifetime(met, process)
+	bus.NewJetStreamAPIBank(process).Register(met)
 	registerCensusRecordSequence(met, process)
 	webhook.NewSeries(met)
 	return met
@@ -78,11 +79,22 @@ func listenerInventoryRegistry(t *testing.T) *metrics.Registry {
 // process lifetime it is read with (metrics.RegisterProcessLifetime).
 var censusRecordSeriesNames = []string{censusRecordSequenceMetric, metrics.LifetimeIDMetric, metrics.LifetimeStartMetric}
 
+// jetStreamProgramSeriesNames are the API bank's series beside the process lifetime above.
+var jetStreamProgramSeriesNames = []string{
+	bus.JetStreamAPIAttemptsMetric,
+	bus.JetStreamAPIAnswersMetric,
+	bus.JetStreamAPIRawRefusalsMetric,
+	bus.JetStreamOperationOutcomesMetric,
+	bus.JetStreamAPIBalanceMetric,
+	bus.JetStreamAPICutTimestampMetric,
+	bus.JetStreamAPICutValidMetric,
+}
+
 // Every new series of the listener takes each of its labels from a list in code that holds other,
 // or keeps it whole where its row says so, and is served once (metricstest.CheckLabels).
 func TestEveryNewListenerSeriesTakesItsLabelsFromAListOrKeepsThemWhole(t *testing.T) {
 	t.Parallel()
-	names := slices.Concat(censusSeriesNames, serviceDurableSeriesNames, censusRecordSeriesNames)
+	names := slices.Concat(censusSeriesNames, serviceDurableSeriesNames, censusRecordSeriesNames, jetStreamProgramSeriesNames)
 	rows := make([]metricstest.Row, 0, len(names)+len(webhookSeriesRows))
 	for _, name := range names {
 		rows = append(rows, metricstest.Row{Name: name})
