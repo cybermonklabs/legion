@@ -364,12 +364,16 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // one first runs the way back of each migration above this one that the store recorded, newest
 // first (runTheWaysBack): the tree run's among them gives each pod row of the outbox its
 // root's generation, 3, and 20261201223438_merged_new_work's, the last of them, changes this
-// migration's table of defects. 20261205224500_pod_releases_issue_suspending carries no way back: a
-// rollback leaves its index and its version row standing, and the release before reads and writes
-// pod_releases the same with the index in place. The sign-off wake's way back leaves its columns
-// and check standing too, which the release before names in no statement; the comparison leaves
-// out their sign_off_ lines. Block B otherwise leaves exactly the store of every migration below
-// this one with that index beside it: each column, constraint, function, index and version recorded.
+// migration's table of defects. 20261205105245_claims_reads carries no way back: a rollback leaves
+// its stored column claims.retired, its four indexes claims_issue, claims_live, claims_project and
+// claims_session, and its version row standing, and the release before reads and writes claims the
+// same with them in place. 20261205224500_pod_releases_issue_suspending carries no way back either:
+// a rollback leaves its index and its version row standing, and the release before reads and
+// writes pod_releases the same with the index in place. The sign-off wake's way back leaves its
+// columns and check standing too, which the release before names in no statement; the comparison
+// leaves out their sign_off_ lines. Block B otherwise leaves exactly the store of every migration
+// below this one with the claims_reads column and indexes and the pod_releases_issue_suspending
+// index beside them: each column, constraint, function, index and version recorded.
 //
 // Block A also deletes each branch-refused notice, which this release writes and the release before
 // does not decode. The way back of 20261202160500_branch_refusals deletes them too, but a rollback
@@ -425,7 +429,7 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	for _, migration := range all {
-		if migration.Version != podReleasesIssueSuspendingVersion {
+		if migration.Version != claimsReadsVersion && migration.Version != podReleasesIssueSuspendingVersion {
 			continue
 		}
 		if _, err := before.apply(t.Context(), migration); err != nil {
@@ -435,7 +439,7 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	signOffResidue := func(line string) bool { return strings.Contains(line, "sign_off_") }
 	if got, want := slices.DeleteFunc(schemaShape(t, store), signOffResidue), schemaShape(t, before); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
-		t.Fatalf("the store after the way back is not the store of every migration below 20261201223437 with %d's index:\nit holds besides: %q\nit lacks: %q", podReleasesIssueSuspendingVersion, extra, missing)
+		t.Fatalf("the store after the way back is not the store of every migration below 20261201223437 with %d's column and indexes and %d's index:\nit holds besides: %q\nit lacks: %q", claimsReadsVersion, podReleasesIssueSuspendingVersion, extra, missing)
 	}
 }
 

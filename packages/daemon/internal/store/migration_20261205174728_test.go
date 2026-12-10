@@ -100,7 +100,7 @@ func TestTheReleaseOfTheCyberPolicyHoldsLeavesFailedClaimsAndStartsThatDecode(t 
 		}; !reflect.DeepEqual(got, wantRows) {
 			t.Fatalf("run %d: the claims (token, state, failure, failure_cause, pending_cause, held_for, session) = %v, want %v", run+1, got, wantRows)
 		}
-		read, err := store.Claims(ctx)
+		read, err := everyStoredClaim(ctx, store)
 		if err != nil {
 			t.Fatalf("run %d: read the claims: %v", run+1, err)
 		}
