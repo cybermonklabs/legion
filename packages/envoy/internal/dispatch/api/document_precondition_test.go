@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type documentPreconditionRead struct {
@@ -398,7 +399,7 @@ func TestDocumentEditPreconditionRejectsWriterAfterDurableAppendRace(t *testing.
 	// The browser connects and authenticates before blocker takes the room lock, because the token
 	// step reads the document's delete count under that lock (docs.Service.roomAtRowsCount).
 	peer := connectBrowserPeer(t, service, issue.PrimaryArtifactID)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	written, err := pmdoc.Parse("writer")
 	if err != nil {
 		t.Fatalf("parse the browser's document: %v", err)

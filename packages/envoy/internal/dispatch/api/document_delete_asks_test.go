@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -908,7 +909,7 @@ func runDocumentRoomSyncWithFlushSpy(t *testing.T, database *store.Store, docume
 		defer running.Done()
 		hub.Run(ctx)
 	}()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		cancel()
 		running.Wait()
 	})
@@ -947,7 +948,7 @@ func TestTheRestoreAsksNoRoomFlushUnderTheDocumentsLock(t *testing.T) {
 			// member of this database and every flush is asked of it.
 			second := storetest.SecondProcess(t, database)
 			other := docs.New(docs.Deps{Store: second, Identity: headerIdentity(second), Settle: time.Hour})
-			t.Cleanup(func() { _ = other.Shutdown(context.Background()) })
+			testcleanup.Add(t, func() { _ = other.Shutdown(context.Background()) })
 			otherFlushes, recordFlushes := runDocumentRoomSyncWithFlushSpy(t, second, other)
 			// Require both processes to be visible as room-sync members in pg_stat_activity before
 			// the restore runs, so askMembers finds the second process and asks it for a flush.

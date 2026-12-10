@@ -170,6 +170,7 @@ const validCalls = {
   dispatch_read: { issue: "DSP-1" },
   dispatch_search: { query: "astrolabe" },
   dispatch_related: { project: "CORE", title: "Retry failed webhook deliveries" },
+  dispatch_delivery_rank: { project: "CORE", body: { returned: [], starting: [] } },
   dispatch_issues: { project: "ACME" },
   dispatch_project: { key: "CORE", name: "Core" },
   dispatch_projects: {},
@@ -312,6 +313,7 @@ describe("dispatchToolSpecs", () => {
       "dispatch_read",
       "dispatch_search",
       "dispatch_related",
+      "dispatch_delivery_rank",
       "dispatch_issues",
       "dispatch_project",
       "dispatch_projects",
@@ -360,6 +362,47 @@ describe("dispatchToolSpecs", () => {
     expectNotAProjectKey(schema, [
       { project: "core", title: "Retry deliveries" },
       { project: "", title: "Retry deliveries" },
+    ]);
+  });
+
+  test("dispatch_delivery_rank checks the route's JSON body shape without checking rank semantics", () => {
+    const schema = schemaFor("dispatch_delivery_rank");
+    const body = { returned: [], starting: [] };
+    expect(schema.safeParse({ project: "CORE", body }).success).toBe(true);
+    expect(
+      schema.safeParse({
+        project: "CORE",
+        body: { ...body, holding: ["CORE-1"], waiting: ["CORE-2"] },
+      }).success
+    ).toBe(true);
+    // Dispatch, not the command, checks key spelling, duplicates, membership and bounds.
+    expect(
+      schema.safeParse({
+        project: "CORE",
+        body: { returned: ["not a key", "not a key"], starting: [], waiting: ["elsewhere"] },
+      }).success
+    ).toBe(true);
+    for (const badBody of [
+      null,
+      [],
+      "{}",
+      {},
+      { returned: [] },
+      { starting: [] },
+      { returned: "CORE-1", starting: [] },
+      { returned: [1], starting: [] },
+      { ...body, holding: null },
+      { ...body, waiting: [false] },
+      { ...body, misspelled: [] },
+    ]) {
+      expect(schema.safeParse({ project: "CORE", body: badBody }).success).toBe(false);
+    }
+    expect(schema.safeParse({ project: "CORE" }).success).toBe(false);
+    expect(schema.safeParse({ body }).success).toBe(false);
+    expect(schema.safeParse({ project: "CORE", body, issue: "CORE-1" }).success).toBe(false);
+    expectNotAProjectKey(schema, [
+      { project: "", body },
+      { project: "core", body },
     ]);
   });
 

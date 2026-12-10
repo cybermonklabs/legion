@@ -1,5 +1,5 @@
 {
-  "commands": 63,
+  "commands": 64,
   "refusals": 38,
   "runs": [
     {
@@ -817,6 +817,60 @@
       "outcome": "result",
       "text": [
         "Deleted message 01234567-0000-4000-8000-000000000001 on DSP-1. No read of it gives its body again; the events of a reply's creation and of each edit of the reply written before the delete keep the preview of it they carried."
+      ]
+    },
+    {
+      "tool": "dispatch_delivery_rank",
+      "call": "valid",
+      "args": {
+        "body": {
+          "holding": [],
+          "returned": [
+            "CORE-1"
+          ],
+          "starting": [
+            "CORE-2"
+          ],
+          "waiting": [
+            "CORE-2"
+          ]
+        },
+        "project": "CORE"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/api/v1/projects/CORE/delivery-rank",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "holding": [],
+            "returned": [
+              "CORE-1"
+            ],
+            "starting": [
+              "CORE-2"
+            ],
+            "waiting": [
+              "CORE-2"
+            ]
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{",
+        "  \"project\": \"CORE\",",
+        "  \"unread\": {",
+        "    \"code\": \"RANK_INPUT_MISSING\",",
+        "    \"reason\": \"A requested issue is missing.\"",
+        "  },",
+        "  \"read_at\": \"2026-01-02T03:04:05Z\"",
+        "}"
       ]
     },
     {

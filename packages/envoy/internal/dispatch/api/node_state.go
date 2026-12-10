@@ -59,6 +59,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -515,12 +516,23 @@ func (s *server) settleNode(w http.ResponseWriter, r *http.Request) {
 
 // --- GET /api/v1/issues/{key}/proposed ----------------------------------------------------------
 
+// proposedExcerptRead is a proposed node's excerpt with the tree of its text: the excerpt an edge
+// shows (graphExcerptRead), under a type of its own so the document publishes it as GraphExcerpt,
+// the schema the proposed node's excerpt was published under before it carried a tree
+// (schemaNames). It is defined over graphExcerptRead, so it declares exactly the fields and tags
+// the edge's excerpt declares, and the two schemas cannot drift apart.
+type proposedExcerptRead graphExcerptRead
+
 // proposedNode is one proposed node of an issue: the node as every read of the graph answers it -
 // its kind, its address, its state and its visibility among the rest - and the excerpt an edge at
 // it shows, a block's stored excerpt or the head of the node's own text, null where it has none.
+// The excerpt carries its display tree for a caller that sent `Dispatch-Trees: 1`, as an edge's
+// does (proposedExcerptRead), and an excerpt cut from a document's block is read with the
+// footnotes it calls that its document defines outside the block, as an edge's excerpt of that
+// block is (proposedFootnotes).
 type proposedNode struct {
-	Node    model.GraphNode     `json:"node"`
-	Excerpt *model.GraphExcerpt `json:"excerpt"`
+	Node    model.GraphNode      `json:"node"`
+	Excerpt *proposedExcerptRead `json:"excerpt"`
 }
 
 // issueProposed is the nodes under one issue whose state is proposed.
@@ -551,7 +563,9 @@ var issueProposedQuery = `
 // registry's loader of its kind (refs.ExcerptedNodes), which binds that kind's predicate again and
 // answers the node whole with its excerpt. It takes no parameter but the issue. An issue nobody
 // holds is 404 NOT_FOUND; an issue that holds a proposed node exists, so only an empty list asks
-// whether the issue does.
+// whether the issue does. For a caller that sent `Dispatch-Trees: 1`, the footnotes of the
+// excerpts cut from documents' blocks are read (proposedFootnotes) before each excerpt's tree is
+// registered; a caller given no trees reads no document.
 func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 	reader, ok := s.actingReader(w, r)
 	if !ok {
@@ -595,13 +609,74 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// An excerpt is a cut of the node's text, which no writer stores a tree of, so it is read
+	// where it stands (shapeBuilt), in the mode of the node it was cut from (graphTextMode), as an
+	// edge's excerpt is (graphEdgeReads): an excerpt cut from a document's block with the footnotes
+	// it calls that its document defines outside the block, its source under its node's target
+	// (registerBlockTree), and every other excerpt from its text alone. Each excerpt stands on the
+	// heap, so its field stays where it is registered however the list grows after it.
+	wantsTrees := wantsDisplayTrees(r)
+	footnotes := s.proposedFootnotes(ctx, targets, resolved, wantsTrees)
 	read := issueProposed{Issue: key, Nodes: []proposedNode{}}
-	for _, target := range targets {
-		// A node its loader answers none of - a block no version holds now - is no node of the
-		// graph, and the read leaves it out as every read of the graph does.
-		if node, found := resolved[target]; found {
-			read.Nodes = append(read.Nodes, proposedNode{Node: node.Node, Excerpt: node.Excerpt})
+	shapeBuilt(wantsTrees, func(trees *displayTreeReader) {
+		for _, target := range targets {
+			// A node its loader answers none of - a block no version holds now - is no node of the
+			// graph, and the read leaves it out as every read of the graph does.
+			if node, found := resolved[target]; found {
+				proposed := proposedNode{Node: node.Node}
+				if node.Excerpt != nil {
+					proposed.Excerpt = &proposedExcerptRead{GraphExcerpt: *node.Excerpt}
+					registerBlockTree(trees, graphTextMode(node.Node), &proposed.Excerpt.TextTree, node.Excerpt.Text, footnotes[target])
+				}
+				read.Nodes = append(read.Nodes, proposed)
+			}
 		}
-	}
+	})
 	WriteJSON(w, http.StatusOK, read)
+}
+
+// proposedFootnotes is, by the target of each proposed node that resolved, the source of the tree
+// of its excerpt (blockTreeSource), for a caller given trees (wantsDisplayTrees): the footnotes
+// the excerpt calls that its document defines outside the block, where the excerpt is cut from a
+// document's block (graphDocumentBlock), read as the reference graph's read reads an edge's
+// excerpt of the same block (readGraphFootnotes). The excerpt is a cut of the block's stored text,
+// which holds no definition the document writes outside the block, so read alone it reads a call
+// of such a label as text, where the document reads a reference. An excerpt of an ask, a comment
+// or a message, or of a block of one, is no document's and reads no footnotes. Each node was
+// resolved for the caller (refs.ExcerptedNodes), so only a document whose block the caller may
+// see is read. Only an excerpt whose text holds a call at all (`[^`) is held, and all of them are
+// read in one call of calledFootnotes in the order of targets, so each document is read and
+// parsed once however many of its blocks are proposed, and the request reads at most
+// footnoteDocumentsMax documents (footnoteDocuments): an excerpt of any further document, as one
+// whose document cannot be read or parsed, keeps the tree of its text alone, and a request that
+// leaves a document unread logs one line with the count of them (footnoteDocuments.warnUnread).
+// A caller given no trees reads no document.
+func (s *server) proposedFootnotes(ctx context.Context, targets []refs.Target, resolved map[refs.Target]refs.ExcerptedNode, trees bool) map[refs.Target]blockTreeSource {
+	if !trees {
+		return nil
+	}
+	var keys []refs.Target
+	var texts map[refs.Target]drawnText
+	for _, target := range targets {
+		node, found := resolved[target]
+		if !found || node.Excerpt == nil || !strings.Contains(node.Excerpt.Text, "[^") {
+			continue
+		}
+		cutFrom, ofDocument := graphDocumentBlock(node.Node, node.Excerpt.BlockID)
+		if !ofDocument {
+			continue
+		}
+		if texts == nil {
+			texts = map[refs.Target]drawnText{}
+		}
+		keys = append(keys, target)
+		texts[target] = drawnText{block: cutFrom, text: node.Excerpt.Text}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	var documents footnoteDocuments
+	called, _ := calledFootnotes(ctx, s, keys, texts, 0, &documents)
+	documents.warnUnread("GET /api/v1/issues/{key}/proposed")
+	return called
 }

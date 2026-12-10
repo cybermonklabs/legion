@@ -820,7 +820,7 @@ func (r *idleRig) restarted(t *testing.T) *outbox {
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Runtime, sup.deps.Store, sup.deps.PluginContract = r.rt, r.st, api.DaemonAPIVersion()
 	sup.store = r.st
-	claims, err := r.st.Claims(ctx)
+	claims, err := r.st.EveryClaimOfProject(ctx, "legion")
 	if err != nil {
 		t.Fatalf("read the claims the restarted daemon restores: %v", err)
 	}

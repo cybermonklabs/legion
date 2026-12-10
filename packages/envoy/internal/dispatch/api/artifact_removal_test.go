@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -768,7 +769,7 @@ func TestADeletedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	// one, hearing the first's announcements over the database alone.
 	secondStore := storetest.SecondProcess(t, database)
 	holding := docs.New(docs.Deps{Store: secondStore, Identity: headerIdentity(secondStore), Clock: holdingClock})
-	t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), holding) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), holding) })
 	runDocumentRoomSync(t, secondStore, holding)
 
 	issue := createInteractionIssue(t, handler, "ROOM", "A document two processes hold", "The spec.\n")
@@ -777,14 +778,14 @@ func TestADeletedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	// A person opens the document on the second process, which loads its room there: the room a
 	// delete on the other process must close.
 	secondServer := httptest.NewServer(http.HandlerFunc(holding.ServeHTTP))
-	t.Cleanup(secondServer.Close)
+	testcleanup.Add(t, secondServer.Close)
 	connection, wsResponse, err := dialLive(t, gws.DefaultDialer,
 		"ws"+strings.TrimPrefix(secondServer.URL, "http")+"/ws/doc/"+document.ID,
 		http.Header{"X-Dispatch-User": []string{"alice"}})
 	if err != nil {
 		t.Fatalf("open the document on the second process: response=%#v err=%v", wsResponse, err)
 	}
-	t.Cleanup(func() { _ = connection.Close() })
+	testcleanup.Add(t, func() { _ = connection.Close() })
 
 	// Each process is read holding a room of the document, so what is said of the two rooms after
 	// the delete is said of rooms that existed. The deleting process loads its own in the
@@ -850,7 +851,7 @@ func TestADeletedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	second := emptyDocument(t, handler, issue.Key, "Notes a third process holds")
 	thirdStore := storetest.SecondProcess(t, database)
 	third := docs.New(docs.Deps{Store: thirdStore, Identity: headerIdentity(thirdStore), Settle: pastTheRun})
-	t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), third) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), third) })
 	// The hub's first dial fails and every later one waits on through, so this process hears
 	// nothing until the test lets it dial, as TestAnIssueClosedWhileTheListenerWasDownClosesItsRoomsOnTheReconnect
 	// drives the issue-open lane.
@@ -872,14 +873,14 @@ func TestADeletedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	// A person opens the document on the third process, which loads its room there; a cold read
 	// would load none.
 	thirdServer := httptest.NewServer(http.HandlerFunc(third.ServeHTTP))
-	t.Cleanup(thirdServer.Close)
+	testcleanup.Add(t, thirdServer.Close)
 	thirdConnection, thirdResponse, err := dialLive(t, gws.DefaultDialer,
 		"ws"+strings.TrimPrefix(thirdServer.URL, "http")+"/ws/doc/"+second.ID,
 		http.Header{"X-Dispatch-User": []string{"alice"}})
 	if err != nil {
 		t.Fatalf("open the document on the third process: response=%#v err=%v", thirdResponse, err)
 	}
-	t.Cleanup(func() { _ = thirdConnection.Close() })
+	testcleanup.Add(t, func() { _ = thirdConnection.Close() })
 	if _, err := third.Text(ctx, second.ID); err != nil {
 		t.Fatalf("the third process reads the live document: %v", err)
 	}
@@ -944,13 +945,13 @@ func TestADeletesLateCloseLeavesTheRestoredDocumentsRoomOpen(t *testing.T) {
 	held := &heldDeleteClose{reached: make(chan struct{}), release: make(chan struct{})}
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 		held.Service = docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: time.Hour})
-		t.Cleanup(func() { _ = held.Service.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = held.Service.Shutdown(context.Background()) })
 		return held
 	})
 	// Registered after the service's shutdown, so it runs first: a row that fails while the close
 	// is held leaves no delete waiting on it.
 	let := sync.OnceFunc(func() { close(held.release) })
-	t.Cleanup(let)
+	testcleanup.Add(t, let)
 	issue := createInteractionIssue(t, handler, "LATE", "A document restored before its delete's close", "The spec.\n")
 	document := emptyDocument(t, handler, issue.Key, "Late notes")
 
