@@ -892,10 +892,11 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 // which c's reviewer's row holds no decision, in (2)); a round of the join that is open only once
 // its reviewer's step has reported (its control: pods.JoinedReviewColumn with
 // `and s.position = any(t.join_reported)`, under which the joined (2) finds no decision during the
-// wait); and a join whose start after the wait clears its reviewer's row (its control:
-// `waited := false` in place of `waited := s.walk.Wait == record.StepWaitAgent` in Engine.startWith
-// in internal/workflow/effects.go, under which the joined (2) finds no decision in the round the
-// hand-on starts).
+// wait); and a start of the join whose walk already waits for its agent that clears its reviewer's
+// row (its control: `waited := false` in place of `waited := s.walk.Wait == record.StepWaitAgent` in
+// Engine.startWith in internal/workflow/effects.go, under which the tester-first join's person's
+// approval, the joined (2), finds no decision on c's reviewer's row during the wait, at
+// assertRound("during the wait", 1)).
 func TestAReviewAppReviewDecidesNothingForAStepThatWaitsForItsAgent(t *testing.T) {
 	t.Parallel()
 	raised := stepClock.Add(-time.Hour)
