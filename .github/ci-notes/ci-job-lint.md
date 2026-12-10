@@ -44,10 +44,8 @@ Both waits come after them, before the quality-report upload and check-run post,
 The quality report's tools write the tree they read: on a change that reaches the dashboard's
 composite TypeScript programs, tsc's adapter (`tools/quality/internal/tools/tsc.go#tscBuild`) cleans
 and builds `packages/dispatch/.tsbuild/`, and `tools/quality/internal/tools/jsenv.go#PrepareJS` runs
-`bun install --frozen-lockfile --ignore-scripts`, renders the Dispatch API types with
-packages/contracts/scripts/gen-api.ts where the tree holds it, and builds packages/contracts.
-In the job's checkout, which `tools/quality/cmd/quality/report.go#headTree` takes for the head
-side when HEAD is the head, as on
+`bun install --frozen-lockfile` and builds packages/contracts. In the job's checkout, which
+`tools/quality/cmd/quality/report.go#headTree` takes for the head side when HEAD is the head, as on
 a pull request, those writes would race the pooled required checks and the Bazel steps that read
 the checkout: the Bazel graph's `glob(["**"])` of each package's `all_files` reads every file under
 `packages/dispatch`, `packages/dispatch/.tsbuild/` among them once it exists. So the plain step

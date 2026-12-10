@@ -124,19 +124,6 @@ Graph checks retain the native callers' prepared step-input declarations, while 
 Native status does not apply to modelled siblings in the same reusable workflow.
 The native ask-card inventory retains its pull-request-only eligibility; it is not merge-group execution.
 
-## Scriptless workspace installs and generated Dispatch API types
-
-CI workspace installs pass `--ignore-scripts`, so neither dependency lifecycle scripts nor the root postinstall runs.
-The default developer root install still runs that postinstall.
-Readers of the ignored Dispatch API modules and assembled OpenAPI documents run `packages/contracts/scripts/gen-api.ts` explicitly first.
-It assembles the documents from the committed per-entry files under `packages/contracts/schemas/dispatch-openapi/` and `dispatch-openapi-v2/`, then renders both TypeScript modules.
-Package `typecheck` scripts run the generator before their compiler.
-Bazel targets whose readers run no generator themselves use `bazel/bun/defs.bzl#GEN_API` in their own copies and declare `//packages/contracts:api_documents`.
-The lint job's quality report runs the generator in each tree it prepares (`tools/quality/internal/tools/jsenv.go#PrepareJS`), where that tree holds it; older trees commit the module instead.
-The generator tests render their own outputs; dispatch-unit-repeat renders them before all lanes, whose harness lane reads an assembled document.
-The native test job renders before the live-proof libraries, and the browser shard and visual jobs render before their guards read the assembled document.
-For direct compiler or editor use, run `bun run gen:api` in `packages/contracts` after a pull or branch switch.
-
 ## Scope before checkout
 
 The `changes` job reads its ref and scope before restoring the cached Git objects and checking out the run's commit.
@@ -2032,8 +2019,7 @@ Biome and no install moves it. These facts set the pin, and a move of it reads e
 - 2.5.2 to 2.5.4 can deadlock when a type-aware rule is on (#10931, fixed in 2.5.5), and
   `noFloatingPromises` is one.
 - From 2.5.14 Biome stops type inference at 200,000 types and says so in an internal warning.
-  packages/contracts/src/dispatch-api.generated.ts, which scripts/gen-api.ts writes (the root
-  postinstall on a developer's install, an explicit producer in CI), is
+  packages/contracts/src/dispatch-api.generated.ts, which `bun install`'s postinstall writes, is
   past it. The file is in .gitignore, but Biome still reads it as a module the checked files
   import, so biome.json leaves it out with `!!`; the whole tree's diagnostics are the same with
   and without it, less that warning.
