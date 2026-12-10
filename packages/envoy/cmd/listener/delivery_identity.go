@@ -50,6 +50,11 @@ type relayRecord struct {
 	// to its own reading where that is higher; one that kept the consumer leaves it.
 	started  bool
 	boundary uint64
+	// gain is the evidence of the bind whose gain started the relay (relayRun.gain), nil for a
+	// relay no gain started; move is the move judgment of the relay's first successful consumer
+	// start (judgeMove), which no later start of any of its runs makes again.
+	gain *bindEvidence
+	move relayMoveJudgment
 	// priorDelivered is the largest delivered position the relay's starts read from the consumer
 	// before they kept or recreated it (bus.SessionConsumerStart.PriorDelivered): a first send at or
 	// below it is a copy sent again.
@@ -177,7 +182,7 @@ func (m *sessionRelays) relayFor(sessionID string, previous, run *relayRun) *rel
 	if previous != nil && previous.relay != nil && !previous.relay.ended && !previous.relay.ending {
 		record = previous.relay
 	} else {
-		record = &relayRecord{id: nuid.Next(), sessionID: sessionID}
+		record = &relayRecord{id: nuid.Next(), sessionID: sessionID, gain: run.gain}
 		if m.records == nil {
 			m.records = map[*relayRecord]struct{}{}
 		}
@@ -190,7 +195,10 @@ func (m *sessionRelays) relayFor(sessionID string, previous, run *relayRun) *rel
 // relayStarted takes a successful consumer start of run into its relay's record: the boundary H
 // and the largest prior delivered position, and the done ranges the consumer can no longer hand
 // back go: those at or below the floor the start read, and those of another stream. A message the
-// record has not settled stays whatever its sequence.
+// record has not settled stays whatever its sequence. The relay's first start judges its move
+// (judgeMove), from the session's machine mark, which it takes, the evidence of the bind whose
+// gain started the relay, and the consumer as the start read it before it kept or recreated it,
+// and counts the move it judged.
 func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerStart) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
@@ -201,6 +209,10 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 	switch {
 	case !record.started:
 		record.started, record.boundary = true, start.LastSeq
+		record.move = judgeMove(m.moves.take(record.sessionID), record.gain, start)
+		if record.move.kind != "" {
+			m.outcomes().moved(record.move.kind)
+		}
 	case start.Created:
 		record.boundary = max(record.boundary, start.LastSeq)
 	}
@@ -317,20 +329,14 @@ func (m *sessionRelays) stopAwaitingLocked(record *relayRecord, identity *relayI
 	}
 }
 
-// settleLocked lets identity go: its sequence joins the record's done ranges, and the tokens of
-// its forgotten copies go with it. An open receipt a listener's own answer settled stays open: no
-// completion of the session's closed it.
+// settleLocked lets identity go: it leaves the record (retireLocked), and its sequence joins the
+// record's done ranges, so a later copy of it counts no receipt again. An open receipt a
+// listener's own answer settled stays open: no completion of the session's closed it.
 func (m *sessionRelays) settleLocked(record *relayRecord, identity *relayIdentity) {
 	if identity.settled {
 		return
 	}
-	identity.settled = true
-	m.stopAwaitingLocked(record, identity)
-	for _, token := range identity.forgotten {
-		delete(m.forgotten, token)
-	}
-	identity.forgotten = nil
-	delete(record.identities, identity.key)
+	m.retireLocked(record, identity)
 	if record.done == nil {
 		record.done = map[string]*seqRanges{}
 	}
@@ -340,6 +346,19 @@ func (m *sessionRelays) settleLocked(record *relayRecord, identity *relayIdentit
 		record.done[identity.key.streamID] = done
 	}
 	done.add(identity.key.seq)
+}
+
+// retireLocked takes identity out of record: it is settled, leaves the messages awaiting a
+// receipt, and the tokens of its forgotten copies go with it. An open receipt stays open, as
+// settleLocked keeps it.
+func (m *sessionRelays) retireLocked(record *relayRecord, identity *relayIdentity) {
+	identity.settled = true
+	m.stopAwaitingLocked(record, identity)
+	for _, token := range identity.forgotten {
+		delete(m.forgotten, token)
+	}
+	identity.forgotten = nil
+	delete(record.identities, identity.key)
 }
 
 // replyCountedLocked counts reply, a reply to frame, in frame's relay's record. A received, or a

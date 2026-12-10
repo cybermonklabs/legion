@@ -317,7 +317,7 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 	relays.setOwned(true)
 	d.consumers = delivery
 	durable := "listener-dispatch-" + id.New()
-	subscription, err := startListenerSubscription(d.client, durable, jetStreamDeliveryHandler(config))
+	subscription, err := startListenerSubscription(d.client, durable, jetStreamDeliveryHandler(config), nil)
 	if err != nil {
 		t.Fatalf("bind the listener's durable consumer: %v", err)
 	}

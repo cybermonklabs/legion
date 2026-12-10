@@ -130,6 +130,8 @@ const (
 	// observationCensusBatchSettled: the census is done with a batch it fetched, as the event's
 	// census report says (observedCensus.End). It is a report and never a hold.
 	observationCensusBatchSettled = "census-batch-settled"
+	// observationRunExit: a run finished its relay accounting and exit bookkeeping.
+	observationRunExit = "run-exit"
 )
 
 // The ends of a batch the census fetched, as a census-batch-settled event names them.

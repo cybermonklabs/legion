@@ -17,7 +17,7 @@
 #   PORT=$api_port ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID=capture-base NATS_URLS=nats://127.0.0.1:$nats_port ENVOY_API_TOKEN="$api_bearer" \
 #     ENVOY_SESSION_LIVE_WINDOW=5s ENVOY_SESSION_GONE_HORIZON=30s ENVOY_SESSION_REAP_INTERVAL=1s "$d/envoy-listener" >"$d/listener.log" 2>&1 &
 #   until grep -q 'envoy-listener ready (NATS connected)' "$d/listener.log"; do sleep 0.2; done
-#   api() { curl -s -H "Authorization: Bearer $api_bearer" -H 'Content-Type: application/json' "$@"; echo; }
+#   api() { printf 'Authorization: Bearer %s' "$api_bearer" | curl -s -H @- -H 'Content-Type: application/json' "$@"; echo; }
 #   metrics() { curl -s "http://127.0.0.1:$api_port/metrics" | grep -E '^(# (HELP|TYPE) )?envoy_(sends_unresponsive|fanout_unresponsive_skipped|sessions_reaped)_total'; }
 #   metrics
 #   # One accepted send to an unresponsive session: ses_capture_stalled registers on consumer

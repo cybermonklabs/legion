@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/censusstate"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -185,6 +186,12 @@ func observeRunStart(ctx context.Context, sessionID string) {
 	observedRuns.bySession[sessionID] = observedRun{id: origin.RunID, ctx: ctx}
 }
 
+// observeRunExit records that the run finished its relay accounting and exit bookkeeping.
+func observeRunExit(ctx context.Context, cause relayCancelReason) {
+	origin, _ := bus.PullOriginOf(ctx)
+	listenerObservation.record(observationEvent{Kind: observationRunExit, observationPoint: originPoint(origin), Reason: cause.String()})
+}
+
 // latestRun is sessionID's latest run, and false when no run of it started.
 func latestRun(sessionID string) (observedRun, bool) {
 	observedRuns.Lock()
@@ -300,6 +307,10 @@ func servedCensusRecord() observedCensusRecord {
 	}
 	return served
 }
+
+// presenceClock is the clock the presence observer's cycles run on: the controlled clock, which a
+// test moves through POST /test/clock to step a cycle.
+func presenceClock() clock.Clock { return observationClock }
 
 // beforeMoveHeard is the session cache's relay-before-move-heard (session.BeforeMoveHeard): a
 // record of a session a hold catches, and every later record of that session, wait unapplied; a

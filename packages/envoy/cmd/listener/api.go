@@ -3584,13 +3584,15 @@ func (e *sessionEntryWriteError) Unwrap() error { return e.cause }
 // answers none, and that answer stands (sessionDelivery.register). The gap is the one thing this
 // loop keeps of its own, because only the pass that creates the consumer is told its start fell
 // below the stream's first sequence (bus.SessionConsumers.Ensure): a pass that is given no
-// consumer answers nothing at all, and a pass that finds the consumer already made answers a gap
-// of false (sessionDelivery.consumerFor). The flag starts false, is read out of each pass's
-// answer and never back out of it, and the loop sets it on the answer of the pass that answers,
-// which is the answer this registration returns. It holds within this registration's passes
-// alone: the session's next registration finds the consumer there and is told no gap, so this
-// answer is the only one telling the session that messages it would have been delivered are
-// gone.
+// consumer answers nothing at all, and a pass that finds the consumer already made answers only
+// the gap of the registration's resume point (sessionDelivery.consumerFor). The flag starts false,
+// is read out of each pass's answer and never back out of it, and the loop sets it on the answer
+// of the pass that answers, which is the answer this registration returns. The consumer's gap
+// holds within this registration's passes alone: the session's next registration finds the
+// consumer there and is told no gap from it, so this answer is the only one telling the session
+// that messages it would have been delivered are gone. The resume point's gap is told once for
+// each resume point: the answering pass's entry write records the point it told
+// (session.SessionEntry.ToldResumeGap), and a registration with that point again is told none.
 //
 // A registration this listener can give no consumer is refused, which the caller answers by
 // name: a session is delivered to through its own consumer alone, so such a registration must
@@ -3620,6 +3622,12 @@ func (e *sessionEntryWriteError) Unwrap() error { return e.cause }
 // every exit, an exit added later included. A registration refused before any consumer call was
 // sent has set no filter and settles nothing (deliveryRefusal.filtered).
 //
+// notice is the registration's part in its session's gap mark: each pass that computes an answer
+// gap sets the mark before its entry write (registerPass), and the caller settles it with the
+// answer (subscribeHandler, answerRegistration). move is its part in the session's machine mark,
+// which the pass that writes the entry sets before that write where the previous entry named
+// another machine id (registerPass), and the caller settles it with the answer as it does notice.
+//
 // ctx bounds the store work and the consumer calls alike (sendRequestBudget, from when the route
 // took the request). projects is what the session's entry records of the token that made the
 // registration (registeringProjects). hold is the edge's hold of the registration's topics, nil
@@ -3633,6 +3641,8 @@ func (d *listenerDeps) registerSession(
 	machineID string,
 	body listenerwire.SubscribeRequest, planned, projects []string,
 	hold *edgeTopicHold,
+	notice *registrationGap,
+	move *registrationMove,
 	logger *logging.Logger,
 ) (registeredSession, *deliveryRefusal, error) {
 	// The gap any pass of this registration found, which the answer below carries whichever pass
@@ -3703,7 +3713,7 @@ func (d *listenerDeps) registerSession(
 		// out of the row this pass filters on and writes, an earlier build's row's own included.
 		var leftOut []filterLeftOut
 		plan, leftOut = planWithoutLeftOut(body.SessionID, plan)
-		registered, answeredPass, refusal, err := d.registerPass(ctx, budgetEnds, machineID, body, plan, projects)
+		registered, answeredPass, refusal, err := d.registerPass(ctx, budgetEnds, machineID, body, plan, projects, notice, move)
 		registered.dropped = dropped
 		if refusal != nil {
 			filtered = filtered || refusal.filtered
@@ -3716,8 +3726,8 @@ func (d *listenerDeps) registerSession(
 		// plan's.
 		filtered = true
 		// The gap is read out of each pass's answer and never back out of it: only the pass
-		// that creates the consumer is told of a gap, and a later pass finds the consumer
-		// already made and answers none (sessionDelivery.consumerFor).
+		// that creates the consumer is told of the consumer's gap, and a later pass finds the
+		// consumer already made and answers only the resume point's (sessionDelivery.consumerFor).
 		if registered.delivery.answer != nil && *registered.delivery.answer.Gap {
 			gap = true
 		}
@@ -3807,16 +3817,40 @@ func withoutCancel(ctx context.Context, clk clock.Clock, budgetEnds time.Time) (
 // pass whose entry write failed answers false and leaves no registration at all, only the error
 // (sessionEntryWriteError). The gap is the loop's own: it reads the answer this pass gives and
 // sets the gap on the answer of the pass that answers (registerSession).
+//
+// A pass whose answer tells a gap sets the session's gap mark through notice before it writes
+// the session's entry (registrationGap.found): that write can start the session's relay run,
+// whose first frame, carrying the same gap, can go out before the answer is written. The resume
+// point whose gap the session was told is read from this listener's copy of the session's entry,
+// with no bucket call, and the entry this pass writes records the point its answer tells
+// (sessionDeliveryOutcome.toldResume), or keeps the one of the entry it replaces
+// (session.SessionRegistry.PutWithin).
+//
+// A relayed pass whose previous entry, read from this listener's copy before the entry write,
+// names consumer delivery on another machine id sets the session's machine mark through move
+// before that write (registrationMove.marked), for the same reason: the write can start the
+// session's relay through the cache's watch before the handler tells the relay, and that relay's
+// first start takes the mark and counts the move (judgeMove). A copy that trails the bucket can
+// read an older entry and miss the move.
 func (d *listenerDeps) registerPass(
 	ctx context.Context,
 	budgetEnds time.Time,
 	machineID string,
 	body listenerwire.SubscribeRequest, plan store.InterestPlan, projects []string,
+	notice *registrationGap,
+	move *registrationMove,
 ) (registeredSession, bool, *deliveryRefusal, error) {
-	outcome, refusal, unlock := d.consumers.register(ctx, body, plan.Topics, plan.WasStopped)
+	var told *session.ToldResumePoint
+	if previous, err := d.sessions.Get(body.SessionID); err == nil {
+		told = previous.ToldResumeGap
+	}
+	outcome, refusal, unlock := d.consumers.register(ctx, body, plan.Topics, plan.WasStopped, told)
 	defer unlock()
 	if refusal != nil {
 		return registeredSession{}, false, refusal, nil
+	}
+	if outcome.answer != nil && *outcome.answer.Gap {
+		notice.found()
 	}
 	registered := registeredSession{plan: plan, delivery: outcome}
 	row, err := d.registry.UpsertPlanned(ctx, store.Interest{
@@ -3851,6 +3885,9 @@ func (d *listenerDeps) registerPass(
 	if outcome.relayed() {
 		previous, err := d.sessions.Get(body.SessionID)
 		registered.epochChanged = err != nil || previous.Delivery != session.DeliveryConsumer || previous.Epoch != outcome.epoch
+		if err == nil && previous.Delivery == session.DeliveryConsumer && previous.MachineID != machineID {
+			move.marked()
+		}
 	}
 	// The gap mark the session is owed (session.SessionEntry.RepositoryGap) is the write's own to
 	// carry over from the entry it replaces, read at the revision it writes over
@@ -3864,6 +3901,7 @@ func (d *listenerDeps) registerPass(
 		// returns it rather than planning again.
 		return registeredSession{}, false, nil, &sessionEntryWriteError{cause: err}
 	}
+	notice.recorded(outcome.toldResume)
 	if outcome.relayed() {
 		// The write stands whatever the client does with the answer, so the consumer this
 		// entry promises is confirmed on a context the client's own cannot cancel, as the
@@ -4082,7 +4120,13 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// below, and nothing else is left out, a topic no stream subject captures included
 		// (uncapturedTopics, below, which names such a topic in a warning once the registration is
 		// stored).
-		registered, refusal, err := d.registerSession(ctx, budgetEnds, machineID, body, requested, registeringProjects(r), hold, logger)
+		// The registration's parts in the session's gap mark and machine mark are settled once:
+		// where the 200 is written (answerRegistration), or here on every other answer.
+		notice := d.consumers.registrationGap(body.SessionID)
+		defer notice.refused(logger)
+		move := d.consumers.registrationMove(body.SessionID)
+		defer move.refused()
+		registered, refusal, err := d.registerSession(ctx, budgetEnds, machineID, body, requested, registeringProjects(r), hold, notice, move, logger)
 		if refusal != nil {
 			logger.Warn("listener refused a registration it can give no session consumer",
 				slog.String("session_id", body.SessionID), slog.String("reason", string(refusal.Reason)), slog.Int("status", refusal.status))
@@ -4317,7 +4361,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			Capabilities: body.Capabilities,
 			Topics:       item.Topics,
 			Principal:    principal,
-		}, listenerwire.SubscribeResponse{Interest: item.Wire(), Warnings: warnings, Delivery: delivery.answer}, logger)
+		}, listenerwire.SubscribeResponse{Interest: item.Wire(), Warnings: warnings, Delivery: delivery.answer}, notice, move, logger)
 	}
 }
 
@@ -4413,7 +4457,16 @@ func knownRecordWriteBound() time.Duration {
 // before its 200 as every other does; and a refusal - the delivery refusals, the 503s above, and
 // any refusal added later - must not, so a refused registration writes no record of a session it
 // did not register.
-func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps, admission session.Admission, record session.KnownSession, answer listenerwire.SubscribeResponse, logger *logging.Logger) {
+//
+// notice is the registration's part in its session's gap mark: the answer's gap counts where its
+// 200 is written (registrationGap.answeredOK), and every other answer leaves the handler to
+// settle it (registrationGap.refused). move is its part in the session's machine mark, which the
+// 200 leaves for the relay's first start (registrationMove.answeredOK) and every other answer
+// leaves the handler to clear (registrationMove.refused).
+func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps, admission session.Admission, record session.KnownSession, answer listenerwire.SubscribeResponse, notice *registrationGap, move *registrationMove, logger *logging.Logger) {
+	if d.consumers != nil && d.consumers.beforeAnswer != nil {
+		d.consumers.beforeAnswer()
+	}
 	ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), knownRecordWriteBound())
 	defer cancel()
 	err := d.known.RecordRegistrationWithin(ctx, admission, record)
@@ -4437,6 +4490,8 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 		d.registrationRefusals.writeStoreError(ctx, w, r, refusedAnswerStoreError, err, http.StatusServiceUnavailable)
 		return
 	}
+	notice.answeredOK()
+	move.answeredOK()
 	writeJSON(w, http.StatusOK, answer)
 }
 

@@ -537,6 +537,8 @@ A receipt is the session's first `received` reply to a frame, or its `done` wher
 The relay keeps in memory, for its whole life, a record of the stored messages it framed to the session and their receipts, keyed by session, stream identity and stored sequence, never by the server's delivery count.
 So a copy it sends again after its own pause or consumer restart, which the server numbers as delivery 1, counts no second receipt.
 A `received` or `done` that arrives after a restart forgot the frame's reply token still counts once through the record, and acknowledges nothing.
+The record keeps the reply tokens of only a message's newest four forgotten copies (`relayForgottenTokensKept`), since a session that never answers is sent its unacknowledged messages again at every pause: a reply to a copy older than a message's newest four forgotten copies counts nothing, as a reply to any token the relay does not hold counts nothing.
+No identity is dropped for that bound: a session that wakes answers every copy it read, the newest among them, and that answer counts the receipt.
 No receipt or completion writes to NATS, and no listener keeps receipt state for another listener's relay.
 The answer the socket bridge writes itself for a frame the edge withholds carries `Envoy-Relay-Answer: withheld`, and the relay counts it as a refusal, never as the session's receipt, completion or nak.
 

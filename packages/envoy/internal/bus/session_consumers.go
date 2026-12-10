@@ -1259,6 +1259,29 @@ func (s *SessionConsumers) StreamIDAndFirstSequence(ctx context.Context) (string
 	return id, state.firstSeq, err
 }
 
+// StreamPresence is what a reader of which stored messages the stream still holds reads of it
+// (SessionConsumers.StreamPresence): its identity, the first sequence it still holds, and how many
+// messages between that and its last sequence it no longer holds (num_deleted). The stream
+// discards new messages when full and its age limit removes the oldest first, so only a DeleteMsg
+// of a message inside it makes NumDeleted above 0.
+type StreamPresence struct {
+	StreamID   string
+	FirstSeq   uint64
+	NumDeleted uint64
+}
+
+// StreamPresence reads the stream's identity, first sequence and number of messages deleted from
+// inside it from one stream read, the one every caller of streamState shares, for cmd/listener's
+// presence observer. A stream with no identity still returns the rest with ErrNoStreamID.
+func (s *SessionConsumers) StreamPresence(ctx context.Context) (StreamPresence, error) {
+	state, err := s.streamState(ctx)
+	if err != nil {
+		return StreamPresence{}, err
+	}
+	id, err := state.streamID()
+	return StreamPresence{StreamID: id, FirstSeq: state.firstSeq, NumDeleted: state.numDeleted}, err
+}
+
 // sessionConsumerTarget names sessionID's consumer and reduces subjects to its filters
 // (SessionConsumerFilters), refusing a session that can have no consumer and a filter set that is
 // empty, which would deliver the whole stream.

@@ -433,7 +433,9 @@ func isUnrecoverableSelfHealthFailure(err error, client *bus.Client, caches []li
 // the server reports this listener bound, so the probe that follows a rebuild reads a settled
 // consumer rather than the gap in which the subscription is being replaced. rebound, when not nil,
 // is called once the server reports the durable bound to this listener again: the task holds its
-// machine's durable binding once more (sessionRelays.setOwned).
+// machine's durable binding once more (sessionRelays.setOwned). bindings is the listener's holder
+// of its binds' evidence: each rebind is an attempt of its acquisition (bindEvidenceHolder.acquire),
+// whose evidence the rebind publishes before it calls rebound; nil keeps none.
 func rebuildListenerDependencies(
 	ctx context.Context,
 	client *bus.Client,
@@ -442,6 +444,7 @@ func rebuildListenerDependencies(
 	consumer string,
 	handler nats.MsgHandler,
 	rebound func(),
+	bindings *bindEvidenceHolder,
 ) error {
 	if !client.Connected() {
 		return nats.ErrConnectionClosed
@@ -457,12 +460,14 @@ func rebuildListenerDependencies(
 	// The observation build's listener-before-bind holds a rebuild's bind here too, once the
 	// probe found the binding lost, on ctx, which the listener's shutdown ends.
 	observeBeforeBind(ctx)
-	if _, durableErr := startListenerSubscription(client, consumer, handler); durableErr != nil {
+	acquisition := bindings.acquire()
+	if _, durableErr := startListenerSubscription(client, consumer, handler, acquisition); durableErr != nil {
 		return errors.Join(err, fmt.Errorf("recreate durable consumer: %w", durableErr))
 	}
 	if boundErr := awaitDurableBound(ctx, clock.Real(), client, consumer, durableRebindInterval, durableRebindDeadline); boundErr != nil {
 		return errors.Join(err, fmt.Errorf("rebind durable consumer: %w", boundErr))
 	}
+	acquisition.bound()
 	if rebound != nil {
 		rebound()
 	}
@@ -1628,13 +1633,25 @@ func main() {
 	// starts, /healthz answers 200 "starting", so a rolling deploy waiting on it would take the task
 	// for healthy and stop the one it replaces. Nothing serves yet, so the start ends at once. A
 	// read the grant refuses ends it the same way (durableRefused); a lookup that fails otherwise
-	// is left to the bind, which retries it.
-	if _, err := listenerDurable(client, consumer); durableRefused(err) {
+	// is left to the bind, which retries it. The check is no attempt of the bind, so the holder it
+	// may find is no evidence of the bind's (bindAcquisition): the bind's own reads judge that.
+	if _, err := listenerDurable(client, consumer, nil); durableRefused(err) {
 		logger.Error(durableRefusedLine, slog.String("error", err.Error()))
 		client.Conn.Close()
 		os.Exit(1)
 	} else if err != nil {
 		logger.Warn("durable consumer check failed; the subscribe retries it", slog.String("consumer", consumer), slog.String("error", err.Error()))
+	}
+	// The process's start, by the server's clock: the time the server wrote on a stream info
+	// answer, read beside the durable check and before /v1 opens, so a session registered through
+	// this process has its consumer created after it. A first bind that found no other process
+	// holding the binding counts a relay's binding move when the session's consumer was created
+	// before it (bindEvidence.countsMove). No local time stands in for the server's.
+	bindings := &bindEvidenceHolder{}
+	if at, err := client.StreamInfoTime(bus.Stream); err != nil {
+		log.Fatalf("read the server's time at the listener's start: %v", err)
+	} else {
+		bindings.started(at)
 	}
 	// CI-summary aggregation state. Its WatchAll cache warms asynchronously like the registries
 	// below; the summary loop tolerates an empty cache until it fills. It opens ahead of them, as the
@@ -2034,6 +2051,9 @@ func main() {
 		client.Conn.Close()
 		os.Exit(1)
 	}
+	// Each gain of the binding copies the evidence of the bind it came with into the relays it
+	// starts, which judge their binding moves by it; set before the first setOwned(true) below.
+	relays.bindings = bindings
 	// An edge listener serves its sessions' relay sockets on a NATS connection of the sockets'
 	// own, as the main client's but for its name, whose slow consumers stay off the main
 	// connection's last error (confirmPublished reads it); every other listener serves none.
@@ -2153,9 +2173,10 @@ func main() {
 	// after the connect could not read the durable (logged at WARN above), and it also catches a
 	// durable made refusable since that check.
 	// The observation build's listener-before-bind holds here, with /v1 open and before the first
-	// bind attempt.
+	// bind attempt. Every attempt belongs to one acquisition of the binding, whose evidence the bind
+	// publishes before it returns, so before the setOwned(true) below.
 	observeBeforeBind(stopping)
-	bind, err := bindListenerDurable(stopping, clock.Real(), client, consumer, jetStreamDeliveryHandler(deliveryConfig), logger, listenerDurableBindInterval, durableBindDeadline)
+	bind, err := bindListenerDurable(stopping, clock.Real(), client, consumer, jetStreamDeliveryHandler(deliveryConfig), logger, listenerDurableBindInterval, durableBindDeadline, bindings.acquire())
 	// A start the bind ends shuts down in order: /v1 and the role lane already serve, and no
 	// background loop has started yet. shutdownListener exits, so nothing below runs on an error.
 	if err != nil {
@@ -2334,6 +2355,14 @@ func main() {
 	// summaryCtx, which the shutdown cancels.
 	startLegacySubjectsLog(summaryCtx, logger, met, legacySubjectsLogInterval)
 
+	// Phase 6b5: Find the owed messages the stream removed before their sessions completed them,
+	// once a presenceInterval (presence_observer.go): each counts expired under stream_removed.
+	// A cycle reads the stream's state once, and where the stream holds a hole the owed
+	// messages' sequences, and changes no delivery and no acknowledgement. The observation build
+	// steps it on its controlled clock (presenceClock). It shares summaryCtx, which the shutdown
+	// cancels.
+	startPresenceObserver(summaryCtx, relays, streamPresenceReads{consumers: delivery.consumers, client: client}, presenceClock(), listenerPresenceInterval, logger)
+
 	// Phase 6c: Keep transient JetStream timeouts observable without restarting
 	// the listener. Terminal watcher/consumer failures are rebuilt immediately;
 	// after three failed recovery intervals, SIGTERM enters the bounded shutdown
@@ -2372,6 +2401,7 @@ func main() {
 					consumer,
 					jetStreamDeliveryHandler(deliveryConfig),
 					func() { relays.setOwned(true) },
+					bindings,
 				)
 			},
 			func() { _ = syscall.Kill(os.Getpid(), syscall.SIGTERM) },

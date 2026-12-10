@@ -323,7 +323,10 @@ type sessionRelays struct {
 	events           map[string]relayNotice
 	ownershipChanged bool
 	ownershipLost    bool
-	wake             chan struct{}
+	// ownedBind is the bind evidence captured at the latest true transition, under eventsMu.
+	// Publishing the next bind's evidence alone does not change the gain the loop reads.
+	ownedBind *bindEvidence
+	wake      chan struct{}
 	// beforeOwnershipDrain, when set, runs where the observation build's
 	// listener-before-ownership-drain holds the loop, after a wake and before the loop takes its
 	// events, with no mutex held: a package test holds the loop there while setOwned's callers
@@ -334,11 +337,23 @@ type sessionRelays struct {
 	relays map[string]*relayRun
 	// listed holds, by session id, the consumers listed for the relays that gaining the durable
 	// binding starts together (listConsumers), until each relay's start takes its own; nil
-	// otherwise. listedAt is the mark taken before that list. listRefusedLogged is set once a list
-	// refused for want of the grant is logged. Only the loop reads or writes them.
+	// otherwise. listedAt is the mark taken before that list. gain is the evidence of the bind whose
+	// gain the loop applies (bindings), which each relay that gain starts keeps
+	// (relayRecord.gain); nil otherwise. listRefusedLogged is set once a list refused for want of
+	// the grant is logged. Only the loop reads or writes them.
 	listed            map[string]*jetstream.ConsumerInfo
 	listedAt          uint64
+	gain              *bindEvidence
 	listRefusedLogged bool
+	// bindings is the listener's holder of its binds' evidence, which every successful bind
+	// publishes into before it calls setOwned(true); nil, which judges no binding move, for a relay
+	// a test gives the binding by setOwned alone. main sets it before the first setOwned(true), and
+	// it is read-only after.
+	bindings *bindEvidenceHolder
+	// moves is each session's machine mark (relayMoveMarks), which a registration sets before its
+	// entry write and the relay's first start takes; the registrations reach it through the
+	// delivery (sessionDelivery.moves).
+	moves relayMoveMarks
 
 	// restarts holds a token for each relay restarting its consumer, relayRestartLimit at most.
 	restarts chan struct{}
@@ -373,6 +388,11 @@ type sessionRelays struct {
 	// passed is the stored messages each relay acknowledged without a frame because the frame was
 	// too large to relay (passTooLarge), which each get one WARN (relayPassedSet).
 	passed relayPassedSet
+
+	// gaps is each session's gap mark between a registration's answer and the session's next
+	// frame (gapNotices), which counts each gap notice once; the registrations reach it through
+	// the delivery (sessionDelivery.gaps), and publishFrame tells it of each frame.
+	gaps gapNotices
 }
 
 // relayPassedSet is the stored messages the relays acknowledged without a frame, because the frame
@@ -582,9 +602,11 @@ type relayRun struct {
 	// listed is the session's consumer as the burst that started the run listed it
 	// (sessionRelays.listed), which its first restart keeps without a call when it can
 	// (bus.SessionConsumers.KeepListed); nil for a run started alone, and after that first restart.
-	// listedAt is the mark taken before that list.
+	// listedAt is the mark taken before that list. gain is the evidence of the bind whose gain
+	// started the run (sessionRelays.gain), which its relay keeps, nil for a run no gain started.
 	listed   *jetstream.ConsumerInfo
 	listedAt uint64
+	gain     *bindEvidence
 	// outstanding holds the run's frames awaiting done or nak, by token; unanswered holds, in the
 	// order they were sent, its frames the session may not have answered yet. Both under
 	// sessionRelays.framesMu.
@@ -824,6 +846,9 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 	m.stopChange = cfg.sessions.OnChange(m.onChange)
 	delivery.relay = m
 	delivery.outcomes.follow(m)
+	m.gaps.delivery = delivery
+	delivery.gaps = &m.gaps
+	delivery.moves = &m.moves
 	go m.loop()
 	return m, nil
 }
@@ -857,6 +882,8 @@ func (m *sessionRelays) setOwned(owned bool) {
 	m.ownershipChanged = true
 	if !owned {
 		m.ownershipLost = true
+	} else {
+		m.ownedBind = m.bindings.evidence()
 	}
 	m.eventsMu.Unlock()
 	m.logger.Info("session relays follow the durable binding", slog.Bool("relaying", owned))
@@ -984,16 +1011,25 @@ func (m *sessionRelays) loop() {
 		// relay of the lost binding runs on beside the gain's. A loss latched while that stopAll
 		// ran is drained the same way before the latest gain starts; the session notices heard
 		// meanwhile, and the change that loss marked, wait for the next pass.
-		for lost {
-			m.stopAll(relayCancelBindingLost)
-			lost = m.takeOwnershipLoss()
+		var owned bool
+		var gain *bindEvidence
+		for {
+			if lost {
+				ownershipChanged = true
+				m.stopAll(relayCancelBindingLost)
+			}
+			lost, owned, gain = m.takeOwnershipState()
+			if !lost {
+				break
+			}
 		}
 		if ownershipChanged {
-			if !m.owned.Load() {
+			if !owned {
 				m.stopAll(relayCancelBindingLost)
 				observeLoopPass(false)
 				continue
 			}
+			m.gain = gain
 			entries, err := m.sessions.List()
 			if err != nil {
 				m.logger.Warn("session relays could not list the session cache", slog.String("error", err.Error()))
@@ -1012,7 +1048,7 @@ func (m *sessionRelays) loop() {
 		for sessionID, notice := range events {
 			m.apply(sessionID, notice)
 		}
-		m.listed = nil
+		m.listed, m.gain = nil, nil
 		observeLoopPass(m.owned.Load())
 	}
 }
@@ -1085,14 +1121,15 @@ func (m *sessionRelays) stopAll(reason relayCancelReason) {
 	observeStopAll(reason)
 }
 
-// takeOwnershipLoss takes and clears the loss latch (ownershipLost), and reports whether it was
-// set.
-func (m *sessionRelays) takeOwnershipLoss() bool {
+// takeOwnershipState takes and clears the loss latch, and snapshots ownership with its immutable
+// bind evidence under the same lock as setOwned. A loss latched during retirement is drained
+// before the loop starts any relay of this snapshot.
+func (m *sessionRelays) takeOwnershipState() (lost, owned bool, evidence *bindEvidence) {
 	m.eventsMu.Lock()
 	defer m.eventsMu.Unlock()
-	lost := m.ownershipLost
+	lost = m.ownershipLost
 	m.ownershipLost = false
-	return lost
+	return lost, m.owned.Load(), m.ownedBind
 }
 
 // wanted reports whether this listener relays sessionID: it holds its machine's durable binding,
@@ -1143,7 +1180,8 @@ func (m *sessionRelays) listConsumers() map[string]*jetstream.ConsumerInfo {
 }
 
 // start starts a run of sessionID's relay, once the run it replaces, previous, has returned. A run
-// started by the burst of gaining the durable binding takes the session's listed consumer.
+// started by the burst of gaining the durable binding takes the session's listed consumer and the
+// evidence of the bind that gain came with (sessionRelays.gain).
 //
 // The run joins previous's relay, unless the finisher ended that relay or is about to; otherwise,
 // and where there is no previous run, it starts a new relay with a new id and identity record
@@ -1154,7 +1192,7 @@ func (m *sessionRelays) listConsumers() map[string]*jetstream.ConsumerInfo {
 // ended where that cause ended it.
 func (m *sessionRelays) start(sessionID string, previous *relayRun) {
 	ctx, cancel := context.WithCancelCause(m.ctx)
-	run := &relayRun{sessionID: sessionID, id: nuid.Next(), cancel: cancel, done: make(chan struct{}), resume: make(chan uint64, 1), listed: m.listed[sessionID], listedAt: m.listedAt}
+	run := &relayRun{sessionID: sessionID, id: nuid.Next(), cancel: cancel, done: make(chan struct{}), resume: make(chan uint64, 1), listed: m.listed[sessionID], listedAt: m.listedAt, gain: m.gain}
 	record := m.relayFor(sessionID, previous, run)
 	ctx = bus.WithPullOrigin(ctx, bus.PullOrigin{SessionID: sessionID, RelayID: record.id, RunID: run.id})
 	// The observation build records the run as its session's latest here, by the ids ctx carries;
@@ -1178,6 +1216,7 @@ func (m *sessionRelays) start(sessionID string, previous *relayRun) {
 			// The loop heard a registration while the run returned on its own.
 			m.enqueue(sessionID, relayResume, heard)
 		}
+		observeRunExit(ctx, cause)
 	})
 }
 
@@ -2139,7 +2178,8 @@ func (m *sessionRelays) pullEnded(sessionID string, err error) relayOutcome {
 // The frame is recorded in its relay's identity record before the publish, by the stream's
 // identity streamID and msg's stream sequence, so a prompt reply finds it, and a publish that went
 // out counts one copy sent, and a redelivery where it is one (frameRecordedLocked,
-// framePublished).
+// framePublished), and tells the session's gap mark of the frame, which counts the gap it carries
+// once with the registration answer that told the same gap (gapNotices.frameSent).
 //
 // A frame NATS refuses as past the server's max payload (bus.ErrTooLarge) never went out, so no
 // reply can name it: it is dropped from the frames the relay awaits and marked answered, so the
@@ -2182,6 +2222,7 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	})
 	switch {
 	case err == nil:
+		m.gaps.frameSent(run.sessionID, gap)
 		m.framePublished(frame)
 	case errors.Is(err, bus.ErrTooLarge):
 		m.framesMu.Lock()

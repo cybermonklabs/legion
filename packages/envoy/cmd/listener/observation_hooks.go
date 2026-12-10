@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/censusstate"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
@@ -35,6 +36,9 @@ func observeSessionConsumers(*bus.SessionConsumers) {}
 
 // observeRunStart records nothing.
 func observeRunStart(context.Context, string) {}
+
+// observeRunExit records nothing.
+func observeRunExit(context.Context, relayCancelReason) {}
 
 // observeRelayBeforeRestart passes relay-before-restart at once, and reports that nothing held it.
 func observeRelayBeforeRestart(context.Context, string) bool { return false }
@@ -66,3 +70,6 @@ func observeCensus(context.Context, string, observedCensus) {}
 
 // observeCensusStore keeps nothing: this build serves no report of the census record.
 func observeCensusStore(*censusstate.Store) {}
+
+// presenceClock is the clock the presence observer's cycles run on: the real one.
+func presenceClock() clock.Clock { return clock.Real() }
