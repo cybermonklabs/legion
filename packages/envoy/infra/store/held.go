@@ -50,11 +50,13 @@ type held struct {
 }
 
 // command is c as a held command of the store-recovery workflow: every protected stream may be
-// absent (streamset.HoldStreams), since a lost store or region loses them all and the restores
-// bring them back one at a time, so neither the hold's preflight nor the command's own reading
-// stops on one.
+// absent (streamset.HoldStreams, and c's ExtraStreams), since a lost store or region loses them all
+// and the restores bring them back one at a time, so neither the hold's preflight nor the
+// command's own reading stops on one. An extra stream is the command's own reading's alone, under
+// the held grant: RunHeld gives the preflight, under the prepare grant, none of them.
 func (h held) command(c writerhold.HeldCommand) writerhold.HeldCommand {
-	c.Workflow, c.HoldID, c.Reason, c.Absent = holdrecord.WorkflowStoreRecovery, h.holdID, h.reason, streamset.HoldStreams()
+	c.Workflow, c.HoldID, c.Reason = holdrecord.WorkflowStoreRecovery, h.holdID, h.reason
+	c.Absent = append(streamset.HoldStreams(), c.ExtraStreams...)
 	return c
 }
 
@@ -71,13 +73,17 @@ func (h held) run(ctx context.Context, deps Deps, op *writerhold.Operator, c wri
 }
 
 // runHeldRestore is restore --as operator. It downloads and checks the archive first
-// (fetchArchive), so a hold is set only for a whole archive of a store the hold protects and the
-// table marks for backup, and then runs the restore inside a store-recovery hold: its intent names
-// the store and the archive, the protected streams are read, the store is restored on the
-// operator's connection under the held grant (restoreUnpacked, its placement sent again within the
-// hold's restart limit), the postcheck reads the restored stream at the archive's state, and the
-// done entry names the stream ids and the state. A restore that fails after its intent writes a
-// stop naming what it left (writerhold.Left).
+// (fetchArchive), so a hold is set only for a whole archive of a store the table marks for backup
+// (BackedUpStores), and then runs the restore inside a store-recovery hold: its intent names the
+// store and the archive, the protected streams are read, the store is restored on the operator's
+// connection under the held grant (restoreUnpacked, its placement sent again within the hold's
+// restart limit), the postcheck reads the restored stream at the archive's state, and the done
+// entry names the stream ids and the state. A store outside the streams the hold's preflight reads
+// (streamset.HoldStreams), the CI events stream (topology.CIEventsStream) among them, is the
+// command's extra stream (writerhold.HeldCommand.ExtraStreams): its STREAM.INFO is the held
+// grant's alone, so the preflight under the prepare grant never reads it, and the command's own
+// reading before the restore and the postcheck after it read it under the held grant. A restore
+// that fails after its intent writes a stop naming what it left (writerhold.Left).
 func runHeldRestore(ctx context.Context, h held, opts RestoreOptions, deps Deps, stdout io.Writer) (err error) {
 	storage, err := deps.Storage(ctx, ReadScope)
 	if err != nil {
@@ -93,9 +99,13 @@ func runHeldRestore(ctx context.Context, h held, opts RestoreOptions, deps Deps,
 		return err
 	}
 	store := archive.meta.Store
-	if !slices.Contains(BackedUpStores(), store) || !slices.Contains(streamset.HoldStreams(), store) {
-		return fmt.Errorf("refusing to restore %s as the hold's operator: the archive gs://%s/%s#%s is of a store the topology table does not mark for backup or the writer hold does not protect",
+	if !slices.Contains(BackedUpStores(), store) {
+		return fmt.Errorf("refusing to restore %s as the hold's operator: the archive gs://%s/%s#%s is of a store the topology table does not mark for backup",
 			store, opts.Archive.Bucket, opts.Archive.Object, opts.Archive.Generation)
+	}
+	var extra []string
+	if !slices.Contains(streamset.HoldStreams(), store) {
+		extra = []string{store}
 	}
 	op, err := deps.Hold.Operator(ctx, h.hub)
 	if err != nil {
@@ -104,7 +114,8 @@ func runHeldRestore(ctx context.Context, h held, opts RestoreOptions, deps Deps,
 	opts.PlacementBound = op.RestartLimit
 	ref := opts.Archive
 	return h.run(ctx, deps, op, writerhold.HeldCommand{
-		Command: CommandRestore,
+		Command:      CommandRestore,
+		ExtraStreams: extra,
 		Inputs: map[string]string{"store": store, "bucket": ref.Bucket, "object": ref.Object, "generation": ref.Generation,
 			"replace_empty": strconv.FormatBool(opts.ReplaceEmpty)},
 		Change: func(ctx context.Context, nc *nats.Conn, _ string) (map[string]writerhold.Change, map[string]string, error) {

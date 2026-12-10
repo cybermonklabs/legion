@@ -19,6 +19,7 @@ go_test(
         "//packages/envoy/internal/holdrecord",
         "//packages/envoy/internal/holdrecord/holdrecordtest",
         "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/streamset",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/natsgrant",

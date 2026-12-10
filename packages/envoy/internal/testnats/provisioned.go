@@ -217,9 +217,10 @@ func ProvisionedConn(t testing.TB, conn *natsgo.Conn, opts ...ProvisionOption) {
 //
 // A cluster's stores are there once Apply returns, but a member that does not host one may route
 // no publish to it yet: a test that publishes through any member waits for that first
-// (Cluster.AwaitStream). A server's file store must reserve every byte limit the rows keep: three
-// copies of the table's limits fit LargeFileStoreLimit, and a server with no file store limit of
-// its own takes WithMaxBytesCap.
+// (Cluster.AwaitStream). A server's file store must reserve every byte limit the rows keep: each
+// member holds one copy of each store it hosts, so a member of a three-server cluster at the
+// table's three copies reserves one copy of the table's limits, which fits LargeFileStoreLimit, and
+// a server with no file store limit of its own takes WithMaxBytesCap.
 func Provision(ctx context.Context, conn *natsgo.Conn, opts ...ProvisionOption) ([]reconcile.Change, error) {
 	p := provisioning{inputs: topology.DefaultInputs()}
 	for _, opt := range opts {

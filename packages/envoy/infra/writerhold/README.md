@@ -320,11 +320,16 @@ A hold has one workflow. Its journal admits only that workflow's commands, in or
 `store-recovery` is the hold of `envoy-infra store restore` and `envoy-infra store new-epoch` run
 `--as operator` (package `infra/store`). Its hold set expects every protected stream possibly
 absent, since a lost store or region loses them all and the restores bring them back one at a
-time. On a hub that lost its quorum, its store or its region, its set is the recovery mode (`hold
-set --recovery`, above), which prepares this workflow's hold. A command client or a broker built
-before the workflow refuses its commands ("the workflow does not admit this command"), so the
-broker that serves the hold routes must carry this table before a held restore runs in
-production.
+time. `store restore` takes every store the topology table marks for backup. A store outside the
+streams the preflight reads, such as the CI events stream `ENVOY_CI_EVENTS`, is the restore's
+extra stream (`HeldCommand.ExtraStreams`): its info is the held operator's grant's alone, so the
+preflight, under the prepare grant, never reads it. The restore reads it under the held grant
+right before its change, as expected absence when the store is lost, and its postcheck reads and
+compares it again after the change. On a hub that lost its quorum, its store or its region, its
+set is the recovery mode (`hold set --recovery`, above), which prepares this workflow's hold. A
+command client or a broker built before the workflow refuses its commands ("the workflow does not
+admit this command"), so the broker that serves the hold routes must carry this table before a
+held restore runs in production.
 
 Every command writes an `intent` entry before its first change, and then `done`, or `stop` with
 what it left. Once `hold release` or `hold abort` is `done`, the hold has ended and no command is

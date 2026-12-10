@@ -32,7 +32,15 @@ type HeldCommand struct {
 	Reason string
 	// Absent are the protected streams the command's targets may be missing: the preflight and
 	// the command's own reading record an absent one as expected absence, and stop on any other.
+	// One of ExtraStreams is the command's own reading's alone: Set's preflight, which does not
+	// read it, is not given it.
 	Absent []string
+	// ExtraStreams are protected streams outside streamset.HoldStreams that the command changes,
+	// whose STREAM.INFO the held grant alone holds, as `envoy-infra store restore` names the CI
+	// events stream it restores (topology.CIEventsStream). Set's preflight, under the prepare
+	// grant, reads none of them; the command's own reading, under the held grant, reads each after
+	// streamset.HoldStreams, so the postcheck reads and compares it too (heldStreamNames, Postcheck).
+	ExtraStreams []string
 	// Inputs are its intent's inputs.
 	Inputs map[string]string
 	// Change makes the change on nc, the operator's connection under the held grant, in the hold
@@ -44,6 +52,12 @@ type HeldCommand struct {
 	Reads func() []string
 }
 
+// preflightAbsent are the streams of c.Absent that Set's preflight records as expected absence:
+// each but c's ExtraStreams, which the preflight, under the prepare grant, does not read.
+func (c HeldCommand) preflightAbsent() []string {
+	return slices.DeleteFunc(slices.Clone(c.Absent), func(name string) bool { return slices.Contains(c.ExtraStreams, name) })
+}
+
 // RunHeld runs c inside its hold and returns the hold's id. With no HoldID it prepares a hold of
 // c's workflow (startHold) and sets it (Set), its preflight recording c's targets as expected
 // absence; with one whose `hold set` has no done entry, it runs Set on it, the set of a hold `hold
@@ -51,9 +65,11 @@ type HeldCommand struct {
 // prepared or held under that id. Then, on
 // the operator's connection under the held grant: its admission (holdrecord.Admit:
 // the row held under the hold id, c's command admitted in the workflow, its intent written), the
-// protected streams read, c's change, the postcheck (Postcheck) against what the change says it
-// did, and its done entry. A step after the intent that fails writes a stop entry naming why when
-// the command is Stoppable, and else leaves its intent pending; either way the command's rerun is
+// protected streams read with c's ExtraStreams after them (heldStreamNames), c's change, the
+// postcheck (Postcheck) of the same streams against what the change says it did, and its done
+// entry. An extra stream heldStreamNames refuses stops c before it prepares or sets anything. A
+// step after the intent that fails writes a stop entry naming why when the command is Stoppable,
+// and else leaves its intent pending; either way the command's rerun is
 // admitted. The hold stays set: `envoy-infra hold release` ends it once the record is complete, so
 // its done line names release only after a final command, and after any other the command that
 // completes the record (nextCommand).
@@ -62,8 +78,11 @@ func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c He
 	if id == "" && c.Workflow == "" {
 		return "", refusef(StepPreflight, "%s names no hold and no workflow to set one of", c.Command)
 	}
+	names, err := heldStreamNames(c.ExtraStreams)
+	if err != nil {
+		return id, err
+	}
 	if id == "" {
-		var err error
 		if id, err = startHold(ctx, records, op, c.Workflow, c.Reason); err != nil {
 			return id, err
 		}
@@ -77,7 +96,7 @@ func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c He
 		return id, refusef(StepPreflight, "hold %s is a %s hold: %s runs only in a %s hold", id, d.Workflow, c.Command, c.Workflow)
 	}
 	if !latestIs(d, holdrecord.CommandSet, holdrecord.StateDone) {
-		reading, err := Set(ctx, records, op, id, c.Reason, c.Absent, nil, nil)
+		reading, err := Set(ctx, records, op, id, c.Reason, c.preflightAbsent(), nil, nil)
 		if err != nil {
 			return id, err
 		}
@@ -127,7 +146,7 @@ func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c He
 		return id, stop(err, holdrecord.LeftUnchanged)
 	}
 	pending = true
-	before, err := ReadProtectedStreams(ctx, nc, c.Absent)
+	before, err := readStreams(ctx, nc, names, c.Absent)
 	if err != nil {
 		return id, stop(err, holdrecord.LeftUnchanged)
 	}

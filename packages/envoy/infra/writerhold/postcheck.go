@@ -2,6 +2,7 @@ package writerhold
 
 import (
 	"context"
+	"slices"
 
 	"github.com/nats-io/nats.go"
 
@@ -51,9 +52,11 @@ type Change struct {
 
 // Postcheck is the postcheck of a held command, per stream incarnation and per operation, on nc,
 // the command's connection under the held grant, after its last mutation. It
-// reads every protected stream by name again and compares it with step1, the preflight's
-// readings, through changes, the command's account of each stream it changed (a stream changes
-// does not name was kept with no write):
+// reads by name again every protected stream the preflight reads (streamset.HoldStreams), and
+// every other stream step 1 read, the extra streams the held grant alone reads
+// (heldStreamNames), and compares each with step1, the readings taken before the command's change
+// (a held command's own, RunHeld's), through changes, the command's account of each stream it
+// changed (a stream changes does not name was kept with no write):
 //   - a kept stream keeps its `created`, its `last_seq` is step 1's plus the command's writes,
 //     and when the command wrote to it, its message count is step 1's plus those writes less the
 //     ones that replaced a key (Replaced);
@@ -72,14 +75,17 @@ type Change struct {
 // Each present stream must again show no sources, no mirror, no republish, no subject transform,
 // allow_msg_schedules false and no subject_delete_marker_ttl, and then the writer census runs again over the account, read
 // again while its answer is not whole, as the hold's own census is (wholeCensusIn). Any other
-// difference stops the command naming the stream. The readings, in streamset.HoldStreams' order,
-// are returned.
+// difference stops the command naming the stream. The readings, in streamset.HoldStreams' order
+// and then in step 1's order for the streams outside it, are returned.
 func Postcheck(ctx context.Context, nc *nats.Conn, step1 []StreamReading, changes map[string]Change) ([]StreamReading, error) {
 	recorded := make(map[string]StreamReading, len(step1))
+	names := streamset.HoldStreams()
 	for _, reading := range step1 {
 		recorded[reading.Name] = reading
+		if !slices.Contains(names, reading.Name) {
+			names = append(names, reading.Name)
+		}
 	}
-	names := streamset.HoldStreams()
 	for name, change := range changes {
 		if _, ok := recorded[name]; !ok {
 			return nil, unknownf(StepPostcheck, nil, "the command states a change to %s, which step 1 did not read", name)

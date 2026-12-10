@@ -22,10 +22,10 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// ciEventsStream is the CI lane's stream, s-ci-stream's row of topology.Declared(). No constant
-// names it before that row lands, and this package invents no row or limit for it: every case that
-// needs it reads it from the table (declaredRow) and fails naming it while the table lacks it.
-const ciEventsStream = "ENVOY_CI_EVENTS"
+// ciEventsStream is the CI events stream, topology.CIEventsStream. This package invents no row or
+// limit for it: every case that needs its row reads it from topology.Declared() (declaredRow), and
+// fails naming the stream when the table lacks it.
+const ciEventsStream = topology.CIEventsStream
 
 // listenerStateStream is the listener state bucket's stream, KV_envoy_listener.
 const listenerStateStream = "KV_" + topology.ListenerStateBucket

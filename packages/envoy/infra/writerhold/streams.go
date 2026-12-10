@@ -41,7 +41,8 @@ var declaredStoreStreams = func() []string {
 // the build names and any other, and the backing stream of every other store topology.Declared
 // names, ENVOY_CI_REVISIONS and ENVOY_MEASURE among them. The writer census and the postcheck's
 // census refuse a server write aimed at any of them or at its subjects. It is wider than
-// streamset.HoldStreams, the streams the preflight and the postcheck read by name.
+// streamset.HoldStreams, the streams the preflight and the postcheck read by name, beside the
+// extra streams a held command names, each one of these (heldStreamNames).
 func isProtectedStream(name string) bool {
 	return name == bus.Stream || strings.HasPrefix(name, kvStreamPrefix) || strings.HasPrefix(name, topology.ObjectStoreStreamPrefix) ||
 		slices.Contains(declaredStoreStreams, name)
@@ -60,22 +61,53 @@ type StreamReading struct {
 }
 
 // ReadProtectedStreams is the preflight's stream reads (step 1), on nc, the operator's
-// connection under the prepare grant: the STREAM.INFO of each of streamset.HoldStreams, by name.
-// expectedAbsent names the protected streams the hold's workflow expects absent (the selection
-// bucket for the cutover's first create-bucket, a buckets-create target, and so on); for those
-// alone `stream not found` is recorded as expected absence. An absent stream the workflow does not
-// declare stops the hold naming it, any other read error is UNKNOWN, and a present stream must
-// show no sources, no mirror, no republish, no subject transform, allow_msg_schedules false and no subject_delete_marker_ttl,
+// connection under the prepare grant: the STREAM.INFO of each of streamset.HoldStreams, by name
+// (readStreams). expectedAbsent names the protected streams the hold's workflow expects absent (the
+// selection bucket for the cutover's first create-bucket, a buckets-create target, and so on); for
+// those alone `stream not found` is recorded as expected absence. An absent stream the workflow
+// does not declare stops the hold naming it, any other read error is UNKNOWN, and a present stream
+// must show no sources, no mirror, no republish, no subject transform, allow_msg_schedules false and no subject_delete_marker_ttl,
 // since a listener holding STREAM.UPDATE on a copied bucket could have set any of them before the
 // hold, and each makes the server write the stream with no client. Such a stream stops the hold
 // naming the stream, each setting and how to remove it before the hold (removeServerWrites). The
 // readings, in streamset.HoldStreams' order, are what the postcheck compares against.
 func ReadProtectedStreams(ctx context.Context, nc *nats.Conn, expectedAbsent []string) ([]StreamReading, error) {
+	return readStreams(ctx, nc, streamset.HoldStreams(), expectedAbsent)
+}
+
+// heldStreamNames are the streams a held command reads by name on the operator's connection under
+// the held grant, right before its change and again in its postcheck (RunHeld, Postcheck):
+// streamset.HoldStreams, then each of extra in its order (HeldCommand.ExtraStreams), protected
+// streams outside streamset.HoldStreams whose STREAM.INFO the held grant alone holds, as it alone
+// holds the CI events stream's (topology.CIEventsStream). The preflight, under the prepare grant,
+// reads none of extra. An extra stream that is not a protected stream (isProtectedStream), or that
+// streamset.HoldStreams or an earlier entry of extra names already, is UNKNOWN.
+func heldStreamNames(extra []string) ([]string, error) {
 	names := streamset.HoldStreams()
+	for _, name := range extra {
+		if !isProtectedStream(name) {
+			return nil, unknownf(StepPreflight, nil, "the command names %s among the streams only the held grant reads, which is not a protected stream", name)
+		}
+		if slices.Contains(names, name) {
+			return nil, unknownf(StepPreflight, nil, "the command names %s among the streams only the held grant reads, which its reading reads already", name)
+		}
+		names = append(names, name)
+	}
+	return names, nil
+}
+
+// readStreams reads the STREAM.INFO of each of names, by name, in its order, on nc (StreamInfo):
+// the preflight's reading of streamset.HoldStreams (ReadProtectedStreams) and a held command's own
+// reading of those and its extra streams (heldStreamNames). expectedAbsent names the streams for
+// which alone `stream not found` is recorded as expected absence, each one of names; one that is
+// not is UNKNOWN. An absent stream expectedAbsent does not name stops the step naming it, any other
+// read error is UNKNOWN, and a present stream the server writes with no client is refused
+// (serverWriters). The readings are in names' order.
+func readStreams(ctx context.Context, nc *nats.Conn, names, expectedAbsent []string) ([]StreamReading, error) {
 	declared := make(map[string]bool, len(expectedAbsent))
 	for _, name := range expectedAbsent {
 		if !slices.Contains(names, name) {
-			return nil, unknownf(StepPreflight, nil, "the workflow declares %s absent, which is not a protected stream the preflight reads", name)
+			return nil, unknownf(StepPreflight, nil, "the workflow declares %s absent, which is not a protected stream the step reads", name)
 		}
 		declared[name] = true
 	}
