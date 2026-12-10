@@ -147,7 +147,7 @@ func (f *roleForwarder) publish(sessionID string) {
 			forward = refreshed
 		}
 		subject := contracts.LegacyAgentSubject(forward.sessionID)
-		wait, err := f.cfg.forwardRole(subject, forward.forwarded(), forward.msgID(subject), listenerLaneForwardTimeout, bus.Keep{})
+		wait, err := f.cfg.forwardRole(bus.CallerStoredPublish, subject, forward.forwarded(), forward.msgID(subject), listenerLaneForwardTimeout, bus.Keep{})
 		if err != nil {
 			f.finish(forward, err)
 			continue
@@ -220,7 +220,7 @@ func (f *roleForwarder) wait(ctx context.Context) bool {
 }
 
 // startRoleForward is forwardRole over client: every forward is stored-only
-// (bus.Client.StartRequestStoredWithin), so it counts as delivered once the stream acknowledges
+// (bus.Client.StartRequestStoredWithinBy), so it counts as delivered once the stream acknowledges
 // storing it. No session holds a core subscription any more, so no holder answers a receipt: the
 // stream's copy on the holder's agent subject is how the forward reaches it, from its session
 // consumer, with acknowledgement and redelivery (roleForwardCopyDelivery). msgID is the forward's
@@ -241,10 +241,15 @@ func (f *roleForwarder) wait(ctx context.Context) bool {
 // is waited on the real clock (clock.Real), whatever clk is: it delays a send and decides nothing,
 // and a forward whose window a test holds on a fake clock is still sent again between the stream's
 // refusals until the test ends it.
+//
+// Each forward, and each send of it again, is one operation of caller
+// (bus.Client.StartRequestStoredWithinBy): the role lane's forwards and the publish route's pass
+// bus.CallerStoredPublish, and the kept lane's walk passes bus.CallerKeptLane for its forwards to
+// the role's holder (walkKeptRole).
 func startRoleForward(client *bus.Client, clk clock.Timeouts) roleForwardStart {
-	return func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+	return func(caller bus.JetStreamCaller, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
 		ctx, cancel := clock.WithShownTimeout(clk, context.Background(), timeout)
-		forward, err := client.StartRequestStoredWithin(ctx, subject, item, msgID, keep)
+		forward, err := client.StartRequestStoredWithinBy(ctx, caller, subject, item, msgID, keep)
 		if err != nil {
 			cancel()
 			return nil, err
@@ -254,11 +259,11 @@ func startRoleForward(client *bus.Client, clk clock.Timeouts) roleForwardStart {
 			return publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) {
 				if forward == nil {
 					var err error
-					if forward, err = client.StartRequestStoredWithin(ctx, subject, item, msgID, keep); err != nil {
+					if forward, err = client.StartRequestStoredWithinBy(ctx, caller, subject, item, msgID, keep); err != nil {
 						return bus.StoredAck{}, err
 					}
 				}
-				// Every forward StartRequestStoredWithin returned is waited for, which releases
+				// Every forward StartRequestStoredWithinBy returned is waited for, which releases
 				// its reply subscription, and the next send is a forward of its own.
 				ack, err := forward.Wait()
 				forward = nil
@@ -268,8 +273,9 @@ func startRoleForward(client *bus.Client, clk clock.Timeouts) roleForwardStart {
 	}
 }
 
-// roleForwardStart publishes a frame and returns its acknowledgement wait.
-type roleForwardStart func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error)
+// roleForwardStart publishes a frame as a forward of caller, the caller its operation counts
+// under (startRoleForward), and returns its acknowledgement wait.
+type roleForwardStart func(caller bus.JetStreamCaller, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error)
 
 // roleLane is the listener's role lane at shutdown: its own client (bus.ConnectRoleLane), the
 // forwards its handler hands over, and stopWatch, which ends watchRoleLaneSlowConsumers. An edge

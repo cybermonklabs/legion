@@ -724,9 +724,9 @@ func TestAReleasedForwardClaimStillSaysItsForwardMayHaveReachedAHolder(t *testin
 				t.Error("a walk after the copy's hour forwarded it")
 				return nil
 			})
-			ending.publishExpiryNotice = func(ctx context.Context, notice bus.KeptCopyExpiry) error {
+			ending.publishExpiryNotice = func(ctx context.Context, caller bus.JetStreamCaller, notice bus.KeptCopyExpiry) error {
 				notices = append(notices, notice)
-				return harness.client.PublishKeptCopyExpiry(ctx, notice)
+				return harness.client.PublishKeptCopyExpiryBy(ctx, caller, notice)
 			}
 			if err := walk(ending, "", roleKeepWindow+time.Minute); err != nil {
 				t.Fatalf("the walk after the copy's hour: %v\n%s", err, harness.logs.String())

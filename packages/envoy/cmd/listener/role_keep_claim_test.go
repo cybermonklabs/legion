@@ -145,8 +145,8 @@ func TestADrainThatEndedBetweenItsForwardAndItsConfirmLeavesTheHolderOneStoredCo
 	var handed []string
 	record := func(cfg listenerDeliveryHandlerConfig, after func()) roleForwardStart {
 		forward := cfg.forwardRole
-		return func(subject string, forwarded contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
-			wait, err := forward(subject, forwarded, msgID, timeout, keep)
+		return func(caller bus.JetStreamCaller, subject string, forwarded contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+			wait, err := forward(caller, subject, forwarded, msgID, timeout, keep)
 			if err != nil {
 				return nil, err
 			}

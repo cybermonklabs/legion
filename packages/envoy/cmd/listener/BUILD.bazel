@@ -347,6 +347,7 @@ go_test(
         "role_keep_handover_test.go",
         "role_keep_handover_warn_test.go",
         "role_keep_hour_test.go",
+        "role_keep_jsapi_test.go",
         "role_keep_lane_holdback_test.go",
         "role_keep_lanes_test.go",
         "role_keep_loss_test.go",

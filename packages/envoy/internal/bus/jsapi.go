@@ -160,8 +160,11 @@ func familyOf(subject string) uint8 {
 
 // JetStreamCaller is the fixed caller of a raw request or of a repository operation: each raw
 // one-request sender and each operation of the inventory takes one of these values, and each
-// value counts one fixed thing, never a caller a request or a goroutine carries. An SDK request
-// has no caller: its trace names none.
+// value counts one fixed thing, never a caller a request or a goroutine carries. The one
+// exception is CallerKeptLane: the listener's kept lane passes it at each of its own call sites
+// (the senders' ...By forms, such as NextStoredMessageBy and PublishStoredAckKeptForBy), so each
+// request and publish the kept lane makes counts under it and under no sender's own caller. An
+// SDK request has no caller: its trace names none.
 type JetStreamCaller uint8
 
 // The callers of a raw request or an operation (docs/architecture.md, "JetStream API families and

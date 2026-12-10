@@ -469,10 +469,10 @@ func (rig *senderLimitRig) interceptForwardWaits(intercept func(n int, window ti
 	forwards := 0
 	delivery := *rig.deps.delivery
 	forwardRole := delivery.forwardRole
-	delivery.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+	delivery.forwardRole = func(caller bus.JetStreamCaller, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
 		forwards++
 		return intercept(forwards, timeout, func(wait time.Duration) (func() (bus.StoredAck, error), error) {
-			return forwardRole(subject, item, msgID, wait, keep)
+			return forwardRole(caller, subject, item, msgID, wait, keep)
 		})
 	}
 	rig.deps.delivery = &delivery
@@ -1138,9 +1138,9 @@ func TestSenderLimitCost(t *testing.T) {
 		t.Cleanup(func() { rig.deps.delivery = original })
 		delivery := *original
 		sends := 0
-		delivery.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+		delivery.keepPublish = func(ctx context.Context, caller bus.JetStreamCaller, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
 			sends++
-			ack, err := original.keepPublish(ctx, subject, item, msgID, keep)
+			ack, err := original.keepPublish(ctx, caller, subject, item, msgID, keep)
 			if sends == 1 && err == nil {
 				return bus.StoredAck{}, fmt.Errorf("%w: %w", bus.ErrUnacknowledged,
 					fmt.Errorf("%w: nats: duplicate message id is in process", bus.ErrDuplicateInProcess))

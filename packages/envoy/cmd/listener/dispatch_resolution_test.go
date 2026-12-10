@@ -276,9 +276,9 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 		clock: d.delivery.clock,
 		// The listener's clock, and its dead letter's and expiry notice's publishes, as main.go sets them.
 		now:                 time.Now,
-		publishDeadLetter:   d.client.PublishStoredAs,
-		publishExpiryNotice: d.client.PublishKeptCopyExpiry,
-		keepPublish:         d.client.PublishStoredAckKeptFor,
+		publishDeadLetter:   d.client.PublishStoredAsBy,
+		publishExpiryNotice: d.client.PublishKeptCopyExpiryBy,
+		keepPublish:         d.client.PublishStoredAckKeptForBy,
 		// Whether the rig's NATS user holds the session consumers' calls: the answer of the
 		// session delivery opened below, set there as main.go sets it.
 		consumerGrant: &consumerGrantAnswer{},

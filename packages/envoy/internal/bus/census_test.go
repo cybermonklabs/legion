@@ -227,7 +227,7 @@ func TestACensusFetchReportsEachMessagesStoredSizeWithoutThePinHeader(t *testing
 	}
 	pin := fetched[0].PinID
 	for i, message := range fetched {
-		stored, err := requestStoredMessage[storedMessage](ctx, owner, struct {
+		stored, err := requestStoredMessage[storedMessage](ctx, owner, CallerStoredRead, struct {
 			Seq uint64 `json:"seq"`
 		}{message.Sequence})
 		if err != nil {
