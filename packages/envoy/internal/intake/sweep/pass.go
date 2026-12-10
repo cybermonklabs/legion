@@ -146,7 +146,7 @@ func (s *Sweeper) sweep(ctx context.Context) (report Report, err error) {
 	var order []string
 	for _, d := range listed {
 		if len(d.GUID) > guidLimit {
-			s.logger.Error("intake sweep left out a delivery whose GUID exceeds its byte limit", "id", d.ID, "guid_bytes", len(d.GUID), "limit", guidLimit)
+			s.logger.Error("intake sweep left out a delivery whose GUID exceeds its byte limit", "id", d.ID, "guid", shown(d.GUID), "guid_bytes", len(d.GUID), "limit", guidLimit)
 			continue
 		}
 		if d.Status == "OK" {
@@ -169,7 +169,7 @@ func (s *Sweeper) sweep(ctx context.Context) (report Report, err error) {
 	}
 	complete := true
 	for _, guid := range order {
-		if refused := s.config.Records.RefusesWrite(pendingKey(now, guid)); refused != nil {
+		if refused := s.config.Records.RefusesWrite(PendingKey(now, guid)); refused != nil {
 			s.logger.Warn("intake sweep left out a delivery whose GUID the bucket cannot key", "guid", shown(guid), "error", shown(refused.Error()))
 			continue
 		}
@@ -236,7 +236,7 @@ func (s *Sweeper) decide(ctx context.Context, guid string, attempts []delivery, 
 		if ends := current.ClaimedAt.Add(claimDeadline); now.Before(ends) {
 			line.left = append(line.left, leftDelivery{ID: newest.ID, GUID: guid, DueAt: ends})
 			if current.Pending == "" {
-				return s.putPending(guid, pendingKey(ends, guid))
+				return s.putPending(guid, PendingKey(ends, guid))
 			}
 			return nil
 		}

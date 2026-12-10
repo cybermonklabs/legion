@@ -21,8 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// A 36-byte GUID is written into both key families and parsed back. A 37-byte GUID writes
-// neither family, cannot be parsed from an index key, and is logged with the hook and delivery id.
+// Both key families take a delivery's 36-byte GUID and refuse a 37-byte GUID. A stored
+// index-only key is independently read, refused and logged when its GUID is over the cap.
 func TestAGUIDOverItsCapWritesNoKey(t *testing.T) {
 	t.Parallel()
 	for _, size := range []int{36, 37} {
@@ -30,13 +30,13 @@ func TestAGUIDOverItsCapWritesNoKey(t *testing.T) {
 			t.Parallel()
 			at := time.Date(2026, time.December, 7, 12, 0, 0, 0, time.UTC)
 			guid := strings.Repeat("a", size)
-			parsedAt, parsedGUID, ok := parsePendingKey(pendingKey(at, guid))
+			parsedAt, parsedGUID, parseErr := parsePendingKey(PendingKey(at, guid))
 			if size == 36 {
-				require.True(t, ok, "a GUID at the cap must parse")
+				require.NoError(t, parseErr, "a GUID at the cap must parse")
 				require.Equal(t, at, parsedAt)
 				require.Equal(t, guid, parsedGUID)
 			} else {
-				require.False(t, ok, "an index key with a GUID over the cap must be refused")
+				require.ErrorContains(t, parseErr, "GUID", "an index key with a GUID over the cap must be refused")
 			}
 
 			conn := testnats.Connect(t, testnats.URL(t))
@@ -78,7 +78,7 @@ func TestAGUIDOverItsCapWritesNoKey(t *testing.T) {
 			require.NoError(t, err, "the pass writes at least its cursor")
 			if size == 36 {
 				require.Equal(t, 1, report.Asked)
-				entry, err := records.Get(recordPrefix + guid)
+				entry, err := records.Get(RecordKey(guid))
 				require.NoError(t, err, "a GUID at the cap must have a record")
 				var stored record
 				require.NoError(t, json.Unmarshal(entry.Value(), &stored))
@@ -86,17 +86,49 @@ func TestAGUIDOverItsCapWritesNoKey(t *testing.T) {
 				require.NotEmpty(t, stored.Pending)
 				_, err = records.Get(stored.Pending)
 				require.NoError(t, err, "a GUID at the cap must have an index entry")
-				_, parsed, ok := parsePendingKey(stored.Pending)
-				require.True(t, ok, "the stored index key must parse")
+				_, parsed, err := parsePendingKey(stored.Pending)
+				require.NoError(t, err, "the stored index key must parse")
 				require.Equal(t, guid, parsed)
 			} else {
 				require.Zero(t, report.Asked)
 				require.Equal(t, []string{cursorKey}, keys, "an oversized GUID must write no record or index key")
 			}
 			_, logged := logtest.LineWhere(logtest.JSONLines(t, logs.String()), func(line map[string]any) bool {
-				return line["level"] == "ERROR" && line["hook"] == hook.ID && line["id"] == float64(attempt.ID)
+				return line["level"] == "ERROR" && line["hook"] == hook.ID &&
+					line["id"] == float64(attempt.ID) && line["guid"] == guid
 			})
-			require.Equal(t, size == 37, logged, "ERROR line must name the oversized delivery's hook and id: %s", logs.String())
+			require.Equal(t, size == 37, logged, "ERROR line must name the oversized delivery's hook, id and GUID: %s", logs.String())
+		})
+	}
+	for _, size := range []int{36, 37} {
+		t.Run(fmt.Sprintf("stored index-only key/%d bytes", size), func(t *testing.T) {
+			t.Parallel()
+			at := time.Date(2026, time.December, 7, 12, 0, 0, 0, time.UTC)
+			guid := strings.Repeat("b", size)
+			key := PendingKey(at.Add(-time.Hour), guid)
+			conn := testnats.Connect(t, testnats.URL(t))
+			js, err := conn.JetStream(testnats.MaxWait(t))
+			require.NoError(t, err)
+			testnats.CreateKeyValueOn(t, conn, &nats.KeyValueConfig{Bucket: bus.WebhookRedeliveryBucket, Storage: nats.FileStorage})
+			records, err := bus.OpenKeyValue(t.Context(), conn, js, bus.WebhookRedeliveryBucket)
+			require.NoError(t, err)
+			_, err = records.Put(key, nil)
+			require.NoError(t, err)
+			logs := &logtest.Buffer{}
+			sweeper := &Sweeper{config: Config{Records: records}, logger: slog.New(slog.NewJSONHandler(logs, nil))}
+			due, err := sweeper.due(nil, at.Add(-2*time.Hour), at)
+			require.NoError(t, err)
+			require.Empty(t, due, "an index-only key names no record to redeliver")
+			_, logged := logtest.LineWhere(logtest.JSONLines(t, logs.String()), func(line map[string]any) bool {
+				return line["level"] == "ERROR" && line["key"] == key && line["guid"] == guid
+			})
+			require.Equal(t, size == 37, logged, "a skipped oversized index key must be logged with its key and GUID: %s", logs.String())
+			_, err = records.Get(key)
+			if size == 36 {
+				require.ErrorIs(t, err, nats.ErrKeyNotFound, "a valid old index-only key is accepted and removed as a stray")
+			} else {
+				require.NoError(t, err, "a refused index key is skipped without any write")
+			}
 		})
 	}
 }

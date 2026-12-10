@@ -92,24 +92,34 @@ var (
 	errNotWritten = errors.New("intake sweep: the delivery's state was not written")
 )
 
-func pendingKey(at time.Time, guid string) string {
+// RecordKey is the delivery's record in envoy_webhook_redelivery.
+func RecordKey(guid string) string { return recordPrefix + guid }
+
+// PendingKey is the index entry for guid at the UTC minute at.
+func PendingKey(at time.Time, guid string) string {
 	return pendingPrefix + at.UTC().Format(pendingLayout) + "." + guid
 }
 
-func parsePendingKey(key string) (time.Time, string, bool) {
+// parsePendingKey refuses an unreadable index key, naming a GUID outside its byte cap.
+// It returns the GUID even on a refusal so the sweep can log it with the skipped key.
+func parsePendingKey(key string) (time.Time, string, error) {
 	rest, found := strings.CutPrefix(key, pendingPrefix)
 	if !found {
-		return time.Time{}, "", false
+		return time.Time{}, "", errors.New("the index key has no pending prefix")
 	}
 	tokens := strings.SplitN(rest, ".", 4)
-	if len(tokens) != 4 || tokens[3] == "" || len(tokens[3]) > guidLimit {
-		return time.Time{}, "", false
+	if len(tokens) != 4 || tokens[3] == "" {
+		return time.Time{}, "", errors.New("the index key needs a UTC minute and a GUID")
+	}
+	guid := tokens[3]
+	if len(guid) > guidLimit {
+		return time.Time{}, guid, fmt.Errorf("the GUID is over %d bytes", guidLimit)
 	}
 	at, err := time.ParseInLocation(pendingLayout, strings.Join(tokens[:3], "."), time.UTC)
 	if err != nil {
-		return time.Time{}, "", false
+		return time.Time{}, guid, fmt.Errorf("the index key has an invalid UTC minute: %w", err)
 	}
-	return at, tokens[3], true
+	return at, guid, nil
 }
 
 // pendingFor is the index entry a record written at now must have: none once it is closed, and
@@ -126,7 +136,7 @@ func pendingFor(r record, guid string, now time.Time) string {
 	if at.Before(now) {
 		at = now
 	}
-	return pendingKey(at, guid)
+	return PendingKey(at, guid)
 }
 
 // pendingFilters is the minutes from floor to ceiling, both included, as disjoint filters: whole
@@ -191,7 +201,7 @@ func (s *Sweeper) writeCursor(at time.Time, revision uint64) {
 // none. A value that does not decode is errUnreadable.
 func (s *Sweeper) readRecord(guid string) (record, uint64, error) {
 	var current record
-	entry, err := s.config.Records.Get(recordPrefix + guid)
+	entry, err := s.config.Records.Get(RecordKey(guid))
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return current, 0, nil
 	}
@@ -227,9 +237,9 @@ func (s *Sweeper) writeRecord(ctx context.Context, guid string, next *record, re
 	}
 	var written uint64
 	if revision == 0 {
-		written, err = s.config.Records.Create(recordPrefix+guid, data)
+		written, err = s.config.Records.Create(RecordKey(guid), data)
 	} else {
-		written, err = s.config.Records.Update(recordPrefix+guid, data, revision)
+		written, err = s.config.Records.Update(RecordKey(guid), data, revision)
 	}
 	switch {
 	case bus.IsCASConflict(err):
@@ -278,8 +288,12 @@ func (s *Sweeper) due(listed map[string][]delivery, floor, now time.Time) ([]ope
 	seen := map[string]bool{}
 	var open []openRecord
 	for _, key := range keys {
-		at, guid, ok := parsePendingKey(key)
-		if !ok || seen[guid] {
+		at, guid, err := parsePendingKey(key)
+		if err != nil {
+			s.logger.Error("intake sweep skipped an unreadable index key", "key", key, "guid", shown(guid), "error", err.Error())
+			continue
+		}
+		if seen[guid] {
 			continue
 		}
 		current, revision, err := s.readRecord(guid)

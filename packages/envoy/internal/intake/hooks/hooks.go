@@ -52,10 +52,10 @@ type Hook struct {
 	// Profile is the Cipher profile entry whose grant sweeps the hook.
 	Profile string `json:"profile"`
 	// Installations is an App's installations, from each account's login, as GitHub spells it, to
-	// its installation id: the installation an installation token's call goes under, whose calls
-	// and backoff the processor keeps (the keys calls.<installation>.<loop> and
-	// backoff.<installation> of envoy_intake_state), and the accounts whose covered repositories
-	// get a read grant. Empty for a repository's or an organization's hook.
+	// its positive int64 installation id: the installation an installation token's call goes under.
+	// The processor keeps its calls and backoff (the keys calls.<installation>.<loop> and
+	// backoff.<installation> of envoy_intake_state), and gives read grants to the accounts whose
+	// covered repositories it reads. Empty for a repository's or an organization's hook.
 	Installations map[string]int64 `json:"installations,omitempty"`
 }
 
@@ -82,8 +82,8 @@ func (l List) Lookup(id string) (Hook, bool) {
 
 // Parse reads a hook list file's bytes: one JSON object {"hooks": [<hook>, ...]}, each member under
 // its name and no other, and nothing after it but white space. It refuses an entry of a kind Kinds
-// does not name, a hook id over 32 bytes, and an App's entry with no app_id or no profile, naming
-// the entry.
+// does not name, a hook id over 32 bytes, an App's entry with no app_id or no profile, or a
+// non-positive installation id, naming the entry.
 func Parse(data []byte) (List, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
@@ -109,6 +109,11 @@ func Parse(data []byte) (List, error) {
 			return nil, fmt.Errorf("intake hooks: entry %d of the hook list, %s, is an App's with no app_id", i+1, hook)
 		case hook.Kind == App && hook.Profile == "":
 			return nil, fmt.Errorf("intake hooks: entry %d of the hook list, %s, is an App's with no profile", i+1, hook)
+		}
+		for account, installation := range hook.Installations {
+			if installation <= 0 {
+				return nil, fmt.Errorf("intake hooks: entry %d of the hook list, %s, has a non-positive installation id for account %q: %d", i+1, hook, account, installation)
+			}
 		}
 	}
 	return file.Hooks, nil

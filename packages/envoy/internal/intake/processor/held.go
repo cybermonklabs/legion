@@ -17,7 +17,7 @@ import (
 )
 
 func (p *Processor) openHeld() error {
-	store, err := held.Open(p.buckets.held, p.config.Clock)
+	store, err := held.Open(p.buckets.held, p.config.Clock, held.WithLogger(p.config.Logger.Slog()))
 	if err != nil {
 		return err
 	}

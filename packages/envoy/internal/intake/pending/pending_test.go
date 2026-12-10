@@ -22,6 +22,7 @@ func TestACopyIdOverItsCapIsRefused(t *testing.T) {
 		name, token, attempt, copyID, part string
 	}{
 		{"copy one byte over", token, attempt, copyID + "c", "copy id"},
+		{"copy with a dot at the cap", token, attempt, strings.Repeat("c", 10) + "." + strings.Repeat("c", 11), "copy id"},
 		{"attempt one byte over", token, attempt + "a", copyID, "attempt id"},
 		{"token one byte over", token + "0", attempt, copyID, "token"},
 		{"non-hex token", strings.Repeat("g", 32), attempt, copyID, "token"},

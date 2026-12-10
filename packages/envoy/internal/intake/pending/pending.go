@@ -151,8 +151,11 @@ func parseSubject(subject string) (token, attempt, copyID string, err error) {
 		return "", "", "", errors.New("the subject needs a token, an attempt id and a copy id")
 	}
 	attempt, copyID, ok = strings.Cut(rest, ".")
-	if !ok || strings.Contains(copyID, ".") {
+	if !ok {
 		return "", "", "", errors.New("the subject needs a token, an attempt id and a copy id")
+	}
+	if strings.Contains(copyID, ".") {
+		return "", "", "", errors.New("the copy id must not hold a dot")
 	}
 	if len(token) != tokenLength {
 		return "", "", "", fmt.Errorf("the token must be %d bytes of lowercase hex", tokenLength)

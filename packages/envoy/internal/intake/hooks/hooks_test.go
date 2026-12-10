@@ -41,3 +41,41 @@ func TestAHookIdOverItsCapRefusesTheList(t *testing.T) {
 		}
 	}
 }
+
+func TestInstallationIDsMustBePositiveInt64(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		id   int64
+		take bool
+	}{
+		{0, false},
+		{-1, false},
+		{-1 << 63, false},
+		{1, true},
+		{1<<63 - 1, true},
+	} {
+		t.Run(fmt.Sprint(row.id), func(t *testing.T) {
+			t.Parallel()
+			entry := Hook{Kind: App, Owner: "example-app", ID: "123", AppID: "456", Profile: "example-hook",
+				Installations: map[string]int64{"example-account": row.id}}
+			data, err := json.Marshal(map[string]any{"hooks": List{entry}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := Parse(data)
+			if row.take {
+				if err != nil || !reflect.DeepEqual(got, List{entry}) {
+					t.Fatalf("Parse = (%v, %v), want the positive int64 unchanged", got, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "entry 1") ||
+				!strings.Contains(err.Error(), entry.String()) || !strings.Contains(err.Error(), "example-account") {
+				t.Errorf("Parse error = %v, want a refusal naming the entry and installation account", err)
+			}
+			if got != nil {
+				t.Errorf("a refused list returned entries: %v", got)
+			}
+		})
+	}
+}

@@ -9,7 +9,9 @@ import (
 	"encoding/gob"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,6 +24,24 @@ import (
 
 // Key is the delivery's route and sender token, the same as its message id.
 func Key(route delivery.Route, senderID string) string { return delivery.MessageID(route, senderID) }
+
+// readable limits held-record reads to the two route prefixes and their 32-byte lowercase
+// hex sender tokens. Other keys, including the reclaim fence, are not held records.
+func (s *Store) readable(key string) bool {
+	route, token, ok := strings.Cut(key, ".")
+	if !ok || (delivery.Route(route) != delivery.GitHub && delivery.Route(route) != delivery.Slack) {
+		return false
+	}
+	valid := len(token) == 32
+	for i := 0; valid && i < len(token); i++ {
+		c := token[i]
+		valid = '0' <= c && c <= '9' || 'a' <= c && c <= 'f'
+	}
+	if !valid {
+		s.logger.Error("intake held skipped a key whose token is not 32 bytes of lowercase hex", "key", key)
+	}
+	return valid
+}
 
 const (
 	MaxBackoff         = time.Hour
@@ -61,6 +81,7 @@ type storedRecord struct {
 type Store struct {
 	kv      bus.KeyValue
 	clock   clock.Clock
+	logger  *slog.Logger
 	scanMu  sync.Mutex
 	mu      sync.Mutex
 	records map[string]storedRecord
@@ -71,17 +92,33 @@ type Store struct {
 	wake    chan struct{}
 }
 
+// OpenOption configures a held store before any reader starts.
+type OpenOption func(*Store)
+
+// WithLogger sets the logger used when a reader skips an invalid held-record token.
+func WithLogger(logger *slog.Logger) OpenOption {
+	return func(s *Store) {
+		if logger != nil {
+			s.logger = logger
+		}
+	}
+}
+
 // Open takes a bucket already opened on a bus client with
 // bus.WithStreamMessageReads. In particular, Create's delete-marker read then
 // uses STREAM.MSG.GET even when the bucket has AllowDirect enabled.
-func Open(kv bus.KeyValue, clk clock.Clock) (*Store, error) {
+func Open(kv bus.KeyValue, clk clock.Clock, options ...OpenOption) (*Store, error) {
 	if !kv.Opened() || kv.Bucket() != bus.IntakeHeldBucket {
 		return nil, errors.New("intake held: the held bucket is required")
 	}
 	if clk == nil {
 		clk = clock.Real()
 	}
-	return &Store{kv: kv, clock: clk, records: map[string]storedRecord{}, changes: map[string]uint64{}, wake: make(chan struct{}, 1)}, nil
+	store := &Store{kv: kv, clock: clk, logger: slog.Default(), records: map[string]storedRecord{}, changes: map[string]uint64{}, wake: make(chan struct{}, 1)}
+	for _, option := range options {
+		option(store)
+	}
+	return store, nil
 }
 
 // encode keeps arbitrary sender-id bytes intact. JSON strings would silently
@@ -136,8 +173,9 @@ func (s *Store) remember(key string, r storedRecord) {
 	}
 }
 
-// List reads all pages of the stream's subject index, then every route key from
-// its leader. Delete markers are absent records. The fence is never read.
+// List reads all pages of the stream's subject index, then every valid route key from
+// its leader. Invalid tokens are skipped and logged at ERROR naming the key. Delete
+// markers are absent records. The fence is never read or logged as an invalid token.
 // The admin adapter calls this same reader as the timer and gauge use.
 func (s *Store) List(ctx context.Context) ([]Record, error) {
 	s.scanMu.Lock()
@@ -156,6 +194,9 @@ func (s *Store) List(ctx context.Context) ([]Record, error) {
 			return nil, err
 		}
 		for _, key := range keys {
+			if !s.readable(key) {
+				continue
+			}
 			entry, err := s.kv.GetFromLeader(ctx, key)
 			if errors.Is(err, nats.ErrKeyNotFound) {
 				continue
