@@ -96,6 +96,7 @@ go_test(
         "staging_fetch_token_test.go",
         "staging_half_selection_test.go",
         "staging_head_intents_test.go",
+        "staging_pause_test.go",
         "staging_readiness_test.go",
         "staging_recovery_test.go",
         "staging_restart_test.go",
