@@ -219,7 +219,7 @@ func TestAnOwnersStepIsNeverDoneByAnArchitectAbove(t *testing.T) {
 		child := stepChildOn(t, pool, "LEGION-209", phase.Accepting, func() {
 			seedStepsAt(t, pool, "LEGION-209", 3, 3, nil, "implementer", "reviewer", "acceptance:owner")
 			seedRecord(t, pool, func(tx pgx.Tx) error {
-				return record.NewStore().MarkRunStarted(t.Context(), tx, "LEGION-209", 3, "LEGION-208", stepClock)
+				return record.NewStore().MarkRunStarted(t.Context(), tx, "LEGION-209", 3, "LEGION-208", stepClock, true)
 			})
 		})
 		seedChildPR(t, pool, record.PullRequestOpen)

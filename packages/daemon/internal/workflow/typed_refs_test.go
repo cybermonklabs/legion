@@ -193,7 +193,7 @@ func TestTaskOperationsBeforeTheFirstRun(t *testing.T) {
 		if got, found, err := engine.store.Run(ctx, tx, xRef); err != nil || !found || got.Ref != xRef || got.Mark != record.RunEnded {
 			t.Fatalf("Run of x's first reference = %+v, %t, %v; want that run, ended by x's pass", got, found, err)
 		}
-		if got, ended, err := engine.store.EndRun(ctx, tx, yRef); err != nil || !ended || got.Ref != yRef || got.Mark != record.RunEnded {
+		if got, ended, err := engine.store.EndRun(ctx, tx, yRef, ""); err != nil || !ended || got.Ref != yRef || got.Mark != record.RunEnded {
 			t.Fatalf("EndRun of y's first reference = %+v, %t, %v; want that run ended", got, ended, err)
 		}
 		return nil

@@ -2033,7 +2033,7 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 	var launching claim.Agent
 	if slices.ContainsFunc(l.roles, func(role claim.Role) bool { return role != claim.RoleController }) {
 		var err error
-		holders, err = r.slotHolders(ctx)
+		holders, err = r.slotHolders(ctx, []string{l.spec.Issue})
 		if err != nil {
 			r.log.Warn("sandbox runtime: a pod's build cannot read the stored claims; its other slots hold their own names' Apps until their launches",
 				"sandbox", l.name, "err", err)

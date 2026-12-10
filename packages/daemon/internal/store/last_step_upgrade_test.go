@@ -134,7 +134,7 @@ func (r *lastStepRig) run(key, task, kind string, position int, starts int64, ma
 		}
 		for !found || latest.Ref.Starts() < starts {
 			if found && latest.Mark == record.RunOpen {
-				if _, _, err := r.records.EndRun(ctx, tx, latest.Ref); err != nil {
+				if _, _, err := r.records.EndRun(ctx, tx, latest.Ref, ""); err != nil {
 					return err
 				}
 			}
@@ -163,7 +163,7 @@ func (r *lastStepRig) run(key, task, kind string, position int, starts int64, ma
 			return fmt.Errorf("run %+v is ended: an immutable attempt cannot reopen", latest.Ref)
 		}
 		if mark == record.RunEnded && latest.Mark == record.RunOpen {
-			_, _, err = r.records.EndRun(ctx, tx, latest.Ref)
+			_, _, err = r.records.EndRun(ctx, tx, latest.Ref, "")
 		}
 		return err
 	})

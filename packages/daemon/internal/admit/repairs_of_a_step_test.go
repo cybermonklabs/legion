@@ -234,7 +234,7 @@ func mixedPhaseSteps(t *testing.T, pool *pgxpool.Pool) claim.Token {
 		}
 		for _, run := range runs {
 			if run.Ref.Place().Task == "a" {
-				if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+				if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -465,7 +465,7 @@ func TestATickKeepsOnlyTheQueuedStartOfTheSelectedTaskAndOpenRun(t *testing.T) {
 					if err != nil || !found {
 						t.Fatalf("read b's old run: %v, found %t", err, found)
 					}
-					if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+					if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 						t.Fatal(err)
 					}
 					at := fixedNow.Add(-time.Hour)

@@ -462,11 +462,13 @@ const legionMergeState = z.enum([
  * repository requires holds the head. `fixAttempts` counted the heads pushed onto a red verdict
  * until contract 59 removed the count. */
 const legionPullRequestView = z.object({
-  /** The repository (`owner/name`) the pull request is in (contract 31), which is the issue's own
-   * until a correction of the issue's repository leaves it behind: the correction moves the
-   * issue's record alone, so this keeps the repository the pull request was opened on. Where this
-   * and the issue's `repo` name two repositories, the issue has work on a repository it has left,
-   * and the daemon applies no GitHub event of that pull request to the issue any more. */
+  /** The repository (`owner/name`) the pull request is in (contract 31): the issue's own for a
+   * pull request on its task's branch, and any repository for a pull request the issue links
+   * (entry 20261204221307 (pull-requests)). A correction of the issue's repository moves the
+   * issue's record alone (`repoBefore`), so a pull request opened before it keeps the repository
+   * it was opened on; one still open there is in neither the issue's set nor its merge, so no view
+   * serves it, the daemon applies no GitHub event of it to the issue any more, and the issue's next
+   * task names it. */
   repo: nonEmptyString.optional(),
   number: z.number().int().positive().optional(),
   /** The pane's `handoff_complete` reads it (`packages/pi-shared/src/handoff-record.ts`) to let an
@@ -484,6 +486,19 @@ const legionPullRequestView = z.object({
    * repository requires (`blocked`). */
   mergeState: legionMergeState.optional(),
   reviewDecision: nonEmptyString.optional(),
+});
+
+/** `api.SetPullRequestView` — one pull request of an issue's set under `pullRequests` (entry
+ * 20261204221307 (pull-requests)): the pull request view, with `task`, the task of the issue's
+ * plan whose branch it is on, absent for a pull request the issue links that is on no task's branch
+ * and for each pull request of an issue with no plan rows, and `linked`, whether the issue links it
+ * in Dispatch. Its `reviewDecision` is its own round's: the reviewer's for the issue's own pull
+ * request, the one a linked pull request holds itself, and none for another pull request on the
+ * task's branch that the issue does not link. No plugin code reads a field of it
+ * (LEGION_ANSWER_READS), so each field is optional. */
+const legionSetPullRequestView = legionPullRequestView.extend({
+  task: nonEmptyString.optional(),
+  linked: z.boolean().optional(),
 });
 
 /** `api.MergeWaitView` — what an issue's review round waits on from GitHub (contract 133). It is
@@ -674,9 +689,10 @@ const legionWaitingLineView = z.object({
 /** `api.WhyView` — the one rendered answer an issue that is not working now carries: `state`,
  * which of the four facts holds it — its claim has stopped (`claim_stopped`); it waits
  * (`waiting`): in the admission line, as a merged issue in `verifying` whose close waits, or as an
- * issue of `admission.active` whose next change's start waits for the head its last pull request
- * merged; something holds it where it stands (`blocked`); or it stands in neither the line nor
- * the work at all (`unlisted`) — and `reason`, the sentence a person reads.
+ * issue of `admission.active` whose next change's start waits for the head of the merge that
+ * change starts from, the newest merge of the run in the issue's own repository; something holds
+ * it where it stands (`blocked`); or it stands in neither the line nor the work at all
+ * (`unlisted`) — and `reason`, the sentence a person reads.
  * The projection reads the four in one order over the facts the pass already holds and renders the
  * sentence of whichever holds the issue, so an issue carries one answer and never two. `state` is a
  * `z.enum` for the reason `part` and `kind` above are, and it arrives with the line's own
@@ -895,6 +911,16 @@ const legionCloseWaitIssue = z.object({
   since: timestamp.optional(),
 });
 
+/** One pull request of the issue's set that holds its close (`closeWait.pullRequests`, entry
+ * 20261204221307 (pull-requests)): its repository and number as the issue's link names them, why it
+ * holds the close (`open`, `unread`, `unserved` or `unreadable`) and since when. */
+const legionCloseWaitPullRequest = z.object({
+  repo: z.string().optional(),
+  number: z.number().int().positive().optional(),
+  hold: z.string().optional(),
+  since: timestamp.optional(),
+});
+
 const legionCloseWaitProduction = z.object({
   state: z.string().optional(),
   generation: z.number().int().nonnegative().optional(),
@@ -906,7 +932,8 @@ const legionCloseWaitProduction = z.object({
 
 /** `api.CloseWaitView` — what the close of an issue waits for (the verifying entry), each item
  * with its start time. An issue in `verifying` carries every item: since when the close
- * waits; each issue beneath it still in the workflow and each open Dispatch child; each check of
+ * waits; each issue beneath it still in the workflow and each open Dispatch child; each pull request
+ * of its set that holds the close (the pull-requests entry); each check of
  * its Verification document whose state is no pass, with its `when` and Dispatch's answer and
  * reason; the production checks that hold the close (`productionChecks`), with their generation,
  * merge commit, opening, and outcome or next look; each open reported defect, with its id as a decimal
@@ -923,6 +950,7 @@ const legionCloseWait = z.object({
   since: timestamp.optional(),
   beneath: z.array(legionCloseWaitIssue).optional(),
   openChildren: z.array(legionCloseWaitIssue).optional(),
+  pullRequests: z.array(legionCloseWaitPullRequest).optional(),
   checks: z
     .array(
       z.object({
@@ -1117,7 +1145,17 @@ const legionIssue = z.object({
    * is the issue's own or none. */
   priorityFrom: issueKey.optional(),
   workers: z.partialRecord(z.string(), legionPhaseView).optional(),
+  /** The task's own pull request (the issue's merge), open or merged, with the decision of its own
+   * round, and where the issue has none, the newest open pull request of its set, the one GitHub
+   * changed last, then the higher number (entry 20261204221307 (pull-requests)). `mergeWait`
+   * describes the round of the newest open pull request of the set, else of the merge. */
   pullRequest: legionPullRequestView.optional(),
+  /** Each pull request of the issue's set, each pull request on its task's branch and each pull
+   * request the issue links, in any repository, in the order of their repositories and numbers
+   * (entry 20261204221307 (pull-requests), `legionSetPullRequestView`). Absent where the set holds
+   * none, and a caller whose contract is below that entry is served every issue without it (the
+   * daemon's `withoutPullRequests`), which is why a reader takes it as optional. */
+  pullRequests: z.array(legionSetPullRequestView).optional(),
   designGate: legionGateView.optional(),
   /** The design gate as this issue stands in it, one entry for each step that holds its tree: the
    * steps the deployment gates, in the order it gates them (contract 55), then `criteria` where
@@ -2805,10 +2843,14 @@ const legionPodUpdateRounds = z.object({
 
 /** `api.OperatorClaims`, the body of `GET /legion/v1/operator/claims`, in token order, with what
  * the daemon's last pod-update sweep decided beside the claims. The Go CLI reads this answer and
- * the plugin's client parses it nowhere, so its fields stay required. */
+ * the plugin's client parses it nowhere, so its fields stay required. `next` (contract entry
+ * 20261205113131 operator-claims-page) is the token of a page's last claim where more claims
+ * follow, the `after` of the next page's request; the last page, and every answer that is no page,
+ * carry none. */
 export const LegionOperatorClaimsResponse = z.object({
   claims: z.array(LegionOperatorClaimResponse),
   pod_update_rounds: legionPodUpdateRounds,
+  next: nonEmptyString.optional(),
 });
 
 export const LegionGrantResponse = z.object({

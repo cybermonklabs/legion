@@ -36,7 +36,7 @@ func TestAnOwingRetroKeepsItsActualTaskAndAttemptAfterANewerGenerationStarts(t *
 			must(t, err)
 			if generation == 2 {
 				previous = run
-				_, _, err = records.EndRun(ctx, tx, run.Ref)
+				_, _, err = records.EndRun(ctx, tx, run.Ref, "")
 				must(t, err)
 			} else if run.Ref.Starts() <= previous.Ref.Starts() {
 				t.Fatalf("new generation did not allocate a later actual attempt: %+v, %+v", previous, run)

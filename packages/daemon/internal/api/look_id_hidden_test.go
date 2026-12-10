@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -32,7 +33,7 @@ const (
 	hiddenCheckChild = "LEGION-209"
 	// hiddenLookTaskFmt is a look's task as workflow's checkTask writes it: the issue, the check's
 	// opening time twice and, on a line of its own, the look-id line (intake.LookIDLine).
-	hiddenLookTaskFmt = "Production check of %s: child.\nRepository acme/widgets, pull request #42, merge commit merge-42. Look 1, woken by the merge. The check opened at `%s`: your report names it with check_opened_at `%s`.\n%s\nDo what the deployment instructions say to reach production."
+	hiddenLookTaskFmt = "Production check of %s: child.\nRepository acme/widgets, pull request acme/widgets#42, merge commit merge-42. Look 1, woken by the merge. The check opened at `%s`: your report names it with check_opened_at `%s`.\n%s\nDo what the deployment instructions say to reach production."
 )
 
 // lookIDFixture is a live API server backed by a real Postgres store whose production check on
@@ -58,7 +59,7 @@ type projectedLookState struct {
 }
 
 func (p projectedLookState) State(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
-	claims, err := p.st.ClaimsTx(ctx, tx)
+	claims, err := p.st.EveryClaimOfProjectTx(ctx, tx, testProject)
 	if err != nil {
 		return State{}, nil, err
 	}
@@ -109,6 +110,11 @@ func (p projectedLookState) State(ctx context.Context, tx pgx.Tx) (State, []supe
 		Daemon: DaemonInfo{Project: testProject},
 		Issues: issues,
 	}, claims, nil
+}
+
+// Record is the state's record of one issue, answered as State answers the whole state.
+func (p projectedLookState) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (State, []supervise.Claim, error) {
+	return p.State(ctx, tx)
 }
 
 func (p projectedLookState) ObservedState(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {

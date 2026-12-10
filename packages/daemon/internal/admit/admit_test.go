@@ -298,7 +298,7 @@ func TestReadmissionStartsTheTreesMidPhaseChildren(t *testing.T) {
 		if err != nil || !found || run.Mark != record.RunOpen {
 			t.Fatalf("the seeded run of LEGION-212's acceptance = %+v (found %t, %v), want it open", run, found, err)
 		}
-		if _, _, err := records.EndRun(t.Context(), tx, run.Ref); err != nil {
+		if _, _, err := records.EndRun(t.Context(), tx, run.Ref, ""); err != nil {
 			t.Fatal(err)
 		}
 	})

@@ -91,7 +91,8 @@ func TestAReviewFromBeforeAReadmissionAppliedBeforeThePromotionMovesNoCommit(t *
 	promotesTheReviewer(t, pool, engine, entered.Add(3*time.Hour))
 	promoted := reviewerEntry(t, pool)
 	if task := promoted.Entry.Task; !endsNamingNoCommit(task, promoted.Entry.Entry) {
-		t.Fatalf("the promoted reviewer's first task = %q, want no reviewed commit: the first review of the new generation reads the whole change", task)
+		t.Fatalf("the promoted reviewer's first task = %q, want it to end naming no reviewed commit, then entry %d: the first review of the new generation reads the whole change",
+			task, promoted.Entry.Entry)
 	}
 }
 

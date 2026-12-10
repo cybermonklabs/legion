@@ -214,7 +214,7 @@ func seedAcceptanceRun(t *testing.T, pool *store.Pool, key, task string, starts 
 			return err
 		}
 		if mark == record.RunEnded && run.Mark == record.RunOpen {
-			_, _, err = records.EndRun(ctx, tx, ref)
+			_, _, err = records.EndRun(ctx, tx, ref, "")
 			return err
 		}
 		if run.Mark != mark {
@@ -418,7 +418,7 @@ func TestTheSweepMintsAnOwnersSilenceOverItsOpenAcceptance(t *testing.T) {
 	}
 
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, _, err := records.EndRun(ctx, tx, runs["LEGION-1"].Ref)
+		_, _, err := records.EndRun(ctx, tx, runs["LEGION-1"].Ref, "")
 		return err
 	}); err != nil {
 		t.Fatalf("end LEGION-1's first run of its acceptance: %v", err)

@@ -391,7 +391,7 @@ func TestAnApprovalOnGitHubAtTheOwnersReviewStepAsksForNoMergeStateRead(t *testi
 	pr.MergeState = record.MergeStateBlocked
 	seedPR(t, pool, pr)
 	asked := 0
-	engine.cfg.ReadMergeState = func(string) { asked++ }
+	engine.cfg.ReadMergeState = func(PullRequestKey) { asked++ }
 	mustTake(t, "approval", applyFacts(t, pool, engine)("approval", intake.PullRequestReview{Repo: root.GitHubRepo, Number: 42, ID: 3,
 		State: "approved", CommitID: stepHead, HeadSHA: stepHead, Author: "writer", AuthorCanWrite: true, Body: "ship it"}))
 	if row := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer); row.Decision == nil || row.Decision.State != "approved" || row.Decision.Head != stepHead {

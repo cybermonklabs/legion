@@ -104,7 +104,7 @@ func restartOwnerRun(t *testing.T, h *harness, old record.Run, entry int64) reco
 	var run record.Run
 	err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
-		if _, _, err := records.EndRun(ctx, tx, old.Ref); err != nil {
+		if _, _, err := records.EndRun(ctx, tx, old.Ref, ""); err != nil {
 			return err
 		}
 		var err error

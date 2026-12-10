@@ -147,7 +147,7 @@ func (r *ownerHoldRig) ended(t *testing.T, kind string, at int) {
 		t.Fatalf("LEGION-1's %s %d was never started", kind, at)
 	}
 	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, _, err := r.records.EndRun(ctx, tx, run.Ref)
+		_, _, err := r.records.EndRun(ctx, tx, run.Ref, "")
 		return err
 	}); err != nil {
 		t.Fatalf("end LEGION-1's %s %d: %v", kind, at, err)

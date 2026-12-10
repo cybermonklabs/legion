@@ -143,17 +143,33 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 		cacheReads[cache] = token
 		return token
 	}
-	holders, holdersErr := r.slotHolders(ctx)
+	// The slot holders are read for the issues of the issue pods this tick refreshes alone, each
+	// pod's exact key from its workspace-init (provisionedIssue): the controller's pod refreshes its
+	// one configured role, which needs no stored holder. The pods are listed once, for that read and
+	// for the walk that refreshes them.
+	pods := r.pods.GetStore().List()
+	var issues []string
+	for _, obj := range pods {
+		pod := obj.(*corev1.Pod)
+		if !refreshable(pod) {
+			continue
+		}
+		if issue, provisioned := provisionedIssue(pod.Spec); provisioned {
+			issues = append(issues, issue)
+		}
+	}
+	slices.Sort(issues)
+	holders, holdersErr := r.slotHolders(ctx, slices.Compact(issues))
 	if holdersErr != nil {
 		r.log.Warn("sandbox runtime: github credential refresh cannot read the stored claims; issue pods keep their tokens until the next tick", "err", holdersErr)
 	}
-	for _, obj := range r.pods.GetStore().List() {
+	for _, obj := range pods {
 		pod := obj.(*corev1.Pod)
-		kind, err := podKindOf(pod.Labels)
-		if err != nil {
+		if !refreshable(pod) {
 			continue
 		}
-		if phase := pod.Status.Phase; (phase != corev1.PodPending && phase != corev1.PodRunning) || pod.DeletionTimestamp != nil {
+		kind, err := podKindOf(pod.Labels)
+		if err != nil {
 			continue
 		}
 		owner := metav1.GetControllerOf(pod)
@@ -186,6 +202,13 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 			return readCacheToken(repo, cache, bootToken)
 		})
 	}
+}
+
+// refreshable is whether the GitHub credential refresh walks pod: it is Pending or Running, and
+// not being deleted.
+func refreshable(pod *corev1.Pod) bool {
+	phase := pod.Status.Phase
+	return (phase == corev1.PodPending || phase == corev1.PodRunning) && pod.DeletionTimestamp == nil
 }
 
 // refreshProvisioningToken updates the provisioning Secret of pod, owned by the Sandbox with uid,
@@ -273,6 +296,7 @@ func (r *Runtime) refreshGitHubCredential(ctx context.Context, pod *corev1.Pod, 
 // the periodic refresher returns at once for an in-flight launch or update. Only a writer that
 // actually waits allocates the launch-ended channel. A launch that overtakes the snapshot makes
 // refreshUpdate refuse the write, so the public writer re-reads the pod, holders and Secret.
+// A writer that waits ignores holders and reads the stored claims of its pod's issue itself.
 func (r *Runtime) refreshSlotCredential(ctx context.Context, pod *corev1.Pod, uid types.UID, slot claim.Agent, holders map[slotKey]slotHolder, repo ghrepo.Repository, bundles *appauth.Bundles, wait bool) (claim.Role, <-chan struct{}, error) {
 	key := slotKey{sandbox: pod.Name, slot: slot}
 	r.launchedMu.Lock()
@@ -296,9 +320,13 @@ func (r *Runtime) refreshSlotCredential(ctx context.Context, pod *corev1.Pod, ui
 	if blocked != nil {
 		return "", blocked, errSlotLaunching
 	}
-	if holders == nil {
+	if wait {
+		var issues []string
+		if issue, provisioned := provisionedIssue(pod.Spec); provisioned {
+			issues = []string{issue}
+		}
 		var err error
-		holders, err = r.slotHolders(ctx)
+		holders, err = r.slotHolders(ctx, issues)
 		if err != nil {
 			return "", nil, err
 		}
@@ -783,9 +811,14 @@ type slotHolder struct {
 	generation uint64
 }
 
-// slotHolders reads the stored claims once and indexes them by Sandbox name and slot.
-func (r *Runtime) slotHolders(ctx context.Context) (map[slotKey]slotHolder, error) {
-	claims, err := r.store.Claims(ctx)
+// slotHolders reads the stored claims of issues once, in any state (a retired holder's stored role
+// and generation still decide its slot's credential), and indexes them by Sandbox name and slot.
+// No issue named reads nothing.
+func (r *Runtime) slotHolders(ctx context.Context, issues []string) (map[slotKey]slotHolder, error) {
+	if len(issues) == 0 {
+		return map[slotKey]slotHolder{}, nil
+	}
+	claims, err := r.store.IssuesClaims(ctx, r.project, issues)
 	if err != nil {
 		return nil, err
 	}

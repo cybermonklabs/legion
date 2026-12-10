@@ -198,7 +198,7 @@ func (r *stepWaitRig) ranAs(t *testing.T, at int, agent claim.Token, entry recor
 		if err != nil || !ended {
 			return err
 		}
-		_, _, err = r.records.EndRun(ctx, tx, run.Ref)
+		_, _, err = r.records.EndRun(ctx, tx, run.Ref, "")
 		return err
 	}); err != nil {
 		t.Fatalf("start LEGION-1's step %d: %v", at, err)

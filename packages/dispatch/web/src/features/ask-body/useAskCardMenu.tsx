@@ -1,7 +1,6 @@
-import { type ReactNode, type RefObject, useContext, useEffect, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 
-import type { DeclineAskInput, WriteBounds } from "../../api/client";
-import type { Ask } from "../../api/types";
+import { useHeldThroughAnswer } from "../../components/held-press";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import { SplitButton, type SplitButtonItem } from "../../components/SplitButton";
 import { TIMING_ACTION } from "../../lib/timing-contract";
@@ -10,7 +9,7 @@ import type { AskCardActions } from "../inbox/ask-card-keys";
 import { DefinePopover, type SelectedWords, selectedWordsIn } from "../inbox/DefinePopover";
 import { askWaitingOnPerson } from "../inbox/list-row";
 import type { AskAnswerForm } from "../inbox/useAskAnswerForm";
-import { type AskHandOnWrite, AskHandOnWritesContext, useAskHandOn } from "../inbox/useAskHandOn";
+import { type AskHandOnWrite, useCardAskHandOn } from "../inbox/useAskHandOn";
 import { stepAsideFromSelection } from "../threads/SelectedWordsBar";
 import { ASK_FORM_WORDS, ASK_HAND_ON_WORDS, ASK_MENU_WORDS } from "./ask-body-words";
 import type { AskPalette, TextMarks } from "./ask-text";
@@ -51,7 +50,6 @@ export interface AskCardMenu {
 export function useAskCardMenu({
   answerFieldRef,
   assignee,
-  decline,
   form,
   formRef,
   marks,
@@ -65,8 +63,6 @@ export function useAskCardMenu({
   answerFieldRef: RefObject<MentionFieldHandle | null>;
   /** The assignee of the ask's own issue, whom the picker lists first. */
   assignee: string | null;
-  /** Decline to answer's write (`DeclineControl`). */
-  decline: (id: string, input: DeclineAskInput, bounds: WriteBounds) => Promise<Ask>;
   form: AskAnswerForm;
   /** The answer form, which the card's key sends. */
   formRef: RefObject<HTMLFormElement | null>;
@@ -82,13 +78,15 @@ export function useAskCardMenu({
   uploading: boolean;
 }): AskCardMenu {
   const {
+    answerOut,
     answerRefusal,
-    answerWriting,
     changing,
     clarification,
     clarificationRefusal,
+    completed,
     displayedAsk,
     isApproval,
+    questionBackOut,
     refusedWhileOut,
     refusing,
     setQuestionChoice,
@@ -100,17 +98,27 @@ export function useAskCardMenu({
   const [menuSelection, setMenuSelection] = useState<SelectedWords | null>(null);
   const [handOnOpen, setHandOnOpen] = useState(false);
   const [declineOpen, setDeclineOpen] = useState(false);
-  const [askingBack, setAskingBack] = useState(false);
+  // Whether the box asks a question back: the reader's own choice (`startAskBack`,
+  // `stopAskingBack`), and until they make one, whether a question back of the ask is out - a kept
+  // one's Retry, or the Inbox's question back of a card drawn before this one - so a card drawn
+  // for the ask again reads Ask back, and "Sending…", while it is.
+  const [askingBackChosen, setAskingBack] = useState<boolean | null>(null);
+  const askingBack = askingBackChosen ?? questionBackOut;
   const [definition, setDefinition] = useState<SelectedWords | null>(null);
   // The hand-on write of an open ask, which the menu's Hand this question to… makes. Inside an
   // Inbox it is the Inbox's write of the ask (`AskHandOnWritesContext`), as `AskHandOn`'s is: the
   // optimistic `waiting_on_person` takes the row out of the Inbox's own list as the write starts,
   // so the Inbox keeps the row where the reader saw it while the write is out, and the write and
-  // its refusal outlive this card. Outside an Inbox it is the card's own (`useAskHandOn`), which
-  // holds nothing, since no list there can drop the card.
-  const ownHandOn = useAskHandOn(displayedAsk);
-  const inboxHandOns = useContext(AskHandOnWritesContext);
-  const handOn = inboxHandOns === undefined ? ownHandOn : inboxHandOns.of(displayedAsk);
+  // its refusal outlive this card. Outside an Inbox it is the card's own, which holds nothing,
+  // since no list there can drop the card. Either way it carries a hand-on of the ask a reload
+  // kept, which the card's turn line says while the body draws it, which is while it draws no
+  // settled record (`useCardAskHandOn`).
+  const handOn = useCardAskHandOn(displayedAsk, completed === null);
+  // Every way the menu hands the question on is held while a hand-on of it is out, whichever
+  // surface pressed it, and through the commit after its answer (`useHeldThroughAnswer`), as
+  // `AskHandOn`'s list is: the item is refused, its key opens no picker and the picker hands it
+  // to nobody. So a second pick never goes out under a new key beside one still out.
+  const handOnHeld = useHeldThroughAnswer(handOn.pending);
   const isOpen = displayedAsk.state === "open";
   const declinable = isOpen && displayedAsk.kind === "question";
   const startAskBack = () => {
@@ -123,8 +131,8 @@ export function useAskCardMenu({
     return true;
   };
   useEffect(() => {
-    if (askingBack) answerFieldRef.current?.textarea()?.focus();
-  }, [askingBack, answerFieldRef]);
+    if (askingBackChosen === true) answerFieldRef.current?.textarea()?.focus();
+  }, [askingBackChosen, answerFieldRef]);
   useEffect(() => {
     if (clarification.isSuccess) setAskingBack(false);
   }, [clarification.isSuccess]);
@@ -181,7 +189,7 @@ export function useAskCardMenu({
           canDefine,
           decline: declinable ? () => setDeclineOpen(true) : undefined,
           define,
-          handOn: isOpen ? () => setHandOnOpen(true) : undefined,
+          handOn: isOpen && !handOnHeld ? () => setHandOnOpen(true) : undefined,
           hasSelection: () => wordsInCard() !== null,
           rewrite: isApproval || !isOpen ? undefined : rewriting.start,
           // An answer sent before a pasted picture lands would go without it, so the card's key
@@ -222,6 +230,7 @@ export function useAskCardMenu({
             hotkey: "a",
             id: "hand-on",
             label: ASK_MENU_WORDS.hand_on,
+            refused: handOnHeld ? ASK_MENU_WORDS.hand_on_refused : undefined,
             run: () => setHandOnOpen(true),
           },
         ],
@@ -246,16 +255,16 @@ export function useAskCardMenu({
         ],
       ];
   const actionLabel = askingBack ? ASK_FORM_WORDS.ask_back : ASK_FORM_WORDS.answer;
-  // Answer says "Answering…" only while the write itself is out, as the body's other sends do
-  // (`answerWriting`, `useAskAnswerForm`): an Inbox's hold of the answer before its write keeps
-  // the label standing.
+  // Answer says "Answering…" only while its write is out, as the body's other sends do
+  // (`answerOut`, `useAskAnswerForm`): an Inbox's hold of the answer before its write keeps the
+  // label standing.
   const actionBusy = askingBack
-    ? clarification.isPending
+    ? questionBackOut
       ? ASK_FORM_WORDS.sending
       : uploading
         ? ASK_FORM_WORDS.ask_back
         : undefined
-    : refusing && answerWriting
+    : refusing && answerOut
       ? ASK_FORM_WORDS.answering
       : uploading
         ? ASK_FORM_WORDS.answer
@@ -296,7 +305,6 @@ export function useAskCardMenu({
       {declinable ? (
         <DeclineControl
           ask={displayedAsk}
-          decline={decline}
           marks={marks}
           onDeclined={onDeclined}
           onOpenChange={setDeclineOpen}
@@ -310,7 +318,9 @@ export function useAskCardMenu({
           assignee={assignee}
           label={ASK_HAND_ON_WORDS.hand_to}
           onClose={() => setHandOnOpen(false)}
-          onPick={handOn.submit}
+          onPick={(login) => {
+            if (!handOnHeld) handOn.submit(login);
+          }}
           waitingOn={askWaitingOnPerson(displayedAsk) ?? ""}
         />
       ) : null}

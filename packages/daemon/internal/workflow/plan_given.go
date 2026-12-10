@@ -586,7 +586,7 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 func SentTask(held, task string, stored *record.StoredPlan) string {
 	if task == "" {
 		key := stored.Version.Issue
-		task, _ = stored.TaskOfBranch(key, claim.IssueBranch(key))
+		task, _ = stored.TaskOfBranch(record.Issue{Key: key}, "", claim.IssueBranch(key))
 	}
 	own, ok := stored.TaskOf(task)
 	if !ok {

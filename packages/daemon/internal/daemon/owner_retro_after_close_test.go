@@ -67,10 +67,10 @@ func newRetroOwnerRig(t *testing.T, child bool, quiet time.Time, state supervise
 	r.st = outboxTreeStore(t, r.pool, "LEGION-208")
 	retroStarted := quiet.Add(-time.Hour)
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.MarkRunStarted(ctx, tx, issue.Key, 1, issue.Tree, quiet.Add(-3*time.Hour)); err != nil {
+		if err := r.records.MarkRunStarted(ctx, tx, issue.Key, 1, issue.Tree, quiet.Add(-3*time.Hour), true); err != nil {
 			return err
 		}
-		if err := r.records.MarkRetroStarted(ctx, tx, issue.Key, 1, issue.Tree, retroStarted); err != nil {
+		if err := r.records.MarkRetroStarted(ctx, tx, issue.Key, 1, retroStarted); err != nil {
 			return err
 		}
 		run, found, err := r.records.LatestRun(ctx, tx, issue.Key, retroOwnerRetro.StepPlace())

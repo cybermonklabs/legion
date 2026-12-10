@@ -435,8 +435,8 @@ func (q queuedTokens) Token(ctx context.Context, role appauth.AppRole, owner str
 // request. It names nothing of the scenario.
 func queuedTask(member *sessionsMember, workspace string) string {
 	return fmt.Sprintf("Working copy: branch %s, directory %s.\nContinue %s. Issue: %s. Phase: %s. Task: %s. "+
-		"Steps: 1 implementer, 2 tester, 3 reviewer, 4 acceptance:owner then Legion's retro and merge. Handoff commit: %s. Pull request: #%d.",
-		claim.IssueBranch(member.key), workspace, member.title, member.key, phase.Merging, queuedTaskID, member.head, member.number)
+		"Steps: 1 implementer, 2 tester, 3 reviewer, 4 acceptance:owner then Legion's retro and merge. Handoff commit: %s. Pull request: %s#%d.",
+		claim.IssueBranch(member.key), workspace, member.title, member.key, phase.Merging, queuedTaskID, member.head, liveRepo, member.number)
 }
 
 // queuedLinkWorkspace makes the directory the daemon names in the working copy line of a task it

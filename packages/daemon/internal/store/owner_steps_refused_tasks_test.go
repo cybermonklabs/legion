@@ -288,10 +288,10 @@ func (r *refusedRig) openRetro(key string, agent claim.Token) {
 	r.t.Helper()
 	tree, started := r.treeOf(key), givenBase.Add(time.Hour)
 	r.write("retro of "+key, func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.MarkRunStarted(ctx, tx, key, 1, tree, started); err != nil {
+		if err := r.records.MarkRunStarted(ctx, tx, key, 1, tree, started, true); err != nil {
 			return err
 		}
-		if err := r.records.MarkRetroStarted(ctx, tx, key, 1, tree, started.Add(time.Minute)); err != nil {
+		if err := r.records.MarkRetroStarted(ctx, tx, key, 1, started.Add(time.Minute)); err != nil {
 			return err
 		}
 		if err := r.records.OpenRetroAfterClose(ctx, tx, key, 1, tree, started.Add(2*time.Minute), started.Add(time.Minute+workflow.RetroAfterCloseBound), agent, 0); err != nil {

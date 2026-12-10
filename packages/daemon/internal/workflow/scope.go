@@ -369,11 +369,12 @@ func pullRequestScopeIn(issue record.Issue, stored *record.StoredPlan, pr record
 }
 
 // pullRequestScopeOn is the scope of the task of stored, the plan of issue's run, which the caller
-// read and which is not nil, whose branch pr is on (record.StoredPlan.TaskOfBranch, the rule every
-// read of a pull request's task reads by, record.PullRequest.Task). False where no one task of
-// stored holds the branch (scopeOn).
+// read and which is not nil, whose branch pr is on in the issue's repository
+// (record.StoredPlan.TaskOfBranch, the rule every read of a pull request's task reads by,
+// record.PullRequest.Task). False where no one task of stored holds the branch, and for a pull
+// request of another repository (scopeOn).
 func pullRequestScopeOn(issue record.Issue, stored *record.StoredPlan, pr record.PullRequest) (TaskScope, bool) {
-	task, ok := stored.TaskOfBranch(issue.Key, pr.Branch)
+	task, ok := stored.TaskOfBranch(issue, pr.Repo, pr.Branch)
 	if !ok {
 		return TaskScope{}, false
 	}

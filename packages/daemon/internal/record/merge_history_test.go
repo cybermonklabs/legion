@@ -149,8 +149,9 @@ func TestTheMergeHistoryOfAnIssueWithTwoCheckRowsReadsTheNewestMergesCheck(t *te
 // ACME-2 keep their merged row: ACME-1's is another row of the evidence (PARTIAL, no known merge)
 // and ACME-2's its merge (ANSWERED). ACME-3 and ACME-4 are cleared to a new generation: the clear
 // saves ACME-4's merge as its snapshot and none of ACME-3's, whose clock alone stays (PARTIAL).
-// ACME-5 and ACME-6 open a later pull request on the merged branch, which replaces the row with no
-// clear: the replacement saves ACME-6's merge as its snapshot and none of ACME-5's.
+// ACME-5 and ACME-6 open a later pull request on the merged branch, which replaces no row
+// (dispatch://INFRA-5910 D1): ACME-6's merged row stays its merge (ANSWERED) with no snapshot,
+// and ACME-5's stacked merged row stays another row (PARTIAL).
 func TestAMergeIntoAnotherIssuesBranchIsNoMergeOfTheIssue(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -199,7 +200,7 @@ func TestAMergeIntoAnotherIssuesBranchIsNoMergeOfTheIssue(t *testing.T) {
 	}{
 		{"ACME-1", MergeHistoryPartial, 0}, {"ACME-2", MergeHistoryAnswered, 0},
 		{"ACME-3", MergeHistoryPartial, 0}, {"ACME-4", MergeHistoryAnswered, 14},
-		{"ACME-5", MergeHistoryPartial, 0}, {"ACME-6", MergeHistoryAnswered, 16},
+		{"ACME-5", MergeHistoryPartial, 0}, {"ACME-6", MergeHistoryAnswered, 0},
 	} {
 		history := histories[tc.key]
 		if history.Class != tc.class {
@@ -365,4 +366,35 @@ func TestARenameMovesAClearedClockToAnotherIssue(t *testing.T) {
 	if got, want := classes(), map[string]MergeHistoryClass{"LEGION-1": MergeHistoryPartial, "LEGION-2": MergeHistoryNone}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the classes after the rename = %v, want %v: the one clock left names LEGION-1", got, want)
 	}
+}
+
+// An issue with several pull requests — two on legion/<KEY> in its own repository and a third in
+// another repository — appears once in MergeHistoryRows and picks its own pull request on its
+// default branch.
+func TestMergeHistoryReturnsOneRowPerIssueWithMultiplePullRequests(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	issue := closedIssueFixture("ACME-10", 1)
+	issue.DefaultBranch = "main"
+	head, sha := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: "ACME-10", Repo: "acme/widgets", Number: 3955, Branch: "legion/ACME-10",
+			Base: "legion/ACME-10-ci-base", HeadSHA: head, State: PullRequestOpen}))
+		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: "ACME-10", Repo: "acme/widgets", Number: 3654, Branch: "legion/ACME-10",
+			Base: "main", HeadSHA: head, MergeSHA: sha, State: PullRequestMerged}))
+		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: "ACME-10", Repo: "acme/gadgets", Number: 7, Branch: "legion/ACME-10",
+			Base: "main", HeadSHA: head, State: PullRequestOpen}))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		rows, err := records.MergeHistoryRows(ctx, tx, "ACME", nil)
+		must(t, err)
+		if len(rows) != 1 {
+			t.Fatalf("MergeHistoryRows returned %d rows, want 1: %+v", len(rows), rows)
+		}
+		if rows[0].Class != MergeHistoryAnswered || rows[0].Evidence.PullRequest == nil || rows[0].Evidence.PullRequest.Number != 3654 {
+			t.Fatalf("MergeHistoryRows[0] = %+v, want ANSWERED with #3654", rows[0])
+		}
+	})
 }

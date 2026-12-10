@@ -1,3 +1,4 @@
+import { messageFor } from "@legion/envoy-client/errors"
 import type { LegionDaemonClient } from "@legion/pi-shared/daemon-client"
 import type { HandoffReporter } from "@legion/pi-shared/handoff-record"
 import {
@@ -11,6 +12,7 @@ import {
 } from "@legion/pi-shared/legion-phase-ops"
 import { z } from "zod"
 import pkg from "../package.json" with { type: "json" }
+import { markUpdateAnswered } from "./update-answered-marker"
 
 /** This plugin's own build, which `read_build` answers with: the manifest of the module this
  * process loaded, never a path read anywhere else. In a pod a Claude Code role installs no plugin
@@ -80,18 +82,44 @@ export async function executeLegionTool(
   )
 }
 
+/** What the host does once a `ready_for_update` answered (`answerLegionTool`). */
+export interface LegionToolHooks {
+  /** Holds the phase reminder back: the `Stop` of the turn the worker answered in blocks nothing
+   * (`updateAnswered`, `./legion-phase-hook`). */
+  readonly updateAnswered: () => void | Promise<void>
+  /** The session's Dispatch state directory (`sessionDirectory`,
+   * `@legion/envoy-client/dispatch-session-directory`) for the session id live now, where the
+   * update-answered marker goes (`./update-answered-marker`). A throw is reported, as a failed
+   * write is. */
+  readonly sessionStateDirectory: () => string
+  /** Reports a marker that could not be written, one line. */
+  readonly warn: (line: string) => void
+}
+
 /** Runs one call of the `legion` tool, as executeLegionTool does, and tells the host once a
  * `ready_for_update` it ran answered the pod's update message: the worker then waits for its
- * process to be replaced, so the `Stop` of the turn it answered in blocks nothing
- * (`updateAnswered`, `./legion-phase-hook`). A completion and a look's report tell the host
+ * process to be replaced, so the `Stop` of the turn it answered in blocks nothing, the phase
+ * reminder's (`hooks.updateAnswered`) nor the turn-end stale-ask check's, which the marker in the
+ * session's Dispatch state directory keeps quiet (`markUpdateAnswered`). A marker that could not
+ * be written is reported and costs the answer nothing: the worst it leaves is one reminder of old
+ * asks in a turn the pod's replacement ends. A completion and a look's report tell the host
  * nothing: the reminder asks the daemon what the claim owes. A refusal throws before any hook. */
 export async function answerLegionTool(
   runtime: LegionToolRuntime,
   args: Record<string, unknown>,
-  hooks: { readonly updateAnswered: () => void | Promise<void> },
+  hooks: LegionToolHooks,
   signal?: AbortSignal,
 ): Promise<unknown> {
   const answer = await executeLegionTool(runtime, args, signal)
-  if (args["op"] === "ready_for_update") await hooks.updateAnswered()
+  if (args["op"] === "ready_for_update") {
+    try {
+      markUpdateAnswered(hooks.sessionStateDirectory())
+    } catch (error) {
+      hooks.warn(
+        `legion: could not mark ready_for_update answered for the turn-end stale-ask check — ${messageFor(error)}`,
+      )
+    }
+    await hooks.updateAnswered()
+  }
   return answer
 }

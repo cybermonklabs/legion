@@ -375,6 +375,39 @@ func TestReviewRoundCapPostsOneMessageAndNoticeForTheThirdRound(t *testing.T) {
 	}
 }
 
+// A reviewer started on the tester's pass is told the tester's verdict as the tester's, never as a
+// bare "Handoff verdict" it could take for a field of its own completion, which the daemon refuses
+// from a reviewer (VERDICT_ROLE_FORBIDDEN), and the tester's handoff as the Dispatch record it reads
+// with `dispatch handoff-read`, at the version the daemon accepted and at the newest, with no
+// commit, since this completion of the tester's names none, and so no head standing over a later
+// version.
+func TestAReviewerIsToldTheTestersVerdictAsTheTesters(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: "LEGION-208", Project: "LEGION", Title: "root", Generation: 1, Status: "testing", Rank: "U"}, phase.Testing)
+	tester := wakeTokenOf(t, "LEGION-208", claim.RoleTester)
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester})
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head", Failing: []string{}})
+	applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil), intake.HandoffComplete{
+		Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester, Summary: "passed", Verdict: "pass", HandoffRecord: "test-handoff", HandoffVersion: 3,
+	})
+	task := startTask(t, pool, claim.RoleReviewer)
+	if !strings.HasPrefix(task, "Working copy: branch legion/LEGION-208.\nContinue root. Issue: LEGION-208. Phase: reviewing.") {
+		t.Fatalf("reviewer task %q does not open with the working copy it works in and then the phase it starts", task)
+	}
+	assertNamesTheHandoff(t, task, "LEGION-208", "test", 3)
+	if !strings.Contains(task, " Tester's verdict: pass.") {
+		t.Fatalf("reviewer task %q, want it to name the tester's verdict, pass, under the tester's label", task)
+	}
+	if strings.Contains(task, "Where a later version") {
+		t.Fatalf("reviewer task %q names a head standing over a later version, but the tester's completion named no commit", task)
+	}
+	if strings.Contains(task, "Handoff verdict") {
+		t.Fatalf("reviewer task %q still names the verdict as the handoff's", task)
+	}
+}
+
 // The architect learns what a phase produced from its phase-finished notice: the worker's own
 // summary, and beside it the verdict the tester gave. Neither stands in for the other; a notice
 // that carried the verdict in its summary told the architect "pass" and nothing the tester wrote.
@@ -979,7 +1012,7 @@ func TestABackwardMovesTaskNamesThePullRequestAndTheReason(t *testing.T) {
 		t.Fatalf("ApplyFact backward: %v", err)
 	}
 	task := startTask(t, pool, claim.RoleReviewer)
-	for _, want := range []string{"Phase: reviewing.", "Pull request: #42.", "Reason: " + reason + "."} {
+	for _, want := range []string{"Phase: reviewing.", "Pull request: sjawhar/legion#42.", "Reason: " + reason + "."} {
 		if !strings.Contains(task, want) {
 			t.Fatalf("task = %q, want it to carry %q", task, want)
 		}

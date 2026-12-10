@@ -29,14 +29,14 @@ import (
 // why: the message that tells role to stop writing the workspace while another role merges.
 func heldIn(role claim.Role, at phase.Phase, why record.ConflictWhy) record.MergeForwardMessage {
 	return record.MergeForwardMessage{Role: role, Step: record.MergeForwardHold, Head: conflictHead, Base: "main", Phase: at,
-		PullRequest: 42, Why: why}
+		Repo: "sjawhar/legion", PullRequest: 42, Why: why}
 }
 
 // withdrawnIn is the implementer's withdrawal of the merge forward of conflictHead onto main, told
 // while the issue stands at at, for why: the message that the merge is no longer its work.
 func withdrawnIn(at phase.Phase, why record.ConflictWhy) record.MergeForwardMessage {
 	return record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardWithdrawn, Head: conflictHead, Base: "main",
-		Phase: at, PullRequest: 42, Why: why}
+		Phase: at, Repo: "sjawhar/legion", PullRequest: 42, Why: why}
 }
 
 // queuedWithdrawalLeft is why the daemon's executor ends undelivered a queued withdrawal to role of
@@ -47,7 +47,8 @@ func queuedWithdrawalLeft(t *testing.T, pool *pgxpool.Pool, d plan.Deployment, k
 	var left string
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		var err error
-		_, _, left, err = MergeForwardAt(t.Context(), record.NewStore(), tx, d, key, 42, role, record.MergeForwardWithdrawn, conflictHead)
+		_, _, left, err = MergeForwardAt(t.Context(), record.NewStore(), tx, d, key, record.MergeForwardMessage{Role: role, Step: record.MergeForwardWithdrawn,
+			Head: conflictHead, Repo: "sjawhar/legion", PullRequest: 42})
 		return err
 	})
 	return left
@@ -57,7 +58,7 @@ func queuedWithdrawalLeft(t *testing.T, pool *pgxpool.Pool, d plan.Deployment, k
 // the merge comes next.
 func mergerAsked() record.MergeForwardMessage {
 	return record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardAsk, Head: conflictHead, Base: "main",
-		Phase: phase.Merging, PullRequest: 42, Why: record.ConflictMergeNext}
+		Phase: phase.Merging, Repo: "sjawhar/legion", PullRequest: 42, Why: record.ConflictMergeNext}
 }
 
 // approvesConflictHead is the reviewer's approval of conflictHead, a minute before the first read

@@ -49,7 +49,7 @@ func childStandsAt(t *testing.T, at phase.Phase, place int, types map[string]str
 		if old, found, err := records.LatestRun(ctx, tx, "LEGION-209", record.ReportedPlace(place).StepPlace("a")); err != nil {
 			return err
 		} else if found && old.Mark == record.RunOpen {
-			if _, _, err := records.EndRun(ctx, tx, old.Ref); err != nil {
+			if _, _, err := records.EndRun(ctx, tx, old.Ref, ""); err != nil {
 				return err
 			}
 		}

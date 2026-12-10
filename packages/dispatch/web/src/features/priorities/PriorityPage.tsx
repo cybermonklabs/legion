@@ -1,8 +1,8 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useMemo, useState } from "react";
+import { memo, type ReactNode, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { advancesIssuesQuery, prioritiesQuery } from "../../api/queries";
+import { prioritiesQuery } from "../../api/queries";
 import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -11,13 +11,19 @@ import { issueProject } from "../../lib/issue-key";
 import { addressPath, copyAddress } from "../../lib/page-address";
 import { card, linkHoverText, linkText, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { IssuesTable } from "../project/IssuesTable";
+import { type AdvancesListing, useListingRead } from "../project/issues-table-data";
 import { selectIssues } from "../project/issues-table-model";
 import { buildProjectPath } from "../refs/page-routes";
 import { useKeymapScope } from "../shell/keymap";
 import { FIELD_CHIP, HEADING_BOX, InPlaceField } from "./InPlaceField";
 import { PriorityDescription } from "./PriorityDescription";
 import { PriorityMargin } from "./PriorityMargin";
-import { buildPriorityItems, ownerOf, type PriorityItem } from "./priorities-model";
+import {
+  buildPriorityItems,
+  ownerOf,
+  type PriorityItem,
+  usePriorityTitles,
+} from "./priorities-model";
 import { PRIORITIES_PATH } from "./priority-routes";
 import { textWriteLabel, usePriorityWrites } from "./priority-writes";
 
@@ -93,30 +99,43 @@ export function PriorityPage(): ReactNode {
 /** The page of the priority `id`: its read, and the priority drawn once the read holds it. */
 function PriorityView({ id }: { id: string }): ReactNode {
   const priorities = useQuery(prioritiesQuery());
-  const work = useQuery({ ...advancesIssuesQuery({ advances: id }, true), enabled: id !== "" });
+  // The work under the priority, which its table lists: the table's open read and this one are
+  // one read (`useListingRead`), so the page sends its first page and its whole read once.
+  const listing = useMemo<AdvancesListing>(() => ({ advances: id }), [id]);
+  const work = useListingRead(listing, true, id !== "");
   // The keys every table is walked with (`j`, `k`, `x`, `o`, Enter), which a table registers
   // in the `project` scope: the work table is the one table this page draws, so they are its.
   useKeymapScope("project");
   // The way out of this scope, in the issue table's own shape: the issues advancing this
   // priority, project by project, each as that project's table narrowed to them. The chip the
   // address raises there names this priority and gives the whole table back when it is removed.
-  // Grouped once a read, not once a keystroke in the fields above.
+  // Grouped once a read, not once a keystroke in the fields above, and only once the whole read
+  // is in, since each link names every key of its project.
+  const workRows = work.allIn ? work.data : undefined;
   const byProject = useMemo(() => {
     const grouped = new Map<string, string[]>();
-    for (const issue of work.data ?? []) {
+    for (const issue of workRows ?? []) {
       const project = issueProject(issue.key);
       const keys = grouped.get(project);
       if (keys === undefined) grouped.set(project, [issue.key]);
       else keys.push(issue.key);
     }
     return grouped;
-  }, [work.data]);
+  }, [workRows]);
   // Each priority's title by its id, which the work table's Advances column names every priority
-  // a row advances by. Built once a read, so the table's columns are not rebuilt every render.
-  const titles = useMemo(
-    () => new Map((priorities.data?.priorities ?? []).map((row) => [row.id, row.title])),
-    [priorities.data]
-  );
+  // a row advances by.
+  const titles = usePriorityTitles(priorities.data?.priorities);
+  // The priority and every owner the priorities name, which the owner's field offers, built once
+  // a read too: the work's first page and its whole read each draw this view again as they land,
+  // and the priority as it is shown (`PriorityShown`) draws again only when what it is handed
+  // changes.
+  const { item, owners } = useMemo(() => {
+    const items = buildPriorityItems(priorities.data?.priorities ?? []);
+    return {
+      item: items.find((candidate) => candidate.priority.id === id),
+      owners: [...new Set(items.map(ownerOf))].sort((a, b) => a.localeCompare(b)),
+    };
+  }, [priorities.data, id]);
 
   if (priorities.isPending) return <LoadingSkeleton label="Loading the priority" />;
   if (priorities.isError)
@@ -128,8 +147,6 @@ function PriorityView({ id }: { id: string }): ReactNode {
         retrying={priorities.isFetching}
       />
     );
-  const items = buildPriorityItems(priorities.data.priorities ?? []);
-  const item = items.find((candidate) => candidate.priority.id === id);
   if (item === undefined)
     return (
       <EmptyState
@@ -138,8 +155,15 @@ function PriorityView({ id }: { id: string }): ReactNode {
         message="No priority of that id is written."
       />
     );
-  const owners = [...new Set(items.map(ownerOf))].sort((a, b) => a.localeCompare(b));
-  return <PriorityShown byProject={byProject} item={item} owners={owners} titles={titles} />;
+  return (
+    <PriorityShown
+      byProject={byProject}
+      item={item}
+      listing={listing}
+      owners={owners}
+      titles={titles}
+    />
+  );
 }
 
 /**
@@ -151,15 +175,18 @@ function PriorityView({ id }: { id: string }): ReactNode {
  * reader's text offered to copy there, rather than a page that offers it nowhere. The read going
  * from under it takes this part off the page, which hands what it claimed back to the line.
  */
-function PriorityShown({
+const PriorityShown = memo(function PriorityShown({
   byProject,
   item,
+  listing,
   owners,
   titles,
 }: {
   /** The keys of the work advancing the priority, by project. */
   byProject: ReadonlyMap<string, readonly string[]>;
   item: PriorityItem;
+  /** The work under the priority, which its table lists. */
+  listing: AdvancesListing;
   /** Every owner the priorities name, which the owner's field offers. */
   owners: readonly string[];
   titles: ReadonlyMap<string, string>;
@@ -290,7 +317,7 @@ function PriorityShown({
           )}
           <IssuesTable
             layout={WORK_LAYOUT}
-            listing={{ advances: id }}
+            listing={listing}
             priorityTitles={titles}
             stateKey={WORK_PREFIX}
           />
@@ -299,4 +326,4 @@ function PriorityShown({
       <PriorityMargin id={id} />
     </div>
   );
-}
+});

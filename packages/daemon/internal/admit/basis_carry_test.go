@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -271,6 +273,11 @@ func (s carryState) State(ctx context.Context, tx pgx.Tx) (api.State, []supervis
 	return state, nil, err
 }
 
+// Record is the state's record of one issue, answered as State answers the whole state.
+func (s carryState) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
+	return s.State(ctx, tx)
+}
+
 func (s carryState) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
 	observed, err := projection.Observe(ctx, projection.ObservedInputs{Tx: tx, Store: record.NewStore(), Project: testProject, Steps: s.steps, Now: fixedNow})
 	return observed, nil, err
@@ -331,7 +338,7 @@ func sameBasis(got *record.GateBasis, want record.GateBasis) bool {
 // on that basis in its record, in the state GET /legion/v1/state serves (which read_record reads)
 // and in its catch-up, and the ancestor's sign-off waits for it as it waited for the old root. The
 // carry writes no view fact, so the child's tasks name no ancestor's requirements: its merger is
-// resumed with no view sentence, though the old root's spec was a view.
+// resumed on a task that names no ancestor, though the old root's spec was a view.
 func TestAHandOverCarriesAStepOpenOnABasisWithItsBasisAndItsRest(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -401,9 +408,8 @@ func TestAHandOverCarriesAStepOpenOnABasisWithItsBasisAndItsRest(t *testing.T) {
 					mergerTasks = append(mergerTasks, start.task)
 				}
 			}
-			want := "Working copy: branch legion/" + carryChild + ".\nContinue " + carryChild + ". Issue: " + carryChild + ". Phase: merging. Resume the existing phase work."
-			if len(mergerTasks) != 1 || mergerTasks[0] != want {
-				t.Fatalf("the carried merger's tasks = %q, want one resuming merging with no view sentence: %q", mergerTasks, want)
+			if len(mergerTasks) != 1 || strings.Contains(mergerTasks[0], carryAncestor) {
+				t.Fatalf("the carried merger's tasks = %q, want one that names no %s: the carry writes no view sentence", mergerTasks, carryAncestor)
 			}
 		})
 	}

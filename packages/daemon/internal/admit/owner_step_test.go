@@ -55,7 +55,7 @@ func standAtOwnersStep(t *testing.T, pool *pgxpool.Pool, key string) {
 		if err != nil || !found || run.Mark != record.RunOpen {
 			t.Fatalf("the seeded run of %s's step 1 = %+v (found %t, %v), want it open", key, run, found, err)
 		}
-		if _, _, err := records.EndRun(t.Context(), tx, run.Ref); err != nil {
+		if _, _, err := records.EndRun(t.Context(), tx, run.Ref, ""); err != nil {
 			t.Fatal(err)
 		}
 	})

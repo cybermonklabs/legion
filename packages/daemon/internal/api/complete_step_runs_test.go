@@ -77,7 +77,7 @@ func testOwnerRunIdentities(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				if _, _, err := records.EndRun(ctx, tx, old.Ref); err != nil {
+				if _, _, err := records.EndRun(ctx, tx, old.Ref, ""); err != nil {
 					return err
 				}
 				if err := records.StopTask(ctx, tx, old.Ref.Task(), "replaced by task b"); err != nil {

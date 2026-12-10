@@ -74,7 +74,7 @@ func TestTheWalkJudgesAKeyedStartOfARoleOfThePlanByItsSlotAlone(t *testing.T) {
 			if got := waiting[issue.Key]; len(got) != 1 || got[0].Role != "prober" || got[0].Slot != slot {
 				t.Fatalf("the starts that wait for the pod = %v, want the one start of prober in the slot %s", got, slot)
 			}
-			claims, err := sup.Claims(ctx)
+			claims, err := sup.EveryClaimOfProject(ctx)
 			if err != nil {
 				t.Fatalf("read the claims: %v", err)
 			}

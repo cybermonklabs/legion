@@ -3850,8 +3850,9 @@ test("a check reads one state whatever order the read sends its results in", () 
 
 // The latest evidence at the check's basis decides, and a newer result at another
 // commit says nothing about the basis. A check passed at its basis and then failed there is
-// Failed, though the server still counts the older pass as standing (`pass_stands` is yes) and
-// a newer fail at another commit is the newest result of all.
+// Failed, though a newer fail at another commit is the newest result of all. The server does not
+// send `pass_stands` yes for these results. This test supplies yes to show that the page reads
+// the fail at the basis whatever `pass_stands` says.
 test("a pass and then a fail at the basis read Failed under a newer fail elsewhere", () => {
   const results = [
     recorded("result-elsewhere", "Fix the fault and it passes.", {
