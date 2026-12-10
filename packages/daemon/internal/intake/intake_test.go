@@ -775,11 +775,11 @@ func TestAPullRequestEventFromATasksBranchIsAFactOfItsIssue(t *testing.T) {
 			if !ok {
 				t.Fatalf("%s from the task's branch %s decoded %#v, want a %s", tc.file, branch, got.Fact, tc.fact)
 			}
-			if decoded != branch {
-				t.Fatalf("%s from the task's branch %s decoded a %s on %q, want %q exactly: the pull request would be recorded for another task's branch", tc.file, branch, tc.fact, decoded, branch)
-			}
 			if issue, isIssueBranch := claim.BranchIssue(decoded); issue != "LEGION-208" || !isIssueBranch {
 				t.Fatalf("the %s from %s names the issue %q, %t (claim.BranchIssue of %q), want LEGION-208, true", tc.fact, branch, issue, isIssueBranch, decoded)
+			}
+			if decoded != branch {
+				t.Fatalf("%s from the task's branch %s decoded a %s on %q, want %q exactly: the pull request would be recorded for another task's branch", tc.file, branch, tc.fact, decoded, branch)
 			}
 		}
 	}
