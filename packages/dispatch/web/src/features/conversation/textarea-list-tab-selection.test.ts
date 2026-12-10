@@ -39,10 +39,12 @@ test("a selection's moves past maxLength are refused whole", () => {
 });
 
 // Shift+Tab adopts the lifted item's later siblings. A first adopted item with nothing after its
-// marker, or with only the markers of empty items in it, needs a blank line after a paragraph, or
-// CommonMark loses it. A task's box is words to CommonMark, and an existing blank or a sublist
-// already keeps the item separate. Both paths keep the same words selected and map offsets after
-// the blank.
+// marker, or with a marker after its own that cannot interrupt a paragraph, an empty item's or one
+// numbered other than 1, with words after it or none, needs a blank line after a paragraph, or
+// CommonMark loses it or its sublist: it reads that marker as the item's words. A task's box is
+// words to CommonMark, as is a marker that can interrupt a paragraph, and an existing blank or a
+// sublist already keeps the item separate. Both paths keep the same words selected and map
+// offsets after the blank.
 for (const [before, after, items] of [
   [
     "- Parent\n  - First\n  - \n  - Tail",
@@ -145,6 +147,28 @@ for (const [before, after, items] of [
       ["First", null],
       ["", "First"],
       ["[ ]", ""],
+      ["Tail", "First"],
+    ],
+  ],
+  [
+    "- Parent\n  - First\n  - 2. x\n  - Tail",
+    "- Parent\n- First\n\n  - 2. x\n  - Tail",
+    [
+      ["Parent", null],
+      ["First", null],
+      ["", "First"],
+      ["x", ""],
+      ["Tail", "First"],
+    ],
+  ],
+  [
+    "- Parent\n  - First\n  - 1. x\n  - Tail",
+    "- Parent\n- First\n  - 1. x\n  - Tail",
+    [
+      ["Parent", null],
+      ["First", null],
+      ["", "First"],
+      ["x", ""],
       ["Tail", "First"],
     ],
   ],
@@ -996,6 +1020,38 @@ for (const { text, first, last, presses } of [
       expect(moved.slice(from, to)).toEndWith(last);
       before = moved;
     }
+  });
+}
+
+// Tab over numbered items under an item with no numbered sublist opens one at 1. An empty item
+// there cannot interrupt the item's paragraph and becomes more of its words, so the next item
+// opens the list at 1 too; an item whose words open with a bullet, `1. - `, can interrupt it and
+// opens the list, so the next item joins it and keeps its number.
+for (const [before, after, items] of [
+  [
+    "1. Alpha\n2. - \n3. Charlie",
+    "1. Alpha\n   1. - \n   3. Charlie",
+    [
+      ["Alpha", null, 1, null],
+      ["-", "Alpha", 2, null],
+      ["Charlie", "Alpha", 2, null],
+    ],
+  ],
+  [
+    "1. Alpha\n2. \n3. Charlie",
+    "1. Alpha\n   1. \n   1. Charlie",
+    [
+      ["Alpha\n1.", null, 1, null],
+      ["Charlie", "Alpha\n1.", 2, null],
+    ],
+  ],
+] as const) {
+  test(`Tab over numbered items opens their list where the first can interrupt the paragraph: ${JSON.stringify(before)}`, () => {
+    const edit = listSelectionTabEdit(before, before.indexOf("2."), before.length, false);
+    if (edit === undefined) throw new Error("The key was not taken");
+    const moved = applyEdit(before, edit);
+    expect(moved).toBe(after);
+    expect(gfmItems(moved)).toEqual(items);
   });
 }
 

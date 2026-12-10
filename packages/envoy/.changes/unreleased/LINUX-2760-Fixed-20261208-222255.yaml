@@ -20,7 +20,9 @@ body: |-
   past the start of the second marker is in the inner item, and the newline key, Tab and
   Shift+Tab act on that item, an empty one included, as in a document. At the start of the words,
   or before them, the new item takes all the words, a task's box with them, and the item left
-  above is empty; where that leaves a line of three or more `-` or `*` markers, which Markdown
+  above is empty; where that line, its markers alone, comes straight after a paragraph, a blank
+  line goes before it, so the Markdown keeps the paragraph and the emptied items; where that
+  leaves a line of three or more `-` or `*` markers, which Markdown
   reads as a rule, the innermost list takes the other of `-` and `*`. On the empty last item of a
   sublist, the newline key moves the item out one level, as Shift+Tab does, an empty task as an
   unchecked task. On another empty item of a sublist, it removes the marker and leaves a line of
@@ -53,11 +55,12 @@ body: |-
   document.
   Tab keeps an item and the box's focus unchanged when nesting it would exceed the shared limit.
   When Shift+Tab puts later items under a moved item, and the first of them has nothing after its
-  marker and comes straight after the moved item's last paragraph, Dispatch writes a blank line
-  before it so the Markdown keeps that item. Shift+Tab on the inner item of a line of two markers,
-  such as Bravo in `- - Bravo`, also writes a blank line before that line, which keeps the parent's
-  marker alone, where it comes straight after a paragraph, so the Markdown keeps the paragraph and
-  the emptied item, where the bare marker made the paragraph a heading.
+  marker, or holds a list numbered past 1 on its line, and comes straight after the moved item's
+  last paragraph, Dispatch writes a blank line before it so the Markdown keeps that item.
+  Shift+Tab on the inner item of a line of markers, such as Bravo in `- - Bravo`, also writes a
+  blank line before that line, which keeps the markers before Bravo's, where it comes straight
+  after a paragraph, so the Markdown keeps the paragraph and the emptied items, where the bare
+  marker made the paragraph a heading.
   Shift+Tab in a writing box also keeps the blocks that follow a moved item in its parent item,
   such as another sublist or a paragraph, in the moved item, as a document does.
   Tab and Shift+Tab with the caret before a list item's words in a writing box, such as at the

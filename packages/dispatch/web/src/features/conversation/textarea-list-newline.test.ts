@@ -8,6 +8,7 @@ import {
   firstItem,
   gfmItems,
   itemWords,
+  type MarkdownNode,
   markdownItems,
 } from "../../__tests__/markdown-list-items";
 import { listNewlineEdit, listTypingEdit, textareaListNewline } from "./textarea-list-tab";
@@ -52,6 +53,19 @@ function firstItemBlocks(markdown: string, words?: string): readonly string[] {
   return blockWords(
     firstItem(tree, words === undefined ? undefined : (item) => itemWords(item) === words)
   );
+}
+
+/** The own words of each item of the first list CommonMark reads in `markdown` that holds an
+ *  item whose own words are `words`, in order, or none where no list holds one. */
+function listWords(markdown: string, words: string): readonly string[] {
+  const lists = (node: MarkdownNode): MarkdownNode[] => [
+    ...(node.type === "list" ? [node] : []),
+    ...(node.children ?? []).flatMap(lists),
+  ];
+  const list = lists(fromMarkdown(markdown)).find((node) =>
+    node.children?.some((item) => itemWords(item) === words)
+  );
+  return list?.children?.map(itemWords) ?? [];
 }
 
 // The newline key at the end of a list item's line starts the next item of the same list, with
@@ -2755,10 +2769,12 @@ for (const [before, after, caret, items] of [
 // item, an empty paragraph and the sublist, with the sublist on the marker's line. The sublist's
 // other lines move as far as its first marker, so an item of the sublist keeps its own sublist,
 // and a sublist that stood five columns or more past the new marker comes to its content column
-// rather than reading as code. Right after the key GFM reads the new item holding the sublist
-// (`items`). The caret ends before the inner marker, at the start of the new item's words, and
-// once `More` is typed there (`listTypingEdit`) More holds the sublist (`typed`). A task's new
-// item is the next table's.
+// rather than reading as code. Each later item of the sublist goes to that column too, as
+// Shift+Tab moves the items it adopts, wherever it was written, further left or right of the
+// first, so it stays in the sublist. Right after the key GFM reads the new item holding the
+// sublist (`items`). The caret ends before the inner marker, at the start of the new item's
+// words, and once `More` is typed there (`listTypingEdit`) More holds the sublist (`typed`). A
+// task's new item is the next table's.
 for (const [before, after, caret, items, typed] of [
   [
     "- Alpha\n- Zed\n\n  - \n- Charlie",
@@ -2969,54 +2985,147 @@ for (const [before, after, caret, items, typed] of [
       ["Charlie", null, 1, null],
     ],
   ],
+  [
+    "- Zed\n\n    2. Kid\n   3. Next\n- Charlie",
+    "- Zed\n- 2. Kid\n  3. Next\n- Charlie",
+    8,
+    [
+      ["Zed", null, 1, null],
+      ["", null, 1, null],
+      ["Kid", "", 2, null],
+      ["Next", "", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+    [
+      ["Zed", null, 1, null],
+      ["More", null, 1, null],
+      ["Kid", "More", 2, null],
+      ["Next", "More", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "9. Zed\n\n      2. Kid\n     3. Next\n10. Charlie",
+    "9. Zed\n10. 2. Kid\n    3. Next\n10. Charlie",
+    11,
+    [
+      ["Zed", null, 1, null],
+      ["", null, 1, null],
+      ["Kid", "", 2, null],
+      ["Next", "", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+    [
+      ["Zed", null, 1, null],
+      ["More", null, 1, null],
+      ["Kid", "More", 2, null],
+      ["Next", "More", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "-  Zed\n\n      2. Kid\n     3. Next\n- Charlie",
+    "-  Zed\n-  2. Kid\n   3. Next\n- Charlie",
+    10,
+    [
+      ["Zed", null, 1, null],
+      ["", null, 1, null],
+      ["Kid", "", 2, null],
+      ["Next", "", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+    [
+      ["Zed", null, 1, null],
+      ["More", null, 1, null],
+      ["Kid", "More", 2, null],
+      ["Next", "More", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
 ] as const) {
   test(`the newline key puts the first marker of a sublist after blank lines on the new item's line, when that item cannot interrupt a paragraph: ${JSON.stringify(before)}`, () => {
     expect(pressNewline(before, before.indexOf("Zed") + 3)).toEqual({ caret, text: after });
     expect(gfmItems(after)).toEqual(items);
-    const typing = listTypingEdit(after, caret, "More");
-    if (typing === undefined) throw new Error("The typing rule did not take the words");
-    const written = after.slice(0, typing.start) + typing.text + after.slice(typing.end);
-    expect(gfmItems(written)).toEqual(typed);
+    expect(listTypingEdit(after, caret, "More")).toBeDefined();
+    expect(gfmItems(typeMore(after, caret))).toEqual(typed);
   });
 }
 
 // The blocks an item holds after such a sublist, at its content column, stay where they are, but
 // for the move a wider number gives the item's later lines, so they stay in the new item, after
 // the sublist, whatever column the sublist stood at: the inner marker stands at the new item's
-// content column, the item's own. Right after the key GFM reads the new item holding the sublist
-// and then Para, and once `More` is typed at the caret (`listTypingEdit`) More holds both.
-for (const [before, after, caret] of [
-  ["- Zed\n\n  - \n\n  Para\n- Charlie", "- Zed\n- - \n\n  Para\n- Charlie", 8],
-  ["- Zed\n\n    - \n\n  Para\n- Charlie", "- Zed\n- - \n\n  Para\n- Charlie", 8],
-  ["-  Zed\n\n      - \n\n   Para\n- Charlie", "-  Zed\n-  - \n\n   Para\n- Charlie", 10],
+// content column, the item's own. A lazy line of the sublist, more of its item's words, moves
+// as far as its blanks allow and stays more of them. Right after the key GFM reads the new item
+// holding the sublist, whose item's words are `inner`, and then Para, with Charlie in the same
+// list, and once `More` is typed at the caret (`listTypingEdit`) More holds both.
+for (const [before, after, caret, inner] of [
+  ["- Zed\n\n  - \n\n  Para\n- Charlie", "- Zed\n- - \n\n  Para\n- Charlie", 8, ""],
+  ["- Zed\n\n    - \n\n  Para\n- Charlie", "- Zed\n- - \n\n  Para\n- Charlie", 8, ""],
+  ["-  Zed\n\n      - \n\n   Para\n- Charlie", "-  Zed\n-  - \n\n   Para\n- Charlie", 10, ""],
   [
     "> - Zed\n>\n>     - \n>\n>   Para\n> - Charlie",
     "> - Zed\n> - - \n>\n>   Para\n> - Charlie",
     12,
+    "",
   ],
-  ["9. Zed\n\n     - \n\n   Para\n10. Charlie", "9. Zed\n10. - \n\n    Para\n10. Charlie", 11],
+  ["9. Zed\n\n     - \n\n   Para\n10. Charlie", "9. Zed\n10. - \n\n    Para\n10. Charlie", 11, ""],
+  [
+    "- Zed\n\n    2. Kid\nlazy\n\n  Para\n- Charlie",
+    "- Zed\n- 2. Kid\nlazy\n\n  Para\n- Charlie",
+    8,
+    "Kid\nlazy",
+  ],
+  [
+    "> - Zed\n>\n>     2. Kid\nlazy\n>\n>   Para\n> - Charlie",
+    "> - Zed\n> - 2. Kid\nlazy\n>\n>   Para\n> - Charlie",
+    12,
+    "Kid\nlazy",
+  ],
 ] as const) {
   test(`the newline key keeps the blocks after a sublist it puts on the new item's line in the new item: ${JSON.stringify(before)}`, () => {
     expect(pressNewline(before, before.indexOf("Zed") + 3)).toEqual({ caret, text: after });
     expect(gfmItems(after)).toEqual([
       ["Zed", null, 1, null],
       ["", null, 1, null],
-      ["", "", 2, null],
+      [inner, "", 2, null],
       ["Charlie", null, 1, null],
     ]);
     expect(firstItemBlocks(after, "")).toEqual(["list", "Para"]);
-    const typing = listTypingEdit(after, caret, "More");
-    if (typing === undefined) throw new Error("The typing rule did not take the words");
-    const written = after.slice(0, typing.start) + typing.text + after.slice(typing.end);
-    expect(gfmItems(written)).toEqual([
+    expect(listWords(after, "Charlie")).toEqual(["Zed", "", "Charlie"]);
+    expect(listTypingEdit(after, caret, "More")).toBeDefined();
+    const typed = typeMore(after, caret);
+    expect(gfmItems(typed)).toEqual([
       ["Zed", null, 1, null],
       ["More", null, 1, null],
-      ["", "More", 2, null],
+      [inner, "More", 2, null],
       ["Charlie", null, 1, null],
     ]);
-    expect(firstItemBlocks(written, "More")).toEqual(["More", "list", "Para"]);
+    expect(firstItemBlocks(typed, "More")).toEqual(["More", "list", "Para"]);
+    expect(listWords(typed, "Charlie")).toEqual(["Zed", "More", "Charlie"]);
   });
 }
+
+// A line can look like a sublist's first marker after blank lines without being one, as in code
+// the item opens with. CommonMark reads no list there, so the newline key at the end of the
+// item's line puts the new marker line right after it, with nothing joined and nothing else
+// changed, and the words typed there are the browser's own.
+test("the newline key joins no marker that stands in code", () => {
+  const before = "- ```\n\n  - \n  ```\n- Charlie";
+  const after = "- ```\n- \n\n  - \n  ```\n- Charlie";
+  expect(pressNewline(before, 5)).toEqual({ caret: 8, text: after });
+  expect(gfmItems(after)).toEqual([
+    ["", null, 1, null],
+    ["", null, 1, null],
+    ["", null, 1, null],
+  ]);
+  expect(listTypingEdit(after, 8, "More")).toBeUndefined();
+  expect(gfmItems(typeMore(after, 8))).toEqual([
+    ["", null, 1, null],
+    ["More", null, 1, null],
+    ["", "More", 2, null],
+    ["Charlie", null, 1, null],
+  ]);
+});
 
 // After a task, the new item gets an empty box, which would make a sublist's marker after it on
 // its line words. So there the newline key at the end of the item's words puts the new marker

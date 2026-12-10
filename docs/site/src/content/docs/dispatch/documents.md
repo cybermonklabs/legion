@@ -71,8 +71,8 @@ A selection of only a marker moves that item as the caret there does.
 An item with no words counts when the selection reaches the place after its marker and task box, including from the start of its line.
 An item and its descendants move together.
 `Shift+Tab` also changes the indentation and numbers of later siblings to keep them as its children, and the indentation of the parent item's later blocks, such as another sublist or a paragraph, to keep them in the moved item.
-When the first of those children has nothing after its marker and its line comes straight after the moved item's last paragraph, Dispatch writes a blank line before it so the Markdown keeps that item.
-When the moved item's marker shared its line with its parent's, as Bravo's in `- - Bravo`, and that line, left with the parent's marker alone, comes straight after a paragraph, Dispatch writes a blank line before it too, so the Markdown keeps both the paragraph and the emptied parent item.
+When the first of those children has nothing after its marker, or has a marker after its own that cannot start a list there, such as the `2.` in `- 2. x`, and its line comes straight after the moved item's last paragraph, Dispatch writes a blank line before it so the Markdown keeps that item and its sublist.
+When the moved item's marker shared its line with its parent's, as Bravo's in `- - Bravo`, that line keeps the markers before Bravo's, with the parent's last, such as `- -` from `- - - Bravo`; where it comes straight after a paragraph, Dispatch writes a blank line before it too, so the Markdown keeps both the paragraph and the emptied parent item.
 Other lines stay unchanged.
 Dispatch uses the parent item's marker and following whitespace to set the Markdown indentation.
 A standard `- ` marker adds two spaces.
