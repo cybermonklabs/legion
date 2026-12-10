@@ -5,6 +5,8 @@ load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
 # worker-tar.test.ts, which is lint's (bun_test_worker_tar). Eight workers.
 # tar-pin-verdict.test.ts parses the worker image's Dockerfile;
 # claude-backend-choices.test.ts reads testnats.HubImage from nats.go.
+# unread-proc.test.ts uses sudo to make mount and PID namespaces, so the target stays outside the
+# sandbox.
 # dispatch-keyed-comment.test.ts imports envoy-client's route-answers.ts, which reads
 # packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
 # the committed entries, so the copy assembles it first (GEN_API).
@@ -25,7 +27,6 @@ bun_test(
         ["**"],
         exclude = ["**/*.test.ts"],
     ) + [
-        "//:go_work",
         "//:reads_scripts_e2e_lib",
         "//docs/site:reads_scripts_e2e_lib",
         "//packages/contracts:api_documents",

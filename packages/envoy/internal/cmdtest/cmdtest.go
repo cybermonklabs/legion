@@ -9,11 +9,13 @@
 package cmdtest
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,6 +25,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/procgroup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testgo"
@@ -244,9 +247,29 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 			name, args = nice, append([]string{"-n", "19", "go"}, args...)
 		}
 	}
-	cmd := exec.Command(name, args...)
+	ctx := context.Background()
+	if end, bounded := testwait.MainGiveUpAt(); bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, end)
+		defer cancel()
+	}
+	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir, cmd.Env = c.Dir, c.Env
-	if _, err := testgo.Output(cmd); err != nil {
+	procgroup.Prepare(cmd)
+	cmd.WaitDelay = testwait.CleanupShare
+	// A parent-death signal follows the thread that starts the child. Keep it until Wait
+	// returns, then end any compiler or linker left in the owned process group.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	_, err := testgo.Output(cmd)
+	// Output starts the child and waits for it on this goroutine: a set cmd.Process was waited for.
+	if cmd.Process != nil {
+		procgroup.KillLeft(cmd.Process.Pid)
+	}
+	if err != nil && ctx.Err() != nil {
+		err = fmt.Errorf("build canceled: %w", ctx.Err())
+	}
+	if err != nil {
 		return "", fmt.Sprintf("%v (go build in %s)", err, cmd.Dir)
 	}
 	return binary, ""
@@ -333,11 +356,14 @@ func (p *Process) WaitExit(t testing.TB, after string) {
 }
 
 // WaitForOutput waits through the shared wait for each of lines to appear in the process's
-// output, and fails the test at once when the process exits before one has.
+// output, and fails the test at once when the process exits before one has. That failure is
+// WaitForOutput's own, so it names the caller's line, as a helper's failure does: the read inside
+// the wait only notes the exit, since a t.Fatalf there would name this file instead.
 func (p *Process) WaitForOutput(t testing.TB, lines ...string) {
 	t.Helper()
 	for _, line := range lines {
-		testwait.Until(t, fmt.Sprintf("%s to log %q", p.name, line), func() (string, bool) {
+		exited := false
+		read := testwait.Until(t, fmt.Sprintf("%s to log %q", p.name, line), func() (string, bool) {
 			output := p.Output.String()
 			if strings.Contains(output, line) {
 				return "", true
@@ -348,11 +374,15 @@ func (p *Process) WaitForOutput(t testing.TB, lines ...string) {
 				if output = p.Output.String(); strings.Contains(output, line) {
 					return "", true
 				}
-				t.Fatalf("%s exited before it logged %q:\n%s", p.name, line, output)
+				exited = true
+				return output, true
 			default:
 			}
 			return output, false
 		})
+		if exited {
+			t.Fatalf("%s exited before it logged %q:\n%s", p.name, line, read)
+		}
 	}
 }
 

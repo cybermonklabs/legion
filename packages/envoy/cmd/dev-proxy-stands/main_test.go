@@ -39,20 +39,6 @@ func recordsOf(t *testing.T, url string) []proxyrulestest.Request {
 // the row ends.
 func startStands(t *testing.T, args ...string) report {
 	t.Helper()
-	cmd, done, _, out := launchStands(t, args...)
-	t.Cleanup(func() {
-		_ = cmd.Process.Signal(syscall.SIGTERM)
-		testwait.Receive(t, "the stands command to exit on SIGTERM", done)
-	})
-	return out
-}
-
-// launchStands starts the command with args and answers it, the channel its exit comes on, its
-// stderr and the report it printed, read through the shared wait. A cleanup kills it and waits
-// for it to be reaped; a caller that stops it with a signal registers that stop after this call,
-// so the stop runs before the kill.
-func launchStands(t *testing.T, args ...string) (*exec.Cmd, <-chan error, *strings.Builder, report) {
-	t.Helper()
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -88,7 +74,11 @@ func launchStands(t *testing.T, args ...string) (*exec.Cmd, <-chan error, *strin
 		testwait.Receive(t, "the stands command to be reaped once killed", reaped)
 		t.Fatalf("read the command's JSON: %v\n%s", decodeErr, stderr.String())
 	}
-	return cmd, done, stderr, out
+	t.Cleanup(func() {
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		testwait.Receive(t, "the stands command to exit on SIGTERM", done)
+	})
+	return out
 }
 
 // setTheAnswer posts one answer to a stand's answer route.
