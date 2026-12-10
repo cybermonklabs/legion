@@ -54,8 +54,9 @@ _WEB_DATA = _LANE_DATA + glob([
 # Job dispatch-ui (unit dispatch-ui/dispatch-ui): the web lane
 # (`bun run test:web web/src --path-ignore-patterns web/src/app-sign-out.test.tsx`), eight
 # workers in random order (bunfig.toml). Its web/src/features/refs/surface-lists.test.ts reads the
-# contract's stored texts out of packages/contracts/src/dispatch-api.generated.ts, which the
-# install's postinstall writes in CI, so the lane writes it in its copy first (GEN_API).
+# contract's stored texts out of packages/contracts/src/dispatch-api.generated.ts, which the root
+# postinstall writes; the install of bazel/bun/repositories.bzl runs no postinstall
+# (--ignore-scripts), so the lane writes it in its copy first (GEN_API).
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -127,7 +128,6 @@ bun_test(
         "//packages/envoy/internal/dispatch/githubapi:reads_dispatch",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies:reads_dispatch",
         "//packages/envoy/internal/dispatch/specgraph:reads_dispatch",
-        "//packages/envoy/internal/pgmigrate:reads_dispatch",
         "//packages/envoy/scripts:reads_dispatch",
         "//scripts/e2e/lib:reads_dispatch",
         # Biome's configuration with the .gitignore git reads, and pmdoc's generator's
@@ -243,6 +243,7 @@ filegroup(
         "//packages/envoy-client:srcs",
         "//packages/envoy/internal/dispatch/api:reads_dispatch",
         "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
+        "//packages/envoy/scripts:build-dispatch-build.sh",
         "//packages/envoy/scripts:lib/pg-url.sh",
         "//scripts/e2e/lib:held-port.py",
     ],
