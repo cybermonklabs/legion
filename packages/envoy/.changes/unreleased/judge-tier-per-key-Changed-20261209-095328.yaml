@@ -47,6 +47,12 @@ body: |-
   `broker:aggregate`, and its grant row's `decided_by` is the one actor of the keys the caller
   sees, or `broker:aggregate` where they differ.
 
+  Dispatch's grant-list route descriptions and broker client comment name the per-key owner view:
+  a per-key grant is also listed through a granted, unrevoked key whose approver is the person or
+  one of their groups. A shared key, whose approver is `anyone`, lists its per-key grant only to
+  the person whose session holds it; a full member may still revoke it by id under the revoke
+  route's own rule. This changes no route, field or behavior.
+
   A broker of an earlier release refuses a `tier=judge` key at load (`tier-tag-malformed`) and does
   not start with a profiles file that gives a profile `"tier": "judge"`, and its `agent-secrets`
   refuses `--tier judge`: move keys and profiles to judge tier only once every broker runs this

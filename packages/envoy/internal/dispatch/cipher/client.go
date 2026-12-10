@@ -234,8 +234,10 @@ func (c *Client) MachineLookup(ctx context.Context, body json.RawMessage, browse
 }
 
 // Grants lists the named person's live grants: each one, on any session, whose recorded approver
-// is the person or a group that lists them, and each one of a session that acts for them now,
-// automatic or approved.
+// is the person or a group that lists them, each per-key grant with a granted, unrevoked key whose
+// approver is the person or one of their groups, and each one of a session that acts for them now,
+// automatic or approved. A shared key, whose approver is anyone, lists its per-key grant only to
+// the person whose session holds it.
 func (c *Client) Grants(ctx context.Context, approver string) (json.RawMessage, error) {
 	query := url.Values{"approver": {approver}}
 	return c.do(ctx, http.MethodGet, "/v1/grants?"+query.Encode(), nil)

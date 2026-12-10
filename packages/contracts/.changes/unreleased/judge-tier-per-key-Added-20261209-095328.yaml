@@ -4,6 +4,10 @@ body: |-
   by key: `decision_mode` and `keys` (`KeyDecisionResp`, one key's own decision) on
   `CredentialPendingRow` and `RecordResponse`, and those two with `revoke_names` and `revoke_whole`
   on `ApproverGrantResp`.
+  The descriptions of `GET /api/v1/credential-grants` and `GET /api/v2/credential-grants` also name
+  the per-key grant listed through a granted, unrevoked key whose approver is the caller or one of
+  the caller's groups. A shared key, whose approver is `anyone`, lists its per-key grant only to
+  the person whose session holds it. Revocation by id keeps its own rule.
 time: 2026-12-09T09:53:28Z
 custom:
   Issue: judge-tier-per-key

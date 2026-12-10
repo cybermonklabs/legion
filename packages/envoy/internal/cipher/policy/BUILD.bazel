@@ -84,6 +84,7 @@ go_test(
         "rollbackguard_base_test.go",
         "scopes_digest_test.go",
         "stores_test.go",
+        "tag_refusals_test.go",
         "type_test.go",
         "value_test.go",
     ],
