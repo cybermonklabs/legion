@@ -161,9 +161,8 @@ Each item below names an observation, then what it judges; an item that names no
 — a hand-over or re-admission mid-control), or stale (more than 24 hours old) baseline before judging anything.
 
 `scripts/e2e/lib/multi-repo-acceptance.test.ts` checks that a failed Dispatch read never prints the bearer.
-`scripts/e2e/lib/multi-repo-negative.test.ts` pins the three `negative` observations.
 `scripts/e2e/lib/multi-repo-second-owner.test.ts` checks credential isolation and redacted evidence for `second-owner`.
-The three share `scripts/e2e/lib/multi-repo-acceptance-harness.ts`.
+Both share `scripts/e2e/lib/multi-repo-acceptance-harness.ts`.
 For `second-owner`, the fake `kubectl exec` runs `lib/as-role.py` locally against a fake, deterministic `/proc`-shaped tree built per test (`fakeProcTree` in `multi-repo-proc-tree.ts`, wired in through `MULTIREPO_PROC_ROOT` and the `MULTIREPO_TEST_SEAM` marker it requires):
 scanning the host's own `/proc` would pick a sibling session's process on a shared devbox.
 The image's `legion`, `gh` and gh directory are fakes laid out under `MULTIREPO_TRUSTED_ROOT` (same marker), and GitHub is a stub (`MULTIREPO_GITHUB_URL`, same marker) that answers the receive-pack advertisement request per repository and token.
