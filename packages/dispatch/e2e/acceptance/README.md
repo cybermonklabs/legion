@@ -756,16 +756,17 @@ their agents, on their own machine and on the public internet, work with ours th
 origins, and the gate both legs make before a real person from outside is named on an access
 list. The tailnet leg is the one command and runs on a developer box; it starts the public leg
 on a runner on the public internet. `e2e/acceptance/outside-agent-acceptance.md` says how to run
-them, what each row reads, and the controls. `cd packages/dispatch && bun test
-e2e/__tests__/outside-agent-acceptance.test.ts` checks that each leg prints `UNKNOWN`, never `PASS`,
-for a row whose target is absent, and that the tailnet leg holds its rows to their controls
-(T2, T3, T5, P7, the sweep, the workflow's inputs and the pins) against stand-ins of what it drives.
-This file and `e2e/__tests__/outside-agent-codex.test.ts` give every leg they run a `HOME` and a `TMPDIR` under the test file's scratch root.
-This includes the absent-target runs.
+them, what each row reads, and the controls.
+`cd packages/dispatch && bun test e2e/__tests__/outside-agent-acceptance.test.ts` runs six credential-protection cases against stand-ins.
+The credential-protection cases keep workflow inputs on stdin in private or internal repositories.
+They check revocation of the full member's agent token and helper login on the normal path, helper-login revocation on TERM, and failed-preparation cleanup.
+In the browser gate's owner-command run, invitation links stay out of `workflow-args` (argv).
+They stay out of stdout and stderr in all three browser runs: owner-command, already-listed address and the owner's browser session.
+The mixed grants case keeps its aggregation assertions and controls beside the no-probe assertions.
+When no grant has both no operator and no approver, the workflow gets no `grants_probe_id`: probing a grant that names either could revoke a person's credential.
+That file gives every leg it runs a `HOME` and a `TMPDIR` under its scratch root.
 `memoryRoot` selects that root: writable, executable tmpfs with enough free space, else `tmpdir()`.
-Each file's need starts from the peak that its scratch reached in a sampled whole-file run.
-Up to eight concurrent runs may share the host, so the need is eight times that peak.
-The file rounds that product up to a power-of-two number of MiB.
-The comment above each file's `memoryRoot` call gives its peak and its need.
+It checks free space without reserving it.
+The credential-protection file keeps a 32 MiB free-space threshold.
 The leg's `TMPDIR` is a `tmp` leaf under its `HOME`.
 It adds each listed character once, in this order, if the caller's `TMPDIR` contains it: space, `'`, `"`, `?`, `\`.
