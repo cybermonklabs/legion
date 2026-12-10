@@ -79,7 +79,7 @@ func TestAQueuedUpdateAskOfTheEarlierReleaseLosesItsMarkWith20261117200337(t *te
 			t.Errorf("the %s holds ask mark %v after the migration, want %s kept: no ask of its own round waits for it", role, at, marked)
 		}
 	}
-	claims, err := store.Claims(ctx)
+	claims, err := everyStoredClaim(ctx, store)
 	if err != nil {
 		t.Fatalf("read the claims with this release's claim read after the migration: %v", err)
 	}
