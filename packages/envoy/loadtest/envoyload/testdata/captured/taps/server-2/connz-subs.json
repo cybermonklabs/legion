@@ -1,0 +1,165 @@
+{
+  "server_id": "NCUKAD5Z6GBNEES2KBG6NQA4HLU6RPUA7PAWBVQCVH4KV6GLC4ZAHDM2",
+  "now": "2026-12-09T23:53:39.066767969Z",
+  "num_connections": 7,
+  "total": 7,
+  "offset": 0,
+  "limit": 1024,
+  "connections": [
+    {
+      "cid": 27,
+      "kind": "Client",
+      "type": "nats",
+      "ip": "127.0.0.1",
+      "port": 60728,
+      "start": "2026-12-09T23:45:18.592547833Z",
+      "last_activity": "2026-12-09T23:53:38.583802697Z",
+      "rtt": "213µs",
+      "uptime": "8m20s",
+      "idle": "0s",
+      "pending_bytes": 0,
+      "in_msgs": 0,
+      "out_msgs": 37,
+      "in_bytes": 0,
+      "out_bytes": 49437,
+      "subscriptions": 1,
+      "name": "capture-audit",
+      "subscriptions_list": [
+        "\u003e"
+      ]
+    },
+    {
+      "cid": 74,
+      "kind": "Client",
+      "type": "nats",
+      "ip": "127.0.0.1",
+      "port": 39134,
+      "start": "2026-12-09T23:53:36.535614329Z",
+      "last_activity": "2026-12-09T23:53:38.583603298Z",
+      "rtt": "68µs",
+      "uptime": "2s",
+      "idle": "0s",
+      "pending_bytes": 0,
+      "in_msgs": 0,
+      "out_msgs": 1,
+      "in_bytes": 0,
+      "out_bytes": 2,
+      "subscriptions": 1,
+      "name": "capture-observer",
+      "subscriptions_list": [
+        "$JS.API.\u003e"
+      ]
+    },
+    {
+      "cid": 75,
+      "kind": "Client",
+      "type": "nats",
+      "ip": "127.0.0.1",
+      "port": 39140,
+      "start": "2026-12-09T23:53:36.537193167Z",
+      "last_activity": "2026-12-09T23:53:38.583794685Z",
+      "rtt": "127µs",
+      "uptime": "2s",
+      "idle": "0s",
+      "pending_bytes": 0,
+      "in_msgs": 0,
+      "out_msgs": 1,
+      "in_bytes": 0,
+      "out_bytes": 1223,
+      "subscriptions": 1,
+      "name": "capture-observer",
+      "subscriptions_list": [
+        "_INBOX.capture.\u003e"
+      ]
+    },
+    {
+      "cid": 76,
+      "kind": "Client",
+      "type": "nats",
+      "ip": "127.0.0.1",
+      "port": 39152,
+      "start": "2026-12-09T23:53:36.538171835Z",
+      "last_activity": "2026-12-09T23:53:36.538267499Z",
+      "rtt": "129µs",
+      "uptime": "2s",
+      "idle": "2s",
+      "pending_bytes": 0,
+      "in_msgs": 0,
+      "out_msgs": 0,
+      "in_bytes": 0,
+      "out_bytes": 0,
+      "subscriptions": 1,
+      "name": "capture-observer",
+      "subscriptions_list": [
+        "$JS.EVENT.ADVISORY.CONSUMER.\u003e"
+      ]
+    },
+    {
+      "cid": 77,
+      "kind": "Client",
+      "type": "nats",
+      "ip": "127.0.0.1",
+      "port": 39168,
+      "start": "2026-12-09T23:53:36.538381319Z",
+      "last_activity": "2026-12-09T23:53:36.538490724Z",
+      "rtt": "130µs",
+      "uptime": "2s",
+      "idle": "2s",
+      "pending_bytes": 0,
+      "in_msgs": 0,
+      "out_msgs": 0,
+      "in_bytes": 0,
+      "out_bytes": 0,
+      "subscriptions": 1,
+      "name": "capture-observer",
+      "subscriptions_list": [
+        "$JS.ACK.\u003e"
+      ]
+    },
+    {
+      "cid": 78,
+      "kind": "Client",
+      "type": "nats",
+      "ip": "127.0.0.1",
+      "port": 39180,
+      "start": "2026-12-09T23:53:36.539899617Z",
+      "last_activity": "2026-12-09T23:53:36.540017944Z",
+      "rtt": "109µs",
+      "uptime": "2s",
+      "idle": "2s",
+      "pending_bytes": 0,
+      "in_msgs": 0,
+      "out_msgs": 0,
+      "in_bytes": 0,
+      "out_bytes": 0,
+      "subscriptions": 2,
+      "name": "capture-observer",
+      "subscriptions_list": [
+        "notifications.capture.\u003e",
+        "capture.stream"
+      ]
+    },
+    {
+      "cid": 79,
+      "kind": "Client",
+      "type": "nats",
+      "ip": "127.0.0.1",
+      "port": 39194,
+      "start": "2026-12-09T23:53:38.583306884Z",
+      "last_activity": "2026-12-09T23:53:38.583794685Z",
+      "rtt": "124µs",
+      "uptime": "0s",
+      "idle": "0s",
+      "pending_bytes": 0,
+      "in_msgs": 1,
+      "out_msgs": 1,
+      "in_bytes": 2,
+      "out_bytes": 1223,
+      "subscriptions": 1,
+      "name": "capture-accepted",
+      "subscriptions_list": [
+        "_INBOX.capture.capture_accepted"
+      ]
+    }
+  ]
+}

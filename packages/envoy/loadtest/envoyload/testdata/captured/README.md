@@ -72,6 +72,18 @@ Each fixture below is listed in `scrub-manifest.json` with its exact scrubbed SH
 | `storage/precondition-failed.{json,status}` | duplicate conditional `POST ...&ifGenerationMatch=0` (HTTP 412) |
 | `storage/missing-generation.{json,status}` | `GET /storage/v1/b/<bucket>/o/<object>?generation=1` (HTTP 404) |
 
+## Side B's raw captures (`taps/`)
+
+Side B's taps read these raw captures of the same clean capture run, not copies of side A's fixtures.
+They were scrubbed with the same command and rules; none of them held a private value.
+
+| Path | Capture command in `spike.sh` |
+| --- | --- |
+| `taps/server-<n>/commands.sh`, `commands.trace`, `commands.stdout` | each server's raw socket script, its `set -x` trace with a UTC time on each command, and its output: every command below, as it ran |
+| `taps/server-<n>/*.wire` | `spike/raw-request.py`, `spike/observe.py` and `spike/pull-ack.py` against server `<n>` as the users `capture-accepted`, `capture-denied` and `capture-observer`: the API success, JSON error, permission denial, direct get and consumer calls; the publish setup, purge, success, JSON error, denial and the two `HPUB`s with one `Nats-Msg-Id`; the accepted and denied NEXT; the inbox, API, ack, stream-subject and advisory copies; the pulls answered `+ACK`, `+TERM` and none past `max_deliver` |
+| `taps/server-<n>/connz-all.json`, `connz-all-final.json`, `connz-subs.json`, `observer-readiness.json` | `curl -sS http://127.0.0.1:<monitor>/connz?...` during and after the commands, and the observers' readiness before the first command |
+| `taps/logs/server-<n>.log` | `nats-server -c "$RUN/nats-<n>.conf" -l "$RUN/server-<n>.log"`: each server's own log, with the `Publish Violation` line of each denied publish and API request (nine over the three servers) |
+
 ## Scrubbed command
 
 ```sh

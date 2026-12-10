@@ -1,0 +1,5 @@
+INFO {"server_id":"NCV4W2574E2SRYQXNNOHHYID7OFYPI4NYZSK7BRG2ABGH5WROEQHHQUL","server_name":"nats-0","version":"2.15.3","proto":1,"git_commit":"2a9066e","go":"go1.27.4","host":"127.0.0.1","port":14220,"headers":true,"auth_required":true,"max_payload":1048576,"jetstream":true,"client_id":80,"client_ip":"127.0.0.1","cluster":"envoy-spike","connect_urls":["127.0.0.1:14220","127.0.0.1:14221","127.0.0.1:14222"],"api_lvl":5,"xkey":"XCDDWOU66RJUNNGPZQHBC5JIQIYLCCZXJRPWPFPRFRJYH2EHSFTAAE2L"} 
++OK
++OK
+-ERR 'Permissions Violation for Publish to "capture.stream"'
+PONG
