@@ -13597,10 +13597,10 @@ function documentTop(part: Locator): Promise<number> {
 // the page is left at 41, 60 and 94 px, each from its top: the page holds the place it was left
 // at, and the band holds its slim shape through 30 frames and 1 s, and the properties line under
 // the band stands where it stood under the whole band. At the page's end the band still stands
-// at the window's top, and a window widened while the band is slim keeps the room the band draws
+// at the window's top, and a window narrowed while the band is slim keeps the room the band draws
 // whole at the new width.
 // SLOW(>=2s): a long title seeded, then three places watched for 1 s each, the page's end and a
-// window widened under the slim band.
+// window narrowed under the slim band.
 test("row 82: at 1088 px the band holds one shape and the page holds still wherever the reader leaves it past 40 px", async ({
   page,
 }) => {
@@ -13672,23 +13672,23 @@ test("row 82: at 1088 px the band holds one shape and the page holds still where
     `${named}, at the page's end: the band stands at the window's top, at ${Math.round(stuck.y)} px`
   ).toBeLessThanOrEqual(1);
 
-  const wider = "the page widened to 1440 px under the slim band";
-  await at(page, 1440);
+  const narrower = "the page narrowed to 800 px under the slim band";
+  await at(page, 800);
   await settledScrollTop(page);
-  await expect(shape(true), `${wider}: the band stays slim`).toBeAttached();
+  await expect(shape(true), `${narrower}: the band stays slim`).toBeAttached();
   await nextFrames(page);
   const underSlim = await documentTop(properties);
   await leavePageAt(page, 0);
-  await expect(shape(false), `${wider}: the band is whole at the page's top`).toBeAttached();
+  await expect(shape(false), `${narrower}: the band is whole at the page's top`).toBeAttached();
   await nextFrames(page);
-  const wholeWider = await boxOf(band, `${wider}: the whole band`);
+  const wholeNarrower = await boxOf(band, `${narrower}: the whole band`);
   expect(
-    Math.abs(wholeWider.height - whole.height),
-    `${wider}: the whole band is ${Math.round(wholeWider.height)} px tall against ${Math.round(whole.height)} px at 1088 px`
+    Math.abs(wholeNarrower.height - whole.height),
+    `${narrower}: the whole band is ${Math.round(wholeNarrower.height)} px tall against ${Math.round(whole.height)} px at 1088 px`
   ).toBeGreaterThan(1);
   expect(
     Math.abs(underSlim - (await documentTop(properties))),
-    `${wider}: the properties line stood under the slim band where it stands under the whole band`
+    `${narrower}: the properties line stood under the slim band where it stands under the whole band`
   ).toBeLessThanOrEqual(1);
 });
 
