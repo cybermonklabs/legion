@@ -105,7 +105,12 @@ func TestReportKeepsCancellationCauseAndLogsIncompleteSessionCleanup(t *testing.
 	case row := <-done:
 		// The row keeps the report's own cause first and goes on with the error Run returned:
 		// the context's error joined with the incomplete session cleanup, which says more.
-		ran := <-tool.ran
+		var ran error
+		select {
+		case ran = <-tool.ran:
+		default:
+			t.Fatal("the tool's Run had not returned when the report's row did")
+		}
 		if !errors.Is(ran, context.Canceled) || !strings.Contains(ran.Error(), "session cleanup incomplete") {
 			t.Fatalf("Run returned %v, want the context's error joined with the incomplete cleanup", ran)
 		}

@@ -36,15 +36,14 @@ func dockerRun(ctx context.Context, dir string, args ...string) (output, error) 
 // removal request leaves a created container that never started.
 func dockerRunNamed(ctx context.Context, dir, name string, args ...string) (output, error) {
 	out, err := command(ctx, dir, nil, "docker", append([]string{"run", "--rm", "--name", name}, args...)...)
-	if ctx.Err() == nil {
+	if ctxErr := ctx.Err(); ctxErr == nil || !errors.Is(err, ctxErr) {
 		return out, err
 	}
 	cleanupErr := removeContainer(ctx, dir, name)
 	if cleanupErr != nil {
-		// The report deliberately replaces cancellation errors with its context's cause.
 		log.Printf("quality: Docker cancellation cleanup: %v", cleanupErr)
 	}
-	return output{}, errors.Join(ctx.Err(), err, cleanupErr)
+	return output{}, errors.Join(err, cleanupErr)
 }
 
 // removeContainer removes the container named name and its anonymous volumes, within
