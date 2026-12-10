@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -314,7 +315,7 @@ func orderOfTheFallbackCopy(t *testing.T) {
 	rig := newOrderRig(t, orderStart{route: "session:s1", refused: true})
 	rig.awaitFirstBackedOff(t)
 	_, release := rig.listener.stall("s1")
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	mention, comment := rig.postMention(t)
 
 	// The send is held, at the listener or before it, under the sender's live claim; a claim lease

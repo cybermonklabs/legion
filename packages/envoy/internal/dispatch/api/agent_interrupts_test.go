@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -302,7 +303,7 @@ func stopControlSubscription(t *testing.T, uri, seed string) *natsgo.Subscriptio
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(session.Close)
+	testcleanup.Add(t, session.Close)
 	control, err := session.SubscribeSync(contracts.AgentStreamControlSubject(interruptTestSession))
 	if err != nil {
 		t.Fatal(err)
@@ -335,7 +336,7 @@ func TestStopAndReplayReturnAtTheirDeadlinesWhileNATSIsLocked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(conn.Close)
+	testcleanup.Add(t, conn.Close)
 	relay := agentstream.NewNATS(conn)
 	type lockResult struct {
 		release func()

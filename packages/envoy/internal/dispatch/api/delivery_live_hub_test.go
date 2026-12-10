@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -58,7 +59,7 @@ type hubRig struct {
 	// closes it, as clocktest.Fake's changed is.
 	noted chan struct{}
 	// stop cancels and waits for the hub and relay started by hubOnStore.
-	// hubOnStore registers it with t.Cleanup.
+	// hubOnStore registers it with testcleanup.Add.
 	// It is nil for liveSocketRig.hubOnClock, whose registered server owns cleanup.
 	stop func()
 }
@@ -271,7 +272,7 @@ func hubOnStore(t *testing.T, handler http.Handler, database *store.Store, deps 
 		testwait.Returns(t, "the hub's goroutines (each generation's listener, intake, worker and feed subscribe) to return once its lifetime ended", rig.hub.wait)
 		testwait.Returns(t, "the relay's goroutines (each generation's listener and run) to return once its lifetime ended", rig.relay.wait)
 	}
-	t.Cleanup(rig.stop)
+	testcleanup.Add(t, rig.stop)
 	return rig
 }
 
@@ -1582,7 +1583,7 @@ func TestTheHubRecomputesAViewAgainAfterAnEventDuringItsRead(t *testing.T) {
 		}
 	})
 	// Registered after the rig's, so it runs first: a failed test never leaves the hub held.
-	t.Cleanup(releaseOnce)
+	testcleanup.Add(t, releaseOnce)
 	seedHubSettings(t, rig.database)
 	key := createHubIssue(t, rig.handler, map[string]any{"title": "Ship widgets"})
 	upsertPR(t, rig.database, prNaming(1, rig.clock.Now().Add(-3*time.Hour), key))
@@ -1652,7 +1653,7 @@ func TestASessionWriteDuringAViewsReadThatItsAnswerDoesNotShowRecomputesNothing(
 		}
 	})
 	// Registered after the rig's, so it runs first: a failed test never leaves the hub held.
-	t.Cleanup(releaseOnce)
+	testcleanup.Add(t, releaseOnce)
 	seedHubSettings(t, rig.database)
 	key := createHubIssue(t, rig.handler, map[string]any{"title": "Ship widgets"})
 	upsertPR(t, rig.database, prNaming(1, rig.clock.Now().Add(-3*time.Hour), key))
@@ -2023,7 +2024,7 @@ func TestAClosedFeedReloadsTheOpenP0sAndRecomputesEveryView(t *testing.T) {
 		}
 	})
 	// Registered after the rig's, so it runs first: a failed test never leaves the hub held.
-	t.Cleanup(releaseOnce)
+	testcleanup.Add(t, releaseOnce)
 	seedHubSettings(t, rig.database)
 	upsertPR(t, rig.database, hubPR(1, rig.clock.Now().Add(-3*time.Hour)))
 	raised := createHubIssue(t, rig.handler, map[string]any{"title": "Raised while unheard", "priority": 1})
@@ -2124,7 +2125,7 @@ func TestAHubActsOnAnEventOnlyOnceEveryLowerIDIsFinal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the lower id's transaction: %v", err)
 	}
-	t.Cleanup(func() { _ = open.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = open.Rollback(context.Background()) })
 	raise(open, first)
 	low, err := rig.deps.Events.Append(ctx, open, issueOwner(first).event("issue.updated", alice,
 		map[string]any{"key": first, "priority": 0, "status": "open"}))
@@ -2135,7 +2136,7 @@ func TestAHubActsOnAnEventOnlyOnceEveryLowerIDIsFinal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the higher id's transaction: %v", err)
 	}
-	t.Cleanup(func() { _ = committed.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = committed.Rollback(context.Background()) })
 	raise(committed, second)
 	high, err := rig.deps.Events.Append(ctx, committed, issueOwner(second).event("issue.updated", alice,
 		map[string]any{"key": second, "priority": 0, "status": "open"}))
@@ -2548,7 +2549,7 @@ func TestAGenerationEndingDuringTheFeedHandOverLeavesTheRelayNoSubscriber(t *tes
 	})
 	// After the rig's cleanup is registered, so it runs first and lets a held goroutine go before
 	// the rig's stop waits for it.
-	t.Cleanup(func() { close(stopped) })
+	testcleanup.Add(t, func() { close(stopped) })
 	seedHubSettings(t, rig.database)
 	for i := range handOverRounds {
 		r := &handOver{held: make(chan struct{}), readied: make(chan struct{}), release: make(chan struct{}), stopped: stopped}
@@ -2712,7 +2713,7 @@ func TestAnEventAnotherTaskCommittedReachesThisHub(t *testing.T) {
 	// Another task: its own broker and documents, on the same database.
 	other := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: rig.database, Events: other, Origins: testOrigins, Settle: 20 * time.Millisecond})
-	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documents) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	deps, err := NewDeps(DepsInput{
 		Store: rig.database, Identity: headerIdentity(rig.database), AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL: "https://dispatch.example", Docs: documents, Events: other,
@@ -2722,7 +2723,7 @@ func TestAnEventAnotherTaskCommittedReachesThisHub(t *testing.T) {
 	}
 	otherTask := http.NewServeMux()
 	background := Register(otherTask, t.Context(), deps)
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		testwait.Returns(t, "the other task's background work to return once the test's context ended", background.Wait)
 	})
 	patchHubIssue(t, otherTask, key, map[string]any{"title": "Ship the widgets"})
@@ -3678,7 +3679,7 @@ func TestOneRecomputeAtATime(t *testing.T) {
 		}
 	})
 	// Registered after the rig's, so it runs first: a failed test never leaves the hub held.
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	seedHubSettings(t, rig.database)
 	conn := newFakeLiveConn()
 	views := []DeliveryLiveView{
