@@ -59,6 +59,7 @@ import type {
 } from "../../api/types";
 import { pageFocusedRow } from "../../theme/classes";
 import { createEditor, type EditorHandle } from "../doc/editor";
+import { thePageLeftItThere } from "../doc/readers-place";
 import { theReaderIsScrolling } from "../doc/readers-scroll";
 import { compiledBlockSchema } from "../doc/schema";
 import { writePin } from "../issue/pin-write";
@@ -703,16 +704,21 @@ async function nextFrame(): Promise<void> {
 }
 
 /** Stands in for the browser's size observers, since happy-dom lays nothing out and observes no
- *  size: each observer still observing is held with what it observes, and `resized` calls by hand
- *  the ones observing `target`, or every one where it names none, as a change of size would.
+ *  size: `resized` calls the observers of `target`, or every one where it names none. `laidOut`
+ *  delivers only initial reports queued by new observations, even when no height changed.
  *  `restore` puts the real one back. */
 function sizesByHand(): {
+  readonly laidOut: () => Promise<void>;
   readonly resized: (target?: Element) => Promise<void>;
   readonly restore: () => void;
 } {
   const observing = new Map<
     object,
-    { readonly callback: ResizeObserverCallback; readonly targets: Set<Element> }
+    {
+      readonly callback: ResizeObserverCallback;
+      readonly initial: Set<Element>;
+      readonly targets: Set<Element>;
+    }
   >();
   const RealResizeObserver = globalThis.ResizeObserver;
   globalThis.ResizeObserver = class {
@@ -721,22 +727,39 @@ function sizesByHand(): {
       this.#callback = callback;
     }
     observe(target: Element) {
-      const held = observing.get(this) ?? { callback: this.#callback, targets: new Set() };
+      const held = observing.get(this) ?? {
+        callback: this.#callback,
+        initial: new Set(),
+        targets: new Set(),
+      };
+      if (!held.targets.has(target)) held.initial.add(target);
       held.targets.add(target);
       observing.set(this, held);
     }
     unobserve(target: Element) {
       observing.get(this)?.targets.delete(target);
+      observing.get(this)?.initial.delete(target);
     }
     disconnect() {
       observing.delete(this);
     }
   } as unknown as typeof ResizeObserver;
   return {
+    laidOut: () =>
+      act(async () => {
+        for (const [observer, { callback, initial }] of observing) {
+          if (initial.size === 0) continue;
+          initial.clear();
+          callback([], observer as ResizeObserver);
+        }
+      }),
     resized: (target) =>
       act(async () => {
-        for (const [observer, { callback, targets }] of observing) {
-          if (target === undefined || targets.has(target)) callback([], observer as ResizeObserver);
+        for (const [observer, { callback, initial, targets }] of observing) {
+          if (target === undefined || targets.has(target)) {
+            initial.clear();
+            callback([], observer as ResizeObserver);
+          }
         }
       }),
     restore: () => {
@@ -14569,6 +14592,8 @@ for (const [title, input, at, scrolledTo, stands] of [
           expect(focusedRow(view.container), "k did not move the focus up a row").toBe("two");
           // The scroll the key's focus made, which the browser tells in its next frame.
           await act(async () => document.dispatchEvent(new Event("scroll")));
+          // The new observation reports the focus's laid-out place before later rows grow.
+          await sizes.laidOut();
         } else {
           await act(async () => window.dispatchEvent(new Event("wheel")));
         }
@@ -14595,8 +14620,8 @@ for (const [title, input, at, scrolledTo, stands] of [
 
 // The browser's focus scroll can arrive before React moves the focused row's acts. The row
 // above then loses 52 px and the new row gains 52 px: its top moves from 350 to 298, but the
-// tree's height stays the same and tells no size observer. The keeper takes the committed place
-// after the new row's own placement, so a later growth below it does not restore the old top.
+// tree's height stays the same and causes no resize. The keeper's initial size report takes the
+// laid-out place, so a later growth below it does not restore the old top.
 // happy-dom lays nothing out: the boxes stand in for those heights, and a capturing focusin
 // listener sends the scroll before the tree's React focus handler commits its new focused row.
 test("a focus commit that moves the rows' acts without changing the tree's height resets the kept place before rows below grow", async () => {
@@ -14674,6 +14699,7 @@ test("a focus commit that moves the rows' acts without changing the tree's heigh
       15_412
     );
 
+    await sizes.laidOut();
     // Only the rows below grow: the target stays at document Y 12,570 and the tree's top is fixed.
     below = 2000;
     await sizes.resized(tree);
@@ -14702,6 +14728,237 @@ test("a focus commit that moves the rows' acts without changing the tree's heigh
       } else {
         Object.defineProperty(document.documentElement, "clientHeight", clientHeight);
       }
+    }
+  }
+});
+
+// A focus commit and its native scroll can both read the old, remembered height of a skipped row,
+// after that row's acts have already gone. The browser's next layout resolves it, with no net
+// change in the tree's height. Its initial size report must take that real place before a later
+// resize above or below is answered. A delayed scroll at the captured offset is still the focus
+// placement; a new reader input or an unrecorded move to a different offset is not.
+for (const [title, input, kept] of [
+  [
+    "a delayed native focus scroll keeps the laid-out row in place when rows above grow",
+    "none",
+    true,
+  ],
+  [
+    "a same-offset scroll notification after the laid-out place keeps the row in place when rows above grow",
+    "late",
+    true,
+  ],
+  [
+    "a modifier after a native focus scroll keeps the laid-out row in place when rows above grow",
+    "shift",
+    true,
+  ],
+  [
+    "a wheel after a native focus scroll stands the keeper down before the wheel's first scroll",
+    "wheel",
+    false,
+  ],
+  [
+    "a wheel before the first native focus-scroll notification keeps priority through layout and growth",
+    "early-wheel",
+    false,
+  ],
+  [
+    "PageDown after a native focus scroll stands the keeper down before its first scroll",
+    "page",
+    false,
+  ],
+  [
+    "an unrecorded scroll after a native focus scroll is never pulled back by row growth",
+    "scroll",
+    false,
+  ],
+] as const) {
+  test(title, async () => {
+    setViewport(1440);
+    let settled = false;
+    let aboveGrowth = 0;
+    let belowGrowth = 0;
+    const page = rowsStackedOnThePage({
+      heightOf: (row) => {
+        const acts = row.querySelector("[data-row-acts]") === null ? 0 : 52;
+        if (row.dataset.nodeId === "above") {
+          return 200 + (settled ? acts : 52) + aboveGrowth;
+        }
+        return row.dataset.nodeId === "target" ? 436 + acts : 200 + belowGrowth;
+      },
+    });
+    const sizes = sizesByHand();
+    const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+    const innerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
+    Object.defineProperty(window, "scrollY", { configurable: true, get: page.scrolledTo });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 900 });
+    const beforeCommit: number[] = [];
+    const nativeFocusScroll = (event: FocusEvent) => {
+      const row = event.target;
+      if (!(row instanceof HTMLElement) || row.dataset.nodeId !== "target") return;
+      // A native focus scroll changes the offset without the page recording its own move.
+      window.scrollBy(0, 202);
+      beforeCommit.push(row.getBoundingClientRect().top);
+    };
+    const view = renderTree(
+      issueOf([
+        addressedComment("above", "The first entry, whose acts are 52 px tall."),
+        addressedComment("target", "The entry the key moves to."),
+        addressedComment("below", "The rows below the reader."),
+      ])
+    );
+    let frames: HeldFrames | undefined;
+    try {
+      await waitFor(() => expect(focusedRow(view.container)).toBe("above"));
+      await waitForRows(view.container);
+      await sizes.laidOut();
+      const tree = view.getByRole("tree");
+      const aboveRow = rowsFor(view.container, "above")[0];
+      const targetRow = rowsFor(view.container, "target")[0];
+      if (aboveRow === undefined || targetRow === undefined) {
+        throw new Error("the rows were not drawn");
+      }
+      frames = framesByHand();
+      document.addEventListener("focusin", nativeFocusScroll, true);
+      await pressOnFocus("j");
+      expect(beforeCommit).toEqual([350]);
+      expect(focusedRow(view.container)).toBe("target");
+      expect(aboveRow.querySelector("[data-row-acts]")).toBeNull();
+      expect(targetRow.querySelector("[data-row-acts]")).not.toBeNull();
+      expect(targetRow.getBoundingClientRect().top).toBe(350);
+      expect(page.scrolledTo()).toBe(202);
+      // The native notification arrives after the focus commit, before rendering resolves the
+      // remembered height. Neither the commit nor the notification gives the final geometry.
+      if (input === "early-wheel") {
+        await act(async () => window.dispatchEvent(new Event("wheel")));
+      }
+      await act(async () => document.dispatchEvent(new Event("scroll")));
+      page.scrolled.mockClear();
+      settled = true;
+      await sizes.laidOut();
+      expect(targetRow.getBoundingClientRect().top).toBe(298);
+      expect(
+        page.scrolled,
+        "the first laid-out place was corrected against a skipped height"
+      ).not.toHaveBeenCalled();
+
+      if (input === "wheel") {
+        await act(async () => window.dispatchEvent(new Event("wheel")));
+      } else if (input === "page" || input === "shift") {
+        await pressOnFocus(input === "page" ? "PageDown" : "Shift");
+      } else if (input === "late") {
+        // The place now holds the new focused row, so this reaches the same-offset branch.
+        expect(thePageLeftItThere(null), "the native focus scroll was recorded as the page's").toBe(
+          false
+        );
+        await act(async () => document.dispatchEvent(new Event("scroll")));
+      } else if (input === "scroll") {
+        await act(async () => {
+          window.scrollBy(0, 80);
+          document.dispatchEvent(new Event("scroll"));
+        });
+        page.scrolled.mockClear();
+      }
+      const readerMoved = input === "scroll" ? 80 : 0;
+      aboveGrowth = 3600;
+      await sizes.resized(tree);
+      expect(page.scrolledTo()).toBe(202 + readerMoved + (kept ? 3600 : 0));
+      expect(targetRow.getBoundingClientRect().top).toBe(298 - readerMoved + (kept ? 0 : 3600));
+      if (!kept) expect(page.scrolled).not.toHaveBeenCalled();
+
+      page.scrolled.mockClear();
+      belowGrowth = 2000;
+      await sizes.resized(tree);
+      expect(page.scrolled, "a resize below moved the reader's row").not.toHaveBeenCalled();
+      expect(targetRow.getBoundingClientRect().top).toBe(298 - readerMoved + (kept ? 0 : 3600));
+    } finally {
+      document.removeEventListener("focusin", nativeFocusScroll, true);
+      try {
+        view.unmount();
+      } finally {
+        frames?.restore();
+        sizes.restore();
+        page.restore();
+        if (scrollY === undefined) Reflect.deleteProperty(window, "scrollY");
+        else Object.defineProperty(window, "scrollY", scrollY);
+        if (innerHeight === undefined) Reflect.deleteProperty(window, "innerHeight");
+        else Object.defineProperty(window, "innerHeight", innerHeight);
+      }
+    }
+  });
+}
+
+// Each newly focused NodeRow installs its own size observer (`useRowOnScreen`), whose initial
+// report places it after layout and before paint. Two keys can commit before that report: the
+// earlier row releases its observer, and the final row's initial report places that final focus
+// against growth arriving in this rendering. The tree keeper can take its first report before
+// the row's; the resulting scroll notification then gives it the row's final painted place.
+test("two focus commits before the first size report place the final focused row on the first paint despite same-frame growth above", async () => {
+  setViewport(1440);
+  let firstHeight = 100;
+  const page = rowsStackedOnThePage({
+    heightOf: (row) => (row.dataset.nodeId === "first" ? firstHeight : 100),
+  });
+  const sizes = sizesByHand();
+  const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+  const innerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
+  Object.defineProperty(window, "scrollY", { configurable: true, get: page.scrolledTo });
+  Object.defineProperty(window, "innerHeight", { configurable: true, value: 900 });
+  const rows = ["first", "second", "last"].map((id) => addressedComment(id, id));
+  const view = renderTree(issueOf(rows));
+  let frames: HeldFrames | undefined;
+  try {
+    await waitFor(() => expect(focusedRow(view.container)).toBe("first"));
+    await waitForRows(view.container);
+    await sizes.laidOut();
+    frames = framesByHand();
+    await pressOnFocus("j");
+    expect(focusedRow(view.container)).toBe("second");
+    await pressOnFocus("j");
+    expect(focusedRow(view.container)).toBe("last");
+    const last = rowsFor(view.container, "last")[0];
+    if (last === undefined) throw new Error("the last row was not drawn");
+    expect(last.getBoundingClientRect().top).toBe(500);
+    expect(page.scrolled, "a key scrolled a row already whole on screen").not.toHaveBeenCalled();
+
+    firstHeight = 3700;
+    // One rendering, with both commits complete and the initial reports still waiting.
+    // `sizesByHand` keeps creation order: the tree keeper runs first (while `last` is off screen),
+    // then `last`'s `useRowOnScreen` observer places it via `bringOnScreen`.
+    await sizes.laidOut();
+    const paintedTop = window.innerHeight - 100 - CLEARANCE;
+    expect(last.getBoundingClientRect().top, "the first paint left the focus off screen").toBe(
+      paintedTop
+    );
+    expect(focusedRow(view.container)).toBe("last");
+    expect(page.scrolledTo()).toBe(4100 - paintedTop);
+    expect(
+      thePageLeftItThere(null),
+      "the row's placement scroll was not recorded as the page's"
+    ).toBe(true);
+    // The row's placement scroll is told before the next rendering, keeping the move hold and
+    // retaking at the on-screen row.
+    await act(async () => document.dispatchEvent(new Event("scroll")));
+    expect(theReaderIsScrolling(), "the key's scroll window ended before the later growth").toBe(
+      true
+    );
+    firstHeight = 4100;
+    await sizes.resized(view.getByRole("tree"));
+    expect(page.scrolledTo()).toBe(4500 - paintedTop);
+    expect(last.getBoundingClientRect().top).toBe(paintedTop);
+    expect(focusedRow(view.container)).toBe("last");
+  } finally {
+    try {
+      view.unmount();
+    } finally {
+      frames?.restore();
+      sizes.restore();
+      page.restore();
+      if (scrollY === undefined) Reflect.deleteProperty(window, "scrollY");
+      else Object.defineProperty(window, "scrollY", scrollY);
+      if (innerHeight === undefined) Reflect.deleteProperty(window, "innerHeight");
+      else Object.defineProperty(window, "innerHeight", innerHeight);
     }
   }
 });

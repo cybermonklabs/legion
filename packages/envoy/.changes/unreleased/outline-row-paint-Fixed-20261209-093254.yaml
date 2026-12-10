@@ -31,6 +31,14 @@ body: |-
   move it, until the reader acts or the page follows another address or history entry. A load
   with no named row draws from the top as before. The existing row components,
   their order and their controls are unchanged.
+
+  For the outline's life, later changes in row height keep the focused row, or the first row
+  on screen, in place. A keyboard move records its place after the browser's layout, before
+  paint, even when the rows exchanging focus leave the tree's total height unchanged.
+  A delayed notification of that focus scroll does not release the place or override a genuine
+  scroll input that arrived before it. Corrections answer only movement the browser's own
+  anchoring left behind, and the reader's own scrolling takes priority from its input rather
+  than waiting for its first scroll.
 time: 2026-12-09T09:32:54Z
 custom:
     Issue: outline-row-paint

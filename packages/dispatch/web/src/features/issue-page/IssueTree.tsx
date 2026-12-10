@@ -25,7 +25,12 @@ import {
   whatScrolls,
   whereTheReaderIs,
 } from "../doc/readers-place";
-import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
+import {
+  movesTheReader,
+  THE_READERS_EVENTS,
+  theReaderIsScrolling,
+  watchTheReadersScroll,
+} from "../doc/readers-scroll";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
@@ -1535,12 +1540,9 @@ export function IssueTree({
       document.removeEventListener("focusout", paint.readAgain, true);
     };
   }, [paint, pending]);
-  // A focus scroll can be told before the commit moves the open body and acts between rows.
-  // Their heights can cancel in the tree's total, so no size callback takes the new place.
-  // Retake after this commit's other layout effects, including `placeLanding`, have finished.
-  // For rows that place themselves, the child's `useRowOnScreen` has already read their layout;
-  // the opening's or zoom's unplaced row is not brought on screen here. Leaving the tree takes
-  // no new place: no child places a focused row then, and a read would force the blur's layout.
+  // A commit can move the open body and acts without changing the tree's height, and box reads
+  // can still use a skipped row's remembered height. Request the post-layout report before the
+  // browser's next paint; this effect reads no geometry. Leaving the tree requests no focus place.
   useLayoutEffect(() => {
     if (focused !== undefined) readersRowKeeper.current?.afterFocus();
   }, [focused]);
@@ -1923,11 +1925,14 @@ interface KeptRow {
   readonly treeTop: number;
 }
 
-/** A tree's place keeper: retake the place after a focus commit, or stop keeping it on unmount. */
+/** A tree's place keeper: request a post-layout focus place, or stop keeping it on unmount. */
 interface ReadersRowKeeper {
   readonly afterFocus: () => void;
   readonly dispose: () => void;
 }
+
+/** Inputs that can start the reader's scroll; scroll notifications are read separately. */
+const READER_INPUT_EVENTS = THE_READERS_EVENTS.filter((type) => type !== "scroll");
 
 /**
  * Keeps the row the reader is at in `tree` (`readersRow`: the row that holds the focus, else the
@@ -1948,8 +1953,10 @@ interface ReadersRowKeeper {
  * place in the frame that would have shown it moved, and the boxes read there lay nothing out.
  * The place is taken in that callback, after any correction; afresh at each scroll, which the
  * browser tells in its frame, as `keepTheReadersPlace` reads it (`readers-place.ts`); and once
- * the reader's own scroll is over, in the frame that tells it. A committed row focus also takes
- * it afresh (the final layout effect in `IssueTree`, above).
+ * the reader's own scroll is over, in the frame that tells it. A committed row focus requests a
+ * fresh initial size report, even when the tree's total height is unchanged (the final layout
+ * effect in `IssueTree`, above). That report takes the focus's first laid-out place: a box read
+ * in the commit or its following scroll event can still use a skipped row's remembered height.
  * That keeper is not run for the tree's life instead: its watch over every mutation of the page
  * reads boxes in a microtask of whatever task changed it, a press's included, which lays the page
  * out inside the press, once after each turn of it that changes the page; and it holds the first
@@ -1977,14 +1984,18 @@ interface ReadersRowKeeper {
  * which the keymap takes from the browser, and whose scroll the browser's focus or the row's own
  * placing (`bringOnScreen`) makes at once. The rows that scroll brings near the viewport grow in
  * the frames after it, while the key still counts as the reader's scroll, so a place taken where
- * such a move left the reader is held through it, until a scroll of the box that carries the tree
- * that neither a move of the focus nor the page made says the reader is moving it themselves.
+ * such a move left the reader is held through it. The delayed scroll notification for an offset
+ * already recorded is still that placement, not another move. A new input that moves the reader
+ * (`movesTheReader`), or an unrecorded scroll to a different offset, gives their scroll priority.
  */
 function keepTheReadersRow(tree: HTMLElement): ReadersRowKeeper {
   let place: KeptRow | undefined;
   /** Whether `place` was taken where a move of the focus to its row left the reader, while their
    *  input still counts as their scroll (above). */
   let placedByAMove = false;
+  /** Whether the next size report takes a new focus's first laid-out place. A scroll told before
+   *  that layout may take a place too, but cannot replace this report with a skipped height. */
+  let focusNeedsLayout = false;
   /** Whether a press landed in the tree since `place` was taken, up to the frame after the
    *  press's (`pressed`). */
   let pressedInTheTree = false;
@@ -1996,7 +2007,8 @@ function keepTheReadersRow(tree: HTMLElement): ReadersRowKeeper {
   };
   const check = () => {
     const kept = place;
-    if (kept === undefined || !kept.reader.row.isConnected) {
+    if (focusNeedsLayout || kept === undefined || !kept.reader.row.isConnected) {
+      focusNeedsLayout = false;
       take();
       return;
     }
@@ -2031,12 +2043,23 @@ function keepTheReadersRow(tree: HTMLElement): ReadersRowKeeper {
     const kept = place;
     if (kept !== undefined && event.target === (kept.reader.scroller ?? document)) {
       if (theFocusMovedFrom(tree, kept.reader)) {
-        placedByAMove = theReaderIsScrolling();
-      } else if (!thePageLeftItThere(kept.reader.scroller)) {
+        // The commit already established this move. A later input can revoke it before the
+        // native notification arrives; that notification must not grant it again.
+        if (!focusNeedsLayout) placedByAMove = theReaderIsScrolling();
+      } else if (
+        whereTheReaderIs(kept.reader.scroller) !== kept.reader.offset &&
+        !thePageLeftItThere(kept.reader.scroller)
+      ) {
         placedByAMove = false;
       }
     }
     take();
+  };
+  // A wheel, drag or native scroll key must stand the keeper down from the input, not only its
+  // first scroll: a write before that first scroll can stop the engine's animation too. A key's
+  // move to another row establishes its new placement again in `afterFocus`.
+  const moving = (event: Event) => {
+    if (placedByAMove && movesTheReader(event)) placedByAMove = false;
   };
   // Heard at the press itself, before the tree's own handlers reflow anything, with nothing but
   // a test of where it landed. The mark lasts until the place is taken again or, where nothing
@@ -2059,6 +2082,9 @@ function keepTheReadersRow(tree: HTMLElement): ReadersRowKeeper {
   // tree answers it; `passive`, because this reads the place and moves nothing.
   window.addEventListener("scroll", scrolled, { capture: true, passive: true });
   window.addEventListener("click", pressed, { capture: true, passive: true });
+  for (const type of READER_INPUT_EVENTS) {
+    window.addEventListener(type, moving, { capture: true, passive: true });
+  }
   const releaseTheirScroll = watchTheReadersScroll(() => {
     placedByAMove = false;
     take();
@@ -2067,12 +2093,17 @@ function keepTheReadersRow(tree: HTMLElement): ReadersRowKeeper {
     afterFocus: () => {
       if (focusedRowIn(tree) === null) return;
       placedByAMove = theReaderIsScrolling();
-      take();
+      focusNeedsLayout = true;
+      sizes.unobserve(tree);
+      sizes.observe(tree);
     },
     dispose: () => {
       sizes.disconnect();
       window.removeEventListener("scroll", scrolled, true);
       window.removeEventListener("click", pressed, true);
+      for (const type of READER_INPUT_EVENTS) {
+        window.removeEventListener(type, moving, true);
+      }
       cancelAnimationFrame(pressFrame);
       releaseTheirScroll();
     },
