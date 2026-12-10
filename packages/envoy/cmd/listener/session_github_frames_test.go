@@ -387,12 +387,12 @@ func TestAWorkflowRunReachesASessionOnlyWhenCompleted(t *testing.T) {
 // that is not a session's, as Dispatch's delivery intake reads every GitHub event on a durable of
 // its own (readCIResultsRun among its readers), reads all six, while the session that follows the
 // same repository is sent the completed run's two alone.
-func TestAWorkflowRunOfEachActionStillPublishesOnTheCILane(t *testing.T) {
+func TestAWorkflowRunOfEachActionStillReachesTheGithubStream(t *testing.T) {
 	t.Parallel()
-	g := newGithubRelayRig(t, "relay_workflow_ci_lane")
-	// stored is each subject the listener stores the runs on, in publish order; lane is each with
+	g := newGithubRelayRig(t, "relay_workflow_github_stream")
+	// stored is each subject the listener stores the runs on, in publish order; want is each with
 	// the action of the run stored there.
-	var stored, lane []string
+	var stored, want []string
 	for _, action := range []string{"requested", "in_progress", "completed"} {
 		g.deliver(t, "workflow_run", g.workflowRun(action, ciResultsWorkflow, "main"))
 		for _, subject := range []string{
@@ -400,7 +400,7 @@ func TestAWorkflowRunOfEachActionStillPublishesOnTheCILane(t *testing.T) {
 			contracts.GithubWorkflowSubject(githubRelayOwner, g.repo, ciResultsWorkflow, action),
 		} {
 			stored = append(stored, subject)
-			lane = append(lane, subject+" "+action)
+			want = append(want, subject+" "+action)
 		}
 	}
 
@@ -409,11 +409,11 @@ func TestAWorkflowRunOfEachActionStillPublishesOnTheCILane(t *testing.T) {
 		t.Fatalf("the session received the workflow runs stored on %q, want the completed run's alone, %q", got, want)
 	}
 	var read []string
-	for _, msg := range readOnADurable(t, g.relayRig, "ci_lane_"+g.repo, g.topics(), len(stored)) {
+	for _, msg := range readOnADurable(t, g.relayRig, "github_stream_"+g.repo, g.topics(), len(stored)) {
 		read = append(read, msg.Subject+" "+githubPayload(t, durableEnvelope(t, msg).item)["action"])
 	}
-	if !slices.Equal(read, lane) {
-		t.Fatalf("the durable read the workflow runs %q, want every action's run on its two subjects, %q", read, lane)
+	if !slices.Equal(read, want) {
+		t.Fatalf("the durable read the workflow runs %q, want every action's run on its two subjects, %q", read, want)
 	}
 }
 
