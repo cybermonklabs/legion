@@ -810,6 +810,34 @@ func migrateThrough(t *testing.T, store *Store, version int) {
 	}
 }
 
+// answerRecordVersions are the answer records' seven migrations, 20261202073000 through
+// 20261202073005 and 20261202073007. None carries a way back, so a rollback to a release below
+// them leaves each one recorded and its tables and columns standing.
+var answerRecordVersions = []int{
+	20261202073000, 20261202073001, 20261202073002, 20261202073003,
+	20261202073004, 20261202073005, 20261202073007,
+}
+
+// migrateThroughKeepingTheAnswerRecords applies every embedded migration up to and including
+// version, then each of answerRecordVersions above it: the store that a rollback to the release of
+// version leaves, since no way back takes the answer records out.
+func migrateThroughKeepingTheAnswerRecords(t *testing.T, store *Store, version int) {
+	t.Helper()
+	migrateThrough(t, store, version)
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	for _, migration := range all {
+		if migration.Version <= version || !slices.Contains(answerRecordVersions, migration.Version) {
+			continue
+		}
+		if _, err := store.apply(context.Background(), migration); err != nil {
+			t.Fatalf("apply %s: %v", migration.Name, err)
+		}
+	}
+}
+
 // phaseRowOf is the phases row of role on issue, read through st as the record reads it, and the
 // zero row where it holds none (record.PhaseRowOf). The migration tests read a row through the
 // store they migrated and through one reopened as a daemon restart reopens it.
@@ -1138,11 +1166,14 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // cybermonklabs/legion#3712 (20261112012123, 20261112215432, 20261118073048 and 20261122212816):
 // none writes outbox_kind_check, and each changes only tables and columns that versions outside
 // the list create (issues, claims, pending_task_deliveries, parked_decisions, phases.entry_verbatim
-// and readmitted_approvals). The project pause's 20261115194357 is in it as well, though it
-// rewrites no kind list: a database migrated before the pause takes it in the upgrade, over a row
-// of every kind the schema admits, and its held_by_pause column on the outbox must take them all. Any
-// other version left out makes the cases below weaker, never red, which is why the comment says
-// where the list comes from.
+// and readmitted_approvals). Nor are the answer loop's seven, 20261202073000 through
+// 20261202073005 and 20261202073007: none writes outbox_kind_check, and each creates or changes
+// only the answer loop's own tables (answer_tool_calls, agent_conversations, answer_questions and
+// answer_spend), which no version of the list touches. The project pause's 20261115194357 is in it
+// as well, though it rewrites no kind list: a database migrated before the pause takes it in the
+// upgrade, over a row of every kind the schema admits, and its held_by_pause column on the outbox
+// must take them all. Any other version left out makes the cases below weaker, never red, which is
+// why the comment says where the list comes from.
 var thisRelease = map[int]bool{
 	20261029120000: true, 20261029120100: true, 20261029120200: true, 20261029120300: true,
 	20261029120400: true, 20261029120600: true, 20261029120700: true, 20261029120800: true,
@@ -1182,9 +1213,10 @@ func inThisRelease(version int) bool {
 }
 
 // kindsAboveOutboxKinds is each outbox kind a migration above migrations.OutboxKinds adds by
-// inserting its row into outbox_kinds (20261204085751_cap_prompt). No kind check that a migration
-// at or below migrations.OutboxKinds writes names one of them.
-var kindsAboveOutboxKinds = []record.OutboxKind{record.OutboxKindCapPrompt}
+// inserting its row into outbox_kinds (20261203093000_outbox_kind_agent_message and
+// 20261204085751_cap_prompt). No kind check that a migration at or below migrations.OutboxKinds
+// writes names one of them.
+var kindsAboveOutboxKinds = []record.OutboxKind{record.OutboxKindAgentMessage, record.OutboxKindCapPrompt}
 
 // laneKindsThroughOutboxKinds is every kind the outbox's lanes run but those of
 // kindsAboveOutboxKinds: the kinds a test of a kind check at or below migrations.OutboxKinds asks

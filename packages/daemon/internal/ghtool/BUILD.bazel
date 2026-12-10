@@ -1,0 +1,57 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "ghtool",
+    srcs = [
+        "exec.go",
+        "ghtool.go",
+        "leakcheck.go",
+        "lookup.go",
+        "rules.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/ghtool",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/appauth",
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/ghconfig",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/ghroute",
+        "//packages/daemon/internal/leakguard",
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/record",
+        "//packages/daemon/internal/runtime/shellprefix",
+        "//packages/daemon/internal/store",
+        "//packages/envoy/programfile",
+    ],
+)
+
+go_test(
+    name = "ghtool_test",
+    srcs = [
+        "ghtool_test.go",
+        "leakcheck_test.go",
+        "standin_test.go",
+    ],
+    data = [
+        "//packages/daemon/cmd/legion:files_testdata_gh_help_any",  # keep
+    ],
+    embed = [":ghtool"],
+    deps = [
+        "//packages/daemon/internal/appauth",
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/ghconfig",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/intake",
+        "//packages/daemon/internal/leakguard",
+        "//packages/daemon/internal/leakguard/leakguardtest",
+        "//packages/daemon/internal/programbound",
+        "//packages/daemon/internal/record",
+        "//packages/daemon/internal/store",
+        "//packages/daemon/internal/testpg",
+        "//packages/daemon/internal/testwait",
+        "//packages/envoy/testexec",
+    ],
+)

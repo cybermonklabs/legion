@@ -12,9 +12,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
+const (
+	tmuxKey               = "runtime.tmux"
+	tmuxSessionStoreKey   = tmuxKey + ".session_store"
+	tmuxSessionDSNFileKey = tmuxKey + ".session_dsn_file"
+	tmuxSessionFiles      = "files"
+	tmuxSessionPostgres   = "postgres"
+)
+
 // Tmux is the settled `runtime.tmux` block, the mapping form of `runtime: tmux`: what every pane
 // of the tmux runtime is told beyond what the runtime tells it itself. Nil when the file says
-// `runtime: tmux`, names no runtime, or names kubernetes.
+// `runtime: tmux`, names no runtime, or names kubernetes; a nil block is every key's default,
+// which is why each of this type's readers takes a nil receiver.
 type Tmux struct {
 	// PaneEnv is `runtime.tmux.pane_env`: plain variables added to every pane's environment, by
 	// name, for what a host's tools read and the daemon's allow-listed environment does not carry
@@ -30,8 +39,11 @@ type Tmux struct {
 	// PiConfigFiles is `runtime.tmux.pi_config_files`: Oh My Pi settings overlays every pane names
 	// in PI_CONFIG_FILES, in file order and before the pane's own role overlays
 	// (`role_config_files`), so the later of them outranks the earlier; Legion names no overlay of
-	// its own, so these and the role's own are the whole of the list. A relative path is resolved
-	// against the file's directory.
+	// its own, so these and the role's own are the whole of the list. Each is kept as an absolute
+	// path: an absolute one as written, a relative one resolved against the file's directory, and
+	// against the working directory too where the file was named by a relative path (resolveTmux).
+	// One whose settled path holds `:`, which separates the overlays PI_CONFIG_FILES names, is
+	// refused by its entry's number.
 	PiConfigFiles []string
 	// TakeOver is `runtime.tmux.take_over`: the runtime whose claims this daemon takes over from
 	// the project's store, "" for none, and TakeOverKubernetes the one value accepted. With it, a
@@ -44,61 +56,117 @@ type Tmux struct {
 	// database wait for the first and then stop (store.ProjectLock), but an issue pod outlives its
 	// daemon outside that hold, so the operator still stops every process of the other runtime first.
 	TakeOver string
+	// SessionDSNFile is `runtime.tmux.session_dsn_file` kept as an absolute path: an absolute one
+	// as written, and a relative one resolved against the file's directory, and against the
+	// working directory too where the file was named by a relative path (resolveTmux). Under
+	// `session_store: postgres` it is the file holding the postgres:// URL of the database every
+	// pane's Oh My Pi is to keep its sessions in, which no daemon code reads yet; "" under
+	// `session_store: files`.
+	SessionDSNFile string
 }
 
 // TakeOverKubernetes is `runtime.tmux.take_over: kubernetes`, the one runtime the tmux runtime
 // takes a project's claims over from.
 const TakeOverKubernetes = "kubernetes"
 
+// SessionDSN is the file holding the sessions database's URL, "" for a block that names none and
+// for no block at all.
+func (t *Tmux) SessionDSN() string {
+	if t == nil {
+		return ""
+	}
+	return t.SessionDSNFile
+}
+
+// InDatabase is whether every pane's Oh My Pi keeps its sessions as rows of the database
+// SessionDSNFile names rather than as files (`session_store: postgres`).
+func (t *Tmux) InDatabase() bool { return t.SessionDSN() != "" }
+
+// SessionStore is `runtime.tmux.session_store` as the file spells it: "postgres" or "files".
+func (t *Tmux) SessionStore() string {
+	if t.InDatabase() {
+		return tmuxSessionPostgres
+	}
+	return tmuxSessionFiles
+}
+
 // readTmux reads the `runtime.tmux` block: `pane_env`, a mapping of variable to plain value,
-// `pi_config_files`, a list of overlay paths, and `take_over`, the runtime whose claims the daemon
-// takes over, each optional. A path holding the list separator `:` is refused by its number, never
-// as written, since PI_CONFIG_FILES could not name it and it need not be a path at all, and a
-// take_over other than kubernetes, the one runtime whose claims the tmux runtime can take over,
-// is named as written only where it has a key's shape (shapelessWord).
+// `pi_config_files`, a list of overlay paths, `take_over`, the runtime whose claims the daemon
+// takes over, and `session_store`, files by default, with `session_dsn_file`, the one key postgres
+// carries and files refuses, as runtime.kubernetes' session keys do; each optional. A take_over
+// other than kubernetes, the one runtime whose claims the tmux runtime can take over, is named as
+// written only where it has a key's shape (shapelessWord). Each overlay path and the DSN file are
+// kept as written; resolveTmux settles them as absolute paths, and refuses an overlay whose settled
+// path holds `:`.
 func readTmux(value *yaml.Node) (*Tmux, error) {
 	block := &Tmux{}
 	if value.Tag == "!!null" {
 		return block, nil
 	}
 	if value.Kind != yaml.MappingNode {
-		return nil, errors.New("runtime.tmux must be a mapping")
+		return nil, errors.New(tmuxKey + " must be a mapping")
 	}
-	fields, err := describedMembers(value, "runtime.tmux", "runtime.tmux")
+	fields, err := describedMembers(value, tmuxKey, tmuxKey)
 	if err != nil {
 		return nil, err
 	}
 	if node, ok := fields["pane_env"]; ok {
-		if block.PaneEnv, err = readPaneEnv(node, "runtime.tmux.pane_env"); err != nil {
+		if block.PaneEnv, err = readPaneEnv(node, tmuxKey+".pane_env"); err != nil {
 			return nil, err
 		}
 	}
 	if node, ok := fields["pi_config_files"]; ok {
-		if block.PiConfigFiles, err = readStrings(node, "runtime.tmux.pi_config_files"); err != nil {
+		if block.PiConfigFiles, err = readStrings(node, tmuxKey+".pi_config_files"); err != nil {
 			return nil, err
-		}
-		for index, path := range block.PiConfigFiles {
-			if strings.Contains(path, ":") {
-				return nil, fmt.Errorf("runtime.tmux.pi_config_files entry %d holds `:`, which separates the overlays PI_CONFIG_FILES names", index+1)
-			}
 		}
 	}
 	if node, ok := fields["take_over"]; ok {
-		takeOver, err := readString(node, "runtime.tmux.take_over")
+		takeOver, err := readString(node, tmuxKey+".take_over")
 		if err != nil {
 			return nil, err
 		}
 		if takeOver != nil {
 			if *takeOver != TakeOverKubernetes {
 				if !keyShape(*takeOver) {
-					return nil, shapelessWord(lineOf("runtime.tmux.take_over", node), TakeOverKubernetes)
+					return nil, shapelessWord(lineOf(tmuxKey+".take_over", node), TakeOverKubernetes)
 				}
-				return nil, fmt.Errorf("runtime.tmux.take_over is %q: the one runtime whose claims the tmux runtime takes over is %s", *takeOver, TakeOverKubernetes)
+				return nil, fmt.Errorf(tmuxKey+".take_over is %q: the one runtime whose claims the tmux runtime takes over is %s", *takeOver, TakeOverKubernetes)
 			}
 			block.TakeOver = *takeOver
 		}
 	}
+	if err := readTmuxSessionStore(fields, block); err != nil {
+		return nil, err
+	}
 	return block, nil
+}
+
+// readTmuxSessionStore reads `session_store` and the one key it carries into the block being read.
+func readTmuxSessionStore(fields map[string]*yaml.Node, block *Tmux) error {
+	store, err := readString(fields["session_store"], tmuxSessionStoreKey)
+	if err != nil {
+		return err
+	}
+	kind := tmuxSessionFiles
+	if store != nil {
+		kind = *store
+	}
+	switch kind {
+	case tmuxSessionFiles:
+		if fields["session_dsn_file"] != nil {
+			return fmt.Errorf("%s is not used when %s is %s; remove it", tmuxSessionDSNFileKey, tmuxSessionStoreKey, kind)
+		}
+		return nil
+	case tmuxSessionPostgres:
+		file, err := requiredString(fields["session_dsn_file"], tmuxSessionDSNFileKey,
+			" with "+tmuxSessionStoreKey+" postgres: the file holding the postgres:// URL of the database every pane's Oh My Pi keeps its sessions in")
+		if err != nil {
+			return err
+		}
+		block.SessionDSNFile = file
+		return nil
+	}
+	return errors.New(tmuxSessionStoreKey + " must be '" + tmuxSessionFiles + "' or '" + tmuxSessionPostgres + "'")
 }
 
 // readPaneEnv is `runtime.tmux.pane_env`: each name an environment variable's, PATH refused (the
@@ -155,17 +223,42 @@ func readPaneEnv(value *yaml.Node, key string) (map[string]string, error) {
 	return env, nil
 }
 
-// resolveTmux settles the file's `runtime.tmux` block: each overlay path resolved against the
-// file's directory, in file order, each once.
-func resolveTmux(block *Tmux, configDir string) *Tmux {
+// resolveTmux settles the file's `runtime.tmux` block: each overlay path, in file order and each
+// once, and the sessions database's DSN file kept as absolute paths (absoluteUnderConfig), an
+// absolute one as written and a relative one resolved against the file's directory, and against
+// the working directory too where the file was named by a relative path (a refusal naming the key
+// where the working directory cannot be read). PI_CONFIG_FILES separates its overlays with `:`, so
+// an overlay is refused by its entry's number in the file: with one refusal where the entry as
+// written holds `:`, and with another, which says the entry was resolved against the directories,
+// where only the settled path holds it. Neither prints the entry, which need not be a path at all,
+// or the settled path, which ends in the entry. tmux.New refuses a settled path holding `:` at
+// boot, so the load refuses it, `legion config check` too.
+func resolveTmux(block *Tmux, configDir string) (*Tmux, error) {
 	if block == nil {
-		return nil
+		return nil, nil
 	}
 	settled := &Tmux{PaneEnv: block.PaneEnv, TakeOver: block.TakeOver}
-	for _, path := range block.PiConfigFiles {
-		if resolved := underConfig(path, configDir); !slices.Contains(settled.PiConfigFiles, resolved) {
+	if block.SessionDSNFile != "" {
+		dsnFile, err := absoluteUnderConfig(block.SessionDSNFile, configDir, tmuxSessionDSNFileKey)
+		if err != nil {
+			return nil, err
+		}
+		settled.SessionDSNFile = dsnFile
+	}
+	for index, path := range block.PiConfigFiles {
+		if strings.Contains(path, ":") {
+			return nil, fmt.Errorf(tmuxKey+".pi_config_files entry %d holds `:`, which separates the overlays PI_CONFIG_FILES names", index+1)
+		}
+		resolved, err := absoluteUnderConfig(path, configDir, tmuxKey+".pi_config_files")
+		if err != nil {
+			return nil, err
+		}
+		if strings.Contains(resolved, ":") {
+			return nil, fmt.Errorf(tmuxKey+".pi_config_files entry %d, resolved against the directory of legion.yaml (and the working directory where legion.yaml is named by a relative path), holds `:`, which separates the overlays PI_CONFIG_FILES names", index+1)
+		}
+		if !slices.Contains(settled.PiConfigFiles, resolved) {
 			settled.PiConfigFiles = append(settled.PiConfigFiles, resolved)
 		}
 	}
-	return settled
+	return settled, nil
 }

@@ -433,6 +433,17 @@ exports_files(
 
 # Files the tests of other packages read, each named in the data of that test.
 # keep
+exports_files(
+    [
+        "src/dispatch-tools-constants.ts",
+    ],
+    visibility = [
+        "//packages/daemon/internal/dispatchtool:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
 filegroup(
     name = "files_all",
     srcs = glob(["**"]),

@@ -24,6 +24,85 @@ type unsupportedOutboxPayload struct{}
 
 func (unsupportedOutboxPayload) OutboxKind() OutboxKind { return "unsupported" }
 
+func TestAgentMessageKeepsNumberedClaimAndDefaultsLegacyRows(t *testing.T) {
+	t.Parallel()
+	const numbered claim.Token = "legion-legion-legion-208-implementer-2"
+	want := AgentMessage{Role: claim.RoleImplementer, Claim: numbered, Session: "ses_implementer_2", Text: "Thanks, that settles it."}
+	row, err := NewOutboxRow("LEGION-208", want, time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(row.Payload, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if string(fields["claim"]) != `"`+string(numbered)+`"` {
+		t.Fatalf("payload = %s; want the numbered token serialized as claim", row.Payload)
+	}
+	got, err := DecodeOutboxPayload(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("decoded payload = %+v; want %+v", got, want)
+	}
+	message := got.(AgentMessage)
+	if token, err := ClaimOrOwn("legion", row.Issue, message.Role, message.Claim); err != nil || token != numbered {
+		t.Fatalf("claim = %s, error %v; want %s", token, err, numbered)
+	}
+	old := OutboxRow{Kind: OutboxKindAgentMessage, Issue: "LEGION-208",
+		Payload: json.RawMessage(`{"role":"implementer","session":"ses_implementer","text":"Thanks, that settles it."}`)}
+	decoded, err := DecodeOutboxPayload(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, ok := decoded.(AgentMessage)
+	if !ok || legacy.Claim != "" || legacy.Role != claim.RoleImplementer || legacy.Session != "ses_implementer" || legacy.Text != "Thanks, that settles it." {
+		t.Fatalf("old payload decoded as %+v; want the original message with no claim", decoded)
+	}
+	const first claim.Token = "legion-legion-legion-208-implementer"
+	if token, err := ClaimOrOwn("legion", old.Issue, legacy.Role, legacy.Claim); err != nil || token != first {
+		t.Fatalf("old row's claim = %s, error %v; want the first agent's %s", token, err, first)
+	}
+	written, err := NewOutboxRow(old.Issue, legacy, time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var legacyFields map[string]json.RawMessage
+	if err := json.Unmarshal(written.Payload, &legacyFields); err != nil {
+		t.Fatal(err)
+	}
+	if _, present := legacyFields["claim"]; present {
+		t.Fatalf("rewritten old payload = %s; want claim omitted", written.Payload)
+	}
+	again, err := DecodeOutboxPayload(written)
+	if err != nil || !reflect.DeepEqual(again, legacy) {
+		t.Fatalf("rewritten old payload decoded as %+v, error %v; want %+v", again, err, legacy)
+	}
+	t.Run("claim of another issue", func(t *testing.T) {
+		other := want
+		other.Claim = "legion-legion-legion-209-implementer-2"
+		row, err := NewOutboxRow("LEGION-208", other, time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC))
+		if err == nil || !strings.Contains(err.Error(), string(other.Claim)) {
+			t.Errorf("NewOutboxRow error = %v; want a refusal naming %s", err, other.Claim)
+		}
+		if !reflect.DeepEqual(row, OutboxRow{}) {
+			t.Errorf("NewOutboxRow returned %+v; want no row for another issue's claim", row)
+		}
+	})
+	t.Run("malformed claim", func(t *testing.T) {
+		malformed := want
+		malformed.Claim = "not-a-claim"
+		row, err := NewOutboxRow("LEGION-208", malformed, time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC))
+		if err == nil || !strings.Contains(err.Error(), string(malformed.Claim)) {
+			t.Errorf("NewOutboxRow error = %v; want a refusal naming %s", err, malformed.Claim)
+		}
+		if !reflect.DeepEqual(row, OutboxRow{}) {
+			t.Errorf("NewOutboxRow returned %+v; want no row for a malformed claim", row)
+		}
+	})
+}
+
 func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 	now := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	payloads := []OutboxPayload{
@@ -49,6 +128,24 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		ControllerNotice{Kind: UpdateStalledNotice, Reason: "the round has waited 4h0m0s", Update: &UpdateStalled{
 			Round: "pod:9d3f0c7a", Pod: "9d3f0c7a", Reasons: "image ghcr.io/cybermonklabs/legion-worker:v1, now ghcr.io/cybermonklabs/legion-worker:v2",
 			Waiting: []UpdateWaiting{{Claim: "legion-LEGION-208-implementer", Role: claim.RoleImplementer, State: "failed"}},
+		}},
+		ControllerNotice{Kind: AgentQuestionNotice, Role: claim.RoleTester, Reason: "not_answered", Question: &AgentQuestion{
+			ID: "q-1", Issue: "LEGION-208", Session: "ses_tester", Asker: "user:person", Ref: "dispatch://LEGION-208/message/m-1", Text: "Is PR 7 green?",
+		}},
+		// A question whose answer merged with gh before it passed model_calls names the merge, and
+		// a comment the daemon stopped during, whose exit gh never answered.
+		ControllerNotice{Kind: AgentQuestionNotice, Role: claim.RoleTester, Reason: "model_calls", Question: &AgentQuestion{
+			ID: "q-2", Issue: "LEGION-208", Session: "ses_tester", Asker: "user:person", Ref: "dispatch://LEGION-208/message/m-2", Text: "Merge PR 7?",
+			Writes: []AgentQuestionWrite{
+				{Seq: 1, Command: "pr merge", Repository: "acme/widgets", Exit: new(int)},
+				{Seq: 2, Command: "api POST repos/acme/widgets/issues/7/comments", Repository: "acme/widgets"},
+			},
+		}},
+		Notice{Kind: AgentDecisionNotice, Role: claim.RoleTester, AgentDecision: &AgentDecision{
+			ID: "dispatch:34", Issue: "LEGION-209", Session: "ses_tester", Asker: "user:person", Ref: "dispatch://LEGION-209/ask/a-1", Text: "Selected: B",
+		}},
+		ControllerNotice{Kind: AgentDecisionNotice, Role: claim.RoleTester, AgentDecision: &AgentDecision{
+			ID: "dispatch:c-9", Issue: "LEGION-209", Session: "ses_tester", Asker: "user:person", Ref: "dispatch://LEGION-209/comment/c-9", Text: "Use B.",
 		}},
 		ControllerNotice{Kind: ProviderErrorsNotice, Role: claim.RoleImplementer,
 			Reason: "6 turns in a row on claude-opus-4-8 ended in the provider's reasoning_extraction content filter"},
@@ -187,6 +284,11 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		// The read a clear of the issue's generation queues carries its mark.
 		PullRequestLinkRead{Repo: "acme/gadgets", Number: 7, Cleared: true},
 		PullRequestBranchRead{Generation: 1, Repo: "acme/gadgets", Number: 7, Branches: []string{"legion/LEGION-208"}},
+		AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer", Text: "user:person@example.com sent you, in a Dispatch message on LEGION-208:\nThanks, that settles it."},
+		// A message that carries the person's decision on the agent's ask names it.
+		AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer", Text: "user:person@example.com sent you, in the answer to your ask:\nSelected: B",
+			Decision: &AgentMessageDecision{ID: "dispatch:34", Asker: "user:person@example.com", Ref: "dispatch://LEGION-208/ask/a-1", Text: "Selected: B",
+				Answered: true, AskKind: AskQuestion, AskIssue: "LEGION-208"}},
 		// The state rows' values are raw JSON, which the jsonb column hands back in its own
 		// written, so the comparison below holds them byte for byte.
 		StateChange{Project: "LEGION", Run: stateRun, Issue: "LEGION-208", Changes: []StateFieldChange{
@@ -408,7 +510,7 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
 		OutboxKindStepRecord, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPlanRecord,
 		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
-		OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead,
+		OutboxKindAgentMessage, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound}
 	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneDocuments, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState}
 	if got := OutboxLanes(); !reflect.DeepEqual(got, oracle) {
@@ -470,7 +572,9 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindMergeQueueRemoval: "every row",
 		// A merge forward's message goes to one role of the issue and wakes a released one, as a
 		// hook prompt does (main's dispatch://INFRA-4374).
-		OutboxKindMergeForward:     "every row",
+		OutboxKindMergeForward: "every row",
+		// A message for a released agent is to wake that agent, as a merge forward's message does.
+		OutboxKindAgentMessage:     "every row",
 		OutboxKindCheckWake:        "every row",
 		OutboxKindCheckLook:        "every row",
 		OutboxKindCheckBound:       "every row",
@@ -586,6 +690,17 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a slot-free notice for an architect", payload: Notice{Kind: SlotFreeNotice}, reason: "unknown notice kind"},
 		{name: "a todo notice for an architect", payload: Notice{Kind: TodoNotice}, reason: "unknown notice kind"},
 		{name: "a tick notice for an architect", payload: Notice{Kind: TickNotice}, reason: "unknown notice kind"},
+		{name: "an agent-question notice for an architect", payload: Notice{Kind: AgentQuestionNotice, Question: &AgentQuestion{ID: "q-1"}}, reason: "unknown notice kind"},
+		{name: "an architect's notice carrying a question", payload: Notice{Kind: "held", Question: &AgentQuestion{ID: "q-1"}}, reason: "only a controller's agent-question notice does"},
+		{name: "an agent-question notice without its question", payload: ControllerNotice{Kind: AgentQuestionNotice, Reason: "not_answered"}, reason: "carries a question only when"},
+		{name: "another controller notice carrying a question", payload: ControllerNotice{Kind: TickNotice, Question: &AgentQuestion{ID: "q-1"}}, reason: "carries a question only when"},
+		{name: "an agent-question notice naming no question", payload: ControllerNotice{Kind: AgentQuestionNotice, Question: &AgentQuestion{Issue: "LEGION-208"}}, reason: "names its question's id"},
+		{name: "an agent-decision notice without its decision", payload: Notice{Kind: AgentDecisionNotice, Role: claim.RoleTester}, reason: "carries a decision only when"},
+		{name: "an agent-decision controller notice without its decision", payload: ControllerNotice{Kind: AgentDecisionNotice}, reason: "carries a decision only when"},
+		{name: "another notice carrying a decision", payload: Notice{Kind: "held", AgentDecision: &AgentDecision{ID: "dispatch:34"}}, reason: "carries a decision only when"},
+		{name: "another controller notice carrying a decision", payload: ControllerNotice{Kind: AgentQuestionNotice, Question: &AgentQuestion{ID: "q-1"},
+			AgentDecision: &AgentDecision{ID: "dispatch:34"}}, reason: "carries a decision only when"},
+		{name: "an agent-decision notice naming no decision", payload: ControllerNotice{Kind: AgentDecisionNotice, AgentDecision: &AgentDecision{Issue: "LEGION-209"}}, reason: "names its decision's id"},
 		{name: "a parked-decision notice for an architect", payload: Notice{Kind: ParkedDecisionNotice}, reason: "unknown notice kind"},
 		{name: "a tree-stalled notice for an architect", payload: Notice{Kind: TreeStalledNotice}, reason: "unknown notice kind"},
 		// The two wakes the controller's skill said to do nothing on (#4065):
@@ -825,6 +940,11 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a release resume on a start that carries an entry", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, Task: "Continue.", Entry: 4, ReleaseResume: true}, reason: "a supervise release resume names a start"},
 		{name: "a release resume on a look's start", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, Task: "Production check.", CheckLook: 2, ReleaseResume: true}, reason: "a supervise release resume names a start"},
 		{name: "a release resume on a news start", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, News: true, ReleaseResume: true}, reason: "a supervise release resume names a start"},
+		{name: "a message for a released agent of no role", payload: AgentMessage{Role: claim.RoleController, Session: "ses_implementer", Text: "Thanks."}, reason: "names the agent's role on the issue"},
+		{name: "a message for a released agent of no session", payload: AgentMessage{Role: claim.RoleImplementer, Text: "Thanks."}, reason: "names the session it was handed off for"},
+		{name: "a message for a released agent with no text", payload: AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer"}, reason: "carries the text the agent is told"},
+		{name: "a message for a released agent carrying a decision with no id", payload: AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer",
+			Text: "Thanks.", Decision: &AgentMessageDecision{Asker: "user:person@example.com", Text: "Selected: B"}}, reason: "names the decision's id"},
 		{name: "a state change of no project", payload: stateChange("", "run", phaseMoved), reason: `the project "", which is no bare Dispatch project key`},
 		{name: "a state change keyed by an issue rather than its project", payload: stateChange("LEGION-208", "run", phaseMoved), reason: `the project "LEGION-208", which is no bare Dispatch project key`},
 		// Keys the contract's PROJECT_KEY_PATTERN refuses: one letter alone, and eleven characters.
@@ -1169,6 +1289,40 @@ func TestAPhaseEndedRowDecodesWithAndWithoutADroppedMergeForward(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			row := OutboxRow{ID: 70, Kind: OutboxKindPhaseEnded, Issue: "LEGION-208", Payload: json.RawMessage(tc.payload)}
+			got, err := DecodeOutboxPayload(row)
+			if err != nil || !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("the row decodes as %#v, %v; want %#v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// An agent_message row decodes strictly (DecodeOutboxPayload) whether or not it carries a
+// decision: a row a daemon before the field queued, and one whose message carries no decision,
+// name no `decision` and decode with none, and a row whose message carries the person's decision
+// on the agent's ask decodes it whole.
+func TestAnAgentMessageRowDecodesWithAndWithoutADecision(t *testing.T) {
+	const text = "user:person@example.com sent you, in the answer to your ask:\nSelected: B"
+	plain := AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer", Text: text}
+	decided := plain
+	decided.Decision = &AgentMessageDecision{ID: "dispatch:34", Asker: "user:person@example.com", Ref: "dispatch://LEGION-208/ask/a-1",
+		Text: "Selected: B", Answered: true, AskKind: AskQuestion, AskIssue: "LEGION-208"}
+	for _, tc := range []struct {
+		name    string
+		payload string
+		want    AgentMessage
+	}{
+		{name: "a row an earlier daemon queued, which names no decision",
+			payload: `{"role":"implementer","session":"ses_implementer","text":"user:person@example.com sent you, in the answer to your ask:\nSelected: B"}`,
+			want:    plain},
+		{name: "a row that carries a decision",
+			payload: `{"role":"implementer","session":"ses_implementer","text":"user:person@example.com sent you, in the answer to your ask:\nSelected: B",` +
+				`"decision":{"id":"dispatch:34","asker":"user:person@example.com","ref":"dispatch://LEGION-208/ask/a-1","text":"Selected: B",` +
+				`"answered":true,"askKind":"question","askIssue":"LEGION-208"}}`,
+			want: decided},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := OutboxRow{ID: 71, Kind: OutboxKindAgentMessage, Issue: "LEGION-208", Payload: json.RawMessage(tc.payload)}
 			got, err := DecodeOutboxPayload(row)
 			if err != nil || !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("the row decodes as %#v, %v; want %#v", got, err, tc.want)
@@ -1570,6 +1724,37 @@ func TestNoRowsPostMeasuresAboveLongestPost(t *testing.T) {
 	}
 }
 
+// An agent-question notice carries a question of up to AgentQuestionTextLimit characters whole,
+// and a longer one cut at that many characters, counted as characters rather than bytes, with a
+// note naming its length and where the whole question is.
+func TestAnAgentQuestionsTextIsCutAtItsLimitWithANote(t *testing.T) {
+	const ref = "dispatch://LEGION-208/message/m-1"
+	whole := strings.Repeat("é", AgentQuestionTextLimit)
+	if got := AgentQuestionText(whole, ref); got != whole {
+		t.Fatalf("a question of exactly the limit = %d characters, want it whole", len([]rune(got)))
+	}
+	long := whole + "?!"
+	got := AgentQuestionText(long, ref)
+	want := whole + "\n\n[cut: the question is 2002 characters; the first 2000 are shown, the whole question is at " + ref + "]"
+	if got != want {
+		t.Fatalf("a question over the limit = %q, want its first %d characters and the note", got[len(whole):], AgentQuestionTextLimit)
+	}
+}
+
+// An agent-decision notice cuts what a person decided as an agent-question notice cuts a question,
+// and its note names a decision.
+func TestAnAgentDecisionsTextIsCutAtTheSameLimitWithANote(t *testing.T) {
+	const ref = "dispatch://LEGION-208/ask/a-1"
+	whole := strings.Repeat("é", AgentQuestionTextLimit)
+	if got := AgentDecisionText(whole, ref); got != whole {
+		t.Fatalf("a decision of exactly the limit = %d characters, want it whole", len([]rune(got)))
+	}
+	want := whole + "\n\n[cut: the decision is 2001 characters; the first 2000 are shown, the whole decision is at " + ref + "]"
+	if got := AgentDecisionText(whole+"!", ref); got != want {
+		t.Fatalf("a decision over the limit = %q, want its first %d characters and the note", got[len(whole):], AgentQuestionTextLimit)
+	}
+}
+
 // A published notice of every kind the validation takes is still a payload NewOutboxRow accepts,
 // so every kind can be re-held. The daemon builds a re-held copy out of the payload the publish
 // carried — the listener's report decoded back into a notice (the daemon's exceptionNotice,
@@ -1591,8 +1776,9 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 	answered := time.Date(2026, 11, 8, 9, 0, 0, 0, time.UTC)
 	paced := answered.Add(time.Minute)
 	// One notice per kind, each as its own kind's requirements have it: a catch-up carries its
-	// account of the tree, the three spec decisions and the three basis notices the person who
-	// acted and the reference, and no other kind carries either of those.
+	// account of the tree, an agent-decision the account of what the person decided, the three
+	// spec decisions and the three basis notices the person who acted and the reference, and no
+	// other kind carries any of those.
 	// The pacing's account is a catch-up's alone (Notice.PacedAt, WithPacingOf), so that row alone
 	// carries it, every field of it set; the re-hold's restore of it below is a no-op on the rest,
 	// as it is in the daemon.
@@ -1673,6 +1859,9 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: "review-stuck", Role: claim.RoleReviewer, Phase: phase.Reviewing, Summary: "alice", Reason: "the review round has not ended",
 			Topic: "notifications.role.legion-LEGION-208-reviewer"},
 		{Kind: "status-reasserted", Role: claim.RoleArchitect, Reason: "session ses_1 set LEGION-208 to todo, and the daemon set it back to in_progress"},
+		{Kind: AgentDecisionNotice, Role: claim.RoleTester, AgentDecision: &AgentDecision{
+			ID: "dispatch:34", Issue: "LEGION-209", Session: "ses_tester", Asker: "user:person",
+			Ref: "dispatch://LEGION-209/ask/a-1", Text: "Selected: B"}},
 		{Kind: ProviderErrorsNotice, Role: claim.RoleImplementer,
 			Reason: "6 turns in a row on claude-opus-4-8 ended in the provider's reasoning_extraction content filter"},
 		{Kind: ClaimWriteRefusedNotice, Role: claim.RoleImplementer,

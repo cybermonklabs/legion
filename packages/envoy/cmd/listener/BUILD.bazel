@@ -539,3 +539,14 @@ filegroup(
     srcs = glob(["*_test.go"]),
     visibility = ["//.github/scripts:__pkg__"],
 )
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "testdata/legion-daemon-writes.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/agenthistory:__pkg__",
+    ],
+)
