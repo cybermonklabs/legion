@@ -223,7 +223,7 @@ func TestOnePasswordLiveARetagThatMeetsAnotherWritersChangeIsTagsChanged(t *test
 	if !fired() {
 		t.Fatal("the other writer's change was never made, so the retag met no stale write")
 	}
-	var unknown secretstore.TagsUnknown
+	var unknown secretstore.OutcomeUnknown
 	if !errors.Is(err, secretstore.ErrTagsChanged) || errors.As(err, &unknown) || !w.DefiniteRefusal(err) {
 		t.Fatalf("a retag whose Put met another writer's change = %v; want secretstore.ErrTagsChanged, a definite refusal", err)
 	}

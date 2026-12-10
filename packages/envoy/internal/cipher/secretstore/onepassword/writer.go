@@ -92,16 +92,30 @@ func (w *Writer) Set(ctx context.Context, id, value string) error {
 // came between them: the value stands, and putValue answers secretstore.TagsLanded, a write's
 // error that came after the write landed, saying that other write may have been undone. Through
 // the SDK such a write is refused (ErrStale) and nothing is written.
+//
+// A write 1Password answered with no definite refusal may have landed: a lost connection, an
+// outage or a deadline leaves the caller unable to tell, so the error carries the open outcome
+// (secretstore.OutcomeUnknown, through openOutcome), as every other store's writes do.
 func (w *Writer) putValue(ctx context.Context, id string, item Item) error {
 	what := "write " + id + "'s value to 1Password vault " + w.vault
 	put, err := w.call(ctx, func(ctx context.Context) (Item, error) { return w.client.Put(ctx, item) })
 	if err != nil {
-		return failureWithin(what, err, w.deadline)
+		return openOutcome(failureWithin(what, err, w.deadline))
 	}
 	if put.Version != item.Version+1 {
 		return secretstore.TagsLanded{Err: fmt.Errorf("%s: the new value was written, but the item went from version %d to %d, so another write came between this write's read and the write, and the whole item this write sent may have undone it: read %s's value and tags, and write again what that write meant", what, item.Version, put.Version, id)}
 	}
 	return nil
+}
+
+// openOutcome is err where it is a definite refusal, and secretstore.OutcomeUnknown around it
+// otherwise: an error 1Password answered with no definite refusal may follow a call it carried
+// out, and the caller cannot tell. A nil error stays nil.
+func openOutcome(err error) error {
+	if err == nil || definiteRefusal(err) {
+		return err
+	}
+	return secretstore.OutcomeUnknown{Err: err}
 }
 
 // call makes one client call under the writer's call deadline.
@@ -142,7 +156,7 @@ func (w *Writer) RemoveTags(ctx context.Context, id string, held secretstore.Hel
 // submitted item is not up to date. Refetch the item and retry the request." op 2.41.1 takes
 // such a write, and its field assignments keep every field they do not name, so another writer's
 // new credential survives it; but a tag both writers wrote is this write's. A write that 1Password
-// answered with no definite refusal may have landed (secretstore.TagsUnknown). After the write the
+// answered with no definite refusal may have landed (secretstore.OutcomeUnknown). After the write the
 // tags are read back and held to check, which is what still guards a tag write through op, and
 // check's refusal, or a read-back that failed, comes after the write landed
 // (secretstore.TagsLanded). With no check it reads nothing back.
@@ -173,11 +187,7 @@ func (w *Writer) writeTags(ctx context.Context, id string, held secretstore.Held
 	}
 	_, err = w.call(ctx, func(ctx context.Context) (Item, error) { return w.client.PutTags(ctx, item, set, removed) })
 	if err != nil {
-		err = failureWithin("write "+id+"'s tags to 1Password vault "+w.vault, err, w.deadline)
-		if definiteRefusal(err) {
-			return err
-		}
-		return secretstore.TagsUnknown{Err: err}
+		return openOutcome(failureWithin("write "+id+"'s tags to 1Password vault "+w.vault, err, w.deadline))
 	}
 	if check.Holds == nil {
 		return nil
@@ -194,7 +204,8 @@ func (w *Writer) writeTags(ctx context.Context, id string, held secretstore.Held
 
 // Delete moves the one active item titled id to the vault's Archive, from which a person restores
 // it, or deletes it for good, in the 1Password app; it answers the zero time, since 1Password
-// keeps an archived item with no end.
+// keeps an archived item with no end. An archive 1Password answered with no definite refusal may
+// have landed, and carries the open outcome (openOutcome).
 func (w *Writer) Delete(ctx context.Context, id string) (time.Time, error) {
 	item, err := w.active(ctx, id)
 	if err != nil {
@@ -202,7 +213,7 @@ func (w *Writer) Delete(ctx context.Context, id string) (time.Time, error) {
 	}
 	ctx, cancel := w.deadline.Bound(ctx)
 	defer cancel()
-	return time.Time{}, failureWithin("archive "+id+" in 1Password vault "+w.vault, w.client.Archive(ctx, item.ID), w.deadline)
+	return time.Time{}, openOutcome(failureWithin("archive "+id+" in 1Password vault "+w.vault, w.client.Archive(ctx, item.ID), w.deadline))
 }
 
 // Restore refuses, so a person restores the item in the 1Password app. The SDK's ItemsAPI

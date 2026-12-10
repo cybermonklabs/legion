@@ -328,7 +328,7 @@ func TestOpenWriterRefusesSettingsWithNoVault(t *testing.T) {
 // the retag's fresh read and its Put, so the Put names an older Version and the vault refuses it
 // (onepassword.ErrStale, as the SDK answers 1Password's refusal). The retag answers
 // secretstore.ErrTagsChanged, a definite refusal after which nothing was written, not an outcome
-// it cannot tell (secretstore.TagsUnknown); and the vault keeps the other writer's change.
+// it cannot tell (secretstore.OutcomeUnknown); and the vault keeps the other writer's change.
 func TestARetagThatMeetsAnotherWritersChangeIsTagsChanged(t *testing.T) {
 	ctx := context.Background()
 	fake := &onepasswordtest.Fake{}
@@ -349,7 +349,7 @@ func TestARetagThatMeetsAnotherWritersChangeIsTagsChanged(t *testing.T) {
 	if !fired() {
 		t.Fatal("the other writer's change was never made, so the retag met no stale write")
 	}
-	var unknown secretstore.TagsUnknown
+	var unknown secretstore.OutcomeUnknown
 	if !errors.Is(err, secretstore.ErrTagsChanged) || errors.As(err, &unknown) || !w.DefiniteRefusal(err) {
 		t.Fatalf("a retag whose Put met another writer's change = %v; want secretstore.ErrTagsChanged, a definite refusal", err)
 	}

@@ -61,6 +61,12 @@ type onePasswordRig struct {
 	// beforeValueWrite, when set, runs once, as another writer, just before the next value write
 	// reaches the vault.
 	beforeValueWrite func()
+	// loseValueWrite and loseArchive make the next value write and the next archive land in the
+	// vault and then answer onepasswordtest.ErrAnswerLost, as a connection that drops after
+	// 1Password acted; each is disarmed as it fires, and valueAnswerLost and archiveAnswerLost say
+	// that it did, so a case that arms a loss can require the call came.
+	loseValueWrite, loseArchive        bool
+	valueAnswerLost, archiveAnswerLost bool
 	// sdkStarts counts the SDK clients the forms started, which no rig's sign-in asks for.
 	sdkStarts int
 	// hangCreate makes every Create answer nothing until its context ends, having made nothing.
@@ -178,7 +184,8 @@ func (c onePasswordRigClient) Create(ctx context.Context, item onepassword.Item)
 	return made, err
 }
 
-// Put writes item, a value write.
+// Put writes item, a value write, whose answer the rig loses where a test armed one
+// (loseValueWriteAnswer): the write lands and its caller is left unable to tell.
 func (c onePasswordRigClient) Put(ctx context.Context, item onepassword.Item) (onepassword.Item, error) {
 	c.begin(false)
 	c.rig.mu.Lock()
@@ -189,10 +196,18 @@ func (c onePasswordRigClient) Put(ctx context.Context, item onepassword.Item) (o
 		before()
 	}
 	put, err := c.rig.fake.Put(ctx, item)
-	if err == nil {
-		c.landed()
+	if err != nil {
+		return put, err
 	}
-	return put, err
+	c.landed()
+	c.rig.mu.Lock()
+	lose := c.rig.loseValueWrite
+	c.rig.loseValueWrite, c.rig.valueAnswerLost = false, c.rig.valueAnswerLost || lose
+	c.rig.mu.Unlock()
+	if lose {
+		return onepassword.Item{}, onepasswordtest.ErrAnswerLost
+	}
+	return put, nil
 }
 
 // PutTags is a tag write, which the rig refuses as access denied, or carries out and loses the
@@ -218,9 +233,21 @@ func (c onePasswordRigClient) PutTags(ctx context.Context, item onepassword.Item
 	return put, nil
 }
 
+// Archive moves the item to the vault's Archive, and loses that call's answer where a test armed
+// one (loseDeleteAnswer): the item is archived and its caller is left unable to tell.
 func (c onePasswordRigClient) Archive(ctx context.Context, id string) error {
 	c.begin(false)
-	return c.rig.fake.Archive(ctx, id)
+	if err := c.rig.fake.Archive(ctx, id); err != nil {
+		return err
+	}
+	c.rig.mu.Lock()
+	lose := c.rig.loseArchive
+	c.rig.loseArchive, c.rig.archiveAnswerLost = false, c.rig.archiveAnswerLost || lose
+	c.rig.mu.Unlock()
+	if lose {
+		return onepasswordtest.ErrAnswerLost
+	}
+	return nil
 }
 
 // title is the item title of the secret a session asks for as name.
@@ -348,6 +375,32 @@ func (s onePasswordTypeStore) loseTagWriteAnswer(n int) {
 	s.rig.mu.Lock()
 	defer s.rig.mu.Unlock()
 	s.rig.loseTagAt = s.rig.tagWrites + n
+}
+
+// loseValueWriteAnswer makes the next value write land in the vault and then lose its answer, and
+// answers fired, which says the write came and its answer was lost: a case that arms a loss reads
+// it before it judges the outcome, so a loss that never fired fails the case.
+func (s onePasswordTypeStore) loseValueWriteAnswer() (fired func() bool) {
+	s.rig.mu.Lock()
+	defer s.rig.mu.Unlock()
+	s.rig.loseValueWrite, s.rig.valueAnswerLost = true, false
+	return func() bool {
+		s.rig.mu.Lock()
+		defer s.rig.mu.Unlock()
+		return s.rig.valueAnswerLost
+	}
+}
+
+// loseDeleteAnswer does the same for the next archive, which is what a delete makes.
+func (s onePasswordTypeStore) loseDeleteAnswer() (fired func() bool) {
+	s.rig.mu.Lock()
+	defer s.rig.mu.Unlock()
+	s.rig.loseArchive, s.rig.archiveAnswerLost = true, false
+	return func() bool {
+		s.rig.mu.Lock()
+		defer s.rig.mu.Unlock()
+		return s.rig.archiveAnswerLost
+	}
 }
 
 func (s onePasswordTypeStore) refuseTagWrite(n int) {
