@@ -783,6 +783,10 @@ ask before a tab unloads: nine `keyed-writes` rows and two `keyed-send` rows, on
 asks whether the engine's IndexedDB gives a kept upload its `File` back, which WebKit's does
 not. One of those nine, the ask answer whose answer is lost, carries `@webkit` alone: both of
 its measured failures were in WebKit.
+`spec-form`'s four rows of a review or an answer a reload left unconfirmed, whose Retry the
+reader presses from the keyboard after the reload, read the tab's storage too: the kept Approve
+refused after the reader moved, in the issue header and in the Dashboard's answer form, and the
+kept answer accepted after the reader left its form and came back and as the reader stays in it.
 The reload line a read-only admission names: `doc-reload-line`'s one row, which reads the
 socket the engine reconnects and the paint after it.
 A focused control taken away, itself or with a parent, which the HTML spec's focus fixup
@@ -820,6 +824,10 @@ that an epic group's Merge hands the focus to the Epic actions of the heading li
 their place, whose heading line the merge takes away with the focused Epic actions, and
 `inbox-reading-pane`'s row that a question the server withdraws below 1280 px under the focus
 in its reading view leaves the focus on the body, whose answer box the view's going takes away.
+A form's going with the focus in it is read by `spec-form`'s two rows of a kept answer that
+Dispatch accepts, whose record takes the answer form's place: the row that leaves the focus on
+the body once the reader left the form and came back, and the row that hands it to `main` as
+the reader stays in the form.
 `issue-page-l`'s three rows of a send landing after a live update removed the parent's link
 the reader moved to cover the same removal: a comment from the line at the foot, a reply to a
 turn of the history, and a reply under a view; the module doc of
@@ -925,14 +933,20 @@ focused; `keyboard-agents`' row of the composer's Send, whose walk focuses the r
 of Send pressed while the composer's send is out, which the held fieldset refuses and whose walk
 to the row the send's watch keeps for the press's own; `issue-page-m`'s row of Show more pressed
 while the page an earlier press of it reads is out, whose walk to the history's box that press's
-hold keeps; and `answers`' row of Change answer, whose walk focuses the page's main element,
+hold keeps; `spec-form`'s rows of the Retry of an Approve a reload left unconfirmed, refused as
+the reader stays, in the issue header, whose walk focuses an element outside the chip and whose
+refusal gives the focus to Approve, and in the Dashboard's answer form, whose walk focuses an
+element that holds the form and whose refusal gives the focus to Answer;
+and `answers`' row of Change answer, whose walk focuses the page's main element,
 which holds the change card, and whose form takes that focus as the ask's thread lands. A
 hand-on that takes the walk's focus for the press's own must still leave where it is a focus
 that a live update dropped on the body, so the row of a hand-on that lands after a live update
 took away the control the reader moved to runs here too: `document-way-back`'s correction,
 `issue-page-h`'s blocked-by save, `issue-page-p`'s copy of the issue key that lands and its copy
 whose clipboard refuses, `keyboard-agents`' send, with the reader's move made after the page drew
-the send out and before it, `issue-page-m`'s Show more, whose page lands after the update, and
+the send out and before it, `issue-page-m`'s Show more, whose page lands after the update,
+`spec-form`'s refused Retry of an Approve a reload left unconfirmed, in the issue header and in
+the Dashboard's answer form, whose refusal lands after the update, and
 `answers`' change form, whose thread lands after the update.
 The events the engine fires for a socket the server closes right after the handshake, where
 an `error` before the `close` would hide the close code the page stops on: `live-socket`'s

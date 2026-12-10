@@ -680,11 +680,11 @@ test("the List's bar offers Clear filters only while something it sets back diff
   expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
 });
 
-// R2: each control takes its size from the page, comfortable or compact, as a value the page
-// passes. The project List is compact, as its row's controls and its bar's steps are, so the
-// chips of its Filters panel and its bar's Move to epic draw the compact size's room
-// (`controlPadding.compact`), rather than the comfortable size or room of their own.
-test("R2: the Filters panel's chips and the bar's Move to epic draw the List's compact size", async () => {
+// Each control takes its size from the page, comfortable or compact, as a value the page passes.
+// The project List is compact, as its row's controls and its bar's steps are, so the chips of its
+// Filters panel and its bar's Move to epic draw the compact size's room (`controlPadding.compact`),
+// rather than the comfortable size or room of their own.
+test("the Filters panel's chips and the bar's Move to epic draw the List's compact size", async () => {
   const user = userEvent.setup();
   table([issue("CORE-1"), issue("CORE-2")]);
   await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));
@@ -2672,8 +2672,8 @@ test("Claimed by picks the issues nobody is working, and ?unclaimed=1 still open
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
 });
 
-// R3: a narrowing that is no column of the table sits behind the row's one filter trigger.
-// Unclaimed is `?unclaimed=1` there, which is the Claimed by column's "Nobody or lapsed".
+// A narrowing that is no column of the table sits behind the row's one filter trigger. Unclaimed is
+// `?unclaimed=1` there, which is the Claimed by column's "Nobody or lapsed".
 test("the row's filter panel turns Unclaimed on and the table narrows to it", async () => {
   const user = userEvent.setup();
   const held: IssueSummary["claim"] = {
@@ -3579,8 +3579,8 @@ test("a resumed merge whose discarded reason never landed posts it before closin
   );
 });
 
-// B1: a status the bundle does not know — a bookmark in another casing, a deploy window — is a
-// filter that matches nothing, not a page the reader loses.
+// A status the bundle does not know — a bookmark in another casing, a deploy window — is a filter
+// that matches nothing, not a page the reader loses.
 test.each(["bogus", "Done", "in-progress"])(
   "an unknown ?status=%s leaves the table standing, with the value in the filter",
   async (status) => {
@@ -3704,7 +3704,7 @@ test("the List's Move to epic and Merge into another epic each hold a text box t
   }
 });
 
-// B2: Start next over a selection the reader cannot see all of says how many it will move.
+// Start next over a selection the reader cannot see all of says how many it will move.
 test("Start next on a selection larger than the page asks first", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockResolvedValue(savedIssue("CORE-1") as never);
@@ -3733,8 +3733,8 @@ test("Start next on a selection larger than the page asks first", async () => {
   await waitFor(() => expect(send).toHaveBeenCalled());
 });
 
-// F1: the button named Clear filters goes back to the view the table opens with, which is not
-// "every closed issue in the project".
+// The button named Clear filters goes back to the view the table opens with, which is not "every
+// closed issue in the project".
 test("Clear filters restores the default view rather than loading every closed issue", async () => {
   const user = userEvent.setup();
   const { listing } = table([issue("CORE-1")], "?q=rank&status=done");
@@ -5284,8 +5284,8 @@ test("a notice that goes while the next one stays walks the focus back from wher
   expect(unanswered.contains(document.activeElement)).toBe(true);
 });
 
-// F3: the sentence a merge posted is kept with the record, so a target renamed or closed before
-// Finish cannot make the resume post a second one.
+// The sentence a merge posted is kept with the record, so a target renamed or closed before Finish
+// cannot make the resume post a second one.
 test.each([
   ["renamed", { title: "Payments and billing" }],
   ["closed", { status: "done" as const }],
@@ -5328,7 +5328,7 @@ test.each([
   expect(paths.some((path) => path.endsWith("/messages"))).toBe(false);
 });
 
-// F4: a parent this reader cannot read costs its own rows their epic, and nothing else.
+// A parent this reader cannot read costs its own rows their epic, and nothing else.
 test("one unreadable ancestor leaves every other row its epic", async () => {
   const get = spyOn(api, "getIssue").mockImplementation(async (key: string) =>
     key === "CORE-99"
@@ -5350,8 +5350,8 @@ test("one unreadable ancestor leaves every other row its epic", async () => {
   await waitFor(() => expect(screen.getAllByText("Unknown epic").length).toBe(1));
 });
 
-// F6: a page never ends with a heading whose rows all start on the next one, and a heading
-// that shows part of its group says how much of it is here.
+// A page never ends with a heading whose rows all start on the next one, and a heading that shows
+// part of its group says how much of it is here.
 test.each([
   ["a heading with no rows left on the page is dropped", 24, "Epic two"],
   ["a heading showing part of its group counts what is here", 20, "3 of 20 issues"],
@@ -5383,8 +5383,8 @@ test.each([
   else expect(headings().join(" | ")).toContain(expected);
 });
 
-// F7: the steps of a start-next are known before the first write, so the store is written once.
-// Three issues move up, because with one a record written once per issue is the same two writes.
+// The steps of a start-next are known before the first write, so the store is written once. Three
+// issues move up, because with one a record written once per issue is the same two writes.
 test("Start next writes the store once for the whole batch", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockResolvedValue(savedIssue("CORE-1") as never);
@@ -5419,7 +5419,7 @@ test("Start next writes the store once for the whole batch", async () => {
   expect(records.length).toBe(2);
 });
 
-// O8: a record a tab left behind a day ago is not this reader's unfinished work.
+// A record a tab left behind a day ago is not this reader's unfinished work.
 test("an action record older than a day is gone, and a new action may begin", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockResolvedValue(savedIssue("CORE-1") as never);
@@ -5450,8 +5450,8 @@ test("an action record older than a day is gone, and a new action may begin", as
   await waitFor(() => expect(send).toHaveBeenCalled());
 });
 
-// I5: a refused write the reader retried in Pending changes answers no second retry, and Finish
-// must not sit waiting for an outcome that will never come.
+// A refused write the reader retried in Pending changes answers no second retry, and Finish must
+// not sit waiting for an outcome that will never come.
 test("Finish completes when a refused write was retried from Pending changes", async () => {
   const user = userEvent.setup();
   let refuse = true;
@@ -5697,10 +5697,10 @@ test("the narrowing chip counts the picked issues only once the table has loaded
   expect(count()).toBeUndefined();
 });
 
-// R1, the architect's chip rule: every narrowing that is on is visible and removable from the
-// control row, whatever set it. A column filter is set on that column's header, and the reader
-// may hide the column with the columns menu - which leaves the filter narrowing the list with no
-// header to show it - so the row draws a chip for it either way.
+// Every narrowing that is on is visible and removable from the control row, whatever set it. A
+// column filter is set on that column's header, and the reader may hide the column with the columns
+// menu - which leaves the filter narrowing the list with no header to show it - so the row draws a
+// chip for it either way.
 test("a column filter is a chip of the row, counted by the trigger, while its column is hidden", async () => {
   const user = userEvent.setup();
   table(
@@ -5886,10 +5886,10 @@ test("a listing that names its statuses is read with them alone, never with ever
   expect(screen.queryByText("Loading closed issues…")).toBeNull();
 });
 
-// D12: New epic, Move to epic and Merge keep each parent's status in line with its children's
-// (R24). Moving an issue in work under an epic that is not in work, or any open issue under a done
-// epic, first asks to move the epic into work, listing each change that makes. A yes sends that
-// status change, then the action's own writes. A Cancel writes nothing.
+// New epic, Move to epic and Merge keep each parent's status in line with its children's. Moving an
+// issue in work under an epic that is not in work, or any open issue under a done epic, first asks
+// to move the epic into work, listing each change that makes. A yes sends that status change, then
+// the action's own writes. A Cancel writes nothing.
 
 /** An epic as Dispatch answers it, at `status`. */
 function epicIssue(key: string, title: string, status: string): Issue {
@@ -6359,7 +6359,7 @@ test("Finish of a merge whose target left work asks the merge's question, and on
 
 // A merge whose move of an issue in work was refused once its target was in work leaves that move
 // to Finish. Another writer then takes the target out of work. Finish asks the merge's question
-// before it writes anything (D12: the table asks whatever the setting), so its first request is the
+// before it writes anything (the table asks whatever the setting), so its first request is the
 // target's dry run and no move of the issue goes out while the question is open. With the setting
 // off, a move sent first would put the issue in work under an epic on the backlog, unasked.
 test("Finish of a merge whose issue's move was refused, its target since out of work, asks before it sends that move again", async () => {
@@ -7134,10 +7134,10 @@ const REGISTRY_OPENS = [
 const ticked = (name: string) =>
   (screen.getByRole("checkbox", { name }) as HTMLInputElement).checked;
 
-// A fault list of the priorities page opens with R6's columns alone (the backlog-or-icebox list's
-// set here: the issue, its project, its status, who holds it, how long it has stood, and the move),
-// so it fits a desktop window. Every other column is one tick away under Columns, and no table
-// offers a Reason column until a reason is recorded.
+// A fault list of the priorities page opens with only the columns it is given (the
+// backlog-or-icebox list's set here: the issue, its project, its status, who holds it, how long it
+// has stood, and the move), so it fits a desktop window. Every other column is one tick away under
+// Columns, and no table offers a Reason column until a reason is recorded.
 test("a table given the columns it opens with shows those alone, with the row's checkbox, and offers every other one unticked", async () => {
   const user = userEvent.setup();
   table(
