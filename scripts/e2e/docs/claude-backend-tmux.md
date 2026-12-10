@@ -272,7 +272,10 @@ Files use SHA-256 of their bytes.
 Directories use SHA-256 of a sorted GNU tar stream with fixed timestamps and ownership, preserved modes and symlink targets, no symlink dereferencing, hard links stored as the files they name, and only top-level `.git` and `.jj` metadata excluded.
 The `dependencies` digest therefore covers the installed checkout, not merely its root `node_modules` links.
 Provision a self-contained frozen install whose Bun store is inside that checkout, not links to an unrecorded external dependency store.
-Keep output paths and dependency links unchanged between recording and use; stage any relocation before recording.
+Keep every output's path, bytes, modes and dependency links unchanged between recording and use.
+The one rebinding is the native checker's (`scripts/red-at-base.sh`): it copies the installed checkout's `node_modules` trees into its fresh worktree of the arm, as independent files with modes and link text kept, and gives the driver a copy of the record whose only change is `outputs.dependencies.path`.
+The unchanged `--check-inputs` must reproduce the recorded digest at that root, so a byte, mode, link or residue difference refuses before live work.
+The record is never re-recorded there.
 The run prints every output's identity and keeps the public identity fields in `prebuilt-inputs.json` beside its native evidence.
 No provisioning input contains a credential or private auth state.
 
@@ -406,6 +409,12 @@ The complete driver, its smoke check identifier, failed tester result, second im
 At BASE, a setup refusal, skip, missing case or bare nonzero exit proves no RED assertion.
 Keep complete native output and report unreachable later steps as not run.
 This remains an `elsewhere` case, not a hosted CI lane or an inventory pass.
+
+To run the row through the native checker, the parent exports `LEGION_E2E_PREBUILT_INPUTS`, the BASE arm's record that names the provisioned checkout, and `LEGION_E2E_PREBUILT_FIXTURE_REF`, and runs `scripts/red-at-base.sh` with the list.
+For each e2e row of that list, the checker refuses a record of another arm or fixture revision and a provisioned checkout whose HEAD is not BASE, copies that checkout's `node_modules` trees into the row's fresh worktree in place of its ordinary mirror, and hands the copied driver the record's copy that names the worktree; each refusal reads NO-TEST.
+The provisioned checkout must be a self-contained frozen install whose `node_modules` trees hold no absolute link and no link out of the checkout.
+Its tracked and fixture files must have the modes a fresh worktree gets on the checker's host: a mode difference refuses, so correct the provisioning, never the validator.
+`scripts/red-at-base.test.sh` drives that staging and the unchanged `--check-inputs` on scratch repositories, with no model.
 
 The narrow existing checks for these seams are `claude-backend-choices.test.ts` (host choices, default NATS lifecycle, Claude Code and Oh My Pi reuse/fallback, routes and step-models reading), `install-plugin-profile.test.ts` (default pinned/explicit Oh My Pi selection, isolated local plugin installation and listing, and input refusals), and `claude-backend-bun-pin.test.ts` (refusal of an unpinned Bun before the rig).
 They cover the ordinary helper paths; the actual provisioned mismatch controls and real named runtime are still required for the prebuilt path.

@@ -44,12 +44,34 @@
 # - a bad list or argument exits 2 before any test runs, and so does a list that holds no line, a
 #   cmd line with no field -- and one with no command after it; a TMPDIR inside the checkout is
 #   refused before any test runs, and a file named through a symlink of the base that leads out of
-#   the worktree is refused mid-run, after the lines before it have printed.
+#   the worktree is refused mid-run, after the lines before it have printed;
+# - on a second scratch repository of its own, with an installed checkout of its base made outside
+#   it as the guide's provisioning payload makes one, and recorded by the real
+#   scripts/e2e/lib/built-from.sh, an e2e line with LEGION_E2E_PREBUILT_INPUTS set gets, in place of
+#   the mirror, copies of that checkout's node_modules trees and a copy of the record that names
+#   its worktree, and a stand-in of the line's script runs the real built-from.sh --check-inputs
+#   before any case: the line reads GREEN, the record its script receives lies outside its
+#   worktree and differs from the record only in outputs.dependencies.path, and stderr names both
+#   records with their sha256; the installed checkout stays as it was while the script writes into
+#   its copy; two rows of one list each get copies of their own; a cmd line of the same list still
+#   gets the ordinary mirror of the checkout's own install; at the staged root the record, and one
+#   that names the installed checkout, are refused for naming another checkout, and a store linked
+#   to the installed checkout's, as the mirror links it, is refused by the digest; a byte, a link's
+#   text or a mode changed in the installed checkout after recording, a worktree made under umask
+#   077, and an ignored file outside node_modules that the record holds, each read NO-TEST by the
+#   digest; a record of the other arm, an installed checkout not at the base, another fixture
+#   revision and no fixture ref each read NO-TEST before any copy; an absolute link and a link out
+#   of the checkout each read NO-TEST before the script runs; and the tool leaves nothing behind
+#   there either.
 set -euo pipefail
 
 # Hermetic: the developer's global and system git configuration (commit.gpgsign, core.hooksPath)
 # must not reach the scratch repository or the tool under test.
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+# The prebuilt cases set LEGION_E2E_PREBUILT_INPUTS and LEGION_E2E_PREBUILT_FIXTURE_REF for each run
+# they make: a caller's must reach no other run of the tool, where they would stage the inputs of
+# each e2e line.
+unset LEGION_E2E_PREBUILT_INPUTS LEGION_E2E_PREBUILT_FIXTURE_REF
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly project_root
@@ -76,7 +98,7 @@ trap cleanup EXIT
 # A no-break space, U+00A0, as UTF-8: a field of a list may hold it, and Go rewrites it to _.
 readonly nbsp=$'\xc2\xa0'
 
-for program in git go bun awk realpath python3; do
+for program in git go bun awk realpath python3 jq tar sha256sum; do
   command -v "$program" >/dev/null || {
     echo "red-at-base.test.sh: $program is not on PATH, and the tool needs it" >&2
     exit 1
@@ -1349,6 +1371,526 @@ grep -q 'is inside the checkout, and the tool writes nothing there' "${scratch}/
   fail 'expected stderr to say TMPDIR is inside the checkout'
 [[ -z "$(ls -A "$inside_tmp")" ]] || fail "the tool left $(ls -A "$inside_tmp") in the TMPDIR it refused"
 rm -rf -- "$inside_tmp"
+
+# ---- prebuilt inputs, on a second scratch repository ------------------------------------------------
+# An e2e line with LEGION_E2E_PREBUILT_INPUTS set (the tool's header, "What a run reads"). These cases
+# run on a repository of their own, so that the repository above, its snapshot and what the cases
+# above read stay as they were. Its base holds what built-from.sh --check-inputs reads, and its head
+# adds the record's two fixtures: the real built-from.sh and a stand-in of an e2e driver. The
+# installed checkout of the base, the origin, is made outside the repository as the guide's
+# provisioning payload makes one (scripts/e2e/docs/claude-backend-tmux.md), and recorded by the real
+# built-from.sh. The section runs under umask 022, and each file it writes is given its mode, so that
+# the modes the record's digest holds do not depend on the runner.
+umask 022
+readonly prebuilt_repo="${scratch}/prebuilt"
+readonly origin="${scratch}/origin"
+readonly outputs="${scratch}/outputs"
+readonly capture="${scratch}/capture"
+readonly prebuilt_tool_tmp="${scratch}/prebuilt-tool-tmp"
+readonly stand_in=scripts/e2e/prebuilt-stand-in.sh
+readonly fixtures=(scripts/e2e/lib/built-from.sh "$stand_in")
+# The files each e2e line of these cases copies into its worktree: the record's two fixtures.
+readonly staged_files="$stand_in scripts/e2e/lib/built-from.sh"
+readonly store="node_modules/.bun/pad@1.0.0/node_modules/pad"
+readonly nats_version=v2.10.7
+readonly claude_version=2.1.0
+# The umask of each run of the tool here; one case makes it 077.
+prebuilt_umask=022
+
+prebuilt_git() {
+  git -C "$prebuilt_repo" -c user.name='Scratch' -c user.email='scratch@example.com' -c commit.gpgsign=false "$@"
+}
+
+# put <path> <mode> <text>: one file of the prebuilt repository, with its mode.
+put() {
+  mkdir -p "$(dirname "${prebuilt_repo}/$1")"
+  printf '%s\n' "$3" >"${prebuilt_repo}/$1"
+  chmod "$2" "${prebuilt_repo}/$1"
+}
+
+# install_packages <checkout> <version>: node_modules laid out as bun's isolated install lays it out,
+# with pad at the version given: a store in node_modules/.bun holding an executable file and plain
+# ones, relative links into it from the root and from the workspace packages/app, and relative
+# links to the workspace package packages/util.
+install_packages() {
+  local root=$1 version=$2 package
+  package="node_modules/.bun/pad@${version}/node_modules/pad"
+  mkdir -p "${root}/${package}/bin" "${root}/node_modules/.bin" "${root}/node_modules/@stand-in" \
+    "${root}/packages/app/node_modules/@stand-in"
+  printf '{ "name": "pad", "version": "%s", "main": "index.js" }\n' "$version" >"${root}/${package}/package.json"
+  printf '%s\n' 'module.exports = (n) => String(n).padStart(3, "0");' >"${root}/${package}/index.js"
+  printf '%s\n' '#!/usr/bin/env node' 'console.log(require("..")(7));' >"${root}/${package}/bin/pad"
+  chmod 0644 "${root}/${package}/package.json" "${root}/${package}/index.js"
+  chmod 0755 "${root}/${package}/bin/pad"
+  ln -s ".bun/pad@${version}/node_modules/pad" "${root}/node_modules/pad"
+  ln -s "../.bun/pad@${version}/node_modules/pad/bin/pad" "${root}/node_modules/.bin/pad"
+  ln -s ../../packages/util "${root}/node_modules/@stand-in/util"
+  ln -s "../../../node_modules/.bun/pad@${version}/node_modules/pad" "${root}/packages/app/node_modules/pad"
+  ln -s ../../../util "${root}/packages/app/node_modules/@stand-in/util"
+}
+
+# Oh My Pi's release archive, made first, since the base's worker.Dockerfile pins its digest.
+mkdir -p "${outputs}/omp-release/omp-v1.0.0/bin" "${outputs}/omp" "${outputs}/nats-bin" \
+  "${outputs}/claude-envoy/dist" "${outputs}/claude-envoy/legion" "$prebuilt_repo" "$prebuilt_tool_tmp"
+printf '%s\n' '#!/usr/bin/env bash' 'echo "omp 1.0.0"' >"${outputs}/omp-release/omp-v1.0.0/bin/omp"
+chmod 0755 "${outputs}/omp-release/omp-v1.0.0/bin/omp"
+tar -czf "${outputs}/omp-v1.0.0-linux-x64.tar.gz" -C "${outputs}/omp-release" omp-v1.0.0/bin/omp
+omp_digest="$(sha256sum <"${outputs}/omp-v1.0.0-linux-x64.tar.gz")"
+
+# ---- the prebuilt base: what built-from.sh --check-inputs reads, a Go program and two workspaces ----
+git init -q -b main "$prebuilt_repo"
+put .gitignore 0644 'node_modules/
+/residue/'
+put .bun-version 0644 "$(bun --version)"
+put .omp-pin 0644 'github:example/omp@1.0.0'
+put packages/daemon/docker/worker.Dockerfile 0644 "FROM scratch
+ARG OMP_SHA256=${omp_digest%% *}"
+put packages/daemon/docker/claude-code/package.json 0644 "{ \"dependencies\": { \"@anthropic-ai/claude-code\": \"${claude_version}\" } }"
+put packages/envoy/go.mod 0644 "module example.com/prebuilt/envoy
+
+go 1.22
+
+require github.com/nats-io/nats-server/v2 ${nats_version}"
+put go.mod 0644 'module example.com/prebuilt
+
+go 1.22'
+put cmd/program/main.go 0644 'package main
+
+func main() {}'
+put package.json 0644 '{ "name": "prebuilt", "private": true, "workspaces": ["packages/app", "packages/util"] }'
+put packages/app/package.json 0644 '{ "name": "@stand-in/app", "private": true, "dependencies": { "pad": "*", "@stand-in/util": "workspace:*" } }'
+put packages/util/package.json 0644 '{ "name": "@stand-in/util", "version": "1.0.0", "main": "index.js" }'
+put packages/util/index.js 0644 'module.exports = { util: true };'
+prebuilt_git add -A
+prebuilt_git commit -q -m 'the base'
+prebuilt_base="$(prebuilt_git rev-parse HEAD)"
+readonly prebuilt_base
+
+# ---- the prebuilt head: the record's two fixtures ------------------------------------------------------
+mkdir -p "${prebuilt_repo}/scripts/e2e/lib"
+cp -- "${project_root}/scripts/e2e/lib/built-from.sh" "${prebuilt_repo}/scripts/e2e/lib/built-from.sh"
+chmod 0644 "${prebuilt_repo}/scripts/e2e/lib/built-from.sh"
+# shellcheck disable=SC2016 # the script's own expansions, run by its bash
+put "$stand_in" 0755 '#!/usr/bin/env bash
+# A stand-in of an e2e driver run on prebuilt inputs. As claude-backend-tmux.sh does, it takes its
+# root from its own path and checks the inputs there with built-from.sh --check-inputs before any
+# case starts, and a refusal ends it. Then it runs the cases of PREBUILT_STAND_IN_E2E_CASES, commas
+# between them, and writes what the test reads into the directory PREBUILT_TEST_CAPTURE names.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd)
+capture=$PREBUILT_TEST_CAPTURE
+: >"$capture/ran"
+GOTOOLCHAIN=local bash "$root/scripts/e2e/lib/built-from.sh" "$root" --check-inputs \
+  "$LEGION_E2E_PREBUILT_INPUTS" "$LEGION_E2E_PREBUILT_FIXTURE_REF" || {
+  echo "prebuilt-stand-in.sh: the prebuilt inputs do not match this checkout, and no case started"
+  exit 1
+}
+# check <name> <record>: built-from.sh --check-inputs of the record at this root, its stderr and
+# its exit status in the capture directory.
+check() {
+  local status=0
+  GOTOOLCHAIN=local bash "$root/scripts/e2e/lib/built-from.sh" "$root" --check-inputs "$2" \
+    "$LEGION_E2E_PREBUILT_FIXTURE_REF" >"$capture/$1.out" 2>"$capture/$1.err" || status=$?
+  echo "$status" >"$capture/$1.status"
+}
+store=node_modules/.bun/pad@1.0.0/node_modules/pad
+for case in ${PREBUILT_STAND_IN_E2E_CASES//,/ }; do
+  echo "== $case"
+  case $case in
+  staged)
+    realpath -e -- "$root" >"$capture/root"
+    realpath -e -- "$LEGION_E2E_PREBUILT_INPUTS" >"$capture/record-path"
+    cp -- "$LEGION_E2E_PREBUILT_INPUTS" "$capture/record.json"
+    # A row has a copy of the store of its own: no write of another row is in it.
+    if grep -q "written by a row" "$root/$store/index.js"; then
+      echo "FAIL $case: the copy of the store holds the write of another row"
+      exit 1
+    fi
+    echo "// written by a row" >>"$root/$store/index.js"
+    cp -- "$root/$store/index.js" "$capture/written.js"
+    ;;
+  probe)
+    check original "$PREBUILT_TEST_ORIGINAL"
+    jq --arg path "$PREBUILT_TEST_ORIGIN" ".outputs.dependencies.path = \$path" \
+      "$LEGION_E2E_PREBUILT_INPUTS" >"$capture/origin-path.json"
+    check origin-path "$capture/origin-path.json"
+    # The store as the mirror makes it, a link to the store of the origin. The copy a case before
+    # this one wrote into goes with it, so the link is all that differs from the record.
+    rm -rf -- "${root:?}/node_modules/.bun"
+    ln -s -- "$PREBUILT_TEST_ORIGIN/node_modules/.bun" "$root/node_modules/.bun"
+    check mirrored "$LEGION_E2E_PREBUILT_INPUTS"
+    ;;
+  *)
+    echo "FAIL $case: no case is named $case"
+    exit 1
+    ;;
+  esac
+  echo "ok $case"
+done'
+prebuilt_git add -A
+prebuilt_git commit -q -m 'the fixtures'
+prebuilt_head="$(prebuilt_git rev-parse HEAD)"
+readonly prebuilt_head
+# The checkout's own install, which an ordinary mirror reads: pad 2.0.0, where the origin's is 1.0.0.
+install_packages "$prebuilt_repo" 2.0.0
+
+# ---- the origin, its outputs and its record ------------------------------------------------------------
+# The base, with the fixtures copied from the head, as the guide's payload makes it.
+prebuilt_git worktree add --detach --quiet "$origin" "$prebuilt_base"
+prebuilt_git archive "$prebuilt_head" "${fixtures[@]}" | tar -xf - -C "$origin"
+chmod 0755 "${origin}/scripts" "${origin}/scripts/e2e" "${origin}/scripts/e2e/lib" "${origin}/${stand_in}"
+chmod 0644 "${origin}/scripts/e2e/lib/built-from.sh"
+prepared="${scratch}/prebuilt-prepared.json"
+jq -n --arg production "$prebuilt_base" --arg fixture "$prebuilt_head" '
+  {schema: 1, production_revision: $production, fixture_revision: $fixture,
+   fixtures: ($ARGS.positional | map({path: .})), outputs: {}}' --args "${fixtures[@]}" >"$prepared"
+bash "${origin}/scripts/e2e/lib/built-from.sh" "$origin" --prepare-inputs "$prepared" "$prebuilt_head" >/dev/null
+source_tree="$(jq -er .source_tree "$prepared")"
+# The four Go programs, one build of the origin copied to four paths, with its VCS stamp.
+env -u GOFLAGS GOWORK=off GOTOOLCHAIN=local GOPROXY=off go -C "$origin" build -buildvcs=true -o "${outputs}/legion" ./cmd/program
+for program in envoy-listener envoy-dispatch dev-oidc-issuer; do
+  cp -- "${outputs}/legion" "${outputs}/${program}"
+done
+# nats-server: a stdlib-only module of the pinned path and version, from a module proxy of files.
+nats_proxy="${scratch}/goproxy/github.com/nats-io/nats-server/v2/@v"
+mkdir -p "$nats_proxy"
+nats_mod="module github.com/nats-io/nats-server/v2
+
+go 1.22"
+printf '%s\n' "$nats_mod" >"${nats_proxy}/${nats_version}.mod"
+printf '{"Version":"%s","Time":"2024-01-01T00:00:00Z"}\n' "$nats_version" >"${nats_proxy}/${nats_version}.info"
+printf '%s\n' "$nats_version" >"${nats_proxy}/list"
+python3 - "${nats_proxy}/${nats_version}.zip" "github.com/nats-io/nats-server/v2@${nats_version}" "$nats_mod" <<'EOF'
+import sys
+import zipfile
+
+path, prefix, mod = sys.argv[1:]
+with zipfile.ZipFile(path, "w") as archive:
+    archive.writestr(prefix + "/go.mod", mod + "\n")
+    archive.writestr(prefix + "/main.go", "package main\n\nfunc main() {}\n")
+EOF
+env GOFLAGS=-modcacherw GOWORK=off GOTOOLCHAIN=local GOSUMDB=off GOPRIVATE= GONOPROXY= GONOSUMDB= \
+  GOPROXY="file://${scratch}/goproxy" GOMODCACHE="${scratch}/go-mod" GOBIN="${outputs}/nats-bin" \
+  go install "github.com/nats-io/nats-server/v2@${nats_version}"
+# Oh My Pi, unpacked as install-omp unpacks it; Claude Code, whose --version names the pin; the
+# plugin directory and the two packs.
+tar -xzf "${outputs}/omp-v1.0.0-linux-x64.tar.gz" -C "${outputs}/omp" --strip-components=1 --no-same-owner
+printf '%s\n' '#!/usr/bin/env bash' "echo \"${claude_version} (Claude Code)\"" >"${outputs}/claude"
+printf '%s\n' 'export {};' >"${outputs}/claude-envoy/dist/envoy-channel.js"
+printf '%s\n' 'the pi-envoy pack' >"${outputs}/pi-envoy.tgz"
+printf '%s\n' 'the pi-legion pack' >"${outputs}/pi-legion.tgz"
+chmod 0755 "${outputs}/claude"
+chmod 0644 "${outputs}/claude-envoy/dist/envoy-channel.js" "${outputs}/pi-envoy.tgz" "${outputs}/pi-legion.tgz"
+# The frozen install, inside the origin.
+install_packages "$origin" 1.0.0
+
+# built <name> <path>: an output of the prepared tree, bound as the guide's payload binds it.
+built() {
+  jq --arg name "$1" --arg path "$2" --arg tree "$source_tree" \
+    '.outputs[$name] = {path: $path, source_tree: $tree}' "$prepared" >"${prepared}.new"
+  mv -- "${prepared}.new" "$prepared"
+}
+built legion "${outputs}/legion"
+built envoy-listener "${outputs}/envoy-listener"
+built envoy-dispatch "${outputs}/envoy-dispatch"
+built dev-oidc-issuer "${outputs}/dev-oidc-issuer"
+built nats-server "${outputs}/nats-bin/nats-server"
+built dependencies "$origin"
+built claude-envoy "${outputs}/claude-envoy"
+built pi-envoy "${outputs}/pi-envoy.tgz"
+built pi-legion "${outputs}/pi-legion.tgz"
+built claude "${outputs}/claude"
+built omp-archive "${outputs}/omp-v1.0.0-linux-x64.tar.gz"
+built omp "${outputs}/omp/bin/omp"
+
+# record_inputs <record>: the prepared record, recorded by the real built-from.sh at the origin as
+# the origin is now (--record-inputs), and checked there (--check-inputs).
+record_inputs() {
+  cp -- "$prepared" "$1" &&
+    GOTOOLCHAIN=local bash "${origin}/scripts/e2e/lib/built-from.sh" "$origin" --record-inputs "$1" "$prebuilt_head" >/dev/null &&
+    GOTOOLCHAIN=local bash "${origin}/scripts/e2e/lib/built-from.sh" "$origin" --check-inputs "$1" "$prebuilt_head" >/dev/null
+}
+
+readonly record="${scratch}/prebuilt-inputs.json"
+case_name='prebuilt: the record passes built-from.sh --check-inputs at the origin it was recorded at'
+record_inputs "$record" || fail 'expected the record to pass --check-inputs at the origin'
+
+# ---- the prebuilt harness -------------------------------------------------------------------------------
+# tree_snapshot <directory>: each entry of the directory but its .git, as snapshot reads the checkout
+# above.
+tree_snapshot() {
+  (cd "$1" && find . -path ./.git -prune -o -printf '%y %p %s %T@ %l\n' | LC_ALL=C sort)
+}
+
+# origin_state: the origin's whole digest, the tar stream built-from.sh takes of an installed
+# checkout, and a find snapshot of it: each entry's type, path, mode, link text and, but for a
+# directory, size.
+origin_state() {
+  local digest
+  digest="$(tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --format=gnu --hard-dereference \
+    --exclude=./.git --exclude=./.jj -C "$origin" -cf - . | sha256sum)"
+  printf 'digest %s\n' "${digest%% *}"
+  (cd "$origin" && find . -type d -printf '%y %p %m\n' -o -printf '%y %p %m %s %l\n' | LC_ALL=C sort)
+}
+
+# captured <name>: what the stand-in wrote into the capture directory under that name, or nothing.
+captured() {
+  [[ ! -f ${capture}/$1 ]] || cat -- "${capture}/$1"
+}
+
+# run_prebuilt <list file> [NAME=value]...: the tool, at the top of the prebuilt checkout, against its
+# base, under prebuilt_umask, with a capture directory made afresh and the variables given; its exit
+# status in status, its stdout in output, its stderr in ${scratch}/err.
+run_prebuilt() {
+  local list=$1
+  shift
+  rm -rf -- "$capture"
+  mkdir -- "$capture"
+  set +e
+  (cd "$prebuilt_repo" && umask "$prebuilt_umask" && env TMPDIR="$prebuilt_tool_tmp" \
+    PREBUILT_TEST_CAPTURE="$capture" PREBUILT_TEST_ORIGINAL="$record" PREBUILT_TEST_ORIGIN="$origin" "$@" \
+    bash "$tool" --base "$prebuilt_base" --list "$list" >"${scratch}/out" 2>"${scratch}/err")
+  status=$?
+  set -e
+  output="$(<"${scratch}/out")"
+  show
+}
+
+# expect_prebuilt_nothing_left: no worktree entry of the tool in the prebuilt repository's git
+# directory, where the origin's is the only one, no directory of the tool in its TMPDIR, the
+# prebuilt checkout as it was, and the origin as it was recorded.
+expect_prebuilt_nothing_left() {
+  local worktrees entries=()
+  worktrees="$(git -C "$prebuilt_repo" worktree list --porcelain | grep -c '^worktree ' || true)"
+  [[ $worktrees == 2 ]] || fail "expected the prebuilt checkout and the origin alone in git worktree list, got $worktrees worktrees"
+  shopt -s nullglob dotglob
+  entries=("${prebuilt_repo}/.git/worktrees"/*)
+  shopt -u nullglob dotglob
+  [[ ${#entries[@]} == 1 && ${entries[0]##*/} == "${origin##*/}" ]] ||
+    fail "expected the origin's entry alone in the prebuilt repository's git directory, got ${entries[*]##*/}"
+  if compgen -G "${prebuilt_tool_tmp}/red-at-base.*" >/dev/null; then
+    fail "TMPDIR still holds $(compgen -G "${prebuilt_tool_tmp}/red-at-base.*" | tr '\n' ' ')"
+  fi
+  [[ $(tree_snapshot "$prebuilt_repo") == "$prebuilt_checkout_before" ]] ||
+    fail "the prebuilt checkout changed: $(diff <(printf '%s\n' "$prebuilt_checkout_before") <(tree_snapshot "$prebuilt_repo") | head -n 5 | tr '\n' ' ')"
+  [[ $(origin_state) == "$origin_before" ]] ||
+    fail "the origin changed: $(diff <(printf '%s\n' "$origin_before") <(origin_state) | head -n 5 | tr '\n' ' ')"
+}
+
+# expect_digest_refusal: the line read NO-TEST, since the script's check refused the digest of the
+# installed checkout at its root before any case started.
+expect_digest_refusal() {
+  expect_status 1
+  expect_lines 1
+  expect_verdict 1 NO-TEST 'the script started no case of the line'
+  grep -q 'dependencies output digest does not match its provisioned record' "${scratch}/err" ||
+    fail 'expected stderr to say the dependencies digest does not match the record'
+}
+
+# expect_refused_before_copy <why>: the line read NO-TEST, naming why, before any copy, and its script
+# did not run.
+expect_refused_before_copy() {
+  expect_status 1
+  expect_lines 1
+  expect_verdict 1 NO-TEST "prebuilt inputs: $1"
+  grep -qF "prebuilt inputs: $1" "${scratch}/err" || fail "expected stderr to say $1"
+  if grep -q 'copied the node_modules tree' "${scratch}/err"; then
+    fail 'expected the refusal before any copy'
+  fi
+  [[ ! -e ${capture}/ran ]] || fail 'expected the script not to run'
+}
+
+origin_real="$(realpath "$origin")"
+record_real="$(realpath "$record")"
+prebuilt_repo_real="$(realpath "$prebuilt_repo")"
+prebuilt_tool_tmp_real="$(realpath "$prebuilt_tool_tmp")"
+record_sum="$(sha256sum <"$record")"
+dependencies_sha="$(jq -r '.outputs.dependencies.sha256' "$record")"
+readonly origin_real record_real prebuilt_repo_real prebuilt_tool_tmp_real record_sum dependencies_sha
+origin_before="$(origin_state)"
+prebuilt_checkout_before="$(tree_snapshot "$prebuilt_repo")"
+readonly origin_before prebuilt_checkout_before
+
+# ---- the prebuilt cases -----------------------------------------------------------------------------------
+case_name='prebuilt: an e2e line reads GREEN on copies of the origin'"'"'s node_modules and a copy of the record that names its worktree'
+run_prebuilt "$(list prebuilt-staged "e2e $stand_in staged,probe $staged_files")" \
+  LEGION_E2E_PREBUILT_INPUTS="$record" LEGION_E2E_PREBUILT_FIXTURE_REF="$prebuilt_head"
+expect_status 1
+expect_lines 1
+# A tool with no staging mirrors the checkout's own install and hands the script the record as it
+# is, which names the origin: the script's check refuses its root, and the line reads NO-TEST.
+expect_verdict 1 GREEN 'ok staged,probe'
+row_root="$(captured root)"
+seen_record="$(captured record-path)"
+[[ -n $row_root ]] || fail 'expected the script to name its root'
+[[ -n $seen_record && $seen_record != "$row_root" && $seen_record != "$row_root"/* ]] ||
+  fail "expected the record the script received to lie outside its root ${row_root}, got ${seen_record}"
+[[ $seen_record == "$prebuilt_tool_tmp_real"/red-at-base.*/* ]] ||
+  fail "expected the record the script received to lie in the tool's own directory, got ${seen_record}"
+jq -e --arg root "$row_root" '.outputs.dependencies.path == $root' "${capture}/record.json" >/dev/null 2>&1 ||
+  fail "expected the record the script received to name its root ${row_root} as outputs.dependencies.path"
+jq -e -n --slurpfile original "$record" --slurpfile seen "${capture}/record.json" \
+  '($original[0] | del(.outputs.dependencies.path)) == ($seen[0] | del(.outputs.dependencies.path))' >/dev/null 2>&1 ||
+  fail 'expected the record the script received to be the record but for outputs.dependencies.path'
+[[ $(sha256sum <"$record") == "$record_sum" ]] || fail 'the record changed'
+seen_sum="$(sha256sum <"${capture}/record.json" 2>/dev/null)" || seen_sum=''
+grep -qF "the record ${record_real}, sha256 ${record_sum%% *}" "${scratch}/err" ||
+  fail 'expected stderr to name the record with its sha256'
+if [[ -z $seen_sum ]] || ! grep -q "its copy for this line .*, sha256 ${seen_sum%% *}\$" "${scratch}/err"; then
+  fail 'expected stderr to name the copy of the record the script received with its sha256'
+fi
+grep -qF "the installed checkout ${origin_real}, staged at the worktree ${row_root}" "${scratch}/err" ||
+  fail 'expected stderr to bind the origin to the worktree'
+grep -qF "the recorded dependencies sha256 ${dependencies_sha}" "${scratch}/err" ||
+  fail 'expected stderr to name the recorded dependencies digest'
+grep -qF 'node_modules trees copied, 2: node_modules packages/app/node_modules' "${scratch}/err" ||
+  fail 'expected stderr to name the two node_modules trees copied'
+
+case_name='prebuilt: the copies are files of their own: the script wrote into its copy of the store, and the origin is as it was'
+[[ $(captured written.js) == *'// written by a row' ]] || fail 'expected the script to have written into its copy of the store'
+[[ $(origin_state) == "$origin_before" ]] ||
+  fail "the origin changed: $(diff <(printf '%s\n' "$origin_before") <(origin_state) | head -n 5 | tr '\n' ' ')"
+
+# The script ran these checks at its staged root, after its own check passed there.
+case_name='prebuilt: at the staged root, the record and a record that names the origin are each refused for naming another checkout'
+for name in original origin-path; do
+  [[ $(captured "${name}.status") =~ ^[1-9][0-9]*$ ]] ||
+    fail "expected --check-inputs of the ${name} record at the staged root to fail, got exit '$(captured "${name}.status")'"
+  grep -q 'dependencies must name this installed checkout' "${capture}/${name}.err" 2>/dev/null ||
+    fail "expected --check-inputs of the ${name} record at the staged root to say dependencies must name this installed checkout"
+done
+case_name='prebuilt: at the staged root, a store linked to the origin'"'"'s as the mirror links it is refused by the digest'
+[[ $(captured mirrored.status) =~ ^[1-9][0-9]*$ ]] ||
+  fail "expected --check-inputs at the staged root with the store linked to fail, got exit '$(captured mirrored.status)'"
+grep -q 'dependencies output digest does not match its provisioned record' "${capture}/mirrored.err" 2>/dev/null ||
+  fail 'expected --check-inputs at the staged root with the store linked to say the dependencies digest does not match'
+expect_prebuilt_nothing_left
+
+case_name='prebuilt: two rows of one list each get copies of their own, and both read GREEN'
+run_prebuilt "$(list prebuilt-rows "e2e $stand_in staged $staged_files" "e2e $stand_in staged $staged_files")" \
+  LEGION_E2E_PREBUILT_INPUTS="$record" LEGION_E2E_PREBUILT_FIXTURE_REF="$prebuilt_head"
+expect_status 1
+expect_lines 2
+# Each row's script writes into its copy of the store, and fails where its copy holds such a write
+# already: the second row's copy is a fresh one.
+expect_verdict 1 GREEN 'ok staged'
+expect_verdict 2 GREEN 'ok staged'
+expect_prebuilt_nothing_left
+
+case_name='prebuilt: a cmd line of a list with prebuilt inputs still gets the ordinary mirror of the checkout'"'"'s install'
+run_prebuilt "$(list prebuilt-mirror \
+  "e2e $stand_in staged $staged_files" \
+  'cmd . mirrored-store -- test -L node_modules/.bun' \
+  'cmd . the-checkout-store -- test -d node_modules/.bun/pad@2.0.0')" \
+  LEGION_E2E_PREBUILT_INPUTS="$record" LEGION_E2E_PREBUILT_FIXTURE_REF="$prebuilt_head"
+expect_status 1
+expect_lines 3
+expect_verdict 1 GREEN 'ok staged'
+# The mirror makes the store a link to the checkout's, whose pad is 2.0.0; the origin's is 1.0.0.
+expect_verdict 2 GREEN 'exit 0 from test -L node_modules/.bun'
+expect_verdict 3 GREEN 'exit 0 from test -d node_modules/.bun/pad@2.0.0'
+expect_prebuilt_nothing_left
+
+# Each change is made in the origin after recording, one at a time, and undone after its run.
+readonly store_index="${origin}/${store}/index.js"
+for change in byte link mode; do
+  case_name="prebuilt: a ${change} changed in the origin after recording is refused by the digest at the staged root"
+  case $change in
+  byte)
+    cp -p -- "$store_index" "${scratch}/index.js.recorded"
+    # One byte other than the recorded file's, at its length.
+    printf '%s\n' 'module.exports = (n) => String(n).padStart(3, "1");' >"$store_index"
+    ;;
+  link) ln -sfn ./.bun/pad@1.0.0/node_modules/pad "${origin}/node_modules/pad" ;;
+  mode) chmod 0664 "$store_index" ;;
+  esac
+  run_prebuilt "$(list prebuilt-changed "e2e $stand_in staged $staged_files")" \
+    LEGION_E2E_PREBUILT_INPUTS="$record" LEGION_E2E_PREBUILT_FIXTURE_REF="$prebuilt_head"
+  expect_digest_refusal
+  case $change in
+  byte)
+    cp -p -- "${scratch}/index.js.recorded" "$store_index"
+    rm -f -- "${scratch}/index.js.recorded"
+    ;;
+  link) ln -sfn .bun/pad@1.0.0/node_modules/pad "${origin}/node_modules/pad" ;;
+  mode) chmod 0644 "$store_index" ;;
+  esac
+  expect_prebuilt_nothing_left
+done
+
+case_name='prebuilt: a worktree made under umask 077 holds modes the record does not, and the digest refuses it'
+prebuilt_umask=077
+run_prebuilt "$(list prebuilt-umask "e2e $stand_in staged $staged_files")" \
+  LEGION_E2E_PREBUILT_INPUTS="$record" LEGION_E2E_PREBUILT_FIXTURE_REF="$prebuilt_head"
+prebuilt_umask=022
+expect_digest_refusal
+expect_prebuilt_nothing_left
+
+case_name='prebuilt: an ignored file outside node_modules that the record holds is not staged, and the digest refuses the worktree'
+mkdir -p "${origin}/residue"
+printf '%s\n' 'left by a build' >"${origin}/residue/left.txt"
+chmod 0644 "${origin}/residue/left.txt"
+record_inputs "${scratch}/prebuilt-residue.json" || fail 'expected the record of the origin with its residue to pass --check-inputs there'
+run_prebuilt "$(list prebuilt-residue "e2e $stand_in staged $staged_files")" \
+  LEGION_E2E_PREBUILT_INPUTS="${scratch}/prebuilt-residue.json" LEGION_E2E_PREBUILT_FIXTURE_REF="$prebuilt_head"
+expect_digest_refusal
+rm -rf -- "${origin}/residue"
+expect_prebuilt_nothing_left
+
+jq --arg revision "$prebuilt_head" '.production_revision = $revision' "$record" >"${scratch}/prebuilt-other-arm.json"
+jq --arg path "$prebuilt_repo" '.outputs.dependencies.path = $path' "$record" >"${scratch}/prebuilt-other-checkout.json"
+jq --arg revision "$prebuilt_base" '.fixture_revision = $revision' "$record" >"${scratch}/prebuilt-other-fixture.json"
+case_name='prebuilt: a record of the other arm is refused before any copy'
+run_prebuilt "$(list prebuilt-refused "e2e $stand_in staged $staged_files")" \
+  LEGION_E2E_PREBUILT_INPUTS="${scratch}/prebuilt-other-arm.json" LEGION_E2E_PREBUILT_FIXTURE_REF="$prebuilt_head"
+expect_refused_before_copy "the record's production_revision ${prebuilt_head} is not the base ${prebuilt_base}"
+expect_prebuilt_nothing_left
+# The checkout this test runs the tool in is at the head, with an install of its own.
+case_name='prebuilt: a record whose installed checkout is not at the base is refused before any copy'
+run_prebuilt "$(list prebuilt-refused "e2e $stand_in staged $staged_files")" \
+  LEGION_E2E_PREBUILT_INPUTS="${scratch}/prebuilt-other-checkout.json" LEGION_E2E_PREBUILT_FIXTURE_REF="$prebuilt_head"
+expect_refused_before_copy "the installed checkout ${prebuilt_repo_real} is at ${prebuilt_head}, not the base ${prebuilt_base}"
+expect_prebuilt_nothing_left
+case_name='prebuilt: a record of another fixture revision is refused before any copy'
+run_prebuilt "$(list prebuilt-refused "e2e $stand_in staged $staged_files")" \
+  LEGION_E2E_PREBUILT_INPUTS="${scratch}/prebuilt-other-fixture.json" LEGION_E2E_PREBUILT_FIXTURE_REF="$prebuilt_head"
+expect_refused_before_copy "the record's fixture_revision ${prebuilt_base} is not ${prebuilt_head}"
+expect_prebuilt_nothing_left
+case_name='prebuilt: a record with no fixture ref is refused before any copy'
+run_prebuilt "$(list prebuilt-refused "e2e $stand_in staged $staged_files")" LEGION_E2E_PREBUILT_INPUTS="$record"
+expect_refused_before_copy 'LEGION_E2E_PREBUILT_FIXTURE_REF is empty'
+expect_prebuilt_nothing_left
+
+# Each link is made in the origin's node_modules and recorded, so that only the link rule refuses
+# it, and removed after its run.
+for link in absolute escape; do
+  case $link in
+  absolute)
+    case_name='prebuilt: an absolute link in the origin'"'"'s node_modules is refused before the script runs'
+    target="${origin}/${store}"
+    why="the link node_modules/pad-absolute of the copies holds an absolute target, ${target}"
+    ;;
+  escape)
+    case_name='prebuilt: a relative link that leads out of the checkout is refused before the script runs'
+    target=../../prebuilt-outside
+    why="the link node_modules/pad-escape of the copies, to ${target}, leads out of the worktree"
+    ;;
+  esac
+  ln -s -- "$target" "${origin}/node_modules/pad-${link}"
+  record_inputs "${scratch}/prebuilt-link.json" || fail "expected the record of the origin with the ${link} link to pass --check-inputs there"
+  run_prebuilt "$(list prebuilt-link "e2e $stand_in staged $staged_files")" \
+    LEGION_E2E_PREBUILT_INPUTS="${scratch}/prebuilt-link.json" LEGION_E2E_PREBUILT_FIXTURE_REF="$prebuilt_head"
+  expect_status 1
+  expect_lines 1
+  expect_verdict 1 NO-TEST "prebuilt inputs: ${why}"
+  grep -qF "prebuilt inputs: ${why}" "${scratch}/err" || fail "expected stderr to say ${why}"
+  [[ ! -e ${capture}/ran ]] || fail 'expected the script not to run'
+  rm -f -- "${origin}/node_modules/pad-${link}"
+  expect_prebuilt_nothing_left
+done
+
+case_name='prebuilt: after every prebuilt case'
+expect_prebuilt_nothing_left
 
 if ((failures > 0)); then
   echo "red-at-base.test.sh: ${failures} expectation(s) failed" >&2

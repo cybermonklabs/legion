@@ -153,6 +153,7 @@ filegroup(
 # Files the tests of other packages read, each named in the data of that test.
 exports_files(
     [
+        "built-from.sh",
         "dispatch-read.sh",
         "pack-plugin.sh",
         "step-models-check.ts",
@@ -160,6 +161,7 @@ exports_files(
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/pi-envoy:__pkg__",
+        "//scripts:__pkg__",
     ],
 )
 

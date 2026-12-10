@@ -156,6 +156,23 @@
 # entry. Any other directory, such as bun's store node_modules/.bun or a package a hoisted install
 # put there, becomes a link to the checkout's; a dot directory other than .bin and .bun, a cache
 # that a tool writes, is left out.
+# With LEGION_E2E_PREBUILT_INPUTS set and not empty, an e2e line gets no mirror. The variable names
+# a record of prebuilt inputs (scripts/e2e/docs/claude-backend-tmux.md), which the line's script
+# checks with scripts/e2e/lib/built-from.sh --check-inputs, and whose dependencies output is an
+# installed checkout, named by its path and held to a digest of all it holds. So the tool, which
+# then needs jq, reads the record and checks that its production_revision is the base, that its
+# fixture_revision is the commit LEGION_E2E_PREBUILT_FIXTURE_REF names, and that the installed
+# checkout is at the base (its HEAD), so that its install is the base's. It copies each
+# node_modules tree of that checkout into the worktree, at the same path, as files of their own
+# (cp -a: each mode and the text of each link kept, nothing linked to the checkout), refuses a
+# link of the copies that is absolute or leads out of the worktree, and hands the script, in
+# LEGION_E2E_PREBUILT_INPUTS, a copy of the record in the tool's own directory whose one change is
+# outputs.dependencies.path, the worktree. stderr names the record and its copy, each with its
+# sha256, the installed checkout, the worktree, the recorded digest and each tree copied. A
+# refusal reads NO-TEST, and the script does not run. The copied script's own built-from.sh
+# --check-inputs then takes the recorded digest at the worktree, so a byte, mode, link or file
+# that differs from the record is refused there, before any case starts (NO-TEST). The tool
+# writes nothing into the record or the installed checkout, and records nothing anew.
 #
 # What it writes. Nothing in the checkout's working tree: the worktree and each file of a run are
 # in the tool's own directory under TMPDIR, which must not be inside the checkout. git worktree add
@@ -463,6 +480,190 @@ mirror_installed_packages() {
     inside "${wt}/${directory}/node_modules" || continue
     mirror_dir "${repo}/${directory}/node_modules" "${wt}/${directory}/node_modules"
   done < <(git -C "$repo" ls-files -z -- package.json '*/package.json')
+}
+
+# The tool's own directory for an e2e line with prebuilt inputs (the header's "What a run reads"):
+# the copy of the record that the line's script reads, outside the worktree, and the lists the
+# copies are checked with. It is removed as the line ends.
+readonly prebuilt_dir="${tmp}/prebuilt"
+# The words a line's script runs with beside the tool's own: the copy of the record, for a line
+# whose prebuilt inputs are staged, and none for any other line.
+prebuilt_environment=()
+
+# prebuilt_refusal <why>: result set to NO-TEST, and the why on stderr: the line's prebuilt inputs
+# are refused, nothing more is staged, and its script does not run.
+prebuilt_refusal() {
+  result="NO-TEST"$'\t'"prebuilt inputs: $1"
+  echo "   prebuilt inputs: $1" >&2
+}
+
+# stage_prebuilt_inputs: for an e2e line with LEGION_E2E_PREBUILT_INPUTS set, in place of the
+# mirror, each node_modules tree of the installed checkout the record names, copied into the
+# worktree, and a copy of the record that names the worktree, in prebuilt_environment; or result
+# set to NO-TEST at the first refusal (the header's "What a run reads").
+stage_prebuilt_inputs() {
+  local given=$LEGION_E2E_PREBUILT_INPUTS fixture_ref=${LEGION_E2E_PREBUILT_FIXTURE_REF:-}
+  local derived="${prebuilt_dir}/inputs.json"
+  local record fixture_commit revision dependencies_path dependencies_digest origin origin_head
+  local tmp_real tree at record_digest derived_digest
+  local -a entries=() trees=() links=() texts=() resolved=()
+  if ! command -v jq >/dev/null; then
+    prebuilt_refusal 'jq is not on PATH, and the tool reads the record with it'
+    return 0
+  fi
+  # The record: one JSON object of schema 1, of the fixture commit the caller names and of the base.
+  if ! record="$(realpath -e -- "$given" 2>/dev/null)" || [[ ! -f $record ]]; then
+    prebuilt_refusal "LEGION_E2E_PREBUILT_INPUTS names $given, which is no file"
+    return 0
+  fi
+  if ! jq -e -s 'length == 1 and (.[0] | type == "object" and .schema == 1)' "$record" >/dev/null 2>&1; then
+    prebuilt_refusal "$record is no JSON record of schema 1"
+    return 0
+  fi
+  if [[ -z $fixture_ref ]]; then
+    prebuilt_refusal 'LEGION_E2E_PREBUILT_FIXTURE_REF is empty, and it names the fixture commit the record must name'
+    return 0
+  fi
+  if [[ $fixture_ref == -* ]] ||
+    ! fixture_commit="$(git -C "$repo" rev-parse --verify --quiet "${fixture_ref}^{commit}")"; then
+    prebuilt_refusal "LEGION_E2E_PREBUILT_FIXTURE_REF $fixture_ref names no commit of this checkout"
+    return 0
+  fi
+  revision="$(jq -r '.fixture_revision' "$record" 2>/dev/null)" || revision=''
+  if [[ $revision != "$fixture_commit" ]]; then
+    prebuilt_refusal "the record's fixture_revision $revision is not $fixture_commit, the commit LEGION_E2E_PREBUILT_FIXTURE_REF ($fixture_ref) names"
+    return 0
+  fi
+  revision="$(jq -r '.production_revision' "$record" 2>/dev/null)" || revision=''
+  if [[ $revision != "$base_commit" ]]; then
+    prebuilt_refusal "the record's production_revision $revision is not the base $base_commit: it is the record of another arm"
+    return 0
+  fi
+  if ! dependencies_path="$(jq -er '.outputs.dependencies.path | strings | select(startswith("/"))' "$record" 2>/dev/null)"; then
+    prebuilt_refusal "the record's outputs.dependencies.path is no absolute path"
+    return 0
+  fi
+  dependencies_digest="$(jq -er '.outputs.dependencies.sha256 | strings' "$record" 2>/dev/null)" || dependencies_digest=''
+  if [[ ! $dependencies_digest =~ ^[0-9a-f]{64}$ ]]; then
+    prebuilt_refusal "the record's outputs.dependencies.sha256 '$dependencies_digest' is no sha256 of 64 lower-case hex digits"
+    return 0
+  fi
+  # The installed checkout the record names: a directory of the base's install, apart from the
+  # tool's own directory.
+  if ! origin="$(realpath -e -- "$dependencies_path" 2>/dev/null)" || [[ ! -d $origin ]]; then
+    prebuilt_refusal "the record's outputs.dependencies.path $dependencies_path is no directory"
+    return 0
+  fi
+  if [[ ! -d ${origin}/node_modules ]]; then
+    prebuilt_refusal "the installed checkout $origin holds no node_modules directory"
+    return 0
+  fi
+  if [[ $origin == "$wt_real" ]]; then
+    prebuilt_refusal "the installed checkout $origin is the worktree of this line itself"
+    return 0
+  fi
+  tmp_real="$(realpath -e -- "$tmp")" || tmp_real=$tmp
+  if [[ $origin == "$tmp_real" || $origin == "$tmp_real"/* ]]; then
+    prebuilt_refusal "the installed checkout $origin lies in the tool's own directory $tmp_real"
+    return 0
+  fi
+  origin_head="$(git -C "$origin" rev-parse --verify --quiet HEAD 2>/dev/null)" || origin_head=''
+  if [[ $origin_head != "$base_commit" ]]; then
+    prebuilt_refusal "the installed checkout $origin is at ${origin_head:-no commit}, not the base $base_commit: its install is another arm's"
+    return 0
+  fi
+  # Its node_modules trees: each entry of that name, a directory or a link, outside the .git and
+  # .jj at its top and inside no other such tree, each to go where the worktree holds its parent
+  # directory and nothing of that name.
+  if ! mkdir -p -- "$prebuilt_dir" || ! (cd -- "$origin" && find . \( -path ./.git -o -path ./.jj \) -prune -o \
+    -name node_modules \( -type d -o -type l \) -prune -print0 | LC_ALL=C sort -z) >"${prebuilt_dir}/trees"; then
+    prebuilt_refusal "the tool could not list the node_modules trees of $origin"
+    return 0
+  fi
+  mapfile -d '' -t entries <"${prebuilt_dir}/trees"
+  for tree in "${entries[@]}"; do
+    tree=${tree#./}
+    if [[ ! -d ${wt}/$(parent_directory "$tree") ]]; then
+      prebuilt_refusal "the worktree has no directory $(parent_directory "$tree") for the node_modules tree $tree of $origin"
+      return 0
+    fi
+    if [[ -e ${wt}/${tree} || -L ${wt}/${tree} ]]; then
+      prebuilt_refusal "the worktree holds $tree already, where the node_modules tree of $origin goes"
+      return 0
+    fi
+    if ! inside "${wt}/${tree}"; then
+      prebuilt_refusal "$tree leads out of the worktree of the base, through a symlink of the base"
+      return 0
+    fi
+    trees+=("$tree")
+  done
+  if ((${#trees[@]} == 0)); then
+    prebuilt_refusal "find found no node_modules tree in $origin"
+    return 0
+  fi
+  # Each tree, copied as files of its own: links stay links with their text, and modes and the
+  # hard links within a copy are kept. Nothing is linked to the installed checkout.
+  for tree in "${trees[@]}"; do
+    if ! cp -a -- "${origin}/${tree}" "${wt}/${tree}"; then
+      prebuilt_refusal "cp -a could not copy ${origin}/${tree} into the worktree"
+      return 0
+    fi
+    echo "   copied the node_modules tree $tree of $origin" >&2
+  done
+  # The link rule: each link of the copies holds a relative target that resolves in the worktree.
+  # The links are resolved in one batch, since a store holds many.
+  if ! (cd -- "$wt" && find "${trees[@]/#/./}" -type l -printf '%p\0%l\0') >"${prebuilt_dir}/links"; then
+    prebuilt_refusal "find could not list the links of the node_modules trees copied into the worktree"
+    return 0
+  fi
+  mapfile -d '' -t entries <"${prebuilt_dir}/links"
+  for ((at = 0; at + 1 < ${#entries[@]}; at += 2)); do
+    links+=("${entries[at]}")
+    texts+=("${entries[at + 1]}")
+  done
+  if ((${#links[@]} > 0)); then
+    if ! (cd -- "$wt" && printf '%s\0' "${links[@]}" | xargs -0 realpath -m -z --) >"${prebuilt_dir}/resolved"; then
+      prebuilt_refusal "realpath could not resolve each link of the node_modules trees copied into the worktree"
+      return 0
+    fi
+    mapfile -d '' -t resolved <"${prebuilt_dir}/resolved"
+  fi
+  if ((${#resolved[@]} != ${#links[@]})); then
+    prebuilt_refusal "realpath resolved ${#resolved[@]} of the ${#links[@]} links of the node_modules trees copied into the worktree"
+    return 0
+  fi
+  for ((at = 0; at < ${#links[@]}; at++)); do
+    if [[ ${texts[at]} == /* ]]; then
+      prebuilt_refusal "the link ${links[at]#./} of the copies holds an absolute target, ${texts[at]}"
+      return 0
+    fi
+    if [[ ${resolved[at]} != "$wt_real" && ${resolved[at]} != "$wt_real"/* ]]; then
+      prebuilt_refusal "the link ${links[at]#./} of the copies, to ${texts[at]}, leads out of the worktree to ${resolved[at]}"
+      return 0
+    fi
+  done
+  # The copy of the record the script reads: outputs.dependencies.path is the worktree, and all
+  # else is the record's own, with no field added.
+  if ! jq --arg path "$wt_real" '.outputs.dependencies.path = $path' "$record" >"$derived" 2>/dev/null ||
+    ! jq -e -n --slurpfile original "$record" --slurpfile derived "$derived" --arg path "$wt_real" '
+      ($derived | length) == 1 and $derived[0].outputs.dependencies.path == $path and
+      ($original[0] | del(.outputs.dependencies.path)) == ($derived[0] | del(.outputs.dependencies.path))' \
+      >/dev/null 2>&1; then
+    prebuilt_refusal "the copy of the record differs from the record in more than outputs.dependencies.path"
+    return 0
+  fi
+  if ! record_digest="$(sha256sum <"$record")" || ! derived_digest="$(sha256sum <"$derived")"; then
+    prebuilt_refusal "sha256sum could not read the record or its copy"
+    return 0
+  fi
+  {
+    echo "   prebuilt inputs: the record $record, sha256 ${record_digest%% *}"
+    echo "   prebuilt inputs: its copy for this line $derived, sha256 ${derived_digest%% *}"
+    echo "   prebuilt inputs: the installed checkout $origin, staged at the worktree $wt_real"
+    echo "   prebuilt inputs: the recorded dependencies sha256 $dependencies_digest"
+    echo "   prebuilt inputs: node_modules trees copied, ${#trees[@]}: ${trees[*]}"
+  } >&2
+  prebuilt_environment=("LEGION_E2E_PREBUILT_INPUTS=$derived")
 }
 
 status=0
@@ -783,6 +984,7 @@ for i in "${!kinds[@]}"; do
   make_worktree
   result=''
   drivers=()
+  prebuilt_environment=()
   if [[ $kind == go ]]; then
     remove_changed_tests "$dir"
     check_base_package "$dir"
@@ -796,7 +998,13 @@ for i in "${!kinds[@]}"; do
   fi
   if [[ -z $result ]]; then
     copy_files "$number" "${files[@]}"
-    mirror_installed_packages
+    # An e2e line with prebuilt inputs gets its copies of the installed checkout the record names in
+    # place of the mirror (the header's "What a run reads"); every other line gets the mirror.
+    if [[ $kind == e2e && -n ${LEGION_E2E_PREBUILT_INPUTS:-} ]]; then
+      stage_prebuilt_inputs
+    else
+      mirror_installed_packages
+    fi
     case $kind in
     go)
       run_in "$wt" env GOWORK=off GOPROXY=off go -C "${wt}/${dir}" test -json -count=1 -run "$test" .
@@ -824,7 +1032,8 @@ for i in "${!kinds[@]}"; do
         name=${dir##*/}
         name=${name%.sh}
         name=${name^^}
-        run_logged "$wt" env GOWORK=off GOPROXY=off "${name//[^A-Z0-9]/_}_E2E_CASES=${test}" bash "$dir"
+        run_logged "$wt" env GOWORK=off GOPROXY=off "${name//[^A-Z0-9]/_}_E2E_CASES=${test}" \
+          "${prebuilt_environment[@]}" bash "$dir"
         result="$(e2e_verdict "$test" "$status")"
       fi
       ;;
@@ -838,6 +1047,7 @@ for i in "${!kinds[@]}"; do
     esac
   fi
   drop_worktree
+  rm -rf -- "$prebuilt_dir"
   remove_tree "$command_tmp"
   [[ -n $result ]] || result="NO-TEST"$'\t'"the tool could not read the run's log"
   verdict=${result%%$'\t'*}

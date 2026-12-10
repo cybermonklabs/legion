@@ -51,7 +51,9 @@ harness_test(
 # with the host go and runs go test and bun test over a scratch repository, with GOPROXY=off and
 # GOWORK=off, under the job's build cache (GOCACHE), which the sandbox mounts read-only, so
 # no-sandbox; the Go and the Bun it runs are the ones the job installs from the daemon's go.mod
-# and .bun-version (both in its data).
+# and .bun-version (both in its data). Its prebuilt-input cases copy the real
+# scripts/e2e/lib/built-from.sh into a second scratch repository of their own, whose e2e lines run
+# it, and need jq, GNU tar and sha256sum on the host.
 harness_test(
     name = "red_at_base_test",
     timeout = "long",
@@ -60,6 +62,7 @@ harness_test(
         "red-at-base.sh",
         "//:.bun-version",
         "//packages/daemon:go.mod",
+        "//scripts/e2e/lib:built-from.sh",
         "//scripts/red-at-base:srcs",
     ],
     tags = ["no-sandbox"],
