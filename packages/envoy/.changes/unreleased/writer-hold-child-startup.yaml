@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  The writer hold's external-process proof (`holddriver`, on `holdnative`) starts its `nats-server`
+  children again. Their configuration set `lame_duck_duration: 5s` and `lame_duck_grace_period: 2s`,
+  which nats-server 2.15.1 and 2.15.3 refuse (`minimum is 30 seconds`), so every case stopped in its
+  setup. It now sets the deployed hub's `30s` and `10s`.
+
+  A child of the proof that fails is now reported with what it left. `Process.WaitListening` answers
+  a child that exits before it listens with `ErrNotRunning` naming that generation and the wait
+  status it was reaped with, on a first start and on a restarted generation alike, where it answered
+  `owned process is not running` alone. A failed setup's detail ends with one line for each started
+  child, and a child found down when a case ends gets the same line under `child_failures` in the
+  case report (at most 16 lines, the rest counted in `child_failures_omitted`): every generation's
+  identity and wait status, then the end of the latest generation's retained log, read before the
+  case's work directory is removed. The log text is at most 2,048 bytes of whole lines, quoted on one
+  line; it masks the proof's own secret values of 8 bytes or more, a URL's userinfo and a JSON Web
+  Token, and withholds a line that holds an nkey seed.
+time: 2026-12-10T20:26:36Z

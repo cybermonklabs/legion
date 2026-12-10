@@ -7,14 +7,18 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nkeys"
+	"github.com/sjawhar/envoy/infra/writerhold/holdnative"
 	"github.com/sjawhar/envoy/testcheckout"
 	"gopkg.in/yaml.v3"
 )
@@ -227,5 +231,93 @@ func TestTheBinaryPinMatchesOnlyItsOwnBytes(t *testing.T) {
 	}
 	if binaryMatchesPin(digest, hex.EncodeToString(other[:])) {
 		t.Fatalf("%s matches %x, the pin of other bytes", digest, other)
+	}
+}
+
+// evidenceLine shows a failed child's wait status and the end of its retained log: whole lines
+// only, within logTailBytes, on one line, and holding no credential. It fails when the status is
+// left out; when a line the bound cut, or a running child's unended last line, is shown; when the
+// text passes the bound or carries a line break, a tab or an escape; or when one of the stack's
+// secret values, a URL's userinfo, a JSON Web Token or an nkey seed, whole or across lines, prints.
+func TestAFailedChildsEvidenceIsBoundedAndHoldsNoCredential(t *testing.T) {
+	t.Parallel()
+	user, err := nkeys.CreateUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed, err := user.Seed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		filler = "filler line %04d\n"
+		secret = "route-password-0123456789abcdef"
+		last   = "nats-server: nats.conf:37:5: invalid lame_duck_duration of 5s, minimum is 30 seconds"
+	)
+	// Three base64url parts in a token's shape, which sign nothing.
+	token := "eyJ" + strings.Repeat("a", 20) + "." + strings.Repeat("b", 30) + "." + strings.Repeat("c", 40)
+	evidence := func(log string, reaped bool) (line, text string) {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "child.log")
+		if err := os.WriteFile(path, []byte(log), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		state := holdnative.ProcessState{
+			Identity: holdnative.Identity{Name: "envoy-nats-0", PID: 42, StartTicks: 7, Generation: 2, LogPath: path},
+			Reaped:   reaped,
+		}
+		state.Exit.Seen, state.Exit.Code, state.Exit.Reason = reaped, 1, "exit status 1"
+		line = evidenceLine([]holdnative.ProcessState{state}, []string{secret})
+		_, quoted, found := strings.Cut(line, " log ends: ")
+		text, err := strconv.Unquote(quoted)
+		if !found || err != nil || strings.ContainsAny(line, "\n\t\x1b") || len(text) > logTailBytes {
+			t.Fatalf("the evidence is not one line ending in at most %d quoted bytes of log (%v): %s", logTailBytes, err, line)
+		}
+		return line, text
+	}
+
+	var log strings.Builder
+	const fillers = 200
+	for i := range fillers {
+		fmt.Fprintf(&log, filler, i)
+	}
+	log.WriteString("route nats-route://route:" + secret + "@127.0.0.1:6222 refused\n")
+	log.WriteString("dial postgres://postgres:ci@localhost:5432/hold failed\n")
+	log.WriteString("bare " + secret + " beside " + token + "\n")
+	log.WriteString("seed " + string(seed) + "\n")
+	log.WriteString("escape \x1b[31mred\x1b[0m\ttab\n")
+	log.WriteString(last)
+	// The bound must cut a filler line, so that showing the cut line would fail below.
+	width := len(fmt.Sprintf(filler, 0))
+	cut := log.Len() - logTailBytes
+	if cut <= 0 || cut >= fillers*width || cut%width == 0 {
+		t.Fatalf("the fixture's bound, %d bytes into the log, does not cut a filler line of %d bytes", cut, width)
+	}
+	shown := []string{
+		"route nats-route://[redacted]@127.0.0.1:6222 refused",
+		"dial postgres://[redacted]@localhost:5432/hold failed",
+		"bare [redacted] beside [redacted]",
+		"[line withheld: it holds an nkey seed]",
+		"escape ?[31mred?[0m tab",
+		last,
+	}
+	firstWhole := strings.TrimSuffix(fmt.Sprintf(filler, cut/width+1), "\n")
+
+	line, text := evidence(log.String(), true)
+	if !strings.Contains(line, "envoy-nats-0[pid=42,start_ticks=7,generation=2] exited: exit status 1, ") {
+		t.Fatalf("a reaped child's evidence does not name it and its wait status: %s", line)
+	}
+	if !strings.HasPrefix(text, firstWhole+"\n") || !strings.HasSuffix(text, "\n"+strings.Join(shown, "\n")) {
+		t.Fatalf("a reaped child's log text does not run from %q, the first whole line inside the bound, to its masked last lines: %q", firstWhole, text)
+	}
+
+	line, text = evidence(log.String(), false)
+	if !strings.Contains(line, " still running, ") || !strings.HasSuffix(text, "\n"+strings.Join(shown[:len(shown)-1], "\n")) {
+		t.Fatalf("a running child's evidence shows a last line it has not ended, or not that it runs: %s", line)
+	}
+
+	line, text = evidence(string(seed[:30])+"\n"+string(seed[30:])+"\n", true)
+	if text != "[withheld: an nkey seed spans these lines]" {
+		t.Fatalf("a seed that spans two lines is not withheld: %s", line)
 	}
 }

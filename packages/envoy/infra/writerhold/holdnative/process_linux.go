@@ -653,6 +653,8 @@ func listening(ctx context.Context, g *generation, port int) error {
 
 // WaitListening waits for an owned listening socket, not authentication or quorum.
 // ctx must have a deadline. Higher-level readiness remains the driver's or core's.
+// A generation that has exited is ErrNotRunning naming that generation and the wait
+// status its waiter reaped; History keeps both, and Identity.LogPath its log.
 func (p *Process) WaitListening(ctx context.Context, port int) error {
 	if _, bounded := ctx.Deadline(); !bounded {
 		return errors.New("waiting for a listener requires a context deadline")
@@ -661,21 +663,47 @@ func (p *Process) WaitListening(ctx context.Context, port int) error {
 		return errors.New("the loopback port is outside 1..65535")
 	}
 	g := p.current()
+	if g == nil {
+		return ErrNotRunning
+	}
 	tick := time.NewTicker(25 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		if err := live(g); err != nil {
-			return err
+			// A child that has exited is a zombie only until its waiter reaps it: its wait
+			// status is the finding, not the /proc record that no longer reads as live.
+			if !finished(g) {
+				select {
+				case <-g.done:
+				case <-ctx.Done():
+					return err
+				}
+			}
+			return exited(g, port)
 		}
 		if err := listening(ctx, g, port); err == nil {
 			return nil
 		}
 		select {
 		case <-g.done:
-			return ErrNotRunning
+			return exited(g, port)
 		case <-ctx.Done():
+			if finished(g) {
+				return exited(g, port)
+			}
 			return ctx.Err()
 		case <-tick.C:
 		}
 	}
+}
+
+// exited is WaitListening's finding for a reaped generation: ErrNotRunning with the
+// generation's identity and its actual wait status, as os.ProcessState prints one
+// ("exit status 1", "signal: killed").
+func exited(g *generation, port int) error {
+	status := "its wait status could not be observed"
+	if g.exit.Seen {
+		status = g.exit.Reason
+	}
+	return fmt.Errorf("%s exited, %s, and does not listen at %s: %w", g.id, status, address(port), ErrNotRunning)
 }
