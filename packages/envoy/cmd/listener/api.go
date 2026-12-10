@@ -2416,7 +2416,7 @@ func interestRowFor(sessions *session.SessionRegistry, item store.Interest) list
 // did not answer with that 503 too (writeStoreError). removed, when not nil, is called after a
 // DELETE removed a session's interests, on the same context, since it makes a consumer call the
 // client waits for. An error it returns says that call failed because NATS is reconnecting or the
-// request was lost with its connection (bus: the request was lost with its NATS connection);
+// request was lost with its connection (bus.ErrRequestLostWithConnection);
 // either is that 503 too (refollow).
 //
 // A DELETE presenting a broker access token may remove only the interests of the session that
@@ -4480,7 +4480,7 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 		// before the consumer call, so the record a publish counts its recipients by never waits
 		// on a consumer; the call then gets what is left of the budget. A filter update that
 		// failed because NATS is reconnecting or the request was lost with its connection
-		// (bus: the request was lost with its NATS connection) is answered as store work the bus
+		// (bus.ErrRequestLostWithConnection) is answered as store work the bus
 		// did not answer (refollow); the topics are out of the record already.
 		// envoy-client's retry removes them again and sets the filter; a caller whose
 		// retry finds them gone (Dispatch's unsubscribeSession) leaves the filter to the
@@ -4521,7 +4521,7 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 	// publish counts it for nothing, and its consumer is refollowed on what is left, as the
 	// unsubscribe route's are. Both run on the context adminInterestsHandler bounds by
 	// sendRequestBudget, and a refollow that failed because NATS is reconnecting or the request
-	// was lost with its connection (bus: the request was lost with its NATS connection) is that
+	// was lost with its connection (bus.ErrRequestLostWithConnection) is that
 	// route's 503.
 	v1.Handle("/v1/interests/", adminInterestsHandler(routesTimeouts{d}, d.registry, d.sessions, d.repositories, func(ctx context.Context, sessionID string) error {
 		recordFollowedTopics(ctx, d, sessionID, logger)

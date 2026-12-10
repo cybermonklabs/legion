@@ -559,8 +559,9 @@ once, and the caller decides whether to wait `retryAfterSeconds` and send the me
 `isBusUnanswered` tells the listener's bus-outage answer apart: an `EnvoyApiError` with status
 503 whose `error` begins with `BUS_UNANSWERED_PREFIX` (`@legion/contracts`), `envoy: the message
 bus did not answer`. Part of the request can have landed before it: an unsubscribe gets it after
-the record was written, when only the update of the consumer's filter met a NATS reconnect. A
-`subscribe` or an `unsubscribe` an attempt of which got that answer fails with it, also where its
+the record was written, when only the update of the consumer's filter met a NATS reconnect or
+lost its request with its NATS connection.
+A `subscribe` or an `unsubscribe` an attempt of which got that answer fails with it, also where its
 retry got no answer or a 5xx that names no reason: a registration is told as one that is not
 recorded for certain, and a removal is warned as one that may already have landed. A refusal on
 the retry is still the refusal: a 4xx, and a 5xx that names a reason, such as a registration's

@@ -80,7 +80,7 @@ func TestAnUnsubscribePreservesTheLossOfItsInterruptedFilterRead(t *testing.T) {
 		}
 
 		// A definite refusal is still logged best-effort filter work, not an unanswered loss.
-		// Exercise both selectors and the HTTP route with that same non-loss failure.
+		// Exercise storedFilterWrite, refollow and the HTTP route with that same non-loss failure.
 		refusal := fmt.Errorf("the filter read was refused: %w", bus.ErrConsumerNotGranted)
 		rig.deps.consumers.consumers.SetInfoFault(func(string) error { return refusal })
 		defer rig.deps.consumers.consumers.SetInfoFault(nil)
@@ -149,7 +149,7 @@ func interruptFilterRead(t *testing.T, relay *testnats.UnansweredRelay, interrup
 	testwait.Receive(t, "the interrupted filter read and its caller to return", done)
 }
 
-// filterReadReturnLog cancels synchronously at storedFilterStep's existing failure log: the
+// filterReadReturnLog cancels synchronously at storedFilterStep's failure log: the
 // consumer read has returned its own error, but the fence has not yet read the bucket again.
 // Only the call under test uses this logger; its completion synchronizes reads of failure.
 type filterReadReturnLog struct {

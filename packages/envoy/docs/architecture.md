@@ -486,7 +486,8 @@ that session's filter (`narrowFormerHolder`: a role claim read from the role buc
 leader, a row read, the wait for that session's lock and one consumer call) within what is left
 of the claim's own 3.5 s, on a context the client's hang-up does not cancel, so `POST /v1/roles/set`
 still answers inside its budget, and a narrowing the budget cut short, or whose filter write met a
-NATS reconnect, is logged at WARN naming the role, its lane and both sessions.
+NATS reconnect or lost its request with its connection,
+is logged at WARN naming the role, its lane and both sessions.
 
 ## Request body limits
 
