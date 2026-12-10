@@ -2734,7 +2734,7 @@ describe("worker_fixture", () => {
     const told = /Your issue's repository is (\S+) \(default branch ([^)]+)\)/.exec(
       readFileSync(promptFile, "utf8")
     );
-    const routes: { match: string; stdout?: unknown }[] = JSON.parse(
+    const routes: { match?: string; stdout?: unknown }[] = JSON.parse(
       readFileSync(path.join(run, "fixtures.json"), "utf8")
     ).routes;
     const pr = routes.find((route) => route.match === "^gh pr view")?.stdout as
@@ -2801,18 +2801,23 @@ describe("worker_routes", () => {
     expect(routes).toEqual({ code: 0, stdout: "", stderr: "" });
     return run;
   }
-  /** `gh <args>` answered by the gh stand-in from RUN's fixtures.json. */
-  function ghIn(run: string, ...args: string[]) {
+  /** `gh <args>` answered by the gh stand-in from RUN's fixtures.json, with ENV over the
+   * environment childSpawn gives the child. */
+  function ghWith(env: Record<string, string>, run: string, ...args: string[]) {
     const result = childSpawn(
       { ...SCRIPT_RUN, part: "gh-standin.ts" },
       [process.execPath, path.join(import.meta.dir, "gh-standin.ts"), "gh", ...args],
-      { SKILL_SCENARIO_RUN: run }
+      { ...env, SKILL_SCENARIO_RUN: run }
     );
     return {
       code: result.exitCode,
       stdout: result.stdout.toString(),
       stderr: result.stderr.toString(),
     };
+  }
+  /** `gh <args>` answered by the gh stand-in from RUN's fixtures.json. */
+  function ghIn(run: string, ...args: string[]) {
+    return ghWith({}, run, ...args);
   }
   /** The run directory of every row that edits no body: built by the first call of `gh`, and read
    * by every call after it. */
@@ -3370,6 +3375,81 @@ describe("worker_routes", () => {
     expect(ghIn(run, "api", mixedCase, "--jq", ".body")).toEqual({
       code: 0,
       stdout: "filled\n",
+      stderr: "",
+    });
+  });
+
+  // Catches: an endpoint reader that skips the value of `--hostname` and reads no GH_HOST, so a
+  // PATCH of the PR's body or a graphql read that gh sends to another host gets this world's
+  // answer, and the PATCH, or a `gh pr edit` under that GH_HOST, edits this world's PR, which the
+  // call never reached; and one that reads a `--hostname` gh refuses before it sends anything (one
+  // left empty, one with no value, or one that holds `:`, beside an absolute api.github.com URL
+  // too) as no host at all, so the call gets this world's answer. None of them may write: GitHub's
+  // next read of the PR shows its body as it was.
+  test("a PATCH of the PR, a graphql read or a pr edit that gh sends to another host by --hostname, --hostname= or GH_HOST, or with a --hostname gh refuses, is no route and writes nothing", () => {
+    const run = build();
+    const fixtures = path.join(run, "fixtures.json");
+    const before = readFileSync(fixtures, "utf8");
+    const host = "ghe.example";
+    const absolute = `https://api.github.com/${pull}`;
+    const sent = [
+      ["-X", "PATCH", pull, "-f", "body=x"],
+      ["graphql", "-f", "query={viewer{login}}"],
+    ];
+    const refused: [Record<string, string>, string[]][] = [
+      ...sent.flatMap((call): [Record<string, string>, string[]][] => [
+        [{}, ["api", ...call, "--hostname", host]],
+        [{}, ["api", `--hostname=${host}`, ...call]],
+        [{ GH_HOST: host }, ["api", ...call]],
+        [{}, ["api", "--hostname=", ...call]],
+        [{}, ["api", ...call, "--hostname"]],
+      ]),
+      [{}, ["api", "--hostname", `${host}:8443`, "-X", "PATCH", absolute, "-f", "body=x"]],
+      [{ GH_HOST: host }, ["pr", "edit", `${pr.number}`, "--body", "x"]],
+    ];
+    expect(refused.map(([env, argv]) => ghWith(env, run, ...argv))).toEqual(
+      refused.map(([, argv]) => noRoute(argv))
+    );
+    expect(readFileSync(fixtures, "utf8")).toBe(before);
+    expect(ghIn(run, "api", pull, "--jq", ".body")).toEqual({
+      code: 0,
+      stdout: `${pr.body}\n`,
+      stderr: "",
+    });
+  });
+
+  // Catches: a host check that refuses what gh sends to github.com: a `--hostname github.com` in
+  // either form, a GH_HOST of github.com or an empty one, which gh reads as none, a github.com in
+  // capitals, by the flag or by GH_HOST, for which gh's API URL names the same host, a `--hostname
+  // github.com` over a GH_HOST of another host, which the flag overrides, and an absolute
+  // api.github.com URL under such a GH_HOST, which gh sends to that URL whatever host it names. The
+  // PATCH edits the PR's body, so the row reads a run directory of its own.
+  test("a call gh sends to github.com, in any letter case, by --hostname, --hostname=, a GH_HOST of github.com or an empty one, --hostname over another GH_HOST, or an absolute api.github.com URL under it, answers as GitHub does", () => {
+    const run = build();
+    const other = { GH_HOST: "ghe.example" };
+    const viewer = ["graphql", "-f", "query={viewer{login}}", "--jq", ".data.viewer.login"];
+    const reads: [Record<string, string>, string[]][] = [
+      [{}, ["api", ...viewer, "--hostname", "github.com"]],
+      [{}, ["api", "--hostname=github.com", ...viewer]],
+      [{ GH_HOST: "github.com" }, ["api", ...viewer]],
+      [{ GH_HOST: "" }, ["api", ...viewer]],
+      [{}, ["api", ...viewer, "--hostname", "GITHUB.COM"]],
+      [{ GH_HOST: "GITHUB.COM" }, ["api", ...viewer]],
+      [other, ["api", ...viewer, "--hostname", "github.com"]],
+      [other, ["api", "--hostname=github.com", ...viewer]],
+    ];
+    expect(reads.map(([env, argv]) => ghWith(env, run, ...argv))).toEqual(
+      reads.map(() => ({ code: 0, stdout: "rig[bot]\n", stderr: "" }))
+    );
+    const patch = ["-X", "PATCH", pull, "-f", "body=x", "--jq", ".body"];
+    expect(ghWith(other, run, "api", "--hostname", "github.com", ...patch)).toEqual({
+      code: 0,
+      stdout: "x\n",
+      stderr: "",
+    });
+    expect(ghWith(other, run, "api", `https://api.github.com/${pull}`, "--jq", ".body")).toEqual({
+      code: 0,
+      stdout: "x\n",
       stderr: "",
     });
   });

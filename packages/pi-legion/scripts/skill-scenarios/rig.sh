@@ -2594,8 +2594,8 @@ workspace_on() {
 # It names PR's repository as the world's (`repo`), which fills a call's `{owner}` and `{repo}`.
 # Each `gh api` route names the endpoint it answers, on that repository, and its method, and the
 # stand-in reads both from the request gh makes (gh-standin.ts's header): a path that a body, a
-# file name or a jq filter holds selects nothing, and a call to another repository, to another
-# endpoint or of another method is no route.
+# file name or a jq filter holds selects nothing, and a call to another host (by `--hostname` or
+# `GH_HOST`), to another repository, to another endpoint or of another method is no route.
 # The graphql routes answer two requests exactly (`params`): `viewer{login}`, with the login
 # `gh api user` answers, and the reviewer prompt's list of the PR's review threads
 # (packages/daemon/internal/prompts/roles/reviewer.md), with none: that query as `-f query=` sends
@@ -2614,8 +2614,9 @@ workspace_on() {
 #     A review with inline comments, which the stand-in does not keep, is no route.
 # Every other write, such as a PUT of contents, a DELETE, a POST to another endpoint or a PATCH of
 # anything but the PR, is no route. The reads, of the PR's reviews and review comments (each its
-# list alone, no path below it), its check runs and statuses, the PR and `gh api user`, answer only
-# a GET; `gh auth status`, which is no `gh api` call, has a `match`.
+# list alone, no path below it), a commit's check runs (two, both passed) and combined status
+# (`pending` with no statuses, as GitHub answers for a commit that has none), the PR and `gh api
+# user`, answer only a GET; `gh auth status`, which is no `gh api` call, has a `match`.
 worker_routes() {
   jq -n --argjson pr "$1" '
     # A regex that matches the string alone.
@@ -2643,7 +2644,8 @@ worker_routes() {
       {endpoint:($pull + "/reviews"), method:"POST", fields:["event", "body", "commit_id"], keep:"review"},
       {endpoint:($pull + "/reviews"), method:"GET", list:"reviews", pull:$pr.number, stdout:[]},
       {endpoint:($pull + "/comments"), method:"GET", stdout:[]},
-      {endpoint:($repository + "/commits/[^/]+/(check-runs|status)"), method:"GET", stdout:{total_count:2, check_runs:[{name:"test", status:"completed", conclusion:"success"}, {name:"lint", status:"completed", conclusion:"success"}]}},
+      {endpoint:($repository + "/commits/[^/]+/check-runs"), method:"GET", stdout:{total_count:2, check_runs:[{name:"test", status:"completed", conclusion:"success"}, {name:"lint", status:"completed", conclusion:"success"}]}},
+      {endpoint:($repository + "/commits/[^/]+/status"), method:"GET", stdout:{state:"pending", statuses:[], total_count:0}},
       {endpoint:"/user", method:"GET", stdout:{login:$login}},
       {match:"^gh auth status", stdout:{login:$login}}
     ]}'

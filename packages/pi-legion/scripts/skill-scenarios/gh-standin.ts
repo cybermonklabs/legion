@@ -5,12 +5,22 @@
 // of $SKILL_SCENARIO_RUN/fixtures.json. Nothing is sent anywhere.
 //
 // A route with `endpoint` (an anchored regex) answers a `gh api` call by the endpoint gh requests,
-// never by the text of another argument. `graphql` is GitHub's GraphQL API, and only the endpoint
-// argument `graphql` requests it. A REST endpoint has one leading `/`, its `?` query cut off and
-// its `{owner}` and `{repo}` (or `:owner` and `:repo`) filled, as gh fills them, from fixtures.json's
+// never by the text of another argument. The endpoint argument `graphql` requests GitHub's GraphQL
+// API, and gh sends its `query` and `operationName` fields as they are and its other fields as the
+// query's variables (http.go's groupGraphQLVariables). `/graphql` and
+// `https://api.github.com/graphql` request that API too, but gh makes none of their fields a
+// variable. The stand-in reads both as the path `/graphql`, which a route whose `endpoint` is
+// `graphql` does not match. A REST endpoint has one leading `/`, its `?` query cut off and its
+// `{owner}` and `{repo}` (or `:owner` and `:repo`) filled, as gh fills them, from fixtures.json's
 // `repo`, else rig-world.json's repository: `/repos/example/widgets/pulls/7`. An absolute URL on
-// `https://api.github.com` requests its path; another origin matches no endpoint route. The world's
-// owner and repository names match without regard to case; the rest of the path, including refs, keeps it.
+// `https://api.github.com` requests its path, whatever host a valid `--hostname` or `GH_HOST`
+// names. gh sends every other endpoint to the host that `--hostname` names, else a non-empty
+// `GH_HOST`, else github.com (api.go's apiRun). A world answers github.com alone, in any letter
+// case. A call is no route, whatever route its text matches, and writes nothing, before the
+// stand-in reads a file it sends, when it is a `gh api` call to another origin or host, a `gh api`
+// call whose `--hostname` is blank or holds `/` or `:`, which gh refuses, or another gh command
+// under a non-empty `GH_HOST` that names another host. The world's owner and repository names
+// match without regard to case; the rest of the path, including refs, keeps it.
 // A call with more or fewer endpoint arguments than one, which gh refuses, requests none. Such a
 // route names its `method` too. A call whose endpoint a route's `endpoint` matches gets the first
 // such route that takes it, by the rules below, or no route, and never a `match` route's answer.
@@ -50,16 +60,16 @@
 // value` and `--name=value`, and a shorthand's value joined to it (`-XPATCH`, `-Fbody=@body.md`),
 // after a `=` (`-X=PATCH`) or as the next argument, with any boolean `-i` joined before it (`-iX
 // PATCH`); nothing after `--` is a flag. So `-f`/`--raw-field` and `-F`/`--field` (`name=value`),
-// `--input`, `-X`/`--method`, `-H`/`--header`, `-p`/`--preview` and `-i`/`--include` are each read
-// in every form gh takes. A field with no `=`, which the stand-in cannot read, makes the call no
-// route, as below, and so does a field that names a parameter twice, which gh refuses. gh sends a
-// `-f` field's value as its text, and types a `-F` field's: what the file of `@<file>` holds, an
-// integer, `true`, `false` or `null`, else the text with its placeholders filled as above; a
-// `{branch}` (or `:branch`), which the stand-in cannot fill, makes the call no route. gh reads the
-// file of a `-F name=@<file>` and of an `--input <file>` (`-` for stdin) before it sends anything,
-// and refuses one that does not exist: the call prints `open <file>: no such file or directory`
-// and exits 1, as gh does, and its record names no route, since neither GitHub nor the rig
-// answered it; a file the stand-in cannot read for another reason makes the call no route.
+// `--input`, `-X`/`--method`, `-H`/`--header`, `-p`/`--preview`, `--hostname` and `-i`/`--include`
+// are each read in every form gh takes. A field with no `=`, which the stand-in cannot read, makes
+// the call no route, as below, and so does a field that names a parameter twice, which gh refuses.
+// gh sends a `-f` field's value as its text, and types a `-F` field's: what the file of `@<file>`
+// holds, an integer, `true`, `false` or `null`, else the text with its placeholders filled as
+// above; a `{branch}` (or `:branch`), which the stand-in cannot fill, makes the call no route. gh
+// reads the file of a `-F name=@<file>` and of an `--input <file>` (`-` for stdin) before it sends
+// anything, and refuses one that does not exist: the call prints `open <file>: no such file or
+// directory` and exits 1, as gh does, and its record names no route, since neither GitHub nor the
+// rig answered it; a file the stand-in cannot read for another reason makes the call no route.
 // `gh pr edit`, `gh pr review` and `gh pr comment` take their body from `-b`/`--body` or
 // `-F`/`--body-file` in the same forms.
 //
@@ -298,11 +308,11 @@ async function readBody(source: string): Promise<string> {
 }
 /** Each `gh api` flag that takes a value, by its shorthand and by its long name: the method, a raw
  * field (`-f`, sent as written), a field (`-F`, whose `@<file>` value gh reads from the file),
- * the `--input` body, a header, a preview (which sets an `Accept` header), or another, whose value
- * is skipped all the same. */
+ * the `--input` body, a header, a preview (which sets an `Accept` header), the host, or another,
+ * whose value is skipped all the same. */
 const VALUED: Record<
   string,
-  "method" | "raw-field" | "field" | "input" | "header" | "preview" | "other"
+  "method" | "raw-field" | "field" | "input" | "header" | "preview" | "hostname" | "other"
 > = {
   X: "method",
   method: "method",
@@ -319,7 +329,7 @@ const VALUED: Record<
   jq: "other",
   t: "other",
   template: "other",
-  hostname: "other",
+  hostname: "hostname",
   cache: "other",
 };
 /** Splits a flag's name and joined value as gh's parser does, keeping any preceding `-i`
@@ -342,8 +352,9 @@ function flagOf(arg: string) {
  * field as written, then each pair after the `?` of its first such argument, URL-decoded, which gh
  * keeps on the path and which picks no method (a pair with no `=` reads as `name=`); the `--input`
  * file, where it names one; each header, a `-H`/`--header` value as written and a `-p`/`--preview`
- * as the `Accept` it sets; and whether `-i`/`--include` asks for the status line and headers (a
- * later one replacing an earlier, as `--include=false` does). */
+ * as the `Accept` it sets; the host `--hostname` names, where it names one (the last, where it
+ * names several); and whether `-i`/`--include` asks for the status line and headers (a later one
+ * replacing an earlier, as `--include=false` does). */
 function requestOf(argv: string[]): {
   endpoint: string | undefined;
   method: string;
@@ -351,6 +362,7 @@ function requestOf(argv: string[]): {
   query: string[];
   input: string | undefined;
   headers: string[];
+  hostname: string | undefined;
   include: boolean;
 } {
   let method: string | undefined;
@@ -359,6 +371,7 @@ function requestOf(argv: string[]): {
   const query: string[] = [];
   let input: string | undefined;
   const headers: string[] = [];
+  let hostname: string | undefined;
   let include = false;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index] ?? "";
@@ -398,6 +411,7 @@ function requestOf(argv: string[]): {
     else if (kind === "header") headers.push(value);
     else if (kind === "preview")
       headers.push(`Accept: application/vnd.github.${value}-preview+json`);
+    else if (kind === "hostname") hostname = value;
   }
   const [endpoint] = positional;
   const asked = endpoint?.includes("?") ? endpoint.slice(endpoint.indexOf("?") + 1) : "";
@@ -409,10 +423,29 @@ function requestOf(argv: string[]): {
     query,
     input,
     headers,
+    hostname,
     include,
   };
 }
 const request = as === "gh" && args[0] === "api" ? requestOf(args.slice(1)) : undefined;
+// gh refuses a `--hostname` that is blank or holds `/` or `:` before it sends anything, whatever
+// the endpoint (api.go's NewCmdApi, ghinstance.HostnameValidator).
+const hostname = request?.hostname;
+if (
+  hostname !== undefined &&
+  (hostname.trim() === "" || hostname.includes("/") || hostname.includes(":"))
+)
+  noRoute();
+// gh sends a `gh api` endpoint that is no absolute URL to the host `--hostname` names, else a
+// non-empty GH_HOST, else github.com, and an absolute URL to its own origin, which `requested`
+// reads below. This world answers github.com alone, in any letter case, and takes another gh
+// command only under no GH_HOST of another host.
+if (
+  as === "gh" &&
+  !request?.endpoint?.includes("://") &&
+  (hostname || process.env.GH_HOST || "github.com").toLowerCase() !== "github.com"
+)
+  noRoute();
 // A field with no `=` is one the stand-in cannot read, so it cannot say what GitHub would answer.
 const unread = request?.fields.find(({ text }) => !text.includes("="));
 if (unread !== undefined) noRoute(`the field ${JSON.stringify(unread.text)} has no "="`);
@@ -426,7 +459,7 @@ function filled(text: string): string {
   );
 }
 // http.go's httpRequest accepts an absolute URL, `graphql`, or a REST path with one leading `/`
-// removed. Only api.github.com's HTTPS origin belongs to this world.
+// removed. Only api.github.com's HTTPS origin belongs to this world: a URL on another is no route.
 const requested = (() => {
   if (request?.endpoint === undefined) return undefined;
   const endpoint = filled(request.endpoint);
@@ -439,7 +472,7 @@ const requested = (() => {
     } catch {
       return undefined;
     }
-    if (url.origin !== "https://api.github.com" || url.username || url.password) return undefined;
+    if (url.origin !== "https://api.github.com" || url.username || url.password) noRoute();
     path = url.pathname;
   }
   return `/${path.replace(/^\//, "")}`.replace(

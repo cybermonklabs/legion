@@ -41,11 +41,13 @@ function setup(run: string) {
   );
 }
 
+/** Runs the stand-in as a run's `gh`. The world is GitHub's, so GH_HOST is empty, which gh reads
+ * as none, whatever the caller's names. */
 function runGh(run: string, args: readonly string[]) {
   const result = spawnWithin(
     { ...SCRIPT_RUN, part: "gh-standin.ts" },
     ["bun", path.join(import.meta.dir, "gh-standin.ts"), "gh", ...args],
-    { env: { ...process.env, SKILL_SCENARIO_RUN: run } }
+    { env: { ...process.env, GH_HOST: "", SKILL_SCENARIO_RUN: run } }
   );
   return {
     code: result.exitCode,
