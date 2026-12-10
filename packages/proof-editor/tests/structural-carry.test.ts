@@ -4,17 +4,28 @@
  * y-prosemirror's `updateYFragment` from the ProseMirror command, as the binding does, or takes it
  * from the witness fixtures, and applies the plan to a copy of the page's document to read the
  * result. The rows on bare documents set each writer's clocks; the rows in ./two-editors.ts run
- * the real editors and relay each frame as its sender wrote it or as a room re-encodes it.
+ * the real editors and relay each frame as its sender wrote it or as a room re-encodes it. The
+ * rows of the page's books (src/structural-carry-log.ts) record the page's local transactions
+ * into its log of deliberate deletes, keep its pending records of moves in two transactions, and
+ * step the time the books read.
  */
 
-import { beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { schemaCtx } from "@milkdown/kit/core";
 import { Clock, Container, Ctx } from "@milkdown/kit/ctx";
+import { history, redo as historyRedo, undo as historyUndo } from "@milkdown/kit/prose/history";
 import { Fragment, type Node, type Schema } from "@milkdown/kit/prose/model";
-import { type Command, EditorState, TextSelection } from "@milkdown/kit/prose/state";
+import {
+  type Command,
+  EditorState,
+  TextSelection,
+  type Transaction,
+} from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { liftListItem, sinkListItem } from "@milkdown/prose/schema-list";
 import {
+  defaultDeleteFilter,
+  defaultProtectedNodes,
   initProseMirrorDoc,
   prosemirrorToYXmlFragment,
   updateYFragment,
@@ -22,16 +33,24 @@ import {
 } from "y-prosemirror";
 import * as Y from "yjs";
 import { createHeadlessProof, withBlockIds } from "../src/lib-headless";
+import { moveOutlineRange, moveSelectedOutline } from "../src/outliner-structure";
 import {
   type CarriedNode,
   type CarryPlan,
   carryWork,
   type DeletionLog,
   type ItemId,
+  type PendingMoveRecord,
   type PendingMoves,
   planCarry,
   resetCarryWork,
 } from "../src/structural-carry";
+import {
+  DELETION_LOG_BOUND,
+  DeliberateDeleteLog,
+  PENDING_MOVE_BOUND,
+  PendingMoveStore,
+} from "../src/structural-carry-log";
 import { runTableAction, tableItemTransaction } from "../src/table-commands";
 import { pressKey, typeText } from "./marks-editor";
 import { placeCaret } from "./paste";
@@ -68,25 +87,51 @@ interface Planned {
 }
 
 interface Watch {
+  /** The plans that carry: runs, attributes, blocks or compensating deletes. */
   readonly plans: Planned[];
+  /** The pending records of moves in two transactions the plans kept, which carry nothing yet. */
+  readonly kept: PendingMoveRecord[];
   readonly own: Set<number>;
   /** Whether a call of `planCarry` changed the document it read. */
   mutated: boolean;
 }
 
 /**
- * Plans the carry of each remote transaction `doc` applies, inside `afterTransaction` as the page
- * does, with every client id the document has had as its own.
+ * A page's books, read on a clock the row sets: its log of deliberate deletes and its pending
+ * records of moves in two transactions.
  */
-function watchCarry(doc: Y.Doc): Watch {
-  const watch: Watch = { mutated: false, own: new Set([doc.clientID]), plans: [] };
+class Books {
+  /** The time the books read, in milliseconds. */
+  time = 0;
+  readonly log = new DeliberateDeleteLog(() => this.time);
+  readonly pending = new PendingMoveStore(() => this.time);
+}
+
+/**
+ * Plans the carry of each remote transaction `doc` applies, inside `afterTransaction` as the page
+ * does, with every client id the document has had as its own. With `books`, it records each
+ * local transaction into the log as the page does, and settles each plan into the pending
+ * records; without, it reads an empty log and no pending record.
+ */
+function watchCarry(doc: Y.Doc, books?: Books): Watch {
+  const watch: Watch = { kept: [], mutated: false, own: new Set([doc.clientID]), plans: [] };
   doc.on("afterTransaction", (transaction: Y.Transaction) => {
     watch.own.add(doc.clientID);
-    if (transaction.local) return;
+    if (transaction.local) {
+      books?.log.recordLocalDeletes(transaction);
+      return;
+    }
     const state = Y.encodeStateAsUpdate(doc);
-    const plan = planCarry(transaction, watch.own, NO_LOG, NO_PENDING);
+    const log = books?.log ?? NO_LOG;
+    const plan = planCarry(transaction, watch.own, log, books?.pending ?? NO_PENDING);
     if (!Buffer.from(state).equals(Buffer.from(Y.encodeStateAsUpdate(doc)))) watch.mutated = true;
-    if (plan !== undefined) watch.plans.push({ plan, state });
+    if (plan === undefined) return;
+    books?.pending.settle(plan);
+    watch.kept.push(...plan.pending);
+    const { attributes, blocks, deletes, units } = plan;
+    if (units.length + attributes.length + blocks.length + deletes.length > 0) {
+      watch.plans.push({ plan, state });
+    }
   });
   return watch;
 }
@@ -241,7 +286,23 @@ function insertRun(target: Y.XmlElement, offset: number, content: readonly Carri
   }
 }
 
-/** A copy of the page's document as it stood at the plan, with the plan written into it. */
+/** Deletes the items `length` code units long from `id` on, by their ids, as the page does. */
+function deleteById(transaction: Y.Transaction, { client, clock }: ItemId, length: number): void {
+  const { store } = transaction.doc;
+  Y.getItemCleanStart(transaction, Y.createID(client, clock));
+  Y.getItemCleanEnd(transaction, store, Y.createID(client, clock + length - 1));
+  const structs = store.clients.get(client) ?? [];
+  for (let index = Y.findIndexSS(structs, clock); index < structs.length; index++) {
+    const struct = structs[index];
+    if (struct.id.clock >= clock + length) break;
+    if (struct instanceof Y.Item && !struct.deleted) struct.delete(transaction);
+  }
+}
+
+/**
+ * A copy of the page's document as it stood at the plan, with the plan written into it: its
+ * inserts, at offsets counted as the target stood after the transaction, then its deletes by id.
+ */
 function carried({ plan, state }: Planned): Y.Doc {
   const doc = documentOf(state);
   doc.transact(() => {
@@ -258,6 +319,9 @@ function carried({ plan, state }: Planned): Y.Doc {
     )) {
       elementById(doc, parentBlockId).insert(index, toYTypes(nodes));
     }
+  });
+  doc.transact((transaction) => {
+    for (const { id, length } of plan.deletes) deleteById(transaction, id, length);
   });
   return doc;
 }
@@ -404,11 +468,14 @@ const deleteItem =
     return state.tr.delete(range.from, range.to).doc;
   };
 
+/** A ProseMirror transaction a command builds on `state`, or undefined where it does not apply. */
+type Steps = (state: EditorState) => Transaction | undefined;
+
 class Writer {
   readonly doc = new Y.Doc();
   private sent: Uint8Array[] = [];
 
-  constructor(client: number, { update }: Seed) {
+  constructor(client: number, { update }: Pick<Seed, "update">) {
     this.doc.clientID = client;
     Y.applyUpdate(this.doc, update, RELAY);
     this.doc.on("update", (bytes: Uint8Array, origin: unknown) => {
@@ -418,13 +485,40 @@ class Writer {
 
   /**
    * Writes `change` of the document as the binding writes a ProseMirror transaction, after the
-   * block-id plugin has given a block a command made without one (a Tab's new list) its id.
+   * block-id plugin has given a block a command made without one (a Tab's new list) its id. With
+   * `history`, the write says `addToHistory`, so the shared Undo (`sharedUndo`) captures it.
    */
-  write(change: Change): this {
+  write(change: Change, history = false): this {
     const fragment = this.doc.getXmlFragment("prosemirror");
     const { doc, meta } = initProseMirrorDoc(fragment, schema);
     const next = withBlockIds(change(EditorState.create({ doc, schema })));
-    this.doc.transact(() => updateYFragment(this.doc, fragment, next, meta), ySyncPluginKey);
+    this.doc.transact((transaction) => {
+      if (history) transaction.meta.set("addToHistory", true);
+      updateYFragment(this.doc, fragment, next, meta);
+    }, ySyncPluginKey);
+    return this;
+  }
+
+  /**
+   * Writes each step of the transaction `steps` builds as a write of its own, as the outliner's
+   * `dispatchMove` dispatches a move's cut and its paste (src/shared-undo.ts), calling `between`
+   * after each step's write.
+   */
+  writeSteps(steps: Steps, between?: (index: number) => void): this {
+    const fragment = this.doc.getXmlFragment("prosemirror");
+    const { doc, meta } = initProseMirrorDoc(fragment, schema);
+    const tr = steps(EditorState.create({ doc, schema }));
+    if (tr === undefined || tr.steps.length < 2) throw new Error("the move made no cut and paste");
+    let current = doc;
+    tr.steps.forEach((step, index) => {
+      const result = step.apply(current);
+      if (result.doc === null)
+        throw new Error(`step ${index} of the move failed: ${result.failed}`);
+      current = withBlockIds(result.doc);
+      const next = current;
+      this.doc.transact(() => updateYFragment(this.doc, fragment, next, meta), ySyncPluginKey);
+      between?.(index);
+    });
     return this;
   }
 
@@ -466,6 +560,320 @@ function reencode(room: Writer, update: Uint8Array): Uint8Array[] {
 /** What a room's SyncStep2 hands `page` on a reconnect: everything the room holds it lacks. */
 function syncStep2(room: Writer, page: Writer): Uint8Array {
   return Y.encodeStateAsUpdate(room.doc, Y.encodeStateVector(page.doc));
+}
+
+type Relay = "room" | "sender";
+const RELAYS: readonly Relay[] = ["sender", "room"];
+
+/** `frames` as a page receives them: as their sender wrote them, or as `room` re-encodes each. */
+function relayed(room: Writer, frames: readonly Uint8Array[], relay: Relay): Uint8Array[] {
+  return relay === "sender" ? [...frames] : frames.flatMap((frame) => reencode(room, frame));
+}
+
+type Delivery = "separate frames" | "one catch-up batch" | "one SyncStep2";
+
+/** Hands `page` the frames another writer sent, each alone, merged, or in `room`'s SyncStep2. */
+function deliver(page: Writer, room: Writer, frames: Uint8Array[], delivery: Delivery): void {
+  if (delivery === "separate frames") page.receive(frames);
+  if (delivery === "one catch-up batch") page.receiveMerged(frames);
+  if (delivery === "one SyncStep2") page.receive([syncStep2(room.receive(frames), page)]);
+}
+
+/**
+ * The shared Undo's manager over `writer`'s document, with the settings of `EditorUndoManager`
+ * (src/shared-undo.ts), which needs an editor view: it captures the binding's writes that say
+ * `addToHistory` (`Writer.write` with `history`).
+ */
+function sharedUndo(writer: Writer): Y.UndoManager {
+  return new Y.UndoManager(writer.doc.getXmlFragment("prosemirror"), {
+    captureTransaction: (transaction) =>
+      transaction.meta.get("addToHistory") !== false &&
+      (transaction.origin !== ySyncPluginKey || transaction.meta.has("addToHistory")),
+    deleteFilter: (item) => defaultDeleteFilter(item, defaultProtectedNodes),
+    trackedOrigins: new Set([ySyncPluginKey]),
+  });
+}
+
+/**
+ * An editor state of `writer`'s document with ProseMirror's history, whose each transaction the
+ * binding writes to Yjs as a diff, the Undo and Redo of the history among them.
+ */
+class HistoryEditor {
+  private state: EditorState;
+  /** The binding's mapping of Yjs types to the state's nodes, which each write keeps. */
+  private readonly binding;
+
+  constructor(private readonly writer: Writer) {
+    this.binding = initProseMirrorDoc(writer.doc.getXmlFragment("prosemirror"), schema);
+    this.state = EditorState.create({ doc: this.binding.doc, plugins: [history()], schema });
+  }
+
+  edit(build: (state: EditorState) => Transaction): this {
+    this.apply(build(this.state));
+    return this;
+  }
+
+  undo(): this {
+    expect(historyUndo(this.state, (tr) => this.apply(tr))).toBe(true);
+    return this;
+  }
+
+  redo(): this {
+    expect(historyRedo(this.state, (tr) => this.apply(tr))).toBe(true);
+    return this;
+  }
+
+  private apply(tr: Transaction): void {
+    this.state = this.state.apply(tr);
+    const { doc } = this.writer;
+    const next = this.state.doc;
+    doc.transact((transaction) => {
+      transaction.meta.set("addToHistory", true);
+      updateYFragment(doc, doc.getXmlFragment("prosemirror"), next, this.binding.meta);
+    }, ySyncPluginKey);
+  }
+}
+
+/** The Undo and Redo the restore rows run: the shared Undo's, or ProseMirror history's. */
+type UndoKind = "the shared Undo" | "ProseMirror's history";
+const UNDO_KINDS: readonly UndoKind[] = ["the shared Undo", "ProseMirror's history"];
+
+/** A page's edits, each a step that `undo` takes back and `redo` does again. */
+interface Undoable {
+  write(change: (state: EditorState) => Transaction): void;
+  undo(): void;
+  redo(): void;
+}
+
+function undoable(page: Writer, kind: UndoKind): Undoable {
+  if (kind === "ProseMirror's history") {
+    const editor = new HistoryEditor(page);
+    return {
+      redo: () => editor.redo(),
+      undo: () => editor.undo(),
+      write: (change) => editor.edit(change),
+    };
+  }
+  const manager = sharedUndo(page);
+  return {
+    redo: () => expect(manager.redo()).not.toBeNull(),
+    undo: () => expect(manager.undo()).not.toBeNull(),
+    write: (change) => {
+      manager.stopCapturing();
+      page.write((state) => change(state).doc, true);
+    },
+  };
+}
+
+/** Deletes `length` characters of the textblock with `blockId` from content offset `offset`. */
+const deleting =
+  (blockId: string, offset: number, length = 1) =>
+  (state: EditorState): Transaction => {
+    const at = positionIn(state.doc, blockId, offset);
+    return state.tr.delete(at, at + length);
+  };
+
+const deleteAt =
+  (blockId: string, offset: number, length = 1): Change =>
+  (state) =>
+    deleting(blockId, offset, length)(state).doc;
+
+/** Types `text` with the strong mark at the end of the textblock with `blockId`. */
+const typingStrong =
+  (blockId: string, text: string): Change =>
+  (state) =>
+    state.tr.insert(
+      positionIn(state.doc, blockId),
+      schema.text(text, [schema.marks.strong.create()])
+    ).doc;
+
+/** The node and position of the list item whose first textblock holds `blockId`. */
+function itemNode(doc: Node, blockId: string): { node: Node; pos: number } {
+  let found: { node: Node; pos: number } | undefined;
+  doc.descendants((node, pos) => {
+    if (found === undefined && node.type.name === "list_item") {
+      if (node.firstChild?.attrs.blockId === blockId) found = { node, pos };
+    }
+    return found === undefined;
+  });
+  if (found === undefined) throw new Error(`no list item holds ${blockId}`);
+  return found;
+}
+
+/** Deletes the table row that holds the textblock with `blockId`. */
+const deleteRow =
+  (blockId: string): Change =>
+  (state) => {
+    const $pos = state.doc.resolve(positionIn(state.doc, blockId, 0));
+    for (let depth = $pos.depth; depth > 0; depth--) {
+      if ($pos.node(depth).type.name === "table_row") {
+        return state.tr.delete($pos.before(depth), $pos.after(depth)).doc;
+      }
+    }
+    throw new Error(`no table row holds ${blockId}`);
+  };
+
+/** Inserts `node` at the end of the document's first list, as a paste of a copied item does. */
+const pasteAtListEnd =
+  (node: Node): Change =>
+  (state) =>
+    state.tr.insert(state.doc.child(0).nodeSize - 1, node).doc;
+
+/** The outliner's Alt-Up (-1) or Alt-Down (1) of the block that holds the textblock `blockId`. */
+const altMove =
+  (blockId: string, direction: -1 | 1): Steps =>
+  (state) =>
+    moveSelectedOutline(caretIn(state, blockId), direction);
+
+/** The outliner's drag of the item whose first textblock holds `blockId` to its list's `index`. */
+const dragTo =
+  (blockId: string, index: number): Steps =>
+  (state) => {
+    const { node, pos } = itemNode(state.doc, blockId);
+    const $item = state.doc.resolve(pos);
+    const end = index >= $item.parent.childCount;
+    const destination = end ? $item.end() : $item.posAtIndex(index);
+    const tr = state.tr;
+    expect(moveOutlineRange(tr, pos, pos + node.nodeSize, destination)).toBe(true);
+    return tr;
+  };
+
+/** The first list as an ordered list whose items keep their block ids: the retype of R4. */
+const retypeList: Change = (state) => {
+  const list = state.doc.child(0);
+  const ordered = schema.nodes.ordered_list.create(
+    { ...list.attrs, blockId: "a-new-list" },
+    list.content
+  );
+  return state.doc.copy(state.doc.content.replaceChild(0, ordered));
+};
+
+/** The live characters of the textblock with `blockId`, each with its item id. */
+function liveCharacters(doc: Y.Doc, blockId: string): { text: string; id: ItemId }[] {
+  const found: { text: string; id: ItemId }[] = [];
+  for (const child of elementById(doc, blockId).toArray()) {
+    if (!(child instanceof Y.XmlText)) continue;
+    for (let item = child._start; item !== null; item = item.right) {
+      if (item.deleted || !(item.content instanceof Y.ContentString)) continue;
+      let offset = 0;
+      for (const text of item.content.str) {
+        found.push({ id: { client: item.id.client, clock: item.id.clock + offset }, text });
+        offset += text.length;
+      }
+    }
+  }
+  return found;
+}
+
+/** The id of the one live character of `client` in the textblock with `blockId` that reads `text`. */
+function characterId(doc: Y.Doc, blockId: string, text: string, client: number): ItemId {
+  const found = liveCharacters(doc, blockId).filter(
+    (character) => character.text === text && character.id.client === client
+  );
+  expect(found).toHaveLength(1);
+  return found[0].id;
+}
+
+/** The item id of the live element of `doc` that holds `blockId`. */
+function elementItemId(doc: Y.Doc, blockId: string): ItemId {
+  const item = elementById(doc, blockId)._item;
+  if (item === null) throw new Error(`${blockId} has no item`);
+  return { client: item.id.client, clock: item.id.clock };
+}
+
+/** How many live elements of `doc` hold `blockId`. */
+function holders(doc: Y.Doc, blockId: string): number {
+  const count = (parent: Y.XmlFragment): number =>
+    parent
+      .toArray()
+      .reduce(
+        (sum, child) =>
+          child instanceof Y.XmlElement
+            ? sum + (child.getAttribute("blockId") === blockId ? 1 : 0) + count(child)
+            : sum,
+        0
+      );
+  return count(doc.getXmlFragment("prosemirror"));
+}
+
+/** The block ids of every textblock of `doc` that reads `text`, in document order. */
+function textblockIds(doc: Node, text: string): string[] {
+  const found: string[] = [];
+  doc.descendants((node) => {
+    if (node.isTextblock && node.textContent === text) found.push(node.attrs.blockId);
+    return true;
+  });
+  return found;
+}
+
+/** Runs `run` with `console.warn` recorded and silenced, and answers the lines it wrote. */
+function warnings(run: () => void): string[] {
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    run();
+    return warn.mock.calls.map((call) => String(call[0]));
+  } finally {
+    warn.mockRestore();
+  }
+}
+
+/** A page of `client` with its books, watched as the binding watches it. */
+function bookedPage(start: Pick<Seed, "update">, client = PAGE) {
+  const page = new Writer(client, start);
+  const books = new Books();
+  const watch = watchCarry(page.doc, books);
+  return { books, page, watch };
+}
+
+/**
+ * A list item `item-<name>` holding a paragraph `para-<name>` that reads `text`, written straight
+ * into Yjs: the rows of the log's bound hold more items than a ProseMirror diff writes quickly,
+ * and the carry reads only node names and block ids.
+ */
+function rawItem(name: string, text: string): Y.XmlElement {
+  const item = new Y.XmlElement("list_item");
+  item.setAttribute("blockId", `item-${name}`);
+  const paragraph = new Y.XmlElement("paragraph");
+  paragraph.setAttribute("blockId", `para-${name}`);
+  const content = new Y.XmlText();
+  content.insert(0, text);
+  paragraph.insert(0, [content]);
+  item.insert(0, [paragraph]);
+  return item;
+}
+
+/** A seed of two lists written straight into Yjs: `count` items `0`, `1`, …, then `others`. */
+function rawSeed(count: number, others: readonly [string, string][]): Pick<Seed, "update"> {
+  const ydoc = new Y.Doc();
+  ydoc.clientID = SEED;
+  const first = new Y.XmlElement("bullet_list");
+  first.setAttribute("blockId", "list-1");
+  first.insert(
+    0,
+    Array.from({ length: count }, (_, index) => rawItem(`${index}`, `${index}`))
+  );
+  const second = new Y.XmlElement("bullet_list");
+  second.setAttribute("blockId", "list-2");
+  second.insert(
+    0,
+    others.map(([name, text]) => rawItem(name, text))
+  );
+  ydoc.getXmlFragment("prosemirror").insert(0, [first, second]);
+  const update = Y.encodeStateAsUpdate(ydoc);
+  ydoc.destroy();
+  return { update };
+}
+
+/** The list `index` (0 or 1) of a document `rawSeed` began. */
+function rawList(doc: Y.Doc, index: number): Y.XmlElement {
+  const list = doc.getXmlFragment("prosemirror").get(index);
+  if (!(list instanceof Y.XmlElement)) throw new Error(`no list ${index}`);
+  return list;
+}
+
+/** Writes `edit` into `writer`'s document straight through Yjs, as the binding's origin does. */
+function writeRaw(writer: Writer, edit: (doc: Y.Doc) => void): void {
+  writer.doc.transact(() => edit(writer.doc), ySyncPluginKey);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -984,6 +1392,57 @@ describe("the boundary", () => {
     page.receive(alice.flush());
     expect(resultText(page, watch, b)).toBe("Bqr");
   });
+
+  for (const delivery of ["separate frames", "one catch-up batch", "one SyncStep2"] as const) {
+    test(`the v7 review's trace through ${delivery}: the page's new z matches c's copy of the old one, so x is not carried (case 6)`, () => {
+      const table = seed("Peer\n\n| H1 | H2 |\n| --- | --- |\n| z | A2 |\n| C1 | C2 |");
+      const [header, cell, c2] = ["H1", "z", "C2"].map((text) => textblockId(table.doc, text));
+      const { books, page, watch } = bookedPage(table);
+      const alice = new Writer(ALICE, table);
+      const room = new Writer(SERVER, table);
+      page.write(deleteAt(cell, 0));
+      expect(books.log.characters(cell)).toHaveLength(1);
+      page.write(typing(cell, "xz"));
+      room.receive(page.flush());
+      alice.write(typing(c2, "!")).write(promote(header));
+      deliver(page, room, alice.flush(), delivery);
+      expect(watch.plans).toEqual([]);
+      expect(textOf(elementById(page.doc, cell))).toBe("z");
+    });
+  }
+
+  /** A table whose header cell and first body cell both read `z`, and their block ids. */
+  function twoZs() {
+    const table = seed("Peer\n\n| z | H2 |\n| --- | --- |\n| z | A2 |\n| C1 | C2 |");
+    const [header, cell] = textblockIds(table.doc, "z");
+    return { cell, header, table };
+  }
+
+  test("the v8 review's trace: a header that keeps a z, and the page's deleted body z typed again after an x: the header reads xz", () => {
+    const { cell, header, table } = twoZs();
+    const { page, watch } = bookedPage(table);
+    const alice = new Writer(ALICE, table);
+    page.write(deleteAt(cell, 0)).write(typing(cell, "xz"));
+    page.flush();
+    alice.write(promote(header));
+    page.receive(alice.flush());
+    expect(resultText(page, watch, cell)).toBe("xz");
+  });
+
+  test("the v8 review's trace without the retype: the header keeps its z, the deleted character back (case 7)", () => {
+    const { cell, header, table } = twoZs();
+    const { books, page, watch } = bookedPage(table);
+    const alice = new Writer(ALICE, table);
+    page.write(deleteAt(cell, 0));
+    expect(books.log.characters(cell)).toHaveLength(1);
+    page.flush();
+    alice.write(promote(header));
+    resetCarryWork();
+    page.receive(alice.flush());
+    expect(carryWork.passed).toBe(1);
+    expect(watch.plans).toEqual([]);
+    expect(textOf(elementById(page.doc, cell))).toBe("z");
+  });
 });
 
 describe("the cases the rules decide wrongly", () => {
@@ -1142,6 +1601,95 @@ describe("the cases the rules decide wrongly", () => {
     expect(watch.plans).toEqual([]);
     expect(resultText(page, watch, b)).toBe("By");
   });
+
+  test("case 6: a delete, a retype of the same character and a stale replacement lose the x", () => {
+    const list = seed("- A\n- z\n");
+    const unit = textblockId(list.doc, "z");
+    const { page, watch } = bookedPage(list);
+    const alice = new Writer(ALICE, list);
+    page.write(deleteAt(unit, 0)).write(typing(unit, "xz"));
+    page.flush();
+    alice.write(tab(unit));
+    page.receive(alice.flush());
+    expect(watch.plans).toEqual([]);
+    expect(textOf(elementById(page.doc, unit))).toBe("z");
+  });
+
+  test("case 7: a character the promotion kept, beside the page's logged delete of an equal one, stays", () => {
+    // The promotion's diff of `Hz` into the body's `z` keeps the header's `z` as its suffix.
+    const table = seed("Peer\n\n| Hz | H2 |\n| --- | --- |\n| z | A2 |\n| C1 | C2 |");
+    const [header, cell] = ["Hz", "z"].map((text) => textblockId(table.doc, text));
+    const { books, page, watch } = bookedPage(table);
+    const alice = new Writer(ALICE, table);
+    page.write(deleteAt(cell, 0));
+    expect(books.log.characters(cell)).toHaveLength(1);
+    page.flush();
+    alice.write(promote(header));
+    resetCarryWork();
+    page.receive(alice.flush());
+    expect(carryWork.alignments).toBe(1);
+    expect(watch.plans).toEqual([]);
+    expect(liveCharacters(page.doc, cell).map(({ id, text }) => [text, id.client])).toEqual([
+      ["z", SEED],
+    ]);
+  });
+
+  for (const delivery of ["one catch-up batch", "one SyncStep2"] as const) {
+    test(`case 8: c's fresh z after its copy, in ${delivery}, is deleted as the page's logged delete explains it, and the item reads ab`, () => {
+      const list = seed("- A\n- azb\n");
+      const unit = textblockId(list.doc, "azb");
+      const { page, watch } = bookedPage(list);
+      const alice = new Writer(ALICE, list);
+      const room = new Writer(SERVER, list);
+      page.write(deleteAt(unit, 1));
+      const deleted = page.flush();
+      room.receive(deleted);
+      alice
+        .receive(deleted)
+        .write(tab(unit))
+        .write(typing(unit, "z", 1));
+      const fresh = characterId(alice.doc, unit, "z", ALICE);
+      deliver(page, room, alice.flush(), delivery);
+      const planned = onlyPlan(watch);
+      expect(planned.plan).toMatchObject({ attributes: [], blocks: [], units: [] });
+      expect(planned.plan.deletes).toEqual([{ id: fresh, kind: "fresh-character", length: 1 }]);
+      expect(textOf(elementById(documentOf(planned.state), unit))).toBe("azb");
+      expect(textOf(elementById(carried(planned), unit))).toBe("ab");
+    });
+  }
+
+  test("case 8 needs one merged frame: in separate frames the copy explains nothing, and c's later z stays", () => {
+    const list = seed("- A\n- azb\n");
+    const unit = textblockId(list.doc, "azb");
+    const { page, watch } = bookedPage(list);
+    const alice = new Writer(ALICE, list);
+    page.write(deleteAt(unit, 1));
+    alice
+      .receive(page.flush())
+      .write(tab(unit))
+      .write(typing(unit, "z", 1));
+    page.receive(alice.flush());
+    expect(watch.plans).toEqual([]);
+    expect(textOf(elementById(page.doc, unit))).toBe("azb");
+  });
+
+  for (const [time, expected] of [
+    [59_999, "ab"],
+    [60_000, "azb"],
+  ] as const) {
+    test(`case 8: a stale copy that still holds the deleted z, ${time < 60_000 ? "within the entry's 60 s, has it deleted" : "after them, brings it back as at main"}`, () => {
+      const list = seed("- A\n- azb\n");
+      const unit = textblockId(list.doc, "azb");
+      const { books, page, watch } = bookedPage(list);
+      const alice = new Writer(ALICE, list);
+      page.write(deleteAt(unit, 1));
+      page.flush();
+      alice.write(tab(unit));
+      books.time = time;
+      page.receive(alice.flush());
+      expect(resultText(page, watch, unit)).toBe(expected);
+    });
+  }
 });
 
 describe("a copy deleted in the same frame", () => {
@@ -1289,6 +1837,29 @@ function topLevelMove(): Planned[] {
   return watch.plans;
 }
 
+/**
+ * The page types into the top-level paragraph Alpha, and another writer, unseen by it, moves
+ * Alpha past the list below it with the outliner's Alt-Down: a cut and a paste, outside any list
+ * item or row. Answers the page's plans, and checks that it kept no pending record.
+ */
+function topLevelOutlinerMove(): Planned[] {
+  const doc = seed("Alpha\n\n- L\n\nGamma");
+  const alpha = textblockId(doc.doc, "Alpha");
+  const { books, page, watch } = bookedPage(doc);
+  const alice = new Writer(ALICE, doc);
+  page.write(typing(alpha, "x"));
+  page.flush();
+  alice.writeSteps(altMove(alpha, 1));
+  resetCarryWork();
+  page.receive(alice.flush());
+  expect(textOf(elementById(page.doc, alpha))).toBe("Alpha");
+  expect(carryWork.passed).toBe(1);
+  expect(watch.kept).toEqual([]);
+  expect(books.pending.size).toBe(0);
+  expect(watch.mutated).toBe(false);
+  return watch.plans;
+}
+
 describe("scope", () => {
   test("a top-level paragraph moved by the API plans nothing", () => {
     expect(topLevelMove()).toEqual([]);
@@ -1307,6 +1878,10 @@ describe("scope", () => {
     page.receive(alice.flush());
     expect(carryWork.passed).toBe(1);
     expect(watch.plans).toEqual([]);
+  });
+
+  test("a top-level paragraph moved by the outliner plans nothing", () => {
+    expect(topLevelOutlinerMove()).toEqual([]);
   });
 });
 
@@ -1397,19 +1972,57 @@ describe("no work for an ordinary transaction", () => {
     ).toBe(1);
     expect(passes(() => alice.write(deleteItem(c)))).toBe(1);
   });
+
+  test("with entries in the page's log and a pending record, a transaction that touches none of them returns before walking any item", () => {
+    const list = seed("- A\n- B\n- Exy\n- C\n- D\n");
+    const [a, c, d, exy] = ["A", "C", "D", "Exy"].map((text) => textblockId(list.doc, text));
+    const aItem = itemId(list.doc, "A");
+    const dItem = itemId(list.doc, "D");
+    const { books, page } = bookedPage(list);
+    const alice = new Writer(ALICE, list);
+    const carol = new Writer(CAROL, list);
+    page.write(deleteAt(exy, 1)).write(deleteItem(d)).write(typing(c, "KEPT"));
+    alice.receive(page.flush());
+    carol.write(deleteItem(c));
+    page.receive(carol.flush());
+    expect(books.log.characters(exy)).toHaveLength(1);
+    expect(books.log.element(dItem)).toBeDefined();
+    expect(books.pending.record(c)).toBeDefined();
+    const passes = (writer: Writer, write: () => void): number => {
+      resetCarryWork();
+      write();
+      page.receive(writer.flush());
+      return carryWork.passed;
+    };
+    expect(passes(alice, () => alice.write(typing(a, "y")))).toBe(0);
+    expect(carryWork.walked).toBe(0);
+    expect(carryWork.alignments).toBe(0);
+    // One that writes a logged block id onto an existing element.
+    const writesLoggedId = () =>
+      writeRaw(alice, (doc) => elementById(doc, aItem).setAttribute("blockId", dItem));
+    expect(passes(alice, writesLoggedId)).toBe(1);
+    // One that copies a character the page deliberately deleted: a stale Tab of its item.
+    expect(passes(carol, () => carol.write(tab(exy)))).toBe(1);
+    // One that gives a lone paragraph the block id of a pending record's unit, pasted by the
+    // writer whose cut freed it.
+    const paragraph = schema.nodes.paragraph.create({ blockId: c }, schema.text("C"));
+    const pastesUnitId = () =>
+      carol.write((state) => state.tr.insert(state.doc.content.size, paragraph).doc);
+    expect(passes(carol, pastesUnitId)).toBe(1);
+  });
 });
 
 describe("two writers replace one element", () => {
   /**
    * Alice and Carol each make their edit unseen by the other, and every writer then takes the
-   * other's frames; Bob, the page, typed nothing. No page plans anything, so no page deletes
-   * another's copy or a row, and all three read what `main` reads.
+   * other's frames; Bob, the page, typed nothing. Each page keeps its books, and no page plans
+   * anything, so no page deletes another's copy or a row, and all three read what `main` reads.
    */
   function race(markdown: string, edits: (list: Seed) => [Change, Change]): Writer {
     const list = seed(markdown);
     const [alice, carol] = edits(list);
     const writers = [ALICE, CAROL, PAGE].map((client) => new Writer(client, list));
-    const watches = writers.map((writer) => watchCarry(writer.doc));
+    const watches = writers.map((writer) => watchCarry(writer.doc, new Books()));
     writers[0].write(alice);
     writers[1].write(carol);
     const sent = writers.map((writer) => writer.flush());
@@ -1423,21 +2036,6 @@ describe("two writers replace one element", () => {
     const trees = writers.map((writer) => writer.doc.getXmlFragment("prosemirror").toJSON());
     expect(new Set(trees).size).toBe(1);
     return writers[2];
-  }
-
-  /** How many live elements of `doc` hold `blockId`. */
-  function holders(doc: Y.Doc, blockId: string): number {
-    const count = (parent: Y.XmlFragment): number =>
-      parent
-        .toArray()
-        .reduce(
-          (sum, child) =>
-            child instanceof Y.XmlElement
-              ? sum + (child.getAttribute("blockId") === blockId ? 1 : 0) + count(child)
-              : sum,
-          0
-        );
-    return count(doc.getXmlFragment("prosemirror"));
   }
 
   test("two Tabs of one item keep both copies", () => {
@@ -1474,6 +2072,26 @@ describe("two writers replace one element", () => {
     expect(
       table.toArray().map((row) => (row instanceof Y.XmlElement ? row.nodeName : "?"))
     ).toEqual(["table_header_row", "table_row", "table_row"]);
+  });
+
+  test("the page's own outliner drag beside a remote Tab: no page deletes the other's copy", () => {
+    const list = seed("- A\n- B\n- C\n");
+    const c = textblockId(list.doc, "C");
+    const cItem = itemId(list.doc, "C");
+    const pages = [bookedPage(list, PAGE), bookedPage(list, ALICE)];
+    const [mine, theirs] = pages;
+    mine.page.writeSteps(dragTo(c, 0));
+    theirs.page.write(tab(c));
+    const [fromMine, fromTheirs] = pages.map(({ page }) => page.flush());
+    mine.page.receive(fromTheirs);
+    theirs.page.receive(fromMine);
+    for (const { watch } of pages) {
+      expect(watch.mutated).toBe(false);
+      expect(watch.plans).toEqual([]);
+    }
+    const trees = pages.map(({ page }) => page.doc.getXmlFragment("prosemirror").toJSON());
+    expect(new Set(trees).size).toBe(1);
+    expect(holders(mine.page.doc, cItem)).toBe(2);
   });
 });
 
@@ -1580,4 +2198,727 @@ describe("the edits that carry", () => {
   test("not a top-level paragraph moved by the API", () => {
     expect(topLevelMove()).toEqual([]);
   });
+
+  /**
+   * The page types into `unitText`'s textblock while another writer, unseen by it, moves the
+   * block with a cut and a paste the page receives as two frames: the cut keeps a pending record
+   * and the paste carries the page's typing, which at `main` is lost.
+   */
+  function carriesThroughCutAndPaste(
+    markdown: string,
+    unitText: string,
+    move: (unit: string) => Steps
+  ) {
+    const list = seed(markdown);
+    const unit = textblockId(list.doc, unitText);
+    const { books, page, watch } = bookedPage(list);
+    const alice = new Writer(ALICE, list);
+    page.write(typing(unit, "KEPT"));
+    page.flush();
+    alice.writeSteps(move(unit));
+    const frames = alice.flush();
+    expect(frames).toHaveLength(2);
+    page.receive(frames);
+    expect(watch.kept.map(({ unitBlockId }) => unitBlockId)).toEqual([unit]);
+    expect(books.pending.size).toBe(0);
+    const planned = onlyPlan(watch);
+    expect(planned.plan.taken).toEqual([unit]);
+    expect(textOf(elementById(documentOf(planned.state), unit))).toBe(unitText);
+    expect(textOf(elementById(carried(planned), unit))).toBe(`${unitText}KEPT`);
+  }
+
+  test("the outliner's drag of an item, a cut and a paste", () => {
+    carriesThroughCutAndPaste("- A\n- B\n- C\n", "B", (unit) => dragTo(unit, 3));
+  });
+
+  test("the outliner's Alt-Up of an item, a cut and a paste", () => {
+    carriesThroughCutAndPaste("- A\n- B\n- C\n", "B", (unit) => altMove(unit, -1));
+  });
+
+  test("the outliner's Alt-Down of an item, a cut and a paste", () => {
+    carriesThroughCutAndPaste("- A\n- B\n- C\n", "B", (unit) => altMove(unit, 1));
+  });
+
+  test("not a top-level paragraph moved by the outliner", () => {
+    expect(topLevelOutlinerMove()).toEqual([]);
+  });
+});
+
+describe("the page's own deletes", () => {
+  test("a seeded character of X the page deliberately deleted, which a Tab's stale copy holds, is deleted in the copy", () => {
+    const list = seed("- A\n- Xyz\n");
+    const unit = textblockId(list.doc, "Xyz");
+    const { books, page, watch } = bookedPage(list);
+    const alice = new Writer(ALICE, list);
+    page.write(deleteAt(unit, 1));
+    expect(books.log.characters(unit).map(({ content }) => content)).toEqual(["y"]);
+    alice.write(tab(unit));
+    const copied = characterId(alice.doc, unit, "y", ALICE);
+    page.receive(alice.flush());
+    const planned = onlyPlan(watch);
+    expect(planned.plan).toMatchObject({ attributes: [], blocks: [], units: [] });
+    expect(planned.plan.deletes).toEqual([{ id: copied, kind: "fresh-character", length: 1 }]);
+    expect(textOf(elementById(documentOf(planned.state), unit))).toBe("Xyz");
+    expect(textOf(elementById(carried(planned), unit))).toBe("Xz");
+  });
+
+  /** The page deletes item C, and a writer that did not see the delete Tabs it 59.999 s later. */
+  function tabOfADeletedItem() {
+    const list = seed("- A\n- B\n- C\n");
+    const c = textblockId(list.doc, "C");
+    const cItem = itemId(list.doc, "C");
+    const { books, page, watch } = bookedPage(list);
+    const alice = new Writer(ALICE, list);
+    page.write(deleteItem(c));
+    expect(books.log.element(cItem)).toEqual({ at: 0, blockId: cItem });
+    alice.write(tab(c));
+    const copy = elementItemId(alice.doc, cItem);
+    books.time = 59_999;
+    page.receive(alice.flush());
+    return { alice, c, cItem, copy, page, watch };
+  }
+
+  test("a seeded list item the page deliberately deleted, which a Tab copied within 60 s, is deleted", () => {
+    const { cItem, copy, watch } = tabOfADeletedItem();
+    const planned = onlyPlan(watch);
+    expect(planned.plan).toMatchObject({ attributes: [], blocks: [], units: [] });
+    expect(planned.plan.deletes).toEqual([{ id: copy, kind: "paste", length: 1 }]);
+    expect(holders(documentOf(planned.state), cItem)).toBe(1);
+    expect(holders(carried(planned), cItem)).toBe(0);
+  });
+
+  test("the guard: a new copy of the item, while a live element held its block id before the transaction, is left alone", () => {
+    const { alice, c, cItem, page, watch } = tabOfADeletedItem();
+    // The page has not written the first plan: Alice's Tab copy is live when her Shift-Tab of it
+    // replaces it with another copy.
+    expect(holders(page.doc, cItem)).toBe(1);
+    alice.write(shiftTab(c));
+    page.receive(alice.flush());
+    expect(watch.plans).toHaveLength(1);
+    expect(holders(page.doc, cItem)).toBe(1);
+  });
+
+  test("a seeded body row the page deliberately deleted while another page's header delete promoted it plans nothing, and its text stays the header's (decision D11)", () => {
+    const table = seed("Peer\n\n| H1 | H2 |\n| --- | --- |\n| A1 | A2 |\n| B1 | B2 |");
+    const [header, a1, a2] = ["H1", "A1", "A2"].map((text) => textblockId(table.doc, text));
+    const { books, page, watch } = bookedPage(table);
+    const alice = new Writer(ALICE, table);
+    page.write(deleteRow(a1));
+    expect(books.log.size).toBe(1);
+    alice.write(promote(header));
+    resetCarryWork();
+    page.receive(alice.flush());
+    expect(carryWork.passed).toBe(1);
+    expect(watch.plans).toEqual([]);
+    expect(watch.kept).toEqual([]);
+    expect(textOf(elementById(page.doc, a1))).toBe("A1");
+    expect(textOf(elementById(page.doc, a2))).toBe("A2");
+  });
+});
+
+describe("sequential edits keep their text", () => {
+  for (const [name, text, offset, length, fixed] of [
+    ["Helllo fixed to Hello", "Helllo", 3, 1, "Hello"],
+    ["I saw the cat with the deleted", "I saw the cat", 6, 4, "I saw cat"],
+  ] as const) {
+    for (const [when, time] of [
+      ["within the entry's 60 s", 59_999],
+      ["minutes later", 300_000],
+    ] as const) {
+      test(`${name}, then another page's Tab of the item, which has the fix, ${when}: the copy reads ${fixed}, and the page deletes nothing`, () => {
+        const list = seed(`- A\n- ${text}\n`);
+        const unit = textblockId(list.doc, text);
+        const { books, page, watch } = bookedPage(list);
+        const alice = new Writer(ALICE, list);
+        page.write(deleteAt(unit, offset, length));
+        alice.receive(page.flush()).write(tab(unit));
+        books.time = time;
+        expect(books.log.characters(unit)).toHaveLength(time < 60_000 ? length : 0);
+        resetCarryWork();
+        page.receive(alice.flush());
+        expect(carryWork.passed).toBe(time < 60_000 ? 1 : 0);
+        expect(watch.plans).toEqual([]);
+        expect(textOf(elementById(page.doc, unit))).toBe(fixed);
+      });
+    }
+  }
+});
+
+describe("a restored character retires its entry", () => {
+  for (const kind of UNDO_KINDS) {
+    test(`a character deleted, undone, then x typed after it, then a peer's Tab, through ${kind}: zx stays`, () => {
+      const list = seed("- A\n- z\n");
+      const unit = textblockId(list.doc, "z");
+      const { books, page, watch } = bookedPage(list);
+      const alice = new Writer(ALICE, list);
+      const edits = undoable(page, kind);
+      edits.write(deleting(unit, 0));
+      expect(books.log.characters(unit)).toHaveLength(1);
+      edits.undo();
+      expect(books.log.characters(unit)).toEqual([]);
+      edits.write((state) => state.tr.insertText("x", positionIn(state.doc, unit)));
+      alice.write(tab(unit));
+      page.receive(alice.flush());
+      expect(resultText(page, watch, unit)).toBe("zx");
+      expect(books.log.characters(unit)).toEqual([]);
+    });
+
+    test(`a character deleted, undone and redone, then a peer's Tab, through ${kind}: the Redo deletes it again, and the copy's is deleted`, () => {
+      const list = seed("- A\n- azb\n");
+      const unit = textblockId(list.doc, "azb");
+      const { books, page, watch } = bookedPage(list);
+      const alice = new Writer(ALICE, list);
+      const edits = undoable(page, kind);
+      edits.write(deleting(unit, 1));
+      edits.undo();
+      expect(books.log.characters(unit)).toEqual([]);
+      edits.redo();
+      expect(books.log.characters(unit).map(({ content }) => content)).toEqual(["z"]);
+      alice.write(tab(unit));
+      const copied = characterId(alice.doc, unit, "z", ALICE);
+      page.receive(alice.flush());
+      const planned = onlyPlan(watch);
+      expect(planned.plan.deletes).toEqual([{ id: copied, kind: "fresh-character", length: 1 }]);
+      expect(textOf(elementById(carried(planned), unit))).toBe("ab");
+    });
+
+    test(`a run of characters deleted and undone, which the Undo recreates with new ids, through ${kind}: every entry retires before a peer's Tab`, () => {
+      const list = seed("- A\n- I saw the cat\n");
+      const unit = textblockId(list.doc, "I saw the cat");
+      const { books, page, watch } = bookedPage(list);
+      const alice = new Writer(ALICE, list);
+      const edits = undoable(page, kind);
+      edits.write(deleting(unit, 6, 4));
+      expect(books.log.characters(unit).map(({ content }) => content)).toEqual([..."the "]);
+      edits.undo();
+      expect(books.log.characters(unit)).toEqual([]);
+      alice.write(tab(unit));
+      page.receive(alice.flush());
+      expect(watch.plans).toEqual([]);
+      expect(textOf(elementById(page.doc, unit))).toBe("I saw the cat");
+    });
+
+    test(`the delta review's azb with c's fresh z after the Undo, through ${kind}: azb stays`, () => {
+      const list = seed("- A\n- azb\n");
+      const unit = textblockId(list.doc, "azb");
+      const { books, page, watch } = bookedPage(list);
+      const alice = new Writer(ALICE, list);
+      const edits = undoable(page, kind);
+      edits.write(deleting(unit, 1));
+      alice.receive(page.flush());
+      edits.undo();
+      expect(books.log.characters(unit)).toEqual([]);
+      page.flush();
+      alice.write(tab(unit)).write(typing(unit, "z", 1));
+      page.receiveMerged(alice.flush());
+      expect(watch.plans).toEqual([]);
+      expect(textOf(elementById(page.doc, unit))).toBe("azb");
+    });
+  }
+
+  test("the middle l of Helllo deleted and restored through ProseMirror's history: its entry retires", () => {
+    const list = seed("- A\n- Helllo\n");
+    const unit = textblockId(list.doc, "Helllo");
+    const { books, page } = bookedPage(list);
+    const edits = undoable(page, "ProseMirror's history");
+    edits.write(deleting(unit, 3));
+    expect(books.log.characters(unit).map(({ content }) => content)).toEqual(["l"]);
+    edits.undo();
+    expect(books.log.characters(unit)).toEqual([]);
+    expect(textOf(elementById(page.doc, unit))).toBe("Helllo");
+  });
+
+  test("the middle l of Helllo deleted by its item and put back by a ProseMirror insert, which the binding writes among the equal characters between other neighbours: its entry retires", () => {
+    const list = seed("- A\n- Helllo\n");
+    const unit = textblockId(list.doc, "Helllo");
+    const { books, page } = bookedPage(list);
+    const seeded = liveCharacters(page.doc, unit).map(({ id }) => id);
+    writeRaw(page, (doc) => {
+      const text = elementById(doc, unit).get(0);
+      if (!(text instanceof Y.XmlText)) throw new Error("Helllo holds no text");
+      text.delete(3, 1);
+    });
+    const [entry] = books.log.characters(unit);
+    expect(entry).toMatchObject({ after: seeded[4], before: seeded[2], content: "l" });
+    page.write(typing(unit, "l", 3));
+    const restored = liveCharacters(page.doc, unit);
+    // The diff puts the l after the last of the equal ones: between other neighbours.
+    expect(restored.map(({ id }) => id.client)).toEqual([SEED, SEED, SEED, SEED, PAGE, SEED]);
+    expect(books.log.characters(unit)).toEqual([]);
+  });
+});
+
+describe("an element entry's window", () => {
+  for (const [time, deleted] of [
+    [59_999, true],
+    [60_000, false],
+  ] as const) {
+    test(`a deliberate paste by another page of an item it copied before this page deleted it, ${deleted ? "within 60 s, is deleted (decision D8)" : "after 60 s, stays"}`, () => {
+      const list = seed("- A\n- B\n- C\n");
+      const b = textblockId(list.doc, "B");
+      const bItem = itemId(list.doc, "B");
+      const copied = itemNode(list.doc, b).node;
+      const { page, books, watch } = bookedPage(list);
+      const alice = new Writer(ALICE, list);
+      page.write(deleteItem(b));
+      alice.receive(page.flush()).write(pasteAtListEnd(copied));
+      const pasted = elementItemId(alice.doc, bItem);
+      books.time = time;
+      page.receive(alice.flush());
+      if (!deleted) {
+        expect(watch.plans).toEqual([]);
+        expect(textOf(elementById(page.doc, b))).toBe("B");
+        return;
+      }
+      const planned = onlyPlan(watch);
+      expect(planned.plan).toMatchObject({ attributes: [], blocks: [], units: [] });
+      expect(planned.plan.deletes).toEqual([{ id: pasted, kind: "paste", length: 1 }]);
+      expect(holders(carried(planned), bItem)).toBe(0);
+    });
+  }
+});
+
+describe("a typist page that closes", () => {
+  test("closed after it sent its text and before the replacement reached it: the new page of the same browser, with a new client, carries nothing", () => {
+    const list = seed("- A\n- B\n");
+    const b = textblockId(list.doc, "B");
+    const room = new Writer(SERVER, list);
+    const typist = new Writer(PAGE, list);
+    typist.write(typing(b, "KEPT"));
+    room.receive(typist.flush());
+    typist.doc.destroy();
+    const alice = new Writer(ALICE, list);
+    alice.write(tab(b));
+    const { books, page, watch } = bookedPage(
+      { update: Y.encodeStateAsUpdate(room.doc) },
+      LATER_PAGE
+    );
+    expect(textOf(elementById(page.doc, b))).toBe("BKEPT");
+    page.receive(alice.flush());
+    expect(watch.plans).toEqual([]);
+    expect(watch.kept).toEqual([]);
+    expect(books.log.size).toBe(0);
+    expect(textOf(elementById(page.doc, b))).toBe("B");
+  });
+});
+
+describe("the log follows the block's life", () => {
+  const OWN_MOVES: readonly (readonly [string, (unit: string) => Steps])[] = [
+    ["outliner drag", (unit) => dragTo(unit, 4)],
+    ["Alt-Up", (unit) => altMove(unit, -1)],
+  ];
+
+  for (const relay of RELAYS) {
+    for (const [move, steps] of OWN_MOVES) {
+      test(`the page's own ${move} of an item, then a remote Tab of it, through the ${relay} relay: the item stays, once`, () => {
+        const list = seed("- A\n- B\n- C\n- D\n");
+        const c = textblockId(list.doc, "C");
+        const cItem = itemId(list.doc, "C");
+        const { books, page, watch } = bookedPage(list);
+        const alice = new Writer(ALICE, list);
+        const room = new Writer(SERVER, list);
+        page.writeSteps(steps(c), (index) => {
+          // The cut logs the item, and the paste retires its entry.
+          expect(books.log.element(cItem) === undefined).toBe(index === 1);
+        });
+        alice.receive(relayed(room, page.flush(), relay)).write(tab(c));
+        page.receive(relayed(room, alice.flush(), relay));
+        expect(watch.plans).toEqual([]);
+        expect(holders(page.doc, cItem)).toBe(1);
+        expect(textOf(elementById(page.doc, c))).toBe("C");
+      });
+    }
+
+    for (const edit of ["Tab", "outliner drag", "retype"] as const) {
+      test(`a deliberate delete and its Undo, then a peer's ${edit} of the item, through the ${relay} relay: the item stays, once`, () => {
+        const list = seed("- A\n- B\n- C\n");
+        const c = textblockId(list.doc, "C");
+        const cItem = itemId(list.doc, "C");
+        const { books, page, watch } = bookedPage(list);
+        const alice = new Writer(ALICE, list);
+        const room = new Writer(SERVER, list);
+        const undo = sharedUndo(page);
+        page.write(deleteItem(c), true);
+        expect(books.log.element(cItem)).toBeDefined();
+        expect(undo.undo()).not.toBeNull();
+        expect(books.log.element(cItem)).toBeUndefined();
+        alice.receive(relayed(room, page.flush(), relay));
+        if (edit === "Tab") alice.write(tab(c));
+        if (edit === "outliner drag") alice.writeSteps(dragTo(c, 0));
+        if (edit === "retype") alice.write(retypeList);
+        page.receive(relayed(room, alice.flush(), relay));
+        expect(watch.plans).toEqual([]);
+        expect(holders(page.doc, cItem)).toBe(1);
+        expect(textOf(elementById(page.doc, c))).toBe("C");
+      });
+    }
+
+    test(`a deliberate delete, its Undo and its Redo, then a peer's Tab within 60 s, through the ${relay} relay: the copy is deleted, since the Redo deletes the item again`, () => {
+      const list = seed("- A\n- B\n- C\n");
+      const c = textblockId(list.doc, "C");
+      const cItem = itemId(list.doc, "C");
+      const { books, page, watch } = bookedPage(list);
+      const alice = new Writer(ALICE, list);
+      const room = new Writer(SERVER, list);
+      const undo = sharedUndo(page);
+      page.write(deleteItem(c), true);
+      expect(undo.undo()).not.toBeNull();
+      alice.receive(relayed(room, page.flush(), relay));
+      expect(undo.redo()).not.toBeNull();
+      expect(books.log.element(cItem)).toBeDefined();
+      // The room takes the Redo; Alice has not seen it when she presses Tab.
+      relayed(room, page.flush(), relay);
+      alice.write(tab(c));
+      const copy = elementItemId(alice.doc, cItem);
+      books.time = 59_999;
+      page.receive(relayed(room, alice.flush(), relay));
+      const planned = onlyPlan(watch);
+      expect(planned.plan.deletes).toEqual([{ id: copy, kind: "paste", length: 1 }]);
+      expect(holders(carried(planned), cItem)).toBe(0);
+    });
+  }
+});
+
+describe("a move in two transactions", () => {
+  test("an unrelated paste does not take a record", () => {
+    for (const paste of [
+      "a lone paragraph at top level",
+      "a list item's paragraph into a list item of another id",
+    ] as const) {
+      const list = seed("- A\n- B\n- C\n");
+      const [a, b] = ["A", "B"].map((text) => textblockId(list.doc, text));
+      const { books, page, watch } = bookedPage(list);
+      const alice = new Writer(ALICE, list);
+      page.write(typing(b, "KEPT"));
+      page.flush();
+      alice.write(deleteItem(b));
+      page.receive(alice.flush());
+      expect(books.pending.record(b)?.containerBlockId).toBe(itemId(list.doc, "B"));
+      const paragraph = schema.nodes.paragraph.create({ blockId: b }, schema.text("B"));
+      alice.write((state) => {
+        const lone = paste === "a lone paragraph at top level";
+        return state.tr.insert(
+          lone ? state.doc.content.size : positionIn(state.doc, a) + 1,
+          paragraph
+        ).doc;
+      });
+      books.time = 30_000;
+      resetCarryWork();
+      page.receive(alice.flush());
+      expect(carryWork.passed).toBe(1);
+      expect(watch.plans).toEqual([]);
+      expect(books.pending.record(b)).toBeDefined();
+      expect(textOf(elementById(page.doc, b))).toBe("B");
+    }
+  });
+
+  const REMOTE_MOVES: readonly (readonly [string, (unit: string) => Steps])[] = [
+    ["outliner drag", (unit) => dragTo(unit, 0)],
+    ["Alt-Up", (unit) => altMove(unit, -1)],
+  ];
+  for (const [move, steps] of REMOTE_MOVES) {
+    for (const delivery of ["separate frames", "one catch-up batch", "one SyncStep2"] as const) {
+      test(`a remote ${move} of an item the page types into, delivered as ${delivery}: the typed word lands in the pasted item with its marks, carried once`, () => {
+        const list = seed("- A\n- B\n- C\n- D\n");
+        const c = textblockId(list.doc, "C");
+        const { books, page, watch } = bookedPage(list);
+        const alice = new Writer(ALICE, list);
+        const room = new Writer(SERVER, list);
+        page.write(typingStrong(c, "KEPT"));
+        room.receive(page.flush());
+        const typed = contentOf(elementById(page.doc, c));
+        expect(typed).toHaveLength(2);
+        alice.writeSteps(steps(c));
+        const frames = alice.flush();
+        expect(frames).toHaveLength(2);
+        deliver(page, room, frames, delivery);
+        expect(watch.kept).toHaveLength(delivery === "separate frames" ? 1 : 0);
+        expect(books.pending.size).toBe(0);
+        const planned = onlyPlan(watch);
+        const atMain = contentOf(elementById(documentOf(planned.state), c));
+        expect(atMain).toEqual([{ marks: {}, text: "C" }]);
+        expect(contentOf(elementById(carried(planned), c))).toEqual(typed);
+      });
+    }
+  }
+
+  test("a remote deliberate delete of the item with no paste: nothing is carried, and the record goes at its age bound", () => {
+    const list = seed("- A\n- B\n- C\n");
+    const c = textblockId(list.doc, "C");
+    const { books, page, watch } = bookedPage(list);
+    const alice = new Writer(ALICE, list);
+    page.write(typing(c, "KEPT"));
+    page.flush();
+    alice.write(deleteItem(c));
+    page.receive(alice.flush());
+    expect(watch.plans).toEqual([]);
+    expect(books.pending.size).toBe(1);
+    books.time = 59_999;
+    expect(warnings(() => expect(books.pending.size).toBe(1))).toEqual([]);
+    books.time = 60_000;
+    const lines = warnings(() => expect(books.pending.size).toBe(0));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("older than 60 s");
+  });
+
+  test("a remote deliberate delete that its writer undoes: the page's word is carried into the restored item", () => {
+    const list = seed("- A\n- B\n- C\n");
+    const c = textblockId(list.doc, "C");
+    const { books, page, watch } = bookedPage(list);
+    const alice = new Writer(ALICE, list);
+    const aliceUndo = sharedUndo(alice);
+    page.write(typing(c, "KEPT"));
+    page.flush();
+    alice.write(deleteItem(c), true);
+    page.receive(alice.flush());
+    expect(books.pending.record(c)).toBeDefined();
+    expect(aliceUndo.undo()).not.toBeNull();
+    page.receive(alice.flush());
+    const planned = onlyPlan(watch);
+    expect(planned.plan.taken).toEqual([c]);
+    expect(textOf(elementById(carried(planned), c))).toBe("CKEPT");
+  });
+
+  test("a move whose paste a later remote transaction of another writer precedes: carried", () => {
+    const list = seed("- A\n- B\n- C\n- D\n");
+    const [a, c] = ["A", "C"].map((text) => textblockId(list.doc, text));
+    const { page, watch } = bookedPage(list);
+    const alice = new Writer(ALICE, list);
+    const carol = new Writer(CAROL, list);
+    page.write(typing(c, "KEPT"));
+    page.flush();
+    alice.writeSteps(altMove(c, -1));
+    const [cut, paste] = alice.flush();
+    carol.write(typing(a, "!"));
+    page.receive([cut, ...carol.flush(), paste]);
+    const planned = onlyPlan(watch);
+    expect(textOf(elementById(carried(planned), c))).toBe("CKEPT");
+  });
+
+  test("the page's checked toggle on an item it typed into, cut and pasted by another writer, is planned on the pasted item", () => {
+    const list = seed("- [ ] A\n- [ ] B\n- [ ] C\n");
+    const c = textblockId(list.doc, "C");
+    const cItem = itemId(list.doc, "C");
+    const { page, watch } = bookedPage(list);
+    const alice = new Writer(ALICE, list);
+    page.write(typing(c, "KEPT")).write((state) => {
+      const { pos } = itemNode(state.doc, c);
+      return state.tr.setNodeAttribute(pos, "checked", true).doc;
+    });
+    page.flush();
+    alice.writeSteps(altMove(c, -1));
+    page.receive(alice.flush());
+    const planned = onlyPlan(watch);
+    expect(planned.plan.attributes).toEqual([{ blockId: cItem, key: "checked", value: true }]);
+    const result = carried(planned);
+    const checked: unknown = elementById(result, cItem).getAttributes().checked;
+    expect(checked).toBe(true);
+    expect(textOf(elementById(result, c))).toBe("CKEPT");
+  });
+});
+
+describe("a cut and a late paste", () => {
+  test("the cut reaches the page as a frame, the page disconnects, and the paste comes in its reconnect's SyncStep2 within 60 s: carried", () => {
+    const list = seed("- A\n- B\n- C\n- D\n");
+    const c = textblockId(list.doc, "C");
+    const { books, page, watch } = bookedPage(list);
+    const alice = new Writer(ALICE, list);
+    const room = new Writer(SERVER, list);
+    page.write(typing(c, "KEPT"));
+    room.receive(page.flush());
+    alice.writeSteps(altMove(c, -1));
+    const [cut, paste] = alice.flush();
+    page.receive(reencode(room, cut));
+    expect(books.pending.record(c)).toBeDefined();
+    room.receive([paste]);
+    books.time = 59_999;
+    page.receive([syncStep2(room, page)]);
+    const planned = onlyPlan(watch);
+    expect(textOf(elementById(carried(planned), c))).toBe("CKEPT");
+    expect(books.pending.size).toBe(0);
+  });
+});
+
+describe("a move of an item where the page only deleted", () => {
+  test("another writer moves the item in two transactions with a copy that still holds the character the page deleted: it is deleted in the paste", () => {
+    const list = seed("- A\n- B\n- Cxy\n");
+    const unit = textblockId(list.doc, "Cxy");
+    const { page, watch } = bookedPage(list);
+    const alice = new Writer(ALICE, list);
+    page.write(deleteAt(unit, 1));
+    page.flush();
+    alice.writeSteps(altMove(unit, -1));
+    const copied = characterId(alice.doc, unit, "x", ALICE);
+    page.receive(alice.flush());
+    expect(watch.kept.map(({ unitBlockId }) => unitBlockId)).toEqual([unit]);
+    const planned = onlyPlan(watch);
+    expect(planned.plan.units).toEqual([]);
+    expect(planned.plan.deletes).toEqual([{ id: copied, kind: "fresh-character", length: 1 }]);
+    expect(textOf(elementById(carried(planned), unit))).toBe("Cy");
+  });
+});
+
+describe("the pending records' bounds", () => {
+  /**
+   * The page types into each of 201 items; a writer that saw none of it cuts the first 200 in
+   * one transaction, and for `records` 201 the next one in another, then pastes the first item
+   * back. A last item the page did not type into keeps the list. Answers the page's watch and
+   * the warning lines the second cut and the paste wrote.
+   */
+  function pendingRecords(records: 200 | 201) {
+    const count = PENDING_MOVE_BOUND + 1;
+    const items = Array.from({ length: count }, (_, index) => `- L${index}`);
+    const list = seed(`${items.join("\n")}\n- Z\n`);
+    const ids = items.map((_, index) => textblockId(list.doc, `L${index}`));
+    const { books, page, watch } = bookedPage(list);
+    const alice = new Writer(ALICE, list);
+    page.write((state) => {
+      const tr = state.tr;
+      for (const id of ids) tr.insertText("k", positionIn(tr.doc, id));
+      return tr.doc;
+    });
+    page.flush();
+    /** Cuts the first `cut` items of the list, in one transaction. */
+    const cutFirst =
+      (cut: number): Change =>
+      (state) => {
+        const first = state.doc.child(0);
+        let end = 1;
+        for (let index = 0; index < cut; index++) end += first.child(index).nodeSize;
+        return state.tr.delete(1, end).doc;
+      };
+    alice.write(cutFirst(PENDING_MOVE_BOUND));
+    page.receive(alice.flush());
+    expect(books.pending.size).toBe(PENDING_MOVE_BOUND);
+    const lines = warnings(() => {
+      if (records === 201) {
+        alice.write(cutFirst(1));
+        page.receive(alice.flush());
+      }
+      expect(books.pending.size).toBe(PENDING_MOVE_BOUND);
+      alice.write(pasteAtListEnd(itemNode(list.doc, ids[0]).node));
+      page.receive(alice.flush());
+    });
+    return { first: ids[0], lines, page, watch };
+  }
+
+  test("at 200 records the oldest stays, and the paste of its unit is carried", () => {
+    const { first, lines, watch } = pendingRecords(200);
+    expect(lines).toEqual([]);
+    expect(textOf(elementById(carried(onlyPlan(watch)), first))).toBe("L0k");
+  });
+
+  test("the 201st record drops the oldest with a console.warn line, and the paste of its unit is not carried (decision D8)", () => {
+    const { first, lines, page, watch } = pendingRecords(201);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain(`bound of ${PENDING_MOVE_BOUND} records`);
+    expect(watch.plans).toEqual([]);
+    expect(textOf(elementById(page.doc, first))).toBe("L0");
+  });
+
+  for (const [time, kept] of [
+    [59_999, true],
+    [60_000, false],
+  ] as const) {
+    test(`a record ${kept ? "within 60 s is carried into its paste" : "older than 60 s goes with a console.warn line, and its paste is not carried (decision D8)"}`, () => {
+      const list = seed("- A\n- B\n- C\n");
+      const c = textblockId(list.doc, "C");
+      const { books, page, watch } = bookedPage(list);
+      const alice = new Writer(ALICE, list);
+      page.write(typing(c, "KEPT"));
+      page.flush();
+      alice.write(deleteItem(c));
+      page.receive(alice.flush());
+      books.time = time;
+      const lines = warnings(() => {
+        alice.write(pasteAtListEnd(itemNode(list.doc, c).node));
+        page.receive(alice.flush());
+      });
+      if (kept) {
+        expect(lines).toEqual([]);
+        expect(textOf(elementById(carried(onlyPlan(watch)), c))).toBe("CKEPT");
+        return;
+      }
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain("older than 60 s");
+      expect(watch.plans).toEqual([]);
+      expect(textOf(elementById(page.doc, c))).toBe("C");
+    });
+  }
+});
+
+describe("the log's bound", () => {
+  const SIDES = [
+    ["at the bound", 0],
+    ["one entry past it", 1],
+  ] as const;
+
+  /** The text of the paragraph of item `index` of the second list of a `rawSeed` document. */
+  function rawText(doc: Y.Doc, index: number): Y.XmlText {
+    const item = rawList(doc, 1).get(index);
+    const paragraph = item instanceof Y.XmlElement ? item.get(0) : undefined;
+    const text = paragraph instanceof Y.XmlElement ? paragraph.get(0) : undefined;
+    if (!(text instanceof Y.XmlText)) throw new Error(`item ${index} holds no text`);
+    return text;
+  }
+
+  for (const [side, over] of SIDES) {
+    test(`with element entries only, ${side}: ${over ? "the oldest drops with a console.warn line, and a paste of its item stays (decision D8)" : "a paste of the oldest item is deleted"}`, () => {
+      const start = rawSeed(DELETION_LOG_BOUND + 1, []);
+      const { books, page, watch } = bookedPage(start);
+      const alice = new Writer(ALICE, start);
+      writeRaw(page, (doc) => rawList(doc, 0).delete(0, 1));
+      const lines = warnings(() =>
+        writeRaw(page, (doc) => rawList(doc, 0).delete(0, DELETION_LOG_BOUND - 1 + over))
+      );
+      expect(lines).toHaveLength(over);
+      expect(books.log.size).toBe(DELETION_LOG_BOUND);
+      expect(books.log.element("item-0") === undefined).toBe(over === 1);
+      writeRaw(alice, (doc) => rawList(doc, 1).insert(0, [rawItem("0", "0")]));
+      const pasted = rawList(alice.doc, 1).get(0)._item;
+      if (pasted === null) throw new Error("the paste has no item");
+      page.receive(alice.flush());
+      if (over === 1) {
+        expect(watch.plans).toEqual([]);
+        return;
+      }
+      const planned = onlyPlan(watch);
+      const id = { client: pasted.id.client, clock: pasted.id.clock };
+      expect(planned.plan.deletes).toEqual([{ id, kind: "paste", length: 1 }]);
+    });
+
+    test(`with characters and elements mixed, ${side}: ${over ? "the oldest, a character, drops with a console.warn line, and a stale copy keeps it (decision D8)" : "a stale copy of the oldest, a character, has it deleted"}`, () => {
+      const half = DELETION_LOG_BOUND / 2;
+      const start = rawSeed(half + 1, [
+        ["azb", "azb"],
+        ["run", "a".repeat(half)],
+      ]);
+      const { books, page, watch } = bookedPage(start);
+      const alice = new Writer(ALICE, start);
+      // The oldest entry, the z of azb; then 4,999 characters of a paragraph the page keeps; then
+      // 5,000 list items, or 5,001.
+      writeRaw(page, (doc) => rawText(doc, 0).delete(1, 1));
+      writeRaw(page, (doc) => rawText(doc, 1).delete(0, half - 1));
+      const lines = warnings(() => writeRaw(page, (doc) => rawList(doc, 0).delete(0, half + over)));
+      expect(lines).toHaveLength(over);
+      expect(books.log.size).toBe(DELETION_LOG_BOUND);
+      expect(books.log.characters("para-azb")).toHaveLength(1 - over);
+      // A stale copy of the azb item, as a Tab writes it, that still holds the z.
+      writeRaw(alice, (doc) => {
+        const list = rawList(doc, 1);
+        list.delete(0, 1);
+        list.insert(0, [rawItem("azb", "azb")]);
+      });
+      const copied = characterId(alice.doc, "para-azb", "z", ALICE);
+      page.receive(alice.flush());
+      if (over === 1) {
+        expect(watch.plans).toEqual([]);
+        expect(textOf(elementById(page.doc, "para-azb"))).toBe("azb");
+        return;
+      }
+      const planned = onlyPlan(watch);
+      expect(planned.plan.deletes).toEqual([{ id: copied, kind: "fresh-character", length: 1 }]);
+      expect(textOf(elementById(carried(planned), "para-azb"))).toBe("ab");
+    });
+  }
 });
