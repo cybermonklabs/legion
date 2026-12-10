@@ -67,3 +67,68 @@ func TestRecordedInputCanBeRecordedAgain(t *testing.T) {
 		})
 	}
 }
+
+func TestTopLevelHelpListsEverySubcommand(t *testing.T) {
+	t.Parallel()
+	for _, helpFlag := range []string{"--help", "-h"} {
+		t.Run(helpFlag, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{helpFlag}, &stdout, &stderr)
+			text := stdout.String() + stderr.String()
+			if code != 0 {
+				t.Fatalf("exit=%d, want 0: %s", code, text)
+			}
+			for _, want := range []string{"usage:", "staging", "github-groups", "required-set", "writer", "goal"} {
+				if !strings.Contains(text, want) {
+					t.Errorf("help omits %q: %s", want, text)
+				}
+			}
+			if strings.Contains(text, "unknown subcommand") {
+				t.Errorf("help is treated as an unknown command: %s", text)
+			}
+		})
+	}
+}
+
+func TestSubcommandHelpDescribesChecksAndEvidenceBeforeFlags(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		facts []string
+	}{
+		{"staging", []string{"staging", "SHA", "jobs", "cache"}},
+		{"github-groups", []string{"earlier groups", "scratch", "trees", "merge times"}},
+		{"required-set", []string{"ruleset", "pr-title", "legion-verdict", "merge-bot"}},
+		{"writer", []string{"queue", "journal", "bypass", "timelines"}},
+		{"goal", []string{"readiness", "cancellations", "landed trees", "main record"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, helpFlag := range []string{"--help", "-h"} {
+				var stdout, stderr bytes.Buffer
+				code := run(t.Context(), []string{tc.name, helpFlag}, &stdout, &stderr)
+				text := stdout.String() + stderr.String()
+				if code != 0 {
+					t.Fatalf("%s exit=%d: %s", helpFlag, code, text)
+				}
+				evidence, flags := strings.Index(text, "Evidence:"), strings.Index(text, "Flags:")
+				if evidence < 0 || flags < evidence {
+					t.Errorf("description does not precede flags: %s", text)
+				}
+				for _, want := range append(tc.facts, "0 PASS", "1 FAIL", "3 UNKNOWN", "from-file", "record") {
+					if !strings.Contains(text, want) {
+						t.Errorf("%s omits %q: %s", helpFlag, want, text)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestUnknownSubcommandRemainsAUsageError(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"not-a-command"}, &stdout, &stderr)
+	if code != 2 || !strings.Contains(stderr.String(), "unknown subcommand") {
+		t.Fatalf("exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
+	}
+}
