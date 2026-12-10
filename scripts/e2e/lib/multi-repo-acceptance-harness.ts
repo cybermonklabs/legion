@@ -23,7 +23,7 @@ const script = join(import.meta.dir, "..", "multi-repo-acceptance.sh");
 
 /** The scratch root every fixture below draws from, and the bearer file under it. */
 export let dir = "";
-export let tokenFile = "";
+let tokenFile = "";
 
 /**
  * Reserves the calling test file's scratch root, registers the hooks that make and remove it, and
@@ -70,13 +70,13 @@ export function closeServers(): void {
   for (const close of closers.splice(0)) close();
 }
 
-export function fakeBin(binDir: string, name: string, body: string): void {
+function fakeBin(binDir: string, name: string, body: string): void {
   writeFileSync(join(binDir, name), `#!/usr/bin/env bash\n${body}\n`, { mode: 0o755 });
 }
 
-export const defaultFake = (name: string) => `echo "${name}: unexpected call: $*" >&2; exit 1`;
+const defaultFake = (name: string) => `echo "${name}: unexpected call: $*" >&2; exit 1`;
 
-export function realDir(name: string): string {
+function realDir(name: string): string {
   for (const candidate of (process.env.PATH ?? "").split(":")) {
     try {
       accessSync(join(candidate, name));
@@ -88,7 +88,7 @@ export function realDir(name: string): string {
   throw new Error(`${name} not found on PATH`);
 }
 
-export function isolatedPath(bin: string): string {
+function isolatedPath(bin: string): string {
   return [bin, realDir("jq"), realDir("curl"), realDir("base64"), "/usr/bin", "/bin"].join(":");
 }
 
@@ -118,7 +118,7 @@ export function newWork(): string {
   return join(dir, `run-${nextRun()}`);
 }
 
-export function newFakeDir(fakes: { gh?: string; kubectl?: string } = {}) {
+function newFakeDir(fakes: { gh?: string; kubectl?: string } = {}) {
   const work = newWork();
   const bin = join(work, "bin");
   const evidence = join(work, "evidence");
@@ -129,7 +129,7 @@ export function newFakeDir(fakes: { gh?: string; kubectl?: string } = {}) {
   return { bin, evidence, work };
 }
 
-export async function spawnScript(
+async function spawnScript(
   args: string[],
   path: string,
   evidence: string,
@@ -174,7 +174,7 @@ export function newTrustedRoot(): string {
 export const imageBin = (root: string) => join(root, "opt", "legion", "bin");
 
 // Appends the environment and arguments of each call to `<base>.env` and `<base>.args`.
-export const recordCall = (base: string) =>
+const recordCall = (base: string) =>
   `{ env; echo --; } >>'${base}.env'\nprintf '%s\\n' "$*" >>'${base}.args'`;
 
 // The `gh api repos/<T> --jq .full_name` read the prober makes as the role.
@@ -213,7 +213,7 @@ printf 'username=x-access-token\\npassword=TOKEN-%s\\n' "\${repo//\\//_}"`
 
 export const OWNERS_DIR = "/var/run/legion/gh";
 
-export const IMAGE_PATH = [
+const IMAGE_PATH = [
   "/opt/legion/bin",
   "/opt/omp/bin",
   "/opt/codegraph/bin",
@@ -299,7 +299,7 @@ export function makeStateBody(overrides: Record<string, unknown> = {}): string {
     ...overrides,
   });
 }
-export const stateBody = makeStateBody();
+const stateBody = makeStateBody();
 
 // healthBody is what the daemon's `GET /healthz` answers from contract 193 on (`api.Health`):
 // its status and the project it serves. The stub answers the whole typed body, so the script's
@@ -320,36 +320,6 @@ export function daemonStub(body: string = stateBody): Server<undefined> {
       },
     })
   );
-}
-
-// mutableDaemonStub is daemonStub whose /legion/v1/state body can change after the server starts,
-// without changing its URL: the baseline protocol binds a baseline to the daemon URL it captured
-// against, so a test that must change the daemon's answer between `before` and `after` needs the
-// same server, not a fresh one on a new port.
-export function mutableDaemonStub(initial: string): {
-  server: Server<undefined>;
-  setBody: (body: string) => void;
-} {
-  let body = initial;
-  const server = servers.track(
-    Bun.serve({
-      port: 0,
-      fetch(req) {
-        const url = new URL(req.url);
-        if (url.pathname === "/healthz") return Response.json(healthBody);
-        if (url.pathname === "/legion/v1/state") {
-          return new Response(body, { headers: { "content-type": "application/json" } });
-        }
-        return new Response("not found", { status: 404 });
-      },
-    })
-  );
-  return {
-    server,
-    setBody: (next: string) => {
-      body = next;
-    },
-  };
 }
 
 export function dispatchStub(issues: Record<string, string>): Server<undefined> {
