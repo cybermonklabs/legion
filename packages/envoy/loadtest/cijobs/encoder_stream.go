@@ -3,6 +3,7 @@ package cijobs
 import (
 	"bytes"
 	"cmp"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -22,7 +23,7 @@ import (
 // the inventory's replay sized, or for an actual record that represents counted messages without
 // one. It names private repositories and parts, so it stays in private scratch and Dispatch.
 const (
-	EncoderInputSchema  = "ci-encoder-input-v1"
+	EncoderInputSchema  = "ci-encoder-input-v2"
 	EncoderInputFile    = "ci-encoder-input.json"
 	encoderProgressFile = "ci-encoder-input-progress.json"
 	encoderPartPrefix   = "ci-encoder-input"
@@ -158,7 +159,7 @@ func (m EncoderStreamManifest) validate() error {
 	}
 	rows := int64(0)
 	for _, p := range m.Parts {
-		if filepath.Base(p.Path) != p.Path || !strings.HasPrefix(p.Path, encoderPartPrefix+"-") || p.Rows <= 0 || !sha256Pattern.MatchString(p.SHA256) {
+		if filepath.Base(p.Path) != p.Path || !strings.HasPrefix(p.Path, encoderPartPrefix+"-") || !strings.HasSuffix(p.Path, ".jsonl.gz") || p.Rows <= 0 || !sha256Pattern.MatchString(p.SHA256) {
 			return fmt.Errorf("stream part %q is not a named, hashed part", p.Path)
 		}
 		rows += int64(p.Rows)
@@ -942,13 +943,15 @@ func walkStreamPart(dir string, part DataPart, visit func(EncoderInputLine) erro
 		return fmt.Errorf("stream part %s bytes or sha256 differ from its manifest", part.Path)
 	}
 	rows := 0
-	err = walkJSONL(path, func(raw []byte) error {
-		var l EncoderInputLine
-		if err := strictDataRow(raw, &l); err != nil {
-			return err
-		}
-		rows++
-		return visit(l)
+	err = readStreamPart(path, func(r io.Reader) error {
+		return scanJSONL(r, func(raw []byte) error {
+			var l EncoderInputLine
+			if err := strictDataRow(raw, &l); err != nil {
+				return err
+			}
+			rows++
+			return visit(l)
+		})
 	})
 	if err == nil && rows != part.Rows {
 		err = fmt.Errorf("stream part %s holds %d rows, not %d", part.Path, rows, part.Rows)
@@ -956,9 +959,39 @@ func walkStreamPart(dir string, part DataPart, visit func(EncoderInputLine) erro
 	return err
 }
 
-// streamParts writes plain JSONL parts of about target bytes, each split between complete lines
-// and named by its own SHA-256. The open part keeps its name until it closes, so a paused pass
-// resumes it at the exact byte its progress records.
+// readStreamPart hands read the plain lines of the closed, gzip-compressed stream part at path.
+// The gzip reader checks the part's CRC and length once read reaches its end.
+func readStreamPart(path string, read func(io.Reader) error) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	z, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	defer z.Close()
+	return read(z)
+}
+
+// decompressStreamPart writes the plain lines of the closed stream part src to dest, a file that
+// must not exist yet.
+func decompressStreamPart(src, dest string) error {
+	return readStreamPart(src, func(r io.Reader) error {
+		out, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(out, r)
+		return errors.Join(err, out.Close())
+	})
+}
+
+// streamParts writes JSONL parts of about target plain bytes, each split between complete lines.
+// The open part is plain and keeps its name until it closes, so a paused pass resumes it at the
+// exact byte its progress records. A closed part is gzip-compressed and named by the SHA-256 of
+// its compressed bytes, so the stream fits a volume its plain lines would not.
 type streamParts struct {
 	dir, prefix string
 	target      int64
@@ -1009,21 +1042,61 @@ func (w *streamParts) add(line EncoderInputLine) error {
 	return nil
 }
 
+// close compresses the open part into its closed part and removes the plain open part.
 func (w *streamParts) close() error {
 	if w.file == nil {
 		return nil
 	}
-	if err := errors.Join(w.file.Sync(), w.file.Close()); err != nil {
-		return err
-	}
-	sum := hex.EncodeToString(w.hash.Sum(nil))
-	name := fmt.Sprintf("%s-%05d-%s.jsonl", w.prefix, len(w.parts)+1, sum)
-	if err := os.Rename(w.openPath(), filepath.Join(w.dir, name)); err != nil {
-		return err
-	}
-	w.parts = append(w.parts, DataPart{Path: name, Bytes: w.bytes, Rows: w.rows, SHA256: sum})
+	err := errors.Join(w.file.Sync(), w.file.Close())
 	w.file = nil
+	if err != nil {
+		return err
+	}
+	part, err := w.compressOpen()
+	if err != nil {
+		return err
+	}
+	if err = os.Remove(w.openPath()); err != nil {
+		return err
+	}
+	w.parts = append(w.parts, part)
 	return nil
+}
+
+// compressOpen writes the synced open part as gzip-compressed JSONL through a synced temporary
+// file, renamed to the part's name: its number and the SHA-256 of the gzip bytes. Level 1 and the
+// writer's empty header (no name, no time) make the gzip bytes a pure function of the plain ones,
+// so a pass that paused and resumed closes the same parts as one that ran through.
+func (w *streamParts) compressOpen() (DataPart, error) {
+	in, err := os.Open(w.openPath())
+	if err != nil {
+		return DataPart{}, err
+	}
+	defer in.Close()
+	tmp, err := os.CreateTemp(w.dir, ".ci-encoder-input-*")
+	if err != nil {
+		return DataPart{}, err
+	}
+	defer os.Remove(tmp.Name())
+	h := sha256.New()
+	z, err := gzip.NewWriterLevel(io.MultiWriter(tmp, h), gzip.BestSpeed)
+	if err == nil {
+		_, err = io.Copy(z, in)
+		err = errors.Join(err, z.Close())
+	}
+	if err == nil {
+		err = tmp.Sync()
+	}
+	var info os.FileInfo
+	if err == nil {
+		info, err = tmp.Stat()
+	}
+	if err = errors.Join(err, tmp.Close()); err != nil {
+		return DataPart{}, err
+	}
+	sum := hex.EncodeToString(h.Sum(nil))
+	part := DataPart{Path: fmt.Sprintf("%s-%05d-%s.jsonl.gz", w.prefix, len(w.parts)+1, sum), Bytes: info.Size(), Rows: w.rows, SHA256: sum}
+	return part, os.Rename(tmp.Name(), filepath.Join(w.dir, part.Path))
 }
 
 func (w *streamParts) finish() ([]DataPart, error) {

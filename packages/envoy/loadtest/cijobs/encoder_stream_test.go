@@ -368,11 +368,15 @@ func TestEncoderStreamResumesFromItsHashBoundCheckpoint(t *testing.T) {
 	if _, err := Summarize(o); err != nil {
 		t.Fatal(err)
 	}
-	whole := writeWholeStream(t, streamOptions(r.dir, out, filepath.Join(t.TempDir(), "whole")))
+	// Parts of 4 KiB close inside resumed invocations as well as at the end: each closed part
+	// must compress to the same gzip bytes, name and hash as in one invocation.
+	wholeOptions := streamOptions(r.dir, out, filepath.Join(t.TempDir(), "whole"))
+	wholeOptions.PartBytes = 4 << 10
+	whole := writeWholeStream(t, wholeOptions)
 
 	// One answer per invocation: every pause and resume must give the same bytes.
 	resumed := streamOptions(r.dir, out, filepath.Join(t.TempDir(), "resumed"))
-	resumed.Budget = time.Nanosecond
+	resumed.Budget, resumed.PartBytes = time.Nanosecond, wholeOptions.PartBytes
 	invocations := 0
 	var m *EncoderStreamManifest
 	for done := false; !done; invocations++ {
@@ -386,8 +390,8 @@ func TestEncoderStreamResumesFromItsHashBoundCheckpoint(t *testing.T) {
 	}
 	a, _ := whole.SHA256()
 	b, _ := m.SHA256()
-	if invocations < 10 || a != b || !slices.Equal(whole.Parts, m.Parts) {
-		t.Fatalf("%d resumed invocations gave stream %s; one invocation gave %s", invocations, b, a)
+	if invocations < 10 || len(whole.Parts) < 3 || a != b || !slices.Equal(whole.Parts, m.Parts) {
+		t.Fatalf("%d resumed invocations gave stream %s of %d parts; one invocation gave %s of %d parts", invocations, b, len(m.Parts), a, len(whole.Parts))
 	}
 	again, done, err := WriteEncoderStream(resumed)
 	if err != nil || !done {
@@ -474,6 +478,7 @@ func TestEncoderStreamResumesFromItsHashBoundCheckpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	moved := streamOptions(r.dir, other, resumed.Out)
+	moved.PartBytes = resumed.PartBytes
 	if _, _, err := WriteEncoderStream(moved); err == nil || !errors.Is(err, errStreamIdentity) {
 		t.Fatalf("progress of another inventory's stream was resumed: %v", err)
 	}

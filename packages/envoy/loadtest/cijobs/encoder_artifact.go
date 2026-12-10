@@ -453,7 +453,12 @@ func walkJSONL(path string, visit func([]byte) error) error {
 		return err
 	}
 	defer f.Close()
-	scanner := bufio.NewScanner(f)
+	return scanJSONL(f, visit)
+}
+
+// scanJSONL visits each line of r, up to a part's size; an empty line is an error.
+func scanJSONL(r io.Reader, visit func([]byte) error) error {
+	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 1<<16), int(MaxPartBytes))
 	for scanner.Scan() {
 		if len(scanner.Bytes()) == 0 {
@@ -1113,11 +1118,18 @@ func (g *EncoderGate) encodePart(ctx context.Context, log *stageLog, run *Encode
 	if n, sum, err := partDigest(input); err != nil || n != part.Bytes || sum != part.SHA256 {
 		return EncoderOutput{}, "", fmt.Errorf("stream part %s differs from its manifest: %v", part.Path, err)
 	}
+	// The driver reads plain JSONL: it gets the part decompressed in its execution directory, a
+	// file that lives until the driver has run and its output is checked.
+	plain := filepath.Join(e.dir, fmt.Sprintf("input-%05d.jsonl", i+1))
+	defer os.Remove(plain)
+	if err := decompressStreamPart(input, plain); err != nil {
+		return EncoderOutput{}, "", fmt.Errorf("decompress stream part %s: %w", part.Path, err)
+	}
 	out := filepath.Join(e.dir, fmt.Sprintf("output-%05d.jsonl", i+1))
 	if err := log.add(StageExecution, StatusEncoderStart, "CI_ENCODER_INPUT=<"+part.Path+"> CI_ENCODER_OUTPUT=<output> compact-candidate-driver -test.run '^TestEncodeInputs$' -test.count=1"); err != nil {
 		return EncoderOutput{}, "", err
 	}
-	if stdout, err := runDriver(ctx, e, "TestEncodeInputs", "CI_ENCODER_INPUT="+input, "CI_ENCODER_OUTPUT="+out); err != nil {
+	if stdout, err := runDriver(ctx, e, "TestEncodeInputs", "CI_ENCODER_INPUT="+plain, "CI_ENCODER_OUTPUT="+out); err != nil {
 		return EncoderOutput{}, fmt.Sprintf("the driver did not encode %s: %v: %s", part.Path, err, tail(stdout)), nil
 	}
 	var lines []EncoderInputLine

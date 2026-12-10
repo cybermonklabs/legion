@@ -564,6 +564,13 @@ A partial encoder pass likewise requires its unchanged stream and cache.
 Every invocation still refetches and checks the artifact and format before reusing completed work.
 Computation identity includes the driver, stream, full framing and used-input marks.
 
+The stream directory holds the manifest `ci-encoder-input.json` (schema `ci-encoder-input-v2`) and the stream's parts, each split between complete lines at about 20 MiB of plain JSONL.
+A closed part is gzip-compressed JSONL, `ci-encoder-input-<nnnnn>-<sha256>.jsonl.gz`, named by the SHA-256 of its compressed bytes.
+Its bytes are compressed deterministically from the plain part, at gzip level 1 with an empty header, so a stream written with pauses has the same parts as one written in one pass.
+The open part `ci-encoder-input-open.jsonl` stays plain until it closes, so a resumed pass continues it at the byte its progress records.
+A stream directory or manifest of the earlier plain format is refused, never resumed or read.
+The gate decompresses each part into its execution directory, passes that plain file to `TestEncodeInputs` as `CI_ENCODER_INPUT` and removes it once the driver's output is checked.
+
 Both the writer and `ReadProjection` validate `testdata/ci-projection-v1.schema.json`.
 `ReadProjection` also hashes every referenced private evidence file.
 For a controlled comparison, `-check <projection-json>` runs the same fresh source workflow, then checks counts, raw/known compact arithmetic, source eligibility, provenance, coverage and replacement identity.
