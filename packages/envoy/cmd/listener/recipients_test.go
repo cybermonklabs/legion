@@ -39,15 +39,11 @@ type recipientRig struct {
 
 // newRecipientRig is the recipient rig over newKnownSessionRig's listener, whose bus client waits
 // for each request a row needs answered until the test's give-up, with its own bounds held
-// (heldClient).
+// (setupPublishTestClientOn).
 func newRecipientRig(t *testing.T) *recipientRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
-	if err != nil {
-		t.Fatalf("connect the listener: %v", err)
-	}
-	t.Cleanup(client.Close)
+	client := setupPublishTestClientOn(t, url)
 	return recipientRigOver(t, newKnownSessionRigOn(t, client, url))
 }
 
@@ -80,11 +76,7 @@ func (rig *recipientRig) register(t *testing.T, sessionID string, topics []strin
 // does.
 func (rig *recipientRig) unsubscribe(t *testing.T, sessionID string, topics []string) {
 	t.Helper()
-	body, err := json.Marshal(map[string]any{"session_id": sessionID, "topics": topics})
-	if err != nil {
-		t.Fatal(err)
-	}
-	rig.post(t, "/v1/interests/unsubscribe", string(body))
+	rig.post(t, "/v1/interests/unsubscribe", unsubscribeBody(t, sessionID, topics...))
 }
 
 // removeInterest deletes sessionID's interest row through store.Registry.Remove, as a
