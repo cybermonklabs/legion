@@ -19,10 +19,13 @@ const childWaitDelay = 10 * time.Second
 // up (GiveUpAt): a wait that asks, such as Until or InHelper, asks its question once and gives up,
 // and a wait that waits in received (Receive, ReceiveInHelper, UntilChanged, Returns) takes a value
 // already there and otherwise gives up once it is blocked on its timer. Eventually, Next, Span and
-// Quiet take no step of this clock: in a child they wait on the wall clock (Eventually asks at the
-// package's pace and Next waits for its stream, each until what it waits for comes; a Span or Quiet
-// holds its span), and none gives up at a step, so a child whose such wait never holds ends at its
-// hang guard. A fixture's own spans pass on that clock too (Within), in their moments' order, and
+// Quiet arm their end's timer on this clock too, but being blocked in one moves no time by itself:
+// beside a goroutine blocked in received (a fixture in Within or Pause, for example), each can reach
+// its end at a step and give up there once no pending timer is due before its own.
+// With no such goroutine, they wait on the wall clock (Eventually asks at the package's pace and
+// Next waits for its stream, each until what it waits for comes; a Span or Quiet holds its span),
+// so a child whose such wait never holds can reach its hang guard.
+// A fixture's own spans pass on that clock too (Within), in their moments' order, and
 // one that would end past the test binary's deadline, the margin past the give-up, ends the binary
 // as go test's alarm would, so what a child holds of the margin it holds in clock time.
 // The setup before the call ran on the wall clock under the shared wait's own bound, however long a
