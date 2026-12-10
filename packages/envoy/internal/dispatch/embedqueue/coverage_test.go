@@ -605,8 +605,8 @@ func TestAnIssueWhoseSpecIsBlankEmbedsItsTitleAlone(t *testing.T) {
 	}
 }
 
-// The repair is a compare-and-swap: a trigger write that commits after the pass read the row and
-// before it updated it wins, keeping the trigger's text, hash, claim and counters. The trigger's
+// The repair is a compare-and-swap: a live write that commits after the pass read the row and
+// before it updated it wins, keeping the write's text, hash, retry time and counters. The writer's
 // transaction holds the row while the pass's update waits on it, so the interleaving is exact.
 func TestCoverKeepsATriggerWriteThatLandsBetweenItsReadAndItsUpdate(t *testing.T) {
 	t.Parallel()
@@ -619,7 +619,7 @@ func TestCoverKeepsATriggerWriteThatLandsBetweenItsReadAndItsUpdate(t *testing.T
 	second := storetest.SecondProcess(t, database)
 	deps, _ := takeTestQueue(t, legacyQueueDeps(t, Deps{Store: second, Embedder: newPlaceEmbedder(configuredIdentity)}))
 	clearFixtureIssueMarks(t, database)
-	claimedUntil := time.Now().Add(time.Hour).Truncate(time.Microsecond)
+	retryAt := time.Now().Add(time.Hour).Truncate(time.Microsecond)
 	writer, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the writer: %v", err)
@@ -631,8 +631,8 @@ func TestCoverKeepsATriggerWriteThatLandsBetweenItsReadAndItsUpdate(t *testing.T
 	if _, err := writer.Exec(ctx, `
 		update embedding_queue q set text_snapshot=e.text_snapshot, content_hash=e.content_hash,
 			attempt_count = 2, confirmed_failures = 1, next_attempt_at = $1
-		from embeddings e where (e.kind,e.id)=(q.kind,q.id) and q.kind = 'issue' and q.id = 'CASW-1'`, claimedUntil); err != nil {
-		t.Fatalf("claim the live row: %v", err)
+		from embeddings e where (e.kind,e.id)=(q.kind,q.id) and q.kind = 'issue' and q.id = 'CASW-1'`, retryAt); err != nil {
+		t.Fatalf("write the live row's queue state: %v", err)
 	}
 
 	passDone := make(chan error, 1)
@@ -656,15 +656,15 @@ func TestCoverKeepsATriggerWriteThatLandsBetweenItsReadAndItsUpdate(t *testing.T
 	).Scan(&text, &hash, &liveHash, &attempts, &confirmed, &nextAttempt); err != nil {
 		t.Fatalf("read the row: %v", err)
 	}
-	if text != "Live title" || hash != liveHash || attempts != 2 || confirmed != 1 || !nextAttempt.Equal(claimedUntil) {
+	if text != "Live title" || hash != liveHash || attempts != 2 || confirmed != 1 || !nextAttempt.Equal(retryAt) {
 		t.Errorf("row after the pass: text %q hash %q attempts %d confirmed %d next %v; want the live write's 'Live title', its hash, 2, 1, %v",
-			text, hash, attempts, confirmed, nextAttempt, claimedUntil)
+			text, hash, attempts, confirmed, nextAttempt, retryAt)
 	}
 }
 
 // A vector another identity made leaves the index's rows: a row embedded at its current text goes
 // pending now and is embedded again under the configured identity, a row already pending keeps its
-// claim, backoff and pending_since, and a second pass changes nothing. "Pending now" is read on
+// retry time, backoff and pending_since, and a second pass changes nothing. "Pending now" is read on
 // the database's clock, which stamps the pass's writes: due at or before the database's now(), and
 // pending since that clock as read before the pass, or later.
 func TestCoverDropsAnotherIdentitysVectors(t *testing.T) {
@@ -676,11 +676,11 @@ func TestCoverDropsAnotherIdentitysVectors(t *testing.T) {
 	drain(t, Deps{Store: database, Embedder: newPlaceEmbedder(foreignIdentity)})
 	mustExec(t, database.Pool, `update issues set title = 'Pending elsewhere, edited' where key = 'FRGN-2'`)
 	enqueueLegacyFixtures(t, database)
-	claimedUntil := time.Now().Add(time.Hour).Truncate(time.Microsecond)
+	retryAt := time.Now().Add(time.Hour).Truncate(time.Microsecond)
 	waitingSince := time.Now().Add(-3 * time.Hour).Truncate(time.Microsecond)
 	mustExec(t, database.Pool, `
 		update embedding_queue set attempt_count = 3, next_attempt_at = $1, pending_since = $2
-		where kind = 'issue' and id = 'FRGN-2'`, claimedUntil, waitingSince)
+		where kind = 'issue' and id = 'FRGN-2'`, retryAt, waitingSince)
 
 	embedder := newPlaceEmbedder(configuredIdentity)
 	deps := Deps{Store: database, Embedder: embedder}
@@ -701,8 +701,8 @@ func TestCoverDropsAnotherIdentitysVectors(t *testing.T) {
 		t.Errorf("FRGN-1: vector %t model %v embedded_hash %v attempts %d next %v (due now %t) pending %v (since the pass began at %v: %t); want no vector and pending from now",
 			hasVector, model, embeddedHash, attempts, next, dueNow, pending, started, pendingSinceThePass)
 	}
-	if hasVector, model, _, attempts, next, pending, _, _ := read("FRGN-2"); hasVector || model != nil || attempts != 3 || !next.Equal(claimedUntil) || !pending.Equal(waitingSince) {
-		t.Errorf("FRGN-2: vector %t model %v attempts %d next %v pending %v; want no vector and its claim, backoff and pending_since kept (3, %v, %v)", hasVector, model, attempts, next, pending, claimedUntil, waitingSince)
+	if hasVector, model, _, attempts, next, pending, _, _ := read("FRGN-2"); hasVector || model != nil || attempts != 3 || !next.Equal(retryAt) || !pending.Equal(waitingSince) {
+		t.Errorf("FRGN-2: vector %t model %v attempts %d next %v pending %v; want no vector and its retry time, backoff and pending_since kept (3, %v, %v)", hasVector, model, attempts, next, pending, retryAt, waitingSince)
 	}
 
 	before := snapshotRows(t, database)
@@ -1506,13 +1506,13 @@ func (p *pausingProxy) serve(client net.Conn) {
 // own: the pass is never refused as a second connection of one caller (store.ErrNestedAcquire)
 // because the scan loop has a cursor open at that moment, which ends the pass until the next tick,
 // 10 minutes later, and leaves content no trigger saw with no vector of its own. Here the scan
-// loop's claim has received its first row (a long title) and waits for the rest, cursor open,
+// loop's read has received its first row (a long title) and waits for the rest, cursor open,
 // while the pass's insert of the issue row it would add waits on an uncommitted insert of that
 // same row. The insert commits, the pass's next statement - the repair of the issue whose title
-// changed with the triggers off - starts while the claim's cursor is still open, and the pass
+// changed with the triggers off - starts while the read's cursor is still open, and the pass
 // must still reach that issue, which the scan then embeds.
 //
-// The order is read, not timed: the test lets the claim's rows go only once the repaired row
+// The order is read, not timed: the test lets the read's rows go only once the repaired row
 // holds the title the triggers never saw, so the repair ran while the cursor was open. The queue
 // runs on a fake clock (Deps.Clock), which the test moves to the gap the scan loop holds the
 // pass's rows to (scanLoop.until).
@@ -1531,7 +1531,7 @@ func TestRunsCoveragePassIsNotRefusedWhileTheScanLoopHoldsACursor(t *testing.T) 
 	// SIDE-3 is the content no trigger saw: its row is embedded at the title a trigger did see,
 	// and its title then changes with the triggers off, so only the pass's repair statement
 	// reaches the title it holds now. It is seeded and embedded before SIDE-2, so the scan
-	// loop's first claim holds the long title alone.
+	// loop's first read holds the long title alone.
 	seedIssue(t, database, "SIDE", "SIDE-3", "Title the trigger saw")
 	drain(t, Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)})
 	withTriggersOff(t, database, func(q querier) {
@@ -1540,8 +1540,8 @@ func TestRunsCoveragePassIsNotRefusedWhileTheScanLoopHoldsACursor(t *testing.T) 
 	seedIssue(t, database, "SIDE", "SIDE-2", longTitle)
 	fillCounts(t, database)
 
-	// Run reaches the database through the proxy, which holds the scan loop's claim open once
-	// the claim's row, the only message longer than the long title, reaches the client.
+	// Run reaches the database through the proxy, which holds the scan loop's read open once
+	// the read's row, the only message longer than the long title, reaches the client.
 	config := database.Pool.Config().Copy()
 	proxy := startPausingProxy(t, net.JoinHostPort(config.ConnConfig.Host, strconv.Itoa(int(config.ConnConfig.Port))), len(longTitle))
 	released := false

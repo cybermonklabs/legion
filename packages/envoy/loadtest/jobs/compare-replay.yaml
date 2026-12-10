@@ -42,7 +42,7 @@ spec:
       # Under gVisor /proc/stat is the sandbox's own, the box README's Requirements name, so the quiet
       # box gate reads this pod alone. With no runtime class it read the node: other pods held two
       # of its CPUs (box-busy 0.25 to 0.26 for 15 minutes) and refused base-1 on one pod and head-1
-      # on the other (run infra7301-60118a55, 2026-12-03).
+      # on the other.
       runtimeClassName: gvisor
       securityContext:
         runAsNonRoot: true
@@ -124,7 +124,7 @@ spec:
           mountPath: /scratch
         # Postgres puts the dynamic shared memory of parallel work (vacuum, analyze, queries) in
         # /dev/shm. The container's default /dev/shm refused the prepare's `vacuum analyze` a 66 MB
-        # segment: "No space left on device" (run infra7301-ea808735, 2026-12-02).
+        # segment: "No space left on device".
         - name: shm
           mountPath: /dev/shm
       volumes:
@@ -136,7 +136,7 @@ spec:
               storageClassName: build-scratch
               # The seed, the base template, a step's copy of it and the head template share it: at
               # 40 GiB, 34 GiB were used after base-1, and the head's prepare filled the rest and
-              # stopped (run infra7301-d60a5777, 2026-12-02).
+              # stopped.
               resources:
                 requests: {storage: 100Gi}
       - name: shm

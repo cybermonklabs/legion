@@ -219,8 +219,8 @@ printf '%s\n' "$stub_key" >"$COMPARE_SCRATCH/stub.key"
 write_stub_env "$LOADTEST_DISPATCH_ENV" "$COMPARE_SCRATCH/stub.pem" 1000000
 # The prepare drains the seed's embedding backlog, which it does not measure. At 1,000,000 tokens a
 # minute the base build had embedded 52,416 texts in 37 minutes and still owed more at the drain's
-# 1,800 s bound (run infra7301-d726ee3e, 2026-12-02), so the prepare runs Dispatch with a quota
-# that does not pace it and a stub that answers at once; the measured steps keep the quota above.
+# 1,800 s bound, so the prepare runs Dispatch with a quota that does not pace it and a stub that
+# answers at once; the measured steps keep the quota above.
 write_stub_env "$LOADTEST_PREPARE_DISPATCH_ENV" "$COMPARE_SCRATCH/stub-prepare.pem" 100000000
 start_stub "$COMPARE_SCRATCH/stub-prepare.pem" 0s
 LOADTEST_DISPATCH_COMMIT=$BASE_COMMIT LOADTEST_PG_DIRECT=${LOADTEST_PG_DIRECT-1} prepare_template

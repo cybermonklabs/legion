@@ -168,7 +168,7 @@ func forceEligible(t *testing.T, database *store.Store, kind, id string) {
 	}
 }
 
-// databaseNow is the database's clock_timestamp(): the clock the queue's own stamps (a claim's
+// databaseNow is the database's clock_timestamp(): the clock the queue's own stamps (a retry's
 // next_attempt_at, pending_since, embedded_at) are read on.
 func databaseNow(t *testing.T, database *store.Store) time.Time {
 	t.Helper()
@@ -244,7 +244,7 @@ func stageDueRow(t *testing.T, database *store.Store, id string, in time.Duratio
 // requireNotTakenEarly fails t if a scan took either row before it fell due, or if later is not
 // still pending and untaken, and returns how many of the two a scan has taken. Untaken is checked
 // beside the lapse because a take's stamp is the take's moment only until a later write: a retry
-// of a claimed row restamps next_attempt_at on the queue's clock, a day ahead in some tests.
+// restamps next_attempt_at on the queue's clock, a day ahead in some tests.
 func (r dueRows) requireNotTakenEarly(t *testing.T, database *store.Store) (taken int) {
 	t.Helper()
 	soonTaken, _ := r.soon.requireNotTakenEarly(t, database)

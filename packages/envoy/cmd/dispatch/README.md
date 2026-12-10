@@ -2721,8 +2721,7 @@ Two processes at their ceiling hold 256, past a default Postgres's `max_connecti
 The default deployment tier has 497 usable connections: three app pods at their ceiling use 384; four would need 512 and are not admitted.
 On another tier, compare the number of pods that can overlap during a rollout with `SHOW max_connections`, accounting for reserved slots and other clients.
 
-The Dispatch test suite limits concurrent servers to seven (`testlimits.MaxProcessesAtOnce`).
-They need 916 connections including test headroom, or 919 with PostgreSQL's three reserved slots; CI sets `max_connections` to 1,015.
+The Dispatch test suite's limit on concurrent servers, and the connections they need, are `internal/dispatch/testlimits`' (`MaxProcessesAtOnce`, `FullSizeServerConnections`); CI's `max_connections` follows them (`.github/scripts/postgres-service-settings.sh`).
 
 Those sizes are every deployment's.
 Only a test process given `DISPATCH_TEST_POOL_BUDGET`, which is refused without `DISPATCH_TEST_HOOKS=1`, runs smaller ones: it opens no more connections than that budget, each pool scaled toward the smallest size that still serves its callers (`store.ScaledPoolSizes`), so that the processes a test suite starts fit a test server smaller than production's sizes need (`cmd/dispatch/connection_ceiling_test.go`).

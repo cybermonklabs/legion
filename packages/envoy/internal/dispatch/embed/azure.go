@@ -41,8 +41,8 @@ const (
 	// azureRequestTimeout bounds one Embed call, sign-in included, for every caller: a live
 	// search's query embedding and the embedding queue's background calls alike. The queue also
 	// ends each of its own calls at the same 60 s through the call's context (embedqueue's
-	// callBound), whatever the place, and renews its claim on the rows a call carries first when
-	// the call could otherwise outlive it, so a hung background call never outlives that claim.
+	// callBound), whatever the place, so a hung background call ends within that bound and the
+	// queue's store checks its hold before it writes the call's vectors.
 	azureRequestTimeout = 60 * time.Second
 	// azureErrorBodyLimit bounds how much of a failed response is read for its error code.
 	azureErrorBodyLimit = 64 << 10

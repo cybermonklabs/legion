@@ -103,9 +103,9 @@ func (r *RateLimitedEmbedder) Embed(ctx context.Context, texts []string, inputTy
 
 // EmbedAfter is Embed with the pace's wait before the call made by wait, which waits d and returns
 // whether ctx is still live once it has: on false EmbedAfter gives its reservation back and returns
-// ctx.Err(), so a wait returns false only once ctx has ended. embedqueue's wait renews the claim on
-// the rows the call carries, since at the pace's slowest (retry.MaxDelay, 5 minutes) the wait
-// outlasts that claim (2 minutes).
+// ctx.Err(), so a wait returns false only once ctx has ended. embedqueue's wait sleeps on its own
+// clock under its hold, so a wait as long as the pace's slowest (retry.MaxDelay, 5 minutes) holds
+// no row of the queue.
 func (r *RateLimitedEmbedder) EmbedAfter(ctx context.Context, texts []string, inputType InputType, wait func(ctx context.Context, d time.Duration) bool) ([][]float32, error) {
 	reservation := r.limiter.Reserve()
 	if delay := reservation.Delay(); delay > 0 && !wait(ctx, delay) {

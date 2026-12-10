@@ -534,7 +534,7 @@ cmd_replay_prepare() {
     update events set actor = actor || jsonb_build_object('owner', 'person-seed')
     where type = 'project.created' and coalesce(actor->>'kind', '') <> 'user'
       and coalesce(actor->>'owner', '') = ''" >/dev/null
-  # That seed also predates this tool's move out of a schema of its own (dispatch://INFRA-988): it
+  # That seed also predates this tool's move out of a schema of its own: it
   # holds the id map and the anchors as loadtest.replay_ids and loadtest.replay_anchors, with the
   # columns and keys of public.loadtest_replay_ids and public.loadtest_replay_anchors, the names
   # loadgen reads (replay_seed.go). The copy takes the new names, and loses the emptied schema.
