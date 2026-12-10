@@ -415,9 +415,12 @@ func TestAProcessThatStartsBehindMoreRecordsThanItsBoundReadsRepairsTheOlderReco
 // GitHub answers the query with a 502 or with its rate limit, the pass reads A, B and C in the
 // start order -- the heads with no record first, newest first, then the rest -- reads all three
 // with no failure, writes B's and C's completed runs, and its rollups line counts every head unread
-// and names the failure. The control is GitHub answering the query: the pass reads the completed
-// heads first, B then C, and A, which has no CI, last, and the line counts no head unread and names
-// no error.
+// and names the failure. Where GitHub refuses B's rollup alone, answering it null with a FORBIDDEN
+// entry against its path, as it answers a token that cannot read checks, B's rollup is unread
+// rather than null: the pass reads C, whose CI concluded, then B, then A, which has no CI, and the
+// line counts B unread and names GitHub's refusal. The control is GitHub answering the query: the
+// pass reads the completed heads first, B then C, and A, which has no CI, last, and the line
+// counts no head unread and names no error.
 func TestARollupQueryThatFailsLeavesTheFirstPassInTheStartOrderAndDropsNoHead(t *testing.T) {
 	t.Parallel()
 	noCI, completed, uncarried := head(401), head(402), head(403)
@@ -429,9 +432,10 @@ func TestARollupQueryThatFailsLeavesTheFirstPassInTheStartOrderAndDropsNoHead(t 
 		answer  func(*fakeGitHub)
 		order   []int64
 		rollups rollupCounts
-		// failed says the rollups line names the query's failure, and limit that the failure it
-		// names is GitHub's rate limit.
+		// failed says the rollups line names the query's failure, limit that the failure it names
+		// is GitHub's rate limit, and names a word the failure it names holds.
 		failed, limit bool
+		names         string
 	}{{
 		name:    "GitHub answers the query 502",
 		answer:  func(g *fakeGitHub) { g.answerStatus(graphQLPath, http.StatusBadGateway) },
@@ -445,6 +449,13 @@ func TestARollupQueryThatFailsLeavesTheFirstPassInTheStartOrderAndDropsNoHead(t 
 		rollups: rollupCounts{heads: 3, queries: 1, unread: 3},
 		failed:  true,
 		limit:   true,
+	}, {
+		name:    "GitHub refuses B's rollup",
+		answer:  func(g *fakeGitHub) { g.refuseRollup(gitHubRepository, completed.sha) },
+		order:   []int64{uncarried.number, completed.number, noCI.number},
+		rollups: rollupCounts{heads: 3, queries: 1, concluded: 1, none: 1, unread: 1},
+		failed:  true,
+		names:   "FORBIDDEN",
 	}, {
 		name:    "GitHub answers the query",
 		order:   []int64{completed.number, uncarried.number, noCI.number},
@@ -490,6 +501,8 @@ func TestARollupQueryThatFailsLeavesTheFirstPassInTheStartOrderAndDropsNoHead(t 
 				t.Errorf("the rollups line is %v, want it to name the query's failure", rollups)
 			case row.limit && !strings.Contains(lower, "rate limit") && !strings.Contains(lower, "rate-limit"):
 				t.Errorf("the rollups line's error is %q, want it to name GitHub's rate limit", text)
+			case row.names != "" && !strings.Contains(text, row.names):
+				t.Errorf("the rollups line's error is %q, want it to name %s", text, row.names)
 			}
 		})
 	}
@@ -533,5 +546,101 @@ func TestAProcessWhoseOnlyUnreadHeadIsCarriedAndWaitsOnAnEndReadsItInItsFirstPas
 	wantRollups(t, rollups, rollupCounts{heads: 1, queries: 1, concluded: 1})
 	if failure, named := rollups["error"]; named {
 		t.Errorf("the rollups line names the error %v, want none: GitHub answered the query", failure)
+	}
+}
+
+// A new process's first pass reads the CI rollups of its heads within a share of the pass's period
+// of its own (RollupShare), so a GitHub slow to answer the queries leaves the heads the rest of
+// their share of the bound. The process starts behind UnreadPerPass heads with no record and no CI
+// at all, of one installation, so its read of their rollups takes five queries; its first pass is
+// bound as a deployment's is, at one Interval and a pace of five seconds, one Interval after the
+// restart, and the CI-results runs it reads in its share of the bound include run 8001, created 59
+// minutes before the restart, with no read recorded. GitHub takes ten seconds of the pass's clock
+// over each query and answers it 502, or takes fifteen seconds and answers it. A query that fails
+// ends the read, and a query whose wait after the query before it would pass the read's share is
+// not sent: either way the pass sends GitHub one query, its rollups line counts unread every head
+// that query did not class and names the failure that ended the read, the share where the share
+// did, and the pass reads at least 20 heads, the newest head the read left unread first, and
+// records run 8001. The control is a read that goes on past a failed query and has no share of its
+// own: its five queries, each after the first waiting five times the query before it, spend the
+// heads' share of the bound at ten seconds a query, so the pass reads no head in that share, and
+// the whole bound at fifteen, which ends the pass inside the read.
+func TestARollupReadGitHubIsSlowToAnswerEndsWithinItsShareOfTheFirstPass(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		// took is how long GitHub takes over each query on the pass's clock, and status what it
+		// answers each with, zero for its route's answer.
+		took   time.Duration
+		status int
+		// classed is how many heads the one query sent classes, each with no CI, and share says
+		// the read's share of the bound ended it.
+		classed int
+		share   bool
+	}{{
+		name:   "GitHub answers each query 502 after ten seconds",
+		took:   10 * time.Second,
+		status: http.StatusBadGateway,
+	}, {
+		name:    "GitHub answers each query after fifteen seconds",
+		took:    15 * time.Second,
+		classed: rollupsPerQuery,
+		share:   true,
+	}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, verdictAppID)
+			runs := newCIResultsRuns(t, h)
+			h.restart()
+			restarted := h.ciClock.Now()
+			h.reconciler.Pace = 5 * time.Second
+			h.reconciler.PassTimeout = Interval
+			h.pacedBound()
+			paced := h.bound.Now()
+			h.reconciler.now = func() time.Time { return restarted.Add(Interval + h.bound.Now().Sub(paced)) }
+			h.github.atGraphQL(func() { h.bound.Advance(row.took) })
+			if row.status != 0 {
+				h.github.answerStatus(graphQLPath, row.status)
+			}
+			// The heads, each event newer than the one before it, so the batch holds them newest
+			// first, the last seeded first.
+			pulls := make([]fakePull, UnreadPerPass)
+			for i := range pulls {
+				pulls[i] = head(int64(1000 + i))
+				h.seedHead(gitHubRepository, pulls[i].number, pulls[i].sha, "open", longAgo.Add(time.Duration(i)*time.Minute))
+			}
+			runs.addAt(8001, "completed", restarted.Add(-59*time.Minute))
+
+			from := h.github.count()
+			h.pass()
+
+			if queried := len(h.github.sincePath(from, graphQLPath)); queried != 1 {
+				t.Errorf("the new process's first pass sent GitHub %d GraphQL queries, want one: the first query's end ends the read", queried)
+			}
+			rollups := startRollups(t, h)
+			wantRollups(t, rollups, rollupCounts{heads: UnreadPerPass, queries: 1, none: row.classed, unread: UnreadPerPass - row.classed})
+			if failure, _ := rollups["error"].(string); failure == "" {
+				t.Errorf("the rollups line is %v, want it to name what ended the read", rollups)
+			} else if row.share && !strings.Contains(failure, "bound") {
+				t.Errorf("the rollups line's error is %q, want it to name the read's bound", failure)
+			}
+			if stored, found := h.readOf(8001); !found || stored.Outcome != specresults.ReadRecorded {
+				t.Errorf("the new process's first pass left CI-results run 8001 with outcome %q, found %t; want %q", stored.Outcome, found, specresults.ReadRecorded)
+			}
+			// The heads' share of the bound is four fifths of Interval, 240 s (CIResultsShare). The
+			// read spends row.took of it, and a head with no CI two requests five seconds apart, 10
+			// s, so some 22 heads fit in the 225 s or 230 s left. The control's read spends 250 s
+			// of it at ten seconds a query, leaving no head read in it, and goes past the whole
+			// bound, 300 s, at fifteen.
+			if read := number(t, h.passLine(), "heads"); read < 20 {
+				t.Errorf("the new process's first pass read %d heads, want at least 20 in what the read of the rollups left of the heads' share", read)
+			}
+			// The read leaves unread every head its one query did not class, the newest of them
+			// the batch's first after that query's heads, which the start order takes up first.
+			newest := pulls[len(pulls)-1-row.classed]
+			if order := h.firstRunReads(from, pulls...); len(order) == 0 || order[0] != newest.number {
+				t.Errorf("the new process's first pass read first pull requests %v, want #%d first, the newest head the read left unread", order[:min(len(order), 3)], newest.number)
+			}
+		})
 	}
 }

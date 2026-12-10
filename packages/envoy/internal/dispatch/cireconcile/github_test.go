@@ -64,6 +64,9 @@ type fakeGitHub struct {
 	granted         map[string]string
 	minted          map[string]map[string]string
 	refusedStatuses map[string]struct{}
+	// refusedRollups is the commits, keyed "owner/repo@sha", whose CI rollup the GraphQL query is
+	// refused, as GitHub refuses it a token that cannot read checks (refuseRollup).
+	refusedRollups map[string]struct{}
 	// etags is the ETag the stand-in last answered each URL with, so a test can read one.
 	etags map[string]string
 	// requests is every request the stand-in received, oldest first.
@@ -82,6 +85,10 @@ type fakeGitHub struct {
 	// moment a test that ends the pass's bound itself ends it (boundEndsAtTheStall). Nil calls
 	// nothing, and the answer waits for its caller's end.
 	stalled func()
+	// queried is called as the stand-in is sent a GraphQL query, before it answers it, with no
+	// lock held: a test that makes GitHub take time over a query moves its own clock there
+	// (atGraphQL). Nil calls nothing.
+	queried func()
 	// clock is the moment every reset the stand-in answers is stamped from (X-RateLimit-Reset),
 	// and the clock its client reads a limit's wait against (client), so the wait a client reads
 	// is exactly the one the stand-in names. It stands at harnessStart and no test moves it.
@@ -155,6 +162,7 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		granted:         map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read"},
 		minted:          map[string]map[string]string{},
 		refusedStatuses: map[string]struct{}{},
+		refusedRollups:  map[string]struct{}{},
 		etags:           map[string]string{},
 		limitOnce:       map[string]int{},
 		failOnce:        map[string]int{},
@@ -317,9 +325,11 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 	// repository GitHub answers nothing about -- one the App is not installed on, as the
 	// installation lookup reads f.repos, and one hideRepository hides -- answers its field null,
 	// with GitHub's NOT_FOUND entry against the field's path, beside the other fields' data. A
-	// body that is not JSON is answered 400 as GitHub answers it, and fails no test here: the
-	// pass reads that answer as a failed query, which its rollups line shows, and a body whose
-	// read a client's giving up cut short (stall, the pass's bound) is no fault of the pass.
+	// commit whose rollup GitHub refuses (refuseRollup) answers its commit with the rollup null,
+	// and GitHub's FORBIDDEN entry against the rollup's path. A body that is not JSON is answered
+	// 400 as GitHub answers it, and fails no test here: the pass reads that answer as a failed
+	// query, which its rollups line shows, and a body whose read a client's giving up cut short
+	// (stall, the pass's bound) is no fault of the pass.
 	f.mux.HandleFunc(graphQLRoute, func(w http.ResponseWriter, r *http.Request) {
 		var asked struct {
 			Variables map[string]any `json:"variables"`
@@ -343,6 +353,7 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 			f.mu.Lock()
 			known, found := f.repos[repository]
 			runs, statuses := f.runs[repository+"@"+sha], f.statuses[repository+"@"+sha]
+			_, refused := f.refusedRollups[repository+"@"+sha]
 			f.mu.Unlock()
 			if !found || known.unreadable {
 				data[alias] = nil
@@ -350,6 +361,15 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 					"type":    "NOT_FOUND",
 					"path":    []string{alias},
 					"message": fmt.Sprintf("Could not resolve to a Repository with the name '%s'.", repository),
+				})
+				continue
+			}
+			if refused {
+				data[alias] = map[string]any{"object": map[string]any{"statusCheckRollup": nil}}
+				failures = append(failures, map[string]any{
+					"type":    "FORBIDDEN",
+					"path":    []string{alias, "object", "statusCheckRollup"},
+					"message": "Resource not accessible by integration",
 				})
 				continue
 			}
@@ -439,8 +459,9 @@ func commitKey(r *http.Request) string {
 	return r.PathValue("owner") + "/" + r.PathValue("repo") + "@" + r.PathValue("sha")
 }
 
-// serve records one request, answers it as a rate limit, as GitHub's own failure, or with its
-// path's status when a test asked for that, and otherwise hands it to the routes above.
+// serve records one request, calls the test's hook of a GraphQL query (atGraphQL), answers it as a
+// rate limit, as GitHub's own failure, or with its path's status when a test asked for that, and
+// otherwise hands it to the routes above.
 func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	_, route := f.mux.Handler(r)
 	f.mu.Lock()
@@ -462,9 +483,16 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	_, stall := f.stalls[r.URL.Path]
 	stalled := f.stalled
+	var queried func()
+	if r.URL.Path == graphQLPath {
+		queried = f.queried
+	}
 	status := f.answerCodes[r.URL.Path]
 	countable := f.countable
 	f.mu.Unlock()
+	if queried != nil {
+		queried()
+	}
 	if countable {
 		w.Header().Set("X-RateLimit-Resource", "core")
 		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(f.clock.Now().Add(time.Hour).Unix(), 10))
@@ -684,6 +712,23 @@ func (f *fakeGitHub) atStall(stalled func()) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.stalled = stalled
+}
+
+// atGraphQL makes the stand-in call queried as it is sent each GraphQL query, before it answers
+// the query whatever it answers, with no lock held.
+func (f *fakeGitHub) atGraphQL(queried func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.queried = queried
+}
+
+// refuseRollup makes the GraphQL query answer the CI rollup of one commit null, with GitHub's
+// FORBIDDEN entry against that rollup's path, beside the commit and the other fields' data: the
+// answer a token that cannot read checks gets.
+func (f *fakeGitHub) refuseRollup(repository, sha string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.refusedRollups[repository+"@"+sha] = struct{}{}
 }
 
 // answerStatus answers every request to path with status and GitHub's short message for it,

@@ -69,9 +69,13 @@
 // not reach for the pass after it. A process's first pass also asks GitHub's GraphQL API for the
 // CI rollups of the heads it takes up, in one query for each 100 heads, or fewer, of each
 // installation, at the same pace and under the same limits, each query after the first preceded by
-// a wait that holds those queries to RollupGraphQLTimePerMinute of GitHub's GraphQL time; no later
-// pass sends a GraphQL query. Once an hour a pass also compares the repositories projects default
-// to with the App's installations, and names at WARN each one the App is missing from (checkApp).
+// a wait that holds those queries to RollupGraphQLTimePerMinute of GitHub's GraphQL time a minute
+// on average. That read begins no query past a fifth of the pass's period (RollupShare), and the
+// first query that fails ends it; a query in flight as its share ends is not cut, since GitHub's
+// own 10-second limit on a query and the client's deadline of a request (githubapp.RequestTimeout)
+// end it, so the read ends within its share and one query. No later pass sends a GraphQL query.
+// Once an hour a pass also compares the repositories projects default to with the App's
+// installations, and names at WARN each one the App is missing from (checkApp).
 //
 // After the heads, a pass reads each CI-results run an event missed (readCIResultsRuns): for each
 // repository a project defaults to, it lists the runs of the two CI-results workflows
