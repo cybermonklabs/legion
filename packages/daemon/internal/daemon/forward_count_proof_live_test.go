@@ -18,5 +18,5 @@ func forwardCountProof(t *testing.T, natsURL string) liveProof {
 	t.Helper()
 	cfg := workflowConfig(t, natsURL)
 	cfg.PostgresDSN = testdb.Database(t, "legion_forward_count")
-	return newLiveProofWithConfig(t, cfg, false)
+	return newLiveProofWithConfig(t, cfg, false, true)
 }

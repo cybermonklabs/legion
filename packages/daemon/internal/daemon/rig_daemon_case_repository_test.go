@@ -132,19 +132,20 @@ func TestRigDaemonCaseStackedBase(t *testing.T) {
 	r.configureMoment(&o, world)
 	r.start(o, handed, spec)
 
-	var base *record.PullRequest
+	var bases []record.PullRequest
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		base, err = r.records.PullRequestRowByBranch(ctx, tx, world.Repository, world.Case.BaseBranch)
+		bases, err = r.records.OpenPullRequestRowsOnBranch(ctx, tx, world.Repository, world.Case.BaseBranch)
 		return err
 	}); err != nil {
-		t.Fatalf("read the pull request on %s of %s: %v", world.Case.BaseBranch, world.Repository, err)
+		t.Fatalf("read the open pull requests on %s of %s: %v", world.Case.BaseBranch, world.Repository, err)
 	}
-	if base == nil {
-		t.Fatalf("the daemon's store records no pull request on %s of %s, want %s's #%d at %s as world.json's case records it: "+
+	if len(bases) != 1 {
+		t.Fatalf("the daemon's store records %d open pull requests on %s of %s, want %s's #%d at %s alone, as world.json's case records it: "+
 			"without it the merge of %s's #%d into %s reads as %s's own merge",
-			world.Case.BaseBranch, world.Repository, baseIssue, baseNumber, baseHead, r.key, r.number, world.Case.BaseBranch, r.key)
+			len(bases), world.Case.BaseBranch, world.Repository, baseIssue, baseNumber, baseHead, r.key, r.number, world.Case.BaseBranch, r.key)
 	}
+	base := bases[0]
 	if base.Issue != baseIssue || base.Number != baseNumber || base.HeadSHA != baseHead {
 		t.Fatalf("the daemon's store records %s's #%d at %s on %s of %s, want %s's #%d at %s as world.json's case records it",
 			base.Issue, base.Number, base.HeadSHA, world.Case.BaseBranch, world.Repository, baseIssue, baseNumber, baseHead)
@@ -222,17 +223,17 @@ func TestRigDaemonCaseStackedSiblingBase(t *testing.T) {
 	r.configureMoment(&o, world)
 	r.start(o, handed, spec)
 
-	var base *record.PullRequest
+	var bases []record.PullRequest
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		base, err = r.records.PullRequestRowByBranch(ctx, tx, world.Repository, baseBranch)
+		bases, err = r.records.OpenPullRequestRowsOnBranch(ctx, tx, world.Repository, baseBranch)
 		return err
 	}); err != nil {
-		t.Fatalf("read the pull request on %s of %s: %v", baseBranch, world.Repository, err)
+		t.Fatalf("read the open pull requests on %s of %s: %v", baseBranch, world.Repository, err)
 	}
-	if base == nil || base.Issue != baseIssue || base.Number != baseNumber || base.HeadSHA != baseHead || base.State != record.PullRequestOpen {
-		t.Fatalf("the daemon's store records %+v on %s of %s, want %s's #%d open at %s as world.json's case records it",
-			base, baseBranch, world.Repository, baseIssue, baseNumber, baseHead)
+	if len(bases) != 1 || bases[0].Issue != baseIssue || bases[0].Number != baseNumber || bases[0].HeadSHA != baseHead || bases[0].State != record.PullRequestOpen {
+		t.Fatalf("the daemon's store records %+v open on %s of %s, want %s's #%d open at %s alone, as world.json's case records it",
+			bases, baseBranch, world.Repository, baseIssue, baseNumber, baseHead)
 	}
 	sibling := func(when string) {
 		t.Helper()

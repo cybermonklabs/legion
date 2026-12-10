@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -115,11 +116,27 @@ func newLiveProof(t *testing.T, script string) liveProof {
 // on cfg before it boots: nothing here reads more of it than the project and the store.
 func newLiveProofOn(t *testing.T, natsURL string) liveProof {
 	t.Helper()
-	return newLiveProofWithConfig(t, workflowConfig(t, natsURL), true)
+	return newLiveProofWith(t, natsURL, true, true)
 }
 
-// newLiveProofWithConfig keeps an existing notification stream when createStream is false.
-func newLiveProofWithConfig(t *testing.T, cfg config.Config, createStream bool) liveProof {
+// newLiveProofWith is newLiveProofOn that creates the stream the daemon's intake consumes only
+// where createStream is set, and migrates the store only where migrate is set: a run whose
+// Dispatch publishes its events on natsURL (a scratch Dispatch with its events on) reconciles the
+// stream itself, and one created beside it by another configuration is refused; and a run that
+// upgrades a store an earlier release migrated builds that store itself, which the daemon's boot
+// then migrates.
+func newLiveProofWith(t *testing.T, natsURL string, createStream, migrate bool) liveProof {
+	t.Helper()
+	cfg := workflowConfig(t, natsURL)
+	if !migrate {
+		cfg.PostgresDSN = testdb.Database(t, "legion_daemon_upgrade")
+	}
+	return newLiveProofWithConfig(t, cfg, createStream, migrate)
+}
+
+// newLiveProofWithConfig is newLiveProofWith over cfg, a configuration its caller built, such as
+// one with a store of its own: the stream it creates or keeps is on cfg's first broker.
+func newLiveProofWithConfig(t *testing.T, cfg config.Config, createStream, migrate bool) liveProof {
 	t.Helper()
 	p := liveProof{t: t, cfg: cfg, board: newLiveDispatch(t, cfg.Project), notices: newNoticeListener(), records: record.NewStore()}
 	p.cfg.DispatchURL = p.board.url
@@ -140,6 +157,9 @@ func newLiveProofWithConfig(t *testing.T, cfg config.Config, createStream bool) 
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(p.st.Close)
+	if !migrate {
+		return p
+	}
 	if _, err := p.st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the store: %v", err)
 	}
