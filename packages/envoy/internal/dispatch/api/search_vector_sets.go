@@ -36,15 +36,16 @@ func (s *server) searchSnapshot() (read vectorsets.Snapshot, ok bool) {
 
 // blockEmbeddingStates is refs.BlockEmbeddingStates over the set search reads now (searchSnapshot),
 // so a block reads embedded in the set a search of it reads: the embeddings store's set, read in
-// main's words, for a process with no set of the new store to read, or none at all.
-func (s *server) blockEmbeddingStates(ctx context.Context, kind, ownerKey string) (map[string]string, error) {
+// main's words, for a process with no set of the new store to read, or none at all. It reads
+// through q: the pool, or the transaction a read takes its item's other rows in (itemBlocks).
+func (s *server) blockEmbeddingStates(ctx context.Context, q store.Queryer, kind, ownerKey string) (map[string]string, error) {
 	// The snapshot's ok is left aside: a block reads embedded in the set search reads whether or
 	// not that set has an embedder to embed a query with.
 	var setID int64
 	if read, _ := s.searchSnapshot(); read.Set.Store == vectorsets.SetRowsStore {
 		setID = read.Set.ID
 	}
-	return refs.BlockEmbeddingStates(ctx, s.deps.Store.Pool, setID, kind, ownerKey)
+	return refs.BlockEmbeddingStates(ctx, q, setID, kind, ownerKey)
 }
 
 // meaningSetFrom is the from item of a meaning arm's read of set's rows under alias: main's

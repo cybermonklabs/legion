@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // readWindowOwner reads what the context of one owner's windows is built from at every text
@@ -24,7 +25,7 @@ import (
 // window writer sends it in its read step, before the one statement that writes the windows, and
 // the transaction still takes its id at that statement and holds it only to the commit
 // (windowWrite.write; docs' TestXidWindowBlockIndexWindowArm).
-func readWindowOwner(ctx context.Context, q Queryer, kind, id string) (itemblocks.WindowOwner, bool, error) {
+func readWindowOwner(ctx context.Context, q store.Queryer, kind, id string) (itemblocks.WindowOwner, bool, error) {
 	var owner itemblocks.WindowOwner
 	var query string
 	switch kind {

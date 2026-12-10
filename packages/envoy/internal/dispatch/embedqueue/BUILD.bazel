@@ -56,6 +56,7 @@ go_test(
         "coverage_stale_statistics_test.go",
         "coverage_statement_golden_test.go",
         "coverage_test.go",
+        "coverage_version_lock_test.go",
         "coverage_visibility_test.go",
         "limits_test.go",
         "next_set_test.go",

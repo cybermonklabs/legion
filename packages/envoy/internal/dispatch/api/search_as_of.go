@@ -635,7 +635,7 @@ page as (
 // posts (searchAsOfVersions): a statement built with ranksFirst true applies none of the three
 // filters to its posts, so it serves only a search that narrows by none of them.
 func searchAsOfQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
-	return searchQOpener(9) + searchAsOfVersions(versions, ranksFirst, searchSeenParam, kinds) +
+	return searchQOpener(9, false) + searchAsOfVersions(versions, ranksFirst, searchSeenParam, kinds) +
 		searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds()), searchFusedSQL, kinds.exclusion(), searchAsOfTexts, searchAsOfShown, searchSeenParam)
 }
 
@@ -673,7 +673,7 @@ func searchAsOfMeaningScopedQuery(set vectorsets.Set, versions store.TextVersion
 // windows of set of scope (searchAsOfWindows): meaningEveryProject for every project's,
 // meaningOneProject for those of the project $2 names.
 func searchAsOfMeaningQueryWalking(set vectorsets.Set, versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, kinds searchKinds) string {
-	return searchQOpener(12) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, kinds) +
+	return searchQOpener(12, true) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, kinds) +
 		searchAsOfMeaningBody(set, searchAsOfLiteral(versions), ranksFirst, scope, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
 }
 

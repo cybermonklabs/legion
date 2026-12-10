@@ -29,12 +29,37 @@ meaning_issue_walk as materialized (
    limit $7
 ),
 meaning_issue_walk_full as materialized (
-  select count(*) = $7 as complete from meaning_issue_walk
+  select case when n = $7 then true else n = (
+    select count(*) from (
+  select i.key as issue_key, i.key as id, i.title as issue_title, i.status as issue_status, i.updated_at,
+         e.embedding <=> $9::vector as distance
+    from embeddings e
+    join issues i on i.key = e.id, q
+   where e.kind = 'issue' and e.embedding is not null and e.model = $11 and ($2 = '' or i.project_key = $2)
+     and /* visibility predicate: issue */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
+		when coalesce(visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
+		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($15::jsonb -> 'author')->>'kind', 'id', case when ($15::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($15::jsonb -> 'author')->>'id') else ($15::jsonb -> 'author')->>'id' end), false)
+		from graph_nodes visible_node where visible_node.kind = 'issue' and visible_node.id = i.key), true) and true)
+     and (q.status_filter = '' or i.status = q.status_filter)
+     and (q.author_filter = '' or i.created_by->>'id' = q.author_filter)
+     and (q.updated_since is null or i.updated_at >= q.updated_since)
+     limit walked.n + 1
+    ) exact_scope
+  ) end as complete
+    from (select count(*) as n from meaning_issue_walk) walked
 ),
 meaning_issue_candidates as (
   select * from meaning_issue_walk where (select complete from meaning_issue_walk_full)
   union all
-(
+(select scored.* from (
   select i.key as issue_key, i.key as id, i.title as issue_title, i.status as issue_status, i.updated_at,
          e.embedding <=> $9::vector as distance
     from embeddings e
@@ -56,7 +81,9 @@ meaning_issue_candidates as (
      and (q.author_filter = '' or i.created_by->>'id' = q.author_filter)
      and (q.updated_since is null or i.updated_at >= q.updated_since)
      and not (select complete from meaning_issue_walk_full)
-   order by (e.embedding <=> $9::vector) + 0
+     offset 0
+  ) scored
+   order by scored.distance + 0
    limit $7)
 ),
 meaning_issue as (
@@ -66,85 +93,13 @@ meaning_issue as (
          false as own, 1 - distance as r
     from meaning_issue_candidates where 1 - distance >= $10
 ),
-meaning_document_candidates as (
-  select a.issue_key, a.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
-         coalesce(i.updated_at, ds.created_at) as updated_at,
-         e.embedding <=> $9::vector as distance
-    from embeddings e
-    join artifacts a on a.id = (case when split_part(e.id, '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(e.id, '#', 1))::uuid end)
-    left join issues i on i.key = a.issue_key
-    join projects p on p.key = a.project_key
-    join lateral (select ds.created_at from document_search ds where ds.artifact_id = a.id limit 1) ds on true, q
-   where e.kind = 'document_block' and a.kind = 'doc' and e.embedding is not null and e.model = $11 and ($2 = '' or p.key = $2)
-     and /* visibility predicate: artifact */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
-		when coalesce(visible_node.made_by->>'owner', '') <> ''
-			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
-		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
-			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
-		when coalesce(visible_node.made_by->>'id', '') <> ''
-		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
-			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
-		when coalesce(visible_node.made_by->>'service', '') <> ''
-			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
-	end = jsonb_build_object('kind', ($15::jsonb -> 'author')->>'kind', 'id', case when ($15::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($15::jsonb -> 'author')->>'id') else ($15::jsonb -> 'author')->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = 'artifact' and visible_node.id = a.ref_key), true) and true)
-     and (q.status_filter = '' or i.status = q.status_filter)
-     and (q.author_filter = '' or a.created_by->>'id' = q.author_filter)
-     and (q.updated_since is null or ds.created_at >= q.updated_since)
-   order by distance
-   limit 1000
-),
-meaning_document as (
-  select distinct on (meaning_document_candidates.id) 'document' as kind, 'meaning' as list, issue_key, case when issue_key is null then id else null::uuid end, id, id::text, null::text,
-         window_id, covers,
-         issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at,
-         false, 1 - distance as r
-    from meaning_document_candidates where 1 - distance >= $10
-   order by meaning_document_candidates.id, r desc, window_id
-),
-meaning_comment_candidates as (
-  select c.issue_key, c.artifact_id, c.anchor, c.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
-         coalesce(i.updated_at, c.created_at) as updated_at,
-         e.embedding <=> $9::vector as distance
-    from embeddings e
-    join comments c on c.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end)
-    left join issues i on i.key = c.issue_key
-    left join artifacts a on a.id = c.artifact_id
-    left join projects p on p.key = a.project_key, q
-   where e.kind = 'comment_block' and e.embedding is not null and e.model = $11 and ($2 = '' or coalesce(i.project_key, p.key) = $2)
-     and /* visibility predicate: comment */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
-		when coalesce(visible_node.made_by->>'owner', '') <> ''
-			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
-		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
-			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
-		when coalesce(visible_node.made_by->>'id', '') <> ''
-		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
-			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
-		when coalesce(visible_node.made_by->>'service', '') <> ''
-			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
-	end = jsonb_build_object('kind', ($15::jsonb -> 'author')->>'kind', 'id', case when ($15::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($15::jsonb -> 'author')->>'id') else ($15::jsonb -> 'author')->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = 'comment' and visible_node.id = c.id::text), true) and true)
-     and (q.status_filter = '' or i.status = q.status_filter)
-     and (q.author_filter = '' or c.author->>'id' = q.author_filter)
-     and (q.updated_since is null or coalesce(c.edited_at, c.created_at) >= q.updated_since)
-   order by distance
-   limit 1000
-),
-meaning_comment as (
-  select distinct on (meaning_comment_candidates.id) 'comment' as kind, 'meaning' as list, issue_key, artifact_id, coalesce(artifact_id, (anchor->>'artifact_id')::uuid), id::text, null::text,
-         window_id, covers,
-         issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at,
-         false, 1 - distance as r
-    from meaning_comment_candidates where 1 - distance >= $10
-   order by meaning_comment_candidates.id, r desc, window_id
-),
 meaning_ask_walk as materialized (
   select k.issue_key, k.artifact_id, k.block_artifact_id, k.anchor, k.id, case when exists (select 1 from document_blocks d where d.artifact_id = k.block_artifact_id and d.block_id = k.block_id) then k.block_id end as block_id, e.id as window_id, e.covers,
          i.title as issue_title, i.status as issue_status,
          p.key as owner_project, a.slug as owner_slug, a.name as owner_name, coalesce(i.updated_at, k.created_at) as updated_at,
          e.embedding <=> $9::vector as distance
     from embeddings e
-    join asks k on k.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end)
+    join lateral (select * from asks k where k.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end) limit 1) k on true
     left join issues i on i.key = k.issue_key
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
     left join projects p on p.key = a.project_key, q
@@ -168,18 +123,48 @@ meaning_ask_walk as materialized (
    limit 1000
 ),
 meaning_ask_walk_full as materialized (
-  select count(*) = 1000 as complete from meaning_ask_walk
-),
-meaning_ask_candidates as (
-  select * from meaning_ask_walk where (select complete from meaning_ask_walk_full)
-  union all
-(
+  select case when n = 1000 then true else n = (
+    select count(*) from (
   select k.issue_key, k.artifact_id, k.block_artifact_id, k.anchor, k.id, case when exists (select 1 from document_blocks d where d.artifact_id = k.block_artifact_id and d.block_id = k.block_id) then k.block_id end as block_id, e.id as window_id, e.covers,
          i.title as issue_title, i.status as issue_status,
          p.key as owner_project, a.slug as owner_slug, a.name as owner_name, coalesce(i.updated_at, k.created_at) as updated_at,
          e.embedding <=> $9::vector as distance
     from embeddings e
-    join asks k on k.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end)
+    join lateral (select * from asks k where k.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end) limit 1) k on true
+    left join issues i on i.key = k.issue_key
+    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
+    left join projects p on p.key = a.project_key, q
+   where e.kind = 'ask_part' and e.embedding is not null and e.model = $11 and ($2 = '' or coalesce(i.project_key, p.key) = $2)
+     and /* visibility predicate: ask */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
+		when coalesce(visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
+		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($15::jsonb -> 'author')->>'kind', 'id', case when ($15::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($15::jsonb -> 'author')->>'id') else ($15::jsonb -> 'author')->>'id' end), false)
+		from graph_nodes visible_node where visible_node.kind = 'ask' and visible_node.id = k.id::text), true) and true)
+     and (q.status_filter = '' or i.status = q.status_filter)
+     and (q.author_filter = '' or k.author->>'id' = q.author_filter)
+     and (q.updated_since is null or coalesce(k.edited_at, k.created_at) >= q.updated_since)
+     limit walked.n + 1
+    ) exact_scope
+  ) end as complete
+    from (select count(*) as n from meaning_ask_walk) walked
+),
+meaning_ask_candidates as (
+  select * from meaning_ask_walk where (select complete from meaning_ask_walk_full)
+  union all
+(select scored.* from (
+  select k.issue_key, k.artifact_id, k.block_artifact_id, k.anchor, k.id, case when exists (select 1 from document_blocks d where d.artifact_id = k.block_artifact_id and d.block_id = k.block_id) then k.block_id end as block_id, e.id as window_id, e.covers,
+         i.title as issue_title, i.status as issue_status,
+         p.key as owner_project, a.slug as owner_slug, a.name as owner_name, coalesce(i.updated_at, k.created_at) as updated_at,
+         e.embedding <=> $9::vector as distance
+    from embeddings e
+    join lateral (select * from asks k where k.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end) limit 1) k on true
     left join issues i on i.key = k.issue_key
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
     left join projects p on p.key = a.project_key, q
@@ -200,7 +185,9 @@ meaning_ask_candidates as (
      and (q.author_filter = '' or k.author->>'id' = q.author_filter)
      and (q.updated_since is null or coalesce(k.edited_at, k.created_at) >= q.updated_since)
      and not (select complete from meaning_ask_walk_full)
-   order by (e.embedding <=> $9::vector) + 0
+     offset 0
+  ) scored
+   order by scored.distance + 0
    limit 1000)
 ),
 meaning_ask as (
@@ -216,7 +203,7 @@ meaning_message_walk as materialized (
   select m.issue_key, m.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, i.updated_at,
          e.embedding <=> $9::vector as distance
     from embeddings e
-    join messages m on m.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end)
+    join lateral (select * from messages m where m.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end) limit 1) m on true
     join issues i on i.key = m.issue_key, q
    where e.kind = 'message_block' and e.embedding is not null and e.model = $11 and ($2 = '' or i.project_key = $2)
      and /* visibility predicate: message */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
@@ -238,16 +225,42 @@ meaning_message_walk as materialized (
    limit 1000
 ),
 meaning_message_walk_full as materialized (
-  select count(*) = 1000 as complete from meaning_message_walk
+  select case when n = 1000 then true else n = (
+    select count(*) from (
+  select m.issue_key, m.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, i.updated_at,
+         e.embedding <=> $9::vector as distance
+    from embeddings e
+    join lateral (select * from messages m where m.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end) limit 1) m on true
+    join issues i on i.key = m.issue_key, q
+   where e.kind = 'message_block' and e.embedding is not null and e.model = $11 and ($2 = '' or i.project_key = $2)
+     and /* visibility predicate: message */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
+		when coalesce(visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
+		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($15::jsonb -> 'author')->>'kind', 'id', case when ($15::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($15::jsonb -> 'author')->>'id') else ($15::jsonb -> 'author')->>'id' end), false)
+		from graph_nodes visible_node where visible_node.kind = 'message' and visible_node.id = m.id::text), true) and true)
+     and (q.status_filter = '' or i.status = q.status_filter)
+     and (q.author_filter = '' or m.author->>'id' = q.author_filter)
+     and (q.updated_since is null or coalesce(m.edited_at, m.created_at) >= q.updated_since)
+     limit walked.n + 1
+    ) exact_scope
+  ) end as complete
+    from (select count(*) as n from meaning_message_walk) walked
 ),
 meaning_message_candidates as (
   select * from meaning_message_walk where (select complete from meaning_message_walk_full)
   union all
-(
+(select scored.* from (
   select m.issue_key, m.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, i.updated_at,
          e.embedding <=> $9::vector as distance
     from embeddings e
-    join messages m on m.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end)
+    join lateral (select * from messages m where m.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end) limit 1) m on true
     join issues i on i.key = m.issue_key, q
    where e.kind = 'message_block' and e.embedding is not null and e.model = $11 and ($2 = '' or i.project_key = $2)
      and /* visibility predicate: message */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
@@ -266,7 +279,9 @@ meaning_message_candidates as (
      and (q.author_filter = '' or m.author->>'id' = q.author_filter)
      and (q.updated_since is null or coalesce(m.edited_at, m.created_at) >= q.updated_since)
      and not (select complete from meaning_message_walk_full)
-   order by (e.embedding <=> $9::vector) + 0
+     offset 0
+  ) scored
+   order by scored.distance + 0
    limit 1000)
 ),
 meaning_message as (
@@ -351,8 +366,6 @@ kinds as (select * from (
      and (q.author_filter = '' or m.author->>'id' = q.author_filter)
      and (q.updated_since is null or coalesce(m.edited_at, m.created_at) >= q.updated_since)
   union all select * from meaning_issue
-  union all select * from meaning_document
-  union all select * from meaning_comment
   union all select * from meaning_ask
   union all select * from meaning_message
 ) arms where not (coalesce(case when owner_artifact_id is null then 'issue:' || issue_key

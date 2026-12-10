@@ -335,7 +335,7 @@ type textVersionSet struct {
 // registerTextVersionSet records a live set of the new store at version and dimension in the
 // catalog, as vectorsets.Register records one, and answers its id. The identity names the size, so
 // two sets of one test are two identities or two text versions.
-func registerTextVersionSet(t *testing.T, q Queryer, set textVersionSet) int64 {
+func registerTextVersionSet(t *testing.T, q store.Queryer, set textVersionSet) int64 {
 	t.Helper()
 	var id int64
 	if err := q.QueryRow(context.Background(), `
@@ -528,7 +528,7 @@ func (f textVersionFixture) windowMarked(t *testing.T) {
 // setWindows is every window row of owner ownerKey of window kind kind in set setID of the new
 // store, or in the embeddings store for setID 0, by the id suffix after the owner key, with xmin,
 // which any write of a row moves.
-func setWindows(t *testing.T, q Queryer, setID int64, kind, ownerKey string) map[string]windowRow {
+func setWindows(t *testing.T, q store.Queryer, setID int64, kind, ownerKey string) map[string]windowRow {
 	t.Helper()
 	statement := `select id, covers, text_snapshot, content_hash, xmin::text from embedding_set_rows
 		where set_id = $1 and kind = $2 and split_part(id, '#', 1) = $3`
@@ -568,7 +568,7 @@ func windowTexts(windows map[string]windowRow) map[string]string {
 }
 
 // setMarks is every mark set setID holds, as "<kind> <owner key>", in order.
-func setMarks(t *testing.T, q Queryer, setID int64) []string {
+func setMarks(t *testing.T, q store.Queryer, setID int64) []string {
 	t.Helper()
 	rows, err := q.Query(context.Background(),
 		`select kind || ' ' || owner_key from embedding_windows_owed where set_id = $1 order by 1`, setID)
@@ -584,7 +584,7 @@ func setMarks(t *testing.T, q Queryer, setID int64) []string {
 
 // markGenerations is the generation of every mark the database holds, by "<set> <kind> <owner
 // key>".
-func markGenerations(t *testing.T, q Queryer) map[string]int64 {
+func markGenerations(t *testing.T, q store.Queryer) map[string]int64 {
 	t.Helper()
 	rows, err := q.Query(context.Background(),
 		`select set_id::text || ' ' || kind || ' ' || owner_key, generation from embedding_windows_owed`)
@@ -614,7 +614,7 @@ func markOf(setID int64, owner textVersionOwner) string {
 
 // owedOrMarked is every owner the window arm lists, by windows_owed_at or by a mark of a set of the
 // new store, as "<kind> <owner key>", in order.
-func owedOrMarked(t *testing.T, q Queryer) (owed, marked []string) {
+func owedOrMarked(t *testing.T, q store.Queryer) (owed, marked []string) {
 	t.Helper()
 	ctx := context.Background()
 	documents, err := DocumentsOwedWindows(ctx, q, "", 1000)

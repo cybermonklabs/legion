@@ -15,7 +15,7 @@ import (
 
 // Pool is the part of the Dispatch connection pool a rebuild uses.
 type Pool interface {
-	Queryer
+	store.Queryer
 	Begin(ctx context.Context) (pgx.Tx, error)
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
@@ -200,7 +200,7 @@ var RebuildMarkStatement = `
 // RebuildAll reparses, and the owners a vector set is owed the windows of (DocumentsMarkedWindows,
 // ItemsMarkedWindows), which pass their own arguments. The caller names what it read in its own
 // error.
-func loadSourceIDs(ctx context.Context, q Queryer, query string, args ...any) ([]string, error) {
+func loadSourceIDs(ctx context.Context, q store.Queryer, query string, args ...any) ([]string, error) {
 	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -391,7 +391,7 @@ func sourceRead(kind, id string) (string, error) {
 // sourceText reads one reference source's text, and the time it was written, with sourceRead's
 // statement, whose author it skips. found is false when no such source exists: a deleted row, a
 // document with no markdown version, a direct message, which nothing indexes.
-func sourceText(ctx context.Context, q Queryer, kind, id string) (string, time.Time, bool, error) {
+func sourceText(ctx context.Context, q store.Queryer, kind, id string) (string, time.Time, bool, error) {
 	read, err := sourceRead(kind, id)
 	if err != nil {
 		return "", time.Time{}, false, err
@@ -446,7 +446,7 @@ func readSourceUnderOwner(ctx context.Context, tx pgx.Tx, kind, id, read string,
 // which holds it for every caller. A direct message has none: its conversation is no owner, and no
 // site rewrites a message's body. The read takes no lock, since no source moves between owners.
 // found is false when the source is gone.
-func sourceOwner(ctx context.Context, q Queryer, kind, id string) (*store.Owner, bool, error) {
+func sourceOwner(ctx context.Context, q store.Queryer, kind, id string) (*store.Owner, bool, error) {
 	var query string
 	switch kind {
 	case "artifact":
@@ -641,7 +641,7 @@ func (queue OwedQueue) Table() string {
 }
 
 // Count is how many rows the queue holds.
-func (queue OwedQueue) Count(ctx context.Context, q Queryer) (int, error) {
+func (queue OwedQueue) Count(ctx context.Context, q store.Queryer) (int, error) {
 	var owed int
 	if err := q.QueryRow(ctx, `select count(*) from `+queue.table).Scan(&owed); err != nil {
 		return 0, fmt.Errorf("count what %s owes an index: %w", queue.table, err)
@@ -657,7 +657,7 @@ func (queue OwedQueue) settleOwedStatement() string {
 }
 
 // ListOwed lists at most limit sources queue owes an index, oldest first, and locks nothing.
-func ListOwed(ctx context.Context, q Queryer, queue OwedQueue, limit int) ([]Owed, error) {
+func ListOwed(ctx context.Context, q store.Queryer, queue OwedQueue, limit int) ([]Owed, error) {
 	return ListOwedAfter(ctx, q, queue, Owed{}, limit)
 }
 
@@ -666,7 +666,7 @@ func ListOwed(ctx context.Context, q Queryer, queue OwedQueue, limit int) ([]Owe
 // one batch a pass, so a row it leaves owed is passed over until the walk comes round again
 // rather than listed first on every pass. A zero after lists from the start. A row a write owes
 // again meanwhile takes a later enqueued_at, which sorts past the cursor, so the walk reaches it.
-func ListOwedAfter(ctx context.Context, q Queryer, queue OwedQueue, after Owed, limit int) ([]Owed, error) {
+func ListOwedAfter(ctx context.Context, q store.Queryer, queue OwedQueue, after Owed, limit int) ([]Owed, error) {
 	query, args := queue.listQuery(), []any{limit}
 	if !after.EnqueuedAt.IsZero() {
 		query, args = queue.listAfterQuery(), []any{limit, after.EnqueuedAt, after.Kind, after.ID}
@@ -722,7 +722,7 @@ func SettleOwed(ctx context.Context, q Execer, source Owed) (bool, error) {
 // reading one of its own statements' results before the rest are sent. A drain outside this
 // package that writes the text itself - the forms drain's index of a document
 // (docs.Service.indexOwedDocument) - reads it the same way.
-func StillOwed(ctx context.Context, q Queryer, source Owed) (bool, error) {
+func StillOwed(ctx context.Context, q store.Queryer, source Owed) (bool, error) {
 	var enqueuedAt time.Time
 	switch err := q.QueryRow(ctx,
 		`select enqueued_at from `+source.Queue.table+` where kind = $1 and id = $2::uuid`,
@@ -984,7 +984,7 @@ func ReindexScopeSource(ctx context.Context, pool Pool, kind, id string, origins
 // SourceText is the text one reference source writes, with the time it was written, taking no
 // lock: what a drain reads to decide whether that text has anything a re-index would move. found
 // is false for a source that is gone, a document with no markdown version and a direct message.
-func SourceText(ctx context.Context, q Queryer, kind, id string) (body string, writtenAt time.Time, found bool, err error) {
+func SourceText(ctx context.Context, q store.Queryer, kind, id string) (body string, writtenAt time.Time, found bool, err error) {
 	return sourceText(ctx, q, kind, id)
 }
 

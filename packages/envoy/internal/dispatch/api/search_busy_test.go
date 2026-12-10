@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -94,8 +95,17 @@ type heldSearches struct {
 // holdMeaningSlots starts four meaning searches and answers once each has reached the embedder.
 func holdMeaningSlots(t *testing.T) heldSearches {
 	t.Helper()
+	return holdMeaningSlotsOn(t, nil)
+}
+
+// holdMeaningSlotsOn is holdMeaningSlots on a server over database, which a test seeded through
+// a server of its own whose embedder answers: a write that runs the related-item check asks the
+// held server's embedder for a query embedding and waits on it. A nil database is the server's
+// own.
+func holdMeaningSlotsOn(t *testing.T, database *store.Store) heldSearches {
+	t.Helper()
 	e := newHeldSearchEmbedder()
-	handler, _, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e})
+	handler, _, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e, store: database})
 	hold := heldSearches{
 		embedder:   e,
 		handler:    handler,
@@ -103,7 +113,7 @@ func holdMeaningSlots(t *testing.T) heldSearches {
 		held:       make(chan *httptest.ResponseRecorder, 5),
 		releaseAll: sync.OnceFunc(func() { close(e.release) }),
 	}
-	t.Cleanup(hold.releaseAll)
+	testcleanup.Add(t, hold.releaseAll)
 	startHeldSearches(t, hold.handler, e, hold.held)
 	return hold
 }
@@ -275,8 +285,8 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 	}()
 	releaseAll := sync.OnceFunc(func() { close(e.release) })
 	// t.Context() ends before these run, which ends a stage still waiting; releaseAll runs first.
-	t.Cleanup(func() { <-stopped })
-	t.Cleanup(releaseAll)
+	testcleanup.Add(t, func() { <-stopped })
+	testcleanup.Add(t, releaseAll)
 	requireEntered(t, e, "the stage's embedding", "astrolabe")
 
 	// The embedding has answered and stage 1 has picked nothing: all four slots come free only
@@ -357,8 +367,8 @@ func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
 		checked <- srv.decisionBlockChecks(context.Background(), model.Artifact{ID: document.ID, Project: "FANO"}, blocks,
 			model.Actor{Kind: "user", ID: "alice"})
 	}()
-	t.Cleanup(func() { <-finished })
-	t.Cleanup(releaseAll)
+	testcleanup.Add(t, func() { <-finished })
+	testcleanup.Add(t, releaseAll)
 	for range 3 {
 		select {
 		case text := <-e.entered:
@@ -491,7 +501,7 @@ func TestRelatedLegQueuedBehindLaterQuestionsSaysItWaitedForASlot(t *testing.T) 
 	stageRead, legRead := concurrentReads(t, meaning)
 	var running sync.WaitGroup
 	// t.Context() ends before this runs, which ends whatever still waits.
-	t.Cleanup(running.Wait)
+	testcleanup.Add(t, running.Wait)
 	answered := make(chan relatedStage, 1)
 	running.Go(func() {
 		read, _ := srv.searchSnapshot()

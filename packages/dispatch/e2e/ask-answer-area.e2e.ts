@@ -72,15 +72,25 @@ function postedComments(page: Page, issueKey: string): KeyedWrite<unknown>[] {
   return watchWrites(page, "POST", `/api/v1/issues/${issueKey}/comments`);
 }
 
-/** Opens `path` once every write the page shows has landed. While one is still out the page asks
- *  the browser to confirm leaving (`features/writes/write-storage.ts`), which Playwright answers
- *  by staying, so the navigation ends `net::ERR_ABORTED`; an answer's response reaches the network
- *  a few milliseconds before the page takes it (CI run 46036933044, this file's Inbox row on the
- *  iPhone: the answer's 200 at 410134 ms, the goto at 410136 ms, `beforeunload` at 410143 ms).
- *  The page lets go of a write's kept copy as it takes the answer, so none kept is the page
- *  ready to leave. */
-async function gotoOnceWritesLand(page: Page, path: string): Promise<void> {
+/** Opens `path` once the page is done with the answer to `askId` it sent from the Inbox: every
+ *  write the page shows has landed, and the Inbox has moved off the row the answer took out of
+ *  it. While a write is still out the page asks the browser to confirm leaving
+ *  (`features/writes/write-storage.ts`), which Playwright answers by staying, so the navigation
+ *  ends `net::ERR_ABORTED`; an answer's response reaches the network a few milliseconds before
+ *  the page takes it (CI run 46036933044, this file's Inbox row on the iPhone: the answer's 200
+ *  at 410134 ms, the goto at 410136 ms, `beforeunload` at 410143 ms). The page lets go of a
+ *  write's kept copy as it takes the answer, so none kept is the page ready to leave. The Inbox
+ *  re-reads its rows after that, and the answered row leaves them: below the column's width the
+ *  reading view steps back to the list, and at it the column moves the selection off the row.
+ *  Either is a navigation of the page's own, and one made while a goto is under way cancels the
+ *  goto, which also ends `net::ERR_ABORTED` (CI run 47925657550, this file's Inbox Ask back row
+ *  on the iPhone: no write kept by 654150 ms, the goto at 654182 ms, the page at `/` by
+ *  654244 ms). An address that no longer names the answered row is the Inbox done moving. */
+async function gotoOnceAnswerSettles(page: Page, askId: string, path: string): Promise<void> {
   await expect.poll(() => keptWrites(page), { message: "a write the page shows is out" }).toBe(0);
+  await expect(page, "the Inbox is still on the answered row").not.toHaveURL(
+    new RegExp(`[?&]item=${askId}(&|$)`)
+  );
   await page.goto(path);
 }
 
@@ -355,7 +365,7 @@ test("a session picked in an Inbox ask's answer area goes out on Ask back, and a
       .toEqual([{ expected_edited_at: null, selected: [], text: `Over to ${plannerMention}` }]);
 
     // The recorded answer reads the session as a link to it.
-    await gotoOnceWritesLand(page, `/issues/${issue.key}/conversation`);
+    await gotoOnceAnswerSettles(page, ask.id, `/issues/${issue.key}/conversation`);
     const answered = page.locator("#issue-conversation-panel").getByTestId(`ask-${ask.id}`);
     const link = answered.locator(`a[data-dispatch-ref="dispatch://agent/${planner.session_id}"]`);
     await expect(link).toHaveText("@Planner");
@@ -550,7 +560,7 @@ test("Answer, Ask back and Reply refuse an empty ask box in place, sending nothi
       .toEqual([{ expected_edited_at: null, selected: [], text: "Ship it." }]);
     await landed;
 
-    await gotoOnceWritesLand(page, `/issues/${issue.key}/conversation`);
+    await gotoOnceAnswerSettles(page, ask.id, `/issues/${issue.key}/conversation`);
     const turn = conversationTurn(page, decided.id);
     await turn.getByRole("button", { name: "Write a reply" }).click();
     const reply = turn.getByRole("button", { exact: true, name: "Reply" });
@@ -623,7 +633,7 @@ test("a file pasted into an ask's answer box and into its reply box adds its lin
       .poll(() => answers.map((write) => write.input))
       .toEqual([{ expected_edited_at: null, selected: [], text: `See ${line}` }]);
 
-    await gotoOnceWritesLand(page, `/issues/${issue.key}/conversation`);
+    await gotoOnceAnswerSettles(page, ask.id, `/issues/${issue.key}/conversation`);
     const turn = conversationTurn(page, decided.id);
     await turn.getByRole("button", { name: "Write a reply" }).click();
     const replyField = turn.getByLabel("Reply");

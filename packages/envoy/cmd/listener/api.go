@@ -998,17 +998,20 @@ const senderStampReadTimeout = 1 * time.Second
 // A send carrying role, the role a Dispatch send for a route to a role is sent for, is taken only
 // from Dispatch's own verified principal (refuseRoleMark): any other caller carrying it is the
 // 403 naming the field, before anything is read. Taken, the mark rides the envelope, and the
-// role's claim is read before the target (answerRoleSend): a claim naming the target sends as
-// above, and a claim naming another session, or none, keeps the message for a session that holds
-// the role live and answers 202 kept, and with no live holder hands it to the daemon of the role's
-// newest Legion session, finished or not, and answers 200 with that session as recipient
-// (handOffToLegion on the role token), or else keeps it for the role's next live holder and
-// answers 202 kept when it names a source session, and refuses it 404 with nothing kept when it
-// names none, as each of Dispatch's sends does (handOffOrKeepRoleSend), so the role's message
-// never lands on the subject of a session that no longer holds the role, unless the send asked
-// connected_only, which is the 409 a
-// stopped target gives, with nothing kept. A claim read that did not answer is the bus-unavailable
-// 503, and so is a resolution of the holder it names that did not answer.
+// role's claim is read before the target (readRoleClaimHolder): a claim naming the target sends as
+// above, except that a send with keep_for to a target read as not live resolves the holder from
+// the buckets' stream leaders. If the target still holds the role and is live, the ordinary send
+// uses that registration. Otherwise, like a claim naming another session or none, it keeps the
+// message for a session that holds the role live and answers 202 kept, and with no live holder
+// hands it to the daemon of the role's newest Legion session, finished or not, and answers 200
+// with that session as recipient (handOffToLegion on the role token), or else keeps it for the
+// role's next live holder and answers 202 kept when it names a source session or asks for a keep
+// time, and refuses it 404 with nothing kept when it names neither (handOffOrKeepRoleSend).
+// The role's message never lands on the subject of a session that no longer holds the role.
+// If the send asked connected_only, it gets the 409 a stopped target gives, with nothing kept
+// or handed off.
+// A claim read that did not answer is the bus-unavailable 503, and so is a resolution of the
+// holder it names that did not answer.
 func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		record, w := beginMessageRoute(w, r, logger, sendRoute)
@@ -1035,6 +1038,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		record.source, record.sourceSession = body.Source, body.SourceSession
 		if refusal := sessionNotBound(r, logger, strings.TrimSpace(body.SourceSession)); refusal != "" {
 			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "source_session")
+			return
+		}
+		keepFor, refused := parseKeepFor(w, r, d, record, request.KeepFor, request.Role != "")
+		if refused {
 			return
 		}
 		if refuseRoleMark(w, r, d, record, request.Role) {
@@ -1088,8 +1095,18 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		defer charge.settle()
-		if answerRoleSend(ctx, w, d, record, charge, &item, senderOf(r, item), request, targetSession) {
-			return
+		sender := senderOf(r, item)
+		keep := bus.KeepFor(keepFor, item.DedupeKey)
+		if item.Role != "" {
+			holder, err := readRoleClaimHolder(ctx, *d.delivery, item.Role)
+			if err != nil {
+				refuseRoleClaimRead(w, record, item.Role, err)
+				return
+			}
+			if holder != targetSession {
+				answerRoleSend(ctx, w, d, record, charge, &item, sender, request, targetSession, holder, keep)
+				return
+			}
 		}
 		// The cache alone cannot say a session is gone: it trails the bucket it follows, and is
 		// still being refilled after a reconnect, so a miss is read through to the bucket itself.
@@ -1114,6 +1131,13 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, unknownSession(targetSession))
 			return
 		}
+		if keep.For > 0 && !sessionIsLive(recipientState) && (err == nil || errors.Is(err, nats.ErrKeyNotFound)) {
+			result, live := resolveMarkedKeepSend(ctx, w, d, record, charge, &item, sender, request, targetSession, keep)
+			if !live {
+				return
+			}
+			target, recipientState, err = result.Entry, result.HolderState, nil
+		}
 		hasEntry := err == nil
 		var known session.KnownSession
 		if errors.Is(err, nats.ErrKeyNotFound) {
@@ -1129,7 +1153,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			handed, duplicate, handoffErr := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
 				session: targetSession, stampSender: true,
 				optedOut: optedOutOfHandoff(body) || request.ConnectedOnly,
-			}, record, senderOf(r, item), &item)
+			}, record, sender, &item)
 			if handoffErr != nil {
 				record.refuseBusUnavailable(w, handoffErr)
 				return
@@ -1218,7 +1242,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusConflict, outcomeSessionStopped, "the session is stopped")
 			return
 		}
-		duplicate, err := publishHeld(ctx, d.client, d.client.PublishAckWithin, record, senderOf(r, item), &item)
+		publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
+			return d.client.PublishAckWithinKeptFor(ctx, item, keep)
+		}
+		duplicate, err := publishHeld(ctx, d.client, publish, record, sender, &item)
 		if err != nil {
 			record.refuseBusUnavailable(w, err)
 			return
@@ -1481,7 +1508,7 @@ const dispatchPostField = "dispatch_post"
 // dispatch, a source_session named, or a post that is no comment or message named by its UUID
 // (bus.ValidDispatchPost). A post the route takes is written into the envelope as its
 // source_event_id (bus.DispatchPostEventID), which is what keeps the copy though it names no
-// source session (roleSend.keepTellsNobody) and what tells Dispatch the end of its hour
+// source session (roleSend.keepTellsNobody) and what tells Dispatch the end of its keep window
 // (bus.KeptCopyDispatchDelivery).
 func refuseDispatchPost(w http.ResponseWriter, r *http.Request, d *listenerDeps, record *requestRecord, request listenerwire.PublishRequest) bool {
 	post := request.DispatchPost
@@ -1521,7 +1548,8 @@ func refuseDispatchPost(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 // caller of this route on the two listeners whose own user holds a lane: the listener beside
 // envoy-dispatch, which shares Dispatch's user, and the webhook listener. Each publisher writes
 // its lane straight to NATS, so no caller of this route needs either lane, nor either source but
-// Dispatch for its delivery of a post (refuseDispatchPost, publisherSourceRefusal).
+// Dispatch, for its delivery of a post and for a role publish that asks for a keep time
+// (refuseDispatchPost, parseKeepFor, publisherSourceRefusal).
 var publisherLanes = []struct{ prefix, source, publisher string }{
 	{bus.DispatchTopicPrefix, "dispatch", "Dispatch"},
 	{contracts.GithubTopicPrefix, "github", "the listener that receives GitHub's webhook"},
@@ -1557,8 +1585,9 @@ func publisherSourceRefusal(source string) string {
 // the role arbiter drops on sight, and may not ride a dispatch envelope. Every host drops a repeat
 // of any dispatch key (contracts.DedupeKeyNamesTheUpstreamEvent), and Dispatch's outbox keys are
 // sequential (dispatch-<event id>), so a caller that chose one could make a host drop the real
-// event it names. The one dispatch envelope this route takes is Dispatch's delivery of a post,
-// from Dispatch's own principal (refuseDispatchPost), and Dispatch never needs this route's key:
+// event it names. The dispatch envelopes this route takes are Dispatch's delivery of a post and a
+// role publish that asks for a keep time, each from Dispatch's own principal (refuseDispatchPost,
+// parseKeepFor), and Dispatch never needs this route's key:
 // its outbox publishes to the bus directly and its sends go through /v1/messages/send, whose key
 // is the listener's. Like the send route, it answers through record, which writes this route's one
 // line per request with the answer; a confirmed send answers through it too.
@@ -1582,21 +1611,25 @@ func publisherSourceRefusal(source string) string {
 //
 // keep is this route's own request field, meaningful only for a role topic, and unset means true:
 // a role message the listener cannot deliver because no live session holds the role - no claim,
-// or a claim whose holder is not live - is kept on the role's kept lane for an hour and handed to
-// the role's next live holder, and the send is answered 202 kept, with the copy's kept_until,
-// rather than 404 (roleSend.kept). A sender that holds a queue of its own and must get the 404
-// passes keep: false, which keeps nothing and answers 404 unclaimed or holder_lapsed. It is read by
-// this route's give-up alone (roleSend.noHolder) and rides no envelope, which travels on to the
-// holder and back in the answer. A role token no claim can name keeps nothing either, which the
-// keep itself refuses, for this route and the role lane alike (keepForNextHolder), and neither does
-// a send that names no source session, whose copy's expiry no dead letter could report
-// (roleSend.keepTellsNobody): both are answered that 404. The one send that names no source session
-// and is kept is Dispatch's delivery of a post (dispatch_post, refuseDispatchPost), whose copy's
-// end the walk tells Dispatch with an expiry notice instead (bus.KeptCopyDispatchDelivery). A
-// Dispatch of an earlier release sends no post, and its publish under source dispatch is the 400
-// naming source every publish under a publisher's source gets; a publish of this release's
-// Dispatch to a listener of an earlier release, which ignores the field, is answered that 404 as
-// before.
+// or a claim whose holder is not live - is kept on the role's kept lane for an hour by default
+// and handed to the role's next live holder, and the send is answered 202 kept, with the
+// copy's kept_until, rather than 404 (roleSend.kept). A sender that holds a queue of its own
+// and must get the 404 passes keep: false, which keeps nothing and answers 404 unclaimed or
+// holder_lapsed. The field rides no envelope, which travels on to the holder and back in the
+// answer. A role token no claim can name keeps nothing either, which the keep itself refuses,
+// for this route and the role lane alike (keepForNextHolder), and by default neither does a send
+// that names no source session, whose copy's expiry no dead letter could report
+// (roleSend.keepTellsNobody). Both are answered that 404. ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1
+// (listenerDeps.keepRoleWithoutSourceSession) keeps such a send all the same and answers 202, for
+// a daemon of an earlier release, and its copy ends telling no one. Dispatch's delivery of a post
+// (dispatch_post, refuseDispatchPost) and a send that asks for a keep time (keep_for,
+// parseKeepFor) are kept whatever that setting says, though they name no source session: the
+// walk tells Dispatch of their copies' ends with an expiry notice instead. A Dispatch of an
+// earlier release sends neither field, and its publish under source dispatch is the 400 naming
+// source every publish under a publisher's source gets. A publish that an earlier listener
+// refuses for naming no source session still gets that 404, since it ignores these fields. A
+// connected_only publish with no live holder answers 409 without handing the send off, keeping
+// it or waking the role.
 func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		// The topic publish's budget, and the role publish's first resolution and its delivery
@@ -1621,6 +1654,15 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "source_session")
 			return
 		}
+		lane, isRole := strings.CutPrefix(request.Topic, contracts.RoleTopicPrefix)
+		keepFor, refused := parseKeepFor(w, r, d, record, request.KeepFor, isRole)
+		if refused {
+			return
+		}
+		if request.ConnectedOnly && !isRole {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "connected_only requires a role topic", "connected_only")
+			return
+		}
 		if refuseDispatchPost(w, r, d, record, request) {
 			return
 		}
@@ -1631,10 +1673,14 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		// Source dispatch and source github are their publishers' own (publisherLanes): a session
 		// reads a message under either as that publisher's, so the route takes neither from any
-		// caller, on any topic, before any refusal of the topic. The one publish under source
-		// dispatch it takes is Dispatch's delivery of a post, which refuseDispatchPost took from
-		// Dispatch's own principal alone above.
-		if request.DispatchPost == nil {
+		// caller, on any topic. Of the refusals of the topic, only those of a field that needs a
+		// role topic (keep_for, connected_only, dispatch_post) answer before this one. The
+		// publishes under source dispatch it takes are Dispatch's own: its delivery of a post,
+		// which refuseDispatchPost took from Dispatch's own principal alone above, and a role
+		// publish with a keep time, whose keep_for parseKeepFor took from that principal alone
+		// above too. Source github is refused whatever the body carries.
+		takenFromDispatch := request.Source == "dispatch" && (request.DispatchPost != nil || keepFor > 0)
+		if !takenFromDispatch {
 			if refusal := publisherSourceRefusal(request.Source); refusal != "" {
 				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, "source")
 				return
@@ -1764,7 +1810,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// /v1/roles/set refuses its claim (roleLaneProjectError): its claim is keyed on the bare
 		// name, so the send would reach the holder of the role's own project. It comes before the
 		// sender limit's take, as every other refusal of the request's own fields does.
-		if lane, isRole := strings.CutPrefix(request.Topic, contracts.RoleTopicPrefix); isRole {
+		if isRole {
 			if err := roleLaneProjectError(lane); err != nil {
 				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error(), "topic")
 				return
@@ -1775,7 +1821,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		defer charge.settle()
-		if lane, ok := strings.CutPrefix(request.Topic, contracts.RoleTopicPrefix); ok {
+		if isRole {
 			// The lane names its role in either form while every reader takes both: its project
 			// and then the role, or the role alone. The claim this send resolves is the one that
 			// name is keyed by (store.RoleClaimKeyOf, which store.Registry.ReadRole answers): the
@@ -1799,8 +1845,10 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			// The request's keep flag is read by sendToRole and nowhere else: it belongs to this
 			// route's give-up (roleSend.noHolder) rather than to the envelope, which travels on to
 			// the holder and back in this route's own answer. No flag at all means keep, so every
-			// publisher that sets none is unchanged.
-			sendToRole(ctx, w, edgeScopeOf(r, nil), record, d, item, senderOf(r, item), request, role, arrived, warnings)
+			// publisher that sets none is unchanged. The keep time travels on the frames and the
+			// kept copy the send stores, in headers, never on the envelope.
+			keep := bus.KeepFor(keepFor, item.DedupeKey)
+			sendToRole(ctx, w, edgeScopeOf(r, nil), record, d, item, senderOf(r, item), request, role, arrived, warnings, keep)
 			return
 		}
 		// The send (bus.Client.PublishAckOn) and the counts take the transport's one judgement, on
@@ -1963,8 +2011,10 @@ func listedSessionInfo(registry *store.Registry, entry session.ListEntry, held [
 
 // listedSessions is the one listing of sessions, which GET /v1/sessions answers and the
 // envoy_active_sessions gauge counts: the session copy's rows, once both copies a row is built from
-// can be served. A row joins the interest copy for its topics, so a session copy that can be
-// served beside an interest copy that cannot would answer rows stripped of their subscriptions.
+// can be served, and only the named rows where the caller supplies a read of specific ids
+// (session.SessionRegistry.ListByIDs, GET /v1/sessions?ids=). A row joins the interest copy for
+// its topics, so a session copy that can be served beside an interest copy that cannot would
+// answer rows stripped of their subscriptions.
 // Servable reads each watcher's state only, never a cache, so the check takes no cache lock. Its
 // error is kvwatch.ErrRefilling while either copy cannot be served (writeListRefilling).
 //
@@ -1972,14 +2022,14 @@ func listedSessionInfo(registry *store.Registry, entry session.ListEntry, held [
 // (session.IncludeUnresponsive). The default stays live-only because almost every caller of this
 // route is choosing a session to address now; a caller that must see, or route to, a session that
 // has stopped answering asks for it by name.
-func listedSessions(registry *store.Registry, sessions *session.SessionRegistry, include ...session.ListOption) ([]session.ListEntry, error) {
+func listedSessions(registry *store.Registry, sessions *session.SessionRegistry, list func(...session.ListOption) ([]session.ListEntry, error), include ...session.ListOption) ([]session.ListEntry, error) {
 	if err := registry.Servable(); err != nil {
 		return nil, err
 	}
 	if err := sessions.Servable(); err != nil {
 		return nil, err
 	}
-	return sessions.List(include...)
+	return list(include...)
 }
 
 // listedSessionCount is how many live rows listedSessions would answer, counted under the session
@@ -2009,17 +2059,43 @@ func listedSessionCount(registry *store.Registry, sessions *session.SessionRegis
 // delivery asks for it and nothing else does, so an issue claim's holder, a role resolution and
 // the session list never see a stopped session; GET /v1/sessions ignores it, as it ignores every
 // value it does not know.
-func includes(r *http.Request, value string) bool {
-	return slices.Contains(strings.Split(r.URL.Query().Get("include"), ","), value)
+func includes(selector, value string) bool {
+	return slices.Contains(strings.Split(selector, ","), value)
+}
+
+// sessionQueryIDs reads the ids selector of GET /v1/sessions: the distinct ids of the
+// comma-separated list, each trimmed, blanks left out, in the order first named, and an empty
+// list where it names none. ok is false where it names more than listenerwire.MaxSessionQueryIDs
+// distinct ids, which the route refuses.
+func sessionQueryIDs(selector string) (ids []string, ok bool) {
+	seen := map[string]struct{}{}
+	for field := range strings.SplitSeq(selector, ",") {
+		id := strings.TrimSpace(field)
+		if id == "" {
+			continue
+		}
+		if _, found := seen[id]; found {
+			continue
+		}
+		if len(ids) == listenerwire.MaxSessionQueryIDs {
+			return nil, false
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	return ids, true
 }
 
 // sessionsHandler answers GET /v1/sessions with listedSessions, enriching each row from the
 // interest copy and the role claims alone (listedSessionInfo). Each row carries the state its
-// last registration puts it in and that registration as last_seen, and with include=unresponsive
-// the sessions that have stopped answering are listed too. Each row's roles are those whose
-// claims name the session; a claims view that cannot answer is a read that did not answer and
-// ends the request with the bus-unavailable 503. While either copy cannot be served it answers
-// the refilling 503 (writeListRefilling), never a list that could be missing a live agent.
+// last registration puts it in and that registration as last_seen. With include=unresponsive,
+// sessions that have stopped answering are listed too. An ids parameter selects only the named
+// sessions, up to listenerwire.MaxSessionQueryIDs distinct ids; naming none selects none. The
+// route refuses a repeated ids parameter with 400. Both listings apply the directory, title and
+// edge project filters. Each row's roles are those whose claims name the session; a claims view
+// that cannot answer is a read that did not answer and ends the request with the bus-unavailable
+// 503. While either copy cannot be served it answers the refilling 503 (writeListRefilling),
+// never a list that could be missing a live agent.
 // repositories is the edge listener's repository reader, nil on every other listener: at the edge
 // a row shows only the topics of the token's projects (edgeShownTopics).
 func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry, repositories *edgeRepositories) http.HandlerFunc {
@@ -2028,11 +2104,30 @@ func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
+		query := r.URL.Query()
+		list := sessions.List
+		readRoles := registry.RolesBySession
+		if query.Has("ids") {
+			values := query["ids"]
+			if len(values) != 1 {
+				writeJSONError(w, http.StatusBadRequest, "send the ids parameter once", "ids")
+				return
+			}
+			ids, ok := sessionQueryIDs(values[0])
+			if !ok {
+				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("ids may name at most %d sessions", listenerwire.MaxSessionQueryIDs), "ids")
+				return
+			}
+			list = func(include ...session.ListOption) ([]session.ListEntry, error) {
+				return sessions.ListByIDs(ids, include...)
+			}
+			readRoles = func() (map[string][]string, error) { return registry.RolesOf(ids) }
+		}
 		var include []session.ListOption
-		if includes(r, string(session.Unresponsive)) {
+		if includes(query.Get("include"), string(session.Unresponsive)) {
 			include = append(include, session.IncludeUnresponsive())
 		}
-		entries, err := listedSessions(registry, sessions, include...)
+		entries, err := listedSessions(registry, sessions, list, include...)
 		if errors.Is(err, kvwatch.ErrRefilling) {
 			writeListRefilling(w)
 			return
@@ -2041,13 +2136,13 @@ func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry
 			writeJSONError(w, listenerwire.FaultStatus, err.Error())
 			return
 		}
-		held, err := registry.RolesBySession()
+		held, err := readRoles()
 		if err != nil {
 			writeBusUnavailable(w, err)
 			return
 		}
-		dirFilter := r.URL.Query().Get("dir")
-		titleFilter := r.URL.Query().Get("title")
+		dirFilter := query.Get("dir")
+		titleFilter := query.Get("title")
 		result := make([]listenerwire.SessionInfo, 0, len(entries))
 		// At the edge the list holds the sessions of the token's projects alone, each with the
 		// roles and the topics of those projects alone (edgeScope), each session shown confirmed by
@@ -2208,7 +2303,8 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			writeJSONError(w, http.StatusBadRequest, "session_id is required", "session_id")
 			return
 		}
-		switch r.URL.Query().Get("view") {
+		query := r.URL.Query()
+		switch query.Get("view") {
 		case sessionRegistrationView:
 			ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 			defer cancel()
@@ -2221,7 +2317,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			return
 		}
 		accept := sessionIsLive
-		if includes(r, string(session.Unresponsive)) {
+		if includes(query.Get("include"), string(session.Unresponsive)) {
 			accept = notGone
 		}
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
@@ -2240,7 +2336,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			writeBusUnavailable(w, err)
 		case errors.Is(err, nats.ErrKeyNotFound):
 			// A stopped session's record names no project, so the edge answers none.
-			if scope == nil && includes(r, sessionStateStopped) {
+			if scope == nil && includes(query.Get("include"), sessionStateStopped) {
 				if known, recorded := d.known.Get(sessionID); recorded {
 					writeJSON(w, http.StatusOK, listenerwire.StoppedSessionInfo{
 						SessionID:    sessionID,
@@ -2306,11 +2402,14 @@ func interestRowFor(sessions *session.SessionRegistry, item store.Interest) list
 }
 
 // adminInterestsHandler lists, reads and removes persisted interests. Each row a GET answers
-// carries its session's last heartbeat (interestRowFor). GET /v1/interests/ with a `subject`
-// lists only the rows whose topics match that subject in either name form, stopped rows included
-// (store.Registry.ListMatching), and refuses as the whole list does. GET /v1/interests/<session_id>
-// reads within sendRequestBudget of the request's own context: a cache miss is read through to the
-// bucket, the bucket's word that the key is absent is a 404, a record this build cannot decode is
+// carries its session's last heartbeat (interestRowFor). On either GET, a non-empty `subject`
+// narrows each row to the topics that would deliver a message published on that subject
+// (store.MatchingTopics). The list finds candidate rows, stopped rows included, with
+// store.Registry.ListMatching and omits rows with no matching topics. A single-session read
+// with no matching topic answers with an empty topics array. The list refuses while the
+// interest copy is refilling, with or without a filter. GET /v1/interests/<session_id>
+// reads within sendRequestBudget of the request's own context: a cache miss is read through to
+// the bucket, whose word that the key is absent is a 404. A record this build cannot decode is
 // the 500 writeInterestRecordUnreadable writes, and a read that did not answer is the
 // bus-unavailable 503 with Retry-After: 1 (a key NATS refuses is still the 413 or 400
 // writeBusUnavailable gives it). DELETE removes within the same budget, and answers store work that
@@ -2324,8 +2423,9 @@ func interestRowFor(sessions *session.SessionRegistry, item store.Interest) list
 // narrowed by the token: reading another session's record is what those are for. The edge listener
 // is the exception (edgeInterestReadRefusal): a session there reads its own record alone, with
 // the topics of its token's projects alone (edgeShownTopics, through repositories, the edge's
-// repository reader, nil on every other listener). Its GET and DELETE budgets run on clk, which
-// registerV1Routes gives as the routes' clock (listenerDeps.clk): the real clock in production.
+// repository reader, nil on every other listener), before any narrowing by subject. Its GET and
+// DELETE budgets run on clk, which registerV1Routes gives as the routes' clock (listenerDeps.clk):
+// the real clock in production.
 func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, sessions *session.SessionRegistry, repositories *edgeRepositories, removed func(ctx context.Context, sessionID string) error, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sessionID := strings.TrimPrefix(r.URL.Path, "/v1/interests/")
@@ -2334,12 +2434,16 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 			refusal.write(w)
 			return
 		}
+		var subject string
+		if r.Method == http.MethodGet {
+			subject = r.URL.Query().Get("subject")
+		}
 		if sessionID == "" {
 			if r.Method != http.MethodGet {
 				writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 				return
 			}
-			items, err := registry.ListMatching(r.URL.Query().Get("subject"))
+			items, err := registry.ListMatching(subject)
 			if errors.Is(err, kvwatch.ErrRefilling) {
 				writeListRefilling(w)
 				return
@@ -2350,6 +2454,12 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 			}
 			rows := make([]listenerwire.InterestRow, 0, len(items))
 			for _, item := range items {
+				if subject != "" {
+					item.Topics = store.MatchingTopics(item.Topics, subject)
+					if len(item.Topics) == 0 {
+						continue
+					}
+				}
 				rows = append(rows, interestRowFor(sessions, item))
 			}
 			writeJSON(w, http.StatusOK, rows)
@@ -2376,6 +2486,9 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 				return
 			}
 			item.Topics = edgeScopeOf(r, repositories).topics(sessionID, item.Topics)
+			if subject != "" {
+				item.Topics = store.MatchingTopics(item.Topics, subject)
+			}
 			writeJSON(w, http.StatusOK, interestRowFor(sessions, item))
 		case http.MethodDelete:
 			// The administrator's removal: it frees every role claim the session holds,
@@ -2481,7 +2594,7 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 //
 // A claim that landed also hands the role over to its new holder (runTakenRoleDrain): it runs the
 // passes of the role's takeover records, which copy what a previous holder did not read to the
-// role's kept lane. It then calls handOverKeptRole, which reads the lane before resolving the
+// role's kept lanes. It then calls handOverKeptRole, which reads each lane before resolving the
 // holder. An empty lane costs its stream reads but no resolution. Copies go to the current
 // holder, even if another claim superseded this one. The handover runs in a goroutine with
 // its own context, so the claim returns the same status and body without waiting for it.
@@ -3492,9 +3605,9 @@ func (e *sessionEntryWriteError) Unwrap() error { return e.cause }
 // session's entry and confirms its consumer under it too (registerPass). The error returned here
 // is the plan's, the interest row's or the session entry's, the last as a
 // sessionEntryWriteError with no registration beside it. It is also the error of a consumer call
-// that failed because NATS is reconnecting (deliveryRefusal.unanswered): the bus did not answer
-// that call, as it does not answer store work in the same outage, and the route answers the two
-// alike (writeStoreError).
+// that brought no answer because NATS is reconnecting or its request was lost with the
+// connection (deliveryRefusal.unanswered): the bus did not answer that call, as it does not
+// answer store work in the same outage, and the route answers the two alike (writeStoreError).
 //
 // A registration that is not answered leaves the filter of its last pass on the session's
 // consumer, and no entry of its own behind for the repair that judges that filter
@@ -3771,12 +3884,13 @@ func (d *listenerDeps) registerPass(
 // sendRequestBudget of the request's own context, so a bus that does not answer is the
 // bus-unavailable 503 with Retry-After: 1 inside the caller's attempt (writeStoreError); a
 // refused key is still its 413 or 400. Its consumer calls run on the same context, within the
-// same budget, and one that failed because NATS is reconnecting is answered that same 503,
-// naming the reconnect. The budget has two gaps: each read of the connection's state made once it
-// has ended can add up to 100 ms (bus.ConnLockWait), and a send or subscribe that meets a
-// handshake begun just after its read waits for that attempt. The session's known-session record
-// is written after all of that, on a bound of its own, and the registration is answered 200 only
-// once it has landed (answerRegistration).
+// same budget, and one that brought no answer because NATS is reconnecting or its request was
+// lost with the connection is answered that same 503, naming the reconnect or the loss. The
+// budget has two gaps: each read of the connection's state made once it has ended can add up to
+// 100 ms (bus.ConnLockWait), and a send or subscribe that meets a handshake begun just after its
+// read waits for that attempt. The session's known-session record is written after all of that,
+// on a bound of its own, and the registration is answered 200 only once it has landed
+// (answerRegistration).
 //
 // The renewal is the one thing here that cannot fail the registration. It runs once the interest
 // row and the session entry are written, and whatever it could not do is logged and passed over: a
@@ -3786,8 +3900,9 @@ func (d *listenerDeps) registerPass(
 //
 // Passed over is not forgotten. A claim the renewal could not read or write is recorded against
 // its role and this session (store.Registry.RenewalFailedWithin), and so is every role the
-// session may hold when the registration fails before its renewal runs - the interest record's
-// read or write, or the session entry's write - since such a registration renews nothing
+// session may hold when the registration fails before its renewal runs: the interest record's
+// read or write, the session entry's write, or a consumer call whose deliveryRefusal.unanswered
+// records a reconnect or a request lost with its connection. Such a registration renews nothing
 // (store.Registry.RecordRenewalFailures). That record is what keeps POST /v1/roles/set from
 // reading a claim this listener failed to renew as one its holder abandoned
 // (roleOwnSessionVerdict); store.Registry.RenewalFailedWithin says what clears it and how long
@@ -3819,13 +3934,13 @@ func (d *listenerDeps) registerPass(
 // the copies of a role whose claim names this session, whichever process the claim names, are
 // forwarded to this session, which reads live once this registration's entry is written; the
 // copies of a role whose claim names another live session are that holder's to take; and a role
-// whose claim names no live session has its lane walked with no holder.
+// whose claim names no live session has its lanes walked with no holder.
 //
 // It costs one handover per role in the set, and only on a registration that returns its session
 // (registeredSession.returning): a heartbeat of a session that was live already starts none and
-// costs nothing it did not cost before. A handover reads the lane's head before it resolves the
-// holder (readKeptLaneHead, two stream reads), so a role with nothing kept for it costs those two
-// reads, and a cache that trails the bucket and reads a live session as not live costs at worst a
+// costs nothing it did not cost before. A handover discovers the keep-time lanes and reads each
+// lane's head before it resolves the holder (readKeptLaneHead), so a role with nothing kept for it
+// costs no holder read, and a cache that trails the bucket and reads a live session as not live costs at worst a
 // handover that finds nothing to do. Each runs in a goroutine under a context of its own, so this
 // answer waits for none of it.
 func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger) http.HandlerFunc {
@@ -3974,8 +4089,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// words and not the interest row's: the row is stored, and nothing tells another reader
 		// the session is here (sessionEntryWriteError). It is answered before the ordinary store
 		// error below, and nothing past here reads a registration whose entry was never written.
-		// A consumer call that failed because NATS is reconnecting is answered as that ordinary
-		// store error, since the bus did not answer it either (registerSession).
+		// A consumer call that brought no answer because NATS is reconnecting or its request was
+		// lost with the connection is answered as that ordinary store error, since the bus did not
+		// answer it either (registerSession).
 		//
 		// Each of those failures ends the registration before its renewal, so no claim the
 		// session holds is renewed by this heartbeat. Each is recorded as a failed renewal of

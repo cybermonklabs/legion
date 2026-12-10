@@ -101,7 +101,7 @@ func owedSetsQuery(owedQuery string) string {
 // that marker stands to the write. A mark can still be made after it, by a retitle, which takes
 // no owner lock of the issue's items and documents: the write deletes only the generations read
 // here, and such a mark stays for the next write.
-func readWindowTargets(ctx context.Context, q Queryer, kind, ownerKey, owedQuery, ownerID string) (windowTargets, error) {
+func readWindowTargets(ctx context.Context, q store.Queryer, kind, ownerKey, owedQuery, ownerID string) (windowTargets, error) {
 	var owed bool
 	var ids, generations []int64
 	var versions []int16
@@ -207,7 +207,7 @@ func windowPayload(kind, ownerKey string, windows []itemblocks.Window) ([]byte, 
 // The arm windows a listed document as it windows every other (docs.windowDocument), and the
 // write reads that it is owed its windows for its marks alone, so it writes the marked sets and no
 // window of the embeddings store (readWindowTargets).
-func DocumentsMarkedWindows(ctx context.Context, q Queryer, after string, limit int) ([]string, error) {
+func DocumentsMarkedWindows(ctx context.Context, q store.Queryer, after string, limit int) ([]string, error) {
 	documents, err := loadSourceIDs(ctx, q, documentsMarkedWindowsQuery, after, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list the documents a vector set is owed the windows of: %w", err)
@@ -241,7 +241,7 @@ const documentsMarkedWindowsQuery = `
 // backfill, of a retitle (embedding_windows_owe_issue) and of a rename, and those a build before
 // this one left when it cleared windows_owed_at. The arm windows a listed item as it windows every
 // other (docs.windowItem, WriteItemWindows), which writes the marked sets alone.
-func ItemsMarkedWindows(ctx context.Context, q Queryer, kind ItemKind, after string, limit int) ([]string, error) {
+func ItemsMarkedWindows(ctx context.Context, q store.Queryer, kind ItemKind, after string, limit int) ([]string, error) {
 	tables, err := kind.tables()
 	if err != nil {
 		return nil, err
@@ -371,7 +371,7 @@ func setOwnerPages() []markedOwners {
 // owner written while it runs is marked by the trigger on the state tables, since the set's
 // catalog row is committed before it starts; one that the block index reaches later, which the
 // arm would not take now, is marked by that trigger when the index sets its windows_owed_at.
-func MarkSetWindowOwners(ctx context.Context, q Queryer, setID int64, batch int) (int64, error) {
+func MarkSetWindowOwners(ctx context.Context, q store.Queryer, setID int64, batch int) (int64, error) {
 	var marked int64
 	for _, owners := range setOwnerPages() {
 		after := ""

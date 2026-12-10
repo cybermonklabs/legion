@@ -365,9 +365,11 @@ prove_member updated_since "q=astrolabe&updated_since=$since_mark" "q=astrolabe"
 pass
 
 begin keywords_only
-# The keyword leg is an AND of the query's two words, so it reaches the issue holding both and
-# not the one holding one of them; the meaning leg reaches both. keywords_only=true therefore
-# takes the second issue and its spec out of the answer, which is what this reads.
+# The keyword leg is an AND of the query's two words, so it reaches the issue holding both, and
+# its spec, and not the one holding one of them; the meaning leg reaches both issues.
+# keywords_only=true therefore takes the second issue out of the answer, which is what this reads.
+# The second issue's spec is in neither answer of this build: its search of the present finds a
+# document by its words alone.
 prove_member keywords_only "q=quasar%20drift&keywords_only=true" "q=quasar%20drift" \
   "issue $both_words_key; document $both_words_key"
 pass

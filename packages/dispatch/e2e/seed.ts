@@ -336,6 +336,7 @@ const kept: Readonly<Record<string, string>> = {
   search_items_fill: keptFillRecord,
   priority_members_fill: keptFillRecord,
   priority_members_fields_fill: keptFillRecord,
+  priority_members_order_fill: keptFillRecord,
   issue_resolved_fill: keptFillRecord,
   document_search_backfill:
     "the record of the document search fill, which its migration inserts: without it no process starts (internal/dispatch/store/document_search_fill.go)",

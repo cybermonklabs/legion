@@ -282,7 +282,9 @@ input:
 - of `tailnet`: a `serviceName` or `tailnetDnsName` outside its rule, no `tags` or a tag outside
   Tailscale's rule, `replicas` below 2, and no listener in either place; a listener in both places
   (`listener` and `tailnet.listener`); of the listener, each refusal naming the path it is declared
-  at: no `machineId` without `tailnet`, a `machineId` the shared machine-id rule refuses, an empty
+  at: no `machineId` without `tailnet`, a `machineId` the shared machine-id rule refuses (with
+  `consumerNames` `fresh`, also one whose fresh durable, `listener-<machineId>~` and 22 characters,
+  is over 255 bytes, a plain id over 223 bytes), an empty
   `nkey`, a `seedSecretName` that is not a DNS subdomain, a `seedSecretKey` that is no Secret's
   key (letters, digits, `-`, `_` and `.`, at most 253 characters, and neither `.` nor `..` nor
   one that begins with `..`), these three only without `natsAudience`, no `clientNamespaces` without `tailnet` and an entry that is not a DNS label
@@ -335,6 +337,16 @@ The kubeconfig's identity is the one the deployment acts as in the cluster, so i
 plugin, such as GKE's `gke-gcloud-auth-plugin`, needs that plugin on the machine that runs Pulumi.
 The Kubernetes provider reads the chart from the local file the envoy-infra plugin supplies.
 Rendering needs no access to the chart repository.
+
+The hub and `gcp:Dispatch` add no rollout wait of their own: each leaves that wait to its
+Kubernetes provider. Without `pulumi.com/skipAwait`, an apply waits for the provider's readiness
+checks of each Deployment that it creates or updates. Passing them does not prove that old
+`Terminating` pods or their processes have exited. The provider's default readiness timeout is
+600 seconds (10 minutes); only `gcp:Dispatch`'s app Deployment sets longer Create and Update
+timeouts ([The pods](#the-pods)). Under the writer hold's update rule
+([The consumer-name mode and the writer hold's update
+rule](#the-consumer-name-mode-and-the-writer-holds-update-rule)), the Deployments that create
+consumers carry `pulumi.com/skipAwait: "true"`, so the provider does not wait for them.
 
 ### The tailnet hosts
 
@@ -890,12 +902,12 @@ resources each of those is, the sandbox and the public origin in the paragraph u
 | Autopilot cluster | Enables the Secret Manager add-on, Secret Sync with rotation (GKE 1.33 or later; a new Secret Manager version reaches a synced Kubernetes Secret whose SecretProviderClass reads `versions/latest` without an apply), and Workload Identity. With `rbacSecurityGroup`, it names that security group for Google Groups for RBAC. | Built |
 | Cloud SQL instance, database, user and generated password | PostgreSQL 18 by default (`databaseVersion`), private IP only, automated backups and point-in-time recovery. | Not built |
 | Kubernetes namespace (not with `existingNamespace`), ServiceAccounts `<hostname>` and `<hostname>-listener`, Secrets, ConfigMap and SecretProviderClass | The app's account, `<hostname>`, which Workload Identity lets mount the NATS seed, or whose projected token for `natsAudience` the NATS auth service admits, and whose projected token the app presents to the listener, and the listener's own, `<hostname>-listener`, which Workload Identity lets mount the seed, or whose projected token for `natsAudience` the NATS auth service admits, and which holds nothing else, so no listener pod carries the app's account; the generated application secrets (`<hostname>-dispatch`), the listener's generated bearer in a Secret of its own (`<hostname>-listener`, one key `ENVOY_API_TOKEN`), the Serve configuration (ConfigMap `<hostname>-serve`, rendered from the component's own names and registered after the Tailscale Service), and the NATS seed mount, SecretProviderClass `<hostname>-nats-seed`, which is not registered with `natsAudience` (and, with `azureEmbedKeySecret`, a second SecretProviderClass, `<hostname>-azure-embed-key`, for the Azure embedder's key, and with `chatTokenSecret` a third, `<hostname>-chat-token`, for the answerer's bearer token). | Not built |
-| Tailscale Service `svc:<hostname>` | The name every reader reaches Dispatch at, which the component declares itself through the `tailscale` provider it is given: one port, `tcp:443`, no tags, and a comment naming `<hostname>.<tailnetDnsName>`, the tailnet name it serves. It requests no tags because the OAuth client that creates it may not be allowed to set any, and Tailscale refuses a Service whose requested tags that client may not set; the hosts' own `tags` are what auto-approve them as the Service's hosts, and a tailnet policy grants the Service by its name. It is a tailnet resource and no child of the cluster, so it is parented on the component alone, its `protect` follows `deletionProtection` rather than being fixed (a child's explicit `Protect` overrides what it would inherit, so a fixed one could be changed only by a resource transform on the component or a state edit), and it is registered after the Cloud SQL instance. The provider's create is an upsert, so one that already exists under that name is adopted, its comment and ports overwritten; the request carries no tags, and Tailscale's API reference does not say whether the live Service keeps its own ([Moving a stack that declares the Service itself](#moving-a-stack-that-declares-the-service-itself)). | Not built |
+| Tailscale Service `svc:<hostname>` | The name every reader reaches Dispatch at, which the component declares itself through the `tailscale` provider it is given: one port, `tcp:443`, no tags, and a comment naming `<hostname>.<tailnetDnsName>`, the tailnet name it serves. It requests no tags because the OAuth client that creates it may not be allowed to set any, and Tailscale refuses a Service whose requested tags that client may not set; the hosts' own `tags` are what auto-approve them as the Service's hosts, and a tailnet policy grants the Service by its name. It is a tailnet resource and no child of the cluster, so it is parented on the component alone, its `protect` follows `deletionProtection` rather than being fixed (a child's explicit `Protect` overrides what it would inherit, so a fixed one could be changed only by a resource transform on the component, `transforms` or `register_resource_transform` in Python, or a state edit), and it is registered after the Cloud SQL instance. The provider's create is an upsert, so one that already exists under that name is adopted, its comment and ports overwritten; the request carries no tags, and Tailscale's API reference does not say whether the live Service keeps its own ([Moving a stack that declares the Service itself](#moving-a-stack-that-declares-the-service-itself)). | Not built |
 | ServiceAccount `<hostname>-tailnet`, Role and RoleBinding `<hostname>-tailnet-tls` | The front door's pods run as an account of their own, which the Role lets `get` and `patch` the one Secret `<hostname>-tailnet-tls` and nothing else (no `create`, since the component creates it, and no `update`, since the pods send merge patches), so neither the app nor the listener, nor the account `serviceAccountSubject` names, can write the certificate. With `tailnetIdentity` the ServiceAccount carries `iam.gke.io/gcp-service-account: <googleServiceAccount>`. The pod does not automount the account's token: only `cert-publish`, which calls the API server, mounts it, so the tailnet-facing `tailscale` and `advertiser` containers hold no credential for the Secret. The RoleBinding names the Role by an output that waits on the Role's ID, so a preview that creates the Role leaves the name unknown and pulumi-kubernetes sends no server-side dry run of the binding, which an account without the `bind` verb would see refused as "not found" while the Role does not exist. | Not built |
 | Secret `<hostname>-tailnet-auth-key` (only with `tailnetAuthKey`) | The front door's Tailscale auth key, under `TS_AUTHKEY`. | Not built |
 | Secret `<hostname>-tailnet-tls` | The Tailscale Service's certificate, its key and the ACME account key (keys `tls.crt`, `tls.key` and `acme-account.key.pem`), which the front door's pods publish and seed from ([The front door](#the-front-door)). The component declares it with no data and ignores its contents, so a later preview never plans to undo what the pods wrote, and no pod template carries its checksum, so a renewed certificate rolls no pod. | Not built |
 | Three ClusterIP Services and three NetworkPolicies (two Services with `natsInCluster`) | Dispatch's API on port 8766, to the `allowedNamespaces` and the front door; the front door's SOCKS5 proxy on port 1055, to the app and the listener, neither the Service nor that rule rendered with `natsInCluster`, which leaves the front door's policy admitting nothing; the listener's API on port 9020, to the app. Each policy admits those sources alone among pods (Kubernetes still admits each pod's own node). | Not built |
-| Three Deployments | The app at `replicas` pods, the front door at `frontDoorReplicas` (2 by default) and the listener at `listenerReplicas` (1 by default), each `Recreate` at one pod and `RollingUpdate` (`maxUnavailable: 0`, `maxSurge: 1`) above one, by its own count. With `replaceUnderHold: true`, the app and the listener are `Recreate` at any count, with no `rollingUpdate` block, and carry `pulumi.com/skipAwait: "true"`; the front door keeps its strategy ([The consumer-name mode and the writer hold's update rule](#the-consumer-name-mode-and-the-writer-holds-update-rule)). Every pod carries required pod anti-affinity on `kubernetes.io/hostname` and a `topology.kubernetes.io/zone` spread with `minDomains: 2`, both over its own Deployment's pods, and every serving container a startup and a liveness probe ([The pods](#the-pods)). The app's pre-stop wait and termination grace period are `preStopSeconds` and `terminationGracePeriodSeconds`, 5 and 35 seconds by default, around the stop it is built for; the listener has a five-second pre-stop wait and a 40-second grace period for its own. The front door has 60 seconds, for its drain ([The front door](#the-front-door)). Every container has equal requests and limits. A pod template whose Deployment has no PodDisruptionBudget carries `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`; one whose Deployment has a budget does not. | Not built |
+| Three Deployments | The app at `replicas` pods, the front door at `frontDoorReplicas` (2 by default) and the listener at `listenerReplicas` (1 by default), each `Recreate` at one pod and `RollingUpdate` (`maxUnavailable: 0`, `maxSurge: 1`) above one, by its own count. An apply waits up to 2,735 seconds for the app Deployment's create or update with the default grace period, through the Deployment's Create and Update timeouts; its delete and every other Deployment keep the provider's default ([The pods](#the-pods)). With `replaceUnderHold: true`, the app and the listener are `Recreate` at any count, with no `rollingUpdate` block, and carry `pulumi.com/skipAwait: "true"`; the front door keeps its strategy ([The consumer-name mode and the writer hold's update rule](#the-consumer-name-mode-and-the-writer-holds-update-rule)). Every pod carries required pod anti-affinity on `kubernetes.io/hostname` and a `topology.kubernetes.io/zone` spread with `minDomains: 2`, both over its own Deployment's pods, and every serving container a startup and a liveness probe ([The pods](#the-pods)). The app's pre-stop wait and termination grace period are `preStopSeconds` and `terminationGracePeriodSeconds`, 5 and 35 seconds by default, around the stop it is built for; the listener has a five-second pre-stop wait and a 40-second grace period for its own. The front door has 60 seconds, for its drain ([The front door](#the-front-door)). Every container has equal requests and limits. A pod template whose Deployment has no PodDisruptionBudget carries `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`; one whose Deployment has a budget does not. | Not built |
 | Up to three PodDisruptionBudgets | `<hostname>` with `appPdbMinAvailable`, `<hostname>-tailnet` with `frontDoorPdbMinAvailable` and `<hostname>-listener` with `listenerPdbMinAvailable`, each over its own Deployment's pods (`app=<name>`) alone, with that `minAvailable` and Kubernetes' default `unhealthyPodEvictionPolicy`, so a drain cannot take that workload below that many ready pods. | Not built |
 | With `mergeWindowImage` only: Deployment, ClusterIP Service and NetworkPolicy `<hostname>-merge-window` | The merge window's conflict worker, `envoy-merge-window` from the image `mergeWindowImage` pins by digest: one pod (16 CPU, 32Gi of memory and 1Gi of ephemeral storage, `Recreate`, probes on `/livez`; at 16 CPU the worker answered one base of cybermonklabs/legion, 14,960 questions, and one of the deployment repository, 8,871 questions, within the evaluator's 5-minute ask bound in each of four runs of each repository, as it did in three more runs on legion bases of 22,318 and 23,079 questions (eleven runs in all), each with a maintenance pass inside the base: `dispatchMergeWindowPod`) that runs as the image's non-root user with a read-only root filesystem, mounts no account token, and holds no Dispatch secret, since each request carries the fetch token it needs. Like the pods of the three Deployments above, it names `priorityClassName` when that input is set, carries the required anti-affinity on `kubernetes.io/hostname` and the `topology.kubernetes.io/zone` spread over its own Deployment's pods, and, with no PodDisruptionBudget, `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`. Its clones live on a generic ephemeral volume of 20Gi at `/var/lib/merge-window`, made and deleted with the pod by the cluster's default StorageClass, because Autopilot rejects a pod with more than 10Gi of ephemeral storage, an `emptyDir` included. The Service serves port 8780 and the policy admits the app's pods alone, since the worker's API has no authentication of its own. The app's `DISPATCH_MERGE_WINDOW_WORKER_URL` is `http://<hostname>-merge-window.<namespace>.svc.cluster.local:8780`. A non-empty `mergeWindowRepos` also renders `DISPATCH_MERGE_WINDOW_REPOS` in the app pod, with the entries joined by commas in input order, and a non-empty `mergeWindowQueueCaps` renders `DISPATCH_MERGE_WINDOW_QUEUE_CAPS` there, its `owner/name=<cap>` entries in the order of the names. The component renders no image pull secret, and the release's first push creates the GHCR package `ghcr.io/cybermonklabs/legion/envoy-merge-window` private, so an organization owner sets that package public after that first push; until then the pod's pull fails and so does the update that renders it. Without `mergeWindowImage`, the worker and the settings are absent. `clusterOnly` refuses `mergeWindowImage`, a non-empty `mergeWindowRepos` and a non-empty `mergeWindowQueueCaps`. | Not built |
 
@@ -1034,7 +1046,7 @@ the instance's private address on the component's network`. Pulumi names the Net
 random suffix when it creates it, so only a stack whose Network exists can name a cluster on it.
 
 **The Kubernetes provider.** With `existingCluster`, the component's Kubernetes provider carries
-`clusterIdentifier`, set to the cluster's issuer. pulumi-kubernetes v4.34.2 then replaces the
+`clusterIdentifier`, set to the cluster's issuer. pulumi-kubernetes v4.35.0 then replaces the
 provider, and so every Kubernetes object on it, only when the identifier changes. It does not
 replace the provider when the cluster's CA or endpoint rotates, or when the kubeconfig is unknown
 in a preview. pulumi-kubernetes does not use this rule when the identifier is added or removed. So
@@ -1156,7 +1168,8 @@ apply has finished and the two outputs hold their uids. Grants that the other pr
 an earlier apply need neither step.
 
 A stack that hands the seven to another program sets `retainOnDelete` on them first, through a
-transform, and applies that. Then it sets the input. Its next update drops the seven from the
+resource transform (`transforms` on the component, or `register_resource_transform` in Python), and
+applies that. Then it sets the input. Its next update drops the seven from the
 program and from its state and deletes none of them, and the other program imports each by its
 cloud id. Without `retainOnDelete`, that update deletes each one.
 
@@ -1573,8 +1586,8 @@ the tailnet the Service is declared in. The Service is parented on the component
 cluster, and its `protect` follows `deletionProtection`, the input that already guards the
 component's own cluster and database, rather than being fixed: a child's explicit `Protect`
 overrides what it would inherit, so a fixed one could be changed only by a resource transform on
-the component ([Providers and transformations](#providers-and-transformations)) or by a state
-edit, and a consumer that unprotects a Dispatch unprotects the Service with it.
+the component (`transforms`, or `register_resource_transform` in Python; see
+[Providers and transformations](#providers-and-transformations)) or by a state edit, and a consumer that unprotects a Dispatch unprotects the Service with it.
 The Serve ConfigMap `<hostname>-serve` and the front door's Deployment are both registered after
 it, so on a fresh stack no pod advertises the Service before it exists: a node that advertises a
 Service before it exists is not approved when the Service appears.
@@ -2429,8 +2442,8 @@ Startup asks the same question for longer before liveness takes over: 30 minutes
 `envoy-dispatch` (180 tries 10 seconds apart), since it migrates the database before it listens
 and nothing bounds a migration's run time, and 5 minutes for `envoy-listener` (60 tries 5 seconds
 apart). The `cloud-sql-proxy` sidecar runs with `--health-check` and serves its health endpoints
-on port 9801: its startup probe (`/startup`, once a second for up to a minute) gates
-`envoy-dispatch`'s start, and its liveness probe (`/liveness`, every 10 seconds, three failures)
+on port 9801: its startup probe (`/startup`, 60 attempts with a 1-second period and a 5-second
+timeout) gates `envoy-dispatch`'s start, and its liveness probe (`/liveness`, every 10 seconds, three failures)
 restarts a hung proxy rather than leaving the pod unready for ever. The kubelet probes from the
 pod's own node, which the app's NetworkPolicy does not fence, and no other pod reaches port 9801.
 The front door's `tailscale` container's liveness probe runs
@@ -2442,6 +2455,27 @@ node has its tailnet addresses, given 3 minutes for a first login. `cert-seed` r
 before tailscaled starts, and `cert-publish` and the advertiser have no liveness probe: they serve
 no traffic, their loops log a failure and try again, and `cert-publish` exits on the one state it
 cannot recover from, a certificate cache it cannot read.
+
+An apply that creates or updates the app Deployment waits for its rollout up to that Deployment's
+Create and Update timeouts, which the component sets through Pulumi's `customTimeouts` resource
+option. They add the app pod's `terminationGracePeriodSeconds`, 300 seconds for
+`cloud-sql-proxy` startup (60 attempts with a 5-second timeout), 1,800 seconds for
+`envoy-dispatch` startup (180 attempts with a 10-second period) and a 600-second margin: 2,735
+seconds with the default grace period, and longer with a longer one. With
+`replaceUnderHold: true`, the app Deployment carries `pulumi.com/skipAwait: "true"`: the timeouts
+stay registered, but the apply does not wait for its readiness
+([The consumer-name mode and the writer hold's update rule](#the-consumer-name-mode-and-the-writer-holds-update-rule)).
+The margin covers scheduling, image pulls, readiness and any `minReadySeconds`. In a roll above
+one replica it also covers the pods after the first, which run no migration; the budget does not
+grow with the replica count, so at a high count those pods can need more than the margin. A
+delete of the app Deployment keeps the provider's default timeout, and so does every other
+Deployment. The timeouts are no part of the object: no Deployment and no pod template carries an
+annotation for them, so a change to them rolls no pod.
+
+A consumer's apply job must budget for that wait: its deadline must exceed the app's wait plus the
+job's Preview, its other work and the reserves it keeps after the apply. Nothing bounds the rest
+of an apply, so a job with a finite deadline can still stop Pulumi in the middle of another
+operation and leave the stack's lock held.
 
 Readiness is the other question. `envoy-dispatch` is ready while `curl -fsS` of its `/healthz`
 succeeds (every 10 seconds, three failures), which Postgres alone decides: the server serves while
@@ -2863,7 +2897,8 @@ of those deletes is refused or does harm:
 
 - The Cluster's `deletionProtection` refuses its delete.
 - The instance's `deletionProtection` and `deletionProtectionEnabled` refuse its delete. So does a
-  `protect` option that a consumer sets on it with a transform.
+  `protect` option that a consumer sets on it with a resource transform (`transforms`, or
+  `register_resource_transform` in Python).
 - The Database's `deletionPolicy` `PREVENT` refuses its delete.
 - The User's delete drops the login `dispatch` from the old instance.
 
@@ -2877,7 +2912,9 @@ the instance.
   Nothing leaves state. The consumer's transforms on those children move onto the root
   declarations.
 - **Retention.** An apply before the switch gives each of these resources `retainOnDelete: true`
-  and `protect: false`, through a stack transform. Pulumi refuses to remove a protected resource
+  and `protect: false`, through a resource transform the stack registers
+  (`register_resource_transform` in Python, which reaches a component's children; the legacy
+  `register_stack_transformation` does not). Pulumi refuses to remove a protected resource
   even with `retainOnDelete`, so `protect` must go too. The switch then drops them from state, and
   they keep running.
 
@@ -3180,6 +3217,7 @@ Its environment comes from the inputs:
 | `ENVOY_ALLOW_REMOTE_NATS` | `1` when any URL in `natsUrls` names a host other than `localhost` or a loopback address. The URL is read, never resolved. |
 | `ENVOY_SENDER_MESSAGES_PER_MINUTE` | `senderMessagesPerMinute`, when set |
 | `ENVOY_SENDER_MESSAGE_BURST` | `senderMessageBurst`, when set |
+| `ENVOY_LISTENER_ROLE` | `host`, only with `hostUser: true`: the listener connects as the NATS user its host's sessions share (`HostPermissions`), runs fixed consumer names for good, and reads no cutover marker of the selection bucket, which that user may not read. Unset otherwise: the listener reads the marker, and a read its grant refuses is no marker |
 | `NATS_NKEY_SEED` | `seed`, when set. The whole environment is then a secret in the stack's state. |
 
 The listener serves on the host's loopback, `127.0.0.1:<port>`. This version sets no listen host,
@@ -3201,6 +3239,7 @@ The listener's outputs are `containerName` and `port`.
 | `senderMessageBurst` | unset | `ENVOY_SENDER_MESSAGE_BURST`, at least 1 and only with `senderMessagesPerMinute`: how many of those messages one session may send at once. Unset, it equals the rate. |
 | `seed` | unset | A secret: the nkey seed of the NATS user the listener connects as. May come from another resource or stack. |
 | `waitForHealthy` | `true` | Whether `pulumi up` waits on the container's health check. See [Readiness](#readiness). |
+| `hostUser` | `false` | `true` only for a listener whose NATS user is a host-kind entry, the user its host's sessions share (`HostPermissions`): it renders `ENVOY_LISTENER_ROLE=host`. A listener on its own user (`ListenerHostPermissions`, `ListenerPermissions`) leaves it unset. |
 | `watchdog` | unset | `{host}`: deploys the watchdog on that SSH address. See [The watchdog](#the-watchdog). |
 | `adopt` | unset | `{container, image, watchdog}`: root-level resources this listener takes over. See [Moving an existing deployment onto it](#moving-an-existing-deployment-onto-it). |
 
@@ -3451,18 +3490,63 @@ export const containerName = listener.containerName;
 
 ## The AWS components
 
-`aws:NatsService` and `aws:WebhookListener` run Envoy on ECS Fargate in a VPC you already have.
-Your network, ECS cluster, roles, security groups, private DNS namespace, load balancer and alarm
-topic stay in your program; the components take them as inputs. A program usually runs both, the
-listener connecting to the NATS service's `internalUrl`, as the [Python example](#python-example)
-does.
+`aws:NatsService` and `aws:WebhookListener` run Envoy on ECS Fargate. Each makes what it runs on
+unless you name an existing piece: given only the inputs nothing safe can stand in for (the images
+by digest, the tailnet credentials, the listener's machine id, NATS URLs and webhooks), a component
+makes its own network, security group, ECS cluster, IAM roles and private DNS namespace, and the
+listener its API token and alarm topic. Name a piece, and the component uses yours and makes none.
+A program usually runs both, the listener connecting to the NATS service's `internalUrl` and taking
+the NATS service's network from its outputs, as the [Python example](#python-example) does.
+
+What each component does with an input you leave out:
+
+| Input, both components unless noted | When unset |
+| --- | --- |
+| `vpcId` + `subnetIds` | The component makes `<N>-vpc`: one VPC (`10.0.0.0/16`), two private subnets (`/19`) and two public subnets (`/20`) in the first two Availability Zones its `aws` provider lists as available (opt-in status `opt-in-not-required`, so never a Local or Wavelength Zone, which takes no Fargate task or EFS mount target), an internet gateway and one NAT gateway; its task runs in the private subnets with no public address, and its service waits for the NAT gateway and both route tables with their associations, so the first tasks can pull their images and have their secrets injected. `aws:NatsService` takes both or neither. `aws:WebhookListener` takes `subnetIds` alone too, and then reads the VPC of the first subnet through its provider ([Reads through your provider](#reads-through-your-provider)); `vpcId` without `subnetIds` is refused. |
+| `securityGroupId` | `<N>-sg` in the task's VPC: TCP on the service's own port (NATS 4222, the listener 9020) from the VPC's CIDR alone, and egress to any IPv4 address (image pulls, logs, the tailnet). A named group needs named subnets. |
+| `clusterArn` | `<N>-cluster`, an ECS cluster. |
+| `executionRoleArn`, `taskRoleArn` | `<N>-execution-role`, with AWS's `AmazonECSTaskExecutionRolePolicy` and read of exactly the secrets the task injects; `<N>-task-role`, with what the service does and nothing else (NATS: write to its own two EFS file systems; both: ECS Exec's channels, since the service turns ECS Exec on). `permissionsBoundaryArn`, `iamPath` (`/` unset) and `namePrefix` apply to every role the component makes, and are refused when it makes none. The listener's `executionRoleName` comes with `executionRoleArn` and names the role the read policies attach to; with neither, they attach to the role the component makes. |
+| `cloudMapNamespaceId`, `cloudMapNamespaceName` | `<N>-namespace`, the private DNS namespace `<N>.internal` in the task's VPC. Both or neither. |
+| `cloudMapServiceName`, `cloudMapServiceLogicalName`, `family`, `logGroupName`, `metricFilterLogicalNamePrefix` (NATS) | `<N>`, `<N>-cloudmap`, `<N>`, `/ecs/<N>` and `<N>`. |
+| `cpu`, `memory` | NATS `512` and `1024`, the listener `256` and `512`. |
+| `platformVersion` | NATS `LATEST`. The listener's service sets none unless given, which Fargate runs as `LATEST`. |
+| `logRetentionDays` | `30`. |
+| `baseTags` | `{}`: each tagged child carries `service` alone. |
+| `metricNamespace` | `Envoy/<N>`. |
+| `region` | The region of the `aws` provider you pass, read through it. |
+| `serverArgs` (NATS) | `["--jetstream", "--store_dir", "/data", "--port", "4222", "--http_port", "8222"]`: JetStream on the store the component mounts at `/data`, and the ports the task maps. |
+| `listenHost`, `natsReplicas` (listener) | `0.0.0.0`, so the target group and in-VPC callers reach the listener, and `1`, the one server `aws:NatsService` runs. |
+| `alarmTopicArn` (listener) | `<N>-alarms`, an SNS topic with no subscription: subscribe to it (the `alarmTopicArn` output's topic) to receive the alarms. |
+| `apiTokenSecretArn` + `apiTokenSecretVersionId` (listener) | `<N>-api-token`: a 64-character random token (letters and digits, `<N>-api-token-value`) in a secret the component makes, its version `<N>-api-token-version`; the `apiTokenSecretArn` output names it. Both or neither. |
+| `targetGroupArn` (listener) | Required while `webhooks` lists one: a webhook needs your public way in. With `webhooks: []` the service registers in no load balancer. A target group takes tasks only in its own VPC, so `targetGroupArn` needs your `subnetIds` in that VPC. |
+| `natsServiceArn` (listener) | The listener's service is ordered after nothing. |
+
+Still required, since nothing safe exists: `natsImage`, `tailscaleImage` and the listener's `image`
+(pin each by digest: the components take a tag too, and a tag can move), the tailnet credentials
+and name (`tailnetClientSecretArn`, `tailnetTags`, `tailnetHostname`), the listener's `machineId`,
+`natsUrls` and `webhooks`, which says what the listener serves rather than what it runs on (`[]`
+for none), and each listed webhook's inputs.
+
+Each component also outputs what it runs on, named or made: `vpcId`, `subnetIds`,
+`securityGroupId`, `clusterArn`, `cloudMapNamespaceId`, `cloudMapNamespaceName`,
+`executionRoleArn` and `taskRoleArn`, and the listener `apiTokenSecretArn` and `alarmTopicArn`. A
+second component takes the first one's network, cluster and namespace from them, and a consumer
+subscribes to the alarm topic the listener made, which carries no subscription of its own, through
+`alarmTopicArn`.
 
 ### What `aws:NatsService` deploys
 
-A NATS service named `<N>` registers these resources, each a child of the component:
+A NATS service named `<N>` registers these resources, each a child of the component. The first
+rows are registered only when the input they stand in for is unset:
 
 | Resource | Type | What it is |
 | --- | --- | --- |
+| `<N>-vpc`, `<N>-private-<i>`, `<N>-public-<i>`, `<N>-igw`, `<N>-nat-eip`, `<N>-nat`, `<N>-public-routes`, `<N>-private-routes`, `<N>-public-<i>-routes`, `<N>-private-<i>-routes` | `aws:ec2/*` | The network, without `vpcId` and `subnetIds`: the VPC, its subnets `<i>` 0 and 1, the internet gateway, the NAT gateway and its address, and the two route tables with each subnet's association. |
+| `<N>-sg`, `<N>-sg-ingress-4222`, `<N>-sg-egress` | `aws:ec2/securityGroup:SecurityGroup`, `aws:ec2/securityGroupRule:SecurityGroupRule` | The task's group, without `securityGroupId`, and its two rules. |
+| `<N>-cluster` | `aws:ecs/cluster:Cluster` | Without `clusterArn`. |
+| `<N>-namespace` | `aws:servicediscovery/privateDnsNamespace:PrivateDnsNamespace` | `<N>.internal`, without the namespace inputs. |
+| `<N>-execution-role`, `<N>-execution-role-policy-0`, `<N>-execution-tailnet-oauth-read` | `aws:iam/role:Role`, `aws:iam/rolePolicyAttachment:RolePolicyAttachment`, `aws:iam/rolePolicy:RolePolicy` | Without `executionRoleArn`: the role, `AmazonECSTaskExecutionRolePolicy`, and `secretsmanager:GetSecretValue` on `tailnetClientSecretArn`, the one secret the task injects. |
+| `<N>-task-role`, `<N>-task-efs-write`, `<N>-task-ecs-exec` | `aws:iam/role:Role`, `aws:iam/rolePolicy:RolePolicy` | Without `taskRoleArn`: the role, `elasticfilesystem:ClientMount`, `ClientWrite` and `ClientRootAccess` on the service's two file systems alone, and the four `ssmmessages` channel actions ECS Exec needs. The task role's grant takes effect only on a mount that uses IAM authorization, which these volumes turn off, so EFS judges each mount as an anonymous client against the file system policy alone. The component makes no file system policy, and EFS's default policy gives an anonymous client full access, so what reaches the file systems is the NFS rules and the access points. A policy you add must still allow an anonymous client `ClientMount` and `ClientWrite` on both file systems, and `ClientRootAccess` on the tailnet-state one, whose access point runs as uid 0; a policy that requires IAM refuses the task's mounts. |
 | `<N>-efs` | `aws:efs/fileSystem:FileSystem` | JetStream's store: encrypted, `generalPurpose`, `elastic` throughput. |
 | `<N>-efs-sg` | `aws:ec2/securityGroup:SecurityGroup` | Its mount targets' group, in `vpcId`. |
 | `<N>-efs-ingress`, `<N>-nfs-egress` | `aws:ec2/securityGroupRule:SecurityGroupRule` | NFS (TCP 2049) from `securityGroupId` into that group, and out of `securityGroupId` to it. |
@@ -3470,13 +3554,15 @@ A NATS service named `<N>` registers these resources, each a child of the compon
 | `<N>-efs-ap` | `aws:efs/accessPoint:AccessPoint` | `/nats-data`, owned by uid and gid 1000 (the `nats` image's user), mode 755. |
 | `<N>-log-group` | `aws:cloudwatch/logGroup:LogGroup` | `logGroupName`, kept `logRetentionDays` days. |
 | `<N>-tsnet-efs`, `-tsnet-efs-sg`, `-tsnet-efs-ingress`, `-tsnet-nfs-egress`, `-tsnet-efs-mt-<i>`, `-tsnet-efs-ap` | as above | The sidecar's tailnet state, so its node keeps its identity across tasks: the same shape, with the access point at `/tsnet-state`, owned by root, mode 700. |
-| `<N>-task` | `aws:ecs/taskDefinition:TaskDefinition` | `family`, `cpu` and `memory` on Fargate (`awsvpc`), with the two containers below and both file systems mounted through their access points with transit encryption. |
+| `<N>-task` | `aws:ecs/taskDefinition:TaskDefinition` | `family`, `cpu` and `memory` on Fargate (`awsvpc`), with the two containers below and both file systems mounted through their access points with transit encryption, created after the policies of each role the component makes. |
 | `cloudMapServiceLogicalName` | `aws:servicediscovery/service:Service` | `cloudMapServiceName` in the namespace: an `A` record, TTL 10 s, `MULTIVALUE`. |
-| `<N>-service` | `aws:ecs/service:Service` | One task on Fargate `platformVersion`, in `subnetIds` with `securityGroupId` and no public address, registered in Cloud Map, with ECS Exec on, created after every mount target. It deploys at 0% minimum and 100% maximum, so the old task stops before the new one starts: two tasks would share the JetStream store and the tailnet node. |
+| `<N>-service` | `aws:ecs/service:Service` | One task on Fargate `platformVersion`, in `subnetIds` with `securityGroupId` and no public address, registered in Cloud Map, with ECS Exec on, created after every mount target and the NFS rules of both file systems, after the rules of the task's group when the component made it, and, on a network the component made, after the NAT gateway and both route tables with their associations. It deploys at 0% minimum and 100% maximum, so the old task stops before the new one starts: two tasks would share the JetStream store and the tailnet node. |
 | `<prefix>-route-disconnect-filter`, `-slow-consumer-filter`, `-jetstream-error-filter`, `-auth-error-filter` | `aws:cloudwatch/logMetricFilter:LogMetricFilter` | `<prefix>` is `metricFilterLogicalNamePrefix`; see below. |
 
 Each tagged child carries `baseTags` and a `service` tag: `<N>` on the JetStream file system and
-its access point, the log group, the task definition, the Cloud Map service and the ECS service;
+its access point, the log group, the task definition, the Cloud Map service, the ECS service and
+each piece the component makes in place of an input (the network, the task's group, the cluster,
+the namespace and the roles);
 `<N>-efs` on the JetStream group; `<N>-tsnet`, `<N>-tsnet-efs` and `<N>-tsnet-ap` on the
 tailnet-state file system, group and access point. The rules, mount targets and filters carry none.
 
@@ -3506,8 +3592,10 @@ matching line and 0 for a period whose lines all miss:
 | `auth-error` | `?"authentication error" ?"Subscription Violation" ?"Publish Violation"` | `AuthErrors` |
 
 Its outputs are `serviceArn` (the ECS service's ARN), `serviceName`, `efsId` (JetStream's file
-system), `logGroupName`, `taskDefinitionArn`, `metricNamespace` and `internalUrl`,
-`nats://<cloudMapServiceName>.<cloudMapNamespaceName>:4222`.
+system), `logGroupName`, `taskDefinitionArn`, `metricNamespace`, `internalUrl`,
+`nats://<cloudMapServiceName>.<cloudMapNamespaceName>:4222`, and what it runs on: `vpcId`,
+`subnetIds`, `securityGroupId`, `clusterArn`, `cloudMapNamespaceId`, `cloudMapNamespaceName`,
+`executionRoleArn` and `taskRoleArn`.
 
 ### `aws:NatsService`'s inputs
 
@@ -3515,46 +3603,59 @@ system), `logGroupName`, `taskDefinitionArn`, `metricNamespace` and `internalUrl
 | --- | --- | --- |
 | `authorization` | unset | The server's nkey authorization, an `aws:Authorization` ([NATS authorization](#nats-authorization)): `users`, `noAuthUser`, the auth service's `callout`, a `nats:AuthCallout` (`issuer`, `xkey`, `serviceUser`, each required), and `privateProjects`, refused without `callout`, beside `noAuthUser`, beside any user but `callout.serviceUser`, and when `callout.serviceUser` is granted more than the auth service's grant. With `privateProjects` the start script binds nats-server's monitoring to `127.0.0.1`, whatever port `serverArgs` open it on: the port answers `/connz`, `/subsz` and `/jsz` with no authentication, naming every client's subjects, connections and consumers, and the task's port mapping and the consumer's security group would otherwise let a peer in the VPC read them. Beside `privateProjects` the container's health check reads `127.0.0.1:8222` (`core.PrivateMonitorHost`), since busybox `wget` on the image takes `::1` for `localhost` whenever the task's loopback has IPv6, and nothing listens there; without it the check reads `localhost:8222`, as before. Unset, NATS runs with no authorization block. |
 | `configHeader` | with `authorization` | The rendered configuration's header lines, each written as a `# ` comment; `[]` for none. Required with `authorization` and refused without it, since only its start script writes a configuration. |
-| `serverArgs` | required | `nats-server`'s arguments: JetStream, its store directory, the ports. With `authorization` they follow `--config <configPath>`. |
+| `serverArgs` | JetStream on `/data`, ports 4222 and 8222 | `nats-server`'s arguments: JetStream, its store directory, the ports. With `authorization` they follow `--config <configPath>`. |
 | `configPath` | with `authorization` | Where the start script writes the configuration in the container. Required with `authorization` and refused without it. |
 | `natsImage`, `tailscaleImage` | required | The two containers' images. |
 | `tailnetHostname` | required | The sidecar's node name, `TS_HOSTNAME`. |
 | `tailnetTags` | required | The tags the node advertises, joined with `,` into `--advertise-tags`: at least one, since an auth key made from an OAuth client must advertise one. |
 | `tailnetClientSecretArn` | required | The secret holding the tailnet OAuth client secret. |
 | `tailnetEphemeral` | `false` | Whether the node's auth key is ephemeral. |
-| `region` | required | The containers' `awslogs-region`. |
-| `vpcId` | required | The VPC the file systems' groups are in. |
-| `subnetIds` | required | The task's subnets, at least one. Each file system has a mount target in each, named by its index. |
-| `securityGroupId` | required | The NATS task's group, which you build. |
-| `clusterArn`, `executionRoleArn`, `taskRoleArn` | required | The ECS cluster and the task's two roles. |
-| `cloudMapNamespaceId`, `cloudMapNamespaceName` | required | The private DNS namespace the service registers in. |
-| `cloudMapServiceName` | required | The service's name in it. |
-| `cloudMapServiceLogicalName` | required | The Cloud Map service's logical name. |
-| `family`, `cpu`, `memory`, `platformVersion` | required | The task definition's family and size, and the service's Fargate platform version. |
-| `logGroupName`, `logRetentionDays` | required | The log group. |
-| `baseTags` | required | Tags on every tagged child, beside `service`, which the component sets. |
-| `metricNamespace` | required | The namespace of the filters' metrics. |
-| `metricFilterLogicalNamePrefix` | required | What the filters' logical names start with. |
+| `region` | the provider's | The containers' `awslogs-region`. |
+| `vpcId`, `subnetIds` | the component's network | The VPC the file systems' groups are in, and the task's subnets, both or neither. Each file system has a mount target in each subnet, named by its index. |
+| `securityGroupId` | `<N>-sg` | The NATS task's group. Needs `subnetIds`. |
+| `clusterArn` | `<N>-cluster` | The ECS cluster. |
+| `executionRoleArn`, `taskRoleArn` | `<N>-execution-role`, `<N>-task-role` | The task's two roles, each named or made on its own. |
+| `permissionsBoundaryArn`, `iamPath`, `namePrefix` | none, `/`, none | What each role the component makes takes: a permissions boundary, an IAM path (starting and ending with `/`), and a prefix of its name (at most 38 characters; unset, Pulumi names the role from its logical name). Refused while both roles are named. |
+| `cloudMapNamespaceId`, `cloudMapNamespaceName` | `<N>.internal` | The DNS namespace the service registers in, both or neither. A private namespace answers only in its own VPC, so one you name needs your `vpcId` and `subnetIds` too: on a network the component makes, `internalUrl` does not resolve. A public namespace answers anywhere. |
+| `cloudMapServiceName` | `<N>` | The service's name in it. Unset, it is the component's name, which a DNS label holds to 63 characters, so a longer component name is refused; one you give may be dotted, up to 127 characters with each label at most 63, as Cloud Map takes it, and the component does not check its length or its labels. |
+| `cloudMapServiceLogicalName` | `<N>-cloudmap` | The Cloud Map service's logical name. |
+| `family`, `cpu`, `memory`, `platformVersion` | `<N>`, `512`, `1024`, `LATEST` | The task definition's family and size, and the service's Fargate platform version. |
+| `logGroupName`, `logRetentionDays` | `/ecs/<N>`, `30` | The log group. |
+| `baseTags` | `{}` | Tags on every tagged child, beside `service`, which the component sets. |
+| `metricNamespace` | `Envoy/<N>` | The namespace of the filters' metrics. |
+| `metricFilterLogicalNamePrefix` | `<N>` | What the filters' logical names start with. |
 | `waitForSteadyState` | unset | The ECS service's `waitForSteadyState`, set only when given. |
 | `adopt` | `false` | See [Moving an existing deployment onto them](#moving-an-existing-deployment-onto-them). |
 
 ### What `aws:WebhookListener` deploys
 
-A listener named `<N>` registers these resources, each a child of the component:
+A listener named `<N>` registers these resources, each a child of the component. The first rows
+are registered only when the input they stand in for is unset:
 
 | Resource | Type | What it is |
 | --- | --- | --- |
+| `<N>-vpc` and the rest of the network | `aws:ec2/*` | Without `subnetIds`, as for `aws:NatsService`. |
+| `<N>-sg`, `<N>-sg-ingress-9020`, `<N>-sg-egress` | `aws:ec2/securityGroup:SecurityGroup`, `aws:ec2/securityGroupRule:SecurityGroupRule` | The task's group, without `securityGroupId`, and its two rules. |
+| `<N>-cluster` | `aws:ecs/cluster:Cluster` | Without `clusterArn`. |
+| `<N>-namespace` | `aws:servicediscovery/privateDnsNamespace:PrivateDnsNamespace` | `<N>.internal`, without the namespace inputs. |
+| `<N>-api-token-value`, `<N>-api-token`, `<N>-api-token-version` | `random:index/randomPassword:RandomPassword`, `aws:secretsmanager/secret:Secret`, `aws:secretsmanager/secretVersion:SecretVersion` | Without the token's inputs: the token, a secret in Pulumi state, and the secret holding it. |
+| `<N>-execution-role`, `<N>-execution-role-policy-0` | `aws:iam/role:Role`, `aws:iam/rolePolicyAttachment:RolePolicyAttachment` | Without `executionRoleArn`: the role and `AmazonECSTaskExecutionRolePolicy`. |
+| `<N>-execution-github-webhook-read`, `<N>-execution-slack-signing-read` | `aws:iam/rolePolicy:RolePolicy` | On the role the component makes: `secretsmanager:GetSecretValue` on each listed webhook's secret. A role you name must already read them. |
+| `<N>-task-role`, `<N>-task-ecs-exec` | `aws:iam/role:Role`, `aws:iam/rolePolicy:RolePolicy` | Without `taskRoleArn`: the role, which may open ECS Exec's channels and do nothing else, since the listener calls no AWS API. |
+| `<N>-alarms` | `aws:sns/topic:Topic` | Without `alarmTopicArn`: the topic the alarms page and clear on, with no subscription. |
 | `<N>-log-group` | `aws:cloudwatch/logGroup:LogGroup` | `logGroupName`, kept `logRetentionDays` days. |
 | `cloudMapServiceLogicalName` | `aws:servicediscovery/service:Service` | `cloudMapServiceName` in the namespace: an `A` record, TTL 10 s, `MULTIVALUE`. |
-| `<N>-execution-api-token-read` | `aws:iam/rolePolicy:RolePolicy` | On `executionRoleName`: `secretsmanager:GetSecretValue` on `apiTokenSecretArn`. |
+| `<N>-execution-api-token-read` | `aws:iam/rolePolicy:RolePolicy` | On the execution role (`executionRoleName`, or the role the component makes): `secretsmanager:GetSecretValue` on the API token's secret. |
 | `<N>-execution-nats-nkey-seed-read` | `aws:iam/rolePolicy:RolePolicy` | The same on `seedSecretArn`, only when it is given. |
-| `<N>-task` | `aws:ecs/taskDefinition:TaskDefinition` | `family`, `cpu` and `memory` on Fargate (`awsvpc`), with the one container below, created after both policies and after `apiTokenSecretVersionId`'s resource. |
-| `<N>-service` | `aws:ecs/service:Service` | One task in `subnetIds` with `securityGroupId` and no public address, its port 9020 in `targetGroupArn`, registered in Cloud Map, with ECS Exec on, created after `natsServiceArn`'s resource. It deploys at 100% minimum and 200% maximum, so a healthy target stays in the target group; the circuit breaker rolls back a replacement that keeps failing to start, the service waits for steady state, ECS ignores load-balancer health for 120 s while a task starts, and create and update time out after 15 minutes. |
+| `<N>-task` | `aws:ecs/taskDefinition:TaskDefinition` | `family`, `cpu` and `memory` on Fargate (`awsvpc`), with the one container below, created after every policy of its roles and after the token's version. |
+| `<N>-service` | `aws:ecs/service:Service` | One task in the subnets with the task's group and no public address, registered in Cloud Map, with ECS Exec on, created after `natsServiceArn`'s resource when it is given and, on a network the component made, after the NAT gateway and both route tables with their associations. With `targetGroupArn` its port 9020 is in that target group and ECS ignores load-balancer health for 120 s while a task starts; without it the service is in no load balancer. It deploys at 100% minimum and 200% maximum, so a healthy target stays in the target group; the circuit breaker rolls back a replacement that keeps failing to start, the service waits for steady state, and create and update time out after 15 minutes. `platformVersion` is set only when given. |
 | `<N>-<filter>` | `aws:cloudwatch/logMetricFilter:LogMetricFilter` | Nine, on the log group; `envoy-infra render metric-filters` prints them. |
 | `<N>-<alarm>` | `aws:cloudwatch/metricAlarm:MetricAlarm` | Six, below. |
 
-The log group, the Cloud Map service, the task definition, the service and the alarms carry
-`baseTags` and `service: <N>`; the policies and the filters carry none.
+The log group, the Cloud Map service, the task definition, the service, the alarms and each piece
+the component makes in place of an input carry `baseTags` and `service: <N>`; the policies, the
+policy attachments, the rules, the route table associations, the token and its version, and the
+filters carry none.
 
 The container, `envoy-listener`, runs `/usr/local/bin/envoy-listener` from `image` on port 9020.
 Its health check fetches `/healthz` on the task's own address, the one the target group probes. Its
@@ -3578,12 +3679,14 @@ ECS injects its secrets from their ARNs: `ENVOY_GITHUB_WEBHOOK_SECRET` with `git
 `ENVOY_SLACK_SIGNING_SECRET` with `slack`, `ENVOY_API_TOKEN`, and `NATS_NKEY_SEED` with
 `seedSecretArn`.
 
-Each alarm pages `alarmTopicArn` on one matching line in five minutes (`Sum` over 300 s at least 1,
+Each alarm pages the alarm topic (`alarmTopicArn`, or `<N>-alarms`) on one matching line in five minutes (`Sum` over 300 s at least 1,
 missing data not breaching) and sends the OK transition there too, so the channel sees the signal
 stop: `<N>-publish-failure` (a JetStream publish that did not complete), `<N>-webhook-refused` (a
 delivery NATS can never take, answered 422), `<N>-reconnect-hooks-stalled` (a KV watch rebuild that
 has not succeeded for a minute after a NATS reconnect, so the listener's caches serve what they
-last held and `/healthz` answers 200 `degraded`), `<N>-stream-subject-dropped` (a start that
+last held and `/healthz` answers 200 `degraded`; or, in the fixed consumer naming mode, a read of
+the cutover marker that keeps failing after the rebuild, which `/healthz` names as the `cutover
+marker read` with its bucket and key), `<N>-stream-subject-dropped` (a start that
 dropped another deployment's overlapping stream subject), `<N>-durable-refused` (a start that
 refused its durable consumer, or whose NATS grant refused the durable's read, create or update)
 and `<N>-subscribe-exhausted` (a start that gave up binding its durable subscription).
@@ -3596,9 +3699,15 @@ to read, and assumes the wiring of the deployment the alarms were written for: t
 deliveries come from Dispatch's GitHub App (`legion-envoy`), whose redelivery sweep retries them,
 and that Slack retries an event three times.
 A listener fed otherwise pages the same way, with descriptions that overstate what is retried.
+CloudWatch takes an alarm description of at most 1,024 characters, so the component refuses a
+`logGroupName` that would make any of these descriptions longer, naming the alarm, before it
+registers anything (`reconnect-hooks-stalled`'s, the longest, leaves room for about a hundred).
 
-Its outputs are `serviceArn`, `serviceName`, `logGroupName`, `taskDefinitionArn` and
-`internalUrl`, `http://<cloudMapServiceName>.<cloudMapNamespaceName>:9020`.
+Its outputs are `serviceArn`, `serviceName`, `logGroupName`, `taskDefinitionArn`, `internalUrl`,
+`http://<cloudMapServiceName>.<cloudMapNamespaceName>:9020`, what it runs on (`vpcId`, `subnetIds`,
+`securityGroupId`, `clusterArn`, `cloudMapNamespaceId`, `cloudMapNamespaceName`,
+`executionRoleArn`, `taskRoleArn`), `apiTokenSecretArn`, the token's secret, yours or the one
+it made, and `alarmTopicArn`, the topic its alarms page, yours or the one it made.
 
 ### `aws:WebhookListener`'s inputs
 
@@ -3607,29 +3716,33 @@ Its outputs are `serviceArn`, `serviceName`, `logGroupName`, `taskDefinitionArn`
 | `machineId` | required | `ENVOY_MACHINE_ID`, the listener's name. It names the durable consumer `listener-<machineId>` and queue group `envoy-listener-<machineId>`; an interior ordinary space becomes a hyphen in both names, and a `.`, `*`, `>`, `/` or `\` becomes `%` and two hex digits. |
 | `natsUrls` | required | The NATS servers. May come from another resource as an output of the whole list, such as `nats.internal_url.apply(lambda url: [url])`. |
 | `image` | required | The listener image, such as `ghcr.io/cybermonklabs/legion/envoy@sha256:<digest>`. |
-| `region` | required | The container's `awslogs-region`. |
-| `apiTokenSecretArn` | required | The secret holding the listener's API token. |
-| `apiTokenSecretVersionId` | required | The token's secret version. The component only orders the task definition after it, so pass your `SecretVersion`'s `versionId` output: a literal orders nothing. |
+| `region` | the provider's | The container's `awslogs-region`. |
+| `apiTokenSecretArn` | `<N>-api-token` | The secret holding the listener's API token. Both token inputs or neither. |
+| `apiTokenSecretVersionId` | with `apiTokenSecretArn` | The token's secret version. The component only orders the task definition after it, so pass your `SecretVersion`'s `versionId` output: a literal orders nothing. |
 | `seedSecretArn` | unset | The secret holding the seed of the NATS user the listener connects as. Unset, it connects with none. |
 | `webhooks` | required | The webhooks the listener serves: `["github", "slack"]`, or `[]` for none. With `[]` the container carries no webhook's setting or secret, and the listener mounts no webhook route. This version takes no other list. |
 | `githubWebhookSecretArn`, `reviewerAppId`, `mentionTrigger` | with `github` | Required while `webhooks` lists `github`, refused while it does not. `reviewerAppId` stays required beside `verdictAppId`: an earlier listener requires `ENVOY_REVIEWER_APP_ID` whatever `ENVOY_VERDICT_APP_ID` holds, so a rollback to one needs it. |
 | `verdictAppId` | optional, with `github` | The verdict App: the listener records a `tester` or `architect` check run only from it and no `legion-verdict` run from any App, and leaves its own check suites out of the CI record. Not given, the listener reads `reviewerAppId`'s `ENVOY_REVIEWER_APP_ID` in its place. Written only when given; refused blank, refused when it is not a GitHub App id (a whole number above 0 with no leading zero), and refused while `webhooks` does not list `github`. Give Dispatch the listener's verdict App id, this input or `reviewerAppId` where this is not given (`envoy-infra:gcp:Dispatch`'s `verdictAppId`, or `DISPATCH_VERDICT_APP_ID`), so Dispatch's CI reconcile pass accepts the same App's `tester` and `architect` check runs as the listener. |
 | `slackSigningSecretArn` | with `slack` | Required while `webhooks` lists `slack`, refused while it does not. |
-| `clusterArn`, `executionRoleArn`, `taskRoleArn` | required | The ECS cluster and the task's two roles. |
-| `executionRoleName` | required | The execution role's name, which the read policies attach to. |
-| `subnetIds` | required | The task's subnets, at least one. |
-| `securityGroupId` | required | The listener task's group, which you build. |
-| `targetGroupArn` | required | Your load balancer's target group. |
-| `cloudMapNamespaceId`, `cloudMapNamespaceName`, `cloudMapServiceName`, `cloudMapServiceLogicalName` | required | As for `aws:NatsService`. |
-| `family`, `cpu`, `memory` | required | The task definition's family and size. |
-| `logGroupName`, `logRetentionDays` | required | The log group, which the filters read and the alarms' descriptions name. |
-| `listenHost` | required | `ENVOY_LISTEN_HOST`. The listener binds `127.0.0.1` when it is blank, where the target group cannot reach it. |
-| `natsReplicas` | required | `ENVOY_NATS_REPLICAS`, from 1 to 5: the deployment's replica count, which the listener creates its stream and buckets at and raises them to, at start and every 30 seconds after. Every Envoy program of the deployment carries the same value. More than 1 needs a clustered NATS; `aws:NatsService` runs one server. |
+| `clusterArn` | `<N>-cluster` | The ECS cluster. |
+| `executionRoleArn`, `executionRoleName` | `<N>-execution-role` | The execution role's ARN and name, which the read policies attach to: both or neither. |
+| `taskRoleArn` | `<N>-task-role` | The task role. |
+| `permissionsBoundaryArn`, `iamPath`, `namePrefix` | none, `/`, none | As for `aws:NatsService`. |
+| `subnetIds` | the component's network | The task's subnets. Given without `vpcId`, the VPC is the first subnet's, read through your provider. |
+| `vpcId` | the first subnet's | The VPC the component makes its group and namespace in; only with `subnetIds`. |
+| `securityGroupId` | `<N>-sg` | The listener task's group. Needs `subnetIds`. |
+| `targetGroupArn` | none | Your load balancer's target group: required while `webhooks` lists one, optional with `[]`. Needs `subnetIds` in the target group's VPC. |
+| `cloudMapNamespaceId`, `cloudMapNamespaceName`, `cloudMapServiceName`, `cloudMapServiceLogicalName` | as for `aws:NatsService` | As for `aws:NatsService`, except that a private namespace you name needs your `subnetIds` alone: the listener reads their VPC when `vpcId` is unset. |
+| `family`, `cpu`, `memory` | `<N>`, `256`, `512` | The task definition's family and size. |
+| `platformVersion` | unset | The service's Fargate platform version, set only when given. |
+| `logGroupName`, `logRetentionDays` | `/ecs/<N>`, `30` | The log group, which the filters read and the alarms' descriptions name. |
+| `listenHost` | `0.0.0.0` | `ENVOY_LISTEN_HOST`. The listener binds `127.0.0.1` when it is blank, where the target group cannot reach it, so a blank one is refused. |
+| `natsReplicas` | `1` | `ENVOY_NATS_REPLICAS`, from 1 to 5: the deployment's replica count, which the listener creates its stream and buckets at and raises them to, at start and every 30 seconds after. Every Envoy program of the deployment carries the same value. More than 1 needs a clustered NATS; `aws:NatsService` runs one server. |
 | `senderMessagesPerMinute` | unset | `ENVOY_SENDER_MESSAGES_PER_MINUTE`, from 1 to 60000: how many messages one agent session may send through the listener in a minute. Unset, there is no limit. See [The listener's sender limit](#the-listeners-sender-limit). |
 | `senderMessageBurst` | unset | `ENVOY_SENDER_MESSAGE_BURST`, at least 1 and only with `senderMessagesPerMinute`: how many of those messages one session may send at once. Unset, it equals the rate. |
-| `alarmTopicArn` | required | The SNS topic the alarms page and clear on. |
-| `baseTags`, `metricNamespace` | required | As for `aws:NatsService`. |
-| `natsServiceArn` | required | The NATS service's ARN. The component only orders its ECS service after it, so the listener rolls out after NATS, which by then holds the key the listener presents: pass the `NatsService`'s `serviceArn` output, not a literal. |
+| `alarmTopicArn` | `<N>-alarms` | The SNS topic the alarms page and clear on. |
+| `baseTags`, `metricNamespace` | `{}`, `Envoy/<N>` | As for `aws:NatsService`. |
+| `natsServiceArn` | unset | The NATS service's ARN. The component only orders its ECS service after it, so the listener rolls out after NATS, which by then holds the key the listener presents: pass the `NatsService`'s `serviceArn` output, not a literal. Unset, nothing orders the two. |
 | `adopt` | `false` | See [Moving an existing deployment onto them](#moving-an-existing-deployment-onto-them). |
 
 ### What the AWS components refuse
@@ -3648,8 +3761,10 @@ the input:
   authorization; then, as `StartScript` checks them (see
   [NATS authorization](#nats-authorization)), an `authorization` it refuses, a `serverArgs` entry
   that sets nats-server's `-c`, `-config`, `-user`, `-pass`, `-auth`, `-cluster`,
-  `-cluster_listen` or `-routes`, and a `configHeader` line holding a line break; an empty
-  `subnetIds`; an empty `tailnetTags`; a `baseTags` holding `service`.
+  `-cluster_listen` or `-routes`, and a `configHeader` line holding a line break; a `vpcId` or
+  `securityGroupId` without `subnetIds`, and `subnetIds` without `vpcId`; one namespace input
+  without the other; an empty `tailnetTags`; then the role settings below; a `baseTags` holding
+  `service`.
 - `aws:WebhookListener`: a `webhooks` not given at all (give `[]` for a listener with no webhook);
   a webhook's input missing while `webhooks` lists it (a blank `reviewerAppId` or `mentionTrigger`
   counts as missing) or given while it does not, each input checked before the list; then a
@@ -3658,9 +3773,22 @@ the input:
   empty `machineId`, one with leading or trailing whitespace, or one holding `%`, a control
   character, or whitespace other than an interior ordinary space, or one whose durable
   `listener-<machineId>` is over 255 bytes, each escape counted as three; a `listenHost` holding
-  a control character; a blank `listenHost`; a `natsReplicas` below 1 or above 5; an empty
-  `subnetIds`; a `baseTags` holding `service`.
-- Either, without an `aws` provider (see [Providers and transformations](#providers-and-transformations)).
+  a control character; a `listenHost` of whitespace alone; a `natsReplicas` below 1 or above 5; a
+  `webhooks` that lists one without `targetGroupArn`; a `vpcId` without `subnetIds`, and a
+  `securityGroupId` or `targetGroupArn` without `subnetIds`; one of the token's two inputs, of `executionRoleArn` and
+  `executionRoleName`, or of the namespace's two without the other; then the role settings below; a
+  `baseTags` holding `service`.
+- Either, of the role settings: `permissionsBoundaryArn`, `iamPath` or `namePrefix` given while both
+  roles are named, so no role would take it; an `iamPath` that does not start and end with `/` or
+  is over 512 characters; a `namePrefix` over 38 characters or holding a character a role name does
+  not take; and, without a `namePrefix`, a component name too long for the roles the component
+  makes, since Pulumi names each of those from the logical name and 8 more characters and a role
+  name takes 64: 41 characters with an execution role, 46 with the task role alone.
+- Either, of the Cloud Map names it derives from the component's name: a component name over the 63
+  characters a DNS label takes, when `cloudMapServiceName` is unset (the service's name) or no
+  namespace is named (the first label of `<N>.internal`). `namePrefix` shortens neither.
+- Either, without an `aws` provider, and the listener, without a `random` provider while it makes
+  its API token (see [Providers and transformations](#providers-and-transformations)).
 
 `natsUrls` may come from another resource, so the listener checks it when the container's
 definitions are computed, at preview unless it is not known until the update: it refuses an empty
@@ -3672,7 +3800,8 @@ so no child is registered with it.
 ### Inputs that take an output
 
 The inputs a program takes from its other resources are Pulumi inputs: the IDs, ARNs and names of
-your resources, the optional secret ARNs, `natsUrls`, and each element of `subnetIds`. Every other
+your resources, `permissionsBoundaryArn`, the optional secret ARNs, `natsUrls`, and each element of
+`subnetIds`. Every other
 input takes a value the program knows when it runs, and the plugin refuses another resource's
 output there, naming the input, before the component registers anything. The schema marks those
 inputs `plain`, but only partly: pulumi-go-provider's inference marks a list's or a map's elements
@@ -3695,21 +3824,39 @@ copying input "subnetIds": expected destination type to implement pulumi.Input o
 
 Pass a list with one entry per subnet, each entry a subnet's ID or its output.
 
-### Secrets stay yours
+### Secrets
 
-The components take each secret as the ARN of a Secrets Manager secret you declare: the
-listener's API token, the NATS user's seed, the webhook secrets and the tailnet OAuth client. They
-create no secret and no random value, and no secret's value passes through their inputs or Pulumi
-state: ECS injects each into its container from the ARN. The listener's policies let its execution
-role read the token and, with `seedSecretArn`, the seed. The execution roles must already be able to
-read the others: the tailnet OAuth client and the GitHub and Slack secrets.
+The components take each secret you hold as the ARN of a Secrets Manager secret you declare: the
+NATS user's seed, the webhook secrets and the tailnet OAuth client, and the listener's API token
+when you give it. No such value passes through their inputs: ECS injects each into its container
+from the ARN. The one value a component makes is the listener's API token, when you give none: a
+random token in Pulumi state, as a secret, and in the secret `<N>-api-token`, whose ARN the
+`apiTokenSecretArn` output names, so a client of the listener reads it from there.
 
-### Every deployment value is an input
+An execution role the component makes reads exactly the secrets its task injects: its policy names
+each ARN you give, as given. So give each secret's full ARN, with the six characters Secrets Manager
+adds after its name (`…:secret:example/envoy/tailnet-oauth-AbCdEf`). A partial ARN matches no secret,
+and the task does not start. An execution role you name gets the listener's policies on the token
+and, with `seedSecretArn`, the seed; it must already be able to read the others: the tailnet OAuth
+client and the GitHub and Slack secrets.
+
+A made execution role is allowed `secretsmanager:GetSecretValue` on those ARNs and no KMS action.
+That is enough for a secret under the AWS-managed `aws/secretsmanager` key, Secrets Manager's
+default. A secret under a customer-managed key also needs `kms:Decrypt` on that key, which nothing
+in these components' inputs grants, and without it ECS cannot inject the secret and the task does
+not start. Give it in the key's policy, or name an `executionRoleArn` that can decrypt. With
+`permissionsBoundaryArn` set, the boundary must allow `kms:Decrypt` too, since a boundary limits
+what a key policy grants the role. A secret in another account needs the secret's resource policy
+to grant the role as well, and the key's account must grant it the key: a grant on the key works
+for the role the component makes, whose ARN is the `executionRoleArn` output, and an identity policy
+needs a role you name.
+
+### Names
 
 The components hold no deployment's names. Each child's logical name comes from the component's
 name, the Cloud Map services' from `cloudMapServiceLogicalName` and the NATS filters' from
 `metricFilterLogicalNamePrefix`; physical names, tags, metric namespaces and the configuration's
-header lines are inputs. What Envoy fixes stays fixed in the component: the ports, the containers'
+header lines are inputs, each derived from the component's name when it is unset. What Envoy fixes stays fixed in the component: the ports, the containers'
 names, commands and health checks, the volumes and mount paths, the sidecar's script, the filters'
 patterns and the alarms' shape and text.
 
@@ -3723,17 +3870,34 @@ deployment's task definitions preview as `same` once it moves onto them.
 
 Each component creates its resources with the `aws` provider you pass it in its `providers`
 option, at the version and with the configuration you give it, and never falls back to a default
-provider of the plugin's own SDK version. Without one, it fails before it registers anything:
+provider of the plugin's own SDK version. A listener that makes its API token also needs a `random`
+provider there, for the token's `RandomPassword`. Without the provider it needs, a component fails
+before it registers anything:
 
 ```text
 envoy-infra:aws:NatsService needs a "aws" provider in its providers option
 ```
 
 A component's children are registered by the plugin, not by your program. `protect` on the
-component reaches each of them, since a child inherits it, and so does a resource transform
-(`transforms`, or `register_resource_transform` in Python). A stack transformation registered with
-the legacy API (`transformations`, `register_stack_transformation`) runs only on your program's
-own resources, so write an option meant for a child as a transform or on the component.
+component reaches each of them, since a child inherits it, and so does a resource transform:
+`transforms` in the component's options, or one your program registers with
+`register_resource_transform` in Python (`ctx.RegisterResourceTransform` in Go). A stack
+transformation registered with the legacy API (`transformations`, `register_stack_transformation`)
+runs only on your program's own resources, so write an option meant for a child, such as
+`retainOnDelete` before a hand-over, with `transforms` or `register_resource_transform`, or on the
+component. A role's permissions boundary and path need no transform: `permissionsBoundaryArn` and
+`iamPath` set them on every role the component makes.
+
+#### Reads through your provider
+
+A component reads through the `aws` provider you pass, at every preview and update, only what an
+unset input needs: the provider's region (`aws:index/getRegion`, no AWS call) without `region`;
+the Availability Zones (`ec2:DescribeAvailabilityZones`) when it makes its network; a named VPC's
+CIDR (`ec2:DescribeVpcs`) when it makes a security group in it; and, for the listener given
+`subnetIds` without `vpcId`, the first subnet's VPC (`ec2:DescribeSubnets`), which its `vpcId`
+output needs, so that listener reads it on every preview. A read-only preview role must be allowed
+these calls. A subnet that another resource's output gives, unknown at a preview, leaves the VPC
+unknown rather than failing.
 
 ### Moving an existing deployment onto them
 
@@ -3745,6 +3909,8 @@ creating the other. The move changes nothing in AWS only when:
   `cloudMapServiceLogicalName` and `metricFilterLogicalNamePrefix`, reproduce the existing names;
 - `subnetIds` lists the subnets in their existing order, since subnet `<i>`'s mount targets are
   `<N>-efs-mt-<i>` and `<N>-tsnet-efs-mt-<i>`;
+- every piece the deployment runs on is named: an input left out makes a new piece (a network, a
+  group, a cluster, a role, a namespace, a token or a topic), which the preview shows as a create;
 - every input reproduces the existing resources, the container definitions byte for byte;
 - the `aws` provider you pass is configured exactly as the one that manages them now. Moving a
   resource from the default provider to an explicit one is decided by the explicit provider's diff
@@ -3773,9 +3939,71 @@ update can delete it from state.
 
 ### Python example
 
-A program running both components, with its own API token. The `example-*` values and the
-`*.internal.example` hosts stand for your own; each string standing for one of your network's,
-cluster's, roles' or load balancer's resources would be that resource's output:
+Two programs: one that names nothing it need not, and one that names every piece. The `example-*`
+values and the `*.internal.example` hosts stand for your own.
+
+#### The defaults
+
+The NATS service makes its network, group, cluster, roles and namespace; the listener, serving no
+webhook, takes the NATS service's network, cluster and namespace from its outputs and makes its own
+group, roles, API token and alarm topic:
+
+```python
+import pulumi
+import pulumi_aws as aws
+import pulumi_random as random
+import sjawhar_envoy_infra as envoy_infra
+
+region = pulumi.Config("aws").require("region")
+
+# Configure this provider as your default aws provider is configured. The listener makes its API
+# token with the random provider.
+aws_provider = aws.Provider("envoy-aws", region=region)
+random_provider = random.Provider("envoy-random")
+components = pulumi.ResourceOptions(providers=[aws_provider, random_provider])
+
+nats = envoy_infra.aws.NatsService(
+    "example-nats",
+    nats_image="example.registry/nats@sha256:<digest>",
+    tailscale_image="example.registry/tailscale@sha256:<digest>",
+    tailnet_hostname="example-bus",
+    tailnet_tags=["tag:example-bus"],
+    # A secret's full ARN, with the six characters Secrets Manager adds: a role the component makes
+    # may read exactly the ARN it is given, and a partial ARN matches no secret.
+    tailnet_client_secret_arn=f"arn:aws:secretsmanager:{region}:000000000000:secret:example/envoy/tailnet-oauth-AbCdEf",
+    opts=components,
+)
+
+listener = envoy_infra.aws.WebhookListener(
+    "example-listener",
+    machine_id="example-fargate",
+    nats_urls=nats.internal_url.apply(lambda url: [url]),
+    image="example.registry/envoy@sha256:<digest>",
+    webhooks=[],
+    vpc_id=nats.vpc_id,
+    subnet_ids=[nats.subnet_ids[0], nats.subnet_ids[1]],
+    cluster_arn=nats.cluster_arn,
+    cloud_map_namespace_id=nats.cloud_map_namespace_id,
+    cloud_map_namespace_name=nats.cloud_map_namespace_name,
+    nats_service_arn=nats.service_arn,
+    opts=components,
+)
+
+pulumi.export("natsUrl", nats.internal_url)
+pulumi.export("listenerUrl", listener.internal_url)
+pulumi.export("apiTokenSecretArn", listener.api_token_secret_arn)
+```
+
+`subnet_ids` takes one entry per subnet, as [Inputs that take an output](#inputs-that-take-an-output)
+says, so the listener names the NATS service's two private subnets one by one. Its outputs are
+`natsUrl: "nats://example-nats.example-nats.internal:4222"` and
+`listenerUrl: "http://example-listener.example-nats.internal:9020"`.
+
+#### Every piece named
+
+A program running both components on its own network, cluster, roles and namespace, with its own
+API token; each string standing for one of your network's, cluster's, roles' or load balancer's
+resources would be that resource's output:
 
 ```python
 import pulumi
@@ -4105,9 +4333,9 @@ message is. The listener's own two settings are on the documentation site's
 
 Two optional inputs prepare a deployment for a replacement under the writer hold, which refuses
 every NATS client but the operator's. `gcp:ClusteredNatsHub` takes them under `listener` or
-`tailnet.listener`, and `gcp:Dispatch` takes them as its own inputs. The components that take
-them render something only where an input is set, so a deployment that sets neither renders
-exactly what it rendered before.
+`tailnet.listener`, and `gcp:Dispatch` takes them as its own inputs. With neither set, creators use
+fixed consumer names, each Deployment keeps its default update strategy, and the provider waits
+for each Deployment.
 
 `consumerNames` is how each consumer creator names the JetStream consumers it creates: `fixed`,
 one name for each consumer, or `fresh`, a new physical name at each creation behind a selection
@@ -4118,7 +4346,10 @@ creates no consumer and gets nothing. Unset, the component renders nothing, and 
 before the setting existed reads no such variable and runs as it always did. The component refuses
 any other value before it registers anything, with an error that names the input and quotes the
 value, as `tailnet.listener.consumerNames "Fresh" must be "fixed" or "fresh"
-(ENVOY_CONSUMER_NAMES); leave it unset for fixed`. Case and surrounding whitespace count.
+(ENVOY_CONSUMER_NAMES); leave it unset for fixed`. Case and surrounding whitespace count. With
+`fresh` the listener's durable is a fresh name, `listener-<machineId>~` and 22 characters, so the
+component holds the listener's `machineId` to that name within NATS's 255 bytes: a plain id fits
+up to 223 bytes rather than 246, and the listener's start refuses the same id, naming the mode.
 
 `replaceUnderHold`, `false` by default, is the update rule of each creator's Deployment for that
 replacement. Under the hold a new pod cannot connect to NATS, so it does not become ready: the hub
@@ -4133,13 +4364,13 @@ beside a new pod that never becomes ready. With `true`:
 
 The creators are the hub's listener, `<n>-listener`, and Dispatch's app, `<hostname>`, and
 listener, `<hostname>-listener`. The pod template does not change, so the rule by itself rolls no
-pod. Dispatch's front door keeps the strategy its replica count gives it. With `false` every
-Deployment renders exactly as before: the hub's listener rolls with `maxSurge: 1` and
-`maxUnavailable: 0`, and each Dispatch Deployment is recreated at one replica and rolls with those
-bounds above one. Each of those rolling strategies writes its bounds itself, so the component's
-field manager owns `rollingUpdate`, and server-side apply removes it when `true` stops rendering
-it. Set `replaceUnderHold` back to `false` once the hold is released: under Recreate every later
-release stops every pod before its replacement serves.
+pod. Dispatch's front door keeps the strategy its replica count gives it. With `false`, each
+Deployment uses its default strategy, and the provider waits for it: the hub's listener rolls
+with `maxSurge: 1` and `maxUnavailable: 0`, and each Dispatch Deployment is recreated at one
+replica and rolls with those bounds above one. Each of those rolling strategies writes its bounds
+itself, so the component's field manager owns `rollingUpdate`, and server-side apply removes it
+when `true` stops rendering it. Set `replaceUnderHold` back to `false` once the hold is released:
+under Recreate every later release stops every pod before its replacement serves.
 
 ## NATS seeds
 
@@ -4958,8 +5189,9 @@ No grant can refuse that caller there, so the route refuses a topic under `notif
 or `notifications.github.` on every listener: it answers `400` naming the lane and publishes
 nothing. No grant reads an envelope's `source` either, and a session shows a message under source
 `dispatch` or `github` as that publisher's own, so the listener's routes refuse those sources on
-every topic: `/v1/messages/publish` answers `400` naming `source`, but for Dispatch's delivery of
-a post (`dispatch_post`) from Dispatch's own principal; `/v1/messages/send` answers `400` naming
+every topic: `/v1/messages/publish` answers `400` naming `source`, but for two publishes under
+source `dispatch` from Dispatch's own principal, its delivery of a post (`dispatch_post`) and a
+role publish that asks for a keep time (`keep_for`); `/v1/messages/send` answers `400` naming
 `source` for `github` and takes `dispatch` from the principal `ENVOY_DISPATCH_PRINCIPAL` names
 alone, answering every other caller `403` naming `source`. A Dispatch whose own listener names no
 `ENVOY_DISPATCH_PRINCIPAL`, or that presents no identity of its own (`ENVOY_ACCOUNT_TOKEN_FILE` or
@@ -4990,8 +5222,9 @@ to.
 
 After those entries, and in `ListenerPermissions`, `ListenerHostPermissions` and
 `WebhookListenerHostPermissions` alone, come the
-calls of the session consumers, one durable pull consumer per session named `s-<session id>`
-(`bus.SessionConsumers`), on any consumer of the stream: `$JS.API.CONSUMER.CREATE` (with and
+calls of the session consumers, one durable pull consumer per session named `s-<session id>` in the
+default fixed naming mode and `session~<random>` in the fresh one (`bus.SessionConsumers`), on any
+consumer of the stream: `$JS.API.CONSUMER.CREATE` (with and
 without a filter subject in its subject), `INFO`, `DELETE` and `MSG.NEXT` on
 `ENVOY_NOTIFICATIONS.*`, the acknowledgements `$JS.ACK.ENVOY_NOTIFICATIONS.*.>`, and the stream's
 consumer list `$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS`, which a listener that starts relaying
@@ -5021,6 +5254,23 @@ create or update of the bucket's stream and no publish to its keys, so the serve
 listener every write of a value. The bucket is not one of the listener's buckets above, so
 `HostPermissions`, `DispatchPermissions` and `SessionPermissions` hold nothing of it: a session
 reads its value from the relay frame its listener publishes, never from the bucket.
+
+Last in those three sets come the session consumers' selection bucket's calls,
+`envoy_session_consumers`, which a listener in the fresh consumer naming mode
+(`ENVOY_CONSUMER_NAMES=fresh`) keeps each session's current consumer name in, and which a listener
+in the default fixed mode reads at its start and on every new connection, making no consumer call
+on that connection until the read says the cutover has not converted the bucket: the leader read
+of a key's last message, `$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers`, and the writes to
+`$KV.envoy_session_consumers.>` (`natsgrant.KVRecordStore`), the two calls the selection store
+makes. They hold no create or update of the bucket's stream, so no listener makes the bucket, or
+makes it again empty after a loss: the operator's create-bucket does, and every session-consumer
+call of the fresh mode refuses until it has. `HostPermissions` holds
+none of them, and a host's listener (`ENVOY_LISTENER_ROLE=host`, which `host:Listener` renders under `hostUser: true`)
+reads no marker at all: it runs fixed names for good. `HostPermissions` is retiring, no
+production connection holds it, and the cutover's window requires that no host listener runs at
+or after it, so a host listener never meets a converted bucket and its durable is never
+converted. A read it may not make would only have the server log a permissions violation at each
+start and connect. The listener refuses `ENVOY_CONSUMER_NAMES=fresh` beside that role.
 
 `SessionPermissions()` is what any agent session needs, with `*` for the session id. It publishes
 to `_INBOX.>`, for the replies to a session consumer's
@@ -5244,6 +5494,16 @@ What the lists do not hold back:
   takeover subjects wherever a client subscribes them: the cycle refusal above holds only for the
   notification stream's own consumers. No row creates such a consumer: this one is read from the
   server's rule above.
+- Its selection bucket calls are `ListenerPermissions`' leader read
+  (`$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers`) and, in place of its write of every key, the
+  writes of a session's record and of its own durable's: `$KV.envoy_session_consumers.*` (a session
+  id is one token) and `$KV.envoy_session_consumers.durable.listener-<machine id>`. So it writes
+  every session's selection record, which names the consumer a session's messages come from in the
+  fresh naming mode: no reach past the consumer calls above, which already create, update and
+  delete any session's consumer. It writes neither the bucket's sentinel (`envoy.bucket`), where a
+  cutover marker it wrote would stop every fixed-mode listener at its next connect, nor another
+  listener's durable record; ending the bucket's replay mode, which rewrites the sentinel, is the
+  shared listeners' sweeps' (`natsgrant/edge_selection_test.go` holds both on a real server).
 
 Its read is the whole bus until subjects and keys name their project, and its writes through the
 consumer calls are as wide until something other than the edge creates its consumers. The auth
@@ -5941,11 +6201,27 @@ go test ./...                                   # unit tests
 go test -count=1 -run '<name>' ./gcp/           # one test
 go test -count=1 -timeout 30m -tags natslive ./core/ ./seed/ ./gcp/
 go test -count=1 -tags pulumilive -v -timeout 15m ./host/
+scripts/quoted-path-control.sh                  # the quoted gcp fixtures' head-only proof
 ```
 
 The unit tests need no Pulumi CLI and no Docker. The `gcp` ones run the rendered shell scripts
 under `/bin/sh` (`ENVOY_TEST_SHELL=bash` runs them under bash) and need `curl`, `jq`, `openssl`,
 `blkid`, `mkfs.ext4` and GNU `cmp` on the machine; without one they fail, they do not skip.
+
+`scripts/quoted-path-control.sh` checks shell-word quoting in `gcp/data_disk_test.go` and `gcp/tailnet_service_test.go`.
+It uses three TMPDIR paths: one with a space, one with a single quote, and one with a question mark.
+The script compiles `./gcp` once under `-race` (`go test -c -race`), then runs the three forcing samples in parallel through `go tool test2json` from `gcp/`.
+Each path has one head sample that runs the same 12 named tests one after another, with GOTMPDIR unset.
+Each test runs in its own process with `-test.run` anchored to its name, `-test.timeout=90s`, `-test.count=1` and `-test.v`.
+The 90 s is set from envoy-infra-build CI run `47579106172`, where the 12 named tests took 8.62 s combined and 2.29 s at most.
+The shell helpers reserve the last 30 s of each process's deadline to report failures, so each test has its own work cutoff about 60 s after its process starts.
+Every named test must pass exactly once; skips, missing or duplicate results, unrelated tests and package failures fail the script.
+The script copies `scripts/quoted-path-control.jq` into its record before the samples start and uses that frozen reader on each test's native event stream alone, with a one-element test list.
+Each forcing must pass all 12 runs, for 36 passing runs in total.
+The script needs `go`, `jq` and `sha256sum`.
+Its record keeps each test's native events, command, stderr, exit status and reading under `samples/<forcing>-head/<test>.{jsonl,command,stderr,exit,reading}`.
+The record also holds `expected.tsv` (every forcing and test must pass), `statuses.tsv` (each run's status and verdict), `reader.jq` (the frozen reader), `frozen.sha256`, `build.stdout`, `build.stderr`, `seconds` (measured wall time) and `verdict`.
+The script checks the source and frozen hashes after the last run.
 
 The `natslive` tests run a real nats-server: those of `core` and `seed` from the published NATS
 images, on Docker, and those of `gcp` from helm and the NATS tools they `go install` first, which
@@ -5955,8 +6231,9 @@ The `pulumilive` tests need the `pulumi` CLI, `ENVOY_SMOKE_HELD_PORT_IMAGE` and
 `ENVOY_INFRA_DOCKER_PLUGIN`; without them a test fails and prints the commands that build both.
 Keep `-count=1`: the test cache cannot see a rebuilt image behind a fixed tag.
 
-CI runs the unit and `natslive` tests in `.github/workflows/ci-job-envoy-infra-go.yaml` at the
-repository root, and the `pulumilive` tests in the `envoy-smoke` job (`ci-job-envoy-smoke.yaml`).
+CI runs the unit and `natslive` tests and that proof in
+`.github/workflows/ci-job-envoy-infra-go.yaml` at the repository root, and the `pulumilive` tests
+in the `envoy-smoke` job (`ci-job-envoy-smoke.yaml`).
 
 A plugin release is cut by a commit that changes a file in a package directory that
 `go list -deps ./cmd/...` reaches, Envoy's own packages included, or another input of the build

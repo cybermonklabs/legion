@@ -1,5 +1,5 @@
 
-with q as (select
+with q as not materialized (select
          case when $12 = '' then websearch_to_tsquery('english', $1)
               when $13 = '' then websearch_to_tsquery('english', $12)
               else websearch_to_tsquery('english', $12) && websearch_to_tsquery('english', $13)

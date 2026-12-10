@@ -259,9 +259,12 @@ var vectorSetReaders = map[string]map[string]string{
 // set of the new store at 1,024 dimensions each reads embedding_set_rows alone and holds every
 // one of those reads to the set on its own - the set's id as a literal and the set's identity in
 // that read's predicate, and that read ordered by the set's own vector expression at its size -
-// and names no embeddings and no model column. The coverage route's statement of the embeddings
-// store's set is held to main's by embedqueue's TestMainCoverageStatementGolden; a set of the new
-// store has a statement of its own there (setCoverageStatement, on the census above).
+// and names no embeddings and no model column; a form that is no statement for the embeddings
+// store's set (a set of kinds whose meaning statement of the present would read no arm,
+// searchMeaningUnindexedKinds) is none for the new store's either. The coverage route's statement
+// of the embeddings store's set is held to main's by embedqueue's TestMainCoverageStatementGolden;
+// a set of the new store has a statement of its own there (setCoverageStatement, on the census
+// above).
 func TestEveryMeaningReaderReadsTheSetItNames(t *testing.T) {
 	t.Parallel()
 	sources := moduleSources(t)
@@ -373,12 +376,21 @@ func TestEveryMeaningReaderReadsTheSetItNames(t *testing.T) {
 			t.Errorf("%s has no form rendered for %s", name, next)
 			continue
 		}
-		text := sqlWhitespace.ReplaceAllString(strings.ToLower(rendered.text), " ")
 		fault := func(what string, args ...any) {
 			t.Helper()
 			t.Errorf("%s (%s, %s) rendered for %s "+what+":\n%s",
 				append(append([]any{name, rendered.set, rendered.form, next}, args...), rendered.text)...)
 		}
+		// A set of kinds whose statement of the present reads no meaning arm has no meaning text
+		// over any set (searchMeaningUnindexedKinds, searchStatements.build): the embeddings
+		// store's form is empty, and so must the new store's be.
+		if mains[name].text == "" {
+			if rendered.text != "" {
+				fault("is a statement, where the embeddings store's form of this set of kinds is none")
+			}
+			continue
+		}
+		text := sqlWhitespace.ReplaceAllString(strings.ToLower(rendered.text), " ")
 		// Each read of the set's store is held to the set on its own: the arm it stands in names
 		// the set's id, the hash of its rows and the set's identity in its own predicate, and
 		// orders by the vector cast to the set's size in its own select list, which stands

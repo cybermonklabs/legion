@@ -118,6 +118,7 @@ jobs:
           DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@${{ steps.service-address.outputs.address }}:5432/postgres?sslmode=disable
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: dispatch-memory
           changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-memory
@@ -169,6 +170,7 @@ jobs:
       - name: Memory tests of the CI store
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: dispatch-memory
           changes: ${{ inputs.ci-ok-changes }}
           unit: cistore

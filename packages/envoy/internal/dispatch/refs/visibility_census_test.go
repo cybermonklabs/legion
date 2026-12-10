@@ -213,10 +213,12 @@ var readsWithoutAViewer = map[string]string{
 		"an issue's own priority or its parent moves, each of which takes its priority from that issue in whatever project " +
 		"it is in - and a set that skipped an issue its writer may not see would leave that issue's resolved priority, to " +
 		"every reader that keeps one from its events, as it was before the write; it names none of them to the writer",
-	"IssueRepository":     noNode,
-	"ItemBlockAt":         nodeDetail,
-	"ItemsMarkedWindows":  serverWork + " - the block-index tick's window arm lists the items a vector set is owed the windows of",
-	"ItemsOwedWindows":    serverWork,
+	"IssueRepository":    noNode,
+	"ItemBlockAt":        nodeDetail,
+	"ItemsMarkedWindows": serverWork + " - the block-index tick's window arm lists the items a vector set is owed the windows of",
+	"ItemsOwedWindows":   serverWork,
+	"KeepUnchangedVersion": nodeDetail + " - the last change of a block of a document whose block index is owed, which its caller " +
+		"read through OwedBlockNode, read off the index's row of that block",
 	"ListOwed":            serverWork,
 	"ListOwedAfter":       serverWork + " - the forms drain walks its queue by a keyset cursor, a batch a pass",
 	"MarkSetWindowOwners": serverWork + " - the backfill of a new vector set marks every owner the window arm would take for it",
@@ -229,6 +231,8 @@ var readsWithoutAViewer = map[string]string{
 		"(TargetNames for GET /api/v1/reference-targets, Node for GET /api/v1/references), the text of the block at the top level of the " +
 		"same document that holds it, and the caller answers only that block's own text with its containers' prefix taken off, which its " +
 		"lines already carry, and nothing of any other node",
+	"OwedDocuments": noNode + " - which of the documents its caller names by ref_key owe their block index; the caller reads " +
+		"a block of each only through OwedBlockNode, which binds the document's and the block's predicates",
 	"OwedItemBlocks": serverWork,
 	"OwedQueue.Count": serverWork + " - each pass of the forms drain counts what its queue still owes, for its log line and " +
 		"to end the bootstrap queue's drain, and the count names no node",
@@ -256,6 +260,8 @@ var readsWithoutAViewer = map[string]string{
 	"StaleLensesOn": serverWork + " - a document's removal reads the stale lenses on the removed document to take each " +
 		"gone with all that stands beneath it, those its caller may not see included",
 	"StillOwed": serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",
+	"VersionTexts.BlockText": nodeDetail + " - the text, at the owed version, of a block of a document whose block index is owed, " +
+		"which its caller read through OwedBlockNode, cut from that version's stored markdown",
 }
 
 // SeedStoreThroughItsWriters writes the people and agents a running deployment's store holds, as
@@ -533,6 +539,15 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			})
 		}
 	})
+	// A document whose block index is owed reads its block's node with the document's predicate and
+	// the block's (OwedBlockNode); a block of a document that owes nothing reads no row, and the
+	// statement is the one Postgres was asked either way.
+	family("OwedBlockNode", func(recorder *recordingQueryer, record recordCall) {
+		record("OwedBlockNode", "OwedBlockNode of a block of CORE-1/spec", func() error {
+			_, _, err := OwedBlockNode(ctx, recorder, who, "CORE-1/spec#no-such-block")
+			return err
+		})
+	})
 	family("BlockLinks", func(recorder *recordingQueryer, record recordCall) {
 		record("BlockLinks", "BlockLinks within the linked document", func() error {
 			links, err := BlockLinks(ctx, recorder, who, linked, linked)
@@ -712,7 +727,7 @@ func seedBlockLink(t *testing.T, ctx context.Context, database *store.Store) str
 var writerSigned = []string{"PreventionRetractions"}
 
 // storeReads is every exported function of this package that reads the store, read out of the
-// package's own source rather than kept as a list: one that takes the Queryer it reads on, or
+// package's own source rather than kept as a list: one that takes the store.Queryer it reads on, or
 // the *pgx.Batch it queues its statement in. viewing is those that take a model.Actor beside it,
 // or a *model.Actor where nil is no person (ResolvePrefixes), the reads of the graph for a
 // viewer, and without is the rest, a read of writerSigned among them. A method is named by its
@@ -742,7 +757,7 @@ func storeReads(t *testing.T) (viewing, without []string) {
 				switch types.ExprString(parameter.Type) {
 				case "model.Actor", "*model.Actor":
 					viewer = true
-				case "Queryer", "graphstore.Queryer", "*pgx.Batch":
+				case "store.Queryer", "*pgx.Batch":
 					queries = true
 				}
 			}
@@ -768,9 +783,9 @@ func storeReads(t *testing.T) (viewing, without []string) {
 	return viewing, without
 }
 
-// recordingQueryer is the Queryer a read runs on while this test reads the statements it issues.
+// recordingQueryer lets this test inspect the statements a read issues.
 type recordingQueryer struct {
-	inner      Queryer
+	inner      store.Queryer
 	statements []string
 }
 

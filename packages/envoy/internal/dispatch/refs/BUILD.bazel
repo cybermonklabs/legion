@@ -44,6 +44,7 @@ go_library(
         "target_texts.go",
         "text_versions.go",
         "typed_facts.go",
+        "version_texts.go",
         "visibility.go",
         "window_sets.go",
     ],
@@ -60,6 +61,7 @@ go_library(
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@org_golang_x_sync//singleflight",
     ],
 )
 
@@ -132,6 +134,7 @@ go_test(
         "store_arm_kinds_test.go",
         "target_of_test.go",
         "text_versions_test.go",
+        "version_texts_test.go",
         "visibility_census_author_test.go",
         "visibility_census_seed_test.go",
         "visibility_census_test.go",
