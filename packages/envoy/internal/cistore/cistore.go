@@ -203,6 +203,16 @@ type State struct {
 	// settlement does not lose it to this build's writes. This build sets none;
 	// each change that re-arms the head clears it, even if the snapshot returns.
 	SettledHash string `json:"settled_hash,omitempty"`
+	// PublishedDigest is the digest of the last settlement the summary loop published for this
+	// head (settlementDigest): its content, less the fields that tell one settlement of the head
+	// from another. The loop publishes no settlement whose digest it is, and marks the head settled
+	// in its place (publish). No change of the record clears it, a re-arm (rearm) included, since a
+	// re-armed head can settle again in the content it last settled in; SettledHash cannot serve,
+	// as every re-arm clears it, a listener of the release before's too, and it keeps a snapshot
+	// rather than a settlement's content. A listener or a Dispatch of an earlier release drops the
+	// field at its next write of the record, so such a record reads as one with none, and the head's
+	// next settlement is published whatever its content. Hash leaves it out.
+	PublishedDigest string `json:"published_digest,omitempty"`
 	// Overflowed says the listener never settles this head again, because the head is past what it
 	// can publish: a check run or check suite was refused because it would take the record past
 	// maxRecordBytes or the record's settlement past maxSettlementBytes even with no commit status
@@ -286,12 +296,12 @@ const handoverGrace = 5 * time.Minute
 
 // legacyBacklog reports whether r is a head-gated listener's leftover: it has no schema and its
 // last event is at least debounce plus handoverGrace before now. A record without a schema settles
-// only in [debounce, debounce+handoverGrace) after its last event; past that it never settles, and
-// it stays settled_emitted false with no schema until the bucket's seven-day TTL expires it, which
-// is expected. An observation that changes the record stamps it, and the commit then settles as any
-// other; a stamped record is never held back, so a settlement pending across a restart still
-// publishes. Seven days after the last head-gated listener stops, no record without a schema
-// remains.
+// only in [its quiet (quietFor), debounce+handoverGrace) after its last event; past that it never
+// settles, and it stays settled_emitted false with no schema until the bucket's seven-day TTL
+// expires it, which is expected. An observation that changes the record stamps it, and the commit
+// then settles as any other; a stamped record is never held back, so a settlement pending across a
+// restart still publishes. Seven days after the last head-gated listener stops, no record without
+// a schema remains.
 //
 // A record without a schema whose last_event_at is ahead of this listener's clock publishes once
 // wall time reaches its band. Raising ENVOY_CI_DEBOUNCE moves the band's far edge with it, so a
@@ -301,13 +311,15 @@ func legacyBacklog(r cachedRecord, now int64, debounce time.Duration) bool {
 }
 
 // due reports whether r is waiting to settle at now: unsettled, not given up at now
-// (verifyStopped), ready (settlementReady), quiet for debounce since its last event, and not a
-// head-gated listener's leftover (legacyBacklog).
+// (verifyStopped), ready (settlementReady), not waiting for its repository's aggregate check
+// (gateAggregateWaiting), quiet since its last event for its quiet (quietFor: the debounce, or
+// noAggregateQuiet), and not a head-gated listener's leftover (legacyBacklog).
 func due(r cachedRecord, now int64, debounce time.Duration) bool {
 	return !r.SettledEmitted &&
 		!verifyStopped(r, now) &&
 		r.ready &&
-		now-r.LastEventAt >= debounce.Milliseconds() &&
+		r.gate != gateAggregateWaiting &&
+		now-r.LastEventAt >= quietFor(r, debounce).Milliseconds() &&
 		!legacyBacklog(r, now, debounce)
 }
 
@@ -477,6 +489,10 @@ type Store struct {
 	// before it publishes the head's settlement (WithVerify, verify.go). Off, it publishes as
 	// soon as it holds the claim, as every listener before ENVOY_CI_VERIFY did.
 	verify bool
+	// aggregate is the aggregate check of each repository that names one (WithAggregateChecks),
+	// which each row's gate is read from (rowOf, gateOf), and nil in a store opened without them,
+	// whose records settle on the debounce alone.
+	aggregate *AggregateChecks
 	// summaryObserver observes the natural summary passes when explicitly configured for a test.
 	summaryObserver SummaryObserver
 	// ttl is the expiry the store opened the bucket with (WithTTL): a verify wait whose head's last
@@ -509,6 +525,7 @@ type openOpts struct {
 	ttl             time.Duration
 	clock           clock.Clock
 	verify          bool
+	aggregate       *AggregateChecks
 	summaryObserver SummaryObserver
 }
 
@@ -554,6 +571,16 @@ func WithVerify(on bool) Option {
 	}
 }
 
+// WithAggregateChecks has the summary loop settle a head of a repository that names an aggregate
+// check only once that check run is in the head's record and finished, and a head of any other
+// repository only once its record has had no event for noAggregateQuiet (AggregateChecks,
+// ENVOY_CI_AGGREGATE_CHECKS). A store opened without it settles every head on the debounce alone,
+// as every listener before ENVOY_CI_AGGREGATE_CHECKS did; the listener opens its store with it
+// whatever the setting names, none included.
+func WithAggregateChecks(checks AggregateChecks) Option {
+	return func(o *openOpts) { o.aggregate = &checks }
+}
+
 // WithSummaryObserver observes the summary loop's natural scheduling decisions and completed
 // passes. It does not request or reschedule passes; nil leaves the loop unobserved.
 func WithSummaryObserver(observer SummaryObserver) Option {
@@ -589,6 +616,7 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 		logger:          logger,
 		clock:           o.clock,
 		verify:          o.verify,
+		aggregate:       o.aggregate,
 		summaryObserver: o.summaryObserver,
 		ttl:             o.ttl,
 	}
@@ -894,12 +922,12 @@ func (c ciCache) CompleteRead(kvwatch.Read) {
 }
 
 // newCICopy is the copy of the CI bucket s keeps: the one place its records are decoded, each to
-// its row (decodeRecord), and the one place a record the bucket no longer holds is reported to the
-// summary loop. Every removal the copy makes for the bucket's sake comes through Removed -- a
-// delete or purge marker, a retired head, a record it cannot decode, and a read's sweep -- so the
+// its row (decodeRecord, rowOf), and the one place a record the bucket no longer holds is reported
+// to the summary loop. Every removal the copy makes for the bucket's sake comes through Removed --
+// a delete or purge marker, a retired head, a record it cannot decode, and a read's sweep -- so the
 // loop hears of each once.
 func newCICopy(s *Store) kvwatch.Copy[cachedRecord] {
-	return kvwatch.NewCopy(kvwatch.Rows[cachedRecord]{Decode: decodeRecord, Removed: s.removedLocked})
+	return kvwatch.NewCopy(kvwatch.Rows[cachedRecord]{Decode: s.decodeRecord, Removed: s.removedLocked})
 }
 
 // decodeState is the state a put record of the bucket leaves, whose row the cache keeps
@@ -1465,7 +1493,7 @@ func (s *Store) casState(key string, apply func(st *State) (ok bool, err error))
 		}
 		revision, err := kv.Update(key, buf, entry.Revision())
 		if err == nil {
-			written := cachedOf(state, revision)
+			written := s.rowOf(state, revision)
 			// Stored a moment ago: the update returns no time, so this clock's stands in for it.
 			written.stored = time.Now().UnixMilli()
 			s.mu.Lock()
@@ -1498,7 +1526,7 @@ func (s *Store) ClaimSettlement(key, expectedHash string, expectedGeneration uin
 		if state.Claim != nil || state.Generation != expectedGeneration {
 			return false, nil
 		}
-		current := cachedOf(*state, 0)
+		current := s.rowOf(*state, 0)
 		if current.Hash() != expectedHash || !due(current, now, debounce) {
 			return false, nil
 		}
@@ -1614,15 +1642,22 @@ func (s *Store) ReleaseClaim(key string, generation uint64) (bool, error) {
 	return released, err
 }
 
-// MarkSettled records a successfully published claim without changing its
-// generation. A re-arm that happened after publication keeps its newer snapshot
-// unsettled, but it must not erase the fact that the obsolete snapshot emitted.
-func (s *Store) MarkSettled(key string, generation uint64) (bool, error) {
+// MarkSettled records the claim of generation settled in the settlement whose digest is digest
+// (settlementDigest), without changing its generation, and keeps digest as the head's
+// PublishedDigest. published says the summary loop published that settlement, which counts one
+// more emission (EmittedCount); a settlement it did not publish, since it repeats the last one
+// published for the head (its digest is already PublishedDigest), counts none. A re-arm that
+// happened after publication keeps its newer snapshot unsettled, but it must not erase the fact
+// that the obsolete snapshot emitted.
+func (s *Store) MarkSettled(key string, generation uint64, digest string, published bool) (bool, error) {
 	_, marked, err := s.casState(key, func(state *State) (bool, error) {
 		if state.Claim == nil || state.Claim.Generation != generation {
 			return false, nil
 		}
-		state.EmittedCount++
+		if published {
+			state.EmittedCount++
+		}
+		state.PublishedDigest = digest
 		if state.Generation == generation && state.Claim.Hash == state.Hash() {
 			state.SettledEmitted = true
 		}

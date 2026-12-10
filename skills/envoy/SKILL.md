@@ -71,7 +71,7 @@ A Dispatch issue is `dispatch.issue.<KEY>.>`, and a Dispatch document `dispatch.
 - Subscribe to `github.<owner>.<repo>.pr.<n>.>` and end the turn. Never start a `gh` poller: the event wakes you.
 - One `pr.<n>.checks` event arrives per commit whose checks settle, the head or not: compare its `sha` with the head you wait on.
   A commit whose message carries a GitHub skip keyword (`[skip ci]`) starts no workflow, so it may never settle.
-- A commit settles once it has had no check event for 5 seconds (`ENVOY_CI_DEBOUNCE`) and every check run and check suite it reported has finished.
+- A commit settles once every check run and check suite it reported has finished and, where the listener names an aggregate check for the repository (`ENVOY_CI_AGGREGATE_CHECKS`, such as `ci-ok`), that check has finished and the commit has had no check event for 5 seconds (`ENVOY_CI_DEBOUNCE`); in any other repository, once it has had no check event for 60 seconds.
   Envoy does not read GitHub's required checks, so a green settlement does not mean GitHub will merge.
 - A `pr.<n>` event with `closed` and `merged: true` is the merge; it carries `merge_commit_sha`.
 - Read `skill://envoy/references/check-settlement.md` before you write or review code that orders settlements of one commit.

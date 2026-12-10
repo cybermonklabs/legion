@@ -324,7 +324,7 @@ func boundsRefusal(key string, record, settlement int) error {
 // settlementSize is the size of the settlement st would publish, encoded as the summary loop sends
 // it; its topic travels in the protocol line, which a server's max payload does not count.
 func settlementSize(st State) (int, error) {
-	env, err := settlementEnvelope(st, time.Now().UnixMilli())
+	env, err := settlementEnvelope(st, SummaryOf(st), time.Now().UnixMilli())
 	if err != nil {
 		return 0, err
 	}

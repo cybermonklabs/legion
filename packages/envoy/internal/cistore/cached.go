@@ -9,9 +9,10 @@ import (
 )
 
 // cachedRecord is what the store's copy keeps of one record of the bucket (decodeRecord): the
-// head, the fields the summary loop schedules and claims the record by, and two facts it derives
-// from the record's check runs, suites and commit statuses -- its snapshot (State.Hash) and whether
-// it can settle (settlementReady) -- but never those runs, suites and statuses themselves.
+// head, the fields the summary loop schedules and claims the record by, and three facts it derives
+// from the record's check runs, suites and commit statuses -- its snapshot (State.Hash), whether
+// it can settle (settlementReady) and what it waits for besides (gate) -- but never those runs,
+// suites and statuses themselves.
 //
 // Those are nearly all of a record's bytes. A row is the same couple of hundred bytes whatever its
 // record holds, so the copy grows with the number of heads, not with their size. The loop reads a
@@ -37,12 +38,17 @@ type cachedRecord struct {
 	ready bool
 	// waiting is waitsOnAnEnd of a record a webhook wrote (State.Webhook): it holds a check run
 	// that has not finished or a suite that holds it, the holds a lost end webhook leaves and a
-	// read of GitHub can mend. A record without the webhook mark is never waiting: Dispatch's pass
+	// read of GitHub can mend. A record that waits for its repository's aggregate check is waiting
+	// too (Store.rowOf). A record without the webhook mark is never waiting: Dispatch's pass
 	// reads its head again on a wait of its own, so a read request would read it twice.
 	waiting bool
 	// stopped says the record's VerifyStopped is its own snapshot: the summary loop gave up the
 	// episode of that snapshot, and no observation has changed the record since (verifyStopped).
 	stopped bool
+	// gate is what the record waits for besides being ready, as the store's aggregate checks give
+	// it for the record's repository (Store.rowOf, gateOf); gateDebounce in a row cachedOf made
+	// alone.
+	gate settleGate
 	// snapshot is the record's State.Hash, as its bytes.
 	snapshot [sha256.Size]byte
 }
@@ -73,15 +79,15 @@ func (r cachedRecord) Hash() string {
 	return hex.EncodeToString(r.snapshot[:])
 }
 
-// decodeRecord is the row a put record of the bucket leaves in the copy: the row of the state
-// decodeState keeps, and nothing for a record decodeState keeps nothing of. The decoded state is
-// garbage once its row is made, so the copy holds no record's runs, suites or statuses.
-func decodeRecord(entry kvwatch.Entry) (cachedRecord, bool, error) {
+// decodeRecord is the row a put record of the bucket leaves in s's copy: the row (rowOf) of the
+// state decodeState keeps, and nothing for a record decodeState keeps nothing of. The decoded
+// state is garbage once its row is made, so the copy holds no record's runs, suites or statuses.
+func (s *Store) decodeRecord(entry kvwatch.Entry) (cachedRecord, bool, error) {
 	st, keep, err := decodeState(entry)
 	if err != nil || !keep {
 		return cachedRecord{}, keep, err
 	}
-	row := cachedOf(st, entry.Revision)
+	row := s.rowOf(st, entry.Revision)
 	if !entry.Created.IsZero() {
 		row.stored = entry.Created.UnixMilli()
 	}

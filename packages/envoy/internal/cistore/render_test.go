@@ -38,6 +38,59 @@ func assertGroup(t *testing.T, label string, g StatusGroup, want []string) {
 	}
 }
 
+// assertCounted fails unless g counts n checks and names none, as the passed group does.
+func assertCounted(t *testing.T, label string, g StatusGroup, n int) {
+	t.Helper()
+	if g.Count != n || g.Checks == nil || len(g.Checks) != 0 {
+		t.Errorf("%s = %+v, want count %d and an empty list of checks", label, g, n)
+	}
+}
+
+// The passed group of a published settlement carries its count and names no check, while every
+// other group keeps the full sorted list of its names beside its count: a reader names a passing
+// check run from check_runs, by its conclusion word. Read from the payload's bytes, as a reader of
+// the settlement reads it.
+func TestThePassedGroupCarriesItsCountAndNoNames(t *testing.T) {
+	state := State{
+		Owner: "example-org", Repo: "example-repo", Number: "42", SHA: "abcdef",
+		Checks: mkChecks(map[string][2]string{
+			"build":     {"completed", "success"},
+			"review":    {"completed", "neutral"},
+			"unit":      {"completed", "success"},
+			"lint":      {"completed", "failure"},
+			"image":     {"in_progress", ""},
+			"e2e":       {"queued", ""},
+			"deploy":    {"completed", "cancelled"},
+			"docs":      {"completed", "skipped"},
+			"bench":     {"completed", "skipped"},
+			"typecheck": {"completed", "timed_out"},
+		}),
+	}
+	env, err := settlementEnvelope(state, SummaryOf(state), 1)
+	if err != nil {
+		t.Fatalf("settlement: %v", err)
+	}
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(env.Payload), &payload); err != nil {
+		t.Fatalf("decode the settlement: %v", err)
+	}
+	for group, want := range map[string]string{
+		"passed":    `{"count":3,"checks":[]}`,
+		"failed":    `{"count":2,"checks":["lint","typecheck"]}`,
+		"running":   `{"count":1,"checks":["image"]}`,
+		"queued":    `{"count":1,"checks":["e2e"]}`,
+		"cancelled": `{"count":1,"checks":["deploy"]}`,
+		"skipped":   `{"count":2,"checks":["bench","docs"]}`,
+	} {
+		if got := string(payload[group]); got != want {
+			t.Errorf("the settlement's %s group is %s, want %s", group, got, want)
+		}
+	}
+	if !strings.HasPrefix(env.PayloadSummary, "checks settled on example-org/example-repo#42 @ abcdef: 3 passed, 2 failed, 1 cancelled, 2 skipped") {
+		t.Errorf("the settlement's line %q does not count the 3 passed checks", env.PayloadSummary)
+	}
+}
+
 func TestRenderSummaryJSON(t *testing.T) {
 	s := State{
 		Owner: "sjawhar", Repo: "legion", Number: "13728", SHA: "a1b2c3d9999999",
@@ -75,7 +128,7 @@ func TestRenderSummaryJSON(t *testing.T) {
 	}
 	assertGroup(t, "failed", sum.Failed, []string{"infra-tests"})
 	assertGroup(t, "running", sum.Running, []string{"build-image", "snapshots"})
-	assertGroup(t, "passed", sum.Passed, []string{"classify", "review"})
+	assertCounted(t, "passed", sum.Passed, 2)
 	assertGroup(t, "queued", sum.Queued, []string{"task-tests"})
 	assertGroup(t, "skipped", sum.Skipped, []string{"docs", "lint"})
 }
@@ -208,7 +261,7 @@ func TestRenderSummaryEmptyGroupsArePresent(t *testing.T) {
 		Owner: "o", Repo: "r", Number: "1", SHA: "sha",
 		Checks: mkChecks(map[string][2]string{"a": {"completed", "success"}, "b": {"completed", "success"}}),
 	})
-	assertGroup(t, "passed", sum.Passed, []string{"a", "b"})
+	assertCounted(t, "passed", sum.Passed, 2)
 	for _, empty := range []StatusGroup{sum.Failed, sum.Running, sum.Queued, sum.Skipped} {
 		if empty.Count != 0 || len(empty.Checks) != 0 {
 			t.Errorf("absent group should be count 0 / empty checks, got %+v", empty)
@@ -229,7 +282,7 @@ func TestRenderSummaryIncludesReviewerVerdicts(t *testing.T) {
 			"unit-tests": {"completed", "success"},
 		}),
 	})
-	assertGroup(t, "passed", sum.Passed, []string{"tester", "unit-tests"})
+	assertCounted(t, "passed", sum.Passed, 2)
 	assertGroup(t, "failed", sum.Failed, []string{"architect"})
 }
 

@@ -114,7 +114,7 @@ func TestAStatusIsAnEntryApartFromACheckRunOfItsName(t *testing.T) {
 	}
 	sum, _ := lastSettlement(t, pub)
 	assertCheckRuns(t, sum.CheckRuns, map[string]uint64{"ci": 21, "tester": 23})
-	assertGroup(t, "passed", sum.Passed, []string{"ci"})
+	assertCounted(t, "passed", sum.Passed, 1)
 	assertGroup(t, "failed", sum.Failed, []string{"tester"})
 	if len(sum.FailingChecks) != 1 || sum.FailingChecks[0].Name != "tester" {
 		t.Fatalf("failing_checks = %+v, want the check run tester alone", sum.FailingChecks)
@@ -393,14 +393,14 @@ func todaysHead() State {
 
 // todaysPayload and todaysLine are the payload and the one line the listener of the release before
 // commit statuses settled todaysHead in, byte for byte, with each check_runs entry carrying its
-// run's conclusion word as this listener adds it: its SummaryOf and settledPayloadSummary, run
-// on that head.
+// run's conclusion word and the passed group its count and no names, as this listener writes them:
+// its SummaryOf and settledPayloadSummary, run on that head.
 const (
 	todaysPayload = `{"kind":"checks","repo":"acme/widgets","number":"7","sha":"0123456789abcdef0123456789abcdef01234567",` +
 		`"check_runs":[{"name":"build","id":11,"conclusion":"success"},{"name":"docs","id":14,"conclusion":"skipped"},` +
 		`{"name":"image","id":13,"conclusion":"cancelled"},{"name":"lint","id":12,"conclusion":"failure"}],` +
 		`"generation":3,"snapshot":"8a05685f026c9caa16161a227de93b41bd04ed7de085ba044b495754afd55bdf","superseded_settlement":"true",` +
-		`"failed":{"count":1,"checks":["lint"]},"running":{"count":0,"checks":[]},"passed":{"count":1,"checks":["build"]},` +
+		`"failed":{"count":1,"checks":["lint"]},"running":{"count":0,"checks":[]},"passed":{"count":1,"checks":[]},` +
 		`"queued":{"count":0,"checks":[]},"cancelled":{"count":1,"checks":["image"]},"skipped":{"count":1,"checks":["docs"]},` +
 		`"failing_checks":[{"name":"lint","url":"https://github.com/acme/widgets/runs/lint"}]}`
 	todaysLine = "checks settled on acme/widgets#7 @ 0123456: 1 passed, 1 failed, 1 cancelled, 1 skipped; failing: lint (re-settled)"
@@ -414,7 +414,7 @@ const (
 // included.
 func TestASettlementNamesStatusesAndKeepsTodaysFields(t *testing.T) {
 	t.Run("a head with no status settles in today's bytes", func(t *testing.T) {
-		env, err := settlementEnvelope(todaysHead(), 1)
+		env, err := settlementEnvelope(todaysHead(), SummaryOf(todaysHead()), 1)
 		if err != nil {
 			t.Fatalf("settlement: %v", err)
 		}
@@ -434,7 +434,7 @@ func TestASettlementNamesStatusesAndKeepsTodaysFields(t *testing.T) {
 			"ci/preview": {Context: "ci/preview", State: "success", CreatedAt: "2026-11-17T06:01:00Z", URL: "https://ci.example.com/preview", ObservedAt: 1},
 			"ci/license": {Context: "ci/license", State: "error", CreatedAt: "2026-11-17T06:01:00Z", ObservedAt: 1},
 		}
-		env, err := settlementEnvelope(withStatuses, 1)
+		env, err := settlementEnvelope(withStatuses, SummaryOf(withStatuses), 1)
 		if err != nil {
 			t.Fatalf("settlement: %v", err)
 		}

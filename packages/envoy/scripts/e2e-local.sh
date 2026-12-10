@@ -5,7 +5,9 @@
 # Builds and starts a NATS server of its own (internal/testnats/cmd/natsd) and the
 # listener, then leaves evidence in out/e2e/.
 # ENVOY_CI_DEBOUNCE=250ms keeps this bounded acceptance run responsive while retaining the
-# production settle logic.
+# production settle logic, and ENVOY_CI_AGGREGATE_CHECKS names the fixtures' build run as
+# example-org/example-repo's aggregate check, which every head that settles below holds finished,
+# so each settles on that debounce rather than after the minute a repository without one waits.
 #
 # Role messages: the run proves the listener's kept lane end to end. A publish to a role nobody
 # holds is kept rather than refused and answered 202 with kept_reason unclaimed; that kept message
@@ -371,6 +373,7 @@ PORT="${E2E_PORT:-0}" \
   ENVOY_GITHUB_WEBHOOK_SECRET="$webhook_secret" \
   ENVOY_VERDICT_APP_ID=2 \
   ENVOY_CI_DEBOUNCE=250ms \
+  ENVOY_CI_AGGREGATE_CHECKS=example-org/example-repo=build \
   "$listener_binary" >"$listener_log_file" 2>&1 &
 listener_pid=$!
 

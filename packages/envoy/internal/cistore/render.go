@@ -49,8 +49,9 @@ func classify(c Check) category {
 	}
 }
 
-// StatusGroup is the per-status view: an explicit count plus the full sorted
-// list of check names in that status (nothing is collapsed).
+// StatusGroup is the per-status view: an explicit count plus the full sorted list of check names
+// in that status (nothing is collapsed), except in the passed group, which counts its checks and
+// names none (SummaryOf).
 type StatusGroup struct {
 	Count  int      `json:"count"`
 	Checks []string `json:"checks"`
@@ -64,7 +65,10 @@ type FailingCheck struct {
 
 // Summary is the JSON checks notification body. Every check-run group is always present (count 0,
 // empty checks when none), and `Statuses` alone is left out when the record holds none, so
-// consumers see a stable schema.
+// consumers see a stable schema. Passed carries its count and an empty list of checks: a reader
+// names a check run that passed from CheckRuns, by its conclusion word, and none of the
+// settlement's readers reads names from the group (the Legion daemon reads no passed group,
+// Dispatch's merge window builds its own from CheckRuns, a session's line reads the count).
 type Summary struct {
 	Kind   string `json:"kind"`
 	Repo   string `json:"repo"`
@@ -128,12 +132,14 @@ func statusFailed(state string) bool {
 }
 
 // SummaryOf derives the stable checks payload of a record: the settlement the listener publishes
-// of it once it settles. Names within each group are sorted; publication owns the settlement
-// timestamp and JSON encoding. A consumer that reads a record rather than a settlement, Dispatch's
-// merge window reconcile, reads it in this shape, so the record and the settlement are one kind
-// of observation, ordered and named by one rule.
+// of it once it settles. Names within each group are sorted, and the passed group is counted and
+// names none (Summary); publication owns the settlement timestamp and JSON encoding. A consumer
+// that reads a record rather than a settlement, Dispatch's merge window reconcile, reads it in this
+// shape, so the record and the settlement are one kind of observation, ordered and named by one
+// rule.
 func SummaryOf(s State) Summary {
 	groups := map[category][]string{}
+	passed := 0
 	failingChecks := make([]FailingCheck, 0)
 	checkRuns := make([]CheckRunRef, 0)
 	for key, check := range s.Checks {
@@ -145,7 +151,11 @@ func SummaryOf(s State) Summary {
 			checkRuns = append(checkRuns, CheckRunRef{Name: name, ID: uint64(check.CheckRunID), Conclusion: check.Conclusion})
 		}
 		category := classify(check)
-		groups[category] = append(groups[category], name)
+		if category == catPassed {
+			passed++
+		} else {
+			groups[category] = append(groups[category], name)
+		}
 		if category == catFailed {
 			failingChecks = append(failingChecks, FailingCheck{Name: name, URL: check.URL})
 		}
@@ -168,7 +178,7 @@ func SummaryOf(s State) Summary {
 		Snapshot:      s.Hash(),
 		Failed:        failed,
 		Running:       group(groups[catRunning]),
-		Passed:        group(groups[catPassed]),
+		Passed:        StatusGroup{Count: passed, Checks: []string{}},
 		Queued:        group(groups[catQueued]),
 		Cancelled:     group(groups[catCancelled]),
 		Skipped:       group(groups[catSkipped]),
