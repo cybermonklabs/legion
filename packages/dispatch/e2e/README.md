@@ -144,6 +144,19 @@ when the run ends, a Ctrl-C included, and exits with its own status.
 For a spec you add or change, the applicable [browser CI checks](../../../.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane)
 must pass at the head to prove the change.
 
+`markdown-table-width.e2e.ts` reads the same four table shapes in a spec, the Conversation tab,
+and the Inbox reading pane, keeping a one-line table, two frame-filling tables and a scrolling
+table in each place.
+The Inbox row uses a 1652 px window so the 520 px default list (`PaneDivider.tsx`) leaves enough
+reading room for both frame-filling shapes; the spec and Conversation rows use 1440 px.
+The spec also holds a reference whose full title is wider than 24em.
+Its probe measures that whole title separately from the drawn reference's 24em cap, which applies
+only inside table cells, not to ordinary prose references.
+The rows use `pinFontFaces` from `layout-check.ts`, which loads each required declared font face
+and fails if one is missing or its source refuses the load.
+The unchanged missing-font and document-replacement row in `layout-measure.stub.e2e.ts` checks
+that refusal and the sheet's installation in the next document.
+
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a
 SIGINT and leaves running on a SIGTERM: measured on playwright 1.64.1, a signalled mixed run

@@ -30,7 +30,7 @@ import { expect, type Locator, type Page, type TestInfo, test } from "./test";
 import { assertPageFits } from "./unclipped";
 
 const DESKTOP = { height: 900, width: 1652 };
-/** The window the three wide places are read in. */
+/** The window the spec and Conversation tables are read in. */
 const WIDE = { height: 900, width: 1440 };
 /** The tolerance of a look's read: a gap or an edge. */
 const PX_TOLERANCE = 2;
@@ -294,24 +294,32 @@ function readTableOnce(table: Locator): Promise<TableReading> {
       const scrolls = element.scrollLeft > left;
       element.scrollLeft = left;
       const title = element.querySelector("a.dispatch-reference");
-      const reference =
-        title instanceof HTMLElement
-          ? {
-              em24: em * px(getComputedStyle(title.closest("td, th") ?? title).fontSize),
-              whole: title.scrollWidth,
-              width: title.getBoundingClientRect().width,
-            }
-          : undefined;
+      const referenceWidth = title?.getBoundingClientRect().width;
       if (document.getElementById(sheet) === null) {
         const probe = document.createElement("style");
         probe.id = sheet;
-        probe.textContent = `html[${attribute}] :is(th, td) > p { width: max-content !important; min-width: 0 !important; max-width: none !important; }`;
+        probe.textContent = `
+          html[${attribute}] :is(th, td) > p { width: max-content !important; min-width: 0 !important; max-width: none !important; }
+          html[${attribute}="reference"] :is(th, td) .dispatch-reference { display: inline-block !important; width: max-content !important; max-width: none !important; white-space: nowrap !important; }
+        `;
         document.head.append(probe);
       }
       document.documentElement.setAttribute(attribute, "");
       const oneLines = rows.map((cells) =>
         cells.map(({ paragraph }) => paragraph.getBoundingClientRect().width)
       );
+      let reference: TableReading["reference"];
+      if (title instanceof HTMLElement && referenceWidth !== undefined) {
+        // Read the whole resolved title, not its clipped anchor or its first (key-only) span.
+        // The cell probe above keeps the reference's real cap when reading one-line widths.
+        document.documentElement.setAttribute(attribute, "reference");
+        range.selectNodeContents(title);
+        reference = {
+          em24: em * px(getComputedStyle(title.closest("td, th") ?? title).fontSize),
+          whole: range.getBoundingClientRect().width,
+          width: referenceWidth,
+        };
+      }
       document.documentElement.removeAttribute(attribute);
       // A collapsed border is shared, and a cell's border box holds half of it.
       const shared = getComputedStyle(element).borderCollapse === "collapse" ? 2 : 1;
@@ -633,7 +641,10 @@ test("a Markdown table with long text takes the width of the Conversation tab @w
 test("a Markdown table with long text takes the width of the Inbox's reading pane @webkit @firefox", async ({
   page,
 }, testInfo) => {
-  await page.setViewportSize(WIDE);
+  // The approved fixed-width list leaves a narrower pane than a proportional split does
+  // (`PaneDivider`'s 520 px default and `columnTemplate`). Give the same four tables enough
+  // window width to exercise all three layouts without changing that list or their assertions.
+  await page.setViewportSize(DESKTOP);
   const threads = await seedWideThreads();
 
   await page.goto("/");

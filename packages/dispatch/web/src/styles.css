@@ -1455,6 +1455,18 @@ label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) > input {
   overflow-wrap: anywhere;
 }
 
+/* A resolved editor reference keeps its own 24em cap even when its table column grows wider.
+   Ordinary prose references still wrap in the text's flow (`reference-decorations.ts`).
+   The whole title stays in the link for its accessible name and the reference hover card. */
+.dispatch-doc .milkdown :is(th, td) .dispatch-reference {
+  display: inline-block;
+  max-width: 24em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+  white-space: nowrap;
+}
+
 /* The hidden box at the end of a cell that a cell's copies are read in: no height, out of sight
    and out of reach of a press or a selection, and the containing block of each copy, so no copy
    widens a scroll box while it is read. */
