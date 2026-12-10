@@ -157,8 +157,10 @@ test("ProofDocument hands its decision blocks the indexed ask; the hosted card a
     const section = editor.root.querySelector("section[data-dispatch-ask-block]");
     if (section === null) throw new Error("the ask block shell was not mounted");
     const block = within(section as HTMLElement);
-    const hosted = await block.findByRole("article", { name: "Urgency: High" });
-    const asker = within(hosted).getByRole("link", { name: "Architect for CORE-1" });
+    await block.findByRole("article", { name: "Urgency: High" });
+    const byline = section.querySelector<HTMLElement>("[data-ask-block-byline]");
+    if (byline === null) throw new Error("the block's header draws no byline");
+    const asker = within(byline).getByRole("link", { name: "Architect for CORE-1" });
     expect(asker.getAttribute("href")).toBe("/agents/01a086ad/live");
     await waitFor(() => expect(getAsk).toHaveBeenCalledWith("ask-1"));
     await user.click(await block.findByRole("radio", { name: "Ship Release it" }));
