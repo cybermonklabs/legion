@@ -85,28 +85,37 @@
 -- two roll side by side (cmd/dispatch/README.md, "Database migrations"). The identifier is the
 -- UTC moment this was written, as `migrationid` requires of every migration past the numbered
 -- series.
+-- Each integer column below numbers or counts within one run, far below 2^31.
 alter table going_runs
   add column conversation_id uuid,
+  -- squawk-ignore adding-foreign-key-constraint
   add column continues uuid references going_runs (id) on delete cascade,
   add column level text check (level in ('fast', 'standard', 'deep')),
   add column mode text check (mode in ('ask', 'auto_review')),
   add column state text check (state in ('queued', 'working', 'waiting', 'done', 'stopped', 'failed')),
   add column stop_reason text,
+  -- squawk-ignore prefer-bigint-over-int
   add column shape integer,
   add column lease_token uuid,
   add column lease_owner text,
   add column lease_ends_at timestamptz,
   add column budget_used jsonb not null default '{"calls": 0, "working_ms": 0, "tokens": 0}',
+  -- squawk-ignore prefer-bigint-over-int
   add column kills integer not null default 0;
 
+-- squawk-ignore require-concurrent-index-creation
 create index going_runs_ready on going_runs (created_at) where state in ('queued', 'working');
 
+-- squawk-ignore require-concurrent-index-creation
 create index going_runs_conversation on going_runs (conversation_id, created_at desc);
 
+-- squawk-ignore require-concurrent-index-creation
 create index going_runs_continues on going_runs (continues);
 
+-- Each integer column below numbers or counts within one run, far below 2^31.
 create table going_run_steps (
   run_id uuid not null references going_runs (id) on delete cascade,
+  -- squawk-ignore prefer-bigint-over-int
   step integer not null,
   kind text not null,
   body jsonb not null,
@@ -134,11 +143,15 @@ create table going_run_grants (
   granted_at timestamptz not null default now()
 );
 
+-- Each integer column below numbers or counts within one run, far below 2^31.
 create table going_landings (
   run_id uuid not null references going_runs (id) on delete cascade,
   phase text not null check (phase in ('do', 'undo')),
+  -- squawk-ignore prefer-bigint-over-int
   step integer not null,
+  -- squawk-ignore prefer-bigint-over-int
   call integer not null,
+  -- squawk-ignore prefer-bigint-over-int
   request integer not null,
   method text not null,
   path text not null,
@@ -149,8 +162,10 @@ create table going_landings (
   primary key (run_id, phase, step, call, request)
 );
 
+-- Each integer column below numbers or counts within one run, far below 2^31.
 create table going_plans (
   run_id uuid not null references going_runs (id) on delete cascade,
+  -- squawk-ignore prefer-bigint-over-int
   plan integer not null,
   state text not null check (state in ('waiting', 'approved', 'rejected', 'running', 'done')),
   created_at timestamptz not null default now(),
@@ -159,11 +174,15 @@ create table going_plans (
   primary key (run_id, plan)
 );
 
+-- Each integer column below numbers or counts within one run, far below 2^31.
 create table going_plan_rows (
   run_id uuid not null,
+  -- squawk-ignore prefer-bigint-over-int
   plan integer not null,
+  -- squawk-ignore prefer-bigint-over-int
   row integer not null,
   change jsonb not null,
+  -- squawk-ignore prefer-bigint-over-int
   needs integer[] not null default '{}',
   state text not null check (state in ('waiting', 'approved', 'unticked', 'running', 'done', 'failed', 'skipped')),
   approval jsonb,

@@ -12,4 +12,5 @@
 -- (20261112173940), so no build of an earlier release plans a statement over it while this one
 -- rolls (cmd/dispatch/README.md, "Database migrations"). The identifier is the UTC moment this was
 -- written, as `migrationid` requires of every migration past the numbered series.
+-- squawk-ignore require-concurrent-index-deletion
 drop index going_runs_issues;

@@ -17,5 +17,7 @@
 -- null, which is what a rolling update requires of a migration (cmd/dispatch/README.md, "Database
 -- migrations"). The identifier is the UTC moment this was written, as `migrationid` requires of
 -- every migration past the numbered series.
+-- going_run_shape is a version number of the shape of a run's saved steps, far below 2^31.
 alter table server_processes
+  -- squawk-ignore prefer-bigint-over-int
   add column going_run_shape integer;

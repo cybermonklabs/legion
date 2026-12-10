@@ -128,7 +128,7 @@ func revokingPool(t *testing.T) (*oidctest.Issuer, *oidc.CodeFlow) {
 	t.Helper()
 	pool := oidctest.New(t)
 	pool.EnableCodeFlow(pool.PublishKey(t, "pool-key"), "dispatch-client", "client-secret")
-	return pool, oidc.NewCodeFlow(pool.URL(), "dispatch-client", "client-secret", "")
+	return pool, oidc.NewCodeFlow(pool.URL(), "dispatch-client", "client-secret", "", oidc.WithWaitArm(testwait.BoundArm(t)))
 }
 
 // storePlainRefreshToken stores token for email in plain text with the statement the release

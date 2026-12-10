@@ -12,4 +12,5 @@
 -- an earlier release reads or writes it while this one rolls (cmd/dispatch/README.md, "Database
 -- migrations"). The identifier is the UTC moment this was written, as `migrationid` requires of
 -- every migration past the numbered series.
+-- squawk-ignore ban-drop-column
 alter table user_going_settings drop column confirm_writes;

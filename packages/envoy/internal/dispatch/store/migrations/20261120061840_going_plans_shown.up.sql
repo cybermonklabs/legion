@@ -17,10 +17,13 @@
 -- columns' defaults and the index rewrite nothing, and no earlier release names them
 -- (cmd/dispatch/README.md, "Database migrations"). The identifier is the UTC moment this was
 -- written, as `migrationid` requires of every migration past the numbered series.
+-- Each integer column below numbers or counts within one run, far below 2^31.
 alter table going_plans
+  -- squawk-ignore prefer-bigint-over-int
   add column step integer,
   add column summary text not null default '';
 
+-- squawk-ignore require-concurrent-index-creation
 create unique index going_plans_step on going_plans (run_id, step);
 
 alter table going_plan_rows add column shown jsonb;

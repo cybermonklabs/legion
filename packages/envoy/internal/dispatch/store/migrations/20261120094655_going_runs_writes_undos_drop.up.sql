@@ -14,4 +14,5 @@
 -- release reads or writes them while this one rolls (cmd/dispatch/README.md, "Database
 -- migrations"). The identifier is the UTC moment this was written, as `migrationid` requires of
 -- every migration past the numbered series.
+-- squawk-ignore ban-drop-column
 alter table going_runs drop column writes, drop column undos;
