@@ -65,7 +65,9 @@ body: |-
   blank line where Markdown would otherwise not read it as an item, as in a document, where they
   went in front of the second marker. Each line of words of more than one line goes in at the
   second marker's column, so all of them stay in the first item and the second item stays under
-  it.
+  it. Words that start with spaces go in as the same keys typed one by one do, where they went in
+  front of the second marker, and empty lines before pasted or dropped words are left out, as a
+  document leaves them out.
   In a document, Enter in a checked task starts the next item as an unchecked task, as a writing
   box's newline key does, and the check stays on the words it was on.
   In a document, Enter on an empty task at the end of a sublist now moves it out one level as an

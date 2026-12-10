@@ -1672,11 +1672,35 @@ function opensSublist({ found, head }: { found: Located; head: ListMarker }, pla
  *  as it is, and a dash with no blank after it stays words: it is also how a dash typed as a
  *  word reads.
  *
- *  Undefined anywhere else, where the typing is the browser's own, and for `data` that starts
- *  with a blank or a line break, which are no words: a blank there widens the marker's padding,
- *  which keeps the sublist the item's first block. */
+ *  Words that start with blanks give the text that the same keys typed one by one give: the
+ *  blanks go in at `caret` as the browser types them, before the marker widening its indent and
+ *  after it its padding, which keeps the sublist the item's first block, and the words go in by
+ *  this rule at the place the blanks leave. One edit, from `caret` through that place, writes
+ *  both, and none is made where the words there would be the browser's own. Empty lines at the
+ *  start of `data`, the blanks on them and the blanks that start its first line of words go: an
+ *  item's words cannot start with an empty line in Markdown, and the Proof editor reads a paste as
+ *  Markdown, which drops them, so the words start on the marker line.
+ *
+ *  Undefined anywhere else, where the typing is the browser's own, and for `data` of blanks and
+ *  line breaks alone, which are no words. */
 export function listTypingEdit(text: string, caret: number, data: string): NewlineEdit | undefined {
-  if (!/^[^ \t\r\n]/.test(data)) return undefined;
+  const wordsAt = data.search(/[^ \t\r\n]/);
+  if (wordsAt === -1) return undefined;
+  const space = data.slice(0, wordsAt);
+  if (/[\r\n]/.test(space)) return listTypingEdit(text, caret, data.slice(wordsAt));
+  if (space !== "") {
+    const typed = text.slice(0, caret) + space + text.slice(caret);
+    const edit = listTypingEdit(typed, caret + wordsAt, data.slice(wordsAt));
+    if (edit === undefined) return undefined;
+    // The rule's place is past the blanks, so its edit of `typed` starts there, and the text
+    // from `caret` up to it is the blanks and what stood between `caret` and the place.
+    return {
+      caret: edit.caret,
+      end: edit.end - wordsAt,
+      start: caret,
+      text: typed.slice(caret, edit.start) + edit.text,
+    };
+  }
   const start = lineStart(text, caret);
   const candidate = markerLine(text, start);
   if (candidate === undefined) return undefined;

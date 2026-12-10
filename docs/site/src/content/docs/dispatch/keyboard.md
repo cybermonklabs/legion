@@ -256,5 +256,6 @@ The two `Enter` rows for a list item are those of the message boxes.
 A new numbered sublist starts at 1.
 One undo takes back one list key.
 In a writing box, words typed, pasted, dropped or written with an input method right before the second marker of a line of two markers, such as after the first `- ` of `- - Bravo`, go on the first item's own line, and the second marker moves to a line of its own under them, as in a document.
+Words that start with spaces go in as the same keys typed one by one do, and empty lines before pasted or dropped words are left out, as a document leaves them out.
 Outside a list, `Tab` and `Shift+Tab` move focus as before, and a new line has no marker.
 Another key, or leaving the box, cancels a pending `Control+M` exit.

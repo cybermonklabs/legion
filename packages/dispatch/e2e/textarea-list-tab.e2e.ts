@@ -783,6 +783,37 @@ test("comment: words pasted with a blank before them on a line of two markers ke
   }
 });
 
+// SLOW(>=2s): Opens a real comment and puts ` Zed`, words that start with a blank, at the start of a
+// line of two markers and before its inner marker: typed key by key, as one inserted text, and
+// written with an input method (Chrome DevTools, so Chromium only). Each way keeps Bravo under the
+// outer item Zed, as the row above reads the editor's paste, and the focus stays in the box.
+for (const way of ["pressSequentially", "insertText", "composition"] as const) {
+  test(`comment: words with a blank before them on a line of two markers keep the inner item: ${way}`, async ({
+    page,
+  }) => {
+    const { before, items, places } = TWO_MARKERS;
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, "comment");
+    const cdp = way === "composition" ? await page.context().newCDPSession(page) : undefined;
+    for (const at of places) {
+      await field.fill(before);
+      await caret(field, at);
+      if (way === "pressSequentially") await field.pressSequentially(" Zed");
+      else if (way === "insertText") await page.keyboard.insertText(" Zed");
+      else {
+        await cdp?.send("Input.imeSetComposition", {
+          selectionEnd: 4,
+          selectionStart: 4,
+          text: " Zed",
+        });
+        await cdp?.send("Input.insertText", { text: " Zed" });
+      }
+      expect(gfmItems(await field.inputValue())).toEqual(items);
+      await expect(field).toBeFocused();
+    }
+  });
+}
+
 // SLOW(>=2s): Opens a real comment and drags the word of a comment on the page, selected, with the
 // mouse to the start of a line of two markers and to the place before its inner marker. Dropped
 // words are words put in at the caret too, so they go on the outer item's line as typed words do.

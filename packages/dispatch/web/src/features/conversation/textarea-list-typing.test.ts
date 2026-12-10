@@ -325,6 +325,26 @@ test("after a typed blank the words typed at the start of the outer item's words
   });
 });
 
+// Words that start with blanks give the text that the same keys typed one by one give: the blanks
+// go in at the caret as the browser types them, a blank before the inner marker widening the outer
+// marker's padding and one at the line's start indenting the outer marker, and the words go in by
+// the rule at the place the blanks leave, all as one edit from the caret through that place. Where
+// the words typed after the blanks are the browser's own, as after blanks that reach five columns
+// of padding, which CommonMark reads as one column and the rest as code, so are the words.
+for (const [text, caret, data, edit] of [
+  ["- - Bravo", 2, " Zed", { caret: 6, end: 2, start: 2, text: " Zed\n   " }],
+  ["- - Bravo", 2, "   Zed", { caret: 8, end: 2, start: 2, text: "   Zed\n     " }],
+  ["- - Bravo", 2, "\tZed", { caret: 6, end: 2, start: 2, text: "\tZed\n    " }],
+  ["- - Bravo", 0, " Zed", { caret: 6, end: 2, start: 0, text: " - Zed\n   " }],
+  ["- - Bravo", 1, " Zed", { caret: 6, end: 2, start: 1, text: "  Zed\n   " }],
+  ["- - Bravo", 2, "    Zed", undefined],
+  ["- - Bravo", 4, " Zed", undefined],
+] as const) {
+  test(`typing ${JSON.stringify(data)} on a line of two markers gives the text of its keys typed one by one: ${JSON.stringify(text)} at ${caret}`, () => {
+    expect(listTypingEdit(text, caret, data)).toEqual(edit);
+  });
+}
+
 /** A typed character's `beforeinput`, fired on `field` as the browser fires it; returns whether a
  *  listener cancelled it. */
 function typeInto(field: HTMLTextAreaElement, data: string, init: InputEventInit = {}): boolean {
@@ -380,17 +400,22 @@ function dropWords(field: HTMLTextAreaElement, data: string, at: number): void {
   field.dispatchEvent(new InputEvent("input", { data, inputType: "insertFromDrop" }));
 }
 
-/** Each way the word `Zed` reaches the caret: one input, a key for each character, a paste, a
+/** Each way the words `words` reach the caret: one input, a key for each character, a paste, a
  *  drop at the caret's place, and an input method. */
-const WAYS = {
-  composition: (field: HTMLTextAreaElement) => composeWords(field, "Zed"),
-  insertFromDrop: (field: HTMLTextAreaElement) => dropWords(field, "Zed", field.selectionStart),
-  insertFromPaste: (field: HTMLTextAreaElement) => insert(field, "insertFromPaste", "Zed"),
-  insertText: (field: HTMLTextAreaElement) => insert(field, "insertText", "Zed"),
-  keys: (field: HTMLTextAreaElement) => {
-    for (const key of "Zed") insert(field, "insertText", key);
-  },
-} as const;
+function waysOf(words: string) {
+  return {
+    composition: (field: HTMLTextAreaElement) => composeWords(field, words),
+    insertFromDrop: (field: HTMLTextAreaElement) => dropWords(field, words, field.selectionStart),
+    insertFromPaste: (field: HTMLTextAreaElement) => insert(field, "insertFromPaste", words),
+    insertText: (field: HTMLTextAreaElement) => insert(field, "insertText", words),
+    keys: (field: HTMLTextAreaElement) => {
+      for (const key of words) insert(field, "insertText", key);
+    },
+  } as const;
+}
+
+/** Each way the word `Zed` reaches the caret (`waysOf`). */
+const WAYS = waysOf("Zed");
 
 /** Puts list typing (`listenListTyping`) and the stand-in command (`standInExecCommand`) on
  *  `field` for `check`, which reads the commands the box ran, and takes both off after it. */
@@ -455,6 +480,38 @@ for (const [before, after] of [
   }
 }
 
+// Words that start with a blank, such as ` Zed`, reach the start of a line of two markers or the
+// place right before its inner marker, and give there the text the same keys typed one by one
+// give, whichever way they come: the blank as the browser types it, which at the line's start
+// indents the outer marker and before the inner marker widens the outer marker's padding, and the
+// words at the start of the outer item's words, before the inner marker. Each makes one native
+// insertText, key by key the one of `Z` after the browser's own blank, and GFM reads Bravo under
+// the outer item, whose words are `Zed`, as the document editor holds the outer item after ` Zed`
+// is pasted into its empty paragraph. `|` marks the caret before and after.
+for (const [before, after] of [
+  ["- Alpha\n|- - Bravo", "- Alpha\n - Zed|\n   - Bravo"],
+  ["- Alpha\n- |- Bravo", "- Alpha\n-  Zed|\n   - Bravo"],
+  ["> - |- Bravo", "> -  Zed|\n>    - Bravo"],
+] as const) {
+  const ways = waysOf(" Zed");
+  for (const way of Object.keys(ways) as (keyof typeof ways)[]) {
+    test(`words that start with a blank and reach a line of two markers by ${way} give the text of their keys typed one by one: ${JSON.stringify(before)}`, () => {
+      const field = markedBox(before);
+      withListTyping(field, (commands) => {
+        ways[way](field);
+        expect(commands.map(([command]) => command)).toEqual(["insertText"]);
+        expectMarked(field, after);
+        expect(gfmItems(field.value).find(([text]) => text === "Bravo")).toEqual([
+          "Bravo",
+          "Zed",
+          2,
+          null,
+        ]);
+      });
+    });
+  }
+}
+
 // Words of more than one line, pasted or dropped there, go in with each line after the first at
 // the inner marker's column, inside the line's quotes, and an empty line as the quotes alone, so
 // every line stays in the outer item and the inner item stays under it: GFM reads Bravo under the
@@ -481,6 +538,38 @@ for (const [before, words, after, outer] of [
           2,
           null,
         ]);
+      });
+    });
+  }
+}
+
+// Words pasted there after empty lines go in as the words alone do, without those lines, the
+// blanks on them, or the blanks that start the first line of words: an item's words cannot start
+// with an empty line in Markdown, and the document editor reads a paste as Markdown, which drops
+// them. Line breaks and blanks with no words stay the browser's own paste. `|` marks the caret
+// before and after.
+for (const [before, after] of [
+  ["- Alpha\n|- - Bravo", "- Alpha\n- Zed|\n  - Bravo"],
+  ["- Alpha\n- |- Bravo", "- Alpha\n- Zed|\n  - Bravo"],
+  ["> - |- Bravo", "> - Zed|\n>   - Bravo"],
+] as const) {
+  for (const words of ["Zed", "\nZed", " \n  Zed"] as const) {
+    test(`words pasted after empty lines at a line of two markers go in as the words alone do: ${JSON.stringify(words)} in ${JSON.stringify(before)}`, () => {
+      const field = markedBox(before);
+      withListTyping(field, (commands) => {
+        insert(field, "insertFromPaste", words);
+        expect(commands.map(([command]) => command)).toEqual(["insertText"]);
+        expectMarked(field, after);
+      });
+    });
+  }
+  for (const words of ["\n", " \n "] as const) {
+    test(`line breaks and blanks pasted at a line of two markers stay the browser's own: ${JSON.stringify(words)} in ${JSON.stringify(before)}`, () => {
+      const field = markedBox(before);
+      withListTyping(field, (commands) => {
+        insert(field, "insertFromPaste", words);
+        expect(commands).toEqual([]);
+        expectMarked(field, before.replace("|", `${words}|`));
       });
     });
   }
@@ -582,9 +671,8 @@ for (const [state, written] of [
 
 // Typing there leaves alone an input of a box that takes no typing, of a composition, one another
 // listener took, one over a selection, a typed or pasted one, a replacement, which puts its words
-// in place of other words than the selection, words that start with a blank, typed or pasted, and
-// words the box's maxLength would cut, typed or pasted, which the browser's own input cuts to what
-// fits.
+// in place of other words than the selection, blanks with no words, typed or pasted, and words the
+// box's maxLength would cut, typed or pasted, which the browser's own input cuts to what fits.
 for (const [state, inputType, data] of [
   ["readOnly", "insertText", "Z"],
   ["disabled", "insertText", "Z"],
@@ -595,7 +683,7 @@ for (const [state, inputType, data] of [
   ["selection", "insertFromPaste", "Zed"],
   ["replacement", "insertReplacementText", "Z"],
   ["blank", "insertText", " "],
-  ["blank", "insertFromPaste", " Zed"],
+  ["blank", "insertFromPaste", " \t "],
   ["maxLength", "insertText", "Z"],
   ["maxLength", "insertFromPaste", "Zed"],
 ] as const) {
