@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+    The daemon's plan package names the agent of a task's sub-owner from the task's id: `sub-owner-` and the task's slug, or `sub-owner-` and the 14-character hashed slug where the slug is longer than 22 bytes, so the name stays within the 32-byte bound of an agent's name.
+    The configuration loader refuses a role of `roles` whose name starts with `sub-owner-`: a step of that role would take the claim of a task's sub-owner agent.
+    The `roles` key's reference names that reserved prefix.
+time: 2026-12-10T21:12:41Z
+custom:
+    Issue: pr8702
