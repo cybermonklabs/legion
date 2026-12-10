@@ -12,7 +12,8 @@ body: |-
   A successful drop leaves no absent name behind, so a later drop of the same name with no recorded create between reads the bound again; only a drop after a create refused at the verified `55006` site counts 0.
   Corpus comparisons require complete current records and admit a reviewed historical capture only by its exact stored-byte identity.
   Database cost reports read a binary with no request evidence as 0 requests, and a drop span tied to a named fake as work on no server with no request and no failed outcome, only where an entry of the source-bound `.github/scripts/database_cost_no_server.json` binds it by hash at the run's pin, and they name that entry.
-  Their method text describes those two readings, and each entry is checked only against its own pin's hashes, read from a `--repo` git repository holding that pin's commit, or from a plain `--repo` tree only when every run the report reads is of that one pin.
+  A span that names no server, in a row of two or more service entries, reads the service entry that a named environment variable gives only where such an entry binds by hash the helper's path from that variable to the span's connection at the run's pin, the report's own search of every `.go` file there finds no in-process setter of the variable but those the entry rules out, and exactly one of the row's service entries lists the variable; otherwise it stays `not read: ambiguous server`.
+  Their method text describes those three readings, and each entry is checked only against its own pin's hashes, read from a `--repo` git repository holding that pin's commit, or from a plain `--repo` tree only when every run the report reads is of that one pin.
 time: 2026-12-08T18:00:00Z
 custom:
   Issue: pr7215

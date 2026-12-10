@@ -288,7 +288,7 @@ The unverified 18.7 bookworm package and the later snapshot remain excluded.
 Every unknown build, location, outcome or strategy remains a labelled gap.
 
 The source-bound no-server table is `.github/scripts/database_cost_no_server.json`, reviewed with the refusal table.
-It gives two more exact readings, each only at a pin its entry names and only where every hash it binds holds there.
+It gives three more exact readings, each only at a pin its entry names and only where every hash it binds holds there.
 First, a binary with no request evidence reads 0 requests when its entry shows three things at the run's pin: its test binary links no `testdbcost`; its test files hold no connection call (no `Connect`, `sql.Open`, pgx or pool call, and no call into a linked package beyond constants and types); and no `init` in a module package it links opens a connection.
 The entry binds each of its test files by SHA-256 and gives the reason in words.
 Those files must be the package's every `_test.go` file, so an added test file gives nothing too.
@@ -305,14 +305,25 @@ An entry ties by `writes` only where it binds the recorder's code that writes th
 It ties by `window` reading every occurrence of every test from the binary's go test events, each from its run event to its result, paused or not: a test with an occurrence that has no start, or whose occurrences overlap, makes no tie (`.github/scripts/database_cost.py#alone_in_test`).
 A span that names its server, or a statement of which names a PostgreSQL source file that a verified site names, is tied by no entry and reads under the rules above.
 Each statement of a tied span reads the server `no server: database_cost_no_server.json <entry>` and 0 requests, and moves no lifetime (`.github/scripts/database_cost.py#no_server_spans`); its seconds stay drop seconds.
+Third, a span that names no server, in a row of two or more service entries, where it would read `not read: ambiguous server`, is on the service entry that a named environment variable gives ("server by variable"), when its entry shows three things at the run's pin.
+The first is that the helper that recorded the span takes its server from that variable alone (`.github/scripts/database_cost.py#variable_holds`).
+The entry binds by hash each body that starts a span of a key it names (the key is a string literal of that body), the function that reads the variable, the constant that names it, and each function on the path from that read to the connection the span's statement runs on.
+None of those bodies may read any other environment variable: a `Getenv` or `LookupEnv` of anything but the variable or its constant, or any `Environ`, gives nothing (`.github/scripts/database_cost.py#variable_reads`).
+The second is that the reader's own search of every `.go` file of the repository at the pin finds no in-process setter of the variable in a package the binary links (`.github/scripts/database_cost.py#setter_hits`).
+It looks for a `Setenv(` or `Unsetenv(` on a line that names the variable or its constant, any `Clearenv(`, and a line that names either with the word `Env`, a child's environment, and its hits must be exactly the ones the entry rules out for that pin, each with its reason.
+The third is that the row's environment names the variable: exactly one of its `postgres` entries lists it in its `vars`, on an established instance (`.github/scripts/database_cost.py#variable_service`).
+The entry names the test binaries it reads, and each span of its keys then reads that entry's server, `service:<instance>`, as a span of a row with one service entry does (`.github/scripts/database_cost.py#variable_servers`).
+A span that names its server or lies in an own-server window keeps that server, and every other case stays ambiguous.
 An entry names each pin it holds at with the hashes derived from that pin's own Git objects, and a run, by its jobs' `head_sha`, is checked only against its own pin's.
-Its bound files are read at that pin alone (`.github/scripts/database_cost.py#pin_source`): the pin's Git object where the git repository at `--repo` holds that commit, else the plain tree at `--repo` only where every run the invocation reads (`--into`, `--second`, each `--before` and `--after`) has that one `head_sha`.
+Its bound files, and the search, are read at that pin alone (`.github/scripts/database_cost.py#pin_source`): the pin's Git objects where the git repository at `--repo` holds that commit, else the plain tree at `--repo` only where every run the invocation reads (`--into`, `--second`, each `--before` and `--after`) has that one `head_sha`.
 So a caller passes as `--repo` a git repository that holds each pin's commit, or, for an invocation whose runs are all of one pin, that pin's own tree.
 An invocation that reads runs of two pins with a plain tree gets no reading from the table: the T1 whole-trial command, which reads `b78cebbc` and `181946b2` with one `--repo`, needs a git repository holding both commits.
 An entry whose bound hash differs at the run's pin gives nothing, and every case it does not name stays a gap.
-The entries are the T1 pins' alone, `b78cebbc` before and `181946b2` after: the `fixtureenv` binary, and the fakes `statementOutcomeAdmin` and `heldDropAdmin`, each tied by its `writes` diagnostic.
-`testdb.go` is another blob at each of those pins, while every body the entries bind in it is the same at both.
-The head of #7215 holds neither fake, so no entry names it.
+The entries are the T1 pins' alone, `b78cebbc` before and `181946b2` after: the `fixtureenv` binary; the fakes `statementOutcomeAdmin` and `heldDropAdmin`, each tied by its `writes` diagnostic; and `storetest`'s server by `DISPATCH_TEST_DATABASE_URL`, for the drop spans of `storetest.invalidTemplate` and `storetest.dropThenForce` in `internal/dispatch/api`'s test binary.
+The daemon's `testdb.go` is another blob at each of those pins, while every body the fake entries bind in it is the same at both.
+So are `storetest.go`, `server_template.go` and envoy's `testdb.go`, while every body the `storetest` entry binds in them is the same at both.
+At both pins the search finds the same four setters, each in a `_test.go` file of another package: `os.Clearenv` twice in the daemon's `launcher`, a `Setenv` in `tools/models/internal/runner`, and a child's environment in `storetest`'s own tests.
+No entry names the head of #7215, which holds neither fake.
 
 Other binaries' logical requests use finite L–U bounds on each server and union window.
 An operation wholly inside contributes to both bounds; one that straddles an edge contributes only to U.

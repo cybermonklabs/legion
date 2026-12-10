@@ -167,7 +167,7 @@ or explicitly mapped pinned image, SQLSTATE, file, routine and ereport START lin
 database_cost_pg_sites.json. Missing outcomes, unknown strategies, builds or locations are gaps.
 Historical successful envelopes remain readable; historical failed envelopes establish no zero.
 
-A source-bound table beside it, database_cost_no_server.json, reviewed with it, gives two more
+A source-bound table beside it, database_cost_no_server.json, reviewed with it, gives three more
 exact readings. First, a binary with no request evidence reads 0 requests when its entry shows
 three things at the run's pin: its test binary links no testdbcost; its test files hold no
 connection call (no Connect, sql.Open, pgx or pool call, and no call into a linked package beyond
@@ -191,18 +191,36 @@ methods and what they reach, each package-level const or var those bodies read i
 is declared. Each statement of such a span reads the server `no server:
 database_cost_no_server.json <entry>` and 0 requests and moves no lifetime; its seconds stay drop
 seconds. A span that names its server, or a statement of which names a PostgreSQL source file that
-a verified site names, is tied by no entry. An entry names each pin it holds at with the hashes of
-that pin's own source, and a run is checked only against its own pin's: its jobs' head_sha. Its
-bound files are read at that pin alone, never at another: the pin's Git object where the git
-repository at --repo holds its commit, else the plain tree at --repo only where every run the
-invocation reads (--into, --second, each --before and --after) has that one head_sha. So a
-caller passes as --repo a git repository holding each pin's commit; one plain tree serves only an
-invocation whose runs are all of that tree's pin, and an invocation that reads runs of two pins (a
-cut's two sides) with a plain tree gets no reading from the table. An entry whose bound hash differs
-at the run's pin gives nothing, and every case it does not name stays a gap.
+a verified site names, is tied by no entry. Third, "server by variable": a span that names no
+server, in a row of two or more service entries, where it would read `not read: ambiguous server`,
+is on the service entry that a named environment variable gives, when its entry shows three things
+at the run's pin. The first is that the helper that recorded the span takes its server from that
+variable alone: the entry binds by hash each body that starts a span of a key it names (the key is
+a string literal of that body), the function that reads the variable, the constant that names it,
+and each function on the path from that read to the connection the span's statement runs on, and
+none of those bodies reads any other environment variable (a Getenv or LookupEnv of anything but
+the variable or its constant, or any Environ). The second is that a search of every .go file of the
+repository at the pin, which the reader runs, finds no in-process setter of the variable in a
+package the binary links: its hits (a Setenv( or Unsetenv( on a line that names the variable or its
+constant, any Clearenv(, and a line that names either with the word Env, a child's environment) are
+exactly those the entry rules out for that pin, each with its reason. The third is that the row's
+environment names the variable: exactly one of its postgres entries lists it in its vars, on an
+established instance. The entry names the test binaries it reads, and the span then reads that
+entry's server, `service:<instance>`, as a span of a row with one service entry does. A span that
+names its server or lies in an own-server window keeps that server, and every other case stays
+ambiguous. An entry names each pin it holds at with the hashes of that pin's own source, and a run
+is checked only against its own pin's: its jobs' head_sha. Its bound files, and the search, are
+read at that pin alone, never at another: the pin's Git objects where the git repository at --repo
+holds its commit, else the plain tree at --repo only where every run the invocation reads (--into,
+--second, each --before and --after) has that one head_sha. So a caller passes as --repo a git
+repository holding each pin's commit; one plain tree serves only an invocation whose runs are all
+of that tree's pin, and an invocation that reads runs of two pins (a cut's two sides) with a plain
+tree gets no reading from the table. An entry whose bound hash differs at the run's pin gives
+nothing, and every case it does not name stays a gap.
 
-Explicit span servers, unique own-server windows, or a single established service identify
-the server. Ambiguity never selects the first service or a lifetime on another server.
+Explicit span servers, unique own-server windows, a single established service, or the third
+reading's variable identify the server. Ambiguity never selects the first service or a lifetime on
+another server.
 Other binaries' requests are finite L–U: operations wholly inside the union window contribute
 to L and U; edge-straddling operations only to U. Each physical statement counts once across
 that union. Equal bounds are labelled exact. PostgreSQL records no internal request instant,
@@ -2438,12 +2456,17 @@ def service_keys(row: dict | None) -> list[str]:
     return keys
 
 
+# What row_service gives a span that names no server in a row of two or more postgres entries. K3's
+# third reading (variable_servers) may give such a span a server, and no other span.
+AMBIGUOUS_SERVER = "not read: ambiguous server"
+
+
 def row_service(row: dict | None) -> str:
     entries = (row or {}).get("postgres")
     keys = service_keys(row)
     if isinstance(entries, list) and len(entries) == 1 and len(keys) == 1:
         return keys[0]
-    return "not read: ambiguous server" if entries and len(entries) > 1 else "not read: no established server"
+    return AMBIGUOUS_SERVER if entries and len(entries) > 1 else "not read: no established server"
 
 
 def server_of_spans(execution: Execution) -> dict[int, str]:
@@ -2469,6 +2492,7 @@ def server_of_spans(execution: Execution) -> dict[int, str]:
             own[server] = (befores[0][1], afters[0][1], befores[0][2])
     service, out = row_service(execution.row), {}
     services = service_keys(execution.row)
+    by_variable: dict[str, str] | None = None
     for span in execution.spans:
         attrs = span.get("attrs") or {}
         if attrs.get("server"):
@@ -2488,6 +2512,10 @@ def server_of_spans(execution: Execution) -> dict[int, str]:
             key = "not read: no established own-server read window"
         else:
             key = service
+            if key == AMBIGUOUS_SERVER:
+                if by_variable is None:
+                    by_variable = variable_servers(execution)
+                key = by_variable.get(span.get("key"), key)
         out[span["_index"]] = key
     return out
 
@@ -2586,10 +2614,12 @@ def operation_gap(operation: dict, reason: str) -> str:
 
 # ---------------------------------------------------------------- the source-bound no-server table
 
-# database_cost_no_server.json, reviewed with database_cost_pg_sites.json, gives two exact readings of
-# work that reached no server (K3 of the plan). Each entry names the pins it holds at and binds its
-# source by SHA-256, read at the run's pin through --repo (pin_source). An entry whose pin the run is
-# not, or whose bound hash differs there, gives nothing, and every case no entry names stays a gap.
+# database_cost_no_server.json, reviewed with database_cost_pg_sites.json, gives three exact readings (K3
+# of the plan): two of work that reached no server, and the server, by a named environment variable, of
+# a span that names none in a row of two or more service entries. Each entry names the pins it holds at
+# and binds its source by SHA-256, read at the run's pin through --repo (pin_source). An entry whose pin
+# the run is not, or whose bound hash differs there, gives nothing, and every case no entry names stays a
+# gap.
 NO_SERVER_FILE = "database_cost_no_server.json"
 NO_SERVER = json.loads(Path(__file__).with_name(NO_SERVER_FILE).read_text(encoding="utf-8"))
 # The server of each statement of a span that a fake_spans entry ties to its fake: the entry's id
@@ -2754,10 +2784,10 @@ def go_declarations(code: str) -> dict[str, tuple[int, int] | None]:
     return found
 
 
-def bound_bodies(repo: Repo, head: str, group: dict[str, dict[str, str]]) -> dict[str, tuple[str, list]] | None:
+def bound_bodies(repo: Repo, head: str, group: dict[str, dict[str, str]]) -> dict[str, tuple[str, list, str]] | None:
     """A group of bound declarations ({file: {name: SHA-256 of its body}}) at the run's pin: each file's
-    blanked code (go_code) and the span and name of each declaration, or None where a file or a
-    declaration is not there or a body's SHA-256 differs. A body is a declaration's text as
+    blanked code (go_code), the span and name of each declaration, and the file's text, or None where a
+    file or a declaration is not there or a body's SHA-256 differs. A body is a declaration's text as
     go_declarations spans it, in UTF-8."""
     out = {}
     for rel, bodies in group.items():
@@ -2776,7 +2806,7 @@ def bound_bodies(repo: Repo, head: str, group: dict[str, dict[str, str]]) -> dic
             if where is None or hashlib.sha256(text[where[0]:where[1]].encode("utf-8")).hexdigest() != digest:
                 return None
             spans.append((where[0], where[1], name))
-        out[rel] = (code, spans)
+        out[rel] = (code, spans, text)
     return out
 
 
@@ -2815,11 +2845,11 @@ def fake_holds(repo: Repo, head: str, binding: dict, entry: dict) -> bool:
             or entry["tie"] not in ("writes", "window")
             or (entry["tie"] == "writes" and bound_bodies(repo, head, binding["recorder"]) is None)
             or not set(users) <= set(files) or any(posixpath.dirname(rel) != entry["package"] for rel in fake)
-            or [rel for rel, (_, spans) in fake.items() for *_, declared in spans if declared == name]
+            or [rel for rel, (_, spans, _) in fake.items() for *_, declared in spans if declared == name]
             not in ([rel] for rel in files)):
         return False
     constructed = False
-    for code, spans in users.values():
+    for code, spans, _ in users.values():
         for start, end, user in spans:
             if not word.search(code, start, end):
                 return False
@@ -2929,6 +2959,145 @@ def no_server_spans(execution: Execution) -> dict[int, str]:
                 tied[span["_index"]] = entry["id"]
                 break
     return tied
+
+
+# An environment read in Go code that go_code blanked, by the name of the function that reads: os.Getenv
+# and os.LookupEnv read one variable, os.Environ the whole environment.
+GO_ENV_READ = re.compile(r"\b(?:Getenv|LookupEnv|Environ)\b")
+# What makes a line of a .go file that names a variable a setter of it in a process (setter_hits):
+# Setenv( or Unsetenv(, or the word Env, a child's environment.
+GO_SETTER = re.compile(r"\b(?:Setenv|Unsetenv)\(|\bEnv\b")
+
+
+def go_literal(text: str, code: str, start: int, end: int, value: str) -> bool:
+    """Whether text[start:end] holds the interpreted string literal of value, "value", outside any comment:
+    code is text blanked by go_code, which keeps the two quotes of a literal and blanks a comment's."""
+    quoted = f'"{value}"'
+    index = text.find(quoted, start, end)
+    while index >= 0:
+        if code[index] == '"' and code[index + len(quoted) - 1] == '"':
+            return True
+        index = text.find(quoted, index + 1, end)
+    return False
+
+
+def variable_reads(text: str, code: str, start: int, end: int, entry: dict, own_package: bool) -> tuple[int, list[str]]:
+    """The environment reads of one bound body, code[start:end] of a file whose text is text: how many read
+    the entry's variable, by a Getenv or LookupEnv whose one argument is the variable's literal or, in the
+    package that declares the entry's constant (own_package), that constant; and the source of each other
+    read: of any other argument, or of the whole environment (Environ, or a Getenv or LookupEnv that is not
+    called)."""
+    own, other = 0, []
+    for found in GO_ENV_READ.finditer(code, start, end):
+        opened, closed, depth = found.end(), None, 0
+        while opened < end and code[opened] in " \t":
+            opened += 1
+        if found[0] != "Environ" and code.startswith("(", opened):
+            for index in range(opened, end):
+                if code[index] in "([{":
+                    depth += 1
+                elif code[index] in ")]}":
+                    depth -= 1
+                    if depth == 0:
+                        closed = index
+                        break
+        argument = text[opened + 1:closed].strip() if closed is not None else None
+        if (argument in (f'"{entry["variable"]}"', f"`{entry['variable']}`")
+                or (own_package and argument == entry["constant"])):
+            own += 1
+        else:
+            other.append(text[found.start():found.end() if closed is None else closed + 1])
+    return own, other
+
+
+def setter_hits(repo: Repo, head: str, entry: dict) -> set[str] | None:
+    """Each line, as path:line, of a .go file of the repository at the run's pin that may set the entry's
+    variable in a process: a Setenv( or Unsetenv( on a line that names the variable or its constant, any
+    Clearenv(, and a line that names either with the word Env (a child's environment). It reads the pin as
+    pin_source does: git grep at the pin's commit where the git repository at --repo holds it, else git grep
+    of the plain tree at --repo, every file, only where every run the invocation reads has that head_sha.
+    None where neither reads the pin."""
+    names = (entry["variable"], entry["constant"])
+    search = ["grep", "-z", "-n", "-I", "--no-color", "--no-column", "-F",
+              "-e", names[0], "-e", names[1], "-e", "Clearenv("]
+    if pin_commit(repo, head):
+        done, prefix = git_at(repo, *search, "--full-name", head, "--", "*.go"), f"{head}:"
+    elif repo.run_heads == {head}:
+        done = subprocess.run(["git", "-C", str(repo.root), *search, "--no-index", "--no-exclude-standard", "--", "*.go"],
+                              capture_output=True)
+        prefix = ""
+    else:
+        return None
+    if done.returncode not in (0, 1):
+        return None
+    named = re.compile("|".join(rf"\b{re.escape(name)}\b" for name in names))
+    hits = set()
+    for record in done.stdout.decode("utf-8", "replace").split("\n"):
+        path, _, rest = record.partition("\0")
+        number, _, line = rest.partition("\0")
+        if "Clearenv(" in line or (named.search(line) and GO_SETTER.search(line)):
+            hits.add(f"{path.removeprefix(prefix)}:{number}")
+    return hits
+
+
+def variable_holds(repo: Repo, head: str, binding: dict, entry: dict) -> bool:
+    """Whether a `variable_servers` entry holds at the pin, by what it binds for this pin: each body has its
+    SHA-256 there (bound_bodies), among them the one declaration of the constant, which holds the
+    variable's literal; some bound body reads the variable, and none reads any other part of the
+    environment (variable_reads); each key the entry names is a string literal of a bound body, the one
+    that starts its spans; and the search for an in-process setter of the variable (setter_hits) finds at
+    the pin exactly the hits the entry rules out there."""
+    bodies = bound_bodies(repo, head, binding["bodies"])
+    if bodies is None:
+        return False
+    constants = [(rel, start, end) for rel, (_, spans, _) in bodies.items() for start, end, name in spans
+                 if name == entry["constant"]]
+    if len(constants) != 1:
+        return False
+    home, start, end = constants[0]
+    if not go_literal(bodies[home][2], bodies[home][0], start, end, entry["variable"]):
+        return False
+    reads, keys = 0, set()
+    for rel, (code, spans, text) in bodies.items():
+        for start, end, _ in spans:
+            own, other = variable_reads(text, code, start, end, entry, posixpath.dirname(rel) == posixpath.dirname(home))
+            if other:
+                return False
+            reads += own
+            keys |= {key for key in entry["keys"] if go_literal(text, code, start, end, key)}
+    return reads > 0 and keys == set(entry["keys"]) and setter_hits(repo, head, entry) == set(binding["ruled_out"])
+
+
+def variable_service(row: dict | None, variable: str) -> str | None:
+    """The service entry of a row whose environment names the variable: where exactly one of its postgres
+    entries lists the variable in its vars, that entry's established instance (service_keys), one of the
+    row's service keys; else None."""
+    holders = [entry for entry in (row or {}).get("postgres") or []
+               if isinstance(entry, dict) and isinstance(entry.get("vars"), list) and variable in entry["vars"]]
+    keys = service_keys({"postgres": holders})
+    return keys[0] if len(holders) == 1 and len(keys) == 1 and keys[0] in service_keys(row) else None
+
+
+def variable_servers(execution: Execution) -> dict[str, str]:
+    """K3's third reading, "server by variable": by span key, the service entry that a `variable_servers`
+    entry gives the spans of that key that name no server, in a row of two or more service entries
+    (AMBIGUOUS_SERVER). The entry reads the test binaries it names, and shows three things at the run's pin
+    (its jobs' head_sha): the helper that records the spans takes its server from the variable alone
+    (variable_holds, which binds each body on the path from the read of the variable to the connection
+    the spans' statements run on); a search of every .go file finds no in-process setter of the variable
+    in a package the binary links, each hit it finds being one the entry rules out (setter_hits); and the
+    row's environment names the variable, on exactly one of its service entries (variable_service). A key
+    two entries give different services gets none."""
+    repo, head = execution.job.plan.repo, execution.job.head_sha
+    given: dict[str, set[str]] = defaultdict(set)
+    for entry in NO_SERVER["variable_servers"]:
+        if execution.package not in {repo.import_path(rel) for rel in entry["test_binaries"]}:
+            continue
+        service = variable_service(execution.row, entry["variable"])
+        if service is not None and bound(repo, head, entry, variable_holds):
+            for key in entry["keys"]:
+                given[key].add(service)
+    return {key: services.pop() for key, services in given.items() if len(services) == 1}
 
 
 # Why a request figure is a finite L–U and no point, in the order its label names them. dropdb's one
@@ -4434,7 +4603,7 @@ class Document:
             "later error. Failed attempts are zero only at an exact source-bound build and ereport start site in "
             "`database_cost_pg_sites.json`. Its source binding is separate from the three runtime refusal observations.",
             "",
-            "Beside those zeros, `database_cost_no_server.json`, reviewed with it, gives two source-bound readings, "
+            "Beside those zeros, `database_cost_no_server.json`, reviewed with it, gives three source-bound readings, "
             "each only at a pin its entry names and where every hash it binds holds at that pin. A binary with no "
             "request evidence reads 0 requests when its entry shows three things at the run's pin: its test binary "
             "links no testdbcost; its test files hold no connection call (no Connect, sql.Open, pgx or pool call, and "
@@ -4444,8 +4613,17 @@ class Document:
             "named fake, by its own `writes` diagnostic naming a fake Execer type at a pin whose recorder writes it, "
             "or by a real (not a synctest bubble's virtual) time inside a named test's run window in the binary's go "
             "test events while no other test of the binary ran; and the type is declared in a _test.go file and makes "
-            "no network call. Its statements name the entry as their server. An entry whose bound hash differs at the "
-            "run's pin gives nothing, and every case it does not name stays a gap.",
+            "no network call. Its statements name the entry as their server. A span that names no server, in a row "
+            "of two or more service entries, where it would read `not read: ambiguous server`, is on the service "
+            "entry a named environment variable gives (\"server by variable\"), when its entry shows three things at "
+            "the run's pin: the helper that recorded the span takes its server from that variable alone, which the "
+            "entry shows by binding by hash its body, the function that reads the variable, the constant that names "
+            "it and each function on the path from that read to the span's connection, none of which reads any other "
+            "environment variable; a search of every .go file of the repository at the pin, which the reader runs, "
+            "finds no in-process setter of the variable in a package the binary links, its hits being exactly those "
+            "the entry rules out; and exactly one of the row's service entries, on an established instance, lists the "
+            "variable. A span that names its server or lies in an own-server window keeps that server. An entry whose "
+            "bound hash differs at the run's pin gives nothing, and every case it does not name stays a gap.",
             "",
             "Other binaries' requests are L–U over each server's union window: wholly inside contributes to both "
             "bounds, edge-straddling only to U, once per statement. Equal bounds are exact. PostgreSQL records no "

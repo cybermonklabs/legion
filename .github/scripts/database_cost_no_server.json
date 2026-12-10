@@ -1,16 +1,19 @@
 {
-  "schema": "database-cost-no-server/2",
-  "plan": "INFRA-7830 plan v126, K3",
-  "admission": "Two exact readings of work that is no database work, each only at a pin its entry names and only where every hash it binds holds there. First, a binary with no request evidence reads 0 requests when its entry shows three things at the run's pin: its test binary links no testdbcost; its test files hold no connection call (no Connect, sql.Open, pgx or pool call, and no call into a linked package beyond constants and types); and no init in a module package it links opens a connection. Second, a drop span reads as work on no server, with no request and no failed outcome, when its entry shows two things: the span is tied to a named fake, by its own writes diagnostic naming a fake Execer type at a pin whose recorder writes it (tie writes), or by a real time inside a named test's run window in the binary's go test events while no other test of the binary ran (tie window); and the type is declared in a _test.go file and makes no network call. An entry whose bound hash differs at the run's pin gives nothing, and every case it does not name stays a gap.",
+  "schema": "database-cost-no-server/3",
+  "plan": "INFRA-7830 plan v127, K3",
+  "admission": "Three exact readings, each only at a pin its entry names and only where every hash it binds holds there. First, a binary with no request evidence reads 0 requests when its entry shows three things at the run's pin: its test binary links no testdbcost; its test files hold no connection call (no Connect, sql.Open, pgx or pool call, and no call into a linked package beyond constants and types); and no init in a module package it links opens a connection. Second, a drop span reads as work on no server, with no request and no failed outcome, when its entry shows two things: the span is tied to a named fake, by its own writes diagnostic naming a fake Execer type at a pin whose recorder writes it (tie writes), or by a real time inside a named test's run window in the binary's go test events while no other test of the binary ran (tie window); and the type is declared in a _test.go file and makes no network call. Third, server by variable: a span that names no server, in a row of two or more service entries, is on the service entry that a named environment variable gives, when its entry shows three things at the run's pin: the helper that recorded the span takes its server from that variable alone, with its body, the function that reads the variable, the constant that names it and each function on the path from that read to the span's connection bound by hash, none of them reading any other environment variable; a search of every .go file of the repository finds no in-process setter of the variable, by its name or its constant, in a package the row's binary links, with each hit it finds ruled out by the entry; and the row's environment names the variable, on exactly one of the row's service entries. A span that names its own server keeps it. An entry whose bound hash differs at the run's pin gives nothing, and every case it does not name stays a gap.",
   "source_binding": {
     "pins": "Each pin the entry holds at, each with the hashes derived from that pin's own Git objects. A run is checked only against its own pin's hashes: its jobs' head_sha must be one of these pins.",
-    "source": "Each bound file is read at the run's pin alone: the pin's Git object where the git repository at --repo holds that commit, else the plain tree at --repo only where every run the invocation reads has that one head_sha (one --repo per pin). An invocation that reads runs of two pins needs a git repository holding both commits.",
+    "source": "Each bound file, and the search of server by variable, is read at the run's pin alone: the pin's Git objects where the git repository at --repo holds that commit, else the plain tree at --repo only where every run the invocation reads has that one head_sha (one --repo per pin). An invocation that reads runs of two pins needs a git repository holding both commits.",
     "test_files": "SHA-256 of each file's bytes; the package's _test.go files at the pin are exactly these.",
     "bodies": "SHA-256 of a top-level declaration's UTF-8 text, keyed by name (Type.Method for a method): a func or type from the start of its line to its closing brace, or to the end of that line where it has none; a const or var spec from the start of its line to the end of the line where its statement ends; a name of a const or var group, the whole group to its closing parenthesis.",
     "fake": "Exactly these: the fake type's declaration; each of its methods; each package declaration its methods reach (heldDropRow and heldDropRow.Scan, which QueryRow returns); and each package-level const or var that any of these bodies reads, in the file of the package that declares it at the pin (objectInUse in testdb.go, heldBackend in drop_test.go). Nothing they call outside the package is bound.",
     "users": "Every other declaration of the package's test files that names the type; at least one is a test that constructs it, by a composite literal whose own type is the type.",
     "recorder": "For tie writes: the code at the pin that writes the span's writes diagnostic.",
-    "derivation": "Every hash was derived with git cat-file and git ls-tree from each pin's own Git objects, pin by pin, by a script kept outside the repository; none was written by hand."
+    "variable_bodies": "For server by variable, exactly these bodies: each function whose body starts a span of a key the entry names, the key a string literal of that body; the function that reads the variable; the constant that names it; and each function on the path from that read to the connection the spans' statements run on, as the entry's path says. None of them may read any other environment variable: a Getenv or LookupEnv of anything but the variable's literal or, in the constant's package, the constant, or any Environ.",
+    "ruled_out": "For server by variable: every hit at the pin of the search the reader runs over every .go file of the repository (git grep at the pin's commit, or of the plain tree where the bound files are read from one): a Setenv( or Unsetenv( on a line that names the variable or its constant, any Clearenv(, and a line that names either with the word Env, a child's environment. Each is path:line, with why the entry's test binaries do not link it. A hit the entry does not list, or a listed one the search does not find, gives nothing.",
+    "blobs": "For server by variable: the Git blob id at the pin of each file whose bodies the entry binds, for a reviewer to find that source. The reader checks the bodies' SHA-256, not the blob ids.",
+    "derivation": "Every hash and every search hit was derived with git cat-file, git ls-tree and git grep from each pin's own Git objects, pin by pin, by a script kept outside the repository; none was written by hand."
   },
   "binaries": [
     {
@@ -198,6 +201,124 @@
       "no_network_call": "Exec counts its attempts and makes a pgconn.PgError of code 55006 itself. On the first attempt it calls the test's cancel where one is set and returns that refusal; on a later one it closes blockSecondAttempt where that is set and returns ctx.Err() once the context ends, and else returns the refusal again. QueryRow records its query, argument and context and returns heldDropRow{}, whose Scan stores the heldBackend constant. None dials, connects or calls into pgx beyond its types.",
       "tie_evidence": "dropDatabase, under Drop, reads what a test's database took in writes (readWrites) before the forced drop, since Drop passes database=test. readWrites names the server only from a *pgx.Conn or a *pgxpool.Pool; for any other admin it returns at once the one attribute notRead makes of \"name the server\" and \"an admin of type %T names no connection settings\", so the span's own writes diagnostic names the type of the admin Drop was given, and each of its statements is that admin's Exec, which dropDatabase runs through span.Statement.",
       "reason": "TestDropNamesTheHolderWhenTheLastDropAttemptEndsWithItsContext and TestDropFailsByNameWhenStuckBeforeItsSecondAttempt drive Drop's retry and holder diagnostic through this fake, and requireHolderDiagnostic reads it; the refusals and the holder are the fake's own, so the spans' statements reached no server."
+    }
+  ],
+  "variable_servers": [
+    {
+      "id": "storetest-database-url-t1",
+      "package": "packages/envoy/internal/dispatch/store/storetest",
+      "test_binaries": ["packages/envoy/internal/dispatch/api"],
+      "variable": "DISPATCH_TEST_DATABASE_URL",
+      "constant": "DatabaseURLEnv",
+      "keys": ["storetest.invalidTemplate", "storetest.dropThenForce"],
+      "observed": [
+        "run 48337879530 attempt 2 (before side of cut T1-WAL_LOG, pin b78cebbc), job 148541825065: 1796841706470057515-8043-8067.jsonl, the spans of api.test row 1796841706470057515-8043, whose postgres entries are DISPATCH_TEST_DATABASE_URL on instance 73c07d1350e8 and BROKER_TEST_DATABASE_URL on instance dfa3d55fe8b3. Its 7 drop spans that name no server, each with one statement that ran and dropped its database: line 2, storetest.invalidTemplate of template dispatch_shared_v1_ac2a12550499c63b_a942b37ccfaf; line 1072, storetest.dropThenForce of test dispatch_test_a0baa8cbd14d37e2; line 1074, storetest.dropThenForce of test dispatch_test_10d7d6bc70da5879; line 1076, storetest.dropThenForce of test dispatch_test_a061e528548ff5d6; line 1080, storetest.dropThenForce of template dispatch_template_0076966e16ab2e9e; line 1081, storetest.dropThenForce of test dispatch_test_c76444f614ba321d; line 1082, storetest.dropThenForce of test dispatch_test_25b1e83c4b1178ee."
+      ],
+      "pins": {
+        "b78cebbcb298c58f59f312090032aefbf1ed6fc1": {
+          "bodies": {
+            "packages/envoy/internal/dispatch/store/storetest/storetest.go": {
+              "DatabaseURLEnv": "1c96f7aff1ea242318876ec57db94304912cc84d0257e6ef58e0c9c17073adbc",
+              "serverFromEnv": "9dd7d7ef8a2e51259c068e1d2a730aab1205a647b4ea3fceda99ab05059ca385",
+              "ready": "1ca627ba5a44f9e32aaa2e925be840fc5dd851cf70c6021f3b0248ce2348f761",
+              "eagerServer": "2484f099602773430d7ad414f79abf9c848f7165c0265eebbd7878a0c1bd21d1",
+              "runPackage": "512169b9b7bc49046ce0904b241f595f77ef5efa7a6960b378494b0757637334",
+              "makeEagerly": "6d6beab3abce3154e2f2895eb28d5564012abd08af0747dbb4af720b5c0413e1",
+              "SetCopyPolicy": "3a20d78e7087b1ecd146fa298ff97efbb1283cb9809517326d3c3926f39fda44",
+              "harness.setCopyPolicy": "9ed80896b8febc3f477cde389c74bcf52ca6fb684983eb806206efabd44c388b",
+              "openAdmin": "207713c275049a675dd443e298c1de292b788c0fca11df82fe19c9f0a36c1735",
+              "databaseURL": "2b911f19af66bb5d977d9870469be6c3ea4e2d489fcd66f21fa8a91eabe37a06",
+              "goDrop": "b7d6eaa5d547f3bc0ebd200c80dca943a34338668b8c8233c7d0b199ebb4f422",
+              "dropThenForce": "14faccbd4facee881a8bfd77562b0075b388b2b9fc6766e8bf1c5c9d271e1ad6",
+              "teardownExec": "5e61d828c2ff5bcd1c1b0afab2f090f8ebc55ecd141c36a58697c9e726293960"
+            },
+            "packages/envoy/internal/dispatch/store/storetest/server_template.go": {
+              "findOrMakeOpen": "2d721726b7b1016ed5676b3f49121fce7f062127b2365889550b06244083c201",
+              "templateConnection": "1571ce74912e79112b81f616152026a2807838f05313bbeebcacb5260525a613",
+              "openTemplateConn": "bedae38c728339326defbbad4b54d478afbbc95e9fb41fddf13de1c8b767bb63",
+              "templateConn.reconnectWhereLost": "f96e97001e496d062d371acf5dfb0454d7161eaf4c1d4c8652d91eafcd7f10d0",
+              "connectTemplate": "a3eaf65c15a06d1b8afd08bc2a2dac230c496cd34b4ce4809be410fbd31de1d6",
+              "serverTemplate": "83be8ba062965b5b5cd8eb05c583a24387a5fb7e554e684ae5c427465a19cbd2",
+              "templateConn.buildUnderLock": "5a43663d7370925bcb999309cc37b4739dd588c4081371b40f411b02a6df1b30"
+            },
+            "packages/envoy/internal/dispatch/store/testhooks.go": {
+              "PingEveryAcquireForTest": "b1bc87084e4946708b1d0373d6ef52a2c8853f212b9e2c481606b6b265cb7c9a"
+            },
+            "packages/envoy/internal/testpg/testdb/testdb.go": {
+              "OpenAdminPoolConfiguredForTest": "bbe10849c46885c2d72e2a3cb88cbaf2bb913746348a18276e145ca810c1cb94",
+              "AdminPool.Pool": "bbcac2babecf8411e26c30ca5223714719059bc3856061d14a9aa9e454db601e",
+              "WithConnectEnd": "6c5fbeb48cc795c9759d2f452c1e33a4d20c2937658d3459e44cb1bc2678c1a2",
+              "otherPairs": "7fffb649a257d6403b7ba01aeb3b70ddb06b692da677c8d62d769c42f66ebd9b",
+              "connectTimeout": "d49b82930a26c90cbca3319703114f859b36555d77e76b9d34c4439e082752d0"
+            }
+          },
+          "blobs": {
+            "packages/envoy/internal/dispatch/store/storetest/storetest.go": "03f8e3e9bc3a37e63d1dd78a156c13ae822a07d2",
+            "packages/envoy/internal/dispatch/store/storetest/server_template.go": "d9c04ffc2c2954dd6f0d160d9c0393270a6d62d1",
+            "packages/envoy/internal/dispatch/store/testhooks.go": "d732b291815041ad33b96b938777e7e216e557f2",
+            "packages/envoy/internal/testpg/testdb/testdb.go": "b143ac307494d92f09538c7a6d598392c32df789"
+          },
+          "ruled_out": {
+            "packages/daemon/internal/launcher/volumetrim_test.go:1740": "os.Clearenv, which empties the process's environment, in volumetrim_test.go, a _test.go file of package launcher (packages/daemon/internal/launcher) of module github.com/sjawhar/legion/daemon (packages/daemon/go.mod). A test file is compiled only into its own package's test binary, so api.test does not link it.",
+            "packages/daemon/internal/launcher/volumetrim_test.go:1742": "os.Clearenv, which empties the process's environment, in volumetrim_test.go, a _test.go file of package launcher (packages/daemon/internal/launcher) of module github.com/sjawhar/legion/daemon (packages/daemon/go.mod). A test file is compiled only into its own package's test binary, so api.test does not link it.",
+            "packages/envoy/internal/dispatch/store/storetest/teardown_end_test.go:104": "a child process's environment (Env) that names DatabaseURLEnv in teardown_end_test.go, a _test.go file of package storetest (packages/envoy/internal/dispatch/store/storetest) of module github.com/sjawhar/envoy (packages/envoy/go.mod). A test file is compiled only into its own package's test binary, so api.test does not link it. It sets the variable in a child it starts, not in its own process.",
+            "tools/models/internal/runner/lean_test.go:321": "a Setenv of DISPATCH_TEST_DATABASE_URL in lean_test.go, a _test.go file of package runner (tools/models/internal/runner) of module github.com/sjawhar/legion/tools (tools/go.mod). A test file is compiled only into its own package's test binary, so api.test does not link it."
+          }
+        },
+        "181946b206d5d1a7d4be53ddc86d0b152ea31437": {
+          "bodies": {
+            "packages/envoy/internal/dispatch/store/storetest/storetest.go": {
+              "DatabaseURLEnv": "1c96f7aff1ea242318876ec57db94304912cc84d0257e6ef58e0c9c17073adbc",
+              "serverFromEnv": "9dd7d7ef8a2e51259c068e1d2a730aab1205a647b4ea3fceda99ab05059ca385",
+              "ready": "1ca627ba5a44f9e32aaa2e925be840fc5dd851cf70c6021f3b0248ce2348f761",
+              "eagerServer": "2484f099602773430d7ad414f79abf9c848f7165c0265eebbd7878a0c1bd21d1",
+              "runPackage": "512169b9b7bc49046ce0904b241f595f77ef5efa7a6960b378494b0757637334",
+              "makeEagerly": "6d6beab3abce3154e2f2895eb28d5564012abd08af0747dbb4af720b5c0413e1",
+              "SetCopyPolicy": "3a20d78e7087b1ecd146fa298ff97efbb1283cb9809517326d3c3926f39fda44",
+              "harness.setCopyPolicy": "9ed80896b8febc3f477cde389c74bcf52ca6fb684983eb806206efabd44c388b",
+              "openAdmin": "207713c275049a675dd443e298c1de292b788c0fca11df82fe19c9f0a36c1735",
+              "databaseURL": "2b911f19af66bb5d977d9870469be6c3ea4e2d489fcd66f21fa8a91eabe37a06",
+              "goDrop": "b7d6eaa5d547f3bc0ebd200c80dca943a34338668b8c8233c7d0b199ebb4f422",
+              "dropThenForce": "14faccbd4facee881a8bfd77562b0075b388b2b9fc6766e8bf1c5c9d271e1ad6",
+              "teardownExec": "5e61d828c2ff5bcd1c1b0afab2f090f8ebc55ecd141c36a58697c9e726293960"
+            },
+            "packages/envoy/internal/dispatch/store/storetest/server_template.go": {
+              "findOrMakeOpen": "2d721726b7b1016ed5676b3f49121fce7f062127b2365889550b06244083c201",
+              "templateConnection": "1571ce74912e79112b81f616152026a2807838f05313bbeebcacb5260525a613",
+              "openTemplateConn": "bedae38c728339326defbbad4b54d478afbbc95e9fb41fddf13de1c8b767bb63",
+              "templateConn.reconnectWhereLost": "f96e97001e496d062d371acf5dfb0454d7161eaf4c1d4c8652d91eafcd7f10d0",
+              "connectTemplate": "a3eaf65c15a06d1b8afd08bc2a2dac230c496cd34b4ce4809be410fbd31de1d6",
+              "serverTemplate": "83be8ba062965b5b5cd8eb05c583a24387a5fb7e554e684ae5c427465a19cbd2",
+              "templateConn.buildUnderLock": "5a43663d7370925bcb999309cc37b4739dd588c4081371b40f411b02a6df1b30"
+            },
+            "packages/envoy/internal/dispatch/store/testhooks.go": {
+              "PingEveryAcquireForTest": "b1bc87084e4946708b1d0373d6ef52a2c8853f212b9e2c481606b6b265cb7c9a"
+            },
+            "packages/envoy/internal/testpg/testdb/testdb.go": {
+              "OpenAdminPoolConfiguredForTest": "bbe10849c46885c2d72e2a3cb88cbaf2bb913746348a18276e145ca810c1cb94",
+              "AdminPool.Pool": "bbcac2babecf8411e26c30ca5223714719059bc3856061d14a9aa9e454db601e",
+              "WithConnectEnd": "6c5fbeb48cc795c9759d2f452c1e33a4d20c2937658d3459e44cb1bc2678c1a2",
+              "otherPairs": "7fffb649a257d6403b7ba01aeb3b70ddb06b692da677c8d62d769c42f66ebd9b",
+              "connectTimeout": "d49b82930a26c90cbca3319703114f859b36555d77e76b9d34c4439e082752d0"
+            }
+          },
+          "blobs": {
+            "packages/envoy/internal/dispatch/store/storetest/storetest.go": "d265e1e293ea30a5af7f1be85dd0e47f7ae188a3",
+            "packages/envoy/internal/dispatch/store/storetest/server_template.go": "085c576ae3feba36b4698bc47b6cf543fa340c90",
+            "packages/envoy/internal/dispatch/store/testhooks.go": "d732b291815041ad33b96b938777e7e216e557f2",
+            "packages/envoy/internal/testpg/testdb/testdb.go": "78973e0f3bcb91d0e433276676af31cc5557c546"
+          },
+          "ruled_out": {
+            "packages/daemon/internal/launcher/volumetrim_test.go:1740": "os.Clearenv, which empties the process's environment, in volumetrim_test.go, a _test.go file of package launcher (packages/daemon/internal/launcher) of module github.com/sjawhar/legion/daemon (packages/daemon/go.mod). A test file is compiled only into its own package's test binary, so api.test does not link it.",
+            "packages/daemon/internal/launcher/volumetrim_test.go:1742": "os.Clearenv, which empties the process's environment, in volumetrim_test.go, a _test.go file of package launcher (packages/daemon/internal/launcher) of module github.com/sjawhar/legion/daemon (packages/daemon/go.mod). A test file is compiled only into its own package's test binary, so api.test does not link it.",
+            "packages/envoy/internal/dispatch/store/storetest/teardown_end_test.go:104": "a child process's environment (Env) that names DatabaseURLEnv in teardown_end_test.go, a _test.go file of package storetest (packages/envoy/internal/dispatch/store/storetest) of module github.com/sjawhar/envoy (packages/envoy/go.mod). A test file is compiled only into its own package's test binary, so api.test does not link it. It sets the variable in a child it starts, not in its own process.",
+            "tools/models/internal/runner/lean_test.go:321": "a Setenv of DISPATCH_TEST_DATABASE_URL in lean_test.go, a _test.go file of package runner (tools/models/internal/runner) of module github.com/sjawhar/legion/tools (tools/go.mod). A test file is compiled only into its own package's test binary, so api.test does not link it."
+          }
+        }
+      },
+      "path": "storetest.dropThenForce: goDrop starts each span, and dropThenForce runs each of its statements through teardownExec on shared.admin. Only openAdmin sets shared.admin and shared.server, from raw: ready passes it what serverFromEnv answers, and makeEagerly what eagerServer, which reads serverFromEnv, answers through runPackage. openAdmin parses raw, keeps it as shared.server and opens the pool on databaseURL(shared.server, \"postgres\") through testdb.OpenAdminPoolConfiguredForTest, which keeps the URL but its connect_timeout (otherPairs) and whose AdminPool.Pool answers the pool. The pool's configuration changes only by openAdmin's own settings (application_name, the pool's sizes, the connect timeout and raw's dialer) and by shared.pools, which only harness.setCopyPolicy sets, through SetCopyPolicy, which runPackage calls with store.PingEveryAcquireForTest, a ShouldPing alone; none of them sets a host. storetest.invalidTemplate: templateConn.buildUnderLock starts each span and runs its statement on c.conn, the template connection. serverTemplate calls it, and findOrMakeOpen calls serverTemplate with the connection templateConnection answers on the server it parses from what serverFromEnv answers. templateConnection opens that connection through openTemplateConn, and templateConn.reconnectWhereLost opens it again on the same c.server, each through connectTemplate on databaseURL(server, \"postgres\") as testdb.WithConnectEnd gives it, which sets only its connect_timeout (otherPairs, connectTimeout). serverFromEnv reads only DatabaseURLEnv, the constant that names DISPATCH_TEST_DATABASE_URL. In storetest's non-test files every write of shared.admin, shared.server, shared.pools, openConn.conn and a templateConn's conn and server, and every call of the functions that open or hand over these connections, lies in a bound body.",
+      "no_setter": "The reader's search finds, at each pin, only setters in _test.go files of packages other than internal/dispatch/api, each listed in ruled_out with its reason. A test file is compiled only into its own package's test binary, so api.test links none of them: no line api.test links sets or unsets the variable by its name or its constant, clears the environment, or gives a child the variable.",
+      "reason": "api.test's row names DISPATCH_TEST_DATABASE_URL and BROKER_TEST_DATABASE_URL, each on its own instance, so a span that names no server reads as ambiguous. storetest drops its own templates and test databases (storetest.dropThenForce), and an invalid template of Open's (storetest.invalidTemplate), on the one server DISPATCH_TEST_DATABASE_URL names, which no line the binary links sets in its process: these spans are on the service entry that lists that variable."
     }
   ]
 }
