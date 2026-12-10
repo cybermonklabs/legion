@@ -985,9 +985,11 @@ export class EnvoyApiError extends Error {
  * Whether `error` is the listener's bus-outage answer: an `EnvoyApiError` with status 503 whose
  * message begins with `BUS_UNANSWERED_PREFIX` (`@legion/contracts`, the literal the listener's
  * `busUnansweredPrefix` is generated from). The message after the prefix names the call the
- * bus did not answer, and says `bus: NATS is reconnecting` when NATS was reconnecting. The work
- * the listener did before that call can have landed: an unsubscribe gets this answer after it
- * wrote the session's record, when only the update of the consumer's filter met the reconnect.
+ * bus did not answer, and says `bus: NATS is reconnecting` when NATS was reconnecting, or
+ * `bus: the request was lost with its NATS connection` when the call's request was lost with its
+ * connection. The work the listener did before that call can have landed: an unsubscribe gets
+ * this answer after it wrote the session's record, when only the update of the consumer's filter
+ * met the reconnect or lost its request with the connection.
  * A registration (`subscribe`) or a removal (`unsubscribe`) that got this answer on an attempt
  * fails with it, also where a later attempt got no answer or a 5xx that names no reason
  * (`busUnansweredStands`), so this reads true for it. Every other call throws the error of its

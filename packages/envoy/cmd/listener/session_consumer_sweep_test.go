@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const (
@@ -758,7 +759,7 @@ func TestTheSweepKeepsItsCauseUntilAPassFinishes(t *testing.T) {
 	t.Run("a grant the server refuses", func(t *testing.T) {
 		t.Parallel()
 		seed, public := testnats.User(t)
-		allow := listenerGrantWithoutTaskBucket("test-machine")
+		allow := natsgrant.Listener("test-machine").Publish
 		grant := testnats.StartNkeyGranted(t, public, allow...)
 		// The relay counts every list the session-consumer connection sends, the ones the server
 		// refuses among them, which reach no subscriber.
@@ -992,10 +993,8 @@ func TestAListenerThatNeverHeldTheConsumerGrantKeepsNoObservedDelete(t *testing.
 			return state, state == session.Live
 		})
 	}
-	select {
-	case <-observing.deps.consumers.consumerGrantHeld():
+	if observing.deps.consumers.consumerGrantHeld() {
 		t.Fatal("precondition: the observing listener made a session consumer call that succeeded")
-	default:
 	}
 	// observe deletes sessionID's record on the registering listener and returns once the
 	// observing listener's copy reads it gone.

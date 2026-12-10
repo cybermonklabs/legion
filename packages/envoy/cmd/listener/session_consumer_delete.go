@@ -161,14 +161,10 @@ func (m *sessionDelivery) retryFailedDeletes(ctx context.Context, d *listenerDep
 // while a refusal episode stands (grantRefused), as failedDeletes says: a listener with no
 // session-consumer connection, or whose user may not manage session consumers, keeps none.
 func (m *sessionDelivery) keepObserved(sessionID string) {
-	if m == nil || m.consumers == nil || m.grantRefused() {
+	if m == nil || m.consumers == nil || m.grantRefused() || !m.consumerGrantHeld() {
 		return
 	}
-	select {
-	case <-m.consumerGrantHeld():
-		m.failed.keep(sessionID)
-	default:
-	}
+	m.failed.keep(sessionID)
 }
 
 // awaitDeletes stops starting consumer deletes off a handler's goroutine and waits, within ctx,
