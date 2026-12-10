@@ -320,8 +320,8 @@ describe("Dispatch pictures", () => {
       });
       // A picture failing to load is an `error` event, which user-event has no form for.
       fireEvent.error(thumbnail);
-      await waitFor(() => expect(link.querySelector("img")).toBeNull());
-      expect(link.textContent).toBe("shot.png");
+      await waitFor(() => expect(thumbnail).not.toBeVisible());
+      expect(link).toHaveAccessibleName("shot.png");
       expect(link).toHaveAttribute("href", "/issues/CORE-1/artifacts/shot-png?v=99");
     } finally {
       getIssueSummary.mockRestore();

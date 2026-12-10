@@ -173,16 +173,23 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
         rows: 2,
       })}
       <DraftUploadStatus upload={upload} />
+      {/* Each line stays on the page while the area does, hidden and holding a space while it
+          shows no reason, so that only its words change: a node taken out of the page ends the
+          browser's run of typing that one undo takes back (`RefusableButton`'s own line). It
+          carries its id only while it shows its reason, so no button is described by the space,
+          and while it shows none the button's own hidden reason alone holds the words. */}
       {names.map((name) => {
         const reason = refusals[name];
-        return reason === null || !shown.has(name) ? null : (
+        const showing = reason !== null && shown.has(name);
+        return (
           <p
             className={`text-xs ${tooltips ? textMutedOnSurface : ON_PAGE.reason}`}
+            hidden={!showing}
             id={reasonId[name]}
             key={name}
             {...reasonMark}
           >
-            {reason}
+            {showing ? reason : " "}
           </p>
         );
       })}

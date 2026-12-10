@@ -2084,13 +2084,18 @@ function OutlineControls({
         </div>
       </div>
       {/* Why Send refuses, once the reader has pressed it (`pressedReason`), on a line Send names
-          as its description: empty, and off screen, until that press. */}
+          as its description: off screen, and holding a space, until that press. The line keeps
+          its one Text node whatever it says, as `RefusableButton`'s own line does, so that only
+          its words change: a node taken out of the page ends the browser's run of typing that one
+          undo takes back, and the first key typed into the box ends the refusal the press drew.
+          React takes an empty text out of the page, hence the space. It is never `hidden`: a
+          status line stays in the accessibility tree, so its words are announced as they come. */}
       <p
         className={pressedReason === undefined ? "sr-only" : `text-sm ${quietTone}`}
         id={pressedReasonId}
         role="status"
       >
-        {pressedReason}
+        {pressedReason ?? " "}
       </p>
       {controls.keptOffers}
       <ComposerGoneStatementOffers

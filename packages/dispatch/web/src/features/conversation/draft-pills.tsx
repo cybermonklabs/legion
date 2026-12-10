@@ -10,6 +10,7 @@ import {
 } from "../../theme/classes";
 import { draftReading, useLoadedEngine } from "../refs/parsed-references";
 import { inLinkWords } from "../refs/party-references";
+import { PositionalSlots, useKept } from "../refs/picker-dom";
 import { RefLink } from "../refs/RefLink";
 import { issueSummaryQuery, summarySpec, useReferenceQuery } from "../refs/reference-target";
 import { RecordIssue } from "../refs/role-holders";
@@ -145,42 +146,61 @@ export function useDraftPills(draft: string, source: DraftSource): readonly Refe
   }, [engine, issue, text, reading]);
 }
 
-/** A pill drawn by the renderer's own portal content (`RefLink`) inside the pill's link, so it
- *  reads as the same reference reads in the stored record: the target's current name, a party's
- *  mention as `@` and that name, an author's own words as they are, and words with no link once
- *  Dispatch answers that the target does not exist. `RefLink` keeps the link's href as its own
- *  reading has it - a pinned block of a spec once the issue names the spec's slug. It is read on
- *  the issue the draft is written on, as the stored record will be (`RecordIssue`), so a role
- *  that issue's collaborators record reads as the stored record's link does. */
-function DraftReferencePill({ pill }: { pill: ReferencePill }): ReactNode {
+/** A pill drawn by the renderer's own rule (`RefLink`) inside the pill's link, so it reads as
+ *  the same reference reads in the stored record: the target's current name, a party's mention as
+ *  `@` and that name, an author's own words as they are, and words with no link once Dispatch
+ *  answers that the target does not exist. The rule keeps the link's href as its own reading has
+ *  it - a pinned block of a spec once the issue names the spec's slug. It is read on the issue the
+ *  draft is written on, as the stored record will be (`RecordIssue`), so a role that issue's
+ *  collaborators record reads as the stored record's link does.
+ *
+ *  It is one slot of the pills (`PositionalSlots`): `pill` is the draft's pill at the slot's
+ *  place, which the same link draws in place of the one before it (`RefLink` keeps what it drew),
+ *  and while the draft has none there the link is hidden, keeping the last pill it drew
+ *  (`useKept`). */
+function DraftReferencePill({ pill }: { pill: ReferencePill | undefined }): ReactNode {
   const [anchor, setAnchor] = useState<HTMLAnchorElement | null>(null);
+  const kept = useKept(pill);
   return (
     <a
       className={`rounded-full border px-2 py-1 text-xs font-medium ${referencePillBorder} ${surfaceRecessedBg} ${badgeMed.text} ${controlHoverBorder}`}
-      href={pill.href}
+      hidden={pill === undefined}
+      href={kept?.href}
       ref={setAnchor}
     >
-      <RecordIssue.Provider value={pill.issue}>
-        <RefLink
-          address={pill.address}
-          anchor={anchor ?? undefined}
-          reads={pill.reads}
-          route={pill.route}
-          text={pill.text}
-        />
-      </RecordIssue.Provider>
+      {kept === undefined ? null : (
+        <RecordIssue.Provider value={kept.issue}>
+          <RefLink
+            address={kept.address}
+            anchor={anchor ?? undefined}
+            reads={kept.reads}
+            route={kept.route}
+            text={kept.text}
+          />
+        </RecordIssue.Provider>
+      )}
     </a>
   );
 }
 
-/** The draft's pills (`useDraftPills`), or nothing where it names nothing a pill opens. */
+/**
+ * The draft's pills (`useDraftPills`), each at its place in the draft's order. The list stays on
+ * the page while the box does, hidden while the draft names nothing a pill opens, and its pills
+ * are slots (`DraftReferencePill`): a key that writes a reference, takes one out or empties the
+ * draft, and a target's answer that comes between two keys, change what the slots draw and take
+ * no node from the page, which would end the browser's run of typing that one undo takes back
+ * (`refs/picker-dom.tsx`).
+ */
 export function DraftPills({ pills }: { pills: readonly ReferencePill[] }): ReactNode {
-  if (pills.length === 0) return null;
   return (
-    <section aria-label="References" className="flex flex-wrap gap-2">
-      {pills.map((pill) => (
-        <DraftReferencePill key={pill.reference} pill={pill} />
-      ))}
+    <section aria-label="References" className="flex flex-wrap gap-2" hidden={pills.length === 0}>
+      <PositionalSlots
+        count={pills.length}
+        slot={(index) => {
+          const pill: ReferencePill | undefined = pills[index];
+          return <DraftReferencePill pill={pill} />;
+        }}
+      />
     </section>
   );
 }

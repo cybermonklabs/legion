@@ -518,10 +518,12 @@ function RefPickerSlot({
 }
 
 /**
- * The reference picker's flat list. The host owns the field and applies each insertion. The list
- * is drawn in slots that stay mounted with the box (`picker-dom.tsx`): a key that filters,
- * reranks or empties the rows, or closes the list, changes what the slots and notes say, and the
- * closed list is hidden, so no node leaves the page while the reader types.
+ * The reference picker's flat list. The host owns the field and applies each insertion. Until
+ * it first opens the list draws nothing, so a box whose list never opens holds no hidden list.
+ * From its first opening it stays mounted with the box, drawn in slots that stay too
+ * (`picker-dom.tsx`): a key that filters, reranks or empties the rows, closes the list or opens
+ * it again changes what the slots and notes say, and the closed list is hidden, so no node leaves
+ * the page while the reader types. The first opening only adds nodes.
  */
 export function RefPickerList({
   id,
@@ -545,6 +547,10 @@ export function RefPickerList({
   // with no tooltips (the issue page) carries no `title` (`useTooltips`), so there the detail is
   // drawn whole (`RefRowDetail`), and a session's row draws its full id as a line (below).
   const tooltips = useTooltips();
+  // Whether the list has opened since it mounted (`useKept`): it is drawn from then on, and is
+  // hidden while it is closed.
+  const opened = useKept(picker.open ? true : undefined) === true;
+  if (!opened) return null;
   const rows = picker.open ? picker.rows : NO_ROWS;
   const take = (rowId: string) => {
     const insertion = picker.take(rowId);

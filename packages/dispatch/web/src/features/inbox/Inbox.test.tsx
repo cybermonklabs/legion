@@ -7658,7 +7658,6 @@ test("the bar's Snooze, held while its write is out, keeps the focus and sends n
     await user.click(trigger);
     expect(trigger).toHaveAttribute("aria-expanded", "false");
     expect(trigger).toHaveFocus();
-    expect(document.querySelector('[role="listbox"]')).toBeNull();
     expect(snoozeAsk).toHaveBeenCalledTimes(2);
 
     await act(async () => {

@@ -508,8 +508,9 @@ export function MentionField({
           }}
         />
       </ul>
-      {/* The list stays mounted with the box and is hidden while it is closed, so a key that
-          closes it removes no node from the page (`features/refs/picker-dom.tsx`). */}
+      {/* The list is drawn from its first opening, then stays mounted with the box and is hidden
+          while it is closed, so a key that closes it removes no node from the page
+          (`RefPickerList`, `features/refs/picker-dom.tsx`). */}
       {look === undefined ? (
         <RefPickerList id={listboxId} onTake={takePick} picker={picker} words={pickerWords} />
       ) : (

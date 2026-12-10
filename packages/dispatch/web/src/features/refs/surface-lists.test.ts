@@ -2343,12 +2343,6 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "notice?.text",
   },
   {
-    file: `${FEATURES}/refs/RefLink.tsx`,
-    holds:
-      "a reference's name by the naming rule (`useReferenceLabel`): its target's title, cut and marked edited, or the page's own deleted line",
-    written: "named",
-  },
-  {
     file: `${FEATURES}/refs/post-citation.ts`,
     holds:
       "a post's kind in its citation, the page's own word for it (`CITATION_WORDS`), its answer part's among them",

@@ -81,8 +81,9 @@ export function registerBodyReferences(
  * own address, drawn as a name in their place - is its address, in place of the name; one whose
  * words are its author's, and a mention, are the words drawn, then its address in parentheses. The
  * rest is the text the browser renders for the selection (`renderedText`). `text/html` is the
- * selection's markup, every link and picture at its absolute address, a reference's link at the
- * page it opens on this Dispatch.
+ * selection's markup as the page shows it, every link and picture at its absolute address, a
+ * reference's link at the page it opens on this Dispatch, and none of the parts the page keeps
+ * hidden (`withoutHiddenParts`).
  */
 function copyReferences(event: ClipboardEvent): void {
   const { clipboardData: data, target } = event;
@@ -133,7 +134,7 @@ function copyReferences(event: ClipboardEvent): void {
   );
   const markup = document.createElement("div");
   markup.append(whole.cloneContents());
-  data.setData("text/html", absoluteAddresses(markup).innerHTML);
+  data.setData("text/html", absoluteAddresses(withoutHiddenParts(markup)).innerHTML);
   event.preventDefault();
 }
 
@@ -233,6 +234,22 @@ function renderedText(copy: DocumentFragment): string {
   } finally {
     scratch.remove();
   }
+}
+
+/** `markup` without the parts the page keeps hidden, which the reader does not see: what a
+ *  reference drew once and keeps for the next time it draws it (`RefLink`), the picture or the
+ *  reference a picture keeps beside the one it shows (`DispatchPicture`), and any other. The
+ *  plain text leaves them out already, since the browser renders none of them. */
+function withoutHiddenParts(markup: HTMLElement): HTMLElement {
+  for (const part of markup.querySelectorAll("[hidden], [style]")) {
+    if (
+      part.hasAttribute("hidden") ||
+      ((part instanceof HTMLElement || part instanceof SVGElement) && part.style.display === "none")
+    ) {
+      part.remove();
+    }
+  }
+  return markup;
 }
 
 /** `markup` with every link and picture at its absolute address, as the browser's own copy

@@ -1568,7 +1568,7 @@ html:has([data-issue-page])
 /* A picture in a node's words is 84 px tall, cut from its top, at least 110 px wide, with its
    caption on its foot, as the prototype's `.thumb` draws one; a press opens it whole
    (`DispatchPicture`'s lightbox). The caption is the one its reference carries (part G's R4). */
-[data-node-words] [data-dispatch-picture]:has(img) {
+[data-node-words] [data-dispatch-picture]:has(img:not([hidden])) {
   position: relative;
   display: inline-block;
   max-width: 100%;
@@ -1590,7 +1590,8 @@ html:has([data-issue-page])
   border-radius: 0;
 }
 
-[data-node-words] [data-dispatch-picture]:has(img):not([data-picture-caption=""])::after {
+[data-node-words]
+  [data-dispatch-picture]:has(img:not([hidden])):not([data-picture-caption=""])::after {
   content: attr(data-picture-caption);
   position: absolute;
   inset-inline: 0;

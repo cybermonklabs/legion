@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, waitFor } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -186,6 +186,55 @@ test("a bare address of a comment is copied as its address in the text, and as a
   }
 });
 
+// A reference keeps the mark of each status shape it has drawn, hidden while its issue's status
+// takes another (`RefLink`), so a status that moves takes no node out of the page. A copy's rich
+// text holds what the reader sees: the mark of the status the issue has now, and none it keeps.
+test("a reference whose issue's status moved since it was drawn is copied with the one mark it shows", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <MarkdownBody markdown="See dispatch://CORE-1 first." />
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  try {
+    const link = () => view.container.querySelector("a[data-dispatch-ref]");
+    await waitFor(() =>
+      expect(link()?.getAttribute("aria-label")).toBe("CORE-1, In progress, Replay the mirror")
+    );
+    // The issue's summary, read again, says it is done, as an event about the issue reads it.
+    act(() => {
+      client.setQueryData<IssueReferenceSummary>(["issue-summary", "CORE-1"], {
+        ...CORE_1,
+        status: "done",
+      });
+    });
+    await waitFor(() =>
+      expect(link()?.getAttribute("aria-label")).toBe("CORE-1, Done, Replay the mirror")
+    );
+    // The page keeps the mark of the status the issue had, hidden.
+    expect(link()?.querySelectorAll("svg[data-status-glyph]")).toHaveLength(2);
+
+    const copied = copy(whole(paragraph(view.container)));
+    expect(copied.prevented).toBe(true);
+    expect(copied.text).toBe("See dispatch://CORE-1 first.");
+    const rich = markup(copied.html);
+    const links = rich.querySelectorAll("a");
+    expect(links).toHaveLength(1);
+    expect(links[0]?.getAttribute("href")).toBe(`${TEST_ORIGIN}/issues/CORE-1`);
+    expect(
+      Array.from(rich.querySelectorAll("svg[data-status-glyph]"), (mark) => [
+        mark.getAttribute("data-status-glyph"),
+        mark.getAttribute("aria-label"),
+      ])
+    ).toEqual([["✓", "Done"]]);
+    expect(rich.textContent?.replace(/\s+/g, " ")).toBe("See CORE-1 first.");
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a link whose words its author wrote is copied as those words and its address", async () => {
   const view = body(`See [the hold on the deploy](${COMMENT}) first.`);
   try {
@@ -245,8 +294,16 @@ test("a selection that starts inside a reference's words copies the whole refere
   try {
     await waitFor(() => expect(view.container.textContent).toBe(`See ${CITATION} first.`));
     const link = view.container.querySelector(`a[data-dispatch-ref="${COMMENT}"]`);
-    const words = link?.firstChild;
-    if (!(words instanceof Text) || words.data !== CITATION) {
+    if (link === null) {
+      throw new Error("The body drew no link to the comment.");
+    }
+    // The citation's words, wherever inside its link they are drawn.
+    const walker = document.createTreeWalker(link, NodeFilter.SHOW_TEXT);
+    let words = walker.nextNode();
+    while (words !== null && words.nodeValue !== CITATION) {
+      words = walker.nextNode();
+    }
+    if (!(words instanceof Text)) {
       throw new Error("The citation is not one run of words inside its link.");
     }
     const range = document.createRange();
