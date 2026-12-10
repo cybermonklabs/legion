@@ -194,7 +194,10 @@ func TestAGapWriteDoesNotLaunderARepublishedRecordForTheEdge(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			options := []bus.ConnectOption{bus.WithReplicas(1)}
+			// Bound the owning client's requests and leader reads by the test's shared give-up so a slow
+			// server answer is not cut short by the bus's defaults: under -timeout 0 the test's context
+			// has no deadline, and a leader read then ends at the bus's own 10 s.
+			options := []bus.ConnectOption{bus.WithReplicas(1), bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t))}
 			if edgeReads {
 				options = append(options, bus.WithStreamMessageReads())
 			}
@@ -203,8 +206,9 @@ func TestAGapWriteDoesNotLaunderARepublishedRecordForTheEdge(t *testing.T) {
 				t.Fatalf("connect: %v", err)
 			}
 			t.Cleanup(client.Close)
-			// Disable expiry so a slow run cannot expire the record before the checks run.
-			r := openBindingRegistry(t, client, WithSessionTTL(0))
+			// Bound the registry handle's MaxWait the same way, and disable expiry so a slow run cannot
+			// expire the record before the checks run.
+			r := openBindingRegistry(t, client, WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
 			ctx := testwait.Context(t)
 			const victim, mark = "ses_edge_launder", "mark-chosen-by-the-writer"
 			if err := r.PutWithin(ctx, victim, SessionEntry{MachineID: "edge-a", Projects: []string{"OUT"}, Delivery: DeliveryConsumer}); err != nil {
@@ -729,10 +733,12 @@ func TestPutClearingGapThatLosesEveryWriteAnswersTheOwnRecordCarryingTheChange(t
 // mark. Control: a record that names its own key carries its mark, as designed.
 func TestPutWithinCarriesNoMarkFromARecordDecodeEntryRefuses(t *testing.T) {
 	t.Parallel()
-	// Bound the owning client's requests and the registry handle's MaxWait by the test's shared
-	// give-up so a slow server answer or delete-marker read is not cut short by the defaults, and
-	// disable expiry so a slow run cannot expire the seeded records.
-	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)))
+	// Bound the owning client's requests and leader reads and the registry handle's MaxWait by the
+	// test's shared give-up so a slow server answer, delete-marker read or leader read is not cut
+	// short by the defaults (under -timeout 0 the test's context has no deadline, and a leader read
+	// then ends at the bus's own 10 s), and disable expiry so a slow run cannot expire the seeded
+	// records.
+	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)))
 	r := openBindingRegistry(t, client, WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
 	ctx := testwait.Context(t)
 	carried := func(sessionID, names string) string {

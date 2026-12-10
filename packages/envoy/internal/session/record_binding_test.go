@@ -50,13 +50,16 @@ func awaitApplied(t *testing.T, r *SessionRegistry, key string, revision uint64)
 
 // untilGiveUp is the time left to t's shared give-up (testwait.GiveUpAt), read on the clock the
 // waits read (testwait.Now) when it is called: the request wait of a registry handle
-// (WithSessionRequestWait) or a bus client (bus.WithRequestWait) whose answers a row needs, in
-// place of the registry's 10 s default and the bus's defaults, which a loaded runner can pass. A
-// call the server answers late is not ended early, and one it never answers ends no sooner than
-// the give-up. Under -timeout 0, where there is no give-up, it is a span no wait reaches
-// (1<<60 ns, about 36 years). A give-up already passed fails t rather than returning zero, which
-// both options replace with their defaults, or a negative wait, which WithSessionRequestWait
-// replaces and bus.WithRequestWait hands to every request already expired.
+// (WithSessionRequestWait), or the request wait (bus.WithRequestWait) or leader-read guard
+// (bus.WithBucketReadTimeout) of a bus client, whose answers a row needs, in place of the
+// registry's 10 s default and the bus's defaults, which a loaded runner can pass. A call the
+// server answers late is not ended early, and one it never answers ends no sooner than the
+// give-up. Under -timeout 0, where there is no give-up, it is a span no wait reaches (1<<60 ns,
+// about 36 years). A give-up already passed fails t rather than returning zero, which each of the
+// three options replaces with its default, or a negative wait, which WithSessionRequestWait and
+// bus.WithBucketReadTimeout replace and bus.WithRequestWait hands to every request already expired.
+// This is testwait's package rule, "The bound" (internal/testwait/testwait.go), as a span: a wait
+// gives up at the give-up and at no other moment, and under -timeout 0 it has no end.
 func untilGiveUp(t testing.TB) time.Duration {
 	t.Helper()
 	end, bounded := testwait.GiveUpAt(t)

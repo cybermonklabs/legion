@@ -24,8 +24,7 @@ import (
 )
 
 // setupNATS connects t to the package's shared NATS server, in the JetStream account testnats.URL
-// hands t, where no earlier test made a session bucket. Caller options apply after the default
-// bus.WithReplicas(1), so a caller's option wins.
+// hands t, where no earlier test made a session bucket.
 func setupNATS(t *testing.T, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)
