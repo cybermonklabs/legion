@@ -10,9 +10,11 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"math/rand/v2"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -133,13 +135,16 @@ func (r *revisionRig) durable(t *testing.T) jetstream.Consumer {
 	return consumer
 }
 
-// receivedRevision is one revision the durable took: its subject, message id, stream sequence, text
-// and the revision cievidence.DecodeRevision reads of it.
+// receivedRevision is one revision the durable took: its subject, message id, stream sequence,
+// text, the exact bytes the stream holds (its JSON compressed, which a fixture writes in base64),
+// the JSON that text decompresses to, for a reader of the fixture, and the revision
+// cievidence.DecodeRevision reads of it.
 type receivedRevision struct {
 	Subject  string              `json:"subject"`
 	MsgID    string              `json:"msg_id"`
 	Stream   uint64              `json:"stream_seq"`
-	Data     string              `json:"data"`
+	Data     []byte              `json:"data"`
+	Decoded  string              `json:"decoded"`
 	revision cievidence.Revision `json:"-"`
 }
 
@@ -153,11 +158,16 @@ func (r *revisionRig) receive(t *testing.T, consumer jetstream.Consumer, n int) 
 		if err != nil {
 			t.Fatalf("the durable took a message that is no revision: %v", err)
 		}
+		decoded, err := inflateValue(msg.Data())
+		if err != nil {
+			t.Fatalf("the revision on %s does not decompress: %v", msg.Subject(), err)
+		}
 		meta, err := msg.Metadata()
 		if err != nil {
 			t.Fatal(err)
 		}
-		got = append(got, receivedRevision{Subject: msg.Subject(), MsgID: msg.Headers().Get(jetstream.MsgIDHeader), Stream: meta.Sequence.Stream, Data: string(msg.Data()), revision: revision})
+		got = append(got, receivedRevision{Subject: msg.Subject(), MsgID: msg.Headers().Get(jetstream.MsgIDHeader), Stream: meta.Sequence.Stream,
+			Data: bytes.Clone(msg.Data()), Decoded: string(decoded), revision: revision})
 	}
 	return got
 }
@@ -222,6 +232,25 @@ func (r *revisionRig) awaitSnapshot(t *testing.T, head cievidence.Head, what str
 		snap, err := r.store.readHead(testwait.Context(t), head)
 		return snap, err == nil && holds(snap)
 	})
+}
+
+// storedSource is head's newest source series as the evidence bucket's stream holds it: its stored
+// message and its parts as stored (sourceParts), the record compressed and the kept text as sent.
+func (r *revisionRig) storedSource(t *testing.T, head cievidence.Head) (*jetstream.RawStreamMsg, []byte, []byte) {
+	t.Helper()
+	stream, err := r.js.Stream(t.Context(), evidenceStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := stream.GetLastMsgForSubject(t.Context(), evidenceSubject(head, sourceKeyPrefix+">"))
+	if err != nil {
+		t.Fatalf("read the stored source series of %s: %v", head, err)
+	}
+	record, kept, err := sourceParts(msg.Data)
+	if err != nil {
+		t.Fatalf("the stored source series of %s: %v", head, err)
+	}
+	return msg, record, kept
 }
 
 // streamLastSeq is the revisions stream's last sequence: how many revisions it stored.
@@ -373,13 +402,22 @@ func (w *headWrites) all() []*natsgo.Msg {
 	return append([]*natsgo.Msg(nil), w.writes...)
 }
 
-// ledgerOf is the ledger a head write carries.
+// ledgerOf is the ledger a head write carries: a source series' in its record, decompressed
+// (inflateSource), and a sending state's in its JSON.
 func ledgerOf(t *testing.T, msg *natsgo.Msg) headLedger {
 	t.Helper()
+	data := msg.Data
+	if _, source, _, ok := parseHeadKey(strings.TrimPrefix(msg.Subject, "$KV."+cievidence.EvidenceBucketName+".")); ok && source {
+		record, _, err := inflateSource(data)
+		if err != nil {
+			t.Fatalf("decompress the write of %s: %v", msg.Subject, err)
+		}
+		data = record
+	}
 	var value struct {
 		Ledger headLedger `json:"ledger"`
 	}
-	if err := json.Unmarshal(msg.Data, &value); err != nil {
+	if err := json.Unmarshal(data, &value); err != nil {
 		t.Fatalf("decode the write of %s: %v", msg.Subject, err)
 	}
 	return value.Ledger
@@ -570,7 +608,29 @@ func TestEachChangeOfARecordPublishesOneRevision(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the recorded revisions (go test -run %s -update-revisions writes them): %v", t.Name(), err)
 	}
-	if !bytes.Equal(recorded, want) {
+	var wantRevisions []receivedRevision
+	if err := json.Unmarshal(want, &wantRevisions); err != nil {
+		t.Fatalf("decode %s: %v", revisionFixture, err)
+	}
+	// Each recorded text is a revision of its subject and decompresses to the JSON beside it, as a
+	// reader of the file takes it.
+	for i, rev := range wantRevisions {
+		decoded, err := inflateValue(rev.Data)
+		if _, decodeErr := cievidence.DecodeRevision(rev.Subject, rev.Data); decodeErr != nil || err != nil || string(decoded) != rev.Decoded {
+			t.Fatalf("%s's revision %d is no revision of %s whose text decompresses to its decoded JSON: %v, %v", revisionFixture, i, rev.Subject, decodeErr, err)
+		}
+	}
+	// The published texts are held to the recording by everything but their compressed bytes:
+	// compress/flate promises no byte-stable output across Go releases for the same JSON, so a text
+	// is the same revision when its subject, message id, stream sequence and decompressed JSON are.
+	project := func(revisions []receivedRevision) []receivedRevision {
+		out := make([]receivedRevision, len(revisions))
+		for i, rev := range revisions {
+			out[i] = receivedRevision{Subject: rev.Subject, MsgID: rev.MsgID, Stream: rev.Stream, Decoded: rev.Decoded}
+		}
+		return out
+	}
+	if got, wantProjected := project(received), project(wantRevisions); !reflect.DeepEqual(got, wantProjected) {
 		t.Fatalf("the revisions the loop published are not %s:\n%s\nwant:\n%s", revisionFixture, recorded, want)
 	}
 }
@@ -648,6 +708,9 @@ func TestASendAgainKeepsTheSequenceAndTextOfItsFirstSend(t *testing.T) {
 		if later.source.Kept == nil || !bytes.Equal(later.source.Kept.Text, first.data) || later.source.Seq == failed.source.Seq {
 			t.Fatalf("the later change did not keep the first send's text: %+v", later.source.Kept)
 		}
+		if _, _, stored := r.storedSource(t, head); !bytes.Equal(stored, first.data) {
+			t.Fatalf("the stored value keeps %d bytes of kept text, want the first send's %d bytes as sent", len(stored), len(first.data))
+		}
 		fake.AwaitArmedAt(t, "the wait after the lost acknowledgement", fake.Now().Add(revisionRetry.Wait(0)))
 		fake.Advance(revisionRetry.Wait(0))
 		got := r.receive(t, durable, 2)
@@ -655,7 +718,7 @@ func TestASendAgainKeepsTheSequenceAndTextOfItsFirstSend(t *testing.T) {
 		if len(sends) != 3 || !bytes.Equal(sends[1].data, first.data) || sends[1].id != first.id || sends[1].subject != first.subject {
 			t.Fatalf("the send again carried another text or id: %d sends", len(sends))
 		}
-		if got[0].revision.Seq != failed.source.Seq || got[0].Data != string(first.data) || got[1].revision.Seq != later.source.Seq || got[1].revision.LowestSeq != later.source.Seq {
+		if got[0].revision.Seq != failed.source.Seq || !bytes.Equal(got[0].Data, first.data) || got[1].revision.Seq != later.source.Seq || got[1].revision.LowestSeq != later.source.Seq {
 			t.Fatalf("the durable took %d then %d, want the first send's revision %d once, then the later change's %d", got[0].revision.Seq, got[1].revision.Seq, failed.source.Seq, later.source.Seq)
 		}
 		if last := r.streamLastSeq(t); last != 2 {
@@ -692,7 +755,7 @@ func TestASendAgainKeepsTheSequenceAndTextOfItsFirstSend(t *testing.T) {
 		got := r.receive(t, durable, 3)
 		first := crashing.published()[0]
 		again := resending.published()[0]
-		if !bytes.Equal(again.data, first.data) || again.id != first.id || got[0].Data != got[1].Data || got[0].Stream == got[1].Stream {
+		if !bytes.Equal(again.data, first.data) || again.id != first.id || !bytes.Equal(got[0].Data, got[1].Data) || got[0].Stream == got[1].Stream {
 			t.Fatalf("past the window the send again carried another text or id, or the stream kept one copy: %+v", got)
 		}
 		var held cievidence.Revision
@@ -989,46 +1052,150 @@ func TestTwoSlotsBackpressureAThirdHealthyRecordCommit(t *testing.T) {
 	assertNoHeadOwesAThird(t, writes)
 }
 
-// A change whose evidence passes the record bound with output gone is refused with its reason,
-// counted and logged, and nothing of it is published: the head owes no new revision.
-func TestARevisionOverTheBoundIsRefusedWithItsReason(t *testing.T) {
-	r := newRevisionRig(t, evidenceBucketConfig())
-	r.makeStream(t, nil)
-	durable := r.durable(t)
-	r.startLoop(t, r.store, RevisionLoopConfig{Revisions: r.js, Send: true})
-	o := capturedRunAt(t, "queued")
-	head := evidenceHead(o)
-	observeEvidence(t, r.store, o)
-	r.receive(t, durable, 1)
-	before := r.awaitSnapshot(t, head, "the first revision marked", func(snap headSnapshot) bool { return len(snap.owed()) == 0 })
-	runs := make([]contracts.CIObservation, 1200)
-	for i := range runs {
-		runs[i] = capturedEvidenceRun(t)
-		runs[i].CheckRunID += uint64(i + 1)
+// randomText is n characters random draws from 64 that JSON writes as they are, which deflate
+// shrinks to no less than about three quarters of their bytes: text a record cannot compress away.
+func randomText(random *rand.Rand, n int) string {
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	text := make([]byte, n)
+	for i := range text {
+		text[i] = alphabet[random.IntN(len(alphabet))]
 	}
-	if _, err := r.writer.RecordRuns(t.Context(), runs); !errors.Is(err, bus.ErrTooLarge) {
-		t.Fatalf("the change over the bound answered %v, want refused as too large", err)
-	}
+	return string(text)
+}
+
+// assertRefusedBefore fails unless store refused one change of head before it committed, for
+// reason: the refusal counted once and logged once, with a reason that names its bound, the head's
+// state as it was at before, and the revisions stream holding published revisions, none of the
+// refused change's.
+func (r *revisionRig) assertRefusedBefore(t *testing.T, store *Store, head cievidence.Head, reason string, before headSnapshot, published uint64) {
+	t.Helper()
 	repo := head.Owner + "/" + head.Repo
-	if n := r.writer.store.refusals.count(repo, refusedRecordBound); n != 1 {
-		t.Fatalf("%d refusals counted at the record bound, want one", n)
+	if n := store.refusals.count(repo, reason); n != 1 {
+		t.Fatalf("%d refusals counted for %q, want one", n, reason)
 	}
 	lines := loggedLines(r.logs, "ci evidence record refused")
-	if len(lines) != 1 || lines[0]["refusal"] != refusedRecordBound || lines[0]["sha"] != head.SHA || !strings.Contains(fmt.Sprint(lines[0]["reason"]), "bound") {
+	if len(lines) != 1 || lines[0]["refusal"] != reason || lines[0]["sha"] != head.SHA || !strings.Contains(fmt.Sprint(lines[0]["reason"]), "bound") {
 		t.Fatalf("the refusal's lines: %v", lines)
 	}
 	after := r.snapshot(t, head)
-	if after.frontier != before.frontier || len(after.owed()) != 0 || r.streamLastSeq(t) != 1 {
-		t.Fatalf("the refused change moved the head to %d (was %d), owes %v, stream at %d", after.frontier, before.frontier, after.owed(), r.streamLastSeq(t))
+	if after.frontier != before.frontier || len(after.owed()) != len(before.owed()) || r.streamLastSeq(t) != published {
+		t.Fatalf("the refused change moved the head to %d (was %d), owes %v (owed %v), stream at %d (was %d)",
+			after.frontier, before.frontier, after.owed(), before.owed(), r.streamLastSeq(t), published)
 	}
+}
+
+// A change whose record passes a bound, each counted on the record's bytes as stored (D7), is
+// refused before it commits, with its reason, counted and logged, and nothing of it is published:
+// the head owes no new revision. One record passes 384 KiB compressed with its output gone; another
+// fits 384 KiB compressed and decompresses to more than 16 MiB, which no reader takes. A record that
+// decompresses to exactly 16 MiB commits, and its revision goes out and decodes.
+func TestARevisionOverTheBoundIsRefusedWithItsReason(t *testing.T) {
+	t.Run("a record past 384 KiB compressed", func(t *testing.T) {
+		r := newRevisionRig(t, evidenceBucketConfig())
+		r.makeStream(t, nil)
+		durable := r.durable(t)
+		r.startLoop(t, r.store, RevisionLoopConfig{Revisions: r.js, Send: true})
+		o := capturedRunAt(t, "queued")
+		head := evidenceHead(o)
+		observeEvidence(t, r.store, o)
+		r.receive(t, durable, 1)
+		before := r.awaitSnapshot(t, head, "the first revision marked", func(snap headSnapshot) bool { return len(snap.owed()) == 0 })
+		// 1,200 names of 512 random characters, about 460 KiB compressed, and no output to give way.
+		random := rand.New(rand.NewPCG(8376, 1))
+		runs := make([]contracts.CIObservation, 1200)
+		for i := range runs {
+			runs[i] = capturedEvidenceRun(t)
+			runs[i].CheckRunID += uint64(i + 1)
+			runs[i].CheckName = randomText(random, 512)
+		}
+		if _, err := r.writer.RecordRuns(t.Context(), runs); !errors.Is(err, bus.ErrTooLarge) {
+			t.Fatalf("the change over the bound answered %v, want refused as too large", err)
+		}
+		r.assertRefusedBefore(t, r.writer.store, head, refusedRecordBound, before, 1)
+	})
+	t.Run("a record past 16 MiB decompressed, and one of exactly 16 MiB", func(t *testing.T) {
+		r := newRevisionRig(t, evidenceBucketConfig())
+		r.makeStream(t, nil)
+		durable := r.durable(t)
+		o := capturedRunAt(t, "queued")
+		head := evidenceHead(o)
+		run := evidenceRun(o)
+		read := cievidence.ReadPoint{ReadAt: time.Date(2026, 12, 10, 12, 0, 0, 123456789, time.UTC)}
+		// answer commits a read answer of the head whose one run's name is padded by pad characters,
+		// which deflate shrinks to almost nothing. Each answer after the first joins its revision
+		// and changes the run's name alone, so the record's other fields keep their lengths.
+		answer := func(pad int) error {
+			named := run
+			named.Name += strings.Repeat("Z", pad)
+			_, _, err := r.writer.RecordAnswer(t.Context(), cievidence.ReadAnswer{Head: head, Read: read, CheckRuns: []cievidence.CheckRun{named}})
+			return err
+		}
+		// stored is the head's stored record as it decompresses, and its compressed size.
+		stored := func() ([]byte, int) {
+			_, compressed, _ := r.storedSource(t, head)
+			record, err := inflateValue(compressed)
+			if err != nil {
+				t.Fatalf("the stored record of %s: %v", head, err)
+			}
+			return record, len(compressed)
+		}
+		if err := answer(0); err != nil {
+			t.Fatal(err)
+		}
+		first := r.snapshot(t, head).source.Seq
+		const exact = cievidence.DecodedRevisionBytes
+		probe := exact - 64<<10
+		if err := answer(probe); err != nil {
+			t.Fatalf("the change to a record of about 16 MiB was refused: %v", err)
+		}
+		record, _ := stored()
+		pad := probe + exact - len(record)
+		if err := answer(pad); err != nil {
+			t.Fatalf("the change to a record of exactly 16 MiB was refused: %v", err)
+		}
+		record, compressed := stored()
+		if len(record) != exact || compressed > maxRecordBytes {
+			t.Fatalf("the record decompresses to %d bytes from %d compressed, want %d from at most %d", len(record), compressed, exact, maxRecordBytes)
+		}
+		committed := r.snapshot(t, head)
+		// The record one character longer decompresses to one byte past 16 MiB, and compressed it fits
+		// 384 KiB.
+		at := bytes.Index(record, []byte("ZZZZ"))
+		if at < 0 {
+			t.Fatal("the record holds no padded name")
+		}
+		longer, err := deflateValue(slices.Insert(record, at, 'Z'))
+		if err != nil || len(longer) > maxRecordBytes {
+			t.Fatalf("the record one character longer is %d bytes compressed (%v), want at most %d", len(longer), err, maxRecordBytes)
+		}
+		t.Logf("compressed: the record of %d bytes is %d, the record of %d bytes %d", exact, compressed, exact+1, len(longer))
+		if err := answer(pad + 1); !errors.Is(err, bus.ErrTooLarge) {
+			t.Fatalf("the change to a record past 16 MiB answered %v, want refused as too large", err)
+		}
+		r.assertRefusedBefore(t, r.writer.store, head, refusedDecodedBound, *committed, 0)
+
+		// The record of 16 MiB is one a reader takes: its revision, which carries the three changes,
+		// goes out first and decodes.
+		r.startLoop(t, r.store, RevisionLoopConfig{Revisions: r.js, Send: true})
+		got := r.receive(t, durable, 1)[0].revision
+		if got.Seq != committed.source.Seq || got.LowestSeq != first || len(got.Record.CheckRuns) != 1 || len(got.Record.CheckRuns[0].Name) != len(run.Name)+pad {
+			t.Fatalf("the revision of the record of 16 MiB covers %d to %d with %d runs, want %d to %d with the run of the padded name", got.LowestSeq, got.Seq, len(got.Record.CheckRuns), first, committed.source.Seq)
+		}
+		r.awaitSnapshot(t, head, "the revision of 16 MiB marked", func(snap headSnapshot) bool { return len(snap.owed()) == 0 })
+		if last := r.streamLastSeq(t); last != 1 {
+			t.Fatalf("the stream stored %d revisions, want the one of the committed record", last)
+		}
+	})
 }
 
 // The bounds D16 sizes each stored value of the evidence bucket by, each with its key and its stored
 // message's overhead: a sending state within maxSentValueBytes, and a source series' own fields,
-// beside its current record and its kept text, within maxSourceMetadataBytes.
+// beside its current record and its kept text, within maxSourceMetadataBytes; and R4's bound of one
+// revision's text, one NATS message, revisionMessageBytes.
 const (
 	maxSentValueBytes      = 8 << 10
 	maxSourceMetadataBytes = 4 << 10
+	revisionMessageBytes   = 1 << 20
 	// storedMessageOverhead is what a stream's file store adds to a message beside its subject,
 	// headers and data: nats-server's fileStoreMsgSize, a 22-byte record header and an 8-byte hash.
 	storedMessageOverhead = 22 + 8
@@ -1058,11 +1225,15 @@ func largestLedger(series string) headLedger {
 		Delta: ledgerDelta{Kind: transitionChange, Seq: most, Reason: failFullStream, Op: "0123456789abcdefghijklmnopqrstuv"}}
 }
 
-// Each stored value of the evidence bucket stays within its sized bound (D16), its key and its stored
-// message's overhead included: a source series that keeps a revision's frozen text beside its current
-// record, each near the 384 KiB record bound, within 960 KiB; a sending state at its largest within
-// 8 KiB; and a source series' own fields at their largest within 4 KiB, on a head whose names are as
-// long as GitHub's.
+// Each stored value of the evidence bucket stays within its sized bound (D16), each counted on its
+// bytes as stored, compressed (D7), its key and its stored message's overhead included: a source
+// series that keeps a revision's frozen text beside its current record, each compressed near the
+// 384 KiB record bound and each revision's text within R4's 1 MiB message, within 960 KiB; a
+// sending state at its largest within 8 KiB; and a source series' own fields at their largest within
+// 4 KiB, on a head whose names are as long as GitHub's. The fold's read of a stored value no writer
+// of this build writes refuses it with its typed error and commits nothing over it: a value in the
+// uncompressed form, one whose record does not decompress, one whose record decompresses past
+// 16 MiB, and one whose record holds bytes after the end of its compressed stream.
 func TestEveryEvidenceValueStaysWithinItsSizedBound(t *testing.T) {
 	r := newRevisionRig(t, evidenceBucketConfig())
 	r.makeStream(t, nil)
@@ -1075,50 +1246,69 @@ func TestEveryEvidenceValueStaysWithinItsSizedBound(t *testing.T) {
 	r.awaitSnapshot(t, head, "the first revision marked", func(snap headSnapshot) bool { return snap.activated() && len(snap.owed()) == 0 })
 	stop()
 
-	// Runs with output at its bound fill the record to within one run of the record bound, and one
-	// more run keeps that record's revision, frozen, beside the next.
+	// Runs whose output is at its bound and random, which deflate shrinks to no less than about
+	// three quarters, fill the compressed record to within a few runs of the record bound, and one
+	// more run keeps that record's revision, frozen, beside the next. A sample of the runs, stamped
+	// as the record keeps them and compressed, sizes how many fill it.
+	random := rand.New(rand.NewPCG(8376, 2))
 	full := capturedEvidenceRun(t)
-	full.OutputTitle, full.OutputSummary = "", strings.Repeat("x", cievidence.OutputRunes)
-	stamped := evidenceRun(full)
-	stamped.Output = cievidence.CutOutput(stamped.Output.Title, stamped.Output.Summary)
-	stamped.ID, stamped.Seq = 1<<40, 1<<60
-	one, err := json.Marshal(stamped)
+	full.OutputTitle = ""
+	id := full.CheckRunID
+	made := func(n int) []contracts.CIObservation {
+		runs := make([]contracts.CIObservation, n)
+		for i := range runs {
+			id++
+			runs[i] = full
+			runs[i].CheckRunID = id
+			runs[i].OutputSummary = randomText(random, cievidence.OutputRunes)
+		}
+		return runs
+	}
+	runs := made(64)
+	sample := make([]cievidence.CheckRun, len(runs))
+	for i, run := range runs {
+		sample[i] = evidenceRun(run)
+		sample[i].Seq = 1 << 60
+	}
+	plain, err := json.Marshal(sample)
 	if err != nil {
 		t.Fatal(err)
 	}
-	runs := make([]contracts.CIObservation, (maxRecordBytes-8<<10)/(len(one)+1))
-	for i := range runs {
-		runs[i] = full
-		runs[i].CheckRunID += uint64(i + 1)
+	compressed, err := deflateValue(plain)
+	if err != nil {
+		t.Fatal(err)
 	}
+	runs = append(runs, made((maxRecordBytes-16<<10)/(len(compressed)/len(sample)+1)-len(runs))...)
 	if _, err := r.writer.RecordRuns(t.Context(), runs); err != nil {
 		t.Fatalf("the change near the record bound: %v", err)
 	}
-	last := full
-	last.CheckRunID += uint64(len(runs) + 1)
-	if _, err := r.writer.RecordRuns(t.Context(), []contracts.CIObservation{last}); err != nil {
+	if _, err := r.writer.RecordRuns(t.Context(), made(1)); err != nil {
 		t.Fatalf("the change that keeps the first: %v", err)
 	}
 	snap := r.snapshot(t, head)
 	if snap.source.Kept == nil {
 		t.Fatal("the second change kept no revision")
 	}
-	current := snap.source
-	current.Kept = nil
-	record, err := json.Marshal(current)
+	stored, record, kept := r.storedSource(t, head)
+	decoded, err := inflateValue(record)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(record) < maxRecordBytes*9/10 || len(snap.source.Kept.Text) < maxRecordBytes*9/10 || len(record) > maxRecordBytes {
-		t.Fatalf("the current record is %d bytes and the kept text %d, want both near the record bound %d", len(record), len(snap.source.Kept.Text), maxRecordBytes)
-	}
-	stream, err := r.js.Stream(t.Context(), evidenceStream)
+	current, err := cievidence.EncodeRevision(snap.source.revision())
 	if err != nil {
 		t.Fatal(err)
 	}
-	stored, err := stream.GetLastMsgForSubject(t.Context(), evidenceSubject(head, sourceKeyPrefix+snap.source.Series))
-	if err != nil {
-		t.Fatal(err)
+	t.Logf("compressed: the record %d bytes (%d decompressed), the kept text %d, the current revision's text %d, the stored value %d",
+		len(record), len(decoded), len(kept), len(current), len(stored.Data))
+	if len(record) < maxRecordBytes*9/10 || len(kept) < maxRecordBytes*9/10 || len(record) > maxRecordBytes || len(decoded) > cievidence.DecodedRevisionBytes {
+		t.Fatalf("the current record is %d bytes compressed (%d decompressed) and the kept text %d, want both near the record bound %d",
+			len(record), len(decoded), len(kept), maxRecordBytes)
+	}
+	if !bytes.Equal(kept, snap.source.Kept.Text) || len(kept) > revisionMessageBytes || len(current) > revisionMessageBytes {
+		t.Fatalf("the kept text is %d bytes and the current revision's %d, want each within one message of %d", len(kept), len(current), revisionMessageBytes)
+	}
+	if _, err := cievidence.DecodeRevision(cievidence.HeadSubject(head), kept); err != nil {
+		t.Fatalf("the kept text is no revision a reader takes: %v", err)
 	}
 	if size := storedSize(stored.Subject, stored.Header, len(stored.Data)); size > maxEvidenceValueBytes {
 		t.Fatalf("the source series with two texts is %d bytes stored, above %d", size, maxEvidenceValueBytes)
@@ -1139,23 +1329,86 @@ func TestEveryEvidenceValueStaysWithinItsSizedBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if size := storedSize(evidenceSubject(longest, sentKey), header, len(sent)); size > maxSentValueBytes {
-		t.Fatalf("the sending state at its largest is %d bytes stored, above %d", size, maxSentValueBytes)
+	sentSize := storedSize(evidenceSubject(longest, sentKey), header, len(sent))
+	if sentSize > maxSentValueBytes {
+		t.Fatalf("the sending state at its largest is %d bytes stored, above %d", sentSize, maxSentValueBytes)
 	}
 
 	// The longest reason a source series asks a read for (foldRuns, askForHeldRuns, foldSuite), and
 	// the longest cause of an answer that read GitHub not whole (RecordUnreadable), each of whose
-	// bytes JSON writes in six.
+	// bytes JSON writes in six, in a record framed and compressed as the store stores it.
 	ask := slices.MaxFunc([]string{"late observation of an unknown head", "check run held for a whole read", "differing completed observations",
 		"commit status held for a whole read"}, func(a, b string) int { return len(a) - len(b) })
 	metadata, err := json.Marshal(evidenceValue{Kind: evidenceKind, Series: snap.source.Series, Seq: most, LowestSeq: most, Complete: true,
 		Record: cievidence.Record{Head: longest}, Read: &cievidence.ReadPoint{Boundary: most, ReadAt: time.Date(9999, 12, 31, 23, 59, 59, 999999999, time.UTC)},
 		AskReason: ask, AnswersRead: true, Unreadable: strings.Repeat("<", maxUnreadableBytes),
-		Kept: &keptRevision{Seq: most, LowestSeq: most, Text: json.RawMessage(`null`)}, Ledger: largestLedger(snap.source.Series)})
+		Kept: &keptRevision{Seq: most, LowestSeq: most}, Ledger: largestLedger(snap.source.Series)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if size := storedSize(evidenceSubject(longest, sourceKeyPrefix+snap.source.Series), header, len(metadata)); size > maxSourceMetadataBytes {
-		t.Fatalf("a source series' own fields at their largest are %d bytes stored, above %d", size, maxSourceMetadataBytes)
+	compressedMetadata, err := deflateValue(metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadataSize := storedSize(evidenceSubject(longest, sourceKeyPrefix+snap.source.Series), header, len(frameSource(compressedMetadata, nil)))
+	if metadataSize > maxSourceMetadataBytes {
+		t.Fatalf("a source series' own fields at their largest are %d bytes stored, above %d", metadataSize, maxSourceMetadataBytes)
+	}
+	t.Logf("stored: the sending state at its largest %d bytes, a source series' own fields at their largest %d (%d in JSON)", sentSize, metadataSize, len(metadata))
+
+	// The fold's read of a value of a head's source key that no writer of this build writes.
+	deflated := func(plain ...[]byte) []byte {
+		var text []byte
+		for _, part := range plain {
+			compressed, err := deflateValue(part)
+			if err != nil {
+				t.Fatal(err)
+			}
+			text = append(text, compressed...)
+		}
+		return text
+	}
+	stream, err := r.js.Stream(t.Context(), evidenceStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, row := range []struct {
+		name string
+		// value is the stored value of a source series of planted, whose record is valid.
+		value func(valid []byte) []byte
+		why   string
+	}{
+		{"a value in the uncompressed form", func(valid []byte) []byte { return valid }, "does not begin with the frame of a source series"},
+		{"a value whose record does not decompress", func(valid []byte) []byte { return frameSource(valid, nil) }, "its record does not decompress"},
+		{"a value whose record decompresses past 16 MiB", func([]byte) []byte {
+			return frameSource(deflated(bytes.Repeat([]byte("Z"), cievidence.DecodedRevisionBytes+1)), nil)
+		}, fmt.Sprintf("its record decompresses to more than %d bytes", cievidence.DecodedRevisionBytes)},
+		{"a value whose record holds bytes after the end of its compressed stream", func(valid []byte) []byte {
+			return frameSource(deflated(valid, valid), nil)
+		}, "bytes after the end of its compressed stream"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			planted := o
+			planted.SHA = fmt.Sprintf("%040x", i+1)
+			at := evidenceHead(planted)
+			valid, err := json.Marshal(evidenceValue{Kind: evidenceKind, Series: "planted", Seq: 1, LowestSeq: 1, Record: cievidence.Record{Head: at},
+				Ledger: headLedger{Series: "planted", Transition: 1, Changes: 1, Owed: []owedRange{{1, 1}}, Delta: ledgerDelta{Kind: transitionChange, Seq: 1, Op: "planted"}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			put, err := r.evidence.Put(t.Context(), evidencePrefix(at)+sourceKeyPrefix+"planted", row.value(valid))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = r.store.Record(t.Context(), planted)
+			var refused *valueError
+			if !errors.As(err, &refused) || !strings.Contains(refused.Reason, row.why) {
+				t.Fatalf("the fold's read answered %v, want the value refused with its typed error because %s", err, row.why)
+			}
+			newest, err := stream.GetLastMsgForSubject(t.Context(), evidenceFilter(at))
+			if err != nil || newest.Sequence != put {
+				t.Fatalf("the head's newest write is %v (%v), want the planted value at %d, nothing written over it", newest, err, put)
+			}
+		})
 	}
 }

@@ -20,9 +20,10 @@ const evidenceKind = "ci-source"
 // record), at most one kept revision's frozen text (Kept) and the head's transition ledger as of
 // the transition that wrote it. The current revision's text is the encoding of this value's
 // revision (evidenceValue.revision), fixed once its first send begins, since from then on a change
-// keeps it in the kept slot before it replaces it (sourceTransition). The value is never shared
-// with an older settlement-record reader. No source payload is kept in Store: each mutation reads
-// the leader afresh.
+// keeps it in the kept slot before it replaces it (sourceTransition). The value is stored framed in
+// its parts (frameSource): its JSON without the kept text, compressed, and the kept text as it was
+// sent. The value is never shared with an older settlement-record reader. No source payload is kept
+// in Store: each mutation reads the leader afresh.
 type evidenceValue struct {
 	Kind   string `json:"kind"`
 	Series string `json:"series"`
@@ -64,11 +65,13 @@ type evidenceValue struct {
 }
 
 // keptRevision is a revision a source series keeps besides its current one: its inclusive range
-// and its text, which no later change rewrites.
+// and its text, which no later change rewrites. The text is the exact bytes cievidence.EncodeRevision
+// wrote, compressed, which each send of the revision publishes; the value stores it beside its
+// record, not in its JSON (frameSource).
 type keptRevision struct {
-	Seq       uint64          `json:"seq"`
-	LowestSeq uint64          `json:"lowest_seq"`
-	Text      json.RawMessage `json:"text"`
+	Seq       uint64 `json:"seq"`
+	LowestSeq uint64 `json:"lowest_seq"`
+	Text      []byte `json:"-"`
 }
 
 type evidenceSuite struct {
@@ -174,14 +177,25 @@ func (s *Store) readEvidence(ctx context.Context, head cievidence.Head) (evidenc
 	return value, msg.Sequence, nil
 }
 
-// decodeSource is msg, a message of head's source keys, as its source series.
+// decodeSource is msg, a message of head's source keys, as its source series: its record
+// decompressed and its kept text as stored (inflateSource). A value that is not the frame this build
+// writes, or whose record does not decompress within cievidence.DecodedRevisionBytes, is refused with
+// a *valueError.
 func decodeSource(head cievidence.Head, msg leaderMessage) (evidenceValue, error) {
+	record, kept, err := inflateSource(msg.Data)
+	if err != nil {
+		return evidenceValue{}, fmt.Errorf("cistore: decode evidence of %s at %s: %w", head, msg.Subject, err)
+	}
 	var value evidenceValue
-	if err := json.Unmarshal(msg.Data, &value); err != nil {
+	if err := json.Unmarshal(record, &value); err != nil {
 		return evidenceValue{}, fmt.Errorf("cistore: decode evidence of %s: %w", head, err)
 	}
-	if value.Kind != evidenceKind || value.Series == "" || value.Record.Head != head || msg.Subject != evidenceSubject(head, sourceKeyPrefix+value.Series) {
+	if value.Kind != evidenceKind || value.Series == "" || value.Record.Head != head || msg.Subject != evidenceSubject(head, sourceKeyPrefix+value.Series) ||
+		(value.Kept != nil) != (len(kept) > 0) {
 		return evidenceValue{}, fmt.Errorf("cistore: invalid source evidence of %s at %s", head, msg.Subject)
+	}
+	if value.Kept != nil {
+		value.Kept.Text = kept
 	}
 	return value, nil
 }

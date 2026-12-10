@@ -27,9 +27,10 @@ const (
 	sentKind        = "ci-sent"
 )
 
-// maxEvidenceValueBytes bounds the stored value of a source series: its current evidence, at most
-// maxRecordBytes, and the frozen text of the revision it keeps, with their metadata (D16). A change
-// whose value would pass it is refused before commit; no frozen text is trimmed to fit.
+// maxEvidenceValueBytes bounds the stored value of a source series as stored (frameSource): its
+// current evidence, compressed, at most maxRecordBytes, and the frozen text of the revision it keeps,
+// compressed as it was sent, with their frame (D7, D16). A change whose value would pass it is
+// refused before commit; no frozen text is trimmed to fit.
 const maxEvidenceValueBytes = 960 << 10
 
 // headPublishWait bounds the wait for the acknowledgement of one write of a head's state. A write
@@ -58,14 +59,16 @@ const (
 )
 
 // The reasons the store refuses a source change before it commits it, leaving its input pending
-// (refuseChange): its evidence above maxRecordBytes once output gave way, its stored value above
-// maxEvidenceValueBytes with the revision it keeps, a revision no reader would take, and no revision
-// slot within the write's deadline.
+// (refuseChange): its evidence above maxRecordBytes compressed once output gave way, its evidence
+// decompressing to more than cievidence.DecodedRevisionBytes once output gave way, its stored value
+// above maxEvidenceValueBytes with the revision it keeps, a revision no reader would take, and no
+// revision slot within the write's deadline.
 const (
-	refusedRecordBound = "record bound"
-	refusedValueBound  = "stored-value bound"
-	refusedRevision    = "revision encoding"
-	refusedSlotsFull   = "revision slots full"
+	refusedRecordBound  = "record bound"
+	refusedDecodedBound = "decoded bound"
+	refusedValueBound   = "stored-value bound"
+	refusedRevision     = "revision encoding"
+	refusedSlotsFull    = "revision slots full"
 )
 
 // ErrRevisionSlotsFull is a source change's refusal when the head already owes two revisions, the
@@ -311,8 +314,9 @@ func owedRanges(value evidenceValue, acked uint64) []owedRange {
 	return owed
 }
 
-// text is rev's text: the kept slot's frozen text, or the encoding of the source series' current
-// revision, which no change rewrites once its first send began.
+// text is rev's text: the kept slot's frozen text as the source series stores it, the compressed
+// bytes its first send published, or the encoding of the source series' current revision, which no
+// change rewrites once its first send began.
 func (snap *headSnapshot) text(rev owedRevision) ([]byte, error) {
 	if rev.kept {
 		return snap.source.Kept.Text, nil
@@ -618,55 +622,70 @@ func (s *Store) sourceTransition(snap *headSnapshot, op string, apply func(*evid
 	return &headWrite{key: sourceKeyPrefix + value.Series, data: data}, nil
 }
 
-// encodeEvidence is value's stored bytes, checked against its bounds before commit (D7, D16): its
-// evidence without the kept revision at most maxRecordBytes, run output giving way first (logged),
-// identity and status never; its current revision one a reader takes (cievidence.EncodeRevision);
-// and the whole value, with the kept revision's frozen text, at most maxEvidenceValueBytes. A value
-// that passes a bound is refused with its reason (refuseChange) and nothing is written: no frozen
-// text is trimmed and no accepted run dropped.
+// encodeEvidence is value's stored value (frameSource), checked against its bounds before commit
+// (D7, D16), each on its bytes as stored or sent: its record, the value without the kept revision's
+// text, at most maxRecordBytes compressed and decompressing to at most
+// cievidence.DecodedRevisionBytes, run output giving way first (logged), identity and status never;
+// its current revision one a reader takes (cievidence.EncodeRevision, which writes no text that
+// decompresses to more); and the framed value, with the kept revision's frozen text as it was sent,
+// at most maxEvidenceValueBytes. A value that passes a bound is refused with its reason
+// (refuseChange) and nothing is written: no frozen text is trimmed and no accepted run dropped.
 func (s *Store) encodeEvidence(value *evidenceValue) ([]byte, error) {
 	head := value.Record.Head
-	kept := value.Kept
-	value.Kept = nil
-	defer func() { value.Kept = kept }()
-	buf, err := json.Marshal(value)
+	record, decoded, err := recordBytes(value)
 	if err != nil {
 		return nil, err
 	}
-	if len(buf) > maxRecordBytes {
+	if record == nil || len(record) > maxRecordBytes {
 		// Drop output before any identity or source state. The change still holds every run and
 		// status.
 		for i := range value.Record.CheckRuns {
 			value.Record.CheckRuns[i].Output = cievidence.Output{}
 		}
-		if buf, err = json.Marshal(value); err != nil {
+		if record, decoded, err = recordBytes(value); err != nil {
 			return nil, err
 		}
-		if len(buf) > maxRecordBytes {
-			err := fmt.Errorf("%w: evidence of %s is %d bytes without output, bound %d", bus.ErrTooLarge, head, len(buf), maxRecordBytes)
+		switch {
+		case record == nil:
+			err := fmt.Errorf("%w: evidence of %s decompresses to %d bytes without output, bound %d", bus.ErrTooLarge, head, decoded, cievidence.DecodedRevisionBytes)
+			s.refuseChange(head, refusedDecodedBound, err)
+			return nil, err
+		case len(record) > maxRecordBytes:
+			err := fmt.Errorf("%w: evidence of %s is %d bytes compressed without output, bound %d", bus.ErrTooLarge, head, len(record), maxRecordBytes)
 			s.refuseChange(head, refusedRecordBound, err)
 			return nil, err
 		}
-		s.logger.Slog().Warn("ci evidence output dropped at record bound", "repo", head.Owner+"/"+head.Repo, "sha", head.SHA, "bytes", len(buf), "bound", maxRecordBytes)
+		s.logger.Slog().Warn("ci evidence output dropped at record bound", "repo", head.Owner+"/"+head.Repo, "sha", head.SHA,
+			"bytes", len(record), "decoded_bytes", decoded, "bound", maxRecordBytes)
 	}
 	if _, err := cievidence.EncodeRevision(value.revision()); err != nil {
 		err = fmt.Errorf("cistore: the change %d of %s makes no revision a reader takes: %w", value.Seq, head, err)
 		s.refuseChange(head, refusedRevision, err)
 		return nil, err
 	}
-	if kept == nil {
-		return buf, nil
+	var kept []byte
+	if value.Kept != nil {
+		kept = value.Kept.Text
 	}
-	value.Kept = kept
-	if buf, err = json.Marshal(value); err != nil {
-		return nil, err
-	}
-	if len(buf) > maxEvidenceValueBytes {
-		err := fmt.Errorf("%w: evidence of %s is %d bytes with the revision it keeps, bound %d", bus.ErrTooLarge, head, len(buf), maxEvidenceValueBytes)
+	stored := frameSource(record, kept)
+	if len(stored) > maxEvidenceValueBytes {
+		err := fmt.Errorf("%w: evidence of %s is %d bytes stored with the revision it keeps, bound %d", bus.ErrTooLarge, head, len(stored), maxEvidenceValueBytes)
 		s.refuseChange(head, refusedValueBound, err)
 		return nil, err
 	}
-	return buf, nil
+	return stored, nil
+}
+
+// recordBytes is value's record as stored: its JSON, which leaves out the kept revision's text,
+// compressed (deflateValue), and the size of that JSON. A JSON of more than
+// cievidence.DecodedRevisionBytes, which no reader takes, it does not compress, and answers nil.
+func recordBytes(value *evidenceValue) ([]byte, int, error) {
+	plain, err := json.Marshal(value)
+	if err != nil || len(plain) > cievidence.DecodedRevisionBytes {
+		return nil, len(plain), err
+	}
+	record, err := deflateValue(plain)
+	return record, len(plain), err
 }
 
 // refuseChange counts and logs a source change of head the store refused before commit, for reason
@@ -680,7 +699,7 @@ func (s *Store) refuseChange(head cievidence.Head, reason string, err error) {
 
 // refusalCounts counts the source changes a store refused before commit, by repository and reason
 // (refuseChange): the counts of the process's hourly accounting. It is bounded by the repositories
-// the store writes and the four reasons there are.
+// the store writes and the five reasons there are.
 type refusalCounts struct {
 	mu     sync.Mutex
 	counts map[refusalKey]uint64

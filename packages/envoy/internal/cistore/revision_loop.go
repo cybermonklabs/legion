@@ -724,7 +724,8 @@ func (l *RevisionLoop) refreshPublishing(ctx context.Context) {
 // revisionIndex is the loop as the cache its watch feeds (kvwatch.Cache).
 type revisionIndex struct{ l *RevisionLoop }
 
-// indexedValue is what the index reads of a value of a head's state: its ledger's owed ranges.
+// indexedValue is what the index reads of a value of a head's state: its ledger's owed ranges, in a
+// source series' record, decompressed (inflateSource), or in a sending state's JSON.
 type indexedValue struct {
 	Ledger struct {
 		Owed []owedRange `json:"owed"`
@@ -756,7 +757,15 @@ func (x revisionIndex) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 	}
 	var value indexedValue
 	if entry.Op == kvwatch.OpPut {
-		if err := json.Unmarshal(entry.Value, &value); err != nil {
+		data := entry.Value
+		var err error
+		if source {
+			data, _, err = inflateSource(data)
+		}
+		if err == nil {
+			err = json.Unmarshal(data, &value)
+		}
+		if err != nil {
 			l.log.Warn("ci revisions index passed over a value", "key", entry.Key, "revision", entry.Revision, "error", err.Error())
 			return
 		}

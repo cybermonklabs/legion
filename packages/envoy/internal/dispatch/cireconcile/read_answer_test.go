@@ -2,10 +2,13 @@ package cireconcile
 
 import (
 	"bytes"
+	"compress/flate"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -216,7 +219,10 @@ type evidenceSource struct {
 }
 
 // evidenceOf is head's current source series as the evidence bucket's stream holds it, and false
-// where it holds none.
+// where it holds none. The stream holds it framed as internal/cistore writes it
+// (evidence_value.go): a format byte, the big-endian length of its record compressed with deflate,
+// that record, and the text of the revision it keeps; the test reads the record, decompressed
+// through a reader bounded at 16 MiB plus one byte, and refuses any byte after its stream.
 func (h *harness) evidenceOf(head cievidence.Head) (evidenceSource, bool) {
 	h.t.Helper()
 	stream, err := h.jetStream().Stream(h.giveUp, "KV_"+cievidence.EvidenceBucketName)
@@ -232,8 +238,17 @@ func (h *harness) evidenceOf(head cievidence.Head) (evidenceSource, bool) {
 	if err != nil {
 		h.t.Fatalf("read the evidence of %s: %v", head, err)
 	}
+	const header = 1 + 4
+	if len(msg.Data) < header || msg.Data[0] != 1 || int(binary.BigEndian.Uint32(msg.Data[1:header])) > len(msg.Data)-header {
+		h.t.Fatalf("the evidence of %s is not framed as a source series: % x", head, msg.Data[:min(len(msg.Data), header)])
+	}
+	compressed := bytes.NewReader(msg.Data[header : header+int(binary.BigEndian.Uint32(msg.Data[1:header]))])
+	record, err := io.ReadAll(io.LimitReader(flate.NewReader(compressed), cievidence.DecodedRevisionBytes+1))
+	if err != nil || len(record) > cievidence.DecodedRevisionBytes || compressed.Len() > 0 {
+		h.t.Fatalf("the evidence of %s decompresses to %d bytes with %d after its stream: %v", head, len(record), compressed.Len(), err)
+	}
 	var source evidenceSource
-	if err := json.Unmarshal(msg.Data, &source); err != nil {
+	if err := json.Unmarshal(record, &source); err != nil {
 		h.t.Fatalf("decode the evidence of %s: %v", head, err)
 	}
 	return source, true

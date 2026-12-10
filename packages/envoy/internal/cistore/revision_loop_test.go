@@ -1,6 +1,7 @@
 package cistore
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -263,7 +264,7 @@ func TestAFailedRevisionStaysOwedUntilTheStreamTakesIt(t *testing.T) {
 			}
 			got := r.receive(t, durable, count)
 			for _, rev := range got {
-				if rev.revision.Head() == head && (rev.revision.Seq != failed.seq || rev.Data != string(failed.text)) {
+				if rev.revision.Head() == head && (rev.revision.Seq != failed.seq || !bytes.Equal(rev.Data, failed.text)) {
 					t.Fatalf("the revision went out as %d, want the failed revision %d with its first text", rev.revision.Seq, failed.seq)
 				}
 			}
@@ -302,7 +303,7 @@ func TestAFailedRevisionStaysOwedUntilTheStreamTakesIt(t *testing.T) {
 		server.Regrant(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{Publish: testnats.GrantRules{Allow: []string{">"}}, Subscribe: testnats.GrantRules{Allow: []string{">"}}}})
 		fake.Advance(revisionProbeEvery)
 		got := r.receive(t, durable, 1)[0]
-		if got.revision.Seq != failed.seq || got.Data != string(failed.text) {
+		if got.revision.Seq != failed.seq || !bytes.Equal(got.Data, failed.text) {
 			t.Fatalf("the revision went out as %d, want the failed revision %d with its first text", got.revision.Seq, failed.seq)
 		}
 	})

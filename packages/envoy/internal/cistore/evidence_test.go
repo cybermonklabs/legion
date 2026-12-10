@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"reflect"
 	"strings"
@@ -443,28 +444,37 @@ func TestACompletedRunWithNoClassIsHeldAndAsksARead(t *testing.T) {
 		})
 	}
 }
+
+// A record whose compressed bytes would pass the record bound gives way its runs' output before it
+// gives a run, and logs it: runs whose output is at its bound and random, which deflate shrinks to no
+// less than about three quarters, pass 384 KiB compressed with their output and fit without it.
 func TestAHeadRecordAtItsBoundDropsOutputBeforeARun(t *testing.T) {
-	s, w, _ := evidenceRig(t)
+	s, w, kv := evidenceRig(t)
 	var logs bytes.Buffer
 	w.store.logger = logging.NewWithWriter("test", &logs)
 	o := capturedEvidenceRun(t)
-	runs := make([]contracts.CIObservation, 220)
+	random := rand.New(rand.NewPCG(8376, 3))
+	runs := make([]contracts.CIObservation, 300)
 	for i := range runs {
 		runs[i] = o
 		runs[i].CheckRunID += uint64(i)
-		runs[i].OutputSummary = strings.Repeat("x", cievidence.OutputRunes)
+		runs[i].OutputSummary = randomText(random, cievidence.OutputRunes)
 	}
 	// The legacy projection has one name and stays below its independent bound.
 	if _, err := w.RecordRuns(t.Context(), runs); err != nil {
 		t.Fatal(err)
 	}
 	v := evidenceOf(t, s, o)
-	data, err := json.Marshal(v)
+	entry, err := kv.Get(t.Context(), evidencePrefix(evidenceHead(o))+sourceKeyPrefix+v.Series)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(data) > maxRecordBytes || len(v.Record.CheckRuns) != len(runs) {
-		t.Fatalf("bytes=%d runs=%d", len(data), len(v.Record.CheckRuns))
+	record, _, err := sourceParts(entry.Value())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(record) > maxRecordBytes || len(v.Record.CheckRuns) != len(runs) {
+		t.Fatalf("compressed bytes=%d runs=%d", len(record), len(v.Record.CheckRuns))
 	}
 	for _, run := range v.Record.CheckRuns {
 		if run.Output.Title != "" || run.Output.Summary != "" {
@@ -573,15 +583,20 @@ func TestConcurrentEvidenceWritersKeepEveryRun(t *testing.T) {
 
 func evidenceReadTime() time.Time { return time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC) }
 
+// A change whose record would pass the record bound compressed is refused, and the record keeps
+// every run it accepted before: 1,200 runs whose names are 512 random characters, which deflate
+// shrinks to no less than about three quarters, pass 384 KiB compressed with no output to give way.
 func TestAnEvidenceChangePastTheBoundKeepsEveryAcceptedRun(t *testing.T) {
 	s, w, _ := evidenceRig(t)
 	o := capturedEvidenceRun(t)
 	observeEvidence(t, s, o)
 	before := evidenceOf(t, s, o)
+	random := rand.New(rand.NewPCG(8376, 4))
 	runs := make([]contracts.CIObservation, 1200)
 	for i := range runs {
 		runs[i] = o
 		runs[i].CheckRunID += uint64(i)
+		runs[i].CheckName = randomText(random, 512)
 	}
 	if _, err := w.RecordRuns(t.Context(), runs); !errors.Is(err, bus.ErrTooLarge) {
 		t.Fatalf("refusal=%v", err)
