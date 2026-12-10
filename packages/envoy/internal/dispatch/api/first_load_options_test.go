@@ -23,6 +23,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1158,8 +1159,8 @@ func firstLoadDrawnOf(results []any) int {
 func TestFirstLoadResultsKeepUncountedStanding(t *testing.T) {
 	t.Parallel()
 	reason := "it was recorded before the current deploy of the program this check reads"
-	newest := model.CheckResult{ID: "newest", NotCounted: reason}
-	older := model.CheckResult{ID: "older"}
+	newest := displaymodel.CheckResult{ID: "newest", NotCounted: reason}
+	older := displaymodel.CheckResult{ID: "older"}
 	encoded, err := json.Marshal(standingOf(newest))
 	if err != nil {
 		t.Fatal(err)
@@ -1170,11 +1171,11 @@ func TestFirstLoadResultsKeepUncountedStanding(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name    string
-		results []model.CheckResult
+		results []displaymodel.CheckResult
 		drawn   int
 	}{
-		{"older evidence", []model.CheckResult{newest, older}, 1},
-		{"none counts", []model.CheckResult{newest}, 0},
+		{"older evidence", []displaymodel.CheckResult{newest, older}, 1},
+		{"none counts", []displaymodel.CheckResult{newest}, 0},
 		{"none recorded", nil, -1},
 	} {
 		t.Run(row.name, func(t *testing.T) {

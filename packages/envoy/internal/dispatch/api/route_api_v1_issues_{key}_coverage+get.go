@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = declareRoute(routeDecl{
@@ -15,7 +15,7 @@ var _ = declareRoute(routeDecl{
 	Successor:   successorIs(http.MethodGet, "/issues/{key}/coverage"),
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory, WriteNote: docsCompactionNote},
 	Shape: routeShape{
-		Status: http.StatusOK, Response: model.IssueCoverage{}, Params: issueCoverageQuery{},
+		Status: http.StatusOK, Response: displaymodel.IssueCoverage{}, Params: issueCoverageQuery{},
 		Also: []routeAnswer{{Status: http.StatusOK, Body: issueCoverageWordsOmitted{}, Narrowed: true}},
 	},
 })

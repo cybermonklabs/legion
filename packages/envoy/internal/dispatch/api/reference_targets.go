@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -100,7 +101,7 @@ const referenceTargetsMax = contracts.ReferenceTargetsMax
 //
 // ?cited=include answers referenceTargetsCited, which names what the request's blocks cite as
 // well (getCitedReferenceTargets); any other value of it is 400 INVALID_QUERY. Without it the read
-// answers model.ReferenceTargets under referenceTargetsETag, and reads nothing of the option.
+// answers displaymodel.ReferenceTargets under referenceTargetsETag, and reads nothing of the option.
 func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
@@ -127,7 +128,7 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 	if answerNotModified(w, r, etag) {
 		return
 	}
-	WriteJSON(w, http.StatusOK, model.ReferenceTargets{Targets: targets})
+	WriteJSON(w, http.StatusOK, displaymodel.ReferenceTargets{Targets: targets})
 }
 
 // referenceTargets reads every reference raw holds - the ?ref= values of the request, in its
@@ -143,7 +144,7 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 // who is the reader the read answers for, whose visibility predicates both the short ids and the
 // names are read under. trees is the request's own reader, nil for a caller that asked for no
 // tree, which then reads no block's text at all.
-func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []string, trees *displayTreeReader) ([]model.ReferenceTarget, error) {
+func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []string, trees *displayTreeReader) ([]displaymodel.ReferenceTarget, error) {
 	parsed, err := s.requestedReferences(raw)
 	if err != nil {
 		return nil, err
@@ -185,7 +186,7 @@ func (s *server) requestedReferences(raw []string) ([]text.Ref, error) {
 // ambiguous one; and texts, by target, the text each block member's text_tree is read from
 // (blockTrees), none for a caller that asked for no tree.
 type resolvedReferences struct {
-	members []model.ReferenceTarget
+	members []displaymodel.ReferenceTarget
 	named   []refs.Target
 	texts   map[refs.Target]string
 }
@@ -209,10 +210,10 @@ func (s *server) resolveReferenceTargets(ctx context.Context, who model.Actor, r
 	if err != nil {
 		return resolvedReferences{}, err
 	}
-	answers := make([]model.ReferenceTarget, len(raw))
+	answers := make([]displaymodel.ReferenceTarget, len(raw))
 	named := make([]refs.Target, len(raw))
 	for index, ref := range parsed {
-		answers[index] = model.ReferenceTarget{Ref: raw[index], Kind: ref.Kind, Gone: true}
+		answers[index] = displaymodel.ReferenceTarget{Ref: raw[index], Kind: ref.Kind, Gone: true}
 		if ambiguous != nil && ambiguous[index] {
 			answers[index].Ambiguous = true
 			continue
@@ -275,12 +276,12 @@ type referenceTargetsCited struct {
 	Targets []citedReferenceTarget `json:"targets"`
 }
 
-// citedReferenceTarget is one member of referenceTargetsCited: model.ReferenceTarget as the read
+// citedReferenceTarget is one member of referenceTargetsCited: displaymodel.ReferenceTarget as the read
 // answers it, and cited: true on a member no ?ref= names, which a block member's text cites. A
 // member a ?ref= names carries no mark, so its bytes are the ones the read without the option
 // answers for it.
 type citedReferenceTarget struct {
-	model.ReferenceTarget
+	displaymodel.ReferenceTarget
 	Cited bool `json:"cited,omitempty" const:"true"`
 }
 
@@ -317,7 +318,7 @@ func (s *server) getCitedReferenceTargets(w http.ResponseWriter, r *http.Request
 // one level of citation, so what it answers is bounded by what its request's blocks write. Both
 // passes spend from one referenceTreeBudget and register their trees with trees, which the caller
 // resolves once both have run.
-func (s *server) citedReferenceTargets(ctx context.Context, who model.Actor, raw []string, trees *displayTreeReader) (requested, cited []model.ReferenceTarget, err error) {
+func (s *server) citedReferenceTargets(ctx context.Context, who model.Actor, raw []string, trees *displayTreeReader) (requested, cited []displaymodel.ReferenceTarget, err error) {
 	parsed, err := s.requestedReferences(raw)
 	if err != nil {
 		return nil, nil, err
@@ -417,7 +418,7 @@ func (everyKeyNamed) Items([]text.Prefix) (map[int]string, error) { return nil, 
 
 // referenceTargetsCitedOf is the answer under cited=include: each member of requested unmarked,
 // then each of cited marked. It copies the members, so it runs once their trees are resolved.
-func referenceTargetsCitedOf(requested, cited []model.ReferenceTarget) referenceTargetsCited {
+func referenceTargetsCitedOf(requested, cited []displaymodel.ReferenceTarget) referenceTargetsCited {
 	targets := make([]citedReferenceTarget, 0, len(requested)+len(cited))
 	for _, member := range requested {
 		targets = append(targets, citedReferenceTarget{ReferenceTarget: member})
@@ -433,7 +434,7 @@ func referenceTargetsCitedOf(requested, cited []model.ReferenceTarget) reference
 // (hashReferenceTargets), the named ones and then the cited. The option's line keeps it apart from
 // the tag of the same request without the option, even where no block cites anything, and the
 // count says where the cited members start.
-func citedReferenceTargetsETag(requested, cited []model.ReferenceTarget) string {
+func citedReferenceTargetsETag(requested, cited []displaymodel.ReferenceTarget) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "cited=include\nrequested=%d\n", len(requested))
 	hashReferenceTargets(hash, requested)
@@ -455,7 +456,7 @@ var nameTreeKinds = []string{
 // text, cut as an edge's excerpt is, which no writer stores a tree of, so it is read where it
 // stands (shapeBuilt), in the mode of the member's kind (texttrees.ModeOfKind). A finding of a
 // lens is a member of kind block, whose text_tree is its whole text (blockTrees).
-func referenceTargetNameTrees(answers []model.ReferenceTarget, trees bool) {
+func referenceTargetNameTrees(answers []displaymodel.ReferenceTarget, trees bool) {
 	shapeBuilt(trees, func(reader *displayTreeReader) {
 		for index := range answers {
 			if answer := &answers[index]; !answer.Gone && slices.Contains(nameTreeKinds, answer.Kind) {
@@ -601,7 +602,7 @@ func (s *server) wholeReferences(ctx context.Context, who model.Actor, reference
 // the block cites from (citedAddresses); none where trees is nil, since nothing is read then.
 //
 // answers must have stopped growing: what is registered is a pointer into each member.
-func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []model.ReferenceTarget, named []refs.Target, trees *displayTreeReader, spent *referenceTreeBudget) (map[refs.Target]string, error) {
+func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []displaymodel.ReferenceTarget, named []refs.Target, trees *displayTreeReader, spent *referenceTreeBudget) (map[refs.Target]string, error) {
 	if trees == nil {
 		return nil, nil
 	}
@@ -942,7 +943,7 @@ func withoutBlankEnds(lines string) string {
 // short id that stops being ambiguous, or starts to be, changes the tag too. A caller given trees
 // and one given none are answered different bodies wherever a block or a node of nameTreeKinds is
 // named, and different tags with them.
-func referenceTargetsETag(targets []model.ReferenceTarget) string {
+func referenceTargetsETag(targets []displaymodel.ReferenceTarget) string {
 	hash := sha256.New()
 	hashReferenceTargets(hash, targets)
 	return `"` + hex.EncodeToString(hash.Sum(nil)) + `"`
@@ -950,7 +951,7 @@ func referenceTargetsETag(targets []model.ReferenceTarget) string {
 
 // hashReferenceTargets writes every member of targets into hash, in order, as
 // referenceTargetsETag describes: the tag of each version of the read hashes its members so.
-func hashReferenceTargets(hash io.Writer, targets []model.ReferenceTarget) {
+func hashReferenceTargets(hash io.Writer, targets []displaymodel.ReferenceTarget) {
 	for _, target := range targets {
 		_, _ = fmt.Fprintf(hash, "%s %s %t %t %s %s %s %s %d %s %d %s %d %s %d %s %d %s %d %s\n", target.Ref, target.Kind, target.Gone,
 			target.Ambiguous, etagTime(target.EditedAt), etagTime(target.DeletedAt), etagActor(target.DeletedBy),

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -595,10 +596,10 @@ func (s *server) selectAskThreads(ctx context.Context, who model.Actor, key, sta
 // askThreadHeads is an askThread under replies=heads: its replies
 // whole or their heads (commentReplyRow).
 type askThreadHeads struct {
-	Replies   []commentReplyRow         `json:"replies"`
-	Edits     []askEditRead             `json:"edits"`
-	Answers   []model.AskAnswerWithTree `json:"answers"`
-	Followers []model.AskFollower       `json:"followers"`
+	Replies   []commentReplyRow                `json:"replies"`
+	Edits     []askEditRead                    `json:"edits"`
+	Answers   []displaymodel.AskAnswerWithTree `json:"answers"`
+	Followers []model.AskFollower              `json:"followers"`
 	askReach
 }
 

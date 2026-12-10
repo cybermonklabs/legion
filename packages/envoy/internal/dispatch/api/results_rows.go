@@ -7,7 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 // results_rows.go holds check_results' writer and its full and standing-only reads.
@@ -24,7 +24,7 @@ const standingResultColumns = `id::text, check_issue_key, check_block_id,
 
 // insertCheckResult writes one result's row and fills in the created_at the row takes, which
 // the record route answers with: the pointer is the caller's own value, not a copy of it.
-func insertCheckResult(ctx context.Context, tx pgx.Tx, result *model.CheckResult) error {
+func insertCheckResult(ctx context.Context, tx pgx.Tx, result *displaymodel.CheckResult) error {
 	actorJSON, err := encodeJSON(result.Actor)
 	if err != nil {
 		return err
@@ -49,8 +49,8 @@ func insertCheckResult(ctx context.Context, tx pgx.Tx, result *model.CheckResult
 // from any issue, by the block id of the check each names, newest first within each. One round
 // trip serves the whole document. With full and a named block, a batch reads that check's evidence
 // and its siblings' standing columns alone; without full, every check is standing-only.
-func loadCheckResults(ctx context.Context, q queryer, artifactID, block string, full bool) (map[string][]model.CheckResult, error) {
-	results := map[string][]model.CheckResult{}
+func loadCheckResults(ctx context.Context, q queryer, artifactID, block string, full bool) (map[string][]displaymodel.CheckResult, error) {
+	results := map[string][]displaymodel.CheckResult{}
 	if full && block != "" {
 		batch := &pgx.Batch{}
 		batch.Queue(`
@@ -95,7 +95,7 @@ func loadCheckResults(ctx context.Context, q queryer, artifactID, block string, 
 }
 
 // collectCheckResults appends rows in their query order, grouped by the check they name.
-func collectCheckResults(rows pgx.Rows, scan func(pgx.Row) (model.CheckResult, error), results map[string][]model.CheckResult) error {
+func collectCheckResults(rows pgx.Rows, scan func(pgx.Row) (displaymodel.CheckResult, error), results map[string][]displaymodel.CheckResult) error {
 	for rows.Next() {
 		result, err := scan(rows)
 		if err != nil {
@@ -106,8 +106,8 @@ func collectCheckResults(rows pgx.Rows, scan func(pgx.Row) (model.CheckResult, e
 	return rows.Err()
 }
 
-func scanCheckResult(row pgx.Row) (model.CheckResult, error) {
-	var result model.CheckResult
+func scanCheckResult(row pgx.Row) (displaymodel.CheckResult, error) {
+	var result displaymodel.CheckResult
 	var actorJSON []byte
 	if err := row.Scan(
 		&result.ID, &result.IssueKey, &result.CheckIssueKey, &result.CheckArtifactID, &result.CheckBlockID,
@@ -116,18 +116,18 @@ func scanCheckResult(row pgx.Row) (model.CheckResult, error) {
 		&result.Excluded, &result.Verdict, &result.Screenshots, &result.Session, &actorJSON,
 		&result.CreatedAt, &result.EventSeq, &result.CommitRepo,
 	); err != nil {
-		return model.CheckResult{}, err
+		return displaymodel.CheckResult{}, err
 	}
 	if err := json.Unmarshal(actorJSON, &result.Actor); err != nil {
-		return model.CheckResult{}, fmt.Errorf("decode a result's actor: %w", err)
+		return displaymodel.CheckResult{}, fmt.Errorf("decode a result's actor: %w", err)
 	}
 	return result, nil
 }
 
 // scanStandingResult reads only the fields comparison, grouping and standingOf use, in
 // standingResultColumns order.
-func scanStandingResult(row pgx.Row) (model.CheckResult, error) {
-	var result model.CheckResult
+func scanStandingResult(row pgx.Row) (displaymodel.CheckResult, error) {
+	var result displaymodel.CheckResult
 	err := row.Scan(
 		&result.ID, &result.CheckIssueKey, &result.CheckBlockID,
 		&result.CheckVersion, &result.CheckSHA256, &result.Role, &result.CommitSHA, &result.Verdict,

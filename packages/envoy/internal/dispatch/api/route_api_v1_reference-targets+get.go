@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = declareRoute(routeDecl{
@@ -16,7 +16,7 @@ var _ = declareRoute(routeDecl{
 	Successor:   successorIs(http.MethodGet, "/reference-targets"),
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory, WriteNote: "For a caller that sent Dispatch-Trees: 1, the document of each block whose text calls a footnote, whose bytes stand at two or more starts in its outermost container's text, two of which write different prefixes, or whose placement in that text passed the request's budget of placement work, is read through the document service, for the definitions the block's tree reads its calls with and the block's range in the document's parse. " + docsCompactionNote},
 	Shape: routeShape{
-		Status: http.StatusOK, Response: model.ReferenceTargets{}, Params: referenceTargetsQuery{},
+		Status: http.StatusOK, Response: displaymodel.ReferenceTargets{}, Params: referenceTargetsQuery{},
 		Also: []routeAnswer{
 			{Status: http.StatusOK, Body: referenceTargetsCited{}, Narrowed: true},
 			// An If-None-Match that matches the answer's ETag is answered 304 and no body.

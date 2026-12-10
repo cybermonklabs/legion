@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -82,7 +83,7 @@ func (s *server) getIssueCoverage(w http.ResponseWriter, r *http.Request) {
 }
 
 // issueCoverageWordsOmitted is what GET /api/v1/issues/{key}/coverage answers under words=none:
-// model.IssueCoverage with each requirement requirementWordsOmitted.
+// displaymodel.IssueCoverage with each requirement requirementWordsOmitted.
 type issueCoverageWordsOmitted struct {
 	Issue          string                    `json:"issue"`
 	SpecArtifactID string                    `json:"spec_artifact_id"`
@@ -91,7 +92,7 @@ type issueCoverageWordsOmitted struct {
 	Gaps           []string                  `json:"gaps"`
 }
 
-// requirementWordsOmitted is a requirement under words=none: model.RequirementCoverage without
+// requirementWordsOmitted is a requirement under words=none: displaymodel.RequirementCoverage without
 // its text and text_tree, and words_omitted: true.
 type requirementWordsOmitted struct {
 	BlockID      string   `json:"block_id"`
@@ -104,7 +105,7 @@ type requirementWordsOmitted struct {
 }
 
 // coverageWithoutWords is coverage as words=none answers it.
-func coverageWithoutWords(coverage model.IssueCoverage) issueCoverageWordsOmitted {
+func coverageWithoutWords(coverage displaymodel.IssueCoverage) issueCoverageWordsOmitted {
 	narrowed := issueCoverageWordsOmitted{
 		Issue: coverage.Issue, SpecArtifactID: coverage.SpecArtifactID, HasPlan: coverage.HasPlan,
 		Requirements: make([]requirementWordsOmitted, len(coverage.Requirements)), Gaps: coverage.Gaps,
@@ -135,8 +136,8 @@ func coverageWithoutWords(coverage model.IssueCoverage) issueCoverageWordsOmitte
 // calls that the document defines outside it, which is the rule GET /api/v1/reference-targets
 // reads the same block's tree by (registerBlockTree), and the caller resolves it. The rows are
 // filled in place, so each registered pointer is into the answer itself.
-func (s *server) issueCoverage(ctx context.Context, q queryer, who model.Actor, issueKey string, words bool, trees *displayTreeReader) (model.IssueCoverage, error) {
-	coverage := model.IssueCoverage{Issue: issueKey, Requirements: []model.RequirementCoverage{}, Gaps: []string{}}
+func (s *server) issueCoverage(ctx context.Context, q queryer, who model.Actor, issueKey string, words bool, trees *displayTreeReader) (displaymodel.IssueCoverage, error) {
+	coverage := displaymodel.IssueCoverage{Issue: issueKey, Requirements: []displaymodel.RequirementCoverage{}, Gaps: []string{}}
 	var specRefKey string
 	err := q.QueryRow(ctx, `
 		select coalesce((select a.id::text from artifacts a where a.issue_key = $1 and a.is_primary), ''),
@@ -144,7 +145,7 @@ func (s *server) issueCoverage(ctx context.Context, q queryer, who model.Actor, 
 		       exists (select 1 from artifacts a where a.issue_key = $1 and `+aliasedPlanRole+`)
 	`, issueKey).Scan(&coverage.SpecArtifactID, &specRefKey, &coverage.HasPlan)
 	if err != nil {
-		return model.IssueCoverage{}, fmt.Errorf("read the documents of %s: %w", issueKey, err)
+		return displaymodel.IssueCoverage{}, fmt.Errorf("read the documents of %s: %w", issueKey, err)
 	}
 	if coverage.SpecArtifactID == "" {
 		coverage.Gaps = []string{noRequirementsGap}
@@ -152,7 +153,7 @@ func (s *server) issueCoverage(ctx context.Context, q queryer, who model.Actor, 
 	}
 	requirements, err := s.requirementBlocksIn(ctx, coverage.SpecArtifactID, words, trees)
 	if err != nil {
-		return model.IssueCoverage{}, err
+		return displaymodel.IssueCoverage{}, err
 	}
 	if len(requirements) == 0 {
 		coverage.Gaps = []string{noRequirementsGap}
@@ -160,7 +161,7 @@ func (s *server) issueCoverage(ctx context.Context, q queryer, who model.Actor, 
 	}
 	descendants, err := refs.IssueDescendants(ctx, q, who, issueKey)
 	if err != nil {
-		return model.IssueCoverage{}, err
+		return displaymodel.IssueCoverage{}, err
 	}
 	batch := &pgx.Batch{}
 	states := make(map[string]string, len(requirements))
@@ -168,7 +169,7 @@ func (s *server) issueCoverage(ctx context.Context, q queryer, who model.Actor, 
 	queueRequirementStates(batch, who, specRefKey, requirements, states)
 	queueServingBlockCounts(batch, who, coverage.SpecArtifactID, requirements, append([]string{issueKey}, descendants...), served)
 	if err := q.SendBatch(ctx, batch).Close(); err != nil {
-		return model.IssueCoverage{}, err
+		return displaymodel.IssueCoverage{}, err
 	}
 	for index := range requirements {
 		requirement := &requirements[index]
@@ -212,7 +213,7 @@ var requirementStatesQuery = `
 // id once the batch is read. A requirement that query answers no row for reads live: one the store
 // holds no row of, as every read of a node answers one (refs.StoredStateAndVisibility), and one
 // the predicate hides from who, so who is told nothing of the state of a node they may not see.
-func queueRequirementStates(b *pgx.Batch, who model.Actor, refKey string, requirements []model.RequirementCoverage, states map[string]string) {
+func queueRequirementStates(b *pgx.Batch, who model.Actor, refKey string, requirements []displaymodel.RequirementCoverage, states map[string]string) {
 	prefix := refKey + "#"
 	ids := make([]string, len(requirements))
 	for index, requirement := range requirements {
@@ -246,7 +247,7 @@ func noCheckGap(blockID string) string {
 // none for it. A spec that marks no requirements carries the one line that says so, as the route
 // does, so the approver is told that too; a spec every requirement of which has a check carries
 // none.
-func missingCheckGaps(coverage model.IssueCoverage) []string {
+func missingCheckGaps(coverage displaymodel.IssueCoverage) []string {
 	if len(coverage.Requirements) == 0 {
 		return []string{noRequirementsGap}
 	}
@@ -267,11 +268,11 @@ func missingCheckGaps(coverage model.IssueCoverage) []string {
 // requirement answers here the tree the batched reference read answers for it. It registers once
 // the slice has stopped growing, since what is registered is a pointer into the row, and the
 // caller fills in the rest of each row in place.
-func (s *server) requirementBlocksIn(ctx context.Context, artifactID string, words bool, trees *displayTreeReader) ([]model.RequirementCoverage, error) {
-	var requirements []model.RequirementCoverage
+func (s *server) requirementBlocksIn(ctx context.Context, artifactID string, words bool, trees *displayTreeReader) ([]displaymodel.RequirementCoverage, error) {
+	var requirements []displaymodel.RequirementCoverage
 	var typedTrees []typedBlockTree
 	err := s.typedBlocksIn(ctx, artifactID, "requirement", trees != nil, func(node *pmdoc.Node, id string, tree typedBlockTree) {
-		requirement := model.RequirementCoverage{BlockID: id}
+		requirement := displaymodel.RequirementCoverage{BlockID: id}
 		if words {
 			requirement.Text = blockWords(node)
 		}
@@ -445,7 +446,7 @@ type servingCounts struct {
 // planning a read against 0.5 ms of execution. Started from the requirements, it is kept once a
 // connection's reads average about five requirements, and requirementStatesQuery's once they
 // average about eight (measured on that shape).
-func queueServingBlockCounts(b *pgx.Batch, who model.Actor, specArtifactID string, requirements []model.RequirementCoverage, issues []string, served map[string]servingCounts) {
+func queueServingBlockCounts(b *pgx.Batch, who model.Actor, specArtifactID string, requirements []displaymodel.RequirementCoverage, issues []string, served map[string]servingCounts) {
 	blockIDs := make([]string, len(requirements))
 	for index, requirement := range requirements {
 		blockIDs[index] = requirement.BlockID

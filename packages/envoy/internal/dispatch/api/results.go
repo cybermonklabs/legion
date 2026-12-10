@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -119,10 +120,10 @@ type checkResultInput struct {
 // and why a session's result was stored with no role; RoleNotTaken is the named role where it is
 // not the role stored (answerRole).
 type checkResultRecorded struct {
-	Line         string            `json:"line"`
-	Result       model.CheckResult `json:"result"`
-	RoleNotice   string            `json:"role_notice,omitempty"`
-	RoleNotTaken string            `json:"role_not_taken,omitempty"`
+	Line         string                   `json:"line"`
+	Result       displaymodel.CheckResult `json:"result"`
+	RoleNotice   string                   `json:"role_notice,omitempty"`
+	RoleNotTaken string                   `json:"role_not_taken,omitempty"`
 }
 
 // checkResultDryRun is the body a result's dry run answers, POST
@@ -347,7 +348,7 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, checkResultDryRun{Line: checkResultLine(request.check, model.CheckResult{
+	WriteJSON(w, http.StatusOK, checkResultDryRun{Line: checkResultLine(request.check, displaymodel.CheckResult{
 		Role: role.role, Observed: request.input.Observed, CommitSHA: request.input.Commit, Verdict: request.input.Verdict,
 	}, request.words)})
 }
@@ -520,7 +521,7 @@ const checkContendedRetryAfter = 1
 // row with the reason it took none. That check is not the one the route resolved when a redo
 // made the resolution again, so the pull-request body line is written from this one.
 type recordedCheckResult struct {
-	result model.CheckResult
+	result displaymodel.CheckResult
 	event  model.Event
 	check  resolvedCheck
 	role   resultRole
@@ -666,7 +667,7 @@ func (s *server) recordResultUnderOwnerLocks(
 	if err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
 	}
-	result := model.CheckResult{
+	result := displaymodel.CheckResult{
 		ID: uuid.NewString(), IssueKey: issueKey, CheckIssueKey: check.IssueKey,
 		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID,
 		CheckVersion: resolved.Version, CheckSHA256: resolved.SHA256,
@@ -704,9 +705,9 @@ func (s *server) recordResultUnderOwnerLocks(
 // issueCheckResults is the body GET /api/v1/issues/{key}/results answers, and the read GET
 // /api/v2/issues/{key}/checks copies into its page (readIssueChecks, listIssueChecksV2).
 type issueCheckResults struct {
-	Checks                 []model.CheckBlock `json:"checks"`
-	Issue                  string             `json:"issue"`
-	VerificationArtifactID string             `json:"verification_artifact_id"`
+	Checks                 []displaymodel.CheckBlock `json:"checks"`
+	Issue                  string                    `json:"issue"`
+	VerificationArtifactID string                    `json:"verification_artifact_id"`
 }
 
 const (
@@ -768,7 +769,7 @@ func (options resultsOptions) narrow(body issueCheckResults) narrowedCheckResult
 }
 
 // narrowCheck is one check of the default read as options answer it.
-func (options resultsOptions) narrowCheck(check model.CheckBlock) narrowedCheckBlock {
+func (options resultsOptions) narrowCheck(check displaymodel.CheckBlock) narrowedCheckBlock {
 	narrowed := narrowedCheckBlock{
 		BlockID: check.BlockID, Ref: check.Ref, IssueKey: check.IssueKey, ArtifactID: check.ArtifactID,
 		When: check.When, Surface: check.Surface, Serves: check.Serves, CICheck: check.CICheck, CIRepo: check.CIRepo,
@@ -794,10 +795,10 @@ func (options resultsOptions) narrowCheck(check model.CheckBlock) narrowedCheckB
 	results := make([]checkResultRow, len(check.Results))
 	for index, result := range check.Results {
 		if index >= from && index < through {
-			results[index] = wholeRow[model.CheckResult, standingResult](result)
+			results[index] = wholeRow[displaymodel.CheckResult, standingResult](result)
 			continue
 		}
-		results[index] = partOfRow[model.CheckResult](standingOf(result))
+		results[index] = partOfRow[displaymodel.CheckResult](standingOf(result))
 	}
 	narrowed.Results = results
 	return narrowed
@@ -806,7 +807,7 @@ func (options resultsOptions) narrowCheck(check model.CheckBlock) narrowedCheckB
 // drawnResult is the index of the result of a check's results, newest first, that a reader draws
 // whole: the newest that stands as evidence (not retracted and not_counted empty), else the newest,
 // and -1 for a check with none (the rule of the dashboard's statement-state.ts, checkReading).
-func drawnResult(results []model.CheckResult) int {
+func drawnResult(results []displaymodel.CheckResult) int {
 	for index, result := range results {
 		if result.Retracted == nil && result.NotCounted == "" {
 			return index
@@ -819,7 +820,7 @@ func drawnResult(results []model.CheckResult) int {
 }
 
 // standingOf is result with its standing fields alone (standingResult).
-func standingOf(result model.CheckResult) standingResult {
+func standingOf(result displaymodel.CheckResult) standingResult {
 	return standingResult{
 		ID: result.ID, CommitSHA: result.CommitSHA, Verdict: result.Verdict, CreatedAt: result.CreatedAt,
 		CommitStands: result.CommitStands, CheckWordsMoved: result.CheckWordsMoved, Retracted: result.Retracted,
@@ -835,40 +836,40 @@ type narrowedCheckResults struct {
 	VerificationArtifactID string               `json:"verification_artifact_id"`
 }
 
-// narrowedCheckBlock is one check of a narrowed results read: model.CheckBlock as the default read
+// narrowedCheckBlock is one check of a narrowed results read: displaymodel.CheckBlock as the default read
 // answers it, but that under check_words=none it holds no text, text_tree, run and
 // negative_control and carries words_omitted: true, that otherwise it holds text only where it
 // holds no text_tree, that each result is whole or standing-only (checkResultRow), and that under
 // results=none it holds no results at all.
 type narrowedCheckBlock struct {
-	BlockID         string                `json:"block_id"`
-	Ref             string                `json:"ref"`
-	IssueKey        string                `json:"issue_key"`
-	ArtifactID      string                `json:"artifact_id"`
-	Text            *string               `json:"text,omitempty"`
-	TextTree        model.DisplayTree     `json:"text_tree,omitempty"`
-	When            string                `json:"when"`
-	Surface         string                `json:"surface"`
-	Run             *string               `json:"run,omitempty"`
-	NegativeControl *string               `json:"negative_control,omitempty"`
-	Serves          []string              `json:"serves,omitempty"`
-	CICheck         string                `json:"ci_check,omitempty"`
-	CIRepo          string                `json:"ci_repo,omitempty"`
-	Subject         string                `json:"subject,omitempty" enum:"code,production,graph"`
-	Program         string                `json:"program,omitempty"`
-	CI              *model.CheckCI        `json:"ci,omitempty"`
-	Version         int                   `json:"version"`
-	SHA256          string                `json:"sha256"`
-	Results         []checkResultRow      `json:"results,omitzero"`
-	ComparedWith    []model.CheckBasis    `json:"compared_with"`
-	ComparedNothing string                `json:"compared_nothing,omitempty" enum:"no_pull_request_or_branch,repository_unreadable,read_failed,not_merged"`
-	PassStands      model.CheckPassStands `json:"pass_stands"`
+	BlockID         string                       `json:"block_id"`
+	Ref             string                       `json:"ref"`
+	IssueKey        string                       `json:"issue_key"`
+	ArtifactID      string                       `json:"artifact_id"`
+	Text            *string                      `json:"text,omitempty"`
+	TextTree        displaymodel.DisplayTree     `json:"text_tree,omitempty"`
+	When            string                       `json:"when"`
+	Surface         string                       `json:"surface"`
+	Run             *string                      `json:"run,omitempty"`
+	NegativeControl *string                      `json:"negative_control,omitempty"`
+	Serves          []string                     `json:"serves,omitempty"`
+	CICheck         string                       `json:"ci_check,omitempty"`
+	CIRepo          string                       `json:"ci_repo,omitempty"`
+	Subject         string                       `json:"subject,omitempty" enum:"code,production,graph"`
+	Program         string                       `json:"program,omitempty"`
+	CI              *model.CheckCI               `json:"ci,omitempty"`
+	Version         int                          `json:"version"`
+	SHA256          string                       `json:"sha256"`
+	Results         []checkResultRow             `json:"results,omitzero"`
+	ComparedWith    []model.CheckBasis           `json:"compared_with"`
+	ComparedNothing string                       `json:"compared_nothing,omitempty" enum:"no_pull_request_or_branch,repository_unreadable,read_failed,not_merged"`
+	PassStands      displaymodel.CheckPassStands `json:"pass_stands"`
 	// WordsOmitted is true on a check whose words the read left out (check_words=none).
 	WordsOmitted bool `json:"words_omitted,omitempty" const:"true"`
 }
 
 // checkResultRow is one result of a narrowed check: whole, or standing-only.
-type checkResultRow = partRow[model.CheckResult, standingResult]
+type checkResultRow = partRow[displaymodel.CheckResult, standingResult]
 
 // standingResult is a result with what a check's standing reads of it alone (the dashboard's
 // checkStanding, standsAtBasis and namedCommit): its id, its commit and where that commit stands,
@@ -905,7 +906,7 @@ func (narrowing checkReadNarrowing) keepsEvidence() bool {
 
 // wholeResults is the half-open range of results whose evidence the answer keeps. It is
 // computed after retractions and CI replacement, once per check rather than once per result.
-func (narrowing checkReadNarrowing) wholeResults(results []model.CheckResult) (int, int) {
+func (narrowing checkReadNarrowing) wholeResults(results []displaymodel.CheckResult) (int, int) {
 	if !narrowing.keepsEvidence() {
 		return 0, 0
 	}
@@ -1015,7 +1016,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 	if err != nil {
 		return issueCheckResults{}, nil, err
 	}
-	body := issueCheckResults{Checks: []model.CheckBlock{}, Issue: issueKey, VerificationArtifactID: artifact.ID}
+	body := issueCheckResults{Checks: []displaymodel.CheckBlock{}, Issue: issueKey, VerificationArtifactID: artifact.ID}
 	if !held {
 		return body, nil, nil
 	}
@@ -1024,7 +1025,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 	if narrowing.noWords {
 		checkTrees = nil
 	}
-	var checks []model.CheckBlock
+	var checks []displaymodel.CheckBlock
 	if atCut {
 		checks, err = s.checkBlocksAtTheCut(ctx, artifact, narrowing.block, checkTrees)
 	} else {
@@ -1044,7 +1045,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 	for index := range checks {
 		results := recorded[checks[index].BlockID]
 		if results == nil {
-			results = []model.CheckResult{}
+			results = []displaymodel.CheckResult{}
 		}
 		for result := range results {
 			if retraction, held := retracted[results[result].ID]; held {
@@ -1070,7 +1071,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 		if narrowing.block != "" {
 			// Omission pointers must use the answer's indices. Keep the original backing
 			// array so the display-tree reader's registered pointers still address this check.
-			var named []model.CheckBlock
+			var named []displaymodel.CheckBlock
 			for index := range checks {
 				if checks[index].BlockID == narrowing.block {
 					named = checks[index : index+1]
@@ -1275,7 +1276,7 @@ func (s *server) checkBlockAttributes(ctx context.Context, artifactID, blockID s
 // docs.CICheckRule and that no result is recorded against it, which holdsRecordedResult answers
 // from the rows the read loaded. Only such a check is CI's to the results routes; any other is
 // an ordinary check, whatever its ci_check says.
-func validCICheck(check model.CheckBlock, holdsRecordedResult bool) bool {
+func validCICheck(check displaymodel.CheckBlock, holdsRecordedResult bool) bool {
 	attributes := docs.CheckAttributesOfBlock(check)
 	return docs.CarriesCICheck(attributes) && docs.CICheckRule(attributes) == "" && !holdsRecordedResult
 }
@@ -1306,7 +1307,7 @@ func refuseCheckProvedByCI(ctx context.Context, q queryer, check resolvedCheck) 
 // read the same block by), once the slice has stopped growing, since what is registered is a
 // pointer into the row. treesOf is the block id of the one check whose tree is registered, ""
 // for every check: a read that answers one check alone registers no tree of the others.
-func (s *server) checkBlocksIn(ctx context.Context, artifactID, treesOf string, trees *displayTreeReader) ([]model.CheckBlock, error) {
+func (s *server) checkBlocksIn(ctx context.Context, artifactID, treesOf string, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
 	markdown, texts, err := s.typedBlockMarkdown(ctx, artifactID, "check", trees != nil)
 	if err != nil {
 		return nil, err
@@ -1316,7 +1317,7 @@ func (s *server) checkBlocksIn(ctx context.Context, artifactID, treesOf string, 
 
 // addressChecks fills in each of checks, the check blocks of artifact, its issue and its
 // reference.
-func addressChecks(checks []model.CheckBlock, artifact model.Artifact) {
+func addressChecks(checks []displaymodel.CheckBlock, artifact model.Artifact) {
 	issueKey := ""
 	if artifact.IssueKey != nil {
 		issueKey = *artifact.IssueKey
@@ -1619,7 +1620,7 @@ func blockContent(node *pmdoc.Node) string {
 // credential does not prove it on a proven-sessions project, and for a person. The line names
 // neither the session nor the issue: the issue's key is a word the reading leaves out, for the
 // reason the reading does.
-func checkResultLine(check resolvedCheck, result model.CheckResult, words lineWords) string {
+func checkResultLine(check resolvedCheck, result displaymodel.CheckResult, words lineWords) string {
 	recorder := "by " + result.Role
 	if result.Role == "" {
 		recorder = "with no role of the issue"

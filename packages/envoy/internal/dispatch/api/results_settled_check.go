@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -119,15 +120,15 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 // which is a property of the artifacts row and not of a block row, so a Verification document
 // whose blocks the index does not hold yet still answers a reference every check can be
 // addressed by. treesOf is checkBlocksIn's.
-func (s *server) checkBlocksOf(ctx context.Context, q queryer, artifact model.Artifact, treesOf string, trees *displayTreeReader) ([]model.CheckBlock, error) {
+func (s *server) checkBlocksOf(ctx context.Context, q queryer, artifact model.Artifact, treesOf string, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
 	checks, err := s.checkBlocksIn(ctx, artifact.ID, treesOf, trees)
 	if err != nil {
 		return nil, err
 	}
 	if len(checks) == 0 {
-		return []model.CheckBlock{}, nil
+		return []displaymodel.CheckBlock{}, nil
 	}
-	indexed := make(map[string]model.CheckBlock, len(checks))
+	indexed := make(map[string]displaymodel.CheckBlock, len(checks))
 	rows, err := q.Query(ctx, `
 		select block_id, changed_version, text_sha256
 		from document_blocks where artifact_id = $1 and type = 'check'
@@ -137,7 +138,7 @@ func (s *server) checkBlocksOf(ctx context.Context, q queryer, artifact model.Ar
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var block model.CheckBlock
+		var block displaymodel.CheckBlock
 		if err := rows.Scan(&block.BlockID, &block.Version, &block.SHA256); err != nil {
 			return nil, fmt.Errorf("read the indexed checks of %s: %w", artifact.ID, err)
 		}
