@@ -37,7 +37,7 @@ run_script() {
   set -e
 }
 
-# changed <name> <sed expression>: data.log with the expression applied, at $work/<name>; prints its path.
+# changed <name> <sed expression>: data.txt with the expression applied, at $work/<name>; prints its path.
 changed() {
   sed -e "$2" -- "$logs/data.txt" > "$work/$1"
   echo "$work/$1"

@@ -1006,32 +1006,26 @@ ci_tools__fetch_ghcr() {
 ci_tools__fetch_npm() {
   local row=$1 max_time=$3 file=$4
   local base=${CI_TOOLS_NPM_BASE:-https://registry.npmjs.org}
-  local package version member tarball url report status=0
+  local package version member tarball=$file url report status=0
   ci_tools__read package "$row" npm_package || return 1
   ci_tools__read version "$row" version || return 1
   ci_tools__read member "$row" npm_member || return 1
   # npm serves a scoped package's tarball under the package name without its scope.
   url="$base/$package/-/${package##*/}-$version.tgz"
-  if [ -z "$member" ]; then
-    ci_tools_curl "$file" "$max_time" "$url" || status=$?
-    if [ "$status" -ne 0 ]; then
-      ci_tools__curl_report "$status" "$file" \
-        "the package tarball request failed (curl exit $status)"
-      return
-    fi
-    return 0
+  if [ -n "$member" ]; then
+    tarball=$(ci_tools__tempfile "$row-npm") || {
+      printf 'this run could not make a temporary file for the package tarball\n'
+      return 1
+    }
   fi
-  tarball=$(ci_tools__tempfile "$row-npm") || {
-    printf 'this run could not make a temporary file for the package tarball\n'
-    return 1
-  }
   ci_tools_curl "$tarball" "$max_time" "$url" || status=$?
   if [ "$status" -ne 0 ]; then
-    rm -f -- "$tarball"
+    [ -z "$member" ] || rm -f -- "$tarball"
     ci_tools__curl_report "$status" "$tarball" \
       "the package tarball request failed (curl exit $status)"
     return
   fi
+  [ -n "$member" ] || return 0
   report=$(ci_tools_extract "$tarball" "$member" "$file" "$url") || status=$?
   rm -f -- "$tarball"
   if [ "$status" -ne 0 ]; then

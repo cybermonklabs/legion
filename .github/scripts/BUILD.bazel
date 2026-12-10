@@ -307,6 +307,7 @@ harness_test(
         "repo-paths.sh",
         "test-lib.sh",
         "//.github/actions/install-model-tools:install.sh",
+        "//.github/actions/install-model-tools:quint-0.35.0-compact-export.patch",
     ],
 )
 
@@ -375,7 +376,9 @@ harness_test(
     name = "model_outcomes_test",
     src = "model-outcomes.test.sh",
     data = [
+        "formal-models-deep-outcomes.sh",
         "model-outcomes.sh",
+        "plan-workflow-deep-part.sh",
         "test-lib.sh",
     ],
 )
@@ -1088,6 +1091,7 @@ harness_test(
         "runner-shutdown.sh",
         "test-lib.sh",
         "//.github/actions/bazel-test:all_files",
+        "//.github/actions/plan-workflow-compile:all_files",
         "//:github_workflows",
         "//bazel:bazel-select.sh",
     ],

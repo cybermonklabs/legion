@@ -1715,7 +1715,7 @@ done
 image_verdict merge_group "$(outputs_json "$(outputs --event merge_group --verdicts false)")" skipped dispatch-browser-pr
 check "ci-ok accepts its non-PR event skip" "$(is "$verdict_status" 0)"
 
-echo "case: formal-models-deep four-mode truth table (daily, weekly 7 0 * * 1, dispatch, dispatch+shards) and c-deep-schedule controls"
+echo "case: formal-models-deep four-mode truth table (daily, weekly 7 0 * * 1, dispatch, dispatch+shards) and weekly schedule controls"
 daily_parts='["plan-workflow-setups-approved","plan-workflow-corpus-INFRA-4681-normal-approved","plan-workflow-corpus-INFRA-3193-normal-approved","plan-workflow-corpus-INFRA-3585-normal-approved","plan-workflow-simulator-approved"]'
 weekly_parts='["plan-workflow-equal-shard-approved-0","plan-workflow-equal-corpus-INFRA-1232-normal-approved"]'
 all_parts='["plan-workflow-setups-approved","plan-workflow-corpus-INFRA-4681-normal-approved","plan-workflow-corpus-INFRA-3193-normal-approved","plan-workflow-corpus-INFRA-3585-normal-approved","plan-workflow-simulator-approved","plan-workflow-equal-shard-approved-0","plan-workflow-equal-corpus-INFRA-1232-normal-approved"]'
@@ -1794,7 +1794,7 @@ shards_air=$(jobs_of "$ci" formal-models-deep --event workflow_dispatch --ref re
 check "deep dispatch+shards (models=airlock): runs fixture/airlock only, skips compile/tlc/shards" \
   "$(is "$(value "$shards_air" formal-models-deep)/$(value "$shards_air" plan-workflow-compile)/$(value "$shards_air" plan-workflow-tlc)/$(value "$shards_air" plan-workflow-shards-0)/$(value "$shards_air" plan-workflow-shards-256)" "true/false/false/false/false")"
 
-# Shard cardinality (512 legs, 0..511) and max-parallel sum <= 32, plus negative controls for c-deep-schedule.
+# Shard cardinality (512 legs, 0..511) and max-parallel sum <= 32, plus weekly schedule negative controls.
 shard_budget() {
   python3 - "$1" <<'PY'
 import sys, yaml
@@ -1825,5 +1825,172 @@ broken=$(copy_with "$work/shards-over-32" ci-job-models.yaml \
   "max-parallel: &shard-parallel 17")
 check "negative control: shard max-parallel sum > 32 is caught" \
   "$(is "$(shard_budget "${broken%/ci.yaml}/ci-job-models.yaml")" "count=512 exact=True cap=34 within_32=False")"
+
+echo "case: compiled-family cache simulation (not an Actions cache run)"
+status=0
+cache_simulation=$(python3 -B - "$script_dir" "$work/compile-cache" <<'PY'
+import os, re, subprocess, sys
+from pathlib import Path
+import yaml
+sys.path.insert(0, sys.argv[1])
+from ci_router_outputs import Evaluator, interpolate, runs
+
+scripts = Path(sys.argv[1])
+action = yaml.safe_load((scripts.parent / "actions/plan-workflow-compile/action.yml").read_text())
+work = Path(sys.argv[2])
+source = work / "source"
+source.mkdir(parents=True)
+inputs = [
+    "tests/models/plan-workflow/family_data.qnt",
+    "tests/models/plan-workflow/workflow.qnt",
+    "tests/models/plan-workflow/faults/nested/fault.qnt",
+    ".github/ci-tools.yaml",
+    ".github/actions/install-model-tools/action.yml",
+    ".github/actions/install-model-tools/install.sh",
+    ".github/actions/install-model-tools/compiler.patch",
+    ".github/actions/install-model-tools/patched-files.sha256",
+    ".github/actions/install-model-tools/package-lock.json",
+    ".github/actions/plan-workflow-compile/action.yml",
+    ".github/scripts/ci-tools.sh",
+    ".github/scripts/quint-check.sh",
+    ".github/scripts/start-apalache-server.sh",
+    ".github/workflows/ci-job-models.yaml",
+]
+for name in inputs:
+    path = source / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("input\n")
+server = source / ".github/scripts/start-apalache-server.sh"
+server.write_text('#!/bin/bash\nprintf "server\\n" >> "$RUNNER_TEMP/calls"\n')
+compiler = source / ".github/scripts/quint-check.sh"
+compiler.write_text('''#!/bin/bash
+set -euo pipefail
+printf "compile\\n" >> "$RUNNER_TEMP/calls"
+mkdir -p "$(dirname "$3")"
+printf '%s\\n' '---- MODULE family_data ----' '====' > "$3"
+(cd "$(dirname "$3")" && sha256sum family_data.tla > family_data.tla.sha256)
+''')
+server.chmod(0o755)
+compiler.chmod(0o755)
+
+def simulate(event, main, cache, arch="ARM64"):
+    import tempfile
+    directory = Path(tempfile.mkdtemp(dir=work))
+    context = {"github": {"event_name": event, "ref": "refs/heads/main" if main else "refs/heads/feature"},
+               "runner": {"temp": str(directory), "os": "Linux", "arch": arch}, "steps": {}}
+    evaluator = Evaluator(context)
+    # Runner values are native action context, outside the router evaluator's modelled contexts.
+    def render(value):
+        for name, actual in context["runner"].items():
+            value = re.sub(r"\$\{\{\s*runner\." + name + r"\s*\}\}", str(actual), str(value))
+        return interpolate(value, evaluator)
+
+    restored = saved = installed = 0
+    key = ""
+    for number, step in enumerate(action["runs"]["steps"]):
+        sid = step.get("id", f"step{number}")
+        context["steps"][sid] = {"outputs": {}}
+        if not runs(step, evaluator, sid):
+            continue
+        outputs = context["steps"][sid]["outputs"]
+        used = step.get("uses", "").split("@")[0]
+        if used.startswith("actions/cache/"):
+            key = render(step["with"]["key"])
+            target = Path(render(step["with"]["path"]))
+            if used.endswith("/restore"):
+                restored += 1
+                outputs["cache-hit"] = str(key in cache).lower()
+                if key in cache:
+                    target.mkdir(parents=True)
+                    for name, data in cache[key].items():
+                        (target / name).write_bytes(data)
+            else:
+                saved += 1
+                cache.setdefault(key, {p.name: p.read_bytes() for p in target.iterdir()})
+            continue
+        if used:
+            assert used == "./.github/actions/install-model-tools", used
+            installed += 1
+            continue
+        output = directory / "output"
+        output.write_text("")
+        env = {**os.environ, "RUNNER_TEMP": str(directory), "GITHUB_WORKSPACE": str(source),
+               "GITHUB_OUTPUT": str(output)}
+        env.update({name: str(render(value)) for name, value in step.get("env", {}).items()})
+        done = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+                              cwd=source / step.get("working-directory", ""), env=env,
+                              text=True, capture_output=True)
+        if done.returncode:
+            return {"status": done.returncode, "error": done.stdout + done.stderr,
+                    "restored": restored, "saved": saved, "outputs": outputs, "key": key}
+        outputs.update(line.split("=", 1) for line in output.read_text().splitlines())
+    calls = (directory / "calls").read_text().splitlines() if (directory / "calls").exists() else []
+    sha = interpolate(action["outputs"]["sha256"]["value"], evaluator)
+    assert re.fullmatch("[0-9a-f]{64}", sha), sha
+    return {"status": 0, "restored": restored, "saved": saved, "installed": installed,
+            "compiles": calls.count("compile"), "sha": sha, "key": key}
+
+cache = {}
+miss = simulate("workflow_dispatch", True, cache)
+assert (miss["status"], miss["restored"], miss["compiles"], miss["saved"]) == (0, 1, 1, 1), miss
+hit = simulate("workflow_dispatch", False, cache)
+assert (hit["status"], hit["restored"], hit["compiles"], hit["installed"], hit["saved"]) == (0, 1, 0, 0, 0), hit
+assert hit["sha"] == miss["sha"]
+print("simulation: dispatch miss compiles and saves; dispatch hit verifies and publishes the same SHA-256")
+for schedule in ("daily", "weekly"):
+    result = simulate("schedule", True, cache)
+    assert (result["status"], result["restored"], result["compiles"], result["saved"]) == (0, 0, 1, 1), result
+    print(f"simulation: {schedule} schedule compiles with zero cache reads")
+branch_cache = {}
+branch = simulate("workflow_dispatch", False, branch_cache)
+assert branch["compiles"] == 1 and branch["saved"] == 1, branch
+next_head = simulate("workflow_dispatch", False, branch_cache)
+assert next_head["compiles"] == 0 and next_head["saved"] == 0 and next_head["sha"] == branch["sha"], next_head
+print("simulation: a branch dispatch miss seeds the same branch's later head without caching a verdict")
+for event in ("pull_request", "merge_group"):
+    result = simulate(event, False, {})
+    assert result["saved"] == 0, result
+print("simulation: pull-request and merge-group events never save")
+for name in inputs:
+    path = source / name
+    original = path.read_bytes()
+    path.write_bytes(original + b"\n# changed input\n")
+    result = simulate("workflow_dispatch", False, dict(cache))
+    path.write_bytes(original)
+    assert result["status"] == 0 and result["compiles"] == 1 and result["key"] != hit["key"], (name, result)
+for name in ("tests/models/plan-workflow/new.qnt", "tests/models/plan-workflow/faults/nested/new.qnt",
+             ".github/actions/install-model-tools/new-pin"):
+    path = source / name
+    path.write_text("new input\n")
+    result = simulate("workflow_dispatch", False, dict(cache))
+    path.unlink()
+    assert result["status"] == 0 and result["compiles"] == 1 and result["key"] != hit["key"], (name, result)
+path = source / "tests/models/plan-workflow/workflow.qnt"
+renamed = path.with_name("renamed.qnt")
+path.rename(renamed)
+result = simulate("workflow_dispatch", False, dict(cache))
+renamed.rename(path)
+assert result["compiles"] == 1 and result["key"] != hit["key"], result
+other_arch = simulate("workflow_dispatch", False, cache, arch="X64")
+assert other_arch["compiles"] == 1 and other_arch["key"] != hit["key"], other_arch
+print("simulation: every required input, new recursive inputs, renamed inputs and runner architecture invalidate the key")
+for fault in ("missing-module", "missing-sidecar", "bad-sidecar", "corrupt-module"):
+    broken = {name: data for name, data in cache[hit["key"]].items()}
+    if fault == "missing-module":
+        del broken["family_data.tla"]
+    elif fault == "missing-sidecar":
+        del broken["family_data.tla.sha256"]
+    elif fault == "bad-sidecar":
+        broken["family_data.tla.sha256"] = b"not a digest\n"
+    else:
+        broken["family_data.tla"] += b"corrupt\n"
+    result = simulate("workflow_dispatch", True, {hit["key"]: broken})
+    assert result["status"] != 0 and result["saved"] == 0 and "sha256" not in result["outputs"], result
+    assert "::error::" in result["error"], result
+    print(f"simulation: {fault} fails clearly, publishes no SHA-256 and saves nothing")
+PY
+) || status=$?
+printf '%s\n' "$cache_simulation"
+check "compiled-family cache simulation passes hit, miss, schedule, key-change and refusal cases" "$(is "$status" 0)"
 
 summary "ci.yaml's changes outputs turn on what the lane labels and a dispatch's ref name over the tool's answer, a dispatch naming as-pull-request-labels selects as that pull request and runs no slow suite the plain dispatch would not, the statement step says what decided each slow suite, the plan is measured against each diff's base, no Bazel step runs on a run that selects every job, the cancel key cancels only a branch's older dispatch, the two step gates run their steps, the fail-open jobs' sub-jobs run on every leg when changes did not succeed, and the worker-image job runs on a merge group whose change reaches its target alone"

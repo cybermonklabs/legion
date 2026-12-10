@@ -23,9 +23,9 @@
 # It appends to GITHUB_ENV:
 #   PART, the part;
 #   OUTCOMES_MODEL, OUTCOMES_JOB, OUTCOMES_LEG and OUTCOMES_SUFFIX, the model id, the check-run name of the part's
-#     job, plan-workflow-shards for a shard, which names both shard jobs, and plan-workflow-tlc for every other
-#     part, and the leg and suffix that the part's outcomes step passes model-outcomes.sh, before it reads the
-#     install's outcome;
+#     job, plan-workflow-shards-0 for shards 0..255, plan-workflow-shards-256 for shards 256..511, and
+#     plan-workflow-tlc for every other part, and the leg and suffix that the part's outcomes step passes
+#     model-outcomes.sh, before it reads the install's outcome;
 #   KIND, empty where the install failed, so that no checker step of the part runs; TEXT, SHARD, PLAN and HOLDS;
 #   for a part that checks the compiled module, COMPILED, where the part's download puts the module,
 #     $RUNNER_TEMP/compiled/family_data.tla; GEN, the arguments of the `bun tests/models/plan-workflow/gen/families.ts`
@@ -55,16 +55,19 @@ rest=${part#plan-workflow-} && kind=${rest%%-*} && rest=${rest#*-}
 corpus_suffix() { sed 's/-\([0-9]\)/\1/g' <<< "${1,,}"; }
 job=plan-workflow-tlc shard= plan= gen= module=
 case $kind in
-  shard) text=${rest%-*} shard=${rest##*-} job=plan-workflow-shards && suffix=-$text-shard$shard ;;
+  shard)
+    text=${rest%-*} shard=${rest##*-} && suffix=-$text-shard$shard
+    if (( shard < 256 )); then job=plan-workflow-shards-0; else job=plan-workflow-shards-256; fi
+    ;;
   corpus) text=${rest##*-} plan=${rest%-*} && suffix=-$(corpus_suffix "$plan")-$text ;;
   setups) text=$rest plan=INFRA-1232-normal suffix=-$rest ;;
   equal)
-    rest=${rest#*-} && text=${rest##*-}
+    rest=${rest#*-}
     if [[ $part == plan-workflow-equal-shard-* ]]; then
-      shard=$text text=${rest%-*} && suffix=-shard-$text-shard$shard module=shards/${text}_$shard.qnt
+      shard=${rest##*-} text=${rest%-*} && suffix=-shard-$text-shard$shard module=shards/${text}_$shard.qnt
       equal=equal-shard-$text-$shard
     else
-      plan=${rest%-*} && suffix=-corpus-$(corpus_suffix "$plan")-$text module=corpus_${plan//-/_}_$text.qnt
+      plan=${rest%-*} text=${rest##*-} && suffix=-corpus-$(corpus_suffix "$plan")-$text module=corpus_${plan//-/_}_$text.qnt
       # INFRA-1232 normal is a plan of the family, and its module at the family's bounds is the family's.
       [[ $plan != INFRA-1232-normal ]] || module=family_1232_$text.qnt
       equal=equal-corpus-$plan-$text

@@ -89,6 +89,16 @@ esac
 apalache_row=apalache
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# Refuse different patch bytes before any install is fetched or an existing patched install is accepted.
+if [[ $with_patched_compile == true ]]; then
+  expected_patch_sha256=9a3dfb56bb37c7da84f3202f0ea4244ad03f7c34919a211c1e2ddcb06a4878cf
+  patch_sha256=$(sha256sum -- "$script_dir/quint-0.35.0-compact-export.patch" | cut -d ' ' -f 1)
+  if [[ $patch_sha256 != "$expected_patch_sha256" ]]; then
+    printf 'install-model-tools: compiler patch SHA-256 mismatch: expected %s, got %s\n' \
+      "$expected_patch_sha256" "$patch_sha256" >&2
+    exit 1
+  fi
+fi
 # Check and fetch from the same checkout manifest, not from the helper's test override.
 export CI_TOOLS_MANIFEST="$script_dir/../../ci-tools.yaml"
 # shellcheck source=.github/scripts/ci-tools.sh
@@ -171,7 +181,7 @@ install_patched_compile() (
   local patch_file="$script_dir/quint-0.35.0-compact-export.patch" checksums="$script_dir/patched-files.sha256"
   local lockfile="$script_dir/quint-0.35.0-package-lock.json"
   local digest stage package
-  digest="$(ci_tools_digest quint-npm) $(sha256sum -- "$patch_file" | cut -d ' ' -f 1)"
+  digest="$(ci_tools_digest quint-npm) $patch_sha256"
   digest+=" $(sha256sum -- "$checksums" | cut -d ' ' -f 1) $(sha256sum -- "$lockfile" | cut -d ' ' -f 1)"
   log_install() {
     printf 'install-model-tools: quint-npm %s, patched: %s\n' "$version" "$1" >&2

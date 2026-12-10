@@ -197,6 +197,26 @@ check "exits 1" "$(is "$status" 1)"
 check "names the check and both ids" \
   "$(contains "$out" "check fixture-a of .dispatch/spec has the selector 'fixture fixture-b', which names another check id")"
 
+echo "case: shard boundaries report through the real part helper and deep outcomes interface"
+for boundary in '0 0' '255 0' '256 256' '511 256'; do
+  read -r shard first <<< "$boundary"
+  root=$(fixture "shard-$shard" "$(list "$(models plan-workflow "plan-workflow-shard-approved-shard$shard")")")
+  ln -s "$script_dir/formal-models-deep-outcomes.sh" "$root/.github/scripts/formal-models-deep-outcomes.sh"
+  (
+    export MATRIX="{\"first\":$first,\"x\":$(((shard - first) / 16 * 16)),\"y\":$((shard % 16))}"
+    export TOOLS=success HOLDS=attestedDone RUNNER_TEMP="$root" GITHUB_ENV="$root/part.env"
+    bash "$script_dir/plan-workflow-deep-part.sh"
+    while IFS='=' read -r name value; do export "$name=$value"; done < "$root/part.env"
+    export STEPS='{"check-plan-workflow-shard":{"outcome":"success","conclusion":"success","outputs":{}}}'
+    GITHUB_OUTPUT="$root/output" PATH="$root/bin:$PATH" bash "$root/.github/scripts/formal-models-deep-outcomes.sh"
+  )
+  output=$(cat "$root/output")
+  check "shard $shard: reports the unchanged check id" \
+    "$(is "$(outcomes)" "plan-workflow-shard-approved-shard$shard=success")"
+  check "shard $shard: selects its distinct check-run name" \
+    "$(is "$(cat "$root/spec-check.args")" "checks --dir $root/.dispatch/spec --job formal-models-deep / plan-workflow-shards-$first")"
+done
+
 witness_checks=$(list "$(models plan-workflow pw-a pw-b pw-c pw-d)")
 
 echo "case: passing, with --checks: the listed checks' lines in the job's order, and each skipped check step outside the list passed over"

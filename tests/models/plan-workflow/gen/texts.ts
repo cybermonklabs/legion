@@ -12,6 +12,7 @@
  *     alone, at its own bounds. Each declares every property, SHARD_HOLDS, VERSION_HOLDS, COMPOSITION_HOLDS and
  *     VIOLATES of gen/families.ts, by its own name. A fixture module's init fails each run where FIXTURES holds no
  *     setup of the fixture's name or Legion refuses it, so no run checks an empty set of setups.
+ *     It also writes family_data.qnt, the approved family's facade with the constant FAMILY_PLANS instead of plans.
  *
  * gen/texts.test.ts fails where a committed module differs from what this writes.
  */
@@ -162,6 +163,27 @@ function fixtureModule(
 /** Every per-text module, by its file name. */
 export function renderTextModules(): Map<string, string> {
   const files = new Map<string, string>();
+  files.set(
+    "family_data.qnt",
+    [
+      ...header(
+        "The module the deep run compiles once for its TLC parts on the family's bounds (README.md, \"The deep " +
+          "run's parts\"): workflow bound as a shard's main module of ci_shape_1232 is (gen/families.ts, " +
+          "shardMainImports), in the approved text, with its plans the constant FAMILY_PLANS. Each part binds " +
+          "FAMILY_PLANS to PlansData of its own data module through quint-check.sh tlc-data."
+      ),
+      "module family_data {",
+      '  import plan_form.Plan from "./plan_form"',
+      ...shardMainImports(".", "const FAMILY_PLANS: List[Plan]", "FAMILY_PLANS", "approved"),
+      "",
+      "  action init = wf::init",
+      "  action step = wf::step",
+      "",
+      ...properties(...TLC_NOTE),
+      "}",
+      "",
+    ].join("\n")
+  );
   for (const text of TEXTS) {
     const name = TEXT_NAMES[text];
     files.set(

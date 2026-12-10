@@ -39,11 +39,12 @@
  * spec of ci_small without canonicalisation, and `write` names that family `custom`. `shards` and
  * `corpus` take no flag but `--out`, and `plan` none but `--out` and `--shapes`.
  */
-import { readdir, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   at,
   CORPUS_DIR,
+  planNames as corpusPlanNames,
   type Plan,
   planOf,
   type Role,
@@ -3395,10 +3396,7 @@ export async function writeCorpusData(
   command: string,
   corpusDir = CORPUS_DIR
 ): Promise<string> {
-  const known = (await readdir(corpusDir))
-    .filter((f) => /^INFRA-\d+-(normal|speed)\.md$/.test(f))
-    .map((f) => f.slice(0, -".md".length))
-    .sort();
+  const known = await corpusPlanNames(corpusDir);
   if (!known.includes(name)) {
     throw new Error(`no corpus plan "${name}" in ${corpusDir} (known: ${known.join(", ")})`);
   }

@@ -817,6 +817,32 @@ run_installer() {
   out=$(PATH="$1/bin:$PATH" "$BASH" "$1/$model_tools/install.sh" "$1/tools" 2>"$1/stderr") || status=$?
   err=$(<"$1/stderr")
 }
+echo "case: newline-only compiler patch drift is refused before a fetch or existing install"
+root=$(quint_installer_fixture installer-patch-digest)
+cp "$script_dir/../../$model_tools/quint-0.35.0-compact-export.patch" "$root/$model_tools/"
+printf '\n' >> "$root/$model_tools/quint-0.35.0-compact-export.patch"
+for command_name in node npm patch; do
+  printf '%s\n' '#!/bin/sh' 'echo "unexpected compiler tool" >&2' 'exit 99' > "$root/bin/$command_name"
+  chmod +x "$root/bin/$command_name"
+done
+for installed in false true; do
+  if [[ $installed == true ]]; then
+    mkdir -p "$root/tools/quint-npm-0.35.0"
+    printf '%s\n' '#!/bin/sh' 'exit 99' > "$root/tools/quint-npm-0.35.0/quint-tlc-compile"
+    chmod +x "$root/tools/quint-npm-0.35.0/quint-tlc-compile"
+  fi
+  status=0
+  out=$(PATH="$root/bin:$PATH" "$BASH" "$root/$model_tools/install.sh" --patched-compile "$root/tools" \
+    2>"$root/stderr") || status=$?
+  err=$(<"$root/stderr")
+  check "existing install $installed: exits 1" "$(is "$status" 1)"
+  check "existing install $installed: stdout stays empty" "$(is "$out" '')"
+  check "existing install $installed: names the expected patch digest mismatch" \
+    "$(contains "$err" '^install-model-tools: compiler patch SHA-256 mismatch: expected 9a3dfb56bb37c7da84f3202f0ea4244ad03f7c34919a211c1e2ddcb06a4878cf, got [0-9a-f]\{64\}$')"
+  check "existing install $installed: no fetch or compiler tool ran" \
+    "$(is "$(contains "$err" 'unexpected curl\|unexpected compiler tool')" false)"
+done
+
 
 echo "case: the model tools installer refuses a mismatched Quint release pairing"
 root=$(quint_installer_fixture installer-pairing-mismatch 0.35.0 999.0.0)

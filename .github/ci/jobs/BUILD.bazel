@@ -1042,6 +1042,7 @@ job_steps_test(
         ":action_install_model_tools",
         ":action_setup_bun",
         ":model_results",
+        "//.github/actions/plan-workflow-compile:all_files",
         "//.github/scripts:formal-models-deep-outcomes.sh",
         "//.github/scripts:plan-workflow-deep-part.sh",
         "//.github/scripts:plan-workflow-equality.sh",

@@ -115,6 +115,7 @@ That is not a hosted-runner measurement or a limit for the final approved candid
 Final-head GitHub measurements must determine the configured parts and their timeouts.
 
 The family runs in 512 shards of 32 or 31 plans on the weekly schedule, at most 32 shard parts at once in a run.
+Shards 0..255 report under `formal-models-deep / plan-workflow-shards-0`; shards 256..511 report under `formal-models-deep / plan-workflow-shards-256`.
 Four shards of 64 plans of a 256-way split took TLC 1,366 to 14,129 s on GitHub's runner on the compiled module, which set that count (the model README, "The deep run's parts").
 A shard part that passes four hours is a finding that splits the family further and retains every family plan.
 No completed run of the 512 shard parts at the final approved candidate is claimed.

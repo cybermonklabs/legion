@@ -1609,7 +1609,7 @@ CALLER_VALUE = re.compile(r"\$\{\{\s*inputs\.([A-Za-z0-9_-]+)\s*\}\}")
 # A router that declares the weekly run (workflow_paths.py, WEEKLY_DEEP_CRON) runs none of the
 # three on it: that run tests one model's deep parts and says nothing about the commit
 # (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip), so pr-title
-# (pr_title_if), ci-ok (verdict_if) and each MERGE_GROUP_CHECKS job carry
+# (pr_title_if), ci-ok (WEEKLY_EXCLUDING_VERDICT_IF) and each MERGE_GROUP_CHECKS job carry
 # NOT_WEEKLY_DEEP_SCHEDULE, and a job the run skips posts its name expression's text, never a
 # required check's name.
 VERDICT_JOB = "ci-ok"
@@ -1648,9 +1648,8 @@ def pr_title_if(weekly_deep: bool) -> str:
     return f"${{{{ !github.event.pull_request.draft && {NOT_WEEKLY_DEEP_SCHEDULE} }}}}" if weekly_deep else PR_TITLE_IF
 
 
-def verdict_if(weekly_deep: bool) -> str:
-    """ci-ok's `if:`: every run, and every run but the weekly one in a router that declares it."""
-    return f"${{{{ always() && {NOT_WEEKLY_DEEP_SCHEDULE} }}}}" if weekly_deep else "${{ always() }}"
+# ci-ok runs on every run except the weekly deep-only schedule.
+WEEKLY_EXCLUDING_VERDICT_IF = f"${{{{ always() && {NOT_WEEKLY_DEEP_SCHEDULE} }}}}"
 
 
 # The verdict job's step that sets every other ci-ok on the head to its conclusion, and the one
@@ -1836,9 +1835,9 @@ def check_ci_ok(documents: dict, problems: list) -> None:
                                         f"is failure, and so carries that verdict in this run's own check suite, where a posted "
                                         f"check run joins the first suite at the commit"))
     else:
-        if weekly_deep and str(verdict.get("if", "")).strip() != verdict_if(True):
+        if weekly_deep and str(verdict.get("if", "")).strip() != WEEKLY_EXCLUDING_VERDICT_IF:
             problems.append(error(WORKFLOW, f"job {VERDICT_JOB} carries `if: {squash(str(verdict.get('if', '')))}`: "
-                                            f"give it `if: {verdict_if(True)}`, so that it runs on every run except "
+                                            f"give it `if: {WEEKLY_EXCLUDING_VERDICT_IF}`, so that it runs on every run except "
                                             f"the weekly deep-only schedule"))
         needed = verdict.get("needs") or []
         needed = [needed] if isinstance(needed, str) else [str(job_id) for job_id in needed]

@@ -154,10 +154,17 @@ It runs on `main` and on a deep dispatch, outside the merge path, in four ways (
 - A deep dispatch (`-f formal-models-deep=true`) runs the daily schedule's parts and the two equality parts.
 - A deep dispatch with `-f formal-models-shards=true` runs those parts and the 512 shard parts.
 
-Its jobs' check runs are `formal-models-deep / plan-workflow-tlc (<part>)` and, for a leg of either shard job, `formal-models-deep / plan-workflow-shards (<first>, <x>, <y>)`.
+Its jobs' check runs are `formal-models-deep / plan-workflow-tlc (<part>)`, `formal-models-deep / plan-workflow-shards-0 (<first>, <x>, <y>)` for shards 0..255, and `formal-models-deep / plan-workflow-shards-256 (<first>, <x>, <y>)` for shards 256..511.
 
-- `plan-workflow-compile` compiles `family_data.qnt` once, with the patched compile of `.github/actions/install-model-tools` (its input `patched-compile`), and keeps the TLA+ module and its SHA-256 as the run's artifact `plan-workflow-compiled`.
+- `plan-workflow-compile` compiles `family_data.qnt` once on a cache miss, with the patched compile of `.github/actions/install-model-tools` (its input `patched-compile`), or restores an input-matched module on a dispatch.
+  The cache key hashes all .qnt files recursively under this model, .github/ci-tools.yaml, every installer/patch/pin file of install-model-tools, the compile action, ci-tools.sh, quint-check.sh, start-apalache-server.sh and ci-job-models.yaml, with runner OS and architecture.
+  It has no partial restore key or commit-only identity.
+  Daily and weekly schedules never read or look up a cache and always compile, filling main's shared scope; a dispatch miss saves in its branch's scope for later heads of that branch.
+  Both routes verify the module against its sidecar and publish its nonempty SHA-256, keeping the module and sidecar as `plan-workflow-compiled`.
+  A compile-job rerun replaces that artifact; failed-part-only reruns still read the original.
+  No TLC verdict is cached, and each equality part's own compile remains uncached.
   `family_data.qnt` binds `workflow` as a shard's main module does, with its plans the constant `FAMILY_PLANS`, so the compiled module holds no plan.
+  gen/texts.ts writes this facade from the canonical family bounds and property lists; the committed-output drift test checks it too.
   Each TLC part on the family's bounds downloads that module, writes its own plans as a TLA+ data module with `gen/families.ts`, and runs TLC on the module with `CONSTANT FAMILY_PLANS <- PlansData` (`quint-check.sh tlc-data`).
   A part fails where the module is missing or its SHA-256 is not the one the compile gave; it never passes and is never skipped.
   A compile takes about an hour whatever its plans: 3,812 s for this module with none, and 3,822 s and 3,881 s for one and eight plans in one build Job.
@@ -174,7 +181,7 @@ Its jobs' check runs are `formal-models-deep / plan-workflow-tlc (<part>)` and, 
   One is shard 0 of the 512, `shards/approved_0.qnt`.
   The other is INFRA-1232 normal, `family_1232_approved.qnt`, the corpus plan whose exhaustive run is the smallest measured (13,082 states in 27 s, [corpus/README.md](corpus/README.md)), a plan of the family too.
 
-So the weekly run makes three compiles, `family_data.qnt` once and the two equality modules; the daily run makes two, `family_data.qnt` once and `deep.qnt` for the setups; and a deep dispatch makes all four.
+So the weekly run makes three compiles, `family_data.qnt` once and the two equality modules; the daily run makes two, `family_data.qnt` once and `deep.qnt` for the setups; and a deep dispatch makes four on a cache miss or three on a hit.
 The three superseded expected-loss steps and their declarations are removed.
 The decision is dispatch://INFRA-6542/comment/8d81493c-34a0-44cb-81e2-35804b7b965d.
 A deep setup includes the fixture's own budgets even when the facade's global versions/stops bound is zero.
@@ -226,7 +233,7 @@ The deep simulator installs no Java and has no TLC fallback.
 | Equality, shard 0 | `plan-workflow-equal-shard-approved-shard0` |
 | Equality, INFRA-1232 normal | `plan-workflow-equal-corpus-infra1232-normal-approved` |
 
-Each declaration's job is `formal-models-deep / plan-workflow-shards` for a shard and `formal-models-deep / plan-workflow-tlc` for every other part.
+Each declaration's job is `formal-models-deep / plan-workflow-shards-0` for shards 0..255, `formal-models-deep / plan-workflow-shards-256` for shards 256..511, and `formal-models-deep / plan-workflow-tlc` for every other part.
 
 Each step ID is `check-<check id>` before its matrix suffix.
 Fixture reporting uses `--leg plan-workflow-fixtures --suffix '-<fixture>'`, `'-<fixture>-seed-0x6543'` in a leg at `0x6543`, and a leg of one part `--leg plan-workflow-fixtures-<part>` with the same suffix, so that it takes its part's check alone.
@@ -264,7 +271,7 @@ The new `composition-interruption-defect-route` and `composition-interruption-ow
 | `workflow_test.qnt`, `workflow_rules_test.qnt`, `faults_test.qnt`, `faults_deep_test.qnt` | Existing plan, behavior, witness, historical-v37, version and planted-fault tests. `workflow_rules_test.qnt` holds the later tests of the one module `workflow_test.qnt` was, in their order, so that each module's `quint test` call fits in a leg of its own. |
 | `plan_workflow.qnt`, `deep.qnt`, `sim_deep.qnt` | Fast sampler, exhaustive setups, and deep sampler facades. |
 | `family_1232_approved.qnt`, `corpus_INFRA_<n>_normal_approved.qnt` | Generated fixed-plan facades. No extra composition Setup. |
-| `family_data.qnt` | The deep run's one compile at the family's bounds: `workflow` on the constant `FAMILY_PLANS`, which each TLC part binds to its plans as data. |
+| `family_data.qnt` | Generated by `gen/texts.ts` from the canonical family bounds and properties: `workflow` on the constant `FAMILY_PLANS`, which each TLC part binds to its plans as data. |
 | `fixture_<name>_approved.qnt` | The matching CI completion's generated one-Setup fast facade, written by `gen/texts.ts`. |
 | `gen/faults.ts` | Executable TypeScript fault catalog with root citations, fixture, broken property or exact `why`. |
 | `gen/families.ts`, `gen/plans.ts`, `gen/texts.ts` | Existing family, corpus and facade writers. |

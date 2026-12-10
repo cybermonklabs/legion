@@ -1,6 +1,9 @@
 # Files the tests of other packages read, each named in the data of that test.
 exports_files(
-    ["install.sh"],
+    [
+        "install.sh",
+        "quint-0.35.0-compact-export.patch",
+    ],
     visibility = ["//.github/scripts:__pkg__"],
 )
 
