@@ -58,6 +58,8 @@ runs:
             if [[ -s "$pull_stderr" ]]; then
               # Keep registry text visible without letting the runner interpret it as a command.
               sed -e 's/\r/\\r/g' -e 's/##\[/#\\x23[/g' -e 's/^/docker pull: /' "$pull_stderr" >&2
+              # An answer whose last line has no newline would join the step's own ::error:: line.
+              [ -z "$(tail -c 1 "$pull_stderr")" ] || echo >&2
             fi
             if (( status == 0 )); then
               break
