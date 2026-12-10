@@ -205,9 +205,29 @@ func requireNoPrior(t *testing.T, start SessionConsumerStart) {
 	}
 }
 
+// requireConsumerCreated requires start to name the consumer the call left standing
+// (ConsumerCreated) as that consumer's info, read after the call, reports it, and to tell it from
+// its prior consumer (PriorCreated) as the call did: the same consumer where the call kept or
+// updated the one it found (found), and another where it created one, again or for the first time.
+func requireConsumerCreated(t *testing.T, consumers *SessionConsumers, session string, start SessionConsumerStart, found bool) {
+	t.Helper()
+	after := consumerInfo(t, consumers, session)
+	if after.Created.IsZero() || !start.ConsumerCreated.Equal(after.Created) {
+		t.Errorf("the start names the consumer it left standing as created at %s, want %s, as the consumer's info after the call reports it",
+			start.ConsumerCreated, after.Created)
+	}
+	if same := start.ConsumerCreated.Equal(start.PriorCreated); same != found {
+		t.Errorf("the start names the consumer it left standing as created at %s and its prior consumer at %s; want them the same consumer %t",
+			start.ConsumerCreated, start.PriorCreated, found)
+	}
+}
+
 // Every path that starts a session's consumer reports the stream's last sequence as the read that
-// settled the start read it (LastSeq), and the consumer it found, as that consumer's info reported
-// it before the call kept, updated or created it again (PriorDelivered, PriorCreated, PriorSent).
+// settled the start read it (LastSeq), the consumer it found, as that consumer's info reported
+// it before the call kept, updated or created it again (PriorDelivered, PriorCreated, PriorSent),
+// and the consumer it left standing (ConsumerCreated), as that consumer's info reports it after
+// the call: the one it found where it kept or updated it, and a consumer created at another time
+// where it created one again.
 // The paths are a restart that recreates a consumer with a delivery awaiting an ack
 // (RestartAtFloor's create after its delete), a restart that keeps it (keepAtFloor), the relay's
 // keep of a listed consumer (KeepListed), an Ensure that creates a missing consumer and a restart
@@ -271,6 +291,7 @@ func TestEveryStartReportsTheStreamsLastSequenceAndTheConsumersPriorDelivery(t *
 		if after := consumerInfo(t, consumers, session); after.Created.Equal(start.PriorCreated) {
 			t.Errorf("the consumer after the restart was created at %s, the prior consumer's time: the restart did not create it again", after.Created)
 		}
+		requireConsumerCreated(t, consumers, session, start, false)
 
 		if *captureFixtures {
 			captureDurableBinding(t, owner, capture)
@@ -309,6 +330,7 @@ func TestEveryStartReportsTheStreamsLastSequenceAndTheConsumersPriorDelivery(t *
 			t.Errorf("the kept consumer's start reports the stream's last sequence as %d, want %d, the stream's own", start.LastSeq, last)
 		}
 		requirePrior(t, start, before, written, 1)
+		requireConsumerCreated(t, consumers, session, start, true)
 	})
 
 	t.Run("the relay's keep of a listed consumer", func(t *testing.T) {
@@ -352,6 +374,7 @@ func TestEveryStartReportsTheStreamsLastSequenceAndTheConsumersPriorDelivery(t *
 			t.Fatalf("the stream's last sequence is the listed consumer's last delivery %d: the other session's message was not stored after it", written)
 		}
 		requirePrior(t, start, listed[session], written, 1)
+		requireConsumerCreated(t, consumers, session, start, true)
 	})
 
 	t.Run("an Ensure that creates a missing consumer", func(t *testing.T) {
@@ -373,6 +396,7 @@ func TestEveryStartReportsTheStreamsLastSequenceAndTheConsumersPriorDelivery(t *
 			t.Errorf("the created consumer's start reports the stream's last sequence as %d, want %d, the stream's own", start.LastSeq, last)
 		}
 		requireNoPrior(t, start)
+		requireConsumerCreated(t, consumers, session, start, false)
 	})
 
 	t.Run("a restart that creates the consumer at its pending start", func(t *testing.T) {
@@ -414,6 +438,7 @@ func TestEveryStartReportsTheStreamsLastSequenceAndTheConsumersPriorDelivery(t *
 			t.Errorf("the consumer created at its pending start reports the stream's last sequence as %d, want %d, the stream's own", start.LastSeq, last)
 		}
 		requireNoPrior(t, start)
+		requireConsumerCreated(t, consumers, session, start, false)
 	})
 
 	t.Run("an Ensure that updates the consumer it finds", func(t *testing.T) {
@@ -466,6 +491,7 @@ func TestEveryStartReportsTheStreamsLastSequenceAndTheConsumersPriorDelivery(t *
 			t.Errorf("the Ensure that updated the consumer sent %d stream reads, want none", sent)
 		}
 		requirePrior(t, start, before, written, 1)
+		requireConsumerCreated(t, consumers, session, start, true)
 	})
 }
 

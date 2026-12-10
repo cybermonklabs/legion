@@ -4272,8 +4272,11 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			// The mark tells it which of its runs restarted after this registration: those
 			// need no restart for its epoch (sessionRelays.apply); and which pause the
 			// registration ends at once: one on a frame sent before it (relayRun.waitPause),
-			// whatever the epoch.
-			d.consumers.relay.registered(body.SessionID, registered.epochChanged, delivery.heard)
+			// whatever the epoch. The floor the consumer call read of a consumer it found lets a
+			// relay that goes on prune its record (relayConsumerFloor): it is the consumer's own
+			// reading, which stands whatever the known-session write below answers
+			// (answerRegistration).
+			d.consumers.relay.registered(body.SessionID, registered.epochChanged, delivery.heard, delivery.floor)
 		}
 		// The registration is this process's heartbeat, so it is where the claims it holds
 		// say they are still held: every claim naming this session and this client instance

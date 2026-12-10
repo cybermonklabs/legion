@@ -731,11 +731,11 @@ func TestSessionConsumerNewEpochHeardAfterTheRunRestartedRestartsNothing(t *test
 	// Observe a newer wake on this run first so the registration that opened it
 	// cannot be mistaken for the late notification below.
 	barrier := rig.deps.consumers.mark()
-	rig.relays.registered(sessionID, false, barrier)
+	rig.relays.registered(sessionID, false, barrier, relayConsumerFloor{})
 	awaitRelayWake(t, run, barrier)
 
 	// The run has restarted and sent a frame; the loop hears the registration only now.
-	rig.relays.registered(sessionID, true, heard)
+	rig.relays.registered(sessionID, true, heard, relayConsumerFloor{})
 	awaitRelayWake(t, run, heard)
 	marker := rig.noneThroughMarker(t, standIn, sessionID)
 
@@ -784,7 +784,7 @@ func TestSessionConsumerRestartWritesTheTopicsStoredWhenItHoldsTheLock(t *testin
 	unlock := rig.deps.consumers.locks.lock(sessionID)
 	// A new epoch registered after the run's restart replaces the run, whose restart waits for
 	// the lock.
-	rig.relays.registered(sessionID, true, rig.deps.consumers.mark())
+	rig.relays.registered(sessionID, true, rig.deps.consumers.mark(), relayConsumerFloor{})
 	awaitLockUsers(t, &rig.deps.consumers.locks, sessionID, 2)
 	followWhileLocked(t, rig.sessionConsumerRig, sessionID, followed)
 	unlock()

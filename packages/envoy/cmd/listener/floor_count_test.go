@@ -45,9 +45,9 @@ const (
 // floorWakeValue is floorWake's value of the `durable` label.
 var floorWakeValue = servicedurables.Label(floorWake)
 
-// floorRig is a row's own view of one server's notification stream, its durables and the floor
+// floorCountRig is a row's own view of one server's notification stream, its durables and the floor
 // checkpoint, on connections of its own.
-type floorRig struct {
+type floorCountRig struct {
 	ctx    context.Context
 	url    string
 	js     jetstream.JetStream
@@ -56,14 +56,14 @@ type floorRig struct {
 	admin *censusstate.Store
 }
 
-// newFloorRig is the rig on the test's account of the shared server.
-func newFloorRig(t *testing.T) *floorRig {
+// newFloorCountRig is the rig on the test's account of the shared server.
+func newFloorCountRig(t *testing.T) *floorCountRig {
 	t.Helper()
 	return floorRigAt(t, testnats.URL(t))
 }
 
 // floorRigAt is the rig on the server at url, whose notification stream it makes.
-func floorRigAt(t *testing.T, url string) *floorRig {
+func floorRigAt(t *testing.T, url string) *floorCountRig {
 	t.Helper()
 	ctx := testwait.Context(t)
 	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t))
@@ -79,11 +79,11 @@ func floorRigAt(t *testing.T, url string) *floorRig {
 		stream, err := js.Stream(ctx, bus.Stream)
 		return stream, err == nil
 	})
-	return &floorRig{ctx: ctx, url: url, js: js, stream: stream, admin: openCensusStore(t, ctx, url)}
+	return &floorCountRig{ctx: ctx, url: url, js: js, stream: stream, admin: openCensusStore(t, ctx, url)}
 }
 
 // store stores one message on subject and answers its stream sequence.
-func (r *floorRig) store(t *testing.T, subject string) uint64 {
+func (r *floorCountRig) store(t *testing.T, subject string) uint64 {
 	t.Helper()
 	ack, err := r.js.Publish(r.ctx, subject, []byte("floor"))
 	if err != nil {
@@ -93,7 +93,7 @@ func (r *floorRig) store(t *testing.T, subject string) uint64 {
 }
 
 // storeN stores n messages on subject and answers their sequences.
-func (r *floorRig) storeN(t *testing.T, subject string, n int) []uint64 {
+func (r *floorCountRig) storeN(t *testing.T, subject string, n int) []uint64 {
 	t.Helper()
 	sequences := make([]uint64, n)
 	for i := range sequences {
@@ -103,7 +103,7 @@ func (r *floorRig) storeN(t *testing.T, subject string, n int) []uint64 {
 }
 
 // deleted removes each of sequences from inside the stream.
-func (r *floorRig) deleted(t *testing.T, sequences ...uint64) {
+func (r *floorCountRig) deleted(t *testing.T, sequences ...uint64) {
 	t.Helper()
 	for _, sequence := range sequences {
 		if err := r.stream.DeleteMsg(r.ctx, sequence); err != nil {
@@ -115,7 +115,7 @@ func (r *floorRig) deleted(t *testing.T, sequences ...uint64) {
 // floorConsumer is one durable a row made, which the row pulls and acknowledges on as its program
 // would.
 type floorConsumer struct {
-	rig      *floorRig
+	rig      *floorCountRig
 	name     string
 	config   jetstream.ConsumerConfig
 	consumer jetstream.Consumer
@@ -125,7 +125,7 @@ type floorConsumer struct {
 
 // durable makes a durable named name on the stream, filtered on filters (none: the whole stream),
 // acknowledged explicitly, with what options change.
-func (r *floorRig) durable(t *testing.T, name string, filters []string, options ...func(*jetstream.ConsumerConfig)) *floorConsumer {
+func (r *floorCountRig) durable(t *testing.T, name string, filters []string, options ...func(*jetstream.ConsumerConfig)) *floorConsumer {
 	t.Helper()
 	config := jetstream.ConsumerConfig{Durable: name, AckPolicy: jetstream.AckExplicitPolicy, AckWait: time.Hour}
 	if len(filters) == 1 {
@@ -221,7 +221,7 @@ func (c *floorConsumer) awaitFloor(t *testing.T, want uint64) {
 
 // checkpoint reads the floor checkpoint from the bucket's leader and its state, and fails where
 // the bucket holds none.
-func (r *floorRig) checkpoint(t *testing.T) (censusstate.FloorRead, *floorState) {
+func (r *floorCountRig) checkpoint(t *testing.T) (censusstate.FloorRead, *floorState) {
 	t.Helper()
 	read, err := r.admin.ReadFloor(r.ctx)
 	if err != nil || read.Record == nil {
@@ -305,7 +305,7 @@ func floorRequestsWithin(wait time.Duration) floorHolderOption {
 }
 
 // holder builds the census holder name of the row, which counts under the pin id name.
-func (r *floorRig) holder(t *testing.T, name string, options ...floorHolderOption) *floorHolder {
+func (r *floorCountRig) holder(t *testing.T, name string, options ...floorHolderOption) *floorHolder {
 	t.Helper()
 	cfg := floorHolderConfig{storeURL: r.url, bound: floorPendingBound, readBound: floorReadBound, requestWait: untilGiveUp(t)}
 	for _, option := range options {
@@ -479,7 +479,7 @@ func requireDurable(t *testing.T, what string, state *floorState, name string, f
 // filter and its current floor as its baseline: no acknowledgement made before counts.
 func TestAFirstFloorReadSetsABaseline(t *testing.T) {
 	t.Parallel()
-	rig := newFloorRig(t)
+	rig := newFloorCountRig(t)
 	wake := rig.durable(t, floorWake, []string{floorWakeSubject})
 	stored := rig.storeN(t, floorWakeSubject, 3)
 	wake.acked(t, stored[0], stored[1])
@@ -500,7 +500,7 @@ func TestAFirstFloorReadSetsABaseline(t *testing.T) {
 // messages acknowledged above it grow nothing.
 func TestAHeldMessageKeepsTheFloorCountWhileLaterOnesAreAcknowledged(t *testing.T) {
 	t.Parallel()
-	rig := newFloorRig(t)
+	rig := newFloorCountRig(t)
 	wake := rig.durable(t, floorWake, []string{floorWakeSubject})
 	a := rig.holder(t, "a")
 	a.read(t)
@@ -520,7 +520,7 @@ func TestAHeldMessageKeepsTheFloorCountWhileLaterOnesAreAcknowledged(t *testing.
 // of its matching messages once, and a later read counts none of them again.
 func TestAReleasedFloorCountsOnlyItsMatchingMessages(t *testing.T) {
 	t.Parallel()
-	rig := newFloorRig(t)
+	rig := newFloorCountRig(t)
 	wake := rig.durable(t, floorWake, []string{floorWakeSubject})
 	a := rig.holder(t, "a")
 	a.read(t)
@@ -546,7 +546,7 @@ func TestAReleasedFloorCountsOnlyItsMatchingMessages(t *testing.T) {
 // them counts for it, while a durable with no filter counts every one, under other.
 func TestANonmatchingSequenceDoesNotCountForAFilteredDurable(t *testing.T) {
 	t.Parallel()
-	rig := newFloorRig(t)
+	rig := newFloorCountRig(t)
 	wake := rig.durable(t, floorWake, []string{floorWakeSubject})
 	unlisted := rig.durable(t, floorUnlisted, nil)
 	a := rig.holder(t, "a")
@@ -577,7 +577,7 @@ func TestANonmatchingSequenceDoesNotCountForAFilteredDurable(t *testing.T) {
 // first floor on.
 func TestARecreatedDurableCountsItsUnseenIntervalUncounted(t *testing.T) {
 	t.Parallel()
-	rig := newFloorRig(t)
+	rig := newFloorCountRig(t)
 	wake := rig.durable(t, floorWake, []string{floorWakeSubject})
 	a := rig.holder(t, "a")
 	a.read(t)
@@ -607,7 +607,7 @@ func TestARecreatedDurableCountsItsUnseenIntervalUncounted(t *testing.T) {
 // counts once as unread, and never as floor passed.
 func TestADeletedMatchingSequenceCountsUncounted(t *testing.T) {
 	t.Parallel()
-	rig := newFloorRig(t)
+	rig := newFloorCountRig(t)
 	wake := rig.durable(t, floorWake, []string{floorWakeSubject})
 	a := rig.holder(t, "a")
 	a.read(t)
@@ -631,7 +631,7 @@ func TestADeletedMatchingSequenceCountsUncounted(t *testing.T) {
 // later pass counts only what stayed pending, so each message counts once.
 func TestAPendingFloorBoundClassifiesInsteadOfDropping(t *testing.T) {
 	t.Parallel()
-	rig := newFloorRig(t)
+	rig := newFloorCountRig(t)
 	wake := rig.durable(t, floorWake, []string{floorWakeSubject})
 	a := rig.holder(t, "a", boundedAt(2))
 	a.read(t)
@@ -656,7 +656,7 @@ func TestAPendingFloorBoundClassifiesInsteadOfDropping(t *testing.T) {
 // and keeps its generation then, observing nothing more.
 func TestAnOfflineDurableRetainsItsKnownGenerationAndFloor(t *testing.T) {
 	t.Parallel()
-	rig := newFloorRig(t)
+	rig := newFloorCountRig(t)
 	wake := rig.durable(t, floorWake, []string{floorWakeSubject})
 	stored := rig.storeN(t, floorWakeSubject, 2)
 	wake.acked(t, stored[0])
@@ -717,7 +717,7 @@ func TestAnOfflineDurableRetainsItsKnownGenerationAndFloor(t *testing.T) {
 // ConsumerGone proves it deleted.
 func TestADurableDeletedDuringAPagedListLeavesTheOthersState(t *testing.T) {
 	t.Parallel()
-	rig := newFloorRig(t)
+	rig := newFloorCountRig(t)
 	const shifted = "legion-go-acme-github"
 	wake := rig.durable(t, floorWake, []string{floorWakeSubject})
 	github := rig.durable(t, shifted, []string{floorOtherSubject})
@@ -768,7 +768,7 @@ func TestADurableDeletedDuringAPagedListLeavesTheOthersState(t *testing.T) {
 // and the successor's counts stand.
 func TestAStaleCensusOwnerCannotOverwriteTheNewOwner(t *testing.T) {
 	t.Parallel()
-	rig := newFloorRig(t)
+	rig := newFloorCountRig(t)
 	wake := rig.durable(t, floorWake, []string{floorWakeSubject})
 	a := rig.holder(t, "a")
 	a.read(t)
@@ -818,7 +818,7 @@ func TestAStaleCensusOwnerCannotOverwriteTheNewOwner(t *testing.T) {
 // committed frontier, counts the advance it did not see once, and adds no earlier total again.
 func TestTheNewHolderRebuildsFromTheCommittedGenerationAndFrontier(t *testing.T) {
 	t.Parallel()
-	rig := newFloorRig(t)
+	rig := newFloorCountRig(t)
 	wake := rig.durable(t, floorWake, []string{floorWakeSubject})
 	a := rig.holder(t, "a")
 	a.read(t)
@@ -850,7 +850,7 @@ func TestTheNewHolderRebuildsFromTheCommittedGenerationAndFrontier(t *testing.T)
 // take it for a hole never read.
 func TestATakeoverRestoresThePendingRunsAndReadsOnFromTheReadFrontier(t *testing.T) {
 	t.Parallel()
-	rig := newFloorRig(t)
+	rig := newFloorCountRig(t)
 	wake := rig.durable(t, floorWake, []string{floorWakeSubject})
 	a := rig.holder(t, "a")
 	a.read(t)
@@ -884,7 +884,7 @@ func TestATakeoverRestoresThePendingRunsAndReadsOnFromTheReadFrontier(t *testing
 // durable does not match counts nothing.
 func TestAFloorReadStopsAtItsBoundAndGoesOnAtTheNextRead(t *testing.T) {
 	t.Parallel()
-	rig := newFloorRig(t)
+	rig := newFloorCountRig(t)
 	wake := rig.durable(t, floorWake, []string{floorWakeSubject})
 	a := rig.holder(t, "a", readingAtMost(4))
 	a.read(t)
@@ -920,7 +920,7 @@ func TestAFloorReadStopsAtItsBoundAndGoesOnAtTheNextRead(t *testing.T) {
 // generation's messages counts once as recreated.
 func TestABoundedReadInsideARecreationIntervalGoesOnAcrossAHandover(t *testing.T) {
 	t.Parallel()
-	rig := newFloorRig(t)
+	rig := newFloorCountRig(t)
 	wake := rig.durable(t, floorWake, []string{floorWakeSubject})
 	a := rig.holder(t, "a", readingAtMost(3))
 	a.read(t)
@@ -957,7 +957,7 @@ func TestABoundedReadInsideARecreationIntervalGoesOnAcrossAHandover(t *testing.T
 // v2.15.1), and the floor-passed total counts it once, as it counts an acknowledged one.
 func TestAMessageTheDeliveryLimitEndsCountsAsFloorPassed(t *testing.T) {
 	t.Parallel()
-	rig := newFloorRig(t)
+	rig := newFloorCountRig(t)
 	wake := rig.durable(t, floorWake, []string{floorWakeSubject}, func(config *jetstream.ConsumerConfig) { config.MaxDeliver = 2 })
 	a := rig.holder(t, "a")
 	a.read(t)
@@ -1036,7 +1036,7 @@ func TestAChunkedFloorCheckpointPublishesOnlyItsCommittedHead(t *testing.T) {
 // requireChunked fails unless the census bucket at url holds the floor checkpoint as chunks, one
 // chunk key at least beside the head, and answers each generation its chunk keys name
 // (=chunk.<generation>.<index>).
-func requireChunked(t *testing.T, rig *floorRig, url string) []string {
+func requireChunked(t *testing.T, rig *floorCountRig, url string) []string {
 	t.Helper()
 	kv, err := rig.js.KeyValue(rig.ctx, bus.CensusBucket)
 	if err != nil {
@@ -1063,7 +1063,7 @@ func requireChunked(t *testing.T, rig *floorRig, url string) []string {
 // is the holder's commit, published once, and nothing is written or counted again.
 func TestAnUncertainFloorCommitIsResolvedByItsNonce(t *testing.T) {
 	t.Parallel()
-	rig := newFloorRig(t)
+	rig := newFloorCountRig(t)
 	relay := testnats.StartReplyHoldRelay(t, rig.url, testnats.KVSubject(bus.CensusBucket, censusstate.FloorKey))
 	passing := passAnswers(t, relay)
 	wake := rig.durable(t, floorWake, []string{floorWakeSubject})
@@ -1118,7 +1118,7 @@ func TestAnUncertainFloorCommitIsResolvedByItsNonce(t *testing.T) {
 // service durable for the census either: no recipient, no floor and no position.
 func TestTheFloorPositionIsTheLowestFloorOfItsValue(t *testing.T) {
 	t.Parallel()
-	rig := newFloorRig(t)
+	rig := newFloorCountRig(t)
 	acme := rig.durable(t, floorWake, []string{floorWakeSubject})
 	beta := rig.durable(t, "legion-go-beta-wake", []string{floorWakeSubject})
 	listenerA := rig.durable(t, bus.ListenerDurable("floor-a"), []string{floorWakeSubject})
@@ -1180,7 +1180,7 @@ func TestTheFloorPositionIsTheLowestFloorOfItsValue(t *testing.T) {
 // holder's committed totals.
 func TestANonHolderServesTheNewestCommittedTotals(t *testing.T) {
 	t.Parallel()
-	rig := newFloorRig(t)
+	rig := newFloorCountRig(t)
 	wake := rig.durable(t, floorWake, []string{floorWakeSubject})
 	other := openCensusStore(t, rig.ctx, rig.url)
 	otherMet := metrics.New()

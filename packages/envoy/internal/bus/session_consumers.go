@@ -504,6 +504,13 @@ type SessionConsumerStart struct {
 	PriorDelivered uint64
 	PriorCreated   time.Time
 	PriorSent      uint64
+	// ConsumerCreated is when the server created the consumer the call left standing: the one it
+	// created, as its create's answer reports it, or the one it found and kept or updated, as the
+	// info it read reports it. It tells that consumer from any other of the same name, which
+	// PriorCreated does not where the call created the consumer again: PriorCreated is then the
+	// one it deleted. A relay takes a later registration's read of the consumer only where both
+	// name the same one (cmd/listener relayConsumerFloor).
+	ConsumerCreated time.Time
 }
 
 // withPrior is start with the prior-consumer fields (PriorDelivered, PriorCreated, PriorSent)
@@ -580,7 +587,7 @@ func (s *SessionConsumers) ensure(ctx context.Context, sessionID string, subject
 		// is its prior one.
 		s.setPendingStart(name, 0)
 		changed, err := s.update(ctx, sessionID, name, info, filters)
-		return SessionConsumerStart{StartSeq: info.Config.OptStartSeq, AckFloor: ackFloor(info), Updated: changed}.withPrior(info), err
+		return SessionConsumerStart{StartSeq: info.Config.OptStartSeq, AckFloor: ackFloor(info), Updated: changed, ConsumerCreated: info.Created}.withPrior(info), err
 	}
 }
 
@@ -776,7 +783,7 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 		return SessionConsumerStart{}, false, err
 	}
 	s.setPendingStart(name, 0)
-	return SessionConsumerStart{StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, LastSeq: state.lastSeq}.withPrior(info), true, nil
+	return SessionConsumerStart{StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, LastSeq: state.lastSeq, ConsumerCreated: info.Created}.withPrior(info), true, nil
 }
 
 // pastStreamEnd reports whether stream sequence seq is past the sequence after the stream's last,
@@ -1235,7 +1242,7 @@ func (s *SessionConsumers) KeepListed(ctx context.Context, sessionID string, sub
 	if startSeq > state.lastSeq+1 {
 		return SessionConsumerStart{}, false, nil
 	}
-	return SessionConsumerStart{StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, LastSeq: state.lastSeq}.withPrior(info), true, nil
+	return SessionConsumerStart{StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, LastSeq: state.lastSeq, ConsumerCreated: info.Created}.withPrior(info), true, nil
 }
 
 // StreamID returns the stream's identity, its StreamIDMetadataKey metadata, which a relay frame
@@ -1677,7 +1684,8 @@ func (s *SessionConsumers) create(ctx context.Context, sessionID, name string, f
 			return SessionConsumerStart{}, err
 		}
 	}
-	if _, err := s.upsert(ctx, name, config, "create"); err != nil {
+	created, err := s.upsert(ctx, name, config, "create")
+	if err != nil {
 		return SessionConsumerStart{}, err
 	}
 	if lowered {
@@ -1695,7 +1703,7 @@ func (s *SessionConsumers) create(ctx context.Context, sessionID, name string, f
 			slog.String("stream_id", bound.id),
 			slog.Uint64("consumer_start", startSeq))
 	}
-	return SessionConsumerStart{Created: true, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, StreamID: bound.id, AckFloor: startSeq - 1, LastSeq: bound.lastSeq}, nil
+	return SessionConsumerStart{Created: true, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, StreamID: bound.id, AckFloor: startSeq - 1, LastSeq: bound.lastSeq, ConsumerCreated: created.Created}, nil
 }
 
 // firstOwnMessage is the first sequence the stream holds on sessionID's own agent subject, in

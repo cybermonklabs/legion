@@ -565,6 +565,21 @@ The relay keeps the count across its runs, and its end adds the count to `envoy_
 A run end that leaves the relay adds nothing.
 `envoy_session_delivery_open_receipts` is the sum of the open receipts of the listener's relays now.
 
+### What the record holds
+
+The record keeps each message it framed and has not settled, whatever its sequence: at most the consumer's `MaxAckPending` (1024, 16 at the edge), and the copies the presence observer has yet to settle.
+It keeps each message it settled as a done sequence of its stream identity, so a later copy of it counts no receipt again.
+Done sequences are kept as sorted ranges, and two join one range only where they are adjacent in the stream, so a session whose messages fall between another session's holds one range for each completion, however orderly its answers.
+A done range goes once the consumer can no longer hand its messages back, which the record learns from the consumer's ack floor at two points, with no read and no write of its own.
+Each consumer start of any of the relay's runs drops the ranges at or below the floor it read, and those of another stream.
+Within a pass, a registration whose consumer call found the session's consumer standing hands the relay what that call read of it: when the server created it, its ack floor and the last sequence it delivered (`relayConsumerFloor`).
+The relay takes that floor only for the consumer its latest start left standing, by creation time, since frames of a consumer created again since can still be queued for the pass, and keeps the first it took until a frame crosses it.
+A frame crosses it when the pass takes a message of the same stream above both the ack floor and that delivered position: the first message the consumer delivered after the registration's read, so each copy delivered before that read was judged against the done ranges first.
+The record then drops the ranges of that stream at or below the ack floor, and a start drops a floor it has not applied.
+A completion above the ack floor stays, since the consumer can still deliver it again: a session that completes messages past one it leaves unanswered keeps their ranges until that message is completed and the floor passes them.
+A consumer replaced in the gap between two pull requests of a pass meets the same rule a start's prune does: the record promises no more than the floor the consumer it read reported.
+No message the record has not settled leaves it for any floor, no cap drops a message, and the relay's end drops the whole record.
+
 ### Moves
 
 `envoy_session_relay_moves_total` counts each relay start that takes a session over from another listener, once, by kind.

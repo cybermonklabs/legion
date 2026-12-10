@@ -53,7 +53,7 @@ type floorCount struct {
 // floorLive is one run: its rig over the listeners' stream, the two durables it acknowledges on, and
 // its own count of each.
 type floorLive struct {
-	rig            *floorRig
+	rig            *floorCountRig
 	wire           *censusWire
 	wake, unlisted *floorConsumer
 	counts         map[string]*floorCount
@@ -255,7 +255,7 @@ func TestTheMessagesAFloorPassedAreCountedOnceAcrossAChangeOfCounter(t *testing.
 	a := startCensusListener(t, uri, "floor-a", env...)
 	wire := newCensusWire(t, uri, nil)
 	wire.caughtUp(t)
-	rig := &floorRig{ctx: wire.ctx, url: uri, js: wire.js, stream: wire.stream, admin: wire.admin}
+	rig := &floorCountRig{ctx: wire.ctx, url: uri, js: wire.js, stream: wire.stream, admin: wire.admin}
 	run := &floorLive{rig: rig, wire: wire, counts: map[string]*floorCount{}}
 	run.wake = rig.durable(t, floorWake, []string{floorWakeSubject})
 	run.unlisted = rig.durable(t, floorUnlisted, []string{floorLiveUnlistedSubject})
