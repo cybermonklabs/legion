@@ -801,7 +801,7 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 		wantDecisionDeadline         bool
 		ordinary, older, googleFails bool
 		earlier                      bool
-		timeout                      time.Duration
+		waitRunsOut                  bool
 	}{
 		{
 			name: "opening", polls: []loginTrade{
@@ -819,7 +819,7 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 			writeLoginJSON(w, map[string]any{"error": "temporarily_unavailable"})
 		}, approved}, stdout: sessions, page: answerPage},
 		{name: "refused", polls: []loginTrade{state("refused")}, exit: 77, stderr: "refused", page: answerPage},
-		{name: "the wait runs out", exit: 75, stderr: "the approve wait timed out.", page: answerPage, wantDecisionDeadline: true, timeout: 1500 * time.Millisecond},
+		{name: "the wait runs out", exit: 75, stderr: "the approve wait timed out.", page: answerPage, wantDecisionDeadline: true, waitRunsOut: true},
 		{name: "expired", polls: []loginTrade{state("expired")}, exit: 75, stderr: "expired undecided", page: answerPage},
 		{name: "revoked while waiting", polls: []loginTrade{func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -852,9 +852,6 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 			t.Cleanup(func() { clientConfig = nil })
 			oldInterval, oldTimeout := approvePollInterval, signInTimeout
 			approvePollInterval, signInTimeout = time.Millisecond, 4*time.Second
-			if row.timeout != 0 {
-				signInTimeout = row.timeout
-			}
 			t.Cleanup(func() { approvePollInterval, signInTimeout = oldInterval, oldTimeout })
 
 			verificationURI := answerPage
@@ -868,7 +865,7 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 			var script []loginTrade
 			polls := row.polls
 			var releasePoll chan struct{}
-			if row.timeout != 0 {
+			if row.waitRunsOut {
 				releasePoll = make(chan struct{})
 				polls = []loginTrade{func(w http.ResponseWriter, r *http.Request) {
 					select {
@@ -945,7 +942,7 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 			}
 			call := func() int { return run(args, &stdout, io.MultiWriter(&stderr, google, observe)) }
 			var exit int
-			if row.timeout != 0 {
+			if row.waitRunsOut {
 				completed := make(chan int, 1)
 				stopped := make(chan struct{})
 				t.Cleanup(func() {
@@ -956,7 +953,15 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 					defer close(stopped)
 					completed <- call()
 				}()
-				exit = testwait.Receive(t, "login --approve to return when the sign-in timeout ends its hanging poll", completed)
+				// A hang guard of the row's own: 20 s is far above the row's 4 s signInTimeout on a
+				// loaded machine, and below the client's 30 s callTimeout
+				// (internal/cipherclient/environment.go), so when it fires login still holds its
+				// hanging poll, which cleanup's close(releasePoll) answers expired, and login stops.
+				const hangGuard = 20 * time.Second
+				var came bool
+				if exit, came = testwait.Within(completed, hangGuard); !came {
+					t.Fatalf("login --approve did not return within %s although its sign-in timeout was %s, so the timeout did not end its hanging poll", hangGuard, signInTimeout)
+				}
 			} else {
 				exit = call()
 			}
