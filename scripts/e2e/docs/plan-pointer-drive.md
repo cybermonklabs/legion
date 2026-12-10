@@ -86,7 +86,7 @@ Each attempt of a run stages its own world and reads one row off it:
 | `<arm>-<n> try <k> row` | the attempt's row, from every transcript under the session directory, the session's own and each subagent's, and from the file of each task the session wrote |
 | `<arm>-<n> try <k> teardown` | that attempt's Dispatch stopped and its database dropped, before the next attempt or the next arm starts |
 
-An edit of `plan.md` answered `503 DOC_SERVICE_UNAVAILABLE` or `409 KEY_IN_FLIGHT` is sent again under the same `Idempotency-Key`, up to five times and a second apart.
+An edit of `plan.md` answered `503 DOC_SERVICE_UNAVAILABLE` or `409 KEY_IN_FLIGHT` is made again under the same `Idempotency-Key`, five attempts in all and a second apart.
 Each retry matches both status and code, so every other refusal stands at its first answer.
 If a repeat is answered `409 KEY_COMMITTED` or a 2xx replay with `ANSWER_NOT_KEPT`, the seed confirms that `plan.md` reads back at the expected version before it continues.
 A repeat without the key could return `404 TARGET_NOT_FOUND` after a successful edit replaced `PLANREV-<version - 1>`.

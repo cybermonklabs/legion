@@ -378,9 +378,9 @@ async function editLanded(
  *  which a failed run keeps as its evidence.
  *
  *  Dispatch answers an edit `503 DOC_SERVICE_UNAVAILABLE` while its document service is between
- *  states, which one seed of twelve runs met: the edit is made again, up to `editAttempts`
- *  times and a second apart, because a seed that stops there costs a whole combination of runs
- *  and says nothing about the rule under test. Every attempt is sent under the one
+ *  states: the edit is made again, `editAttempts` attempts in all and a second apart, because a
+ *  seed that stops there costs a whole combination of runs and says nothing about the rule under
+ *  test. Every attempt is sent under the one
  *  `Idempotency-Key` the call makes, since a 503 can follow a commit: a repeat with no key would
  *  then be refused `404 TARGET_NOT_FOUND`, because the edit's first op replaces
  *  `PLANREV-<version - 1>`, which the landed edit already replaced, and the seed would stop on an
