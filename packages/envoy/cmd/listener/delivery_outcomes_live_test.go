@@ -51,7 +51,11 @@ func newOutcomesProof(t *testing.T) *outcomesProof {
 		"main.storeRequestWaitBuild=150s", "main.roleKeepWindowBuild=20s",
 	}})
 	p.a = p.listener(t, outcomesMachineA, false, readyLine, relayLogOn)
-	p.b = p.listener(t, outcomesMachineB, false, readyLine)
+	// Reaping ignores machine_id, and only the deleting listener counts each record.
+	// The first pass waits for a tick; schedule B's after the test deadline so only A
+	// can reap while the proof runs.
+	p.b = p.listener(t, outcomesMachineB, false, readyLine,
+		"ENVOY_SESSION_REAP_INTERVAL="+testwait.Remaining(t, 0).String())
 	p.publisher = connectPublisher(t, uri)
 	p.beat = startPacedBeat(t, gapRecordAge/5)
 	return p
