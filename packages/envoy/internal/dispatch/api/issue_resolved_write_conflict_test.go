@@ -126,9 +126,12 @@ func holdUnmarkedIssueResolvedRow(t *testing.T, database *store.Store, key strin
 // than the child's first copy, even though the recompute already holds each descendant's row.
 func seedPriorityStatusCopyIssues(t *testing.T, handler http.Handler, project string) (parent, child, grandchild string) {
 	t.Helper()
-	parent = createdIssue(t, "parent in progress", createIssueUnder(t, handler, project, "Parent in progress", "", map[string]any{"status": "in_progress"})).Key
-	child = createdIssue(t, "child to change", createIssueUnder(t, handler, project, "Child to change", parent, map[string]any{"status": "todo"})).Key
-	grandchild = createdIssue(t, "inheriting grandchild", createIssueUnder(t, handler, project, "Inheriting grandchild", child, map[string]any{"status": "todo", "priority": nil})).Key
+	parent = createdIssue(t, "parent in progress", createIssueUnder(t, handler, project, "Parent in progress", "", nil)).Key
+	succeeded(t, "set parent in progress", dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+parent, map[string]any{"status": "in_progress"}, "alice"))
+	child = createdIssue(t, "child to change", createIssueUnder(t, handler, project, "Child to change", parent, nil)).Key
+	succeeded(t, "set child todo", dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "todo"}, "alice"))
+	grandchild = createdIssue(t, "inheriting grandchild", createIssueUnder(t, handler, project, "Inheriting grandchild", child, map[string]any{"priority": nil})).Key
+	succeeded(t, "set grandchild todo", dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+grandchild, map[string]any{"status": "todo"}, "alice"))
 	return parent, child, grandchild
 }
 
