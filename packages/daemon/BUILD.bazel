@@ -68,6 +68,20 @@ step_test(
         "//scripts:pi-plugin-prepack.sh",
         "//scripts:third-party-notices.ts",
         "//skills:tree",
+        "//tools:go.mod",
+        "//tools:go.sum",
+        # tools/moves/cmd and tools/moves/internal, which the go-source stage copies for
+        # legion-carry, by the context_files of each package the .dockerignore keeps: not
+        # internal/testrepo or internal/splittest, the test-only packages it drops.
+        "//tools/moves/cmd/legion-carry:context_files",
+        "//tools/moves/internal/carry:context_files",
+        "//tools/moves/internal/check:context_files",
+        "//tools/moves/internal/gitx:context_files",
+        "//tools/moves/internal/manifest:context_files",
+        "//tools/moves/internal/refuse:context_files",
+        "//tools/moves/internal/transform:context_files",
+        "//tools/moves/internal/tsbridge:context_files",
+        "//tools/moves/internal/vcs:context_files",
     ],
     tags = [
         "no-sandbox",
