@@ -922,6 +922,18 @@ func Host(machineID string) Permissions {
 // inbox prefixes are two while the job moves under ReplyRoot: legacyMeasureInbox, which the
 // deployed job sets today, and MeasureInbox, which it sets once it moves; the cutover inbox is
 // under each. The legacy one goes when no measurement job sets it.
+//
+// Its publish deny is the info of the CI events stream (topology.CIEventsStream), which its
+// STREAM.INFO.* would otherwise reach: a stream's info names its subjects and, asked with a
+// subject filter, how many events each subject holds, and only the provisioning step's, the
+// JetStream reader's, the backup's and the held operator's grants read that stream
+// (TestNoGrantButTopologyJSReadAndBackupReachesTheCIEventsStream). It keeps its stream names and
+// list, which name the stream and read nothing of it, and its consumer names, list and info,
+// which find no consumer on that stream: the job lists the consumers of every stream (the
+// deployment repository's envoy-measure/src/reads/streams.ts). It holds no direct get and no
+// stored-message get of that stream. The deployed static user carries no such deny; the
+// deployment gives it the same deny, or moves the job to the auth service, before the stream
+// holds an event.
 func Measure() Permissions {
 	return Permissions{
 		Publish: []string{
@@ -937,7 +949,8 @@ func Measure() Permissions {
 			legacyMeasureInbox + ".cutover.>",
 			MeasureInbox + ".cutover.>",
 		},
-		Subscribe: []string{legacyMeasureInbox + ".>", MeasureInbox + ".>"},
+		Subscribe:   []string{legacyMeasureInbox + ".>", MeasureInbox + ".>"},
+		PublishDeny: []string{jsAPI + "STREAM.INFO." + topology.CIEventsStream},
 	}
 }
 
