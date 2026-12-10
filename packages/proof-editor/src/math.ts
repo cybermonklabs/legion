@@ -54,7 +54,13 @@ const controlWordLetter = /[A-Za-z@]/;
 
 /**
  * Follows pmdoc's CanonicalInlineSource; its testdata/math-canonical-source.json holds the shared
- * rows. The live editor keeps a source as typed.
+ * rows. The live editor keeps a source as typed. KaTeX draws a source and its canonical form alike
+ * but for the five exceptions listed above CanonicalInlineSource, which
+ * tests/math-canonical-drawing.ts recognises by rule: in a text-mode argument, a space or a control
+ * word before a comment whose next line starts with whitespace can lose a space; a dollar in a verb
+ * outside a held group gains a visible backslash; a split verb draws one more `texttt` span per
+ * split; and in a text-mode argument, a control space whose whitespace holds two or more LF bytes
+ * loses a space, since KaTeX draws the whitespace from the second LF on as a space of its own.
  */
 export function canonicalInlineSource(source: string, cell = false): string {
   const [canonical, closed] = canonicalInlinePass(source, cell);
