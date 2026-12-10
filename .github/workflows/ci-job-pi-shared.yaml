@@ -82,13 +82,13 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # 11 Claude Code, 2 Codex and 9 Oh My Pi immutable order-shard targets. The fixed pass also
-  # runs pi-shared's three per-host model targets: with the _steps target that is 26 labels on 25
+  # 11 Claude Code, 4 Codex and 9 Oh My Pi immutable order-shard targets. The fixed pass also
+  # runs pi-shared's three per-host model targets: with the _steps target that is 28 labels on 27
   # physical shares. The selector sorts the labels as strings, so on a whole run the first share
   # takes the two that sort first, the light _steps target and bun_test_orders_claude_0, and each
   # other share takes one (bun_test_orders_claude_10, which sorts between _1 and _2, takes the
-  # third share): no share runs two heavy targets. The daily new-seed pass holds the 22 order
-  # targets and _steps, no model target: at most 23 of the same matrix's shares take one of its
+  # third share): no share runs two heavy targets. The daily new-seed pass holds the 24 order
+  # targets and _steps, no model target: at most 25 of the same matrix's shares take one of its
   # labels, and the rest run the fixed pass alone. The two passes keep distinct reports
   # (.github/ci-notes/ci.md#the-attempt-order-covers-each-hosts-shards-one-leg-each).
   attempt-orders:
@@ -102,7 +102,7 @@ jobs:
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      BAZEL_UNIT: attempt-orders/orders[25]
+      BAZEL_UNIT: attempt-orders/orders[27]
       BAZEL_TARGETS: >-
         //.github/ci/jobs:attempt-orders_steps
         //packages/claude-envoy:bun_test_orders_claude_0
@@ -118,6 +118,8 @@ jobs:
         //packages/claude-envoy:bun_test_orders_claude_10
         //packages/claude-envoy:bun_test_orders_codex_0
         //packages/claude-envoy:bun_test_orders_codex_1
+        //packages/claude-envoy:bun_test_orders_codex_2
+        //packages/claude-envoy:bun_test_orders_codex_3
         //packages/pi-envoy:bun_test_orders_pi_0
         //packages/pi-envoy:bun_test_orders_pi_1
         //packages/pi-envoy:bun_test_orders_pi_2
@@ -130,7 +132,7 @@ jobs:
         //packages/pi-shared:bun_test_models_claude
         //packages/pi-shared:bun_test_models_codex
         //packages/pi-shared:bun_test_models_pi
-      BAZEL_UNIT_2: attempt-orders/orders-new-seed[25]
+      BAZEL_UNIT_2: attempt-orders/orders-new-seed[27]
       BAZEL_TARGETS_2: >-
         //.github/ci/jobs:attempt-orders_steps
         //packages/claude-envoy:bun_test_orders_claude_0
@@ -146,6 +148,8 @@ jobs:
         //packages/claude-envoy:bun_test_orders_claude_10
         //packages/claude-envoy:bun_test_orders_codex_0
         //packages/claude-envoy:bun_test_orders_codex_1
+        //packages/claude-envoy:bun_test_orders_codex_2
+        //packages/claude-envoy:bun_test_orders_codex_3
         //packages/pi-envoy:bun_test_orders_pi_0
         //packages/pi-envoy:bun_test_orders_pi_1
         //packages/pi-envoy:bun_test_orders_pi_2

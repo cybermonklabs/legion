@@ -175,7 +175,7 @@ bun_test(
 # real state-store driver per target, outside normal Bun discovery. The workflow passes seed
 # 2471 for the fixed run, and random-only selection with no seed for the uncached daily run.
 # Each script keeps its single named test's 480000 ms guard; the workflow also bounds each
-# Bazel execution to 480 s and its runner leg to 10 minutes. The counts, 11 for Claude Code and 2
+# Bazel execution to 480 s and its runner leg to 10 minutes. The counts, 11 for Claude Code and 4
 # for Codex, are the targets' denominators
 # (.github/ci-notes/ci.md#the-attempt-order-covers-each-hosts-shards-one-leg-each says what sets
 # them).
@@ -190,7 +190,7 @@ bun_test(
     )
     for host, count in [
         ("claude", 11),
-        ("codex", 2),
+        ("codex", 4),
     ]
     for shard in range(count)
 ]

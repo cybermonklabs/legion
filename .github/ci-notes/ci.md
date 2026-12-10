@@ -2717,12 +2717,12 @@ large and how many a day are).
 The job shares ci-job-pi-shared.yaml (#two-jobs-that-call-one-file) and runs on ubuntu-24.04-arm.
 No leg installs Oh My Pi or Claude Code, since the drivers stand in for each host process.
 
-The packages' `bun_test_orders_<host>_<index>` targets hold the immutable 11/2/9 host shards.
-The workflow declares two Bazel units of 25 physical shares each.
-`attempt-orders/orders[25]`, the fixed pass, holds those 22 targets, the three
-`bun_test_models_<host>` targets and the `_steps` target: 26 labels.
-`attempt-orders/orders-new-seed[25]`, the daily second pass, holds the 22 order targets and
-`_steps`: 23 labels.
+The packages' `bun_test_orders_<host>_<index>` targets hold the immutable 11/4/9 host shards.
+The workflow declares two Bazel units of 27 physical shares each.
+`attempt-orders/orders[27]`, the fixed pass, holds those 24 targets, the three
+`bun_test_models_<host>` targets and the `_steps` target: 28 labels.
+`attempt-orders/orders-new-seed[27]`, the daily second pass, holds the 24 order targets and
+`_steps`: 25 labels.
 The job's matrix is the fixed pass's list of shares that have targets, and each share runs the
 fixed pass's step and, on the daily run, the new-seed pass's step.
 The selector sorts a unit's reached labels as strings and splits them into contiguous runs of
@@ -2733,7 +2733,7 @@ label after it, `bun_test_orders_claude_0`, and each other share takes one; a ru
 fewer labels gives each share one at most, so no share runs two heavy targets.
 As strings, `bun_test_orders_claude_10` sorts between `bun_test_orders_claude_1` and
 `bun_test_orders_claude_2`, so on a whole run it takes the third share alone.
-The daily pass's 23 labels give its first 23 shares one each, `_steps` alone on the first, and its
+The daily pass's 25 labels give its first 25 shares one each, `_steps` alone on the first, and its
 other two shares take none, so they run the fixed pass alone.
 The labels sort as strings, a run that reaches fewer labels splits only those, and the two passes
 split different lists, so the target a share runs is not fixed.
@@ -2750,11 +2750,13 @@ reading an earlier result; the fixed pass keeps Bazel's input-keyed test-result 
 
 A leg's `timeout-minutes` is 10, the most any leg may take, and each Bazel target execution is
 bounded at 480 s (`--test_timeout=480`).
-The order targets' denominators are 11 for Claude Code, 2 for Codex and 9 for Oh My Pi.
+The order targets' denominators are 11 for Claude Code, 4 for Codex and 9 for Oh My Pi.
 Each count aims to keep its host's slowest target at 360 s or less, about 120 s under the 480 s
 bound: a host whose slowest target takes more than 360 s in CI gets one more shard, and the first
 CI run at the new count checks it again.
-CI run 48421059365 at a5bf7b3c ran every target at the counts before these, 10, 1 and 9, and all
+A projection from a measurement outside CI that puts a host's slowest target above 360 s raises
+its count as well, before the change reaches CI, to a count whose projection does not.
+CI run 48421059365 at a5bf7b3c ran every target at counts of 10, 1 and 9, and all
 24 passed under seed 2471: Bazel's time of a target was 143.894 to 362.042 s for Claude Code's 10
 (2,272.826 s in all), 382.023 s for Codex's one and 167.817 to 335.054 s for Oh My Pi's 9
 (2,274.294 s in all); the model targets took 152.651 s (Claude Code), 9.357 s (Codex) and
@@ -2763,10 +2765,30 @@ Claude Code's slowest target, 362.042 s, and Codex's, 382.023 s, took more than 
 the two hosts got one more shard: 11 and 2.
 Oh My Pi's slowest, 335.054 s, did not, so its count stays 9, and 335.054 s is a time measured at
 that count, not a projection.
-Scaling each of the other two hosts' slowest target by the change in its count gives
-362.042 × 10 / 11 = 329.129 s for Claude Code and 382.023 × 1 / 2 = 191.012 s for Codex:
-projections, not times measured at 11 and 2, and no guarantee of the next run's time.
-The first CI run at 11 and 2 checks them by the same rule.
+Scaling Claude Code's slowest target by the change in its count gives
+362.042 × 10 / 11 = 329.129 s: a projection, not a time measured at 11, and no guarantee of the
+next run's time.
+
+Codex's count then went from 2 to 4 on a measurement outside CI.
+A Job of the cluster's builds namespace at 3c007349 ran Codex's orders as 16 shares
+(`ATTEMPT_ORDERS_SHARD=<index>/16`, `ATTEMPT_ORDERS_SEED=2471`), one `bun run test:orders:codex`
+after another in one amd64 pod limited to 2 CPUs, under the script's unchanged 480000 ms guard,
+and all 16 passed.
+Their wall times, as the shell's `time` gave them, were 44.065 to 101.325 s, 1,059.311 s in all,
+and their user and system CPU time 553.828 s in all.
+Since 2 and 4 divide 16, shard `<i>/4` holds exactly the orders of shards `<i>/16`, `<i+4>/16`,
+`<i+8>/16` and `<i+12>/16`, and shard `<i>/2` exactly those of the eight shards `<j>/16` whose
+`<j>` leaves `<i>` when divided by 2, so summing those shards' wall times projects each target's:
+582.267 and 477.044 s at 2, and 301.882, 220.283, 280.385 and 256.761 s at 4.
+At 2 the slowest, 582.267 s, is above 360 s and above the 480 s bound too; at 4 it is 301.882 s.
+So the count is 4, the smallest count dividing 16 whose slowest projected target is 360 s or less;
+3 does not divide 16, so no measured shards add up to a shard at 3.
+These are projections, not CI times: each sum counts, for every shard at 16 it adds up, a Bun
+start and a build of the whole cover and seeded orders
+(`packages/pi-shared/test/attempt-order-shards.ts#shardPlan` builds both before it keeps its
+shard's orders), which one process at 4 pays once, and the pod is not CI's ubuntu-24.04-arm
+runner.
+The first CI run at 11 and 4 checks both counts by the rule above.
 
 Each variant's count of seeded orders is fixed (each test file's `RANDOM_ORDERS`), 5,200, 510 and
 1,400 in all for the three hosts.
