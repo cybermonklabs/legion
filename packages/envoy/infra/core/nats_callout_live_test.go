@@ -22,9 +22,8 @@ import (
 )
 
 // The tests in this file run the rendered callout block on the hub's image (testnats.HubImage, the
-// nats-server the hub runs), with an auth service of their own answering the server's requests as
-// dispatch://INFRA-840's will: it admits a client presenting sessionToken into the global account,
-// $G, with one session's grant, and refuses every other.
+// nats-server the hub runs), with an auth service of their own. It admits a client presenting
+// sessionToken into the global account, $G, with one session's grant, and refuses every other.
 
 const (
 	// sessionToken is the one token the test's auth service admits.
@@ -104,10 +103,10 @@ func (r *calloutRig) render(t *testing.T, callout bool) string {
 // hubArgs is the hub's command line after its configuration: JetStream on.
 var hubArgs = []string{"-js"}
 
-// startOn runs the hub's image on config, with the rig's auth service, which holds each answer
-// for answerDelay before it gives it, and returns the client URL once the service's user is
-// connected. The container starts on config itself, callout and all, with no restart
-// (testnats.StartImageReady says why).
+// startOn runs the hub's image on config, with the rig's auth service, which targets publishing
+// each answer at callback entry plus answerDelay, including preparation in that budget. It returns
+// the client URL once the service's user is connected. The container starts on config itself,
+// callout and all, with no restart (testnats.StartImageReady says why).
 func (r *calloutRig) startOn(t *testing.T, config string, answerDelay time.Duration) string {
 	t.Helper()
 	_, uri := testnats.StartImageReady(t, testnats.HubImage, config, hubArgs)
@@ -130,9 +129,9 @@ func connectWhenUp(t *testing.T, server, seed string, options ...natsgo.Option) 
 	return conn
 }
 
-// serve starts the auth service on the server at uri, which holds each answer for answerDelay
-// before it gives it, and returns once the service's user is connected. The service's user is in
-// auth_users, so it connects without a callout.
+// serve starts the auth service on the server at uri, targeting each answer's publish at callback
+// entry plus answerDelay, including preparation in that budget. It returns once the service's user
+// is connected. The service's user is in auth_users, so it connects without a callout.
 func (r *calloutRig) serve(t *testing.T, uri string, answerDelay time.Duration) {
 	t.Helper()
 	r.connectService(t, uri, "", answerDelay)
@@ -143,7 +142,7 @@ func (r *calloutRig) serve(t *testing.T, uri string, answerDelay time.Duration) 
 // returns once the server holds the subscription. A queue of "" is no queue group:
 // nats.go's QueueSubscribe with no queue is its Subscribe. It is answering's one caller, and it
 // connects first, because t's cleanups run last registered first: answering's cleanup, which waits
-// until no answer is held, then runs before the connection's Close, which does not wait for a
+// until no callback is held, then runs before the connection's Close, which does not wait for a
 // running handler.
 func (r *calloutRig) connectService(t *testing.T, server, queue string, answerDelay time.Duration, options ...natsgo.Option) {
 	t.Helper()
@@ -153,13 +152,12 @@ func (r *calloutRig) connectService(t *testing.T, server, queue string, answerDe
 	require.NoError(t, conn.Flush())
 }
 
-// answering is the auth service's handler for t: it answers each request (answer) after
-// answerDelay, and t's cleanup waits until no answer is held before the service's connection
-// closes. A row that fails before the service answered, such as a client the server refused at
-// its timeout, would otherwise end while the handler holds an answer, and the handler's report
-// after the test has completed panics the test binary, which ends every test of it; nats.go's
-// Close does not wait for a running handler. A request that arrives once the cleanup has begun is
-// not answered.
+// answering is the auth service's handler for t: it prepares each response immediately and targets
+// its publish at callback entry plus answerDelay. Preparation that overruns that target adds no
+// further wait. The cleanup waits until no callback is held before the service's connection closes,
+// including each callback's timing and error reports: the server can refuse a client before the
+// callback returns, and nats.go's Close does not wait for a running handler. A request that arrives
+// once the cleanup has begun is not answered.
 func (r *calloutRig) answering(t *testing.T, answerDelay time.Duration) natsgo.MsgHandler {
 	var mu sync.Mutex
 	held, ending := 0, false
@@ -167,13 +165,17 @@ func (r *calloutRig) answering(t *testing.T, answerDelay time.Duration) natsgo.M
 		mu.Lock()
 		ending = true
 		mu.Unlock()
-		testwait.Until(t, "the auth service to give the answers it holds", func() (int, bool) {
+		testwait.Until(t, "the auth service's held callbacks to return", func() (int, bool) {
 			mu.Lock()
 			defer mu.Unlock()
 			return held, held == 0
 		})
 	})
 	return func(m *natsgo.Msg) {
+		var callbackEntry time.Time
+		if answerDelay > 0 {
+			callbackEntry = time.Now()
+		}
 		mu.Lock()
 		if ending {
 			mu.Unlock()
@@ -186,32 +188,45 @@ func (r *calloutRig) answering(t *testing.T, answerDelay time.Duration) natsgo.M
 			held--
 			mu.Unlock()
 		}()
-		// A span of time that is the test's subject: the auth service's late answer against nats-server's own auth timeout.
-		time.Sleep(answerDelay)
-		r.answer(m, t.Errorf)
+		sealed, err := r.prepareAnswer(m)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		var prepared time.Time
+		if answerDelay > 0 {
+			prepared = time.Now()
+			// A span of time that is the test's subject: the auth service's answer target against nats-server's own auth timeout.
+			time.Sleep(time.Until(callbackEntry.Add(answerDelay)))
+		}
+		err = r.answer(m, sealed)
+		if answerDelay > 0 {
+			publishReturned := time.Now()
+			phase := "publish-queued"
+			if err != nil {
+				phase = "publish-failed"
+			}
+			t.Logf("callout answer phases: callback-entry=%s, prepared=+%s, %s=+%s, configured-target=+%s; publish-queued means Respond returned successfully, not that the server received the answer",
+				callbackEntry.Format(time.RFC3339Nano), prepared.Sub(callbackEntry), phase, publishReturned.Sub(callbackEntry), answerDelay)
+		}
+		if err != nil {
+			t.Error(err)
+		}
 	}
 }
 
-// answer is the auth service's answer to one request: the request is sealed to the callout's xkey
-// and the answer to the server's, both signed as the server requires. A client presenting
-// sessionToken is admitted into $G, the user JWT's audience, which config mode reads as the
-// account to place it in, with a grant on deliverS1 alone; every other client is refused. Only
-// once the answer is sent does it count the request in r.requests. Each failure goes to report,
-// and no count follows it. So a test that has waited for the count (requireRequests) has also
-// seen the handler's last report, and the handler cannot report after that test has ended, which
-// panics the test binary ("Log in goroutine after … has completed"): the server can finish a
-// client's connection before the handler returns, and nats.go's Close does not wait for a running
-// handler.
-func (r *calloutRig) answer(m *natsgo.Msg, report func(format string, args ...any)) {
+// prepareAnswer opens and decodes a request sealed to the callout's xkey, signs the response, and
+// seals it to the server's xkey without publishing or counting it. A client presenting sessionToken
+// is admitted into $G, the user JWT's audience, which config mode reads as the account to place it
+// in. Every other client is refused.
+func (r *calloutRig) prepareAnswer(m *natsgo.Msg) ([]byte, error) {
 	request, err := r.curve.Open(m.Data, m.Header.Get("Nats-Server-Xkey"))
 	if err != nil {
-		report("open the sealed authorization request: %v", err)
-		return
+		return nil, fmt.Errorf("open the sealed authorization request: %w", err)
 	}
 	claims, err := jwt.DecodeAuthorizationRequestClaims(string(request))
 	if err != nil {
-		report("decode the authorization request: %v", err)
-		return
+		return nil, fmt.Errorf("decode the authorization request: %w", err)
 	}
 	response := jwt.NewAuthorizationResponseClaims(claims.UserNkey)
 	response.Audience = claims.Server.ID
@@ -221,33 +236,36 @@ func (r *calloutRig) answer(m *natsgo.Msg, report func(format string, args ...an
 		user.Pub.Allow.Add("_INBOX.>")
 		user.Sub.Allow.Add("_INBOX.>", deliverS1)
 		if response.Jwt, err = user.Encode(r.issuer); err != nil {
-			report("sign the user JWT: %v", err)
-			return
+			return nil, fmt.Errorf("sign the user JWT: %w", err)
 		}
 	} else {
 		response.Error = "example: no token this auth service admits"
 	}
 	token, err := response.Encode(r.issuer)
 	if err != nil {
-		report("sign the authorization response: %v", err)
-		return
+		return nil, fmt.Errorf("sign the authorization response: %w", err)
 	}
 	sealed, err := r.curve.Seal([]byte(token), claims.Server.XKey)
 	if err != nil {
-		report("seal the authorization response: %v", err)
-		return
+		return nil, fmt.Errorf("seal the authorization response: %w", err)
 	}
+	return sealed, nil
+}
+
+// answer queues a prepared response through Respond and counts the request only on success.
+// That success is not server receipt.
+func (r *calloutRig) answer(m *natsgo.Msg, sealed []byte) error {
 	if err := m.Respond(sealed); err != nil {
-		report("answer the authorization request: %v", err)
-		return
+		return fmt.Errorf("answer the authorization request: %w", err)
 	}
 	r.requests.Add(1)
+	return nil
 }
 
 // awaitAnswers waits for the auth service to have answered at least want requests, failing with
-// why when it never does, and returns that count. answer counts a request only after its answer
-// is sent, and the server can finish the client's connection before that, so one read could come
-// too early.
+// why when it never does, and returns that count. answer counts a request only after Respond
+// queues its response successfully, and the server can finish the client's connection before
+// that, so one read could come too early.
 func (r *calloutRig) awaitAnswers(t testing.TB, want int64, why string) int64 {
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("the auth service to answer at least %d requests (%s)", want, why), func() (int64, bool) {

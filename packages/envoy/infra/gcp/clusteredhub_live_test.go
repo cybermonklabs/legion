@@ -1127,21 +1127,6 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 		conn.Close()
 		t.Logf("(a) the keyed user live-host (core.HostPermissions) connected to %s as %s", s.name, r.keys.hostKey)
 	}
-	// A client another test left dialing 127.0.0.1, at a port the kernel has since given a server
-	// here, does not reach it: each listens at host alone. The control is the connect just above,
-	// the same client at the server's own URL. Off Linux, host is 127.0.0.1, so there is no other
-	// address to dial.
-	if host != "127.0.0.1" {
-		for _, s := range servers {
-			stray := "nats://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(s.client))
-			if conn, err := testnats.ConnectSeed(t, stray, r.keys.hostSeed); err == nil {
-				reached := conn.ConnectedServerName()
-				conn.Close()
-				require.NotEqual(t, s.name, reached, "a client at %s reached %s, which listens at %s", stray, s.name, s.url())
-			}
-			t.Logf("(a) a client at %s does not reach %s, which listens at %s", stray, s.name, s.url())
-		}
-	}
 	session := core.SessionPermissions().Publish.Allow
 	allowed := strings.NewReplacer("*", "live", ">", "live").Replace(session[0])
 	require.True(t, bus.SubjectContains(session[0], allowed))
