@@ -787,6 +787,30 @@ type UnsubscribeResponse struct {
 	Removed []string `json:"removed"`
 }
 
+// RoleSetRequest is the body of POST /v1/roles/set, a session's claim of a role, with every field
+// the listener's roleSetHandler reads.
+type RoleSetRequest struct {
+	SessionID string `json:"session_id"`
+	Role      string `json:"role"`
+	// Soft takes the role only when it is unheld, when its holder is no longer live, or when its
+	// holder is the claimant's declared predecessor and that predecessor's own client instance
+	// allows it (PreviousSessionID); any other live holder answers 409 with its id. Left out, the
+	// claim is last-claim-wins.
+	Soft bool `json:"soft,omitempty"`
+	// PreviousSessionID is the session id this claimant continues or replaces; on a soft claim it
+	// is also the predecessor the role may be taken from, and on a claim that lands, the session
+	// whose unread messages the listener hands to the claimant.
+	PreviousSessionID string `json:"previous_session_id,omitempty"`
+	// IfClaimRevision is the claim_revision GET /v1/roles/<role> reported: the claim lands only
+	// while the role bucket still holds that revision, and 0 names a role with no claim record.
+	// Left out (nil), the claim is weighed by the soft and last-claim-wins rules alone.
+	IfClaimRevision *uint64 `json:"if_claim_revision,omitempty"`
+	// ClientInstanceID is the process making the claim, the id its registrations carry
+	// (SubscribeRequest.ClientInstanceID), which the claim records as the process that holds the
+	// role. A claim that leaves it out is weighed by the renewal alone.
+	ClientInstanceID string `json:"client_instance_id,omitempty"`
+}
+
 // RoleHolder is GET /v1/roles/<role>'s answer for a role whose holder is live: the role, its
 // holder and the holder's state, live on this answer, named exactly as the 404 of a lapsed holder
 // (RoleRefusal) and a publish answer name them, the holder's title, directory, machine, host and

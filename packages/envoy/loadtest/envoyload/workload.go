@@ -1299,10 +1299,10 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 	return out, w.runEndStop(workCtx)
 }
 
-// abandonSessions ends the run's session driver, once, with no deregistration
-// (ListenerSessions.Abandon): the cluster ends with the run's Job, so a deregistration would serve
-// nothing, and each one costs the listener a change of the session consumer's filter. It is
-// nothing where no step made the driver or the driver has already ended.
+// abandonSessions ends the run's session driver, once, and stops no session
+// (ListenerSessions.Abandon): it hands back no role and deletes no session, since the cluster ends
+// with the run's Job, so a stop would serve nothing. It is nothing where no step made the driver or
+// the driver has already ended.
 func (w *loadWorkload) abandonSessions() {
 	if sessions := w.sessions; sessions != nil {
 		w.sessions = nil
@@ -1310,14 +1310,32 @@ func (w *loadWorkload) abandonSessions() {
 	}
 }
 
-// workloadSessionConcurrency bounds parallel session starts, the stops of the sessions a step
-// drops, and role binds, so 2,169 sessions start well within the ramp without saturating NATS
-// JetStream consumer creation.
+// workloadSessionConcurrency bounds parallel session starts and role binds, so 2,169 sessions
+// start well within the ramp without saturating NATS JetStream consumer creation, and is the
+// default of knob drop_concurrency, the stops of the sessions a step drops (dropConcurrency).
 const workloadSessionConcurrency = 4
 
-// workloadSessions is the run's sessions, which carry from step to step. mu guards specs, roles
-// and registrations, since the schedule starts sessions and binds roles concurrently
-// (StartConcurrency).
+// maxDropConcurrency is the most stops of a step's drops knob drop_concurrency lets run at once.
+const maxDropConcurrency = 64
+
+// dropConcurrency is knob drop_concurrency of knobs: how many of the sessions a step drops stop at
+// once, an integer from 1 to maxDropConcurrency, and workloadSessionConcurrency where knobs name
+// none (README "Knobs").
+func dropConcurrency(knobs map[string]any) (int, error) {
+	value, ok := knobs["drop_concurrency"]
+	if !ok {
+		return workloadSessionConcurrency, nil
+	}
+	n, err := eventCount(map[string]any{"value": value}, "value", 0)
+	if err != nil || n < 1 || n > maxDropConcurrency {
+		return 0, fmt.Errorf("%v is not an integer from 1 to %d", value, maxDropConcurrency)
+	}
+	return n, nil
+}
+
+// workloadSessions is the run's sessions, which carry from step to step. mu guards specs, roles,
+// registrations, step, preparing and dropStops, since the schedule starts sessions and binds roles
+// concurrently (StartConcurrency).
 type workloadSessions struct {
 	*ListenerSessions
 	work *loadWorkload
@@ -1330,12 +1348,16 @@ type workloadSessions struct {
 	// clock has yet to start: the starts before it are the step's own, the starts after it churn.
 	step      stepSessions
 	preparing bool
+	// dropStops is the stops of the sessions the current step dropped, which its record period,
+	// begun after them, does not hold; the phase record's session_stops holds them before the
+	// record period's own.
+	dropStops []StopTranscript
 }
 
 // stepSessions is how a step came by its sessions, the phase record's "sessions": how many it
 // carried from the step before, started and dropped before its schedule's clock started, and when
-// the deregistrations of its drops began and ended. A step's drops end before its window, so no
-// window counts one among its session ends.
+// the stops of its drops began and ended. A step's drops end before its window, so no window
+// counts one among its session ends.
 type stepSessions struct {
 	Carried        int        `json:"carried"`
 	Started        int        `json:"started"`
@@ -1411,6 +1433,23 @@ func (s *workloadSessions) StartSession(ctx context.Context, spec SessionSpec) e
 	s.mu.Unlock()
 	s.work.tracker.RecordSessionStart(time.Now().UTC())
 	s.work.ledger.PutSession(SessionRecord{SessionID: spec.ID, Topics: spec.Topics, State: SessionLive, ValidRow: true})
+	// A session that starts again under its id, as churn starts it, claims again each role it
+	// held, as a resumed client claims its own: its stop handed them back, and the role binds of
+	// the schedule skip a role its holder already holds.
+	s.mu.Lock()
+	var held []string
+	for role, holder := range s.roles {
+		if holder == spec.ID {
+			held = append(held, role)
+		}
+	}
+	s.mu.Unlock()
+	slices.Sort(held)
+	for _, role := range held {
+		if err := s.ListenerSessions.BindRole(ctx, spec.ID, role); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -1459,12 +1498,18 @@ func (s *workloadSessions) StopSession(ctx context.Context, id string) error {
 }
 
 // beginStep begins step, whose schedule is schedule, on the sessions the earlier steps left
-// running: it stops each running session the schedule drops, at most workloadSessionConcurrency at
-// a time, and begins a new record period (ResetRecords), so the step's frames, registrations and
-// gap notices are its own; the step's schedule then starts the sessions it adds. It refuses a step
-// that drops a held role, or a session that holds one: the harness makes no role release, since its
-// role claims name no process, so such a step would be measured with the role still held.
+// running: it stops each running session the schedule drops, at most knob drop_concurrency at a
+// time (dropConcurrency), keeps those stops for the phase record (dropStops), and begins a new
+// record period (ResetRecords), so the step's frames, registrations, stops and gap notices are its
+// own; the step's schedule then starts the sessions it adds. It refuses a step that drops a held
+// role whose holder it keeps, since only a stop hands a role back, so such a step would be measured
+// with the role still held; and a step that drops a session that holds a role, since the
+// workload's record of the roles (roles, and the ledger's) does not follow a stop's hand-back.
 func (s *workloadSessions) beginStep(ctx context.Context, step string, schedule Schedule) error {
+	concurrency, err := dropConcurrency(s.work.oc.Run.Run.Knobs)
+	if err != nil {
+		return fmt.Errorf("load workload: knobs.drop_concurrency: %w", err)
+	}
 	ids := make(map[string]bool, len(schedule.Sessions))
 	for _, session := range schedule.Sessions {
 		ids[fmt.Sprintf("load-session-%08d", session.ID)] = true
@@ -1485,10 +1530,10 @@ func (s *workloadSessions) beginStep(ctx context.Context, step string, schedule 
 		switch {
 		case !roles[role]:
 			s.mu.Unlock()
-			return fmt.Errorf("load workload: %s drops role %s, which %s holds; the harness makes no role release", step, role, holder)
+			return fmt.Errorf("load workload: %s drops role %s, which %s holds; only its holder's stop hands it back", step, role, holder)
 		case running && !ids[holder]:
 			s.mu.Unlock()
-			return fmt.Errorf("load workload: %s drops session %s, which holds role %s; the harness makes no role release", step, holder, role)
+			return fmt.Errorf("load workload: %s drops session %s, which holds role %s; the workload's record of the role does not follow a stop's hand-back", step, holder, role)
 		}
 	}
 	var dropped []string
@@ -1503,10 +1548,11 @@ func (s *workloadSessions) beginStep(ctx context.Context, step string, schedule 
 		s.step.DropsStartedAt = &at
 	}
 	s.mu.Unlock()
+	already := len(s.Stops())
 	errs := make([]error, len(dropped), len(dropped)+1)
 	next := make(chan int)
 	var workers sync.WaitGroup
-	for range min(workloadSessionConcurrency, len(dropped)) {
+	for range min(concurrency, len(dropped)) {
 		workers.Go(func() {
 			for i := range next {
 				errs[i] = s.StopSession(ctx, dropped[i])
@@ -1530,9 +1576,10 @@ func (s *workloadSessions) beginStep(ctx context.Context, step string, schedule 
 	if err := errors.Join(append(errs, ctx.Err())...); err != nil {
 		return err
 	}
+	dropStops := s.Stops()[already:]
 	s.ResetRecords()
 	s.mu.Lock()
-	s.registrations = 0
+	s.registrations, s.dropStops = 0, dropStops
 	s.mu.Unlock()
 	return nil
 }
@@ -2316,7 +2363,9 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		}
 		sessions.mu.Lock()
 		live, held, cameBy := len(sessions.specs), len(sessions.roles), sessions.step
+		stops := append([]StopTranscript{}, sessions.dropStops...)
 		sessions.mu.Unlock()
+		stops = append(stops, sessions.Stops()...)
 		if ended.After(rampEnd) {
 			w.tracker.RecordGaugeSample(ended.Add(-time.Nanosecond), live, held)
 		}
@@ -2328,7 +2377,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			"offered":  w.tracker.MeasureSteadyWindow(rampEnd, ended), "counts": counts,
 			"answers": w.answerSummary(rampEnd, ended), "kv_writes_per_s": kvRates,
 			"stream_bytes_read": bytesRead, "stream_bytes_per_delivered": StreamBytesPerDeliveredMessage(bytesRead, counts.Delivered),
-			"events": eventNames, "fault": fault,
+			"events": eventNames, "fault": fault, "session_stops": stops,
 		})
 	}()
 	options := ScheduleRunOptions{Events: eventContext, StartConcurrency: workloadSessionConcurrency}
@@ -2356,12 +2405,10 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		if bound {
 			return nil
 		}
-		spec, ok := sessions.spec(id)
-		if !ok {
+		if _, ok := sessions.spec(id); !ok {
 			return fmt.Errorf("load workload: role holder %s is absent", id)
 		}
-		_, _, err := w.call(ctx, http.MethodPost, w.clients[spec.Listener].URL+"/v1/roles/set", map[string]any{"session_id": id, "role": role})
-		if err != nil {
+		if err := sessions.ListenerSessions.BindRole(ctx, id, role); err != nil {
 			return err
 		}
 		sessions.mu.Lock()
@@ -3007,10 +3054,13 @@ func interestTopics(n, totalBytes int) ([]string, error) {
 }
 
 // interestHooks register interest_registration's session with the first listener the sessions
-// can be assigned to, send its heartbeat (the same registration again), deregister it, and list
-// its keys of the interest store: its record, and each of its chunks (kvchunk's =chunk.).
+// can be assigned to, send its heartbeat (the same registration again), remove its interest record
+// (an unsubscribe of all its topics, the drive's interest removal, which is no session end), and
+// list its keys of the interest store: its record, and each of its chunks (kvchunk's =chunk.).
 func (w *loadWorkload) interestHooks() InterestDriveHooks {
 	var topics []string
+	// epoch is minted at the drive's registration, and its registrations name it as their client
+	// instance too.
 	epoch := ""
 	client := func() (*listenerclient.Client, error) {
 		if replicas := w.liveReplicas(); len(replicas) > 0 {
@@ -3039,7 +3089,8 @@ func (w *loadWorkload) interestHooks() InterestDriveHooks {
 		_, err = c.Subscribe(ctx, listenerwire.SubscribeRequest{
 			SessionID: driveInterestSession, Dir: "/work/" + driveInterestSession, Title: "load " + driveInterestSession,
 			Topics: topics, SelfSubscribed: true, Capabilities: []string{},
-			Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: epoch},
+			Delivery:         &listenerwire.SubscribeDelivery{Consumer: true, Epoch: epoch},
+			ClientInstanceID: epoch,
 		})
 		return answer(request, "/v1/interests/subscribe", err)
 	}
@@ -3053,13 +3104,13 @@ func (w *loadWorkload) interestHooks() InterestDriveHooks {
 			return subscribe(ctx, "register")
 		},
 		Heartbeat: func(ctx context.Context) (DriveAnswer, error) { return subscribe(ctx, "heartbeat") },
-		Deregister: func(ctx context.Context) (DriveAnswer, error) {
+		RemoveInterest: func(ctx context.Context) (DriveAnswer, error) {
 			c, err := client()
 			if err != nil {
 				return DriveAnswer{}, err
 			}
 			_, err = c.Unsubscribe(ctx, listenerwire.UnsubscribeRequest{SessionID: driveInterestSession})
-			return answer("deregister", "/v1/interests/unsubscribe", err)
+			return answer("remove_interest", "/v1/interests/unsubscribe", err)
 		},
 		Keys: func(ctx context.Context) ([]string, error) {
 			kv, err := w.js.KeyValue(ctx, bus.InterestBucket)
@@ -4052,15 +4103,18 @@ func (w *loadWorkload) webhookReplayInProcess(ctx context.Context, e *EventConte
 	n := w.readID.Add(1)
 	topic := fmt.Sprintf("notifications.team.load-drive-exception-%d", n)
 	session := fmt.Sprintf("load-drive-exception-%d", n)
+	// The session ends as a client's stop does, with its session's delete naming the client
+	// instance its registration named; it holds no role to hand back.
+	instance := session + "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	if _, err := client.Subscribe(ctx, listenerwire.SubscribeRequest{
 		SessionID: session, Dir: "/work/" + session, Title: "load " + session,
 		Topics: []string{topic}, SelfSubscribed: true, Capabilities: []string{},
+		ClientInstanceID: instance,
 	}); err != nil {
 		return nil, fmt.Errorf("register %s on %s: %w", session, topic, err)
 	}
 	defer func() {
-		_, unsubscribeErr := client.Unsubscribe(context.WithoutCancel(ctx), listenerwire.UnsubscribeRequest{SessionID: session})
-		err = errors.Join(err, unsubscribeErr)
+		err = errors.Join(err, client.DeleteSession(context.WithoutCancel(ctx), session, instance))
 	}()
 	if err := e.sleep(ctx, driveRegistryWait); err != nil {
 		return nil, err

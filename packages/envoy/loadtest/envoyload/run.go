@@ -705,6 +705,10 @@ var sideAKnobs = map[string]func(any) error{
 		}
 		return nil
 	},
+	"drop_concurrency": func(v any) error {
+		_, err := dropConcurrency(map[string]any{"drop_concurrency": v})
+		return err
+	},
 }
 
 func durationKnob(v any) error {

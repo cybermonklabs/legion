@@ -337,7 +337,7 @@ Each entry of `builds` is one program under test.
 
 ### Knobs
 
-Each knob exists for a control; the control's run file names it and the record keeps it.
+Each knob exists for a control, but `drop_concurrency`, a setting of the stop measure; the run file names it and the record keeps it.
 
 | Knob | Value | What it does | Control |
 | --- | --- | --- | --- |
@@ -347,6 +347,7 @@ Each knob exists for a control; the control's run file names it and the record k
 | `audit_skip_readiness` | `true` | Makes the first `/varz` read before `/subsz` lists every audit connection. | `runs/controls/audit-skip-readiness.yaml` |
 | `foreign_secret` | count | Signs that many replayed deliveries with a secret other than the run's. | `runs/h-v-replay.yaml` (`1`) |
 | `handback_proxy` | `stalling` or `reading` | The proxy of `takeover_stalled_handback`. `stalling`, the default, stops reading the client's socket; `reading` reads the bytes and holds them. | `runs/controls/h-v-drive-events-reading-proxy.yaml` |
+| `drop_concurrency` | an integer from 1 to 64 | Sets how many of the sessions a step drops stop at once ("The session driver"). The default is 4, the run's session concurrency. | none: the stop measure on the one-times cluster runs it at `4` and at `32` |
 
 ### External tests
 
@@ -439,13 +440,34 @@ Each session writes a transcript: each frame with its stored sequence, its time,
 A gap notice counts once as the client reads it: an answer's gap and the next frame's gap for the same resume point are one notice.
 
 `sessions_listener.go` is the one implementation, on `loadtest/listenerclient`: each simulated session has its own NATS connection and its assigned listener, and answers each word at the shares the run's seed draws.
+Each session has a client instance id, minted at its start (its first delivery epoch) and kept by a move.
+Its registrations and its role claims (`POST /v1/roles/set`) name it.
+
+A session ends as production's stop does.
+It hands back each role it holds, as an unsubscribe of that role's one topic (`POST /v1/interests/unsubscribe`).
+It then deletes its session (`DELETE /v1/sessions/<id>?client_instance_id=<instance>`) and closes its connection.
+Each call names its client instance.
+The listener deletes only a session its own cache holds, and only where the recorded instance is the one the delete names.
+A step's drops, the profile's churn, `clean_stop` and `new_delivery_epoch` are stops.
+A planted kill, a silenced session and the run's end are not.
+An unsubscribe of all of a session's topics never stands for a session end.
+The one the harness sends is the interest removal of the drive `interest_registration`, a case of its own.
+A hand-back or a delete the listener refuses, or that gets no answer, fails the stop; the connection still closes.
+A session that churn starts again under its id claims again each role it held, as a resumed client claims its own.
+
+Each phase's record gives each stop of its step under `session_stops`.
+These are the stops of the step's drops, before its window, then those of its churn and its events.
+Each stop has its `session_id`, `listener_instance`, `client_instance_id` and `started_at`.
+Each role hand-back has its `role`, `status`, `answered_at`, `took_ms` and `error`, and so has the stop's `delete`.
+A `status` of 0 is a call that got no answer.
 
 Sessions carry across the steps and phases of a run.
-A step starts the sessions its schedule adds and deregisters the ones it drops, and every drop's deregistration ends before its window begins, so no window counts one among its session ends.
+A step starts the sessions its schedule adds and stops the ones it drops, at most `drop_concurrency` at a time ("Knobs"), and every drop's stop ends before its window begins, so no window counts one among its session ends.
 Each phase's record gives how its step came by its sessions under `sessions`: `carried` from the step before, `started` before its schedule's clock, `dropped`, and `drops_started_at` and `drops_ended_at`.
 The same seed gives the same carried population, since each step's sessions are its schedule's and its listener assignment depends on no population.
-A step that drops a held role, or a session that holds one, is refused: the harness makes no role release.
-The run's end closes every session's connection without a deregistration, since the cluster ends with the Job.
+A step that drops a held role and keeps its holder is refused, since only a stop hands a role back.
+A step that drops a session that holds a role is refused too, since the workload's record of the roles does not follow a stop's hand-back.
+The run's end closes every session's connection and stops none: it hands back no role and deletes no session, since the cluster ends with the Job.
 Each session's own registration is a keep-alive, sent only after 1.5 of its schedule's intervals with no registration, so the schedule's registrations alone make `registrations_per_s`.
 
 ## The event catalogue
@@ -460,8 +482,8 @@ An event names the evidence outside the program under test that shows it happene
 | Name | Kind | Parameters | What the driver does | Evidence outside the program | Record |
 | --- | --- | --- | --- | --- | --- |
 | `register` | event | `sessions` | Registers that many new sessions, each at its assigned replica (`POST /v1/interests/subscribe`). | each registration's answer, with the listener that gave it and its `gap` | `events.register` |
-| `clean_stop` | event | `sessions` | Deregisters that many sessions through the listener's session delete, then closes their connections. | each delete's answer | `events.clean_stop` |
-| `new_delivery_epoch` | event | `sessions` | Registers each of that many sessions again with a new delivery epoch. | each registration's answer | `events.new_delivery_epoch` |
+| `clean_stop` | event | `sessions` | Stops that many sessions as a client's stop does: each hands back its roles, deletes its session (`DELETE /v1/sessions/<id>`) and closes its connection. | each delete's answer | `events.clean_stop` |
+| `new_delivery_epoch` | event | `sessions` | Stops each of that many sessions as `clean_stop` does, then starts it again with a new delivery epoch and client instance. | each registration's answer | `events.new_delivery_epoch` |
 | `reconnect` | event | `sessions` | Each of that many sessions closes its connection and registers again with the same listener. | each registration's answer; frames from the same reply inbox | `events.reconnect` |
 | `reconnect_all` | event | none | Every session closes its connection at once and registers with the next replica in a fixed order. | each registration's answer; frames from the new listener's reply inbox | `events.reconnect_all` |
 | `slow_recipients` | event | `share` | That share of sessions answers one receipt each 10 seconds. | the transcripts | `events.slow_recipients` |
@@ -478,7 +500,7 @@ An event names the evidence outside the program under test that shows it happene
 | `paused_former_holder` | fault | none | Pauses a role's former holder while the role moves on. | the sender's status, the recipients' transcripts and the committed effect | `faults.paused_former_holder` |
 | `role_transfer_unread_mail` | fault | none | Transfers a role while its mail is unread. | the sender's status, the recipients' transcripts and the committed effect | `faults.role_transfer_unread_mail` |
 | `expired_or_restored_stream` | fault | none | Lets the stream's messages expire, or restores the stream from a backup taken with `nats stream backup` and `nats stream restore`. | the sender's status, the recipients' transcripts and the committed effect | `faults.expired_or_restored_stream` |
-| `interest_registration` | drive | `topics`, `total_bytes` | Registers one session with that many topics of that total size, then sends its heartbeat, then deregisters it. | reads `interest_keys_after_register`, `interest_keys_after_heartbeat` and `interest_keys_after_deregister`: the listener's interest-store keys after each | `drives.interest_registration` |
+| `interest_registration` | drive | `topics`, `total_bytes` | Registers one session of its own, with a client instance of its own, with that many topics of that total size, then sends its heartbeat, then removes its interest record, an unsubscribe of all its topics, so the chunk reaper collects its chunks (INFRA-4297's step 5). That is the drive's interest removal, no session end. | reads `interest_keys_after_register`, `interest_keys_after_heartbeat` and `interest_keys_after_deregister` (after the interest removal): the listener's interest-store keys after each | `drives.interest_registration` |
 | `held_first_delivery_mention` | drive | none | Holds the first delivery of an issue's event to one session while Dispatch stores a mention of the same issue for that session. | reads `held_delivery` and `stored_mention` | `drives.held_first_delivery_mention` |
 | `role_holder_kill` | drive | none | Kills a role's holder. | reads `deliveries_to_next_holder` | `drives.role_holder_kill` |
 | `takeover_stalled_handback` | drive | knob `handback_proxy` | Forces a take-over of a hold while the hand-back's bytes stay in the client's own kernel send queue, behind `internal/stallrelay`, a proxy that stops reading the client's socket. | reads `deliveries`, `naks` and `client_send_queue` (the client socket's `tx_queue` from `/proc/net/tcp` in the driver container) | `drives.takeover_stalled_handback` |

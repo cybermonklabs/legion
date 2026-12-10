@@ -183,7 +183,8 @@ type Sessions interface {
 	// its listener, then registers again whenever its interval passes with no registration, until
 	// it stops.
 	StartSession(ctx context.Context, spec SessionSpec) error
-	// StopSession stops a session: it deregisters and leaves its relay.
+	// StopSession stops a session as production's stop does: it hands back each role it holds,
+	// deletes its session (DELETE /v1/sessions/<id> with its client instance) and leaves its relay.
 	StopSession(ctx context.Context, sessionID string) error
 	// FollowTopics has a session follow topics in place of its earlier ones, and registers them.
 	FollowTopics(ctx context.Context, sessionID string, topics []string) error
