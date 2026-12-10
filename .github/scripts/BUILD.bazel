@@ -1367,6 +1367,7 @@ exports_files(
         "dispatch-browser-fetch-artifact.sh",
         "dispatch-browser-latest-blobs.sh",
         "dispatch-browser-merge-reports.sh",
+        "dispatch-browser-place-dashboard.sh",
         "dispatch-browser-postgres.sh",
         "dispatch-browser-reading-flake-rate.sh",
         "dispatch-browser-reading-leg-exits.sh",

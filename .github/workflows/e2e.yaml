@@ -240,7 +240,7 @@ jobs:
         timeout-minutes: 14
         run: |
           . .github/scripts/ci-retry.sh
-          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts >&2
 
       # Each proof that starts the Go daemon: it refuses to boot without jj, and names it
       # (`missing required daemon tools: jj`), as run 40957651922 showed. This installs the jj the

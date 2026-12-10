@@ -33,8 +33,8 @@ from pathlib import Path
 
 import yaml
 
-from ci_router_outputs import (EMBEDDED, STRING, Evaluator, Refused, Unknown, Unresolved, input_enabled,
-                               interpolate, resolved_matrix, runs, text_of, workflow_inputs)
+from ci_router_outputs import (STRING, Evaluator, Refused, Unknown, Unresolved, embedded_expressions, input_enabled,
+                               interpolate, resolved_matrix, runs, substitute_embedded, text_of, workflow_inputs)
 
 from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, UniqueKeyLoader, events,
                             merge_group_check_name, one_line)
@@ -866,17 +866,20 @@ def cache_text(value, inputs: dict, matrix):
     """Resolve known input and matrix tokens, returning the text and unknown matrix reads.
     Resolving each token independently preserves a known family before an unknown key suffix."""
     unread = []
+    text = resolved(text_of(value), inputs)
 
-    def matrix_value(match):
-        if not MATRIX_READ.search(match.group(1)):
-            return match.group(0)
+    def matrix_value(span):
+        start, body_start, body_end, end = span
+        expression = text[start:end]
+        if not MATRIX_READ.search(text[body_start:body_end]):
+            return expression
         try:
-            return text_of(interpolate(match.group(0), Evaluator({"matrix": matrix})))
+            return text_of(interpolate(expression, Evaluator({"matrix": matrix})))
         except Unresolved as failure:
             unread.append(failure)
-            return match.group(0)
+            return expression
 
-    return EMBEDDED.sub(matrix_value, resolved(text_of(value), inputs)), unread
+    return substitute_embedded(text, matrix_value), unread
 
 
 
@@ -910,15 +913,20 @@ def cache_relevant(step: dict, path: str, values: dict, *, by_matrix: bool = Tru
     if action_name in RESTORE_ACTIONS:
         key = resolved(str((step.get("with") or {}).get("key", "")), values)
         return (path in CACHE_WORKFLOWS or bool(cache_family(key))
-                or by_matrix and any(MATRIX_READ.search(body) for body in EMBEDDED.findall(key)))
+                or by_matrix and any(MATRIX_READ.search(key[body_start:body_end])
+                                     for _, body_start, body_end, _ in embedded_expressions(key)))
     return False
 
 
 def matrix_needed(steps: list, values: dict) -> bool:
     """Whether any of these steps' inputs reads a matrix property."""
-    return any(MATRIX_READ.search(body) for step in steps
-               for value in (step.get("with") or {}).values()
-               for body in EMBEDDED.findall(resolved(str(value), values)))
+    for step in steps:
+        for value in (step.get("with") or {}).values():
+            text = resolved(str(value), values)
+            if any(MATRIX_READ.search(text[body_start:body_end])
+                   for _, body_start, body_end, _ in embedded_expressions(text)):
+                return True
+    return False
 
 
 def cache_jobs(documents: dict):

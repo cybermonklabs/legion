@@ -118,7 +118,7 @@ jobs:
         timeout-minutes: 18
         run: |
           . .github/scripts/ci-retry.sh
-          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts >&2
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -306,7 +306,7 @@ jobs:
         timeout-minutes: 8
         run: |
           . .github/scripts/ci-retry.sh
-          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts >&2
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:

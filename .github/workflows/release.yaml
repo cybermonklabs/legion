@@ -354,7 +354,7 @@ jobs:
         timeout-minutes: 10 # 5 x (180 + 5) + 150 = 1075 s -> 18 min. floor capped at job 10m: 7-day max 409 s (job 143431254352) + 429.5 s -> 14m
         run: |
           . .github/scripts/ci-retry.sh
-          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts >&2
 
       - name: Set release version
         if: steps.version.outputs.skip != 'true'
@@ -485,7 +485,7 @@ jobs:
         timeout-minutes: 8 # 5 x (180 + 5) + 150 = 1075 s -> 18 min. floor: 7-day max 12 s (job 144354145947) + 429.5 s -> 8m
         run: |
           . .github/scripts/ci-retry.sh
-          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts >&2
 
       # why: .github/ci-notes/release.md#why-pi_legion_build-writes-the-contract-number
       - name: Set release version
@@ -617,7 +617,7 @@ jobs:
         timeout-minutes: 11 # 5 x (180 + 5) + 150 = 1075 s -> 18 min. cut: other 208 s (run 47394586065)
         run: |
           . .github/scripts/ci-retry.sh
-          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts >&2
 
       - name: Set release version
         if: steps.version.outputs.skip != 'true'

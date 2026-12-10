@@ -76,7 +76,7 @@ jobs:
         timeout-minutes: 9
         run: |
           . .github/scripts/ci-retry.sh
-          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts >&2
       # The census groups guidance and scripts (packages/dispatch/web/scripts/census/groups) read
       # files and git's output only; the header of each group file gives what it fails on.
       - name: Check the web package's guides and scripts

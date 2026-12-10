@@ -337,8 +337,9 @@ This measurement does not guarantee future run times.
 The shard, alone, two-process, embedder, ask-card and visual jobs download the primary dashboard
 instead of running `bun run build:web`. The action writes to
 `packages/dispatch/out/dispatch-e2e-dashboard-1`; the fallback writes to its own sibling,
-`dispatch-e2e-dashboard-2`. The placement step moves the completed directory to
-`packages/dispatch/web/dist`, which `run-server.sh` gives the server as `DISPATCH_WEB_DIST`.
+`dispatch-e2e-dashboard-2`.
+The placement step calls `.github/scripts/dispatch-browser-place-dashboard.sh` with the completed directory and moves it to `packages/dispatch/web/dist`, which `run-server.sh` gives the server as `DISPATCH_WEB_DIST`.
+The script refuses an existing destination before moving anything.
 
 The first read uses `actions/download-artifact` and has a two-minute limit. In
 [run 46566060205](https://github.com/cybermonklabs/legion/actions/runs/46566060205),

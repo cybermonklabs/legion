@@ -25,7 +25,7 @@ trap 'rm -rf -- "$work"' EXIT
 # below.
 status=0
 CI_RETRY_ATTEMPT_LOG="$work/attempts" \
-  retry_fetch "the workspace's dependencies" "$seconds" -- bun install --frozen-lockfile >&2 || status=$?
+  retry_fetch "the workspace's dependencies" "$seconds" -- bun install --frozen-lockfile --ignore-scripts >&2 || status=$?
 if [ "$status" -eq 0 ]; then
   exit 0
 fi

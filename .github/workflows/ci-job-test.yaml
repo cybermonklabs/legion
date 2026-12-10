@@ -58,7 +58,11 @@ jobs:
         timeout-minutes: 14
         run: |
           . .github/scripts/ci-retry.sh
-          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts >&2
+      # scripts/dispatch/__tests__/moved-approval-production-check.test.ts and scripts/e2e/lib/dispatch-keyed-comment.test.ts
+      # import packages/envoy-client/test/route-answers.ts, which reads the assembled OpenAPI document as it loads.
+      - name: Generate Dispatch API types
+        run: bun packages/contracts/scripts/gen-api.ts
 
       # release-push.test.sh renders its fold-notes cases with the real changie; where changie is
       # absent, as on a developer's machine, those cases print a SKIP line and count nothing.

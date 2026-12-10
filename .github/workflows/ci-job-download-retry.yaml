@@ -257,13 +257,13 @@ jobs:
           https_proxy: ${{ steps.recover-install-proxy.outputs.proxy }}
         run: |
           . .github/scripts/ci-retry.sh
-          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts >&2
       - name: What the workspace install did under the recovering fault
         id: report-recover-install
         continue-on-error: true
         run: >-
           .github/scripts/download-retry-proof.sh report recover-install
-          --what "the workspace's dependencies (bun install --frozen-lockfile, 5 attempts of 180 s)"
+          --what "the workspace's dependencies (bun install --frozen-lockfile --ignore-scripts, 5 attempts of 180 s)"
           --outcome ${{ steps.recover-install.outcome }} --attempts 5 --floor 0 --budget 1155
 
       # go mod download, once per outage of its chain, each run faulting it so that only the retry
@@ -506,13 +506,13 @@ jobs:
           https_proxy: ${{ steps.stall-install-proxy.outputs.proxy }}
         run: |
           . .github/scripts/ci-retry.sh
-          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts >&2
       - name: What the workspace install did under the stalling fault
         id: report-stall-install
         continue-on-error: true
         run: >-
           .github/scripts/download-retry-proof.sh report stall-install
-          --what "the workspace's dependencies (bun install --frozen-lockfile, 5 attempts of 180 s)"
+          --what "the workspace's dependencies (bun install --frozen-lockfile --ignore-scripts, 5 attempts of 180 s)"
           --outcome ${{ steps.stall-install.outcome }} --attempts 5 --floor 150 --budget 1155
 
       - name: Start the stalling fault for the Go modules
@@ -548,7 +548,7 @@ jobs:
         timeout-minutes: 18
         run: |
           . .github/scripts/ci-retry.sh
-          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts >&2
       - name: Start the stalling fault for Playwright's Chromium
         id: stall-playwright-proxy
         run: |
@@ -633,7 +633,7 @@ jobs:
           https_proxy: ${{ steps.carried-proxy.outputs.proxy }}
         run: |
           . .github/scripts/ci-retry.sh
-          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts >&2
       - name: What the workspace install did with those hosts down
         id: report-carried
         continue-on-error: true
