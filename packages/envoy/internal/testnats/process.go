@@ -20,6 +20,7 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -69,12 +70,14 @@ type Process struct {
 }
 
 // processOutput captures every byte written by a helper process (including lines longer than any
-// scanner token limit and partial lines without a trailing newline) while signalling the first
-// ProcessReady line on ready. Its mutex guards only buffer writes and reads and is never held while
-// waiting for process exit.
+// scanner token limit and partial lines without a trailing newline) in its logtest.Buffer, which
+// String reads while the helper still writes, and signals the first ProcessReady line on ready.
+// Its one writer is StartProcess's output reader, so partial and readySent are that writer's
+// alone; the buffer's own mutex guards the bytes, and nothing holds it while waiting for process
+// exit.
 type processOutput struct {
-	mu        sync.Mutex
-	written   strings.Builder
+	logtest.Buffer
+	// partial is the line read for ProcessReady since the last newline; nil once ready is sent.
 	partial   []byte
 	ready     chan string
 	readySent bool
@@ -84,13 +87,12 @@ func newProcessOutput() *processOutput {
 	return &processOutput{ready: make(chan string, 1)}
 }
 
-// Write appends all bytes of p to the captured output and checks each completed line for
-// ProcessReady.
+// Write appends all bytes of p to the captured output, then checks each line they complete for
+// ProcessReady, so a caller woken by ready can read that line through String.
 func (o *processOutput) Write(p []byte) (int, error) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
+	n, err := o.Buffer.Write(p)
 	if !o.readySent {
-		rest := p
+		rest := p[:n]
 		for {
 			line, after, complete := bytes.Cut(rest, []byte{'\n'})
 			o.partial = append(o.partial, line...)
@@ -105,7 +107,7 @@ func (o *processOutput) Write(p []byte) (int, error) {
 			o.partial, rest = o.partial[:0], after
 		}
 	}
-	return o.written.Write(p)
+	return n, err
 }
 
 func (o *processOutput) deliverReady(line []byte) {
@@ -115,12 +117,6 @@ func (o *processOutput) deliverReady(line []byte) {
 	}
 	o.readySent = true
 	o.ready <- string(answer)
-}
-
-func (o *processOutput) String() string {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return o.written.String()
 }
 
 // helperTimeoutArg formats an explicit -test.timeout for the helper process from t's remaining
