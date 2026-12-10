@@ -8092,7 +8092,8 @@ Its `docs` member names the skill that guides an agent through the routes, `skil
 the docs site's HTTP API reference is generated from both, one page per version, the `/api/v1` page marked deprecated.
 `envoy-dispatch openapi` reflects the OpenAPI 3.1 documents from the route table and its Go types, including each version's marked test hooks.
 It commits neither aggregate: it writes one file per path and component under `packages/contracts/schemas/dispatch-openapi/` for `/api/v1` and `dispatch-openapi-v2/` for `/api/v2`, with fixed metadata apart.
-It also writes the ignored aggregates `dispatch-openapi.json` and `dispatch-openapi-v2.json`; every root `bun install` assembles these from the committed entries before generating TypeScript.
+It also writes the ignored aggregates `dispatch-openapi.json` and `dispatch-openapi-v2.json`; `bun packages/contracts/scripts/gen-api.ts` assembles these from the committed entries before generating TypeScript.
+A developer's root `bun install` with lifecycle scripts enabled runs it as the root postinstall, and `bun run gen:api` in `packages/contracts` runs it explicitly; CI's workspace installs pass `--ignore-scripts`, so they run no postinstall.
 `--check` writes nothing and exits 1 for a changed, missing or extra entry, naming the entry.
 `--version 1` or `--version 2` takes that version's document alone, and `--out <path>`, which needs `--version`, writes it to that file instead (`-` for standard output), or with `--check` compares that file.
 A running server serves its own `/api/v2` document at `GET /api/v2/openapi` (`route_api_v2_openapi+get.go`, `openapi_serve.go`): the document of the `/api/v2` routes that server mounts, from the same emitter, so a server without test hooks lists none, and one with `DISPATCH_TEST_HOOKS=1` answers the document its committed entries assemble to, byte for byte.
