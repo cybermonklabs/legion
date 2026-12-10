@@ -1,12 +1,18 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"os"
+	"time"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
@@ -26,6 +32,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	// does not need the bus, and connected once the bus answers; only a configuration error (an
 	// unusable seed or proxy setting, a server that is not this machine's) ends the boot here.
 	var natsClient *bus.Client
+	var deployed *dispatchTopology
 	if boot.NATSDisabled {
 		slog.Info("dispatch: NATS publisher disabled")
 	} else {
@@ -36,6 +43,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 			os.Exit(1)
 		}
 		closeNATS = func() { closeNATSOnExit("publisher", natsClient.Close) }
+		deployed = state.readTopologyAtStart(natsClient)
 	}
 
 	// The live agent conversation relay takes a connection of its own: a viewer's core
@@ -77,10 +85,75 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		slog.Info("dispatch: a targeted message to a session no store holds fails: queueing it needs NATS")
 	}
 	state.natsClient = natsClient
+	state.topology = deployed
 	state.agentStream = agentStream
 	state.agentPublisher = agentPublisher
 	returned = true
 	return closeStream, closeNATS
+}
+
+// readTopologyAtStart reads the deployed topology once and starts the reader that reads it again
+// every dispatchTopologyInterval until the process's context ends (dispatchTopology.observe).
+// The redelivery bucket is among the stores read where the sweep runs: with NATS, as here, and
+// the GitHub App's private key (webhookSweeper).
+//
+// Beside the NATS auth service (ENVOY_STREAMS_OPERATOR_MADE=1) this server makes no stream, so a
+// bus that answers that ENVOY_NOTIFICATIONS does not exist ends the start, naming the stream; the
+// read first waits up to dispatchTopologyReadTimeout for the background connection, and a bus that
+// does not answer within it, or answers the read with anything but the stream's absence, leaves
+// the start going. Otherwise the publisher makes the stream at its first connection
+// (bus.ConnectOwningStream), in a hook this read can come before, so the start read only reports,
+// and runs beside the boot rather than ahead of it.
+func (state *startupState) readTopologyAtStart(natsClient *bus.Client) *dispatchTopology {
+	ctx, clk := state.ctx, clock.Real()
+	deployed := newDispatchTopology(dispatchTopologyStores(state.appCfg != nil && state.appCfg.PEM != ""))
+	stores := clientStreamInfo{client: natsClient}
+	// The client's constructor has already refused a value it cannot read, naming it.
+	raw, _ := state.env.lookup(bus.StreamsOperatorMadeEnvVar)
+	if operatorMade, _ := bus.ParseStreamsOperatorMade(raw); !operatorMade {
+		go func() {
+			deployed.read(ctx, stores, clk)
+			deployed.observe(ctx, clk, stores)
+		}()
+		return deployed
+	}
+	awaitConnected(ctx, clk, natsClient, dispatchTopologyReadTimeout)
+	if err := checkDispatchStartTopology(ctx, clk, stores, deployed); err != nil {
+		slog.Error("dispatch: the notification stream is missing, and beside the NATS auth service (ENVOY_STREAMS_OPERATOR_MADE=1) this server makes no stream: the deployment's provisioning step makes it",
+			"stream", topology.Stream, "error", err)
+		natsClient.Close()
+		os.Exit(1)
+	}
+	go deployed.observe(ctx, clk, stores)
+	return deployed
+}
+
+// awaitConnected waits until client is connected, ctx ends or bound passes on clk.
+func awaitConnected(ctx context.Context, clk clock.Clock, client *bus.Client, bound time.Duration) {
+	waitCtx, cancel := clk.WithTimeout(ctx, bound)
+	defer cancel()
+	for {
+		// Taken before the status read, so a connection made between the two still wakes the wait.
+		changed := client.ConnectionChanged()
+		if client.Connected() {
+			return
+		}
+		select {
+		case <-changed:
+		case <-waitCtx.Done():
+			return
+		}
+	}
+}
+
+// clientStreamInfo reads a store's stream on the publisher's JetStream context, taken afresh at
+// each read since the client replaces it with each new connection. The topology read is the only
+// caller (topology_health.go), and Envoy publishes no read of a store's configuration it could
+// make instead.
+type clientStreamInfo struct{ client *bus.Client }
+
+func (s clientStreamInfo) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	return s.client.JS().StreamInfo(stream, opts...)
 }
 
 // dispatchStreamOptions are the options the Dispatch server's publisher connects with, the

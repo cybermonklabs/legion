@@ -175,10 +175,15 @@ func (state *startupState) serve() {
 			githubreads.CIReconcile:        reconciler != nil,
 		}}
 	}
+	// The topology report, which connectMessageBus started with the publisher: /metrics carries
+	// its gauges and /healthz its members. With NATS disabled there is none.
+	if state.topology != nil {
+		state.topology.registerMetrics(met)
+	}
 	handler := dispatchHandler(routesHandler, met, database, natsClient, outboxPublisher, fileStore, buildCommit, announcer,
 		// kept for one release: decisions-step
 		decisionStep,
-		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
+		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads, state.topology)
 	server := newHTTPServer(handler, time.Now)
 	// The server serves on the socket it inherited (DISPATCH_LISTEN_FD) or binds its address, and
 	// does either before serving, so a socket it cannot serve on or an address it cannot take ends

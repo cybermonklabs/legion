@@ -2490,6 +2490,9 @@ linters:
       - path: ^cmd/dispatch/startup_message_bus\.go$ # bus: dispatch://INFRA-7349
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^cmd/dispatch/startup_message_bus\.go$ # bus.Client's JS(): the topology read's StreamInfo (clientStreamInfo), dispatch://INFRA-7052, until Envoy publishes a read of a store's configuration
+        linters: [forbidigo]
+        text: ^use of `[^`]*\.(JS)`
       - path: ^cmd/dispatch/startup_state\.go$ # bus: dispatch://INFRA-7349
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'

@@ -54,6 +54,9 @@ type startupState struct {
 	natsClient     *bus.Client
 	agentStream    agentstream.Source
 	agentPublisher api.AgentPublisher
+	// topology is the report of the deployed topology, read at the start and every 10 seconds
+	// after (connectMessageBus); nil with NATS disabled.
+	topology *dispatchTopology
 
 	database       *store.Store
 	renamePairs    []store.RepoRename
