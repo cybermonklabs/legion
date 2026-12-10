@@ -15,4 +15,4 @@ body: |-
     An older reader refuses new stored content with `DOC_NEWER_CONTENT`.
 time: 2026-12-08T12:31:15Z
 custom:
-    Issue: INFRA-4117
+    Issue: pr8196
