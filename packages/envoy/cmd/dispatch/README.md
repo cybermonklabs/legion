@@ -6982,6 +6982,9 @@ Meaning search can walk a vector index for each kind.
 For issues, asks and messages, a walk that stops before its candidate limit is replaced by an exact sort of the same qualifying rows.
 The candidate limit is 100 issues or 1,000 ask or message windows, before each window arm keeps an item's nearest window.
 A short walk does not reduce those arms' candidate count below the exact sort's count.
+Meaning statements inline the one-row query-parameter CTE and use a custom plan for each execution, so costing can see the bound project and inactive filters even after the connection caches the prepared statement.
+Window arms that join an owner before the candidate limit use a primary-key lookup, so a join does not compare every window with every owner.
+This changes no candidate limit or ranking; keyword-only statements keep their existing query-parameter evaluation and plan-cache policy.
 `?kind=`, repeated once per kind wanted (`issue`, `document`, `comment`, `ask`, `message`), ranks, counts and pages those kinds alone, so `results`, `total`, `reachable`, `limit` and `offset` are the named kinds' rows, in the keyword path and in the meaning one alike;
 a request naming no kind searches every kind, as the route always has.
 The filter runs in the one CTE both statements open with, before anything is ranked, counted or paged, so a kind left out takes no place in a page and is in no count.

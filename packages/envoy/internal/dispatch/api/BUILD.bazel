@@ -1585,6 +1585,7 @@ go_test(
         "search_headline_test.go",
         "search_index_test.go",
         "search_items_test.go",
+        "search_joined_plan_test.go",
         "search_keywords_only_test.go",
         "search_kind_test.go",
         "search_meaning_bound_test.go",
