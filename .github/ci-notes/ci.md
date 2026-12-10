@@ -3127,7 +3127,8 @@ No step runs the unit with bazel test: its targets say what the models read, as
 tests/models/manifest.json names it.
 `//.github/ci/jobs:formal-models_steps` holds what the models command reads beside the files the
 job's steps read; the comment above it in .github/ci/jobs/BUILD.bazel lists them file by file.
-The unit's Go comparison targets, `//packages/envoy/modelreplay/fixturelock:fixturelock_test`,
+The unit's Go comparison targets, `//packages/envoy/modelreplay/cifold:cifold_test`,
+`//packages/envoy/modelreplay/fixturelock:fixturelock_test`,
 `//packages/envoy/internal/cipher/proxyrules:proxyrules_airlock_test` and `proxyrules_fuzz_test`,
 hold each package a comparison compiles and every package it imports, and
 `//packages/envoy/internal/cipher/proxyrules:airlock_model` the Lean project.

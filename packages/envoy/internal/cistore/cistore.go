@@ -12,6 +12,7 @@
 package cistore
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -20,8 +21,10 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -263,15 +266,172 @@ type State struct {
 	VerifyStopped string `json:"verify_stopped,omitempty"`
 	VerifyStops   int    `json:"verify_stops,omitempty"`
 	VerifyRetryAt int64  `json:"verify_retry_at,omitempty"`
+	// Ext is what this build derives from the head's evidence record beside the fields above
+	// (RecordExt), and nil on a record the build before wrote last: its State has no such field, so
+	// it drops Ext at its next write and stamps schema 1 (encodeRecord), and this build derives Ext
+	// again at its next write (settlementFrom).
+	Ext *RecordExt `json:"ext,omitempty"`
+
+	// restored says the one write that changed this record restored only what the build before
+	// dropped (Ext, and schema 2), on a record whose checks, suites and statuses are those the
+	// head's evidence record gives: the settlement it stands at holds, so sealRecord moves neither
+	// its generation nor its SettledHash although the snapshot takes Ext's entries again. It is
+	// never written.
+	restored bool
 }
 
-// recordSchema stamps every record this listener writes.
-const recordSchema = 1
+// RecordExt is what a pull request's record of this build holds beside the build before's fields,
+// derived from the head's evidence record at each write (settlementFrom). Each field is left out
+// where it holds nothing.
+type RecordExt struct {
+	// OtherRuns holds, for each name two or more Apps' check runs share, each App's newest run of
+	// that name other than the name's run of highest check-run id, which Checks holds: one App's
+	// pass of a name never hides another App's run of it. Sorted by name, then check-run id.
+	OtherRuns []Check `json:"other_runs,omitempty"`
+	// AllStatuses holds each context's newest commit status in any state, pending included, with
+	// its creator, keyed by context; Statuses holds each context's newest terminal one. The
+	// settlement names each as one item of its all_statuses (Summary.AllStatuses).
+	AllStatuses map[string]NewestStatus `json:"all_statuses,omitempty"`
+	// UnresolvedRuns is the marker: the sorted check-run ids of the runs Checks or OtherRuns projects
+	// that the head's evidence record holds unresolved or guarded, each projected in progress with
+	// no conclusion. It holds no conclusion, name or time of a run, so two stores given the same
+	// observations in any order write the same marker. Where this record outlives its head's
+	// evidence, the next series of the head guards each run it names until a read returns the run
+	// (evidenceValue.Guards), so a completion that arrives after the expiry passes none of them. The
+	// snapshot (Hash) leaves it out, and a change of it alone re-arms nothing (diffExt).
+	UnresolvedRuns []checkRunID `json:"unresolved_runs,omitempty"`
+	// EvidenceSeq is the sequence of the head's evidence record this record was derived from.
+	EvidenceSeq uint64 `json:"evidence_seq,omitempty"`
+	// Listing is the listing that named this pull request as one carrying its head.
+	Listing *Listing `json:"listing,omitempty"`
+	// Publishing is the publishing mark of the record's generation and snapshot (markPublishing):
+	// written, with verify on, by a claim's holder once the authorization point approved its
+	// settlement and just before it publishes it, and cleared when the settlement is marked
+	// (MarkSettled), or with the claim where it is let go with a new generation. While it stands
+	// for the record's generation and snapshot, that generation's settlement may have left the
+	// listener: a stale claim it counts for is renewed at its generation, never reclaimed
+	// (RenewSettlement, ReclaimSettlement); a give-up of the claim's request and a release after a
+	// failed publish keep the generation and the mark (stopVerify, ReleaseClaim); and a re-arm moves
+	// the generation even with no claim (rearm). It is no field of the evidence record: a write from
+	// the evidence record that re-arms nothing keeps it, one that re-arms drops it (settlementFrom),
+	// the snapshot (Hash) leaves it out, and the build before drops it with Ext at its next write.
+	Publishing *PublishingMark `json:"publishing,omitempty"`
+}
 
-// encodeRecord stamps st with recordSchema and encodes it. Every write of a record goes through
-// it, so a record without the stamp was last written by a head-gated listener.
+// PublishingMark names the settlement a publishing mark commits to: the record's generation and
+// snapshot, and the id of the claim it was written under where the record holds one (this build
+// mints no claim id and keeps the one it finds, D1). It names no moment of a claim, so it counts
+// for any claim of that generation, snapshot and id (State.markCounts): a renewal or a refresh of
+// the claim's claimed_at keeps it counting.
+type PublishingMark struct {
+	ClaimID    string `json:"claim_id,omitempty"`
+	Generation uint64 `json:"generation"`
+	Snapshot   string `json:"snapshot"`
+}
+
+// markStands reports whether s's Ext holds a publishing mark of s's own generation and of hash,
+// s's snapshot: that generation's settlement may have left the listener, whatever claim s carries.
+func (s State) markStands(hash string) bool {
+	return s.Ext != nil && s.Ext.Publishing != nil && s.Ext.Publishing.Generation == s.Generation && s.Ext.Publishing.Snapshot == hash
+}
+
+// markCounts reports whether s's publishing mark counts for the claim s carries: the mark stands
+// for s's generation and snapshot hash (markStands), and the claim is of that generation and
+// snapshot, with the mark's claim id.
+func (s State) markCounts(hash string) bool {
+	return s.Claim != nil && s.markStands(hash) && s.Claim.Generation == s.Generation && s.Claim.Hash == hash &&
+		s.Ext.Publishing.ClaimID == s.Claim.ID
+}
+
+// publishingMarked is markCounts of s's own snapshot: whether a stale claim of s is renewed rather
+// than reclaimed (RenewSettlement, ReclaimSettlement). A record that re-armed after the mark holds a
+// newer generation, and the mark no longer counts.
+func (s State) publishingMarked() bool {
+	return s.markCounts(s.Hash())
+}
+
+// sameClaim reports whether a and b are one claim, as its holder knows it: the same id, generation,
+// snapshot and claimed_at. A claim another listener renewed (RenewSettlement) or refreshed is of
+// the same generation and snapshot, but not of the same claimed_at.
+func sameClaim(a, b SettlementClaim) bool {
+	return a.ID == b.ID && a.Generation == b.Generation && a.Hash == b.Hash && a.ClaimedAt == b.ClaimedAt
+}
+
+// derivedExt is ext, a record's Ext, as this build derives it from the head's evidence record: nil
+// where ext holds a publishing mark and nothing else, which is the mark of a claim of a record the
+// build before wrote last (markPublishing), so that record still reads as the build before's.
+func derivedExt(ext *RecordExt) *RecordExt {
+	if ext == nil || (ext.Publishing != nil && markOnly(ext)) {
+		return nil
+	}
+	return ext
+}
+
+// markOnly reports whether ext holds no field but Publishing: a record this build derived holds the
+// sequence of the evidence record it was derived from, which is never zero.
+func markOnly(ext *RecordExt) bool {
+	return len(ext.OtherRuns) == 0 && len(ext.AllStatuses) == 0 && len(ext.UnresolvedRuns) == 0 && ext.EvidenceSeq == 0 && ext.Listing == nil
+}
+
+// clearPublishing removes st's publishing mark, and Ext with it where the mark was all Ext held, so
+// a record the build before wrote last is left as it was before the mark.
+func clearPublishing(st *State) {
+	if st.Ext == nil || st.Ext.Publishing == nil {
+		return
+	}
+	if markOnly(st.Ext) {
+		st.Ext = nil
+		return
+	}
+	st.Ext.Publishing = nil
+}
+
+// NewestStatus is a context's newest commit status in any state as a pull request's record keeps
+// it (RecordExt.AllStatuses): the entry Statuses keeps of a status, and the login and id of the
+// status's creator, which a settlement's all_statuses names.
+type NewestStatus struct {
+	Status
+	CreatorLogin string `json:"creator_login,omitempty"`
+	CreatorID    int64  `json:"creator_id,omitempty"`
+}
+
+// Listing is how a pull request was named as one carrying its head, and when: a pull request's
+// record is written only for the pull request the newest listing names (writeHead), and the
+// listing stays in the pull request's own record, never in the head's evidence record, whose
+// versions are its evidence's changes alone.
+type Listing struct {
+	// By is the source that named it: listedByWebhook (a webhook's pull_requests), listedByRead
+	// (Dispatch's read of the open pull request) or listedByRecord (the record the build before
+	// wrote, which names its own pull request).
+	By string `json:"by"`
+	// At is when, in Unix milliseconds on the store's clock, the record took that listing; for a
+	// record the build before wrote, its mark's time, else its last event.
+	At int64 `json:"at"`
+}
+
+// The sources of a Listing.
+const (
+	listedByWebhook = "webhook"
+	listedByRead    = "read"
+	listedByRecord  = "record"
+)
+
+// recordSchema stamps every record this listener writes that holds no Ext, as the build before
+// stamps every record it writes; derivedSchema stamps one that holds Ext.
+const (
+	recordSchema  = 1
+	derivedSchema = 2
+)
+
+// encodeRecord stamps st with its schema and encodes it: derivedSchema where it holds Ext, which
+// only this build's writes from the head's evidence record give it, and recordSchema otherwise.
+// Every write of a record goes through it, so a record without the stamp was last written by a
+// head-gated listener.
 func encodeRecord(st *State) ([]byte, error) {
 	st.Schema = recordSchema
+	if st.Ext != nil {
+		st.Schema = derivedSchema
+	}
 	return json.Marshal(st)
 }
 
@@ -351,14 +511,19 @@ func Key(owner, repo, number, sha string) string {
 // commit status's context and state alone, as a status's own entry beside the
 // checks', so a new context or a changed state moves the snapshot, a new time,
 // link or description does not, and a record with no status hashes as it did
-// before the record held statuses.
+// before the record held statuses. A record of this build hashes as the build
+// before hashes it where its Ext holds no other run and no context whose newest
+// status is not terminal; otherwise one entry of each follows (snapshot).
 func (s State) Hash() string {
 	snapshot := s.snapshot()
 	return hex.EncodeToString(snapshot[:])
 }
 
 // snapshot is the fingerprint Hash writes, as its bytes: what the store's copy keeps of the
-// record's runs, suites and statuses (cachedRecord).
+// record's runs, suites and statuses (cachedRecord). The build before's byte stream comes first,
+// then one entry for each run of Ext's OtherRuns and one for each context of Ext's AllStatuses
+// whose newest status is not terminal, so the record alone, which one compare-and-swap holds,
+// gives the snapshot.
 func (s State) snapshot() [sha256.Size]byte {
 	h := sha256.New()
 	checkNames := make([]string, 0, len(s.Checks))
@@ -382,9 +547,32 @@ func (s State) snapshot() [sha256.Size]byte {
 	for _, name := range statusContexts(s.Statuses) {
 		h.Write([]byte("status\x00" + name + "\x00" + s.Statuses[name].State + "\x01"))
 	}
+	if s.Ext != nil {
+		others := s.Ext.OtherRuns
+		if !slices.IsSortedFunc(others, compareChecks) {
+			others = slices.Clone(others)
+			slices.SortFunc(others, compareChecks)
+		}
+		for _, run := range others {
+			h.Write([]byte("other\x00" + run.Name + "\x00" + strconv.FormatUint(uint64(run.CheckRunID), 10) + "\x00" + run.Status + "\x00" + run.Conclusion + "\x01"))
+		}
+		for _, name := range statusContexts(s.Ext.AllStatuses) {
+			if state := s.Ext.AllStatuses[name].State; !contracts.TerminalStatusState(state) {
+				h.Write([]byte("newest\x00" + name + "\x00" + state + "\x01"))
+			}
+		}
+	}
 	var snapshot [sha256.Size]byte
 	h.Sum(snapshot[:0])
 	return snapshot
+}
+
+// compareChecks orders checks by name, then check-run id, as Ext's OtherRuns keeps them.
+func compareChecks(a, b Check) int {
+	if c := strings.Compare(a.Name, b.Name); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.CheckRunID, b.CheckRunID)
 }
 
 // head is the head the record is of.
@@ -392,8 +580,9 @@ func (s State) head() contracts.CIHead {
 	return contracts.CIHead{Owner: s.Owner, Repo: s.Repo, Number: s.Number, SHA: s.SHA}
 }
 
-// statusContexts returns the contexts of statuses in order, nil when it holds none.
-func statusContexts(statuses map[string]Status) []string {
+// statusContexts returns the contexts of statuses (Statuses, or Ext's AllStatuses) in order, nil
+// when it holds none.
+func statusContexts[S Status | NewestStatus](statuses map[string]S) []string {
 	if len(statuses) == 0 {
 		return nil
 	}
@@ -426,6 +615,45 @@ type Store struct {
 	// connection on every reconnect, so each attempt takes the handle installed last; a writer
 	// (OpenWriter) has no watcher and holds one bound handle instead.
 	kv func() bus.KeyValue
+	// evidence is an optional, caller-opened bucket. Only the head fence writes a head's state in it
+	// (changeHead), and the revision loop's lease and publishing state are its only other keys.
+	evidence bus.KeyValue
+	// lifetime is how long a head's source series lives after its last source change, its
+	// deadline's distance (D3, D15): evidenceLifetime in every store but a test's, which sets a
+	// short one before it writes, as it sets a hook.
+	lifetime time.Duration
+	// cutHook, when set, runs before a revision loop of the store writes its accounting's
+	// checkpoint (writeCut), and false answers that the loop writes none: a test makes a process
+	// whose checkpoint is missing. Nil in every store but a test's.
+	cutHook func() bool
+	// sweepHook, when set, runs at each timed sweep of a revision loop of the store (keepAccounts),
+	// and false answers that the loop skips it: a test runs each sweep itself (sweepDue), at the time
+	// it names. Nil in every store but a test's.
+	sweepHook func() bool
+	// refusals counts the source changes of the evidence bucket this store refused before commit
+	// (refuseChange).
+	refusals refusalCounts
+	// fenceHook, when set, runs with each refusal of a head write's expectation the head fence
+	// classified as a conflict (changeHead), before it reads the head again. Nil in every store but
+	// a test's.
+	fenceHook func(head cievidence.Head, err error)
+	// slotHook, when set, runs with a head each time a source change of it finds both its revision
+	// slots owed and waits (changeHead). Nil in every store but a test's.
+	slotHook func(head cievidence.Head)
+	// sendHook, when set, runs with a head before each send of it reads the head to commit its
+	// first send (startSend), within the send's ctx: a test holds a sender there. Nil in every
+	// store but a test's.
+	sendHook func(ctx context.Context, head cievidence.Head)
+	// publishingHook, when set, answers the publishing state each head snapshot decides under in
+	// place of the state the stream's leader answered (readPublishing): a test plants an old read
+	// there. Nil in every store but a test's.
+	publishingHook func(publishingState) publishingState
+	// encodeRevision is the store's one encoder of a revision's text, cievidence.EncodeRevision
+	// in every store: the first send of a current revision (freezeSend) and a revision's move to
+	// the kept slot before any send of it (sourceTransition) encode through it, once each, and the
+	// revision check of a source change (encodeEvidence) too. A test replaces it with an encoder
+	// that writes other compressed bytes for the same JSON; no production caller sets it.
+	encodeRevision func(cievidence.Revision) ([]byte, error)
 
 	// The change feed, guarded by mu. feedAttached says a summary loop consumes it
 	// (attachSummary). While it is set, changed holds the keys whose cached record changed since
@@ -479,6 +707,12 @@ type Store struct {
 	// its compare-and-swap (write): a test makes another write land there, so the attempt loses
 	// its compare-and-swap and retries. Nil in every store but a test's.
 	casHook func(key string)
+	// markHook, when set, runs in each publication of a claim taken with verify on (publish): with
+	// false after the authorization point approved it and before its publishing mark is written
+	// (markPublishing), and with true once the mark has committed, before the authorization point
+	// reads the record again. A test stands the holder still at either point, past its claim's
+	// life or while another listener writes. Nil in every store but a test's.
+	markHook func(committed bool)
 	// queueHook, when set, runs with a record's key after each place where a caller may have
 	// joined or left that record's queue of callers waiting to be written (update, leave,
 	// writeBatch), once combineMu is let go. It runs where the queue did not change too: leave runs
@@ -495,6 +729,7 @@ type openOpts struct {
 	clock           clock.Clock
 	verify          bool
 	summaryObserver SummaryObserver
+	evidence        bus.KeyValue
 }
 
 // Option configures Open.
@@ -567,6 +802,9 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 	if err != nil {
 		return nil, err
 	}
+	if o.evidence.Opened() && o.evidence.Bucket() != cievidence.EvidenceBucketName {
+		return nil, fmt.Errorf("cistore: evidence handle names bucket %q, want %q", o.evidence.Bucket(), cievidence.EvidenceBucketName)
+	}
 	s := &Store{
 		combiners:       map[string]*keyCombiner{},
 		rewatched:       make(chan struct{}),
@@ -576,6 +814,9 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 		verify:          o.verify,
 		summaryObserver: o.summaryObserver,
 		ttl:             o.ttl,
+		evidence:        o.evidence,
+		lifetime:        evidenceLifetime,
+		encodeRevision:  cievidence.EncodeRevision,
 	}
 	s.cache = newCICopy(s)
 	s.watcher = kvwatch.New("cistore", kv, ciCache{s}, kvwatch.WithLogger(logger.Slog()))
@@ -589,21 +830,23 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 }
 
 // Writer is the CI record bucket as a process that only writes it holds it: exactly RecordRuns,
-// RecordSuite, RecordStatus, CarriesHead, ReadHead, ReadMarks, VerifyRequests, MarkVerified,
-// DoneVerifying, ReadRequests and DoneReading, and no way
-// to reach the store behind it. Everything else on Store belongs to the listener's store and would
-// panic here: the cache, the summary loop, Ping, Rewatch, StopWatch, EndWatch, WaitForCacheReady
-// and the settlement transitions all go through the watcher a writer has not got, so the type a
-// caller is given offers none of them rather than a comment telling it which to leave alone. The
-// one watch a writer reads through is its process's watch of the verify requests (requests,
-// VerifyWatch), which every writer the process binds shares.
+// RecordSuite, RecordStatus, RecordAnswer, RecordPartialAnswer, RecordUnreadable, EvidenceSeq,
+// CarriesHead, ReadHead, ReadMarks, VerifyRequests, MarkVerified, DoneVerifying, ReadRequests,
+// DoneReading, Asks and DoneAsking, and no way to reach the store behind it. Everything else on
+// Store belongs to the listener's store and would panic here: the cache, the summary loop, Ping,
+// Rewatch, StopWatch, EndWatch, WaitForCacheReady and the settlement transitions all go through
+// the watcher a writer has not got, so the type a caller is given offers none of them rather than
+// a comment telling it which to leave alone. The one watch a writer reads through is its
+// process's watch of the verify requests (requests, VerifyWatch), which every writer the process
+// binds shares.
 type Writer struct {
 	store    *Store
 	requests *VerifyWatch
 }
 
 type writerOpts struct {
-	clock clock.Clock
+	clock    clock.Clock
+	evidence bus.KeyValue
 }
 
 // WriterOption configures OpenWriter.
@@ -648,8 +891,8 @@ func WithWriterClock(c clock.Clock) WriterOption {
 // caller's context ends. The handle stays usable across a reconnect, since nats.go reconnects the
 // same *nats.Conn under it.
 //
-// Its options are WriterOptions alone (WithWriterClock): the bucket's copies and its TTL are the
-// listener's Open's, as are verify and the summary observer, so no Option of Open's reaches it.
+// Its options are WriterOptions alone (WithWriterClock and WithWriterEvidenceBucket):
+// the settlement bucket's copies and TTL, verify and the summary observer belong to Open.
 func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logger, requests *VerifyWatch, opts ...WriterOption) (*Writer, error) {
 	o := writerOpts{clock: clock.Real()}
 	for _, f := range opts {
@@ -659,11 +902,17 @@ func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logge
 	if err != nil {
 		return nil, err
 	}
+	if o.evidence.Opened() && o.evidence.Bucket() != cievidence.EvidenceBucketName {
+		return nil, fmt.Errorf("cistore: evidence handle names bucket %q, want %q", o.evidence.Bucket(), cievidence.EvidenceBucketName)
+	}
 	s := &Store{
-		combiners: map[string]*keyCombiner{},
-		rewatched: make(chan struct{}),
-		logger:    logger,
-		clock:     o.clock,
+		combiners:      map[string]*keyCombiner{},
+		rewatched:      make(chan struct{}),
+		logger:         logger,
+		clock:          o.clock,
+		evidence:       o.evidence,
+		lifetime:       evidenceLifetime,
+		encodeRevision: cievidence.EncodeRevision,
 	}
 	// One handle for the store's life: nothing moves it, since a writer has no watcher to
 	// rewatch. The cache stays its zero value, since nothing a writer calls reads or writes it.
@@ -690,10 +939,11 @@ func (w *Writer) RecordSuite(ctx context.Context, observation contracts.CIObserv
 
 // RecordStatus folds one commit status into the head's record and reports whether that changed
 // it, as RecordRuns does (recordStatus). A status the record already holds, an older one than the
-// record keeps for its context, and one the record's bounds refuse (write) change nothing. It
-// refuses, with an error, a status with no context or in a state other than success, failure and
-// error (contracts.TerminalStatusState): contracts.GithubStatusObservation maps no other, so a
-// caller that sends one has skipped that mapping.
+// record keeps for its context, and one the record's bounds refuse (write) change nothing.
+// It takes a status in any state: with an evidence bucket the head's evidence record keeps it and
+// each pull request's record keeps the newest terminal one of its context in its statuses; without
+// one, a status in no terminal state (contracts.TerminalStatusState) changes nothing. A status with
+// no context is always refused.
 func (w *Writer) RecordStatus(ctx context.Context, observation contracts.StatusObservation) (bool, error) {
 	return w.store.recordStatus(ctx, observation)
 }
@@ -1181,11 +1431,17 @@ func (s *Store) WaitForCacheReady(ctx context.Context) error {
 // Record folds one check observation of a webhook into the per-commit state via CAS, waiting for
 // it no longer than ctx allows (update), and sets the record's webhook mark (marked). It answers
 // the error alone, which is the shape webhook.CIRecorder takes and all the webhook handler has a
-// use for.
+// use for. With an evidence bucket the observation goes into the head's evidence record, and the
+// record of the pull request it names is derived from that (writeHead); without one the record
+// folds it by its own rules, as the build before does (applyCheckRun).
 func (s *Store) Record(ctx context.Context, observation contracts.CIObservation) error {
-	_, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(byWebhook, func(st *State) bool {
+	if s.evidence.Opened() {
+		_, _, err := s.writeHead(ctx, evidenceHeadOf(observation), s.naming(observation.Number, byWebhook), foldRuns([]contracts.CIObservation{observation}))
+		return err
+	}
+	_, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(byWebhook, withoutExt(func(st *State) bool {
 		return s.applyCheckRun(st, observation)
-	}))
+	})))
 	return err
 }
 
@@ -1195,7 +1451,9 @@ func (s *Store) Record(ctx context.Context, observation contracts.CIObservation)
 // (applyCheckRun), in the order given, exactly as it would written alone. A write past the
 // record's bounds is refused whole, as one webhook's observation past them is: the record is
 // written as it was, marked Overflowed, so it never settles on part of the head (write, atBounds).
-// Runs of more than one head are refused before anything is read, and no run is no write.
+// Runs of more than one head are refused before anything is read, and no run is no write. With an
+// evidence bucket the runs go into the head's evidence record in one change instead, and the
+// record of the pull request they name is derived from it (writeHead).
 func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObservation) (bool, error) {
 	if len(observations) == 0 {
 		return false, nil
@@ -1207,7 +1465,11 @@ func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObser
 				head.Owner, head.Repo, head.Number, head.SHA, observation.Owner, observation.Repo, observation.Number, observation.SHA)
 		}
 	}
-	return s.update(ctx, head.Owner, head.Repo, head.Number, head.SHA, "", s.marked(byRead, func(st *State) bool {
+	if s.evidence.Opened() {
+		_, changed, err := s.writeHead(ctx, evidenceHeadOf(head), s.naming(head.Number, byRead), foldRuns(observations))
+		return changed, err
+	}
+	return s.update(ctx, head.Owner, head.Repo, head.Number, head.SHA, "", s.marked(byRead, withoutExt(func(st *State) bool {
 		changed := false
 		for _, observation := range observations {
 			if s.applyCheckRun(st, observation) {
@@ -1215,7 +1477,20 @@ func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObser
 			}
 		}
 		return changed
-	}))
+	})))
+}
+
+// withoutExt is mutate, a fold of the build before's rules (a store with no evidence bucket), that
+// drops the record's Ext wherever it changes the record, as the build before drops it: the fold
+// derives none, so Ext's runs and statuses would no longer be the record's.
+func withoutExt(mutate func(*State) bool) func(*State) bool {
+	return func(st *State) bool {
+		if !mutate(st) {
+			return false
+		}
+		st.Ext = nil
+		return true
+	}
 }
 
 // applyCheckRun folds one check run into st and reports whether that changed it. A run older than
@@ -1296,8 +1571,20 @@ func (s *Store) RecordSuite(ctx context.Context, observation contracts.CIObserva
 // approved suite, at a newer updated_at, replaces this form. A record a listener that writes no
 // mark wrote again holds the form without NoPullRequest, and the next read writes it back as a
 // change of the listing alone.
+//
+// With an evidence bucket the observation goes into the head's evidence record, and the record of
+// the pull request it names is derived from it (writeHead); a workflow run's event of a suite,
+// which names no pull request, writes no pull request's record.
+// Without one, a workflow run's event alone is no suite state the record keeps, and writes nothing.
 func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObservation, source writeSource) (bool, error) {
-	return s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(source, func(st *State) bool {
+	if s.evidence.Opened() {
+		_, changed, err := s.writeHead(ctx, evidenceHeadOf(observation), s.naming(observation.Number, source), foldSuite(observation))
+		return changed, err
+	}
+	if observation.Status == "" && observation.WorkflowEvent != "" {
+		return false, nil
+	}
+	return s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(source, withoutExt(func(st *State) bool {
 		if st.Suites == nil {
 			st.Suites = map[string]Suite{}
 		}
@@ -1328,7 +1615,7 @@ func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObserva
 		st.SettledHash = ""
 		st.LastEventAt = s.clock.Now().UnixMilli()
 		return true
-	}))
+	})))
 }
 
 // recordStatus folds one commit status into the head's record and reports whether that changed
@@ -1338,15 +1625,29 @@ func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObserva
 // late check run does, so the head settles again and that settlement names it. A newer status in
 // the same state is recorded, its time, link and description replacing the kept ones, and moves
 // neither the snapshot (Hash) nor the quiet period, so no settlement follows it. At the record's
-// bounds a status gives way and is not recorded (write). A status with no context, or in a state
-// the record does not keep (contracts.TerminalStatusState), is refused before anything is read.
+// bounds a status gives way and is not recorded (write). A status with no context is refused
+// before anything is read.
+//
+// With an evidence bucket a status in any state goes into the head's evidence record, and the
+// record of the pull request it names is derived from it (writeHead): its statuses keep each context's
+// newest terminal status (contracts.TerminalStatusState, the rule of statuses alone) and its Ext
+// each context's newest status in any state. Without one, the record keeps a status in success,
+// failure or error alone: another state changes nothing and is no error.
 func (s *Store) recordStatus(ctx context.Context, observation contracts.StatusObservation) (bool, error) {
-	if observation.Context == "" || !contracts.TerminalStatusState(observation.State) {
-		return false, fmt.Errorf("cistore: commit status %q in state %q not recorded: the record keeps a status in success, failure or error alone",
-			observation.Context, observation.State)
+	if observation.Context == "" {
+		return false, fmt.Errorf("cistore: commit status in state %q of %s/%s@%s has no context, which keys a status",
+			observation.State, observation.Owner, observation.Repo, observation.SHA)
+	}
+	if s.evidence.Opened() {
+		head := cievidence.Head{Owner: observation.Owner, Repo: observation.Repo, SHA: observation.SHA}
+		_, changed, err := s.writeHead(ctx, head, s.naming(observation.Number, byRead), foldStatus(observation))
+		return changed, err
+	}
+	if !contracts.TerminalStatusState(observation.State) {
+		return false, nil
 	}
 	name := observation.Context
-	return s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, name, s.marked(byRead, func(st *State) bool {
+	return s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, name, s.marked(byRead, withoutExt(func(st *State) bool {
 		next := Status{
 			Context:     name,
 			State:       observation.State,
@@ -1376,7 +1677,7 @@ func (s *Store) recordStatus(ctx context.Context, observation contracts.StatusOb
 			st.LastEventAt = now
 		}
 		return true
-	}))
+	})))
 }
 
 // statusMayReplace reports whether a commit status created at incomingAt may replace the kept
@@ -1387,8 +1688,13 @@ func statusMayReplace(incomingAt, storedAt string) bool {
 	return observationMayReplace(incomingAt, storedAt, "completed", "completed")
 }
 
+// rearm moves st's generation where a change of its snapshot invalidates a settlement of it: one
+// published and marked (SettledEmitted), one a claim of the current generation holds, or one whose
+// generation st's Ext marks publishing (RecordExt.Publishing), which may have left the listener
+// with no claim standing, as a give-up of a marked claim's request leaves it (stopVerify).
 func rearm(st *State) {
-	if !st.SettledEmitted && (st.Claim == nil || st.Claim.Generation != st.Generation) {
+	marked := st.Ext != nil && st.Ext.Publishing != nil && st.Ext.Publishing.Generation == st.Generation
+	if !st.SettledEmitted && (st.Claim == nil || st.Claim.Generation != st.Generation) && !marked {
 		return
 	}
 	bumpGeneration(st)
@@ -1525,8 +1831,17 @@ func (s *Store) casState(key string, apply func(st *State) (ok bool, err error))
 // generation without changing that generation, after re-reading the durable
 // state. It applies due to the durable record, not the cache snapshot. A store
 // with verify on marks the claim Verify, so every replica gives it the longer
-// life a claim waiting for a GitHub read needs (claimWindow).
+// life a claim waiting for a GitHub read needs (claimWindow). With an evidence
+// bucket it first folds the record into the head's evidence record (the bridge,
+// bridgeBeforeClaim): where the record holds what that one does not, the
+// record is written again from it and this claim is not taken, since the
+// snapshot it expected has moved.
 func (s *Store) ClaimSettlement(key, expectedHash string, expectedGeneration uint64, now int64, debounce time.Duration) (State, bool, error) {
+	if s.evidence.Opened() {
+		if bridged, err := s.bridgeBeforeClaim(key); err != nil || bridged {
+			return State{}, false, err
+		}
+	}
 	state, claimed, err := s.casState(key, func(state *State) (bool, error) {
 		if state.Claim != nil || state.Generation != expectedGeneration {
 			return false, nil
@@ -1619,37 +1934,147 @@ func (s *Store) ClaimStillHeld(key string, generation uint64, hash string, reque
 
 // ReclaimSettlement releases a claim from a replica that died before publish.
 // The caller determines the stale threshold from its configured debounce and
-// the claim's kind (claimWindow).
+// the claim's kind (claimWindow). Its compare-and-swap refuses a claim marked
+// publishing for the record's generation and snapshot (State.publishingMarked):
+// that claim's settlement may have left the listener, so it is renewed at its
+// generation (RenewSettlement), and a reclaim racing its mark never makes the
+// next generation beside the holder's publication. A claim whose record
+// re-armed after its mark is reclaimed as any other.
 func (s *Store) ReclaimSettlement(key string, generation uint64, staleBefore int64) (bool, error) {
 	_, reclaimed, err := s.casState(key, func(state *State) (bool, error) {
 		if state.Claim == nil ||
 			state.Claim.Generation != generation ||
-			(state.Generation == generation && state.Claim.ClaimedAt >= staleBefore) {
+			(state.Generation == generation && state.Claim.ClaimedAt >= staleBefore) ||
+			state.publishingMarked() {
 			return false, nil
 		}
 		state.Claim = nil
+		clearPublishing(state)
 		bumpGeneration(state)
 		return true, nil
 	})
 	return reclaimed, err
 }
 
-// ReleaseClaim clears this generation's claim after a failed publication.
+// RenewSettlement takes over a stale claim whose holder could have published its settlement before
+// it died, keeping its generation: the claim was taken with verify off (Claim.Verify false), so its
+// holder published as soon as it claimed, with no answer to wait for, or the record's Ext marks it
+// publishing for the record's generation and snapshot (State.publishingMarked), which its holder
+// writes only once the authorization point approved its settlement, just before it publishes
+// (markPublishing). The claim is of the record's generation and of the snapshot hash, which the
+// record still hashes to; it was claimed before staleBefore; and the record is still due at now.
+// The record then carries a new claim of that generation and snapshot, with the claim's id, stamped
+// taken now, with this store's verify setting, and answers it, so the caller settles it as any
+// claim it took (publishClaim). With verify on that claim asks a verify request of its own and
+// publishes only on the answer to it, never on an answer to the dead holder's request, whose claim
+// is no longer the record's (sameClaim). The mark keeps counting for it, since it names no
+// claimed_at, and a claim taken with verify off that this store renews with verify on is marked
+// here, since its holder may have published already: a holder of the new claim that dies too
+// leaves it to be renewed again rather than reclaimed. The settlement it publishes has the same
+// generation, snapshot and dedupe key as the one the dead holder may have published. The envelope
+// carries no Nats-Msg-Id, so the stream stores both copies, and each reader drops the second by its
+// dedupe key and generation: every reader sees one identity across a crash between a publish and
+// its mark.
+//
+// A claim taken with verify on and not marked is never renewed here, answered or not: its holder
+// published nothing, since it publishes only once its mark has committed, so the claim is reclaimed
+// with a new generation (ReclaimSettlement) and the record's next claim asks again.
+//
+// The rule is this build's. The build before reclaims every stale claim with a new generation, and
+// keeps doing so during this build's rolling deploy: it drops Ext, the mark with it, at its next
+// write. A claim whose record moved after it was claimed is reclaimed that way here too, and the
+// record settles again at the next generation. The generation only ever grows.
+func (s *Store) RenewSettlement(key string, generation uint64, hash string, staleBefore, now int64, debounce time.Duration) (State, bool, error) {
+	state, renewed, err := s.casState(key, func(state *State) (bool, error) {
+		if state.Claim == nil || (state.Claim.Verify && !state.publishingMarked()) || state.Claim.Generation != generation ||
+			state.Generation != generation || state.Claim.Hash != hash || state.Claim.ClaimedAt >= staleBefore {
+			return false, nil
+		}
+		current := cachedOf(*state, 0)
+		if current.Hash() != hash || !due(current, now, debounce) {
+			return false, nil
+		}
+		state.Claim.ClaimedAt = s.clock.Now().UnixMilli()
+		state.Claim.Verify = s.verify
+		if s.verify && !state.publishingMarked() {
+			setPublishing(state)
+		}
+		return true, nil
+	})
+	if err != nil || !renewed {
+		return State{}, false, err
+	}
+	return state, true, nil
+}
+
+// markPublishing writes the publishing mark of own's settlement into key's record
+// (RecordExt.Publishing), which own's holder does with verify on once the authorization point
+// (ClaimStillHeld) approved the claim's settlement, just before it publishes it (publish): a crash
+// between that publish and its mark (MarkSettled) leaves the mark standing, and the process that
+// finds the claim stale renews it at its generation (RenewSettlement) rather than reclaiming it.
+// The compare-and-swap lands only while the record still carries own itself (sameClaim: its id,
+// generation, snapshot and claimed_at), unsettled, at own's generation and snapshot; a reclaim or
+// a renewal that landed first leaves nothing of own's to mark. It does not ask whether the claim is
+// still live: a mark that commits after the claim ran out is caught by the authorization point the
+// holder reads again after it, which refuses, so the holder publishes nothing, and the claim it
+// marked is renewed with a verify request of its own. A record whose mark already counts for the
+// claim is not written again, and answers true. The mark is no change of evidence: the snapshot
+// (Hash) leaves it out, so it moves no generation and re-arms nothing.
+func (s *Store) markPublishing(key string, own SettlementClaim) (bool, error) {
+	var held bool
+	_, marked, err := s.casState(key, func(state *State) (bool, error) {
+		held = false
+		if state.SettledEmitted || state.Claim == nil || !sameClaim(*state.Claim, own) ||
+			state.Generation != own.Generation || state.Hash() != own.Hash {
+			return false, nil
+		}
+		if state.publishingMarked() {
+			held = true
+			return false, nil
+		}
+		setPublishing(state)
+		return true, nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return marked || held, nil
+}
+
+// setPublishing writes the publishing mark of the settlement of the claim st carries
+// (RecordExt.Publishing), making Ext for a record the build before wrote last, which holds none.
+func setPublishing(st *State) {
+	if st.Ext == nil {
+		st.Ext = &RecordExt{}
+	}
+	st.Ext.Publishing = &PublishingMark{ClaimID: st.Claim.ID, Generation: st.Claim.Generation, Snapshot: st.Claim.Hash}
+}
+
+// ReleaseClaim clears this generation's claim after a failed publication. A claim the record marks
+// publishing (State.publishingMarked) keeps its generation and the mark: its publish that errored
+// may have reached the stream, since a timeout is an unknown outcome, not proof of no commit (D3),
+// so the record's next claim takes the same generation and publishes the same identity on a fresh
+// answer, and a re-arm moves the generation (rearm). Any other claim's release moves the
+// generation, as the build before's does.
 func (s *Store) ReleaseClaim(key string, generation uint64) (bool, error) {
 	_, released, err := s.casState(key, func(state *State) (bool, error) {
 		if state.Claim == nil || state.Claim.Generation != generation {
 			return false, nil
 		}
+		if !state.publishingMarked() {
+			clearPublishing(state)
+			bumpGeneration(state)
+		}
 		state.Claim = nil
-		bumpGeneration(state)
 		return true, nil
 	})
 	return released, err
 }
 
 // MarkSettled records a successfully published claim without changing its
-// generation. A re-arm that happened after publication keeps its newer snapshot
-// unsettled, but it must not erase the fact that the obsolete snapshot emitted.
+// generation, and clears its publishing mark (markPublishing). A re-arm that
+// happened after publication keeps its newer snapshot unsettled, but it must
+// not erase the fact that the obsolete snapshot emitted.
 func (s *Store) MarkSettled(key string, generation uint64) (bool, error) {
 	_, marked, err := s.casState(key, func(state *State) (bool, error) {
 		if state.Claim == nil || state.Claim.Generation != generation {
@@ -1660,6 +2085,7 @@ func (s *Store) MarkSettled(key string, generation uint64) (bool, error) {
 			state.SettledEmitted = true
 		}
 		state.Claim = nil
+		clearPublishing(state)
 		return true, nil
 	})
 	return marked, err
@@ -1782,6 +2208,9 @@ func hasCheckRunID(st State) bool {
 	return false
 }
 
+// terminal reports whether st holds a check and every check it holds has finished: each entry of
+// its checks and of its Ext's OtherRuns, so another App's run of a shared name holds the head as
+// the name's own run does.
 func terminal(st State) bool {
 	if len(st.Checks) == 0 {
 		return false
@@ -1792,5 +2221,19 @@ func terminal(st State) bool {
 			return false
 		}
 	}
-	return true
+	return !holdsOtherRun(st)
+}
+
+// holdsOtherRun reports whether a run of st's Ext's OtherRuns has not finished.
+func holdsOtherRun(st State) bool {
+	if st.Ext == nil {
+		return false
+	}
+	for _, run := range st.Ext.OtherRuns {
+		switch classify(run) {
+		case catRunning, catQueued:
+			return true
+		}
+	}
+	return false
 }

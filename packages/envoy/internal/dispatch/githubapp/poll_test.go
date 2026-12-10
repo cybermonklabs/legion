@@ -200,11 +200,11 @@ func TestCommitCheckSuitesReadsThePageAndA304(t *testing.T) {
 	}
 }
 
-// CommitStatuses reads the commit's combined status a hundred statuses to a page, conditional on
-// the ETag, and answers the statuses GitHub listed with the answer's own ETag; the combined state
-// beside them is no object. GitHub's 304 is the page NotModified. A 403, which is GitHub's answer
-// to a token without Commit statuses, and a 404 are ErrRepositoryUnreadable, and a client with no
-// App key reads nothing.
+// CommitStatuses reads the commit's statuses list a hundred statuses to a page, conditional on the
+// ETag, and answers every status GitHub listed, newest first, with its id and creator and a context
+// posted twice listed twice, with the answer's own ETag. GitHub's 304 is the page NotModified. A
+// 403, which is GitHub's answer to a token without Commit statuses, and a 404 are
+// ErrRepositoryUnreadable, each naming GitHub's status, and a client with no App key reads nothing.
 func TestCommitStatusesReadsThePageWithItsETag(t *testing.T) {
 	client, fake := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("ETag", `"statuses-1"`)
@@ -212,9 +212,10 @@ func TestCommitStatusesReadsThePageWithItsETag(t *testing.T) {
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
-		fmt.Fprint(w, `{"state":"failure","sha":"c0ffee","total_count":2,"statuses":[`+
-			`{"id":1,"context":"ci/build","state":"success","created_at":"2026-11-17T05:00:00Z","target_url":"https://ci.example.com/1","description":"built"},`+
-			`{"id":2,"context":"ci/lint","state":"failure","created_at":"2026-11-17T05:01:00Z","target_url":null,"description":null}]}`)
+		fmt.Fprint(w, `[`+
+			`{"id":3,"context":"ci/build","state":"pending","created_at":"2026-11-17T05:02:00Z","target_url":null,"description":null,"creator":{"login":"ci-bot","id":7}},`+
+			`{"id":2,"context":"ci/lint","state":"failure","created_at":"2026-11-17T05:01:00Z","target_url":null,"description":null,"creator":{"login":"ci-bot","id":7}},`+
+			`{"id":1,"context":"ci/build","state":"success","created_at":"2026-11-17T05:00:00Z","target_url":"https://ci.example.com/1","description":"built","creator":{"login":"ci-bot","id":7}}]`)
 	})
 	ctx := context.Background()
 
@@ -223,17 +224,18 @@ func TestCommitStatusesReadsThePageWithItsETag(t *testing.T) {
 		t.Fatalf("CommitStatuses: %v", err)
 	}
 	sent := fake.last(t)
-	if sent.path != "/repos/acme/web/commits/c0ffee/status" || sent.query != "per_page=100&page=2" {
-		t.Fatalf("CommitStatuses asked for %s?%s, want the commit's combined status, 100 a page, page 2", sent.path, sent.query)
+	if sent.path != "/repos/acme/web/commits/c0ffee/statuses" || sent.query != "per_page=100&page=2" {
+		t.Fatalf("CommitStatuses asked for %s?%s, want the commit's statuses list, 100 a page, page 2", sent.path, sent.query)
 	}
 	if sent.ifNoneMatch != `"statuses-0"` {
 		t.Fatalf("If-None-Match sent = %q, want %q", sent.ifNoneMatch, `"statuses-0"`)
 	}
-	if page.NotModified || page.Full || page.ETag != `"statuses-1"` || len(page.Objects) != 2 {
-		t.Fatalf("CommitStatuses = %+v, want two statuses, ETag \"statuses-1\", neither 304 nor full", page)
+	if page.NotModified || page.Full || page.ETag != `"statuses-1"` || len(page.Objects) != 3 {
+		t.Fatalf("CommitStatuses = %+v, want three statuses, ETag \"statuses-1\", neither 304 nor full", page)
 	}
-	if page.Objects[1]["context"] != "ci/lint" || page.Objects[1]["state"] != "failure" || page.Objects[1]["target_url"] != nil {
-		t.Fatalf("the second status decoded as %+v, want GitHub's own object", page.Objects[1])
+	if first, last := page.Objects[0], page.Objects[2]; first["state"] != "pending" || last["context"] != first["context"] ||
+		last["state"] != "success" || first["creator"].(map[string]any)["login"] != "ci-bot" {
+		t.Fatalf("the statuses decoded as %+v, want GitHub's own objects, the pending one before the success of its context", page.Objects)
 	}
 
 	unchanged, err := client.CommitStatuses(ctx, "installation-token", "acme", "web", "c0ffee", 1, page.ETag)
@@ -249,14 +251,86 @@ func TestCommitStatusesReadsThePageWithItsETag(t *testing.T) {
 			w.WriteHeader(status)
 			fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`)
 		})
-		if _, err := refusing.CommitStatuses(ctx, "installation-token", "acme", "web", "c0ffee", 1, ""); !errors.Is(err, ErrRepositoryUnreadable) {
-			t.Fatalf("a status read GitHub answered %d: %v, want ErrRepositoryUnreadable", status, err)
+		_, err := refusing.CommitStatuses(ctx, "installation-token", "acme", "web", "c0ffee", 1, "")
+		if !errors.Is(err, ErrRepositoryUnreadable) || !strings.Contains(err.Error(), fmt.Sprintf("GitHub answered %d", status)) {
+			t.Fatalf("a status read GitHub answered %d: %v, want ErrRepositoryUnreadable naming GitHub's status", status, err)
 		}
 	}
 
 	var none *Client
 	if _, err := none.CommitStatuses(ctx, "installation-token", "acme", "web", "c0ffee", 1, ""); !errors.Is(err, ErrNoAppKey) {
 		t.Fatalf("CommitStatuses without a client: %v, want ErrNoAppKey", err)
+	}
+}
+
+// CommitWorkflowRuns lists the workflow runs of one head commit, a hundred to a page, and answers
+// each run GitHub listed, with its check suite and event. A 404 is ErrRepositoryUnreadable naming
+// GitHub's status, and a client with no App key reads nothing.
+func TestCommitWorkflowRunsReadsThePageOfTheHead(t *testing.T) {
+	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, checkObjects("workflow_runs", []map[string]any{
+			{"id": float64(31), "check_suite_id": float64(41), "event": "pull_request", "head_sha": "c0ffee"},
+		}))
+	})
+	ctx := context.Background()
+
+	page, err := client.CommitWorkflowRuns(ctx, "installation-token", "acme", "web", "c0ffee", 3, "")
+	if err != nil {
+		t.Fatalf("CommitWorkflowRuns: %v", err)
+	}
+	sent := fake.last(t)
+	if sent.path != "/repos/acme/web/actions/runs" || sent.query != "head_sha=c0ffee&per_page=100&page=3" {
+		t.Fatalf("CommitWorkflowRuns asked for %s?%s, want the repository's workflow runs of the head, 100 a page, page 3", sent.path, sent.query)
+	}
+	if len(page.Objects) != 1 || page.Objects[0]["check_suite_id"] != float64(41) || page.Objects[0]["event"] != "pull_request" || page.Full {
+		t.Fatalf("CommitWorkflowRuns = %+v, want the one run with its suite and event", page)
+	}
+
+	refusing, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"message":"Not Found"}`)
+	})
+	if _, err := refusing.CommitWorkflowRuns(ctx, "installation-token", "acme", "web", "c0ffee", 1, ""); !errors.Is(err, ErrRepositoryUnreadable) ||
+		!strings.Contains(err.Error(), "GitHub answered 404") {
+		t.Fatalf("a workflow runs read GitHub answered 404: %v, want ErrRepositoryUnreadable naming GitHub's status", err)
+	}
+	var none *Client
+	if _, err := none.CommitWorkflowRuns(ctx, "installation-token", "acme", "web", "c0ffee", 1, ""); !errors.Is(err, ErrNoAppKey) {
+		t.Fatalf("CommitWorkflowRuns without a client: %v, want ErrNoAppKey", err)
+	}
+}
+
+// CommitPullRequests lists the pull requests GitHub names for one commit, a hundred to a page, as
+// the bare array GitHub answers, and a commit no pull request names is an empty page. A client with
+// no App key reads nothing.
+func TestCommitPullRequestsReadsThePageOfTheHead(t *testing.T) {
+	client, fake := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/c0ffee/") {
+			fmt.Fprint(w, `[{"number":2934,"state":"closed","merged_at":"2026-11-07T13:31:42Z"}]`)
+			return
+		}
+		fmt.Fprint(w, `[]`)
+	})
+	ctx := context.Background()
+
+	page, err := client.CommitPullRequests(ctx, "installation-token", "acme", "web", "c0ffee", 1, "")
+	if err != nil {
+		t.Fatalf("CommitPullRequests: %v", err)
+	}
+	sent := fake.last(t)
+	if sent.path != "/repos/acme/web/commits/c0ffee/pulls" || sent.query != "per_page=100&page=1" {
+		t.Fatalf("CommitPullRequests asked for %s?%s, want the commit's pull requests, 100 a page, page 1", sent.path, sent.query)
+	}
+	if len(page.Objects) != 1 || page.Objects[0]["number"] != float64(2934) || page.Objects[0]["merged_at"] != "2026-11-07T13:31:42Z" {
+		t.Fatalf("CommitPullRequests = %+v, want the merged pull request as GitHub listed it", page)
+	}
+
+	if page, err := client.CommitPullRequests(ctx, "installation-token", "acme", "web", "deadbeef", 1, ""); err != nil || len(page.Objects) != 0 || page.Full {
+		t.Fatalf("CommitPullRequests of a commit no pull request names = %+v, %v, want an empty page", page, err)
+	}
+	var none *Client
+	if _, err := none.CommitPullRequests(ctx, "installation-token", "acme", "web", "c0ffee", 1, ""); !errors.Is(err, ErrNoAppKey) {
+		t.Fatalf("CommitPullRequests without a client: %v, want ErrNoAppKey", err)
 	}
 }
 

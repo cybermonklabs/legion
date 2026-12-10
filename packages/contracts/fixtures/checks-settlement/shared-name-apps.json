@@ -1,0 +1,601 @@
+{
+  "about": "Two Apps' check runs of one name on one head, and the settlements Envoy's listener publishes of them, step by step: App A fails at id 100, App B passes at id 200, App A passes at id 300 and App B fails at id 400, beside a run GitHub concluded neutral and two commit statuses of one context, a success and then a pending status created after it. Each step's settlement names the name's run of highest id so far, so its id never goes down, and puts the name in failed where any App's newest run of it failed, the neutral run in skipped, the newest success, failure or error of each context in statuses and each context's newest status in any state in all_statuses. At step 2 the listener of the build before this one settles the head under its own groups (a neutral run passed, a shared name grouped by its run of highest id alone), and at step 3 Dispatch's read of the head brings no change, so this build's listener publishes the same check-run ids again at the next generation in its own groups. Every run starts from a run of cybermonklabs/legion's head b3931ac9dde17d67298c99aeb35d1470a8ec04cf (pull request #7739) as `gh api --paginate --slurp 'repos/cybermonklabs/legion/commits/b3931ac9dde17d67298c99aeb35d1470a8ec04cf/check-runs?filter=all&per_page=100'` answered it on 2026-12-07 (the GitHub captures of that day, github/b3931ac9dde17d67298c99aeb35d1470a8ec04cf/check-runs.json), cut to {id, name, status, conclusion, started_at, completed_at, html_url, head_sha, check_suite: {id}, app: {id, slug}}: each run of dispatch-ui / dispatch-ui is its run 146583439713, which failed, with only its id, the job id its html_url ends with, its App (App A is GitHub Actions, 15368 github-actions, as captured; App B 57789 other-app) and, for a run that passed, its conclusion changed; the neutral run is its run 146583439684 of pi-shared / pi-shared with only its conclusion changed, from success to neutral. No public head holds two Apps' runs of one name or a neutral run (the search the pull request records). The success is 175d7a859059de58dca3d18822fd5e9d42adcdbf's legion/tester status as captured, and the pending status 72bdb00e47895aee76f61839a701b33db54be9a6's scratch-proof-gate status with only its context changed to legion/tester (the same captures, github/<sha>/statuses.json). Each step's checkRuns go through the listener's GitHub webhook as check_run deliveries, its statuses and read through Dispatch's writer (a read lists every run of the head), and settledBy says whose summary loop settled it: settlement is the payload of the settled checks envelope it published, which TestTheListenerSettlesCheckRunsAsTheSharedFixtureSays (packages/envoy/internal/cistore) writes from the fold's own output with -update, and the settlement of the build before is that loop's settlement of the record as this build wrote it (cistore.BuildBeforesSettlement).",
+  "head": {
+    "owner": "cybermonklabs",
+    "repo": "legion",
+    "number": "7739",
+    "sha": "b3931ac9dde17d67298c99aeb35d1470a8ec04cf"
+  },
+  "steps": [
+    {
+      "about": "App A's run fails at id 100, beside the neutral run, and legion/tester's success",
+      "checkRuns": [
+        {
+          "id": 100,
+          "name": "dispatch-ui / dispatch-ui",
+          "status": "completed",
+          "conclusion": "failure",
+          "started_at": "2026-12-07T11:09:11Z",
+          "completed_at": "2026-12-07T11:13:06Z",
+          "html_url": "https://github.com/cybermonklabs/legion/actions/runs/47800908302/job/100",
+          "head_sha": "b3931ac9dde17d67298c99aeb35d1470a8ec04cf",
+          "check_suite": {
+            "id": 129229559860
+          },
+          "app": {
+            "id": 15368,
+            "slug": "github-actions"
+          }
+        },
+        {
+          "id": 146583439684,
+          "name": "pi-shared / pi-shared",
+          "status": "completed",
+          "conclusion": "neutral",
+          "started_at": "2026-12-07T11:08:53Z",
+          "completed_at": "2026-12-07T11:09:48Z",
+          "html_url": "https://github.com/cybermonklabs/legion/actions/runs/47800908302/job/146583439684",
+          "head_sha": "b3931ac9dde17d67298c99aeb35d1470a8ec04cf",
+          "check_suite": {
+            "id": 129229559860
+          },
+          "app": {
+            "id": 15368,
+            "slug": "github-actions"
+          }
+        }
+      ],
+      "statuses": [
+        {
+          "id": 54068830613,
+          "state": "success",
+          "description": "LEGION-54 #1019 PASS: 3 docs files only; 1.20.1 = tag parent b3f5870a; one history 1.18.2; acceptance 7 first-try gh+push; CI green",
+          "target_url": "https://github.com/sjawhar/legion/pull/1019#issuecomment-5652735817",
+          "context": "legion/tester",
+          "created_at": "2026-09-13T10:34:11Z",
+          "creator": {
+            "login": "trajectory-s-legion-implementer[bot]",
+            "id": 271566630
+          }
+        }
+      ],
+      "settledBy": "listener",
+      "settlement": {
+        "kind": "checks",
+        "repo": "cybermonklabs/legion",
+        "number": "7739",
+        "sha": "b3931ac9dde17d67298c99aeb35d1470a8ec04cf",
+        "check_runs": [
+          {
+            "name": "dispatch-ui / dispatch-ui",
+            "id": 100,
+            "conclusion": "failure"
+          },
+          {
+            "name": "pi-shared / pi-shared",
+            "id": 146583439684,
+            "conclusion": "neutral"
+          }
+        ],
+        "generation": 2,
+        "snapshot": "93a735be8fc441ca515d88fd0874c0b0b7dffe4d53d46b7494776db992213f59",
+        "failed": {
+          "count": 1,
+          "checks": ["dispatch-ui / dispatch-ui"]
+        },
+        "running": {
+          "count": 0,
+          "checks": []
+        },
+        "passed": {
+          "count": 0,
+          "checks": []
+        },
+        "queued": {
+          "count": 0,
+          "checks": []
+        },
+        "cancelled": {
+          "count": 0,
+          "checks": []
+        },
+        "skipped": {
+          "count": 1,
+          "checks": ["pi-shared / pi-shared"]
+        },
+        "failing_checks": [
+          {
+            "name": "dispatch-ui / dispatch-ui",
+            "url": "https://github.com/cybermonklabs/legion/actions/runs/47800908302/job/100"
+          }
+        ],
+        "statuses": [
+          {
+            "context": "legion/tester",
+            "state": "success",
+            "created_at": "2026-09-13T10:34:11Z"
+          }
+        ],
+        "all_statuses": [
+          {
+            "context": "legion/tester",
+            "state": "success",
+            "created_at": "2026-09-13T10:34:11Z",
+            "target_url": "https://github.com/sjawhar/legion/pull/1019#issuecomment-5652735817",
+            "description": "LEGION-54 #1019 PASS: 3 docs files only; 1.20.1 = tag parent b3f5870a; one history 1.18.2; acceptance 7 first-try gh+push; CI green",
+            "creator_login": "trajectory-s-legion-implementer[bot]",
+            "creator_id": 271566630
+          }
+        ]
+      }
+    },
+    {
+      "about": "App B's run passes at id 200, and the build before settles the head under its own groups",
+      "checkRuns": [
+        {
+          "id": 200,
+          "name": "dispatch-ui / dispatch-ui",
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-07T11:09:11Z",
+          "completed_at": "2026-12-07T11:13:06Z",
+          "html_url": "https://github.com/cybermonklabs/legion/actions/runs/47800908302/job/200",
+          "head_sha": "b3931ac9dde17d67298c99aeb35d1470a8ec04cf",
+          "check_suite": {
+            "id": 129229559860
+          },
+          "app": {
+            "id": 57789,
+            "slug": "other-app"
+          }
+        }
+      ],
+      "settledBy": "build before",
+      "settlement": {
+        "kind": "checks",
+        "repo": "cybermonklabs/legion",
+        "number": "7739",
+        "sha": "b3931ac9dde17d67298c99aeb35d1470a8ec04cf",
+        "check_runs": [
+          {
+            "name": "dispatch-ui / dispatch-ui",
+            "id": 200,
+            "conclusion": "success"
+          },
+          {
+            "name": "pi-shared / pi-shared",
+            "id": 146583439684,
+            "conclusion": "neutral"
+          }
+        ],
+        "generation": 3,
+        "snapshot": "e51b2599a8f0c219e872fbba1b7f8383b2f7156c4ab828c7ecb4d2adb49af8c6",
+        "superseded_settlement": "true",
+        "failed": {
+          "count": 0,
+          "checks": []
+        },
+        "running": {
+          "count": 0,
+          "checks": []
+        },
+        "passed": {
+          "count": 2,
+          "checks": ["dispatch-ui / dispatch-ui", "pi-shared / pi-shared"]
+        },
+        "queued": {
+          "count": 0,
+          "checks": []
+        },
+        "cancelled": {
+          "count": 0,
+          "checks": []
+        },
+        "skipped": {
+          "count": 0,
+          "checks": []
+        },
+        "failing_checks": [],
+        "statuses": [
+          {
+            "context": "legion/tester",
+            "state": "success",
+            "created_at": "2026-09-13T10:34:11Z"
+          }
+        ]
+      }
+    },
+    {
+      "about": "Dispatch reads the head and writes the runs it lists, which changes nothing, and this build settles the same check-run ids at the next generation",
+      "read": [
+        {
+          "id": 100,
+          "name": "dispatch-ui / dispatch-ui",
+          "status": "completed",
+          "conclusion": "failure",
+          "started_at": "2026-12-07T11:09:11Z",
+          "completed_at": "2026-12-07T11:13:06Z",
+          "html_url": "https://github.com/cybermonklabs/legion/actions/runs/47800908302/job/100",
+          "head_sha": "b3931ac9dde17d67298c99aeb35d1470a8ec04cf",
+          "check_suite": {
+            "id": 129229559860
+          },
+          "app": {
+            "id": 15368,
+            "slug": "github-actions"
+          }
+        },
+        {
+          "id": 200,
+          "name": "dispatch-ui / dispatch-ui",
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-07T11:09:11Z",
+          "completed_at": "2026-12-07T11:13:06Z",
+          "html_url": "https://github.com/cybermonklabs/legion/actions/runs/47800908302/job/200",
+          "head_sha": "b3931ac9dde17d67298c99aeb35d1470a8ec04cf",
+          "check_suite": {
+            "id": 129229559860
+          },
+          "app": {
+            "id": 57789,
+            "slug": "other-app"
+          }
+        },
+        {
+          "id": 146583439684,
+          "name": "pi-shared / pi-shared",
+          "status": "completed",
+          "conclusion": "neutral",
+          "started_at": "2026-12-07T11:08:53Z",
+          "completed_at": "2026-12-07T11:09:48Z",
+          "html_url": "https://github.com/cybermonklabs/legion/actions/runs/47800908302/job/146583439684",
+          "head_sha": "b3931ac9dde17d67298c99aeb35d1470a8ec04cf",
+          "check_suite": {
+            "id": 129229559860
+          },
+          "app": {
+            "id": 15368,
+            "slug": "github-actions"
+          }
+        }
+      ],
+      "settledBy": "listener",
+      "settlement": {
+        "kind": "checks",
+        "repo": "cybermonklabs/legion",
+        "number": "7739",
+        "sha": "b3931ac9dde17d67298c99aeb35d1470a8ec04cf",
+        "check_runs": [
+          {
+            "name": "dispatch-ui / dispatch-ui",
+            "id": 200,
+            "conclusion": "success"
+          },
+          {
+            "name": "pi-shared / pi-shared",
+            "id": 146583439684,
+            "conclusion": "neutral"
+          }
+        ],
+        "generation": 4,
+        "snapshot": "b8f19d6ac6d8e129caa5b2c6435b5e8102bb77671076b9fc880282093b9f7d39",
+        "superseded_settlement": "true",
+        "failed": {
+          "count": 1,
+          "checks": ["dispatch-ui / dispatch-ui"]
+        },
+        "running": {
+          "count": 0,
+          "checks": []
+        },
+        "passed": {
+          "count": 0,
+          "checks": []
+        },
+        "queued": {
+          "count": 0,
+          "checks": []
+        },
+        "cancelled": {
+          "count": 0,
+          "checks": []
+        },
+        "skipped": {
+          "count": 1,
+          "checks": ["pi-shared / pi-shared"]
+        },
+        "failing_checks": [
+          {
+            "name": "dispatch-ui / dispatch-ui",
+            "url": "https://github.com/cybermonklabs/legion/actions/runs/47800908302/job/100"
+          }
+        ],
+        "statuses": [
+          {
+            "context": "legion/tester",
+            "state": "success",
+            "created_at": "2026-09-13T10:34:11Z"
+          }
+        ],
+        "all_statuses": [
+          {
+            "context": "legion/tester",
+            "state": "success",
+            "created_at": "2026-09-13T10:34:11Z",
+            "target_url": "https://github.com/sjawhar/legion/pull/1019#issuecomment-5652735817",
+            "description": "LEGION-54 #1019 PASS: 3 docs files only; 1.20.1 = tag parent b3f5870a; one history 1.18.2; acceptance 7 first-try gh+push; CI green",
+            "creator_login": "trajectory-s-legion-implementer[bot]",
+            "creator_id": 271566630
+          }
+        ]
+      }
+    },
+    {
+      "about": "App A's run passes at id 300",
+      "checkRuns": [
+        {
+          "id": 300,
+          "name": "dispatch-ui / dispatch-ui",
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-07T11:09:11Z",
+          "completed_at": "2026-12-07T11:13:06Z",
+          "html_url": "https://github.com/cybermonklabs/legion/actions/runs/47800908302/job/300",
+          "head_sha": "b3931ac9dde17d67298c99aeb35d1470a8ec04cf",
+          "check_suite": {
+            "id": 129229559860
+          },
+          "app": {
+            "id": 15368,
+            "slug": "github-actions"
+          }
+        }
+      ],
+      "settledBy": "listener",
+      "settlement": {
+        "kind": "checks",
+        "repo": "cybermonklabs/legion",
+        "number": "7739",
+        "sha": "b3931ac9dde17d67298c99aeb35d1470a8ec04cf",
+        "check_runs": [
+          {
+            "name": "dispatch-ui / dispatch-ui",
+            "id": 300,
+            "conclusion": "success"
+          },
+          {
+            "name": "pi-shared / pi-shared",
+            "id": 146583439684,
+            "conclusion": "neutral"
+          }
+        ],
+        "generation": 5,
+        "snapshot": "3ddfd19e61a82235eefa116a7c445118c6c9d2f590b878bae79d3ab4a913da6d",
+        "superseded_settlement": "true",
+        "failed": {
+          "count": 0,
+          "checks": []
+        },
+        "running": {
+          "count": 0,
+          "checks": []
+        },
+        "passed": {
+          "count": 1,
+          "checks": ["dispatch-ui / dispatch-ui"]
+        },
+        "queued": {
+          "count": 0,
+          "checks": []
+        },
+        "cancelled": {
+          "count": 0,
+          "checks": []
+        },
+        "skipped": {
+          "count": 1,
+          "checks": ["pi-shared / pi-shared"]
+        },
+        "failing_checks": [],
+        "statuses": [
+          {
+            "context": "legion/tester",
+            "state": "success",
+            "created_at": "2026-09-13T10:34:11Z"
+          }
+        ],
+        "all_statuses": [
+          {
+            "context": "legion/tester",
+            "state": "success",
+            "created_at": "2026-09-13T10:34:11Z",
+            "target_url": "https://github.com/sjawhar/legion/pull/1019#issuecomment-5652735817",
+            "description": "LEGION-54 #1019 PASS: 3 docs files only; 1.20.1 = tag parent b3f5870a; one history 1.18.2; acceptance 7 first-try gh+push; CI green",
+            "creator_login": "trajectory-s-legion-implementer[bot]",
+            "creator_id": 271566630
+          }
+        ]
+      }
+    },
+    {
+      "about": "App B's run fails at id 400",
+      "checkRuns": [
+        {
+          "id": 400,
+          "name": "dispatch-ui / dispatch-ui",
+          "status": "completed",
+          "conclusion": "failure",
+          "started_at": "2026-12-07T11:09:11Z",
+          "completed_at": "2026-12-07T11:13:06Z",
+          "html_url": "https://github.com/cybermonklabs/legion/actions/runs/47800908302/job/400",
+          "head_sha": "b3931ac9dde17d67298c99aeb35d1470a8ec04cf",
+          "check_suite": {
+            "id": 129229559860
+          },
+          "app": {
+            "id": 57789,
+            "slug": "other-app"
+          }
+        }
+      ],
+      "settledBy": "listener",
+      "settlement": {
+        "kind": "checks",
+        "repo": "cybermonklabs/legion",
+        "number": "7739",
+        "sha": "b3931ac9dde17d67298c99aeb35d1470a8ec04cf",
+        "check_runs": [
+          {
+            "name": "dispatch-ui / dispatch-ui",
+            "id": 400,
+            "conclusion": "failure"
+          },
+          {
+            "name": "pi-shared / pi-shared",
+            "id": 146583439684,
+            "conclusion": "neutral"
+          }
+        ],
+        "generation": 6,
+        "snapshot": "67adaf337fb498d197c29fcb16eae51c224481594881c5a5f5270b8428db67bd",
+        "superseded_settlement": "true",
+        "failed": {
+          "count": 1,
+          "checks": ["dispatch-ui / dispatch-ui"]
+        },
+        "running": {
+          "count": 0,
+          "checks": []
+        },
+        "passed": {
+          "count": 0,
+          "checks": []
+        },
+        "queued": {
+          "count": 0,
+          "checks": []
+        },
+        "cancelled": {
+          "count": 0,
+          "checks": []
+        },
+        "skipped": {
+          "count": 1,
+          "checks": ["pi-shared / pi-shared"]
+        },
+        "failing_checks": [
+          {
+            "name": "dispatch-ui / dispatch-ui",
+            "url": "https://github.com/cybermonklabs/legion/actions/runs/47800908302/job/400"
+          }
+        ],
+        "statuses": [
+          {
+            "context": "legion/tester",
+            "state": "success",
+            "created_at": "2026-09-13T10:34:11Z"
+          }
+        ],
+        "all_statuses": [
+          {
+            "context": "legion/tester",
+            "state": "success",
+            "created_at": "2026-09-13T10:34:11Z",
+            "target_url": "https://github.com/sjawhar/legion/pull/1019#issuecomment-5652735817",
+            "description": "LEGION-54 #1019 PASS: 3 docs files only; 1.20.1 = tag parent b3f5870a; one history 1.18.2; acceptance 7 first-try gh+push; CI green",
+            "creator_login": "trajectory-s-legion-implementer[bot]",
+            "creator_id": 271566630
+          }
+        ]
+      }
+    },
+    {
+      "about": "legion/tester's pending status, created after its success",
+      "statuses": [
+        {
+          "id": 57695548693,
+          "state": "pending",
+          "description": "held so the arm can be driven",
+          "target_url": null,
+          "context": "legion/tester",
+          "created_at": "2026-10-30T17:36:45Z",
+          "creator": {
+            "login": "legion-implementer[bot]",
+            "id": 343353655
+          }
+        }
+      ],
+      "settledBy": "listener",
+      "settlement": {
+        "kind": "checks",
+        "repo": "cybermonklabs/legion",
+        "number": "7739",
+        "sha": "b3931ac9dde17d67298c99aeb35d1470a8ec04cf",
+        "check_runs": [
+          {
+            "name": "dispatch-ui / dispatch-ui",
+            "id": 400,
+            "conclusion": "failure"
+          },
+          {
+            "name": "pi-shared / pi-shared",
+            "id": 146583439684,
+            "conclusion": "neutral"
+          }
+        ],
+        "generation": 7,
+        "snapshot": "052ede0f05699112adade3a572439532ad74138642f8528720f123141c3c5db5",
+        "superseded_settlement": "true",
+        "failed": {
+          "count": 1,
+          "checks": ["dispatch-ui / dispatch-ui"]
+        },
+        "running": {
+          "count": 0,
+          "checks": []
+        },
+        "passed": {
+          "count": 0,
+          "checks": []
+        },
+        "queued": {
+          "count": 0,
+          "checks": []
+        },
+        "cancelled": {
+          "count": 0,
+          "checks": []
+        },
+        "skipped": {
+          "count": 1,
+          "checks": ["pi-shared / pi-shared"]
+        },
+        "failing_checks": [
+          {
+            "name": "dispatch-ui / dispatch-ui",
+            "url": "https://github.com/cybermonklabs/legion/actions/runs/47800908302/job/400"
+          }
+        ],
+        "statuses": [
+          {
+            "context": "legion/tester",
+            "state": "success",
+            "created_at": "2026-09-13T10:34:11Z"
+          }
+        ],
+        "all_statuses": [
+          {
+            "context": "legion/tester",
+            "state": "pending",
+            "created_at": "2026-10-30T17:36:45Z",
+            "target_url": "",
+            "description": "held so the arm can be driven",
+            "creator_login": "legion-implementer[bot]",
+            "creator_id": 343353655
+          }
+        ]
+      }
+    }
+  ]
+}

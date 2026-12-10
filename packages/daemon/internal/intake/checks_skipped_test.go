@@ -2,6 +2,7 @@ package intake
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -304,5 +305,137 @@ func TestDecodeChecksReadsASettlementWithNoSkippedGroupOrConclusionWordAsToday(t
 				t.Fatalf("decoded %#v, reported %q; want %#v and nothing unread", got, decoded.Unread, want)
 			}
 		})
+	}
+}
+
+// sharedNameStep is one step's settlement of the shared fixture
+// packages/contracts/fixtures/checks-settlement/shared-name-apps.json, which Envoy's listener test
+// writes from its fold: whose summary loop published it (settledBy: listener, or the build before
+// the listener's) and its payload, each field as the listener wrote it.
+type sharedNameStep struct {
+	SettledBy  string                     `json:"settledBy"`
+	Settlement map[string]json.RawMessage `json:"settlement"`
+}
+
+// sharedNameSteps is every step of the shared-name fixture, in order.
+func sharedNameSteps(t *testing.T) []sharedNameStep {
+	t.Helper()
+	encoded, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "checks-settlement", "shared-name-apps.json"))
+	if err != nil {
+		t.Fatalf("read the shared fixture: %v", err)
+	}
+	var fixture struct {
+		Steps []sharedNameStep `json:"steps"`
+	}
+	if err := json.Unmarshal(encoded, &fixture); err != nil {
+		t.Fatalf("decode the shared fixture: %v", err)
+	}
+	if len(fixture.Steps) == 0 {
+		t.Fatal("the shared fixture holds no step")
+	}
+	return fixture.Steps
+}
+
+// sharedNamePayload is step's settlement as the consumer decodes it, every field as the listener
+// wrote it but the head, which is this file's (statusesSubject, statusesHead).
+func sharedNamePayload(step sharedNameStep) map[string]any {
+	payload := make(map[string]any, len(step.Settlement))
+	for field, value := range step.Settlement {
+		payload[field] = value
+	}
+	payload["repo"], payload["number"], payload["sha"] = "sjawhar/legion", "42", statusesHead
+	return payload
+}
+
+// The daemon reads each settlement of the shared-name fixture, two Apps' runs of one name, a neutral
+// run and a pending status newer than a success, settled step by step: every run of check_runs with
+// its id and its word, each run the skipped group names skipped (record.RunSkipped), the neutral one
+// among them where the listener grouped it skipped and none where the build before grouped it
+// passed, the failed and cancelled names, the terminal statuses with their created_at, nothing
+// unread and StatusesUnread false, while all_statuses, which the daemon does not read, names a
+// pending status. The settlement the listener publishes after the build before's carries the same
+// runs at a higher generation. A settlement that names one check twice is refused, naming it.
+func TestDecodeChecksReadsTheSharedNameSettlements(t *testing.T) {
+	t.Parallel()
+	steps := sharedNameSteps(t)
+	var previous *PullRequestChecks
+	sawPending, sawBuildBefore := false, false
+	for i, step := range steps {
+		decoded := decodeSettlement(t, sharedNamePayload(step))
+		checks := settledChecks(t, decoded)
+		var want struct {
+			CheckRuns []struct {
+				Name       string `json:"name"`
+				ID         int64  `json:"id"`
+				Conclusion string `json:"conclusion"`
+			} `json:"check_runs"`
+			Generation  int64                     `json:"generation"`
+			Snapshot    string                    `json:"snapshot"`
+			Failed      struct{ Checks []string } `json:"failed"`
+			Cancelled   struct{ Checks []string } `json:"cancelled"`
+			Skipped     struct{ Checks []string } `json:"skipped"`
+			Statuses    []record.CommitStatus     `json:"statuses"`
+			AllStatuses []struct {
+				State string `json:"state"`
+			} `json:"all_statuses"`
+		}
+		encoded, err := json.Marshal(step.Settlement)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(encoded, &want); err != nil {
+			t.Fatalf("step %d: decode the fixture's settlement: %v", i, err)
+		}
+		runs := make([]record.AttemptRun, 0, len(want.CheckRuns))
+		for _, run := range want.CheckRuns {
+			wanted := record.AttemptRun{Name: run.Name, ID: run.ID, GitHubConclusion: run.Conclusion}
+			if slices.Contains(want.Skipped.Checks, run.Name) {
+				wanted.Conclusion = record.RunSkipped
+			}
+			runs = append(runs, wanted)
+		}
+		if !reflect.DeepEqual(checks.CheckRuns, byName(runs)) || !slices.Equal(checks.Failing, want.Failed.Checks) || !slices.Equal(checks.Cancelled, want.Cancelled.Checks) ||
+			checks.Generation != want.Generation || checks.Snapshot != want.Snapshot || !reflect.DeepEqual(checks.Statuses, want.Statuses) ||
+			checks.StatusesUnread || len(decoded.Unread) != 0 {
+			t.Fatalf("step %d (%s): decoded %+v, reported %q; want runs %+v, failing %v, cancelled %v, generation %d, snapshot %s, statuses %+v, nothing unread",
+				i, step.SettledBy, checks, decoded.Unread, byName(runs), want.Failed.Checks, want.Cancelled.Checks, want.Generation, want.Snapshot, want.Statuses)
+		}
+		neutral := runNamed(t, checks.CheckRuns, "pi-shared / pi-shared")
+		if wantNeutral := map[string]record.RunConclusion{"listener": record.RunSkipped, "build before": ""}[step.SettledBy]; neutral.Conclusion != wantNeutral || neutral.GitHubConclusion != "neutral" {
+			t.Fatalf("step %d (%s): the neutral run decoded to %+v, want the conclusion %q and its word", i, step.SettledBy, neutral, wantNeutral)
+		}
+		for _, status := range want.AllStatuses {
+			sawPending = sawPending || status.State == "pending"
+		}
+		if previous != nil && sawBuildBefore && step.SettledBy == "listener" && steps[i-1].SettledBy == "build before" {
+			ids := func(runs []record.AttemptRun) map[string]int64 {
+				named := map[string]int64{}
+				for _, run := range runs {
+					named[run.Name] = run.ID
+				}
+				return named
+			}
+			if !reflect.DeepEqual(ids(checks.CheckRuns), ids(previous.CheckRuns)) || checks.Generation <= previous.Generation {
+				t.Fatalf("step %d: the listener's settlement after the build before's has runs %+v at generation %d, want %+v at a higher one than %d",
+					i, checks.CheckRuns, checks.Generation, previous.CheckRuns, previous.Generation)
+			}
+		}
+		sawBuildBefore = sawBuildBefore || step.SettledBy == "build before"
+		previous = &checks
+	}
+	if !sawPending || !sawBuildBefore {
+		t.Fatalf("the shared fixture holds a pending status in all_statuses %t and a settlement of the build before %t, want both", sawPending, sawBuildBefore)
+	}
+
+	payload := sharedNamePayload(steps[0])
+	var entries []map[string]any
+	if err := json.Unmarshal(steps[0].Settlement["check_runs"], &entries); err != nil {
+		t.Fatal(err)
+	}
+	twice := append(slices.Clone(entries), entries[0])
+	payload["check_runs"] = twice
+	decoded := decodeSettlement(t, payload)
+	if want := fmt.Sprintf("check_runs names %q twice", entries[0]["name"]); decoded.Fact != nil || decoded.Refused == nil || decoded.Refused.reason != want {
+		t.Fatalf("a settlement naming %s twice decoded %#v, refused %+v; want it refused: %s", entries[0]["name"], decoded.Fact, decoded.Refused, want)
 	}
 }

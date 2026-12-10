@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  Dispatch answers the CI evidence contract's read request of a head, the key
+  `ci.ask.<owner>.<repository>.<head SHA>` of `envoy_ci_state`, which the listener's fold writes
+  while a head's evidence record owes a whole read and any other reader writes through `kvask.Ask`,
+  for a head of any age, open, closed or merged, or one GitHub alone knows: nothing its rows say
+  gates the read. Its verify loop lists those requests once a minute beside the read requests,
+  reads the head from GitHub whole and the state of its newest pull request, writes them as one
+  read answer of the head's evidence record, and logs `ci read answered` with `state`,
+  `record_seq`, `complete` and, where the answer is not complete, `cause`. A read now lists a head's
+  statuses from `GET /repos/{owner}/{repo}/commits/{sha}/statuses`, every status in any state with
+  its creator, and, where the App's token holds Actions, the head's workflow runs, whose events it
+  gives each run's suite. A read answer whose statuses list or workflow runs a read did not list is
+  not complete, and its cause names each list and why.
+time: 2026-12-11T18:18:28Z
+custom:
+    Issue: pr8560

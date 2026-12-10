@@ -309,7 +309,7 @@ func TestThisBuildKeepsTheFourRecordFields(t *testing.T) {
 					t.Fatalf("newer status: changed %v, %v", changed, err)
 				}
 			case "a listener claim refresh":
-				if refreshed, err := s.refreshClaim(verifyRecordKey, before.Generation, before.Hash()); err != nil || !refreshed {
+				if _, refreshed, err := s.refreshClaim(verifyRecordKey, *before.Claim); err != nil || !refreshed {
 					t.Fatalf("refresh the claim: %v, %v", refreshed, err)
 				}
 			}

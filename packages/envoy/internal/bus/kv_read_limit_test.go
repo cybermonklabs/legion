@@ -502,3 +502,54 @@ func TestTheStepsOfOneStartShareOneRunOfReads(t *testing.T) {
 		t.Fatal("two reads of one context's run of reads found two runs")
 	}
 }
+
+// A leader read whose first request is lost is answered by a later send, without spending the
+// caller's whole budget. The relay drops the actual STREAM.MSG.GET on a real server; the read
+// limit runs on the fake, which the row moves only after that send has reached the relay.
+func TestAnUnansweredLeaderReadIsSentAgainWithinTheCallersBudget(t *testing.T) {
+	t.Parallel()
+	const bucket = "envoy_leader_read_again"
+	stream := "KV_" + bucket
+	subject := "$JS.API.STREAM.MSG.GET." + stream
+	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), subject)
+	_, js := setUpJetStream(t, relay.URL())
+	kv, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	if err != nil {
+		t.Fatalf("create the bucket: %v", err)
+	}
+	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
+	revision, err := kv.Put("key", []byte("value"))
+	if err != nil {
+		t.Fatalf("write the value the leader reads: %v", err)
+	}
+	start := time.Now()
+	fake := clocktest.New(start)
+	ctx, cancel := fake.WithTimeout(testwait.Context(t), 4*time.Second)
+	defer cancel()
+	ctx = startReads(ctx, fake)
+	logs := captureLogs()
+	relay.Arm(1)
+	read := runCall(func() (*nats.RawStreamMsg, error) {
+		return ReadAgain(ctx, logs.logger, subject, func() (*nats.RawStreamMsg, error) {
+			return js.GetLastMsg(stream, "$KV."+bucket+".key", nats.Context(ctx))
+		})
+	})
+	awaitSent(t, relay, 1, "the leader read the relay leaves unanswered")
+	endsOnlyAt(t, fake, start.Add(firstReadLimit), "the lost leader read's limit", read.done)
+	msg, err := read.await(t, "the leader read to answer after its lost send's limit")
+	if err != nil {
+		t.Fatalf("the leader read answered %v, want the later send's value", err)
+	}
+	if msg.Sequence != revision || string(msg.Data) != "value" {
+		t.Fatalf("the leader read answered revision %d, value %q; want %d, value", msg.Sequence, msg.Data, revision)
+	}
+	if ctx.Err() != nil || fake.Now() != start.Add(firstReadLimit) {
+		t.Fatalf("the leader read exhausted its caller's budget: now %s, error %v", fake.Now(), ctx.Err())
+	}
+	if sends := relay.Sent(); sends != 2 {
+		t.Fatalf("the leader read sent %d requests, want the lost send and its answered replacement", sends)
+	}
+	if records := logs.recordsWithMsg(t, "envoy nats stream request unanswered; sending it again"); len(records) != 1 {
+		t.Fatalf("the lost leader read logged %d further sends, want one", len(records))
+	}
+}

@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -29,7 +31,11 @@ const maxPages = 100
 // beside (Pass). VerifyRequests,
 // MarkVerified and DoneVerifying are the verify loop's answer to a listener holding a settlement
 // until a GitHub read, and ReadRequests and DoneReading its answer to a listener holding a head on
-// a run whose end may be lost or a workflow run waiting for approval (Reconciler.Verify).
+// a run whose end may be lost or a workflow run waiting for approval (Reconciler.Verify). Asks,
+// EvidenceSeq, RecordAnswer, RecordPartialAnswer, RecordUnreadable and DoneAsking are its answer
+// to a read request of the contract, for a head of any age (Reconciler.ask): the head's evidence
+// record is written by the read answer alone, at the boundary EvidenceSeq read before the read of
+// GitHub began.
 type Writer interface {
 	RecordRuns(context.Context, []contracts.CIObservation) (bool, error)
 	RecordSuite(context.Context, contracts.CIObservation) (bool, error)
@@ -42,6 +48,12 @@ type Writer interface {
 	DoneVerifying(context.Context, contracts.CIHead, uint64) error
 	ReadRequests(context.Context) ([]contracts.CIReadRequest, error)
 	DoneReading(context.Context, contracts.CIHead, uint64) error
+	Asks(context.Context) ([]askedRead, error)
+	EvidenceSeq(context.Context, cievidence.Head) (uint64, error)
+	RecordAnswer(context.Context, cievidence.ReadAnswer) (uint64, bool, error)
+	RecordPartialAnswer(context.Context, cievidence.ReadAnswer, string) (uint64, error)
+	RecordUnreadable(context.Context, cievidence.Head, uint64, string) (uint64, error)
+	DoneAsking(context.Context, cievidence.Head, uint64) error
 }
 
 // headRecord and bucketMarks are what the Writer's ReadHead and ReadMarks answer (cistore's
@@ -53,22 +65,28 @@ type (
 	bucketMarks = cistore.Marks
 )
 
+// askedRead is a read request of the contract (cievidence.ReadRequest, at cievidence.AskKey) as the
+// CI store lists it, with the revision it holds it at, which its answer deletes it at
+// (Writer.DoneAsking).
+type askedRead = cistore.AskedRead
+
 // object is one GitHub check run, check suite or commit status as its listing answers it, the
 // shape contracts.GithubCIObservation or contracts.GithubStatusObservation maps.
 type object = map[string]any
 
 // pullHead is one pull request's head, as a read takes it: the installation token and the shared
 // scope its reads are budgeted under, the owner and name GitHub itself gives the repository, and
-// the pull request's number and head commit. statuses says the read takes the head's commit
-// statuses, which it does where the token holds Commit statuses.
+// the pull request's number and head commit. reads is what the token holds of the two reads a
+// whole read is gated on: the read takes the head's commit statuses where it holds Commit
+// statuses, and its workflow runs where it holds Actions.
 type pullHead struct {
-	token    string
-	scope    string
-	owner    string
-	repo     string
-	number   string
-	sha      string
-	statuses bool
+	token  string
+	scope  string
+	owner  string
+	repo   string
+	number string
+	sha    string
+	reads  githubapp.TokenReads
 }
 
 // key is what the verify loop remembers a head's failures under. It is the head's own identity,
@@ -109,17 +127,42 @@ func readList(ctx context.Context, r *Reconciler, c *counts, read func(ctx conte
 }
 
 // headAnswer is what GitHub answered for one head read whole: its check runs and check suites,
-// and its commit statuses where the read took them and GitHub answered them.
+// its commit statuses where the read took them and GitHub answered them, and its workflow runs
+// where the read took them and GitHub answered them, which give each run's suite its event
+// (suiteEvents). statusesUnread and workflowRunsUnread are why the answer holds no statuses list
+// and no workflow runs, "" where the read listed them: the token holding no Commit statuses or no
+// Actions, or the listing's failure.
 type headAnswer struct {
-	runs, suites, statuses []object
+	runs, suites, statuses, workflowRuns []object
+	statusesUnread, workflowRunsUnread   string
+}
+
+// unread names, with why, each of the statuses list and the workflow runs the answer holds none
+// of, "" where it holds both: such a read is not whole, so the contract's read answer of it is not
+// complete (Reconciler.ask).
+func (a headAnswer) unread() string {
+	var unread []string
+	if a.statusesUnread != "" {
+		unread = append(unread, "the head's statuses list was not read: "+a.statusesUnread)
+	}
+	if a.workflowRunsUnread != "" {
+		unread = append(unread, "the head's workflow runs were not read: "+a.workflowRunsUnread)
+	}
+	return strings.Join(unread, "; ")
 }
 
 // readWhole reads head from GitHub whole -- every page of its check runs and its check suites,
-// and of its commit statuses where its token holds Commit statuses -- and answers what GitHub
-// said. A failure of the check listings is the read's; a status listing GitHub refuses costs the
-// head its statuses alone, named at WARN (statusesUnread), since a commit status takes no part in
-// whether a head is ready to settle. A rate limit or the caller's end is answered as the failure
-// it is, for the caller to read (stopAt, ctx.Err).
+// of its commit statuses where its token holds Commit statuses (the statuses list, every status of
+// each context, githubapp.Client.CommitStatuses) and of its workflow runs where its token holds
+// Actions (githubapp.Client.CommitWorkflowRuns) -- and answers what GitHub said. GitHub refuses
+// either list to a token without its permission at every read, so the read asks for neither
+// there, and a head read without Actions has no event on its runs. A failure of the check listings
+// is the read's; a status listing GitHub refuses costs the head its statuses alone, named at WARN
+// (Reconciler.statusesUnread), since a commit status takes no part in whether a head is ready to
+// settle, and a workflow-run listing that fails costs its runs their suites' events alone, named
+// at WARN, since an event is no part of a run's result. The answer keeps why it holds no statuses
+// list or no workflow runs (headAnswer.unread). A rate limit or the caller's end is answered as the
+// failure it is, for the caller to read (stopAt, ctx.Err).
 func (r *Reconciler) readWhole(ctx context.Context, head pullHead, c *counts) (headAnswer, error) {
 	var answer headAnswer
 	var err error
@@ -135,20 +178,49 @@ func (r *Reconciler) readWhole(ctx context.Context, head pullHead, c *counts) (h
 	if err != nil {
 		return headAnswer{}, err
 	}
-	if !head.statuses {
+	if head.reads.Statuses {
+		answer.statuses, err = readList(ctx, r, c, func(ctx context.Context, page int) (githubapp.ObjectPage, error) {
+			return r.GitHub.CommitStatuses(ctx, head.token, head.owner, head.repo, head.sha, page, "")
+		})
+		if err != nil {
+			if r.stopAt(err, head.scope) != nil || ctx.Err() != nil {
+				return headAnswer{}, err
+			}
+			r.statusesUnread(ctx, head, err)
+			answer.statuses, answer.statusesUnread = nil, err.Error()
+		}
+	} else {
+		answer.statusesUnread = "the App holds no Commit statuses read on " + head.repository()
+	}
+	if !head.reads.Actions {
+		answer.workflowRunsUnread = "the App holds no Actions read on " + head.repository()
 		return answer, nil
 	}
-	answer.statuses, err = readList(ctx, r, c, func(ctx context.Context, page int) (githubapp.ObjectPage, error) {
-		return r.GitHub.CommitStatuses(ctx, head.token, head.owner, head.repo, head.sha, page, "")
+	answer.workflowRuns, err = readList(ctx, r, c, func(ctx context.Context, page int) (githubapp.ObjectPage, error) {
+		return r.GitHub.CommitWorkflowRuns(ctx, head.token, head.owner, head.repo, head.sha, page, "")
 	})
 	if err != nil {
 		if r.stopAt(err, head.scope) != nil || ctx.Err() != nil {
 			return headAnswer{}, err
 		}
-		r.statusesUnread(ctx, head, err)
-		answer.statuses = nil
+		r.Logger.Warn("ci reconcile read no workflow run of a head",
+			"repository", head.repository(), "pr", head.number, "sha", head.sha, "error", err)
+		answer.workflowRuns, answer.workflowRunsUnread = nil, err.Error()
 	}
 	return answer, nil
+}
+
+// suiteEvents is the event of each check suite a workflow run of the answer names, by the suite's
+// id as contracts.CIObservation.CheckSuiteID spells it, as a workflow_run delivery gives it
+// (contracts.GithubWorkflowRunSuiteEvent).
+func (a headAnswer) suiteEvents() map[string]string {
+	events := make(map[string]string, len(a.workflowRuns))
+	for _, run := range a.workflowRuns {
+		if _, _, _, suite, event, _, ok := contracts.GithubWorkflowRunSuiteEvent(object{"workflow_run": run}); ok {
+			events[suite] = event
+		}
+	}
+	return events
 }
 
 // statusesUnread names at WARN a head whose commit statuses a read took none of, with cause, the
@@ -174,27 +246,55 @@ func (r *Reconciler) statusesUnread(ctx context.Context, head pullHead, cause er
 // after it would re-arm a record that lacks the runs GitHub holds, and the listener would settle
 // the head on what the record held before.
 func (r *Reconciler) record(ctx context.Context, writer Writer, head pullHead, answer headAnswer) (changedRecord, ok bool) {
-	changedRuns, runsOK := r.recordRuns(ctx, writer, head, answer.runs)
+	changedRuns, runsOK := r.recordRuns(ctx, writer, head, r.runObservations(head, answer))
 	if !runsOK {
 		return changedRuns, false
 	}
 	changedSuites, suitesOK := r.recordSuites(ctx, writer, head, answer.suites)
-	changedStatuses, statusesOK := r.recordStatuses(ctx, writer, head, answer.statuses)
+	changedStatuses, statusesOK := r.recordStatuses(ctx, writer, head, statusObservations(head, answer.statuses))
 	return changedRuns || changedSuites || changedStatuses, suitesOK && statusesOK
 }
 
-// recordStatuses writes each commit status GitHub answered whose state the record keeps. A pending
-// status maps to no observation (contracts.GithubStatusObservation) and is not recorded, so a
-// context that stays pending holds no head back. A status named legion-verdict is an
-// ordinary status, not a verdict check run. The store reports refused statuses as no
-// change and no error, so a write error here is one a later read can retry.
-func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pullHead, items []object) (changedRecord, ok bool) {
-	ok = true
-	for _, raw := range items {
-		observation, mapped := contracts.GithubStatusObservation(raw, head.owner, head.repo, head.number, head.sha)
-		if !mapped {
+// runObservations maps every check run GitHub answered for head (contracts.GithubCIObservation),
+// each with its suite's event where a workflow run of the answer names the suite (suiteEvents), and
+// leaves out the verdict checks the App rule refuses (recordVerdict).
+func (r *Reconciler) runObservations(head pullHead, answer headAnswer) []contracts.CIObservation {
+	events := answer.suiteEvents()
+	runs := make([]contracts.CIObservation, 0, len(answer.runs))
+	for _, raw := range answer.runs {
+		observation, mapped := contracts.GithubCIObservation("check_run", raw, head.owner, head.repo, head.number)
+		if !mapped || !r.recordVerdict(observation, head) {
 			continue
 		}
+		if event, ok := events[observation.CheckSuiteID]; ok {
+			observation.WorkflowEvent = event
+		}
+		runs = append(runs, observation)
+	}
+	return runs
+}
+
+// statusObservations maps every commit status GitHub answered for head
+// (contracts.GithubStatusObservation), in any state.
+func statusObservations(head pullHead, items []object) []contracts.StatusObservation {
+	statuses := make([]contracts.StatusObservation, 0, len(items))
+	for _, raw := range items {
+		if observation, mapped := contracts.GithubStatusObservation(raw, head.owner, head.repo, head.number, head.sha); mapped {
+			statuses = append(statuses, observation)
+		}
+	}
+	return statuses
+}
+
+// recordStatuses writes each commit status GitHub answered, in any state: the store keeps every
+// state in the head's evidence record, and a pull request's record keeps each context's newest
+// terminal status in its statuses (contracts.TerminalStatusState, the rule of statuses alone), so a
+// context that stays pending holds no head back. A status named legion-verdict is an ordinary
+// status, not a verdict check run. The store reports refused statuses as no change and no error,
+// so a write error here is one a later read can retry.
+func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pullHead, statuses []contracts.StatusObservation) (changedRecord, ok bool) {
+	ok = true
+	for _, observation := range statuses {
 		changed, err := writer.RecordStatus(ctx, observation)
 		if err != nil {
 			ok = false
@@ -225,15 +325,7 @@ func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pul
 // settle as a head greener, or further along, than GitHub holds it. A write past the record's
 // bound is refused whole, and cistore writes the record marked Overflowed, so the head never
 // settles (refused).
-func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHead, items []object) (changedRecord, ok bool) {
-	runs := make([]contracts.CIObservation, 0, len(items))
-	for _, raw := range items {
-		observation, mapped := contracts.GithubCIObservation("check_run", raw, head.owner, head.repo, head.number)
-		if !mapped || !r.recordVerdict(observation, head) {
-			continue
-		}
-		runs = append(runs, observation)
-	}
+func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHead, runs []contracts.CIObservation) (changedRecord, ok bool) {
 	if len(runs) == 0 {
 		return false, true
 	}
@@ -245,6 +337,15 @@ func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHea
 		return false, refused(err)
 	}
 	return changed, true
+}
+
+// readAnswer is what GitHub answered for head, read whole, as the contract's read answer of it
+// (cistore.ReadAnswerOf): every check run the App rule records (runObservations) and every commit
+// status in any state, with where the read stands, read. Its suites are no part of it: the record
+// a read answer writes keeps check runs and statuses alone.
+func (r *Reconciler) readAnswer(head pullHead, answer headAnswer, read cievidence.ReadPoint) cievidence.ReadAnswer {
+	return cistore.ReadAnswerOf(cievidence.Head{Owner: head.owner, Repo: head.repo, SHA: head.sha}, read,
+		r.runObservations(head, answer), statusObservations(head, answer.statuses))
 }
 
 // recordSuites writes completed suites whose App can hold a head. An unfinished suite already

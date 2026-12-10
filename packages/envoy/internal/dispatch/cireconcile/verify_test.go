@@ -569,7 +569,7 @@ func TestARefusedStatusListingCostsTheVerifyAnswerItsStatusesAlone(t *testing.T)
 
 	h.verifyPass()
 
-	if asked := h.github.sincePath(before, "/repos/"+gitHubRepository+"/commits/"+headSHA+"/status"); len(asked) == 0 {
+	if asked := h.github.sincePath(before, "/repos/"+gitHubRepository+"/commits/"+headSHA+"/statuses"); len(asked) == 0 {
 		t.Fatal("the verify read never asked GitHub for the head's statuses")
 	}
 	if settled := h.settlement(settlements, "after a verify read whose status listing GitHub refused"); settled.Passed.Count != 1 {
@@ -701,11 +701,12 @@ func (h *harness) readRequests() []contracts.CIReadRequest {
 // A read request is answered by a whole read of the head and deleted: the listener held the head
 // on a run whose completion webhook never came, the verify loop reads GitHub, writes the run ended
 // over the running one, and the head settles. The next pass line reports what the read requests
-// cost GitHub since the line before it (read_requests_read, read_request_requests), and the line
-// after that reports none.
+// cost GitHub since the line before it (read_requests_read, read_request_requests), its workflow
+// runs among them, as the App holds Actions, and the line after that reports none.
 func TestAReadRequestIsAnsweredByAWholeReadAndDeleted(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
+	h.grant("actions")
 	h.listHead()
 	h.pass()
 	settlements := h.subscribe()
@@ -728,8 +729,8 @@ func TestAReadRequestIsAnsweredByAWholeReadAndDeleted(t *testing.T) {
 	}
 	h.pass()
 	line := h.passLine()
-	if number(t, line, "read_requests_read") != 1 || number(t, line, "read_request_requests") != 2 {
-		t.Fatalf("the pass line is %v, want one read request read in two requests", line)
+	if number(t, line, "read_requests_read") != 1 || number(t, line, "read_request_requests") != 3 {
+		t.Fatalf("the pass line is %v, want one read request read in three requests (check runs, check suites, and workflow runs, as the App holds Actions)", line)
 	}
 	h.pass()
 	if line := h.passLine(); number(t, line, "read_requests_read") != 0 || number(t, line, "read_request_requests") != 0 {

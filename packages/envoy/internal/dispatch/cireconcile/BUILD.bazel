@@ -18,6 +18,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/cireconcile",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cistore",
@@ -47,6 +48,7 @@ go_test(
         "older_listener_test.go",
         "pass_test.go",
         "passes_test.go",
+        "read_answer_test.go",
         "replicas_test.go",
         "skips_test.go",
         "start_spellings_test.go",
@@ -57,11 +59,14 @@ go_test(
         "verify_watch_test.go",
         "waits_backoff_test.go",
     ],
+    data = glob(["testdata/**"]),
     embed = [":cireconcile"],
     # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
     # input of the test's action holds that server's state, so no pass of it is reused.
     tags = ["external"],  # keep
     deps = [
+        "//packages/envoy/cievidence",
+        "//packages/envoy/cievidence/kvask",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cistore",

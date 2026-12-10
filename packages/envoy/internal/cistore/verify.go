@@ -216,39 +216,51 @@ func (s *Store) requestHeld(key string) (bool, error) {
 	return err == nil, err
 }
 
-// refreshClaim moves the claim of generation and hash to now, so no replica reclaims a claim whose
-// holder is alive and still waiting for its answer (claimWindow). It answers false when the record
-// no longer carries that claim.
-func (s *Store) refreshClaim(key string, generation uint64, hash string) (bool, error) {
+// refreshClaim moves own, the claim its holder's wait stands for, to now, so no replica reclaims a
+// claim whose holder is alive and still waiting for its answer (claimWindow), and answers the
+// moment it wrote, which the holder's wait keeps as its claim's (verifyWait.claimedAt). A
+// publishing mark of the claim keeps counting, since it names no claimed_at. It answers false when
+// the record no longer carries own (sameClaim): one another listener took over since
+// (RenewSettlement) is of the same generation and snapshot, but not of the same claimed_at, and is
+// left as it is.
+func (s *Store) refreshClaim(key string, own SettlementClaim) (int64, bool, error) {
+	at := s.clock.Now().UnixMilli()
 	_, refreshed, err := s.casState(key, func(state *State) (bool, error) {
-		if state.Claim == nil || state.Claim.Generation != generation || state.Claim.Hash != hash || state.Generation != generation {
+		if state.Claim == nil || !sameClaim(*state.Claim, own) || state.Generation != own.Generation {
 			return false, nil
 		}
-		state.Claim.ClaimedAt = s.clock.Now().UnixMilli()
+		state.Claim.ClaimedAt = at
 		return true, nil
 	})
-	return refreshed, err
+	return at, refreshed, err
 }
 
-// stopVerify gives up, at now, the settlement episode of the claim of generation and hash: it lets
-// the claim go and marks the record with the snapshot given up (VerifyStopped), how many episodes of
-// that snapshot have been given up in a row (VerifyStops), and when its backoff runs out
-// (VerifyRetryAt, verifyBackoffAfter), so no replica claims the head again before then unless an
-// observation changes it (verifyStopped). Where the head's last observation is the store's TTL old
-// at now, the give-up is for good (VerifyRetryAt zero): restarts would keep writing a record no one
-// observes, which the bucket would otherwise have expired. It answers the record as written, and
-// false when the record no longer carries that claim.
-func (s *Store) stopVerify(key string, generation uint64, hash string, now int64) (State, bool, error) {
+// stopVerify gives up, at now, the settlement episode of own, the claim its holder's wait stands
+// for: it lets the claim go and marks the record with the snapshot given up (VerifyStopped), how
+// many episodes of that snapshot have been given up in a row (VerifyStops), and when its backoff
+// runs out (VerifyRetryAt, verifyBackoffAfter), so no replica claims the head again before then
+// unless an observation changes it (verifyStopped). Where the head's last observation is the
+// store's TTL old at now, the give-up is for good (VerifyRetryAt zero): restarts would keep
+// writing a record no one observes, which the bucket would otherwise have expired. A claim the
+// record marks publishing (State.publishingMarked) keeps its generation and the mark: that
+// generation's settlement may have left the listener, so the record's next claim takes the same
+// generation, and a re-arm moves it (rearm). Any other claim's give-up moves the generation, as
+// it always did. It answers the record as written, and false when the record no longer carries
+// own (sameClaim).
+func (s *Store) stopVerify(key string, own SettlementClaim, now int64) (State, bool, error) {
 	return s.casState(key, func(state *State) (bool, error) {
-		if state.Claim == nil || state.Claim.Generation != generation || state.Claim.Hash != hash || state.Generation != generation {
+		if state.Claim == nil || !sameClaim(*state.Claim, own) || state.Generation != own.Generation {
 			return false, nil
 		}
+		if !state.publishingMarked() {
+			clearPublishing(state)
+			bumpGeneration(state)
+		}
 		state.Claim = nil
-		bumpGeneration(state)
-		if state.VerifyStopped == hash {
+		if state.VerifyStopped == own.Hash {
 			state.VerifyStops++
 		} else {
-			state.VerifyStopped, state.VerifyStops = hash, 1
+			state.VerifyStopped, state.VerifyStops = own.Hash, 1
 		}
 		state.VerifyRetryAt = 0
 		if s.ttl <= 0 || now-state.LastEventAt < s.ttl.Milliseconds() {
@@ -345,21 +357,36 @@ func (w *Writer) DoneVerifying(ctx context.Context, head contracts.CIHead, revis
 }
 
 // verifyWait is a settlement the summary loop has claimed and asked Dispatch to verify: the claim's
-// generation and snapshot, which must still be the record's claim at the authorization point; the
-// revision of the claim's one request, which an answer must reach, zero until its write lands;
-// when its request write was made or last tried, or its last unanswered timeout check ran,
-// which the next timeout goes by; when the claim was taken, which says how long the head has
-// waited; how many verifyTimeouts the request has gone unanswered (verifyTimeoutsPerError); and,
-// after an authorization read or a publication that failed, when it looks again
-// (authorizationRetry), zero otherwise.
+// generation and snapshot, its id where the record holds one (claimID), and the moment it was
+// claimed or last refreshed (claimedAt), which must still be the record's claim at the
+// authorization point -- a claim another listener took over at the same generation and snapshot
+// (RenewSettlement) has a claimed_at of its own, and an answer to this wait's request authorizes
+// nothing under it; the revision of the claim's one request, which an answer must reach, zero
+// until its write lands; when its request write was made or last tried, or its last unanswered
+// timeout check ran, which the next timeout goes by; when the claim was taken, which says how long
+// the head has waited; how many verifyTimeouts the request has gone unanswered
+// (verifyTimeoutsPerError); and, after an authorization read or a publication that failed, when it
+// looks again (authorizationRetry), zero otherwise.
 type verifyWait struct {
 	generation uint64
 	hash       string
+	claimID    string
+	claimedAt  int64
 	requested  uint64
 	askedAt    int64
 	since      int64
 	timeouts   int
 	retryAt    int64
+}
+
+// waitFor is the wait of own, a claim this loop took, asked at now.
+func waitFor(own SettlementClaim, now int64) verifyWait {
+	return verifyWait{generation: own.Generation, hash: own.Hash, claimID: own.ID, claimedAt: own.ClaimedAt, since: now}
+}
+
+// claim is the claim w stands for, as its holder knows it (sameClaim).
+func (w verifyWait) claim() SettlementClaim {
+	return SettlementClaim{ID: w.claimID, Generation: w.generation, Hash: w.hash, ClaimedAt: w.claimedAt}
 }
 
 // due reports whether the summary loop has to look at the wait at now with nothing changed: its
@@ -386,8 +413,7 @@ func claimHeldFor(r cachedRecord, wait verifyWait) bool {
 	return !r.SettledEmitted &&
 		r.Generation == wait.generation &&
 		r.Claim != nil &&
-		r.Claim.Generation == wait.generation &&
-		r.Claim.Hash == wait.hash &&
+		sameClaim(*r.Claim, wait.claim()) &&
 		r.Hash() == wait.hash
 }
 
@@ -486,26 +512,28 @@ func (z *summarizer) checkVerify(pub Publisher, logger *logging.Logger, key stri
 	if wait.timeouts%verifyTimeoutsPerError == 0 {
 		logger.Error("checks verify still unanswered; the listener keeps the head's claim until Dispatch answers", fields...)
 	}
-	refreshed, err := z.store.refreshClaim(key, wait.generation, wait.hash)
+	claimedAt, refreshed, err := z.store.refreshClaim(key, wait.claim())
 	if err != nil {
 		logger.Warn("checks verify claim not refreshed", slog.String("sha", st.SHA), slog.String("error", err.Error()))
 	} else if !refreshed {
 		z.dropWait(key, wait)
 		return
+	} else {
+		wait.claimedAt = claimedAt
 	}
 	wait.askedAt = now
 	z.keepWait(key, wait)
 }
 
 // authorize publishes the settlement of wait's claim at now (publish): the record as the stream
-// leader holds it, read once, and only while it carries the claim waited on, its generation and
-// hash, and an answer at or past the claim's request (ClaimStillHeld). It answers whether that
-// ended the look at the wait: a publication made, or one that failed and let the claim go or
-// marked the record overflowed, drops the wait (dropWait), and a read of the record that failed
-// keeps it, due again after authorizationRetry with its claim held. It answers false when the
+// leader holds it, read once, and only while it carries the claim waited on, its id, generation,
+// hash and claimed_at, and an answer at or past the claim's request (ClaimStillHeld). It answers
+// whether that ended the look at the wait: a publication made, or one that failed and let the claim
+// go or marked the record overflowed, drops the wait (dropWait), and a read of the record that
+// failed keeps it, due again after authorizationRetry with its claim held. It answers false when the
 // authorization point refused the settlement, and leaves the wait to its caller.
 func (z *summarizer) authorize(pub Publisher, logger *logging.Logger, key, sha string, wait verifyWait, now int64) bool {
-	switch z.publish(pub, logger, key, sha, wait.generation, wait.hash, wait.requested, now) {
+	switch z.publish(pub, logger, key, sha, wait.claim(), wait.requested, now) {
 	case publishEnded:
 		z.dropWait(key, wait)
 	case publishUnread:
@@ -523,10 +551,11 @@ func (z *summarizer) authorize(pub Publisher, logger *logging.Logger, key, sha s
 // naming the head, why, how long it waited, how many episodes of the snapshot are given up in a
 // row and when the next one asks. The head is claimed again once the backoff runs out, or at once
 // when a new observation of it changes the record; a give-up at the TTL waits for that
-// observation. A mark that did not land is tried again after authorizationRetry, with the claim
-// held.
+// observation. A claim the record marks publishing keeps its generation and mark through the
+// give-up, so that next claim takes the same generation. A mark that did not land is tried again
+// after authorizationRetry, with the claim held.
 func (z *summarizer) giveUp(logger *logging.Logger, key string, st cachedRecord, wait verifyWait, now int64, reason string) {
-	stopped, marked, err := z.store.stopVerify(key, wait.generation, wait.hash, now)
+	stopped, marked, err := z.store.stopVerify(key, wait.claim(), now)
 	if err != nil {
 		logger.Warn("checks verify give-up not written", slog.String("sha", st.SHA), slog.String("error", err.Error()))
 		wait.retryAt = now + authorizationRetry.Milliseconds()
