@@ -382,7 +382,7 @@ func AcknowledgeOperation(ctx context.Context, tx pgx.Tx, in AcknowledgementInpu
 	if err != nil {
 		return WorkOperationReceipt{}, err
 	}
-	works, err := lockWorks(ctx, tx, slices.Clone(held.WorkIDs), registrations)
+	works, err := lockWorks(ctx, tx, held.WorkIDs, registrations)
 	if err != nil {
 		return WorkOperationReceipt{}, err
 	}

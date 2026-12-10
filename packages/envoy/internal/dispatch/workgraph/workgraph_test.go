@@ -1169,6 +1169,14 @@ func TestASelectionEntryFilterReencodesOnlyTheMembersThatLoseAnEntry(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
+	compact := func(value string) string {
+		t.Helper()
+		var buffer bytes.Buffer
+		if err := json.Compact(&buffer, []byte(value)); err != nil {
+			t.Fatal(err)
+		}
+		return buffer.String()
+	}
 	// members is object's members by name, each compacted.
 	members := func(object string) map[string]string {
 		t.Helper()
@@ -1178,21 +1186,9 @@ func TestASelectionEntryFilterReencodesOnlyTheMembersThatLoseAnEntry(t *testing.
 		}
 		compacted := make(map[string]string, len(held))
 		for name, value := range held {
-			var buffer bytes.Buffer
-			if err := json.Compact(&buffer, value); err != nil {
-				t.Fatal(err)
-			}
-			compacted[name] = buffer.String()
+			compacted[name] = compact(string(value))
 		}
 		return compacted
-	}
-	compact := func(value string) string {
-		t.Helper()
-		var buffer bytes.Buffer
-		if err := json.Compact(&buffer, []byte(value)); err != nil {
-			t.Fatal(err)
-		}
-		return buffer.String()
 	}
 	storedIntent, filteredIntent := members(string(stored.Intent)), members(string(filtered.Intent))
 	wantDecision := members(storedIntent["decision"])

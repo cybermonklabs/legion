@@ -164,11 +164,22 @@ func (filter SelectionEntryFilter) Operation(operation WorkOperationReceipt) (Wo
 	if operation.Status != StatusCommitted {
 		return operation, nil
 	}
-	if operation.Receipt, _, err = visibleMember(operation.Receipt, "agreed_verification", filter.Check); err != nil {
+	var receipt map[string]json.RawMessage
+	if err := json.Unmarshal(operation.Receipt, &receipt); err != nil {
+		return WorkOperationReceipt{}, fmt.Errorf("decode a canonical selection's agreed_verification: %w", err)
+	}
+	checksChanged, err := filterMember(receipt, "agreed_verification", filter.Check)
+	if err != nil {
 		return WorkOperationReceipt{}, err
 	}
-	if operation.Receipt, _, err = visibleMember(operation.Receipt, "dispositions", filter.Disposition); err != nil {
+	dispositionsChanged, err := filterMember(receipt, "dispositions", filter.Disposition)
+	if err != nil {
 		return WorkOperationReceipt{}, err
+	}
+	if checksChanged || dispositionsChanged {
+		if operation.Receipt, err = json.Marshal(receipt); err != nil {
+			return WorkOperationReceipt{}, err
+		}
 	}
 	return operation, nil
 }
@@ -199,35 +210,46 @@ func visibleMember[T any](object json.RawMessage, name string, visible func(T) (
 	if err := json.Unmarshal(object, &members); err != nil {
 		return nil, false, fmt.Errorf("decode a canonical selection's %s: %w", name, err)
 	}
-	var entries []json.RawMessage
-	if held, ok := members[name]; ok {
-		if err := json.Unmarshal(held, &entries); err != nil {
-			return nil, false, fmt.Errorf("decode a canonical selection's %s: %w", name, err)
-		}
-	}
-	kept := make([]json.RawMessage, 0, len(entries))
-	for _, entry := range entries {
-		var value T
-		if err := json.Unmarshal(entry, &value); err != nil {
-			return nil, false, fmt.Errorf("decode a canonical selection's %s: %w", name, err)
-		}
-		shown, err := visible(value)
-		if err != nil {
-			return nil, false, err
-		}
-		if shown {
-			kept = append(kept, entry)
-		}
-	}
-	if len(kept) == len(entries) {
-		return object, false, nil
-	}
-	var err error
-	if members[name], err = json.Marshal(kept); err != nil {
+	changed, err := filterMember(members, name, visible)
+	if err != nil {
 		return nil, false, err
+	}
+	if !changed {
+		return object, false, nil
 	}
 	encoded, err := json.Marshal(members)
 	return encoded, true, err
+}
+
+// filterMember leaves in members[name] only the entries visible answers true for, keeping each
+// entry's stored bytes. It replaces that member only if an entry was left out and reports whether
+// it did so; an absent or null member stays as stored.
+func filterMember[T any](members map[string]json.RawMessage, name string, visible func(T) (bool, error)) (bool, error) {
+	var entries []json.RawMessage
+	if held, ok := members[name]; ok {
+		if err := json.Unmarshal(held, &entries); err != nil {
+			return false, fmt.Errorf("decode a canonical selection's %s: %w", name, err)
+		}
+	}
+	kept, err := visibleEntries(entries, func(entry json.RawMessage) (bool, error) {
+		var value T
+		if err := json.Unmarshal(entry, &value); err != nil {
+			return false, fmt.Errorf("decode a canonical selection's %s: %w", name, err)
+		}
+		return visible(value)
+	})
+	if err != nil {
+		return false, err
+	}
+	if len(kept) == len(entries) {
+		return false, nil
+	}
+	encoded, err := json.Marshal(kept)
+	if err != nil {
+		return false, err
+	}
+	members[name] = encoded
+	return true, nil
 }
 
 // ReadIssueWork reads a consistent snapshot in one statement, including works

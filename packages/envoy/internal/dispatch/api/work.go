@@ -188,9 +188,12 @@ func canonicalSelectionAccess(ctx context.Context, q queryer, viewer model.Viewe
 // read once however many entries the filter judges, and a disposition as dispositionVisible
 // judges it.
 func selectionEntryFilter(ctx context.Context, q queryer, viewer model.Viewer) workgraph.SelectionEntryFilter {
-	visible := make(map[string]bool)
+	var visible map[string]bool
 	return workgraph.SelectionEntryFilter{
 		Check: func(check workgraph.CanonicalAgreedCheck) (bool, error) {
+			if visible == nil {
+				visible = make(map[string]bool)
+			}
 			if shown, read := visible[check.Issue]; read {
 				return shown, nil
 			}

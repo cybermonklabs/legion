@@ -309,10 +309,10 @@ func checkReservationAvailable(held *WorkReservationRecord) error {
 }
 
 // checkReservation checks locked control state once, in this order: the exact revision, that only
-// an original task holds an execution reservation, and binding authority. A selection and a
-// standalone change both call it, the standalone change before it collects any consent, so a
-// stale request is a revision conflict through either, and a request on a work that cannot hold
-// its kind is refused at once, never stored pending.
+// an original task holds an execution reservation, and binding authority. A standalone change
+// calls it before it collects any consent, so a stale request, or one on a work that cannot hold
+// its kind, is refused at once and never stored pending. A selection calls it after its consent.
+// Through either, a stale reservation change is a revision conflict.
 func checkReservation(ctx context.Context, q store.Queryer, in ReservationInput, work WorkRecord) (*WorkBindingRecord, *WorkReservationRecord, error) {
 	held, err := latestReservation(ctx, q, in.WorkID, in.Kind)
 	if err != nil {

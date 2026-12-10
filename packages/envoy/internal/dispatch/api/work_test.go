@@ -38,12 +38,7 @@ func newCanonicalRig(t *testing.T, enabled bool) *canonicalRig {
 	t.Helper()
 	rig := &canonicalRig{brokerTokenRig: newBrokerTokenRigOn(t, testServerOptions{canonicalWorkflowsEnabled: enabled, documentClock: clocktest.Held()}), caller: newBrokerCaller(t)}
 	rig.source = createTestIssue(t, rig.handler, "ACME", "Original work")
-	makeIssue := func(title string) string {
-		response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "ACME", "title": title}, "alice")
-		canonicalStatus(t, response, http.StatusCreated)
-		return decodeBody[model.Issue](t, response).Key
-	}
-	rig.view, rig.composition, rig.destination = makeIssue("Contextual view"), makeIssue("Composition"), makeIssue("Destination")
+	rig.view, rig.composition, rig.destination = rig.makeIssue(t, "Contextual view"), rig.makeIssue(t, "Composition"), rig.makeIssue(t, "Destination")
 	rig.managerClaim, rig.destinationClaim, rig.workerClaim = "canonical-sub-owner-claim-a", "canonical-sub-owner-claim-b", "original-worker-claim"
 	for _, session := range []string{"legion-daemon:ACME", "manager-a", "manager-b", "worker", "unrelated"} {
 		token := liveNamedToken(rig.caller.jkt)
@@ -60,6 +55,13 @@ func newCanonicalRig(t *testing.T, enabled bool) *canonicalRig {
 	canonicalStatus(t, rig.send(t, "legion-daemon:ACME", http.MethodPut, "/api/v2/issues/"+rig.source+"/plans/"+uuid.NewString(), plan, ""), http.StatusOK)
 	rig.subject = canonicalWorkSource{Kind: "task", Issue: rig.source, Block: "build", Generation: 1}
 	return rig
+}
+
+func (rig *canonicalRig) makeIssue(t *testing.T, title string) string {
+	t.Helper()
+	response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "ACME", "title": title}, "alice")
+	canonicalStatus(t, response, http.StatusCreated)
+	return decodeBody[model.Issue](t, response).Key
 }
 
 func (rig *canonicalRig) request(t *testing.T, session, method, path string, body any, key string) *http.Request {
@@ -1158,9 +1160,7 @@ func TestAnOperationAnswerOmitsTheSelectionEntriesItsReaderCannotSee(t *testing.
 	checksIn := func(response *httptest.ResponseRecorder) (receipt, intent []string) {
 		t.Helper()
 		answered := decodeBody[workgraph.WorkOperationReceipt](t, response)
-		var selection struct {
-			AgreedVerification []workgraph.CanonicalAgreedCheck `json:"agreed_verification"`
-		}
+		var selection workgraph.WorkSelectionRecord
 		var decided struct {
 			Decision struct {
 				AgreedVerification []workgraph.CanonicalAgreedCheck `json:"agreed_verification"`
@@ -1534,9 +1534,7 @@ func TestCanonicalDispositionSelectionHasOneCommitDecision(t *testing.T) {
 // destination's work ids; the selection leaves rig.composition at revision 1.
 func (rig *canonicalRig) bindInsideAManagedWorkflow(t *testing.T) (parent, destination string) {
 	t.Helper()
-	created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "ACME", "title": "Containing workflow"}, "alice")
-	canonicalStatus(t, created, http.StatusCreated)
-	parentIssue := decodeBody[model.Issue](t, created).Key
+	parentIssue := rig.makeIssue(t, "Containing workflow")
 	parentSource := canonicalWorkSource{Kind: "workflow", Issue: parentIssue, Generation: 1}
 	destinationSource := canonicalWorkSource{Kind: "workflow", Issue: rig.destination, Generation: 1}
 	parent, destination = parentSource.workID(), destinationSource.workID()
