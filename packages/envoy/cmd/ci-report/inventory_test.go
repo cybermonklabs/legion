@@ -101,12 +101,13 @@ func (workflow inventoryWorkflow) events() []string {
 // configuration is the producer's own (configs.json). The report runs after the producer, in a
 // step of its own: `!cancelled()` and the producer's `invoked`, so a failed test still reports
 // and a skipped producer reports nothing, `continue-on-error`, and a whole-step timeout-minutes
-// that STEP_TIMEOUT_MINUTES repeats for the reporter's total deadline. Producers that never both
-// run, each pair's if: contradicting on one expression, may share one report: its if: covers
-// each one's `invoked`, and its bazel-results (guardedResults) fails by name where two of them
-// produced results, so none is dropped in silence. A build or list-only step runs no test, and no
-// report reads it. Each producer's entry workflows and events are run through the report
-// action's real planner, which sends from ci.yaml and large-pr-lanes.yaml alone.
+// that STEP_TIMEOUT_MINUTES repeats for the reporter's total deadline, which each report step of
+// the action with bazel-selection carries too. Producers that never both run, each pair's if:
+// contradicting on one expression, may share one report: its if: covers each one's `invoked`,
+// and its bazel-results (sharedResults) joins their results outputs with ||, which gives the one
+// that ran. A build or list-only step runs no test, and no report reads it. Each producer's entry
+// workflows and events are run through the report action's real planner, which sends from
+// ci.yaml and large-pr-lanes.yaml alone.
 func TestEveryBazelTestInvocationReportsTargets(t *testing.T) {
 	t.Parallel()
 	root, err := filepath.Abs("../../../..")
@@ -302,7 +303,13 @@ func TestEveryBazelTestInvocationReportsTargets(t *testing.T) {
 			// its bazel-results first names them.
 			members := map[int][]string{}
 			for at, report := range body.Steps {
-				if report.Uses != reportAction || report.With["bazel-results"] == "" {
+				if report.Uses != reportAction {
+					continue
+				}
+				if report.With["bazel-selection"] != "" && unbounded(report) {
+					t.Errorf("%s:%s selection report %q has timeout-minutes %q and STEP_TIMEOUT_MINUTES %q: the whole step needs its bound, and the reporter its total deadline below it", path, job, report.Name, report.TimeoutMinutes, report.Env["STEP_TIMEOUT_MINUTES"])
+				}
+				if report.With["bazel-results"] == "" {
 					continue
 				}
 				for _, read := range readsResults.FindAllStringSubmatch(report.With["bazel-results"], -1) {
@@ -320,8 +327,8 @@ func TestEveryBazelTestInvocationReportsTargets(t *testing.T) {
 				if len(members[at]) == 0 {
 					continue
 				}
-				if want := guardedResults(members[at]); report.With["bazel-results"] != want {
-					t.Errorf("%s:%s report %q reads bazel-results %q, not %q, which fails by name where two of its producers ran", path, job, report.Name, report.With["bazel-results"], want)
+				if want := sharedResults(members[at]); report.With["bazel-results"] != want {
+					t.Errorf("%s:%s report %q reads bazel-results %q, not %q, its producers' results joined by ||", path, job, report.Name, report.With["bazel-results"], want)
 				}
 				if want := coveringIf(members[at]); report.If != want {
 					t.Errorf("%s:%s report %q runs on %q, not %q: after each start of its producers, whatever their tests did", path, job, report.Name, report.If, want)
@@ -341,13 +348,6 @@ func TestEveryBazelTestInvocationReportsTargets(t *testing.T) {
 					}
 				}
 				if len(exclusive) > 0 {
-					// Where two members did produce results, the value names them, and the planner
-					// refuses it on an admitted event with an error that prints it.
-					both := fmt.Sprintf("both %s and %s ran", members[at][0], members[at][1])
-					output, err := runPlanner(t, root, plan, both, report.With["unit"], "pull_request", "cybermonklabs/legion/.github/workflows/ci.yaml@refs/heads/main")
-					if err == nil || !strings.Contains(string(output), "::error") || !strings.Contains(string(output), both) {
-						t.Errorf("%s:%s report %q: the planner does not refuse %q by name: %v %s", path, job, report.Name, both, err, output)
-					}
 					t.Logf("shared report %s:%s %q: %s", path, job, report.Name, strings.Join(exclusive, "; "))
 				}
 			}
@@ -372,7 +372,7 @@ func TestEveryBazelTestInvocationReportsTargets(t *testing.T) {
 					t.Errorf("%s:%s report %q passes no DISPATCH_RESULTS configuration", path, job, report.Name)
 				case report.ContinueOnError != "true":
 					t.Errorf("%s:%s report %q can fail its job", path, job, report.Name)
-				case report.TimeoutMinutes == "" || report.Env["STEP_TIMEOUT_MINUTES"] != report.TimeoutMinutes:
+				case unbounded(report):
 					t.Errorf("%s:%s report %q has timeout-minutes %q and STEP_TIMEOUT_MINUTES %q: the whole step needs its bound, and the reporter its total deadline below it", path, job, report.Name, report.TimeoutMinutes, report.Env["STEP_TIMEOUT_MINUTES"])
 				}
 				t.Logf("%s %s:%s:%s (unit %s) -> %q: %v", made.kind, path, job, id, made.unit, report.Name, producerEvents(path))
@@ -411,22 +411,20 @@ func runPlanner(t *testing.T, root, plan, results, unit, event, workflow string)
 // readsResults finds each producer whose results output a report's bazel-results reads.
 var readsResults = regexp.MustCompile(`steps\.([A-Za-z0-9_-]+)\.outputs\.results`)
 
-// guardedResults is the bazel-results of a report of members, producers that never both run: the
-// one member's results, or, for several, the first results any member produced, after a term
-// for each pair that both produced results, which gives the planner a value naming the pair and
-// no readable invocation, so the report fails by name rather than drop one member's results.
-func guardedResults(members []string) string {
-	results := func(member string) string { return "steps." + member + ".outputs.results" }
-	var terms []string
-	for i, first := range members {
-		for _, second := range members[i+1:] {
-			terms = append(terms, fmt.Sprintf("%s && %s && 'both %s and %s ran'", results(first), results(second), first, second))
-		}
-	}
+// sharedResults is the bazel-results of a report of members, producers that never both run: their
+// results outputs joined by ||, which gives the results of the one member that ran.
+func sharedResults(members []string) string {
+	results := make([]string, 0, len(members))
 	for _, member := range members {
-		terms = append(terms, results(member))
+		results = append(results, "steps."+member+".outputs.results")
 	}
-	return "${{ " + strings.Join(terms, " || ") + " }}"
+	return "${{ " + strings.Join(results, " || ") + " }}"
+}
+
+// unbounded says whether a report step in a Bazel mode lacks a whole-step timeout-minutes that its
+// STEP_TIMEOUT_MINUTES repeats, from which the action sets the reporter's total deadline.
+func unbounded(report inventoryStep) bool {
+	return report.TimeoutMinutes == "" || report.Env["STEP_TIMEOUT_MINUTES"] != report.TimeoutMinutes
 }
 
 // coveringIf is the if: of a report of members: after any cancellation-free end of the steps

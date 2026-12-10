@@ -102,9 +102,6 @@ A missing or empty field of `config` fails the step with an error that names the
   The association retains the complete Bazel result identity.
   Each case stream has a bounded SHA-256 basename derived from that identity and the invocation, not a truncated label or configuration ID.
   `unit` names its CI unit and is required in this mode.
-  The calling step also sets `STEP_TIMEOUT_MINUTES` to its own `timeout-minutes`, which `.github/scripts/check-workflow-files.sh` holds equal to it: that bound covers the whole step, the Go install, the reporter's build, Bun's install, the tailnet join and the writes.
-  The action gives `ci-report` a total deadline (`--deadline`) that many minutes after its first step, less 15 seconds, so a slow send ends with `ci-report`'s own line naming the deadline, and never with the runner's cut alone.
-  A report the deadline left unsent fails by name, and a write it cut is an unknown outcome, never a stored report.
 
 - `bazel-selection`: the path to a JSON file containing the selector's complete snapshot array, one per declared configuration set, in place of the other input modes.
   Each snapshot names its `universe`, `reached` and `not_selected` targets as arrays, and an empty set is an empty array (`[]`).
@@ -113,6 +110,11 @@ A missing or empty field of `config` fails the step with an error that names the
   A snapshot without a producer check run is refused.
 
 The action takes exactly one of `report`, `outcomes`, `bazel-results` and `bazel-selection`.
+
+In both Bazel modes, the calling step also sets `STEP_TIMEOUT_MINUTES` to its own `timeout-minutes`, which `.github/scripts/check-workflow-files.sh` holds equal to it: that bound covers the whole step, the Go install, the reporter's build, Bun's install, the tailnet join and the writes.
+The action gives `ci-report` a total deadline (`--deadline`) that many minutes after its first step, less 15 seconds, so a slow send ends with `ci-report`'s own line naming the deadline, and never with the runner's cut alone.
+A report the deadline left unsent fails by name, and a write it cut is an unknown outcome, never a stored report.
+A Bazel-mode call without a positive whole `STEP_TIMEOUT_MINUTES` fails the step.
 
 ## How a job calls it
 
@@ -137,7 +139,7 @@ The job reports each such step in a step of its own, after the job's evidence up
 A producer that never started Bazel, a skipped one among them, reports nothing; one whose tests failed still reports its actual Bazel results.
 A build step and a `list-only` step run no test and have no report.
 `TestEveryBazelTestInvocationReportsTargets` in `packages/envoy/cmd/ci-report` holds each test step to exactly one such report.
-Producers whose `if:` conditions never both hold may share one report, whose `bazel-results` fails by name where two of them produced results; .github/ci-notes/dispatch-browser.md#report-steps gives that form.
+Producers whose `if:` conditions never both hold may share one report, whose `bazel-results` takes the results of the one that ran; .github/ci-notes/dispatch-browser.md#report-steps gives that form.
 The whole-step bound follows the budget rule of `.github/ci-notes/dispatch-browser.md`, from hosted measurements of the report step; .github/ci-notes/ci.md#why-each-bazel-test-leg-reports-its-targets-in-a-step-of-its-own says which bound stands until those measurements exist.
 
 The shared `.github/scripts/bazel-target-capture.sh` helper converts each Go result's own `test.log` to `go test -json` events for both Bazel entry paths, whether or not the job keeps a CPU record.

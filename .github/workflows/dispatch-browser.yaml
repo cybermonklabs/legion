@@ -372,7 +372,7 @@ jobs:
         uses: ./.github/actions/dispatch-results
         with:
           config: ${{ secrets.dispatch_results }}
-          bazel-results: ${{ steps.full.outputs.results && steps.pull-request.outputs.results && 'both full and pull-request ran' || steps.full.outputs.results && steps.direct-bazel.outputs.results && 'both full and direct-bazel ran' || steps.pull-request.outputs.results && steps.direct-bazel.outputs.results && 'both pull-request and direct-bazel ran' || steps.full.outputs.results || steps.pull-request.outputs.results || steps.direct-bazel.outputs.results }}
+          bazel-results: ${{ steps.full.outputs.results || steps.pull-request.outputs.results || steps.direct-bazel.outputs.results }}
           unit: shard
       - name: Report the reference rows' target observations
         if: ${{ !cancelled() && steps.references.outputs.invoked == 'true' }}
@@ -535,7 +535,7 @@ jobs:
         uses: ./.github/actions/dispatch-results
         with:
           config: ${{ secrets.dispatch_results }}
-          bazel-results: ${{ steps.bazel.outputs.results && steps.direct-bazel.outputs.results && 'both bazel and direct-bazel ran' || steps.bazel.outputs.results || steps.direct-bazel.outputs.results }}
+          bazel-results: ${{ steps.bazel.outputs.results || steps.direct-bazel.outputs.results }}
           unit: alone
 
   # why: .github/ci-notes/dispatch-browser.md#multiprocess-rows
@@ -697,7 +697,7 @@ jobs:
         uses: ./.github/actions/dispatch-results
         with:
           config: ${{ secrets.dispatch_results }}
-          bazel-results: ${{ steps.bazel.outputs.results && steps.direct-bazel.outputs.results && 'both bazel and direct-bazel ran' || steps.bazel.outputs.results || steps.direct-bazel.outputs.results }}
+          bazel-results: ${{ steps.bazel.outputs.results || steps.direct-bazel.outputs.results }}
           unit: multiprocess
 
   # why: .github/ci-notes/dispatch-browser.md#embedder
@@ -829,7 +829,7 @@ jobs:
         uses: ./.github/actions/dispatch-results
         with:
           config: ${{ secrets.dispatch_results }}
-          bazel-results: ${{ steps.bazel.outputs.results && steps.direct-bazel.outputs.results && 'both bazel and direct-bazel ran' || steps.bazel.outputs.results || steps.direct-bazel.outputs.results }}
+          bazel-results: ${{ steps.bazel.outputs.results || steps.direct-bazel.outputs.results }}
           unit: embedder
 
   # why: .github/ci-notes/dispatch-browser.md#ask-card
@@ -1033,7 +1033,7 @@ jobs:
         uses: ./.github/actions/dispatch-results
         with:
           config: ${{ secrets.dispatch_results }}
-          bazel-results: ${{ steps.bazel.outputs.results && steps.direct-bazel.outputs.results && 'both bazel and direct-bazel ran' || steps.bazel.outputs.results || steps.direct-bazel.outputs.results }}
+          bazel-results: ${{ steps.bazel.outputs.results || steps.direct-bazel.outputs.results }}
           unit: visual
 
   # why: .github/ci-notes/dispatch-browser.md#report-merge

@@ -350,6 +350,7 @@ jobs:
       - name: Report this run's explicit target selection
         continue-on-error: true
         timeout-minutes: 5
+        env: { STEP_TIMEOUT_MINUTES: 5 }
         uses: ./.github/actions/dispatch-results
         with:
           config: ${{ secrets.DISPATCH_RESULTS }}

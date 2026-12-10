@@ -46,11 +46,11 @@ description: >-
   workspace and tries to join the tailnet as tag:dispatch-results, with the federated identity of
   the run's event. A failed join prints a notice and still runs ci-report against config's url,
   with the same --caller-workflow, whose dispatch command presents the token as its bearer.
-  `bazel-results` also needs the calling step's own timeout-minutes in STEP_TIMEOUT_MINUTES, which
+  Both Bazel modes also need the calling step's own timeout-minutes in STEP_TIMEOUT_MINUTES, which
   check-workflow-files.sh holds equal to it: that bound covers the whole step, Go, the build, Bun,
   the join and the writes, and ci-report's total deadline (--deadline) is that many minutes from
   this action's first step less 15 s, so a slow send ends with ci-report's line naming the
-  deadline before the runner cuts the step. A `bazel-results` call without a positive whole
+  deadline before the runner cuts the step. A Bazel-mode call without a positive whole
   STEP_TIMEOUT_MINUTES fails the step.
   It logs one JSON line per check or Bazel report and annotates failed writes after trying them all.
   Spec-check lines go to $RUNNER_TEMP/dispatch-results.jsonl; Bazel target lines go to
@@ -162,13 +162,14 @@ runs:
             pull_request:.github/workflows/ci.yaml | merge_group:.github/workflows/ci.yaml | schedule:.github/workflows/ci.yaml | pull_request_review:.github/workflows/large-pr-lanes.yaml) ;;
             *) stop "target report not sent: event=$GITHUB_EVENT_NAME workflow=$GITHUB_WORKFLOW_REF" ;;
           esac
+          # Exactly one source is set, so the message names the one Bazel mode of this call.
+          [[ ${STEP_TIMEOUT_MINUTES:-} =~ ^[1-9][0-9]*$ ]] ||
+            fail "${BAZEL_RESULTS:+bazel-results}${BAZEL_SELECTION:+bazel-selection} needs the calling step's timeout-minutes in STEP_TIMEOUT_MINUTES, from which the reporter's total deadline is set"
         fi
         if [ -n "$BAZEL_RESULTS" ]; then
           [ -n "$UNIT" ] || fail "bazel-results requires unit"
           [ -f "$BAZEL_RESULTS/bep.json" ] && [ -f "$BAZEL_RESULTS/test-results.jsonl" ] ||
             fail "bazel-results ($BAZEL_RESULTS) does not hold readable build events and per-result records"
-          [[ ${STEP_TIMEOUT_MINUTES:-} =~ ^[1-9][0-9]*$ ]] ||
-            fail "bazel-results needs the calling step's timeout-minutes in STEP_TIMEOUT_MINUTES, from which the reporter's total deadline is set"
         fi
         [ -z "$BAZEL_SELECTION" ] || [ -f "$BAZEL_SELECTION" ] || fail "bazel-selection names no readable snapshot"
         # A pull request's run tests its head merged into its base, and Dispatch takes the results
@@ -345,9 +346,9 @@ runs:
     # join can take a good part of that. ci-report gets it in DISPATCH_RESULTS_TOKEN, and each
     # dispatch command it runs presents it as its bearer, at the config's url in DISPATCH_URL; the
     # step plan masked every config value. Spec-check modes pass report files and caller-workflow;
-    # Bazel modes pass their invocation directory or snapshot file, and `bazel-results` its total
-    # deadline. Every line goes to the mode's log file below. Failed writes, and reports the
-    # deadline left unsent, become error annotations, and the step keeps ci-report's status.
+    # Bazel modes pass their invocation directory or snapshot file and their total deadline. Every
+    # line goes to the mode's log file below. Failed writes, and reports the deadline left unsent,
+    # become error annotations, and the step keeps ci-report's status.
     - id: report
       name: Write one result for each check of the job
       if: steps.plan.outputs.join == 'true'
@@ -378,11 +379,7 @@ runs:
         given=()
         log="$RUNNER_TEMP/dispatch-results.jsonl"
         if [ -n "$BAZEL_RESULTS" ]; then
-          # STEP_TIMEOUT_MINUTES, the calling step's own timeout-minutes, from this action's first
-          # step, less 15 s in which ci-report ends a call it cut (callWaitDelay, 5 s), writes the
-          # line of each report it did not finish, and this step reads them.
-          deadline=$(date -u -d "@$(($(cat "$work/started") + STEP_TIMEOUT_MINUTES * 60 - 15))" +%Y-%m-%dT%H:%M:%SZ)
-          given=(--bazel-results "$BAZEL_RESULTS" --unit "$UNIT" --deadline "$deadline")
+          given=(--bazel-results "$BAZEL_RESULTS" --unit "$UNIT")
           log="$BAZEL_RESULTS/dispatch-results.jsonl"
         elif [ -n "$BAZEL_SELECTION" ]; then
           given=(--bazel-selection "$BAZEL_SELECTION")
@@ -396,7 +393,13 @@ runs:
             given+=(--report "$report")
           done
         fi
-        if [ -z "$BAZEL_RESULTS$BAZEL_SELECTION" ]; then
+        if [ -n "$BAZEL_RESULTS$BAZEL_SELECTION" ]; then
+          # STEP_TIMEOUT_MINUTES, the calling step's own timeout-minutes, from this action's first
+          # step, less 15 s in which ci-report ends a call it cut (callWaitDelay, 5 s), writes the
+          # line of each report it did not finish, and this step reads them.
+          deadline=$(date -u -d "@$(($(cat "$work/started") + STEP_TIMEOUT_MINUTES * 60 - 15))" +%Y-%m-%dT%H:%M:%SZ)
+          given+=(--deadline "$deadline")
+        else
           given+=(--dir .dispatch/spec --check-run-name "$(cat "$work/check-run-name")" --workflow "$work/workflow.yaml")
           [ ! -f "$work/caller.yaml" ] || given+=(--caller-workflow "$work/caller.yaml")
         fi

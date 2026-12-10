@@ -134,8 +134,8 @@ Producers that never both run share one report step, so this file stays within c
 - each of the alone, multiprocess, embedder and visual jobs' `bazel` and `direct-bazel` steps, which part on `inputs.ci-ok-changes` (`!= ''` and `== ''`).
 
 The shard job's reference rows, `references`, have a report of their own.
-A shared report's `if:` covers each member's `invoked`, and its `bazel-results` takes the one member's results that exist; where two members produced results, it is instead a text that names both step ids (`both full and pull-request ran`), which the report action's planner refuses with an error that prints it, so no member's results are dropped in silence.
-`TestEveryBazelTestInvocationReportsTargets` holds each producer to exactly one report, each shared report to that guarded expression, and each pair of its members to `if:` conditions that contradict on one expression.
+A shared report's `if:` covers each member's `invoked`, and its `bazel-results` is each member's results joined by `||`, which gives the one member's results that exist: no two members both run, so no two produce results.
+`TestEveryBazelTestInvocationReportsTargets` holds each producer to exactly one report, each shared report to that expression, and each pair of its members to `if:` conditions that contradict on one expression.
 
 Each report step's `timeout-minutes: 5`, which its `STEP_TIMEOUT_MINUTES` repeats, is a preparation bound, not a measurement: the budget rule above needs the report step's measured maximum, which hosted runs give only once the reporting reaches `main`.
 Until then the table above and each job's head comment leave the report steps out of the job sums; those figures replace the preparation bound, and where one would carry a job further over its ceiling, a step of that job is made faster by at least the difference.

@@ -318,8 +318,9 @@ async function runAction(
       RUNNER_TEMP: directory,
       ACTIONS_ID_TOKEN_REQUEST_URL: request.requestUrl,
       ACTIONS_ID_TOKEN_REQUEST_TOKEN: request.requestToken,
-      // The calling report step's own timeout-minutes, which a target report step sets and
-      // bazel-results counts the reporter's total deadline from.
+      // The calling report step's own timeout-minutes, which a target report step and the
+      // selection relay's report step set, and from which both Bazel modes count the reporter's
+      // total deadline.
       STEP_TIMEOUT_MINUTES: "5",
     };
     for (const [name, value] of Object.entries(step.env))
