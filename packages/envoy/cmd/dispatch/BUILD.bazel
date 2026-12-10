@@ -310,6 +310,7 @@ go_test(
         "twobuild_cli_test.go",
         "twobuild_documents_test.go",
         "twobuild_excerpts_test.go",
+        "twobuild_forward_repair_test.go",
         "twobuild_harness_test.go",
         "twobuild_issue_resolved_test.go",
         "twobuild_messages_test.go",
@@ -463,6 +464,7 @@ go_test(
         "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/natscred",
         "//packages/envoy/natsurl",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
@@ -549,14 +551,15 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
-# The commands built through cmdtest.BuildCommand with the host go: cmd/dev-oidc-issuer
-# (served_addresses_e2e_test.go) and cmd/github-native-cost (native_receipts_test.go).
-# These are their sources (bazel/go:srcs.bzl), not Bazel-built binaries, so dispatch_test's
-# Bazel build compiles neither command.
+# The commands built through cmdtest.BuildCommand with the host go: cmd/cipherd
+# (twobuild_forward_repair_test.go), cmd/dev-oidc-issuer (served_addresses_e2e_test.go) and
+# cmd/github-native-cost (native_receipts_test.go). These are their sources (bazel/go:srcs.bzl),
+# not Bazel-built binaries, so dispatch_test's Bazel build compiles none of these commands.
 # keep
 go_srcs(
     name = "commands_go_srcs",
     deps = [
+        "//packages/envoy/cmd/cipherd",
         "//packages/envoy/cmd/dev-oidc-issuer",
         "//packages/envoy/cmd/github-native-cost",
     ],
