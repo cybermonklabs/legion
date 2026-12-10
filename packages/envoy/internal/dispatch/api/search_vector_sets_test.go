@@ -22,6 +22,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -712,7 +713,7 @@ func searchedIssuesOf(t *testing.T, what string, response *httptest.ResponseReco
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s: the search answered %d %s", what, response.Code, response.Body.String())
 	}
-	body := decodeBody[model.SearchResponse](t, response)
+	body := decodeBody[displaymodel.SearchResponse](t, response)
 	if body.Degraded != "" {
 		t.Fatalf("%s: the search answered degraded (%s), want meaning search", what, body.Degraded)
 	}
@@ -792,7 +793,7 @@ func TestSearchAndTheRelatedCheckReadOnlyTheCurrentSetUntilTheMove(t *testing.T)
 	if got := issuesSearched(t, "before the move", w.handler); !slices.Equal(got, want) {
 		t.Errorf("before the move the search answers the issues %v, want %v, the current set's alone", got, want)
 	}
-	all := decodeBody[model.SearchResponse](t, dispatchRequest(t, w.handler, http.MethodGet,
+	all := decodeBody[displaymodel.SearchResponse](t, dispatchRequest(t, w.handler, http.MethodGet,
 		"/api/v1/search?"+url.Values{"q": {setSearchQuery}}.Encode(), nil, "alice"))
 	if len(all.Results) != 1 || all.Results[0].Kind != "issue" || all.Results[0].ID != w.keys[astrolabeTitle] {
 		t.Errorf("before the move a search of every kind answers %+v, want the current set's one near issue %s", all.Results, w.keys[astrolabeTitle])
