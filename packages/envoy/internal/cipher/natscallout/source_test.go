@@ -20,6 +20,7 @@ import (
 // TestNoNonOperatorGrantCanSourceTheNotificationStreamInProcess is
 // TestNoNonOperatorGrantCanSourceTheNotificationStream on the nats-server this process links.
 func TestNoNonOperatorGrantCanSourceTheNotificationStreamInProcess(t *testing.T) {
+	t.Parallel()
 	requireNoGrantSourcesTheNotificationStream(t, func(keys testnats.CalloutKeys, static ...testnats.StaticUser) string {
 		return testnats.StartWithCallout(t, keys, static...)
 	})

@@ -50,6 +50,7 @@ func TestClusteredNatsHubListenerPodMatchesGolden(t *testing.T) {
 // With streamsOperatorMade the session listener's pod matches its golden, which differs from the
 // committed one by the one ENVOY_STREAMS_OPERATOR_MADE line alone.
 func TestClusteredNatsHubListenerPodWithStreamsOperatorMadeMatchesGolden(t *testing.T) {
+	t.Parallel()
 	const golden = "clustered-hub-listener-pod-with-streams-operator-made.golden"
 	args := clusteredArgs()
 	args.StreamsOperatorMade = pulumi.BoolRef(true)

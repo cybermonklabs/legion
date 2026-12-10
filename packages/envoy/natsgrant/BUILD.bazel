@@ -55,3 +55,9 @@ go_test(
         "@com_github_stretchr_testify//require",
     ],
 )
+
+# keep
+exports_files(
+    ["testdata/merge-base-grants.json"],
+    visibility = ["//packages/envoy/infra/core:__pkg__"],
+)

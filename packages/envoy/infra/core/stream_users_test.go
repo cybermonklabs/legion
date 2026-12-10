@@ -122,6 +122,7 @@ func operatorMade() core.Authorization {
 // entry kept. Control: renderedPublish narrowing no user; the first assertion fails naming
 // example-dispatch's $JS.API.>.
 func TestNoRenderedStaticUserCreatesOrChangesAStream(t *testing.T) {
+	t.Parallel()
 	text, err := operatorMade().Render(hubHeader)
 	require.NoError(t, err)
 	placeholders := renderedPublishRules(t, text)
@@ -148,6 +149,7 @@ func TestNoRenderedStaticUserCreatesOrChangesAStream(t *testing.T) {
 // so the same user renders the rules it holds and is not refused. Control: the narrowing applied
 // whenever a callout is present; the subtest fails on the refusal.
 func TestAStaticUserThatHoldsOnlyStreamWritesIsRefusedBesideACallout(t *testing.T) {
+	t.Parallel()
 	mover := grantedUser(t, "example-mover", core.Permissions{
 		Publish:   core.Rules{Allow: []string{"$JS.API.STREAM.UPDATE.*", "$JS.API.STREAM.DELETE.*"}},
 		Subscribe: core.Rules{Allow: []string{"_INBOX.>"}},
@@ -232,6 +234,7 @@ func sinceRecord(t *testing.T, recorded []string, machineID string, taskReads, d
 // golden is main's. Control: the narrowing applied whenever a callout is present; the callout case
 // fails on example-listener's rules.
 func TestTheStaticGrantSetsAreUnchanged(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "natsgrant", "testdata", "merge-base-grants.json"))
 	require.NoError(t, err)
 	var base mergeBaseGrants

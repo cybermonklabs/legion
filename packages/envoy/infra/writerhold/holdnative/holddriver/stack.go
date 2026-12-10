@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/streamset"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -202,6 +203,9 @@ func (s *stack) createDatabase(ctx context.Context) error {
 
 	if _, err := conn.Exec(ctx, "CREATE DATABASE "+pgx.Identifier{s.dbName}.Sanitize()); err != nil {
 		return fmt.Errorf("create database %s: %w", s.dbName, err)
+	}
+	if _, err := conn.Exec(ctx, testdb.WithoutJIT(s.dbName)); err != nil {
+		return fmt.Errorf("disable jit on database %s: %w", s.dbName, err)
 	}
 
 	caseURL := *u

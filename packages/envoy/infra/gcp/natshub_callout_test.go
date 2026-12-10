@@ -190,6 +190,7 @@ func renderedKeys(conf string) []string {
 // (newClusteredHubSettings); the true rows fail on the first narrowed user. The refusal of the input
 // without a session listener whatever authCallout is; the hub with no listener fails on it.
 func TestAClusteredHubNarrowsItsStaticUsersOnlyWithStreamsOperatorMade(t *testing.T) {
+	t.Parallel()
 	usersOf := func(t *testing.T, conf string) string {
 		t.Helper()
 		users, _, found := strings.Cut(conf, "\n  ]\n")

@@ -211,6 +211,7 @@ func TestTheHubAdmitsASessionThroughTheService(t *testing.T) {
 // service's user only with ` hold-aware`, so a replica that reads no hold row stops a hold rather
 // than serving it.
 func TestTheServicesConnectionIsNamedHoldAware(t *testing.T) {
+	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
 	server, url := testnats.StartWithCalloutServer(t, keys)
 	listNames := func() []string {

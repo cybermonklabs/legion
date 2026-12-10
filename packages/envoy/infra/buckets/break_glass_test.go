@@ -365,8 +365,8 @@ func TestBreakGlassRefusesAPlatformToken(t *testing.T) {
 	if code != 0 || stdout != "created "+bus.InterestBucket+" (1 copies)\n" {
 		t.Fatalf("control: create --break-glass with user info naming %s, no service's user = %d\n%s%s", operatorUser, code, stdout, stderr)
 	}
-	if !strings.Contains(stderr, "as URL user "+operatorUser) {
-		t.Fatalf("control: create --break-glass with user:pass logged %q, want \"as URL user %s\"", stderr, operatorUser)
+	if !strings.Contains(stderr, fmt.Sprintf("as URL user %q", operatorUser)) {
+		t.Fatalf("control: create --break-glass with user:pass logged %q, want %q", stderr, fmt.Sprintf("as URL user %q", operatorUser))
 	}
 	if strings.Contains(stdout+stderr, operatorSecret) {
 		t.Fatalf("control: create --break-glass with user:pass printed the password\n%s%s", stdout, stderr)
