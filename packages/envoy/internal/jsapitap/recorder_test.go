@@ -71,6 +71,37 @@ func TestTheRecorderGivesEachJetStreamRequestToItsProgram(t *testing.T) {
 	require.Equal(t, want, recorder.Subjects())
 }
 
+// TestTheRecorderKeepsEachRequestsReplySubject sends requests with known reply subjects: one
+// under the named prefix, one under no prefix, one with no reply at all, and a pull, which stays
+// excluded. Requests gives each its reply subject, in the record Subjects reads.
+func TestTheRecorderKeepsEachRequestsReplySubject(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	admin := testnats.Connect(t, uri)
+	t.Cleanup(admin.Close)
+	const prefix = "_INBOX.program"
+	recorder, err := jsapitap.New(admin, prefix)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, recorder.Close()) })
+	require.NoError(t, admin.PublishRequest("$JS.API.INFO", prefix+".one", nil))
+	require.NoError(t, admin.PublishRequest("$JS.API.STREAM.NAMES", "elsewhere.two", nil))
+	require.NoError(t, admin.Publish("$JS.API.INFO", nil))
+	require.NoError(t, admin.PublishRequest("$JS.API.CONSUMER.MSG.NEXT.TAP.reader", prefix+".pull", nil))
+	require.NoError(t, recorder.Flush(testwait.Context(t)))
+	want := map[string][]jsapitap.Request{
+		prefix: {{Subject: "$JS.API.INFO", Reply: prefix + ".one"}},
+		jsapitap.Unattributed: {
+			{Subject: "$JS.API.STREAM.NAMES", Reply: "elsewhere.two"},
+			{Subject: "$JS.API.INFO", Reply: ""},
+		},
+	}
+	require.Equal(t, want, recorder.Requests())
+	require.Equal(t, map[string][]string{prefix: {"$JS.API.INFO"}, jsapitap.Unattributed: {"$JS.API.STREAM.NAMES", "$JS.API.INFO"}}, recorder.Subjects())
+	snapshot := recorder.Requests()
+	snapshot[prefix][0].Reply = "changed"
+	require.Equal(t, want, recorder.Requests())
+}
+
 // TestACanceledFlushDoesNotWaitBehindAnotherFlush holds the recorder's delivery behind a barrier,
 // so the first Flush's sentinel cannot reach the recorder, and requires a Flush whose context is
 // canceled to return while that first Flush still waits for its sentinel.
