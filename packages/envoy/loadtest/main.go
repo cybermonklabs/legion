@@ -114,7 +114,12 @@ commands:
   envoy-node       -name <server> -config <nats.conf> -control-dir <dir>: run one NATS server of the
                    harness Job's cluster and answer the driver's control requests (envoyload/node.go)
   envoy-corpus     -out <dir> [-name <name>] [-github-dir <dir>] [-slack-dir <dir>]:
-                   build a byte-for-byte corpus from the committed GitHub and Slack fixtures
+                   build a byte-for-byte corpus from the committed GitHub and Slack fixtures; or
+                   reduce -in <generator corpus> -out <new dir> -max-body-bytes <n>: verify a corpus
+                   webhook-corpus wrote, then copy of each route, event and action its delivery with
+                   the smallest body of at most n bytes into a corpus of the same form; -out may hold
+                   one README.md, which stays; prints the new manifest.json's SHA-256 last
+                   (envoyload/corpus_generator.go)
   envoy-stage      bundle -bucket <bucket> -results-folder <folder> -run <run id> -commit <commit>,
                    or corpus -dir <dir> -bucket <bucket> -results-folder <folder> -name <name>:
                    verify and stage a run input, written once (envoyload/stage.go)

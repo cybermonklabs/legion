@@ -2,33 +2,16 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:envoyload:corpus-manifest-v1",
   "title": "The manifest of a webhook corpus that the Envoy harness replays",
-  "$comment": "loadtest/envoyload/README.md, \"The corpus manifest\", gives each field. loadgen envoy-corpus writes this form for the fixture corpus, and a later corpus generator under packages/envoy/loadtest writes the same form for its corpus. The fields that only the generator writes are optional, and a reader ignores a field it does not know, so a manifest that a later generator writes stays readable here. Every path is relative to the directory that holds the manifest.",
+  "$comment": "loadtest/envoyload/README.md, \"The corpus manifest\", gives each field. loadgen envoy-corpus writes this form for the fixture corpus. A reader ignores a field it does not know. The corpus that packages/envoy/loadtest/cmd/webhook-corpus writes has a form of its own, which the harness reads as written (README, \"The generator's corpus\"), so it is not described here. Every path is relative to the directory that holds the manifest.",
   "type": "object",
   "required": ["schema", "name", "deliveries"],
   "properties": {
     "schema": { "const": 1 },
     "name": { "type": "string", "minLength": 1 },
-    "source": { "enum": ["fixtures", "generator"] },
-    "generator": {
-      "type": "object",
-      "required": ["command", "commit"],
-      "properties": {
-        "command": { "type": "string", "minLength": 1 },
-        "commit": { "$ref": "#/$defs/commit" }
-      }
+    "source": {
+      "$comment": "fixtures is the fixture corpus, the one corpus envoy-corpus writes; the generator's corpus has a form of its own, which the reader takes apart (README \"The generator's corpus\").",
+      "enum": ["fixtures"]
     },
-    "mix": {
-      "type": "object",
-      "required": ["file", "sha256", "reading", "provisional"],
-      "properties": {
-        "file": { "type": "string", "minLength": 1 },
-        "sha256": { "$ref": "#/$defs/sha256" },
-        "reading": { "type": "string" },
-        "provisional": { "type": "boolean" }
-      }
-    },
-    "seed": { "type": "integer" },
-    "test_secret": { "type": "string", "minLength": 1 },
     "files": {
       "type": "array",
       "items": {
@@ -49,7 +32,6 @@
   },
   "$defs": {
     "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-    "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
     "delivery": {
       "$comment": "One recorded delivery: the listener route it is sent to, the headers it is sent with, and its body. The replay signs it again at each send and renews its delivery id, so a signature or delivery-id header here is replaced, never sent as written.",
       "type": "object",
@@ -61,17 +43,7 @@
         "body_sha256": { "$ref": "#/$defs/sha256" },
         "body_bytes": { "type": "integer", "minimum": 0 },
         "event": { "type": "string", "minLength": 1 },
-        "action": { "type": "string", "minLength": 1 },
-        "derived": {
-          "type": "object",
-          "required": ["from_file", "fields_added", "fields_changed", "fields_removed"],
-          "properties": {
-            "from_file": { "type": "string", "minLength": 1 },
-            "fields_added": { "type": "array", "items": { "type": "string" } },
-            "fields_changed": { "type": "array", "items": { "type": "string" } },
-            "fields_removed": { "type": "array", "items": { "type": "string" } }
-          }
-        }
+        "action": { "type": "string", "minLength": 1 }
       }
     }
   }

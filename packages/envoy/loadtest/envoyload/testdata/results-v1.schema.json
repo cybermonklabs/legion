@@ -1128,7 +1128,7 @@
           ],
           "properties": {
             "name": { "type": "string", "minLength": 1 },
-            "source": { "enum": ["fixtures", "generator"] },
+            "source": { "enum": ["fixtures", "webhook-corpus"] },
             "manifest_object": { "type": "string", "minLength": 1 },
             "manifest_sha256": { "$ref": "#/$defs/sha256" },
             "manifest_object_generation": { "$ref": "#/$defs/object_generation" },

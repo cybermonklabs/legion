@@ -1,0 +1,148 @@
+{
+  "generator": "packages/envoy/loadtest/cmd/webhook-corpus",
+  "octokit_commit": "aa80c24a3f55354465b8b1438d33dd5602956d0d",
+  "mix": {
+    "file": "provisional-2026-12-07.json",
+    "sha256": "a1589c4bce68388747cf6eb0f1c960e5bcd94913fe65dcf156bef2cda8a465c5",
+    "provisional": true,
+    "reading": "Provisional, built 2026-12-07 from three readings: the webhook relay's request sizes of 2026-11-30 to 2026-12-07, the hook inventory's reading of the listener's log lines of 2026-12-07T11:16:37Z, and the check-run and check-suite lists of the last 50 commits of main of cybermonklabs/legion in testdata/ratio (read 2026-12-07T13:15:16Z to 13:17:51Z)."
+  },
+  "seed": 1,
+  "test_secret": "webhook-corpus-test-secret",
+  "deliveries": 8,
+  "large_bodies": [],
+  "payloads": [
+    {
+      "route": "github",
+      "event": "check_run",
+      "action": "completed",
+      "deliveries": 1,
+      "file": "check_run-completed.json",
+      "sha256": "dd68aeea7f2e020f5abaf7d02c201700a28384e9a263f55e31cfdf4c57fccfc3"
+    },
+    {
+      "route": "github",
+      "event": "check_run",
+      "action": "created",
+      "deliveries": 1,
+      "file": "check_run-created.json",
+      "sha256": "cb8df60321cb6196582f0a851b90bc9b3f4c9ec89738e7bc8df12c5855cbbd48"
+    },
+    {
+      "route": "github",
+      "event": "check_suite",
+      "action": "completed",
+      "deliveries": 1,
+      "file": "check_suite-completed.json",
+      "sha256": "cea4524b277483ad5bd8a0ef04c9de1752b475e452072b8c600d3ab6bc348e9e"
+    },
+    {
+      "route": "github",
+      "event": "push",
+      "action": "",
+      "deliveries": 1,
+      "file": "push.json",
+      "sha256": "ec077a8be81c2f7bb1fd2d5587400f4dd21c4a4d4ee293dc4d4b25a950fe866b"
+    },
+    {
+      "route": "github",
+      "event": "check_suite",
+      "action": "requested",
+      "deliveries": 1,
+      "file": "check_suite-requested.json",
+      "sha256": "76fdb5518bbf30e0ae5b7703a44ca072c8943fc419dfbef88a7669aa4212a3c6"
+    },
+    {
+      "route": "github",
+      "event": "merge_group",
+      "action": "destroyed",
+      "deliveries": 1,
+      "file": "payloads/derived/merge_group-destroyed.json",
+      "sha256": "9a5d748a728f9c5e86091907df86ad02931a12a5d4037543b6ccf852676b80f3",
+      "derived": {
+        "from": "merge_group-checks_requested.json",
+        "from_sha256": "fb90a772fa0fa3c141229d6c7d851fa7b2971ab6d30b39006347a9bdb6a5eb8f",
+        "schema": "merge_group/destroyed.schema.json",
+        "fields_added": [
+          "reason"
+        ],
+        "fields_changed": [
+          "action"
+        ],
+        "fields_removed": []
+      }
+    },
+    {
+      "route": "github",
+      "event": "merge_group",
+      "action": "checks_requested",
+      "deliveries": 1,
+      "file": "merge_group-checks_requested.json",
+      "sha256": "fb90a772fa0fa3c141229d6c7d851fa7b2971ab6d30b39006347a9bdb6a5eb8f"
+    },
+    {
+      "route": "slack",
+      "event": "event_callback",
+      "action": "reaction_added",
+      "deliveries": 1,
+      "file": "event_callback.json",
+      "sha256": "c97805cc3870f2c0e0986875f3c17faf6c644ea41dcbc3cc010bf384f5ebf3cc"
+    }
+  ],
+  "files": [
+    {
+      "path": "bodies/00001.json",
+      "bytes": 15066,
+      "sha256": "f44694e07cff466f1d88ce03f89128162bfe372424b8e3542b04fcf310543d50"
+    },
+    {
+      "path": "bodies/00002.json",
+      "bytes": 12137,
+      "sha256": "fe20739c93e2b40ad1d839540a9bc4c8b2686087ba3eacb6057b3a81dba79b37"
+    },
+    {
+      "path": "bodies/00030.json",
+      "bytes": 9680,
+      "sha256": "21f2068021ebf583a80d164911aa97cc89d2f7c8ba2ca6c7083b2c95e3db8b98"
+    },
+    {
+      "path": "bodies/00148.json",
+      "bytes": 6941,
+      "sha256": "5f848d230eba6411db70d71c0554277aeef6c0aaeb3507b4ed01d21a44db8a07"
+    },
+    {
+      "path": "bodies/00774.json",
+      "bytes": 9262,
+      "sha256": "b054daca49ddfa2da5b37ab3743a121aea516368adf7f4bd4382185aefe47d48"
+    },
+    {
+      "path": "bodies/02916.json",
+      "bytes": 2480,
+      "sha256": "d319625c89ab37650c04ebe43da9c2115d032fc48b6aa239da2deceba1355f0a"
+    },
+    {
+      "path": "bodies/03062.json",
+      "bytes": 7825,
+      "sha256": "aa057a1692ee86322a77df2d74aabd3dc9a9348917411d9c8858f3ee34db30ba"
+    },
+    {
+      "path": "bodies/04024.json",
+      "bytes": 7836,
+      "sha256": "9a5d748a728f9c5e86091907df86ad02931a12a5d4037543b6ccf852676b80f3"
+    },
+    {
+      "path": "deliveries.jsonl",
+      "bytes": 3971,
+      "sha256": "e4439351a7a0435bcd268b9a3fd2ffec45dbfeba42330105dc15a198f97f9ca2"
+    },
+    {
+      "path": "payloads/derived/merge_group-destroyed.json",
+      "bytes": 7836,
+      "sha256": "9a5d748a728f9c5e86091907df86ad02931a12a5d4037543b6ccf852676b80f3"
+    }
+  ],
+  "reduced": {
+    "from_manifest_sha256": "edf45d593ec22dc828cbb27ecf2d50610af2f81b64fc2484e9857e206eabc0e6",
+    "max_body_bytes": 16384
+  }
+}

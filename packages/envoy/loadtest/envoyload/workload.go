@@ -13,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"math"
 	"net"
 	"net/http"
@@ -1934,8 +1933,8 @@ func (w *loadWorkload) replayRate(name string) float64 {
 
 // readCorpus reads the run's staged corpus back into the working directory before any program
 // starts, where a phase replays it (README "corpus"): manifest.json from the run's input folder,
-// refused where its SHA-256 is not the run's, then each file it names, refused where one differs
-// from the manifest.
+// refused where its SHA-256 is not the run's, then each file it names in either corpus form
+// (corpusManifestFiles), refused where one differs from the manifest.
 func (w *loadWorkload) readCorpus(ctx context.Context) error {
 	steps, rate := 0, 0.0
 	for _, phase := range w.oc.Run.Phases {
@@ -1972,9 +1971,9 @@ func (w *loadWorkload) readCorpus(ctx context.Context) error {
 	if sum := sha256Hex(raw); sum != corpus.ManifestSHA256 {
 		return fmt.Errorf("load workload: the staged %smanifest.json has SHA-256 %s, and the run names %s", prefix, sum, corpus.ManifestSHA256)
 	}
-	var manifest CorpusManifest
-	if err := json.Unmarshal(raw, &manifest); err != nil {
-		return fmt.Errorf("load workload: corpus manifest.json: %w", err)
+	names, err := corpusManifestFiles(raw)
+	if err != nil {
+		return fmt.Errorf("load workload: %w", err)
 	}
 	dir := filepath.Join(w.oc.WorkDir, "corpus")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -1988,23 +1987,9 @@ func (w *loadWorkload) readCorpus(ctx context.Context) error {
 	if err := root.WriteFile("manifest.json", raw, 0o644); err != nil {
 		return err
 	}
-	names := []string{}
-	seen := map[string]bool{"manifest.json": true}
-	add := func(name string) {
-		if !seen[name] {
-			seen[name] = true
-			names = append(names, name)
-		}
-	}
-	for _, file := range manifest.Files {
-		add(file.Path)
-	}
-	for _, delivery := range manifest.Deliveries {
-		add(delivery.BodyFile)
-	}
 	for _, name := range names {
-		if !fs.ValidPath(name) || name == "." || strings.ContainsAny(name, "\\:") {
-			return fmt.Errorf("load workload: corpus: unsafe relative path %q", name)
+		if err := checkCorpusPath(name); err != nil {
+			return fmt.Errorf("load workload: %w", err)
 		}
 		data, _, err := client.GetBytes(ctx, bucket, prefix+name, 0)
 		if err != nil {
