@@ -2717,12 +2717,12 @@ large and how many a day are).
 The job shares ci-job-pi-shared.yaml (#two-jobs-that-call-one-file) and runs on ubuntu-24.04-arm.
 No leg installs Oh My Pi or Claude Code, since the drivers stand in for each host process.
 
-The packages' `bun_test_orders_<host>_<index>` targets hold the immutable 11/4/9 host shards.
-The workflow declares two Bazel units of 27 physical shares each.
-`attempt-orders/orders[27]`, the fixed pass, holds those 24 targets, the three
-`bun_test_models_<host>` targets and the `_steps` target: 28 labels.
-`attempt-orders/orders-new-seed[27]`, the daily second pass, holds the 24 order targets and
-`_steps`: 25 labels.
+The packages' `bun_test_orders_<host>_<index>` targets hold the immutable 22/4/9 host shards.
+The workflow declares two Bazel units of 38 physical shares each.
+`attempt-orders/orders[38]`, the fixed pass, holds those 35 targets, the three
+`bun_test_models_<host>` targets and the `_steps` target: 39 labels.
+`attempt-orders/orders-new-seed[38]`, the daily second pass, holds the 35 order targets and
+`_steps`: 36 labels.
 The job's matrix is the fixed pass's list of shares that have targets, and each share runs the
 fixed pass's step and, on the daily run, the new-seed pass's step.
 The selector sorts a unit's reached labels as strings and splits them into contiguous runs of
@@ -2733,7 +2733,7 @@ label after it, `bun_test_orders_claude_0`, and each other share takes one; a ru
 fewer labels gives each share one at most, so no share runs two heavy targets.
 As strings, `bun_test_orders_claude_10` sorts between `bun_test_orders_claude_1` and
 `bun_test_orders_claude_2`, so on a whole run it takes the third share alone.
-The daily pass's 25 labels give its first 25 shares one each, `_steps` alone on the first, and its
+The daily pass's 36 labels give its first 36 shares one each, `_steps` alone on the first, and its
 other two shares take none, so they run the fixed pass alone.
 The labels sort as strings, a run that reaches fewer labels splits only those, and the two passes
 split different lists, so the target a share runs is not fixed.
@@ -2750,7 +2750,7 @@ reading an earlier result; the fixed pass keeps Bazel's input-keyed test-result 
 
 A leg's `timeout-minutes` is 10, the most any leg may take, and each Bazel target execution is
 bounded at 480 s (`--test_timeout=480`).
-The order targets' denominators are 11 for Claude Code, 4 for Codex and 9 for Oh My Pi.
+The order targets' denominators are 22 for Claude Code, 4 for Codex and 9 for Oh My Pi.
 Each count aims to keep its host's slowest target at 360 s or less, about 120 s under the 480 s
 bound: a host whose slowest target takes more than 360 s in CI gets one more shard, and the first
 CI run at the new count checks it again.
@@ -2788,7 +2788,53 @@ start and a build of the whole cover and seeded orders
 (`packages/pi-shared/test/attempt-order-shards.ts#shardPlan` builds both before it keeps its
 shard's orders), which one process at 4 pays once, and the pod is not CI's ubuntu-24.04-arm
 runner.
-The first CI run at 11 and 4 checks both counts by the rule above.
+They are not calibrated against CI, as Claude Code's are below, and they come from an older model.
+3c007349 holds the model from before the correction that c405aed4 carries, which keeps Claude
+Code's saved Stop window across a restart; a census of Codex's orders at 3c007349 and on the
+corrected tree below found Codex's behavior unchanged, though the two trees differ in other files.
+CI run 48454019691 at d41e9ab8, a third tree, ran every host at counts of 11, 2 and 9, and
+Bazel's time of Codex's two targets was 105.510 and 166.070 s, well under the projections at 2:
+the trees differ, and the calibration below finds the Job slower than CI on Claude Code's orders.
+The count stays 4 by the rule above, since the projection at 2 passes 360 s.
+
+Claude Code's count then went from 11 to 22 on measurements outside CI, calibrated against CI.
+Eleven Jobs of the cluster's builds namespace ran Claude Code's orders as 44 shares
+(`ATTEMPT_ORDERS_SHARD=<index>/44`, `ATTEMPT_ORDERS_SEED=2471`), four consecutive shares in each,
+one `bun run test:orders:claude` after another in its amd64 pod limited to 2 CPUs, under the
+script's unchanged 480000 ms guard, and all 44 passed.
+Their tree is not c405aed4, but its model, its driver, and the plugin and client sources the
+driver runs are those of c405aed4; this section calls it the corrected tree.
+Their wall times, as the shell's `time` gave them, were 136.562 to 280.220 s, 7,878.124 s in all,
+and their user and system CPU time 8,634.330 s in all.
+Eleven more Jobs ran the same partition the same way at d41e9ab8, and all 44 passed: 111.254 to
+270.955 s each, 7,294.217 s in all, and 8,114.552 s of user and system CPU time.
+CI run 48454019691 at d41e9ab8 ran Claude Code's 11 targets, and Bazel's time of each was
+135.817 to 272.109 s.
+Target `<i>/11` holds exactly the orders of the four shards `<j>/44` whose `<j>` leaves `<i>`
+when divided by 11: each variant's counts of cover and seeded orders in the target's CI log equal
+the sums of those in the four shards' logs at d41e9ab8.
+A first calibration divided each target's CI time by the sum of its four shards' wall times:
+0.214 to 0.474, the largest 0.47378, for target 10/11 (266.032 s against 561.510 s).
+Multiplying the corrected tree's sums by that ratio gives 299.725 to 410.679 s at 11 and 138.185
+to 232.810 s at 22, but those figures are no bound: for each target at 11 the ratio holds four
+shards' starts, cover builds and other costs outside the orders, while a sum at 22 holds two, so
+at 22 they can run low.
+The projection this section uses splits each time into order work, the times each log's
+`Completed ... orders` lines give (below), and the rest.
+In the CI run the rest took 19.166 to 28.759 s a target, and CI's order work divided by the
+summed order work of the target's four shards at d41e9ab8 was 0.280 to 0.647, the largest 0.64743,
+for target 10/11 (237.649 s against 367.064 s).
+A target's projection at a count that divides 44 is the largest rest, 28.759 s, plus that largest
+ratio times the summed order work of its shards on the corrected tree: 305.807 to 425.414 s at 11,
+three above 360 s, and 165.459 to 253.621 s at 22, none above it.
+So the count is 22, the smallest count dividing 44 whose largest projection is 360 s or less;
+a count that does not divide 44 would rest on an assumption that a target's time falls in
+proportion to its share of the orders.
+These are projections from one CI run, not CI times, and no interval bounds them: they carry the
+largest rest and the largest work ratio seen at d41e9ab8 over to the corrected tree.
+The two Job runs walk different generated covers, so the difference between their totals does not
+isolate an effect of the model's work.
+The first CI run at 22 and 4 checks both counts by the rule above.
 
 Each variant's count of seeded orders is fixed (each test file's `RANDOM_ORDERS`), 5,200, 510 and
 1,400 in all for the three hosts.
