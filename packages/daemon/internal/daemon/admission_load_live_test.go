@@ -35,6 +35,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -47,11 +49,13 @@ var (
 	loadDispatchFact = fmt.Sprintf("%T", intake.DispatchIssue{})
 )
 
-// loadListedFacts is each listed fact c-coalesce drives, in its order, by its pass line's fact.
+// loadListedFacts is each listed fact c-coalesce drives, in its order, by its pass line's fact. The
+// controller's tick is the restart's boot's first tick, a minute after its runtime starts, so it
+// comes after the facts of the restart.
 var loadListedFacts = []string{
-	fmt.Sprintf("%T", intake.P0BoundChanged{}), fmt.Sprintf("%T", intake.ControllerTick{}), loadDispatchFact,
-	fmt.Sprintf("%T", intake.ProjectUpdated{}), fmt.Sprintf("%T", intake.DaemonBooted{}),
-	fmt.Sprintf("%T", intake.RankDecisionRead{}), fmt.Sprintf("%T", intake.DispatchConsumerPosition{}),
+	fmt.Sprintf("%T", intake.P0BoundChanged{}), loadDispatchFact, fmt.Sprintf("%T", intake.ProjectUpdated{}),
+	fmt.Sprintf("%T", intake.DaemonBooted{}), fmt.Sprintf("%T", intake.RankDecisionRead{}),
+	fmt.Sprintf("%T", intake.DispatchConsumerPosition{}), fmt.Sprintf("%T", intake.ControllerTick{}),
 }
 
 // loadSettle is how long each step of c-same-decisions settles: at least the rest, one pass, one
@@ -59,30 +63,48 @@ var loadListedFacts = []string{
 const loadSettle = 15 * time.Second
 
 // loadRun is what every mode's report starts with: the arm, its binary, the rig's model of
-// production's pass (the round-trip delay, and the sleep inside each live records read and the
-// sha256 of the patch that adds it), the seed, and the boots, launches and rank fallbacks of the
-// run, with the rates its publishers reached over its load window.
+// production's pass (the round-trip delay, Y inside each live records read, X inside each pass's
+// read, and the sha256 of the patch that adds both and of the turn patch the arm ran with, none
+// for none), the seed, the boots, launches, rank fallbacks and controller ticks of the run, with
+// the rates its publishers reached over its load window.
 type loadRun struct {
-	Arm           string            `json:"arm"`
-	Legion        string            `json:"legion"`
-	Commit        string            `json:"commit"`
-	DelayMs       int64             `json:"delayMs"`
-	Sleep         float64           `json:"liveIssuesSleepSeconds"`
-	SleepPatch    string            `json:"liveIssuesSleepPatch"`
-	Scale         float64           `json:"scale"`
-	Shape         map[string]int    `json:"shape"`
-	Boots         int               `json:"boots"`
-	Launched      int               `json:"launched"`
-	RankFallbacks int               `json:"rankFallbacks"`
-	Rates         []loadRateReading `json:"rates,omitempty"`
-	Started       time.Time         `json:"started"`
-	Ended         time.Time         `json:"ended"`
-	SchemaVersion []int64           `json:"schemaVersions"`
-	LiveReads     loadStatementSum  `json:"liveReads"`
-	RefreshLines  int               `json:"refreshLines"`
+	Arm             string            `json:"arm"`
+	Legion          string            `json:"legion"`
+	Commit          string            `json:"commit"`
+	DelayMs         int64             `json:"delayMs"`
+	LiveIssuesSleep float64           `json:"liveIssuesSleepSeconds"`
+	PassReadSleep   float64           `json:"passReadSleepSeconds"`
+	SleepPatch      string            `json:"sleepPatch"`
+	TurnPatch       string            `json:"turnPatch"`
+	Scale           float64           `json:"scale"`
+	Shape           map[string]int    `json:"shape"`
+	Boots           int               `json:"boots"`
+	Launched        int               `json:"launched"`
+	RankFallbacks   int               `json:"rankFallbacks"`
+	Rates           []loadRateReading `json:"rates,omitempty"`
+	Started         time.Time         `json:"started"`
+	Ended           time.Time         `json:"ended"`
+	SchemaVersion   []int64           `json:"schemaVersions"`
+	LiveReads       loadStatementSum  `json:"liveReads"`
+	RefreshLines    int               `json:"refreshLines"`
 	// BootFree is the free slots the state route showed at the first boot's settle, which the
 	// seed's free must equal (freeAtBoot).
 	BootFree int `json:"bootFree"`
+	// Ticks is every controller tick the daemon applied in the run (loadRig.ticks).
+	Ticks []loadTick `json:"ticks"`
+	// TurnHoldLong is the turn patch's threshold, and TurnHolds and LongestTurnHolds its lines:
+	// how many facts held the fact turn longer, and the ten that held it longest.
+	TurnHoldLong     float64        `json:"turnHoldLongSeconds"`
+	TurnHolds        int            `json:"turnHolds"`
+	LongestTurnHolds []loadTurnHold `json:"longestTurnHolds"`
+}
+
+// loadTick is one controller tick the daemon applied: its processed event
+// (controller-tick:<project>:<boot>:<ns>, daemon's applyControllerTick) and the start of the
+// transaction that applied it.
+type loadTick struct {
+	EventID string    `json:"eventId"`
+	At      time.Time `json:"at"`
 }
 
 // loadStatementSum is the live records read's counter over the run.
@@ -97,14 +119,18 @@ func newRun(t *testing.T, shape func(scale float64) loadShape) (*loadRig, *loadR
 	in := loadInputsOf(t)
 	s := shape(in.scale)
 	r := startLoadRig(t, in, s)
-	run := &loadRun{Arm: in.arm, Legion: in.legion, Commit: in.commit, DelayMs: in.delay.Milliseconds(), Sleep: in.sleep.Seconds(), SleepPatch: in.sleepPatch,
+	run := &loadRun{Arm: in.arm, Legion: in.legion, Commit: in.commit, DelayMs: in.delay.Milliseconds(),
+		LiveIssuesSleep: in.liveIssuesSleep.Seconds(), PassReadSleep: in.passReadSleep.Seconds(), SleepPatch: in.sleepPatch, TurnPatch: in.turnPatch,
 		Scale: in.scale, Started: time.Now(),
 		Shape: map[string]int{"live": s.live, "line": s.line, "holders": s.holders, "p0Holders": s.p0Holders, "cap": s.cap, "free": s.free,
 			"completions": s.completions, "reviewers": s.reviewers}}
 	r.resetStatements()
+	// The boot's first tick applies before any step begins, so no tick falls inside a burst or a
+	// load window: the next comes loadControllerWake later, after the run's longest window.
 	r.step("boot", func() {
 		r.boot()
 		r.settleBoot()
+		r.awaitFirstTick()
 		run.BootFree = r.freeAtBoot()
 	})
 	return r, run
@@ -128,6 +154,55 @@ func (r *loadRig) settleBoot() {
 		r.t.Fatalf("the boot did not settle within 15 minutes: a consumer is behind or the boot's facts are not applied; see %s", r.logPath)
 	}
 	r.note("the boot settled in %s (consumers caught up and the boot's facts applied)", time.Since(started).Round(time.Second))
+}
+
+// awaitFirstTick waits up to 5 minutes for the last boot's first controller tick, which the daemon
+// applies a minute after its runtime starts (firstControllerTick), and answers it. It fails the
+// run where none applies.
+func (r *loadRig) awaitFirstTick() loadTick {
+	var tick loadTick
+	if !testwait.Holds(5*time.Minute, time.Second, func() bool {
+		ticks := r.ticks()
+		if len(ticks) == 0 || ticks[len(ticks)-1].At.Before(r.booted) {
+			return false
+		}
+		tick = ticks[len(ticks)-1]
+		return true
+	}) {
+		r.t.Fatalf("boot %d applied no controller tick within 5 minutes; see %s", r.boots, r.logPath)
+	}
+	r.note("boot %d's first controller tick applied at %s, %s after its start (%s)", r.boots, tick.At.UTC().Format(time.RFC3339Nano),
+		tick.At.Sub(r.booted).Round(time.Millisecond), tick.EventID)
+	return tick
+}
+
+// ticks is every controller tick the daemon applied, oldest first: the processed events of the
+// controller's source whose id is a tick's, each with its transaction's start.
+func (r *loadRig) ticks() []loadTick {
+	rows, err := r.pool.Query(r.t.Context(), `select event_id, processed_at from processed_events
+		where source = 'controller' and event_id like 'controller-tick:%' order by processed_at`)
+	if err != nil {
+		r.t.Fatalf("read the controller ticks: %v", err)
+	}
+	ticks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (loadTick, error) {
+		var tick loadTick
+		return tick, row.Scan(&tick.EventID, &tick.At)
+	})
+	if err != nil {
+		r.t.Fatalf("read the controller ticks: %v", err)
+	}
+	return ticks
+}
+
+// ticksWithin is the event ids of the ticks applied in [from, to].
+func ticksWithin(ticks []loadTick, from, to time.Time) []string {
+	var within []string
+	for _, tick := range ticks {
+		if !tick.At.Before(from) && !tick.At.After(to) {
+			within = append(within, tick.EventID)
+		}
+	}
+	return within
 }
 
 // bootApplied is whether every boot of the run has applied its own facts: internal/daemon's
@@ -187,6 +262,8 @@ func (r *loadRig) finish(run *loadRun) {
 	run.RefreshLines = len(log.Refreshes)
 	calls, total := r.liveIssueCalls()
 	run.LiveReads = loadStatementSum{Calls: calls, TotalMs: float64(total) / float64(time.Millisecond)}
+	run.Ticks = r.ticks()
+	run.TurnHoldLong, run.TurnHolds, run.LongestTurnHolds = r.in.turnHoldLong.Seconds(), len(log.TurnHolds), longestTurnHolds(log.TurnHolds, 10)
 	rows, err := r.pool.Query(r.t.Context(), "select version::bigint from schema_version order by version")
 	if err != nil {
 		r.t.Fatalf("read schema_version: %v", err)
@@ -307,33 +384,30 @@ func (r *loadRig) completionRoots() []*loadIssue {
 }
 
 // driveListed drives c-coalesce's listed facts in their order (loadListedFacts): the operator's P0
-// bound set to the P0 holders seeded, the controller's next tick, the first unblocked root of the
-// line (firstWaiting) moved under a running tree, Dispatch's project.updated, a restart with a new
-// root published while the daemon is down, so the boot's catch-up holds it until the consumer reads
-// the stream, the rank read the boot asks for, and the Dispatch consumer position that releases
-// the hold.
+// bound set to the P0 holders seeded, the first unblocked root of the line (firstWaiting) moved
+// under a running tree, Dispatch's project.updated, a restart with a new root published while the
+// daemon is down, so the boot's catch-up holds it until the consumer reads the stream, the rank
+// read the boot asks for, the Dispatch consumer position that releases the hold, and the restart's
+// first controller tick, a minute after its runtime starts (awaitFirstTick), measured from its
+// processed event as each Dispatch fact is from its own.
 func (r *loadRig) driveListed() []loadListed {
 	var listed []loadListed
-	record := func(fact, eventID string, driven time.Time, bound time.Duration) {
+	record := func(fact, source, eventID string, driven time.Time, bound time.Duration) {
 		l := loadListed{Fact: fact, Driven: driven, EventID: eventID}
-		if r.in.arm == "base" && fact != loadListedFacts[1] {
-			// The base writes no pass line: its wait is a settle, but for the tick, which the
-			// controller's 30-second wake makes, so both arms see one before the next fact.
+		if r.in.arm == "base" {
+			// The base writes no pass line: its wait is a settle.
 			bound = min(bound, 10*time.Second)
 		}
 		l.Passes = r.awaitPass(fact, driven, bound)
 		if eventID != "" {
-			l.Processed, _ = r.processedAt("dispatch", eventID)
+			l.Processed, _ = r.processedAt(source, eventID)
 		}
 		r.note("%s driven at %s: %d pass line(s) of it since", fact, driven.Format(time.RFC3339Nano), len(l.Passes))
 		listed = append(listed, l)
 	}
 	driven := time.Now()
 	r.setP0Bound(r.seed.shape.p0Holders)
-	record(loadListedFacts[0], "", driven, time.Minute)
-
-	driven = time.Now()
-	record(loadListedFacts[1], "", driven, 45*time.Second)
+	record(loadListedFacts[0], "", "", driven, time.Minute)
 
 	moved := r.issue(r.firstWaiting())
 	tree := r.seed.byKey[r.seed.holders[len(r.seed.holders)-1]]
@@ -341,12 +415,12 @@ func (r *loadRig) driveListed() []loadListed {
 	driven = time.Now()
 	id := r.publishIssue(moved)
 	r.awaitProcessed("dispatch", 2*time.Minute, id)
-	record(loadListedFacts[2], id, driven, time.Minute)
+	record(loadListedFacts[1], "dispatch", id, driven, time.Minute)
 
 	driven = time.Now()
 	project := r.publishProjectUpdated(2)
 	r.awaitProcessed("dispatch", 2*time.Minute, project)
-	record(loadListedFacts[3], project, driven, time.Minute)
+	record(loadListedFacts[2], "dispatch", project, driven, time.Minute)
 
 	// The held root is a root the step mints while the daemon is down, so no blocker holds it.
 	held := r.seed.newRoot(false)
@@ -354,10 +428,13 @@ func (r *loadRig) driveListed() []loadListed {
 	behind := r.publishIssue(held)
 	driven = time.Now()
 	r.boot()
-	record(loadListedFacts[4], "", driven, 3*time.Minute)
-	record(loadListedFacts[5], "", driven, 3*time.Minute)
+	record(loadListedFacts[3], "", "", driven, 3*time.Minute)
+	record(loadListedFacts[4], "", "", driven, 3*time.Minute)
 	r.awaitProcessed("dispatch", 5*time.Minute, behind)
-	record(loadListedFacts[6], behind, driven, 3*time.Minute)
+	record(loadListedFacts[5], "dispatch", behind, driven, 3*time.Minute)
+
+	tick := r.awaitFirstTick()
+	record(loadListedFacts[6], "controller", tick.EventID, tick.At, 3*time.Minute)
 	return listed
 }
 
@@ -1103,8 +1180,8 @@ func TestAdmissionPassLoadJudge(t *testing.T) {
 				reason = "the arms' schema_version rows differ"
 			case base.DelayMs != head.DelayMs || !maps.Equal(base.Shape, head.Shape):
 				reason = "the arms used different delays or generated seeds"
-			case base.Sleep != head.Sleep || base.SleepPatch != head.SleepPatch:
-				reason = "the arms ran different sleeps inside the live records read, or different patches of it"
+			case base.LiveIssuesSleep != head.LiveIssuesSleep || base.PassReadSleep != head.PassReadSleep || base.SleepPatch != head.SleepPatch:
+				reason = "the arms ran different sleeps Y or X, or different patches of them"
 			case check != "smoke" && (base.Scale != 1 || head.Scale != 1):
 				reason = "a measured check requires the full 3,600-issue seed"
 			}
@@ -1145,7 +1222,23 @@ func TestAdmissionPassLoadJudge(t *testing.T) {
 			verdict = "not-run"
 		}
 	}
+	for _, check := range strings.Fields(os.Getenv("ADMISSION_LOAD_CHECKS")) {
+		for _, arm := range []string{"base", "head"} {
+			if run, ok := readReport[loadRun](t, dir, arm, check); ok {
+				printTurns(check+" "+arm, run)
+			}
+		}
+	}
 	fmt.Printf("VERDICT %s\n", verdict)
+}
+
+// printTurns prints a TURNS line naming how many facts of run held the fact turn longer than the
+// turn patch's threshold, and one for each of the ten that held it longest.
+func printTurns(what string, run loadRun) {
+	fmt.Printf("TURNS %s %d fact(s) held the turn over %gs (turn patch %s)\n", what, run.TurnHolds, run.TurnHoldLong, run.TurnPatch)
+	for n, hold := range run.LongestTurnHolds {
+		fmt.Printf("TURNS %s #%d %s\n", what, n+1, hold)
+	}
 }
 
 // isControl says whether result is a base run whose check's negative control expects it to fail
@@ -1197,6 +1290,7 @@ func judgeSmoke(t *testing.T, dir string) []loadResult {
 		need(report.Unavailable != nil, "a consumer read unavailable")
 		need(report.Failure.Ended > 0, "a backend ended by the planted failure")
 		need(report.Failure.Applied, "the failed event applied in the end")
+		need(report.TurnPatch == "none" || report.TurnHolds > 0, "a turn holder line")
 		if arm == "head" {
 			need(report.OwedPasses > 0, "an owed pass")
 			for _, l := range report.Listed {
@@ -1237,14 +1331,15 @@ func sumValues(counts map[string]int) int {
 }
 
 // modelOf names the rig's model of production's pass that run was read under: its round-trip
-// delay, the sleep inside each live records read and the patch that adds it, and the base's commit,
-// from base's report where there is one.
+// delay, Y inside each live records read, X inside each pass's read and the patch that adds both,
+// the turn patch the run ran with, and the base's commit, from base's report where there is one.
 func modelOf(run loadRun, base *loadRun) string {
 	compared := "no base report"
 	if base != nil {
 		compared = fmt.Sprintf("base %.12s", base.Commit)
 	}
-	return fmt.Sprintf("model: delay %dms, sleep %gs (patch %.12s), %s", run.DelayMs, run.Sleep, run.SleepPatch, compared)
+	return fmt.Sprintf("model: delay %dms, Y %gs, X %gs (sleep patch %s), turn patch %s, %s", run.DelayMs, run.LiveIssuesSleep, run.PassReadSleep,
+		run.SleepPatch, run.TurnPatch, compared)
 }
 
 // judgeCoalesce applies c-coalesce's pass rule to the head, and its negative control to the base.
@@ -1266,6 +1361,9 @@ func judgeCoalesce(t *testing.T, dir string) []loadResult {
 		}
 		if base.Burst.LastApplied.IsZero() {
 			outcome, reason = "not-run", "the control requires the burst's events all applied, and they were not within 10 minutes"
+		}
+		if ticks := ticksWithin(base.Ticks, base.Burst.FirstPublish, base.Burst.LastApplied); len(ticks) > 0 {
+			outcome, reason = "not-run", "a controller tick fell in the burst: "+strings.Join(ticks, ", ")
 		}
 		results = append(results, loadResult{"c-coalesce", "base", outcome, reason})
 	}
@@ -1315,6 +1413,9 @@ func judgeCoalesce(t *testing.T, dir string) []loadResult {
 	}
 	if why := notRun(head.loadRun); why != "" {
 		outcome, reason = "not-run", why
+	}
+	if ticks := ticksWithin(head.Ticks, head.Burst.FirstPublish, head.Burst.LastApplied); len(ticks) > 0 {
+		outcome, reason = "not-run", "a controller tick fell in the burst: "+strings.Join(ticks, ", ")
 	}
 	results = append(results, loadResult{"c-coalesce", "head", outcome, reason})
 	return results
@@ -1435,7 +1536,7 @@ func judgeSameDecisions(t *testing.T, dir string) []loadResult {
 		failed = append(failed, "the restart's pass was not owed at the stop")
 	case !head.Restart.Admitted:
 		failed = append(failed, "after the restart "+head.Restart.Root+" was not admitted")
-	case head.Restart.AdmittedBy == nil || (head.Restart.AdmittedBy.Fact != loadListedFacts[4] && head.Restart.AdmittedBy.Fact != loadListedFacts[5]):
+	case head.Restart.AdmittedBy == nil || (head.Restart.AdmittedBy.Fact != loadListedFacts[3] && head.Restart.AdmittedBy.Fact != loadListedFacts[4]):
 		failed = append(failed, fmt.Sprintf("after the restart %s was admitted by %s, not by the boot's pass or the rank read it asks for", head.Restart.Root, factOf(head.Restart.AdmittedBy)))
 	}
 	if why := plantedRetryBroken(head.Failure); why != "" {
@@ -1520,7 +1621,7 @@ func judgeKeepsUp(t *testing.T, dir string) []loadResult {
 			outcome, reason = "fail", strings.Join(failed, "; ")+"; "+summary
 		}
 		if arm == "base" {
-			baseControl = keepsUpControlFailed(report)
+			baseControl = keepsUpControlFailed(report.Readings)
 		} else if !baseControl {
 			outcome, reason = "not-run", "the base did not show Dispatch or wake lag above 60 s with growing pending; "+reason
 		}
@@ -1529,6 +1630,10 @@ func judgeKeepsUp(t *testing.T, dir string) []loadResult {
 		}
 		if report.Window != (30 * time.Minute).Seconds() {
 			outcome, reason = "not-run", "c-keeps-up requires a 30-minute load"
+		}
+		windowEnd := report.LoadStarted.Add(time.Duration(report.Window * float64(time.Second)))
+		if ticks := ticksWithin(report.Ticks, report.LoadStarted, windowEnd); len(ticks) > 0 {
+			outcome, reason = "not-run", "a controller tick fell in the load window: "+strings.Join(ticks, ", ")
 		}
 		results = append(results, loadResult{"c-keeps-up", arm, outcome, reason})
 	}
@@ -1598,12 +1703,13 @@ func keepsUp(report loadKeepsUpReport) ([]string, string) {
 }
 
 // keepsUpControlFailed is the negative control the plan requires, independent of completion
-// latency or missing data: Dispatch or wake must grow pending and exceed 60 s of lag.
-func keepsUpControlFailed(report loadKeepsUpReport) bool {
+// latency or missing data, over each minute's consumer readings: Dispatch or wake must grow
+// pending and exceed 60 s of lag.
+func keepsUpControlFailed(readings [][]loadConsumerReading) bool {
 	for _, name := range []string{loadConsumers[0], loadConsumers[2]} {
 		var first, last *loadConsumerReading
 		worst := 0.0
-		for _, minute := range report.Readings {
+		for _, minute := range readings {
 			for n := range minute {
 				c := &minute[n]
 				if c.Consumer != name || c.Error != "" {

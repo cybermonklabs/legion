@@ -17,18 +17,22 @@
 # LABEL_DOMAIN is the build farm's label domain and BUCKET its input and output bucket, the
 # deployment's own; this public file names neither, so the render refuses when one is unset, as it
 # refuses any variable unset. PATCH_GENERATION and PATCH_SHA256 are `none` for a run with no patch;
-# DELAY_MS is the round-trip delay, 1 for every run; SLEEP is the sleep each live records read takes
-# after its query in both arms' rig builds (scripts/e2e/admission-pass-load-live-issues-sleep.patch),
-# a Go duration: 0s for a smoke, and the sleep the calibration chose for a measured check; SCALE
-# is the seed's share of INFRA's size (0.05 for a smoke); WINDOW is a Go duration replacing each
-# mode's own load window, or `mode` for the mode's own; BASE_REPORTS is
+# TURN_PATCH_ARMS names the arms the temporary turn patch of the checkout
+# (scripts/e2e/admission-pass-load-turn-holder.patch) is applied to: `base head`, `head` or `none`;
+# DELAY_MS is the round-trip delay, 1 for every run; LIVE_ISSUES_SLEEP
+# is Y, the sleep each live records read takes after its query, and PASS_READ_SLEEP X, the sleep
+# each pass's read takes after its reads, in both arms' rig builds
+# (scripts/e2e/admission-pass-load-read-sleeps.patch), each a Go duration: 0s for a smoke, and Y
+# and the X the calibration chose for a measured check; SCALE is the seed's share of INFRA's size
+# (0.05 for a smoke); ARMS is the arms a smoke runs (`base head`, `base` or `head`); WINDOW is a Go
+# duration replacing each mode's own load window, or `mode` for the mode's own; BASE_REPORTS is
 # `none`, or the object name, under the output prefix, of an earlier two-arm run's base reports,
 # `<RUN>/base-reports.tgz`, which that run uploads, for a run of the head arm alone.
 #   export RUN=<project>/<run> MODE=smoke BASE=<base commit> HEAD=<head commit> \
-#     BUNDLE_GENERATION=<generation> BUNDLE_SHA256=<sha256> PATCH_GENERATION=none PATCH_SHA256=none \
-#     DELAY_MS=1 SLEEP=0s SCALE=0.05 WINDOW=mode BASE_REPORTS=none OWNER=<person> PROJECT=<project> \
-#     OMP_SESSION=<id> OMP_SESSION_TITLE=<title> LABEL_DOMAIN=<domain> BUCKET=<bucket>
-#   python3 -c 'import os, re, sys; names = ("RUN", "MODE", "BASE", "HEAD", "BUNDLE_GENERATION", "BUNDLE_SHA256", "PATCH_GENERATION", "PATCH_SHA256", "DELAY_MS", "SLEEP", "SCALE", "WINDOW", "BASE_REPORTS", "OWNER", "PROJECT", "OMP_SESSION", "OMP_SESSION_TITLE", "LABEL_DOMAIN", "BUCKET"); missing = [n for n in names if not os.environ.get(n)]; missing and sys.exit("admission-pass-load.yaml: set " + ", ".join(missing)); sys.stdout.write(re.sub(r"\$\{(" + "|".join(names) + r")\}", lambda m: os.environ[m[1]], sys.stdin.read()))' \
+#     BUNDLE_GENERATION=<generation> BUNDLE_SHA256=<sha256> PATCH_GENERATION=none PATCH_SHA256=none TURN_PATCH_ARMS='base head' \
+#     DELAY_MS=1 LIVE_ISSUES_SLEEP=0s PASS_READ_SLEEP=0s SCALE=0.05 ARMS='base head' WINDOW=mode BASE_REPORTS=none \
+#     OWNER=<person> PROJECT=<project> OMP_SESSION=<id> OMP_SESSION_TITLE=<title> LABEL_DOMAIN=<domain> BUCKET=<bucket>
+#   python3 -c 'import os, re, sys; names = ("RUN", "MODE", "BASE", "HEAD", "BUNDLE_GENERATION", "BUNDLE_SHA256", "PATCH_GENERATION", "PATCH_SHA256", "TURN_PATCH_ARMS", "DELAY_MS", "LIVE_ISSUES_SLEEP", "PASS_READ_SLEEP", "SCALE", "ARMS", "WINDOW", "BASE_REPORTS", "OWNER", "PROJECT", "OMP_SESSION", "OMP_SESSION_TITLE", "LABEL_DOMAIN", "BUCKET"); missing = [n for n in names if not os.environ.get(n)]; missing and sys.exit("admission-pass-load.yaml: set " + ", ".join(missing)); sys.stdout.write(re.sub(r"\$\{(" + "|".join(names) + r")\}", lambda m: os.environ[m[1]], sys.stdin.read()))' \
 #     < admission-pass-load.yaml > "$TMPDIR/admission-pass-load.yaml"
 #   KUBECONFIG=<the manager's kubeconfig> kubectl -n builds create --dry-run=server -f "$TMPDIR/admission-pass-load.yaml"
 #   KUBECONFIG=<the manager's kubeconfig> kubectl -n builds create -f "$TMPDIR/admission-pass-load.yaml"
@@ -105,9 +109,12 @@ spec:
         - {name: BUNDLE_SHA256, value: "${BUNDLE_SHA256}"}
         - {name: PATCH_GENERATION, value: "${PATCH_GENERATION}"}
         - {name: PATCH_SHA256, value: "${PATCH_SHA256}"}
+        - {name: TURN_PATCH_ARMS, value: "${TURN_PATCH_ARMS}"}
         - {name: DELAY_MS, value: "${DELAY_MS}"}
-        - {name: SLEEP, value: "${SLEEP}"}
+        - {name: LIVE_ISSUES_SLEEP, value: "${LIVE_ISSUES_SLEEP}"}
+        - {name: PASS_READ_SLEEP, value: "${PASS_READ_SLEEP}"}
         - {name: SCALE, value: "${SCALE}"}
+        - {name: ARMS, value: "${ARMS}"}
         - {name: WINDOW, value: "${WINDOW}"}
         - {name: BASE_REPORTS, value: "${BASE_REPORTS}"}
         - {name: GOFLAGS, value: "-p=2"}
@@ -120,7 +127,7 @@ spec:
         - |
           set -euo pipefail
           mkdir -p "$HOME" "$TMPDIR" "$GOCACHE" "$GOMODCACHE" /scratch/out
-          echo "MARK start $(date -u +%FT%TZ) run=$RUN mode=$MODE base=$BASE head=$HEAD delay=${DELAY_MS}ms sleep=$SLEEP scale=$SCALE window=$WINDOW node=$NODE_NAME"
+          echo "MARK start $(date -u +%FT%TZ) run=$RUN mode=$MODE base=$BASE head=$HEAD delay=${DELAY_MS}ms Y=$LIVE_ISSUES_SLEEP X=$PASS_READ_SLEEP scale=$SCALE arms=$ARMS window=$WINDOW node=$NODE_NAME"
           gcloud storage cp "gs://$BUCKET/in/builds/$RUN/legion.bundle#$BUNDLE_GENERATION" /scratch/legion.bundle
           echo "$BUNDLE_SHA256  /scratch/legion.bundle" | sha256sum --check
           export LOAD_BASE_PATCH=''
@@ -146,7 +153,8 @@ spec:
           [ "$window" != mode ] || window=''
           rc=0
           LOAD_SOURCE=/scratch/src LOAD_WORK=/scratch/work LOAD_BASE="$BASE" LOAD_HEAD="$HEAD" LOAD_DELAY_MS="$DELAY_MS" \
-            LOAD_SLEEP="$SLEEP" LOAD_SCALE="$SCALE" LOAD_WINDOW="$window" LOAD_OUT_URL="gs://$BUCKET/out/builds/$RUN" \
+            LOAD_LIVE_ISSUES_SLEEP="$LIVE_ISSUES_SLEEP" LOAD_PASS_READ_SLEEP="$PASS_READ_SLEEP" LOAD_TURN_PATCH_ARMS="$TURN_PATCH_ARMS" \
+            LOAD_SCALE="$SCALE" LOAD_ARMS="$ARMS" LOAD_WINDOW="$window" LOAD_OUT_URL="gs://$BUCKET/out/builds/$RUN" \
             bash scripts/e2e/admission-pass-load.sh "$MODE" 2>&1 | tee /scratch/out/run.log || rc=${PIPESTATUS[0]}
           echo "MARK end $(date -u +%FT%TZ) rc=$rc"
           gcloud storage cp /scratch/out/run.log "gs://$BUCKET/out/builds/$RUN/run.log" || echo "MARK the log did not reach the bucket"

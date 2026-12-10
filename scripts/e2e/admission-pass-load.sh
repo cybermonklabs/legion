@@ -32,13 +32,23 @@
 #                      judged against them (a rerun of the final head)
 #   LOAD_DELAY_MS      the round-trip delay between each daemon and its PostgreSQL (1, the rig's
 #                      model, for every run)
-#   LOAD_SLEEP         the sleep each live records read of each arm's daemon takes after its query,
-#                      a Go duration (0s, which sleeps nothing; a measured check runs at the sleep
-#                      the calibration chose)
-#   LOAD_SLEEP_PATCH   the rig-only patch that adds that sleep to both arms' trees (`git apply`;
-#                      scripts/e2e/admission-pass-load-live-issues-sleep.patch of this checkout by
+#   LOAD_LIVE_ISSUES_SLEEP  Y, the sleep each live records read of each arm's daemon takes after
+#                      its query, for every caller, a Go duration (0s, which sleeps nothing;
+#                      production's per-call time of the statement for a measured check)
+#   LOAD_PASS_READ_SLEEP  X, the sleep each pass's read (admit's readPass) of each arm's daemon
+#                      takes after its reads, a Go duration (0s, which sleeps nothing; a measured
+#                      check runs at the X the calibration chose)
+#   LOAD_SLEEP_PATCH   the rig-only patch that adds both sleeps to both arms' trees (`git apply`;
+#                      scripts/e2e/admission-pass-load-read-sleeps.patch of this checkout by
 #                      default); its sha256 is printed on each ARM line, and an arm it does not
 #                      apply to is refused
+#   LOAD_TURN_PATCH    the temporary rig-only patch that logs each fact holding the fact turn longer
+#                      than 5 s (50 ms in a smoke, so its short run writes the line too),
+#                      scripts/e2e/admission-pass-load-turn-holder.patch of this checkout by
+#                      default, applied after the sleeps to the arms LOAD_TURN_PATCH_ARMS names
+#                      (`base head`, the default, `head`, or `none`); its sha256, or none, is
+#                      printed on each ARM line
+#   LOAD_ARMS          the arms a smoke runs (`base head`, the default, `base` or `head`)
 #   LOAD_SCALE         the seed's share of INFRA's size (1; 0.05 for a smoke)
 #   LOAD_WINDOW        a Go duration replacing each mode's own load window
 #   LOAD_OUT_URL       a gs:// prefix each run's output is copied to as it ends
@@ -70,14 +80,22 @@ if [ -z "$base_reports" ]; then
 fi
 scale=${LOAD_SCALE:-1}
 delay=${LOAD_DELAY_MS:-1}
-sleep_x=${LOAD_SLEEP:-0s}
-sleep_patch=${LOAD_SLEEP_PATCH:-$here/admission-pass-load-live-issues-sleep.patch}
+live_issues_y=${LOAD_LIVE_ISSUES_SLEEP:-0s}
+pass_read_x=${LOAD_PASS_READ_SLEEP:-0s}
+sleep_patch=${LOAD_SLEEP_PATCH:-$here/admission-pass-load-read-sleeps.patch}
+turn_patch=${LOAD_TURN_PATCH:-$here/admission-pass-load-turn-holder.patch}
+turn_arms=${LOAD_TURN_PATCH_ARMS:-base head}
+case "$turn_arms" in
+  'base head' | head | none) ;;
+  *) echo "LOAD_TURN_PATCH_ARMS is '$turn_arms', want 'base head', head or none" >&2; exit 2 ;;
+esac
 if [ "$mode" = smoke ] && [ -z "${LOAD_SCALE:-}" ]; then
   scale=0.05
 fi
 case "$mode" in
   c-coalesce | c-same-decisions | c-keeps-up | measure)
-    : "${LOAD_SLEEP:?a measured check runs at the sleep the calibration chose: set LOAD_SLEEP}"
+    : "${LOAD_LIVE_ISSUES_SLEEP:?a measured check runs at Y: set LOAD_LIVE_ISSUES_SLEEP}"
+    : "${LOAD_PASS_READ_SLEEP:?a measured check runs at the X the calibration chose: set LOAD_PASS_READ_SLEEP}"
     ;;
 esac
 if [ -z "${PGBIN:-}" ]; then
@@ -117,7 +135,7 @@ done
 [ -x "$PGBIN/initdb" ] || fail "prerequisites: no initdb under PGBIN ($PGBIN)"
 
 head=$(git -C "$source_dir" rev-parse "$LOAD_HEAD^{commit}")
-mark "admission-pass-load $mode: head $head, scale $scale, delay ${delay}ms, sleep $sleep_x, source $source_dir"
+mark "admission-pass-load $mode: head $head, scale $scale, delay ${delay}ms, Y $live_issues_y, X $pass_read_x, source $source_dir"
 
 # Each arm's tree is its commit's archive, so neither arm reads the other's files.
 tree_of() {
@@ -145,20 +163,34 @@ instrumented() {
 [ -f "$sleep_patch" ] || fail "prerequisites: LOAD_SLEEP_PATCH names no file: $sleep_patch"
 sleep_patch=$(cd "$(dirname "$sleep_patch")" && pwd)/$(basename "$sleep_patch")
 sleep_hash=$(sha256sum "$sleep_patch" | awk '{print $1}')
+turn_hash=none
+turn_long=5s
+[ "$mode" != smoke ] || turn_long=50ms
+if [ "$turn_arms" != none ]; then
+  [ -f "$turn_patch" ] || fail "prerequisites: LOAD_TURN_PATCH names no file: $turn_patch"
+  turn_patch=$(cd "$(dirname "$turn_patch")" && pwd)/$(basename "$turn_patch")
+  turn_hash=$(sha256sum "$turn_patch" | awk '{print $1}')
+fi
+# turn_of is the turn patch's sha256 an arm runs with, none where it runs without one.
+turn_of() {
+  if [ "$turn_hash" != none ] && [[ " $turn_arms " == *" $1 "* ]]; then echo "$turn_hash"; else echo none; fi
+}
 tree_of "$head" "$work/head"
-patch_tree "$sleep_patch" "$work/head" "the live records sleep patch"
-echo "ARM head commit=$head sleep-patch=$sleep_hash instrumented=$(instrumented "$work/head")"
+patch_tree "$sleep_patch" "$work/head" "the read sleeps patch"
+[ "$(turn_of head)" = none ] || patch_tree "$turn_patch" "$work/head" "the turn patch"
+echo "ARM head commit=$head sleep-patch=$sleep_hash turn-patch=$(turn_of head) instrumented=$(instrumented "$work/head")"
 if [ -z "$base_reports" ]; then
   base=$(git -C "$source_dir" rev-parse "$LOAD_BASE^{commit}")
   tree_of "$base" "$work/base"
-  patch_tree "$sleep_patch" "$work/base" "the live records sleep patch"
+  patch_tree "$sleep_patch" "$work/base" "the read sleeps patch"
+  [ "$(turn_of base)" = none ] || patch_tree "$turn_patch" "$work/base" "the turn patch"
   patch_hash=none
   if [ -n "${LOAD_BASE_PATCH:-}" ]; then
     [ -f "$LOAD_BASE_PATCH" ] || fail "prerequisites: LOAD_BASE_PATCH names no file: $LOAD_BASE_PATCH"
     patch_hash=$(sha256sum "$LOAD_BASE_PATCH" | awk '{print $1}')
     patch_tree "$(cd "$(dirname "$LOAD_BASE_PATCH")" && pwd)/$(basename "$LOAD_BASE_PATCH")" "$work/base" "the instrumentation patch"
   fi
-  echo "ARM base commit=$base sleep-patch=$sleep_hash patch=$patch_hash instrumented=$(instrumented "$work/base")"
+  echo "ARM base commit=$base sleep-patch=$sleep_hash turn-patch=$(turn_of base) patch=$patch_hash instrumented=$(instrumented "$work/base")"
   # Both arms run on one schema: the seed is written with the head's writers into a database the
   # head's migrations made, and the base daemon migrates it at its boot.
   migrations=packages/daemon/internal/store/migrations
@@ -174,6 +206,14 @@ go -C "$work/head/packages/daemon" test -c -tags e2e -o "$work/bin/driver.test" 
 go -C "$work/head/packages/daemon" build -o "$work/bin/omp-standin" ./internal/runtime/tmux/testdata/omp-standin.go || fail "build: the stand-in did not build"
 arms=(head)
 [ -n "$base_reports" ] || arms=(base head)
+if [ "$mode" = smoke ] && [ -n "${LOAD_ARMS:-}" ]; then
+  case "$LOAD_ARMS" in
+    'base head' | head) ;;
+    base) [ -z "$base_reports" ] || fail "prerequisites: a smoke of the base arm alone needs no LOAD_BASE_REPORTS" ;;
+    *) fail "prerequisites: LOAD_ARMS is '$LOAD_ARMS', want 'base head', base or head" ;;
+  esac
+  read -r -a arms <<<"$LOAD_ARMS"
+fi
 for arm in "${arms[@]}"; do
   mark "build $arm's legion"
   go -C "$work/$arm/packages/daemon" build -o "$work/bin/legion-$arm" ./cmd/legion || fail "build: $arm's legion did not build"
@@ -239,7 +279,8 @@ run_arm() {
     LEGION_E2E_NATS_URL="nats://127.0.0.1:$nats_port" LEGION_TEST_PG_DSN="$admin" \
       ADMISSION_LOAD_LEGION="$work/bin/legion-$arm" ADMISSION_LOAD_ARM="$arm" ADMISSION_LOAD_STANDIN="$work/bin/omp-standin" \
       ADMISSION_LOAD_CONTRACT="$(cat "$work/bin/contract-$arm")" ADMISSION_LOAD_OUT="$dir" ADMISSION_LOAD_DELAY_MS="$delay" \
-      ADMISSION_LOAD_SLEEP="$sleep_x" ADMISSION_LOAD_SLEEP_PATCH="$sleep_hash" ADMISSION_LOAD_COMMIT="$commit" \
+      ADMISSION_LOAD_LIVE_ISSUES_SLEEP="$live_issues_y" ADMISSION_LOAD_PASS_READ_SLEEP="$pass_read_x" ADMISSION_LOAD_SLEEP_PATCH="$sleep_hash" \
+      ADMISSION_LOAD_TURN_PATCH="$(turn_of "$arm")" ADMISSION_LOAD_TURN_HOLD_LONG="$turn_long" ADMISSION_LOAD_COMMIT="$commit" \
       ADMISSION_LOAD_SCALE="$scale" ADMISSION_LOAD_WINDOW="${LOAD_WINDOW:-}" ADMISSION_LOAD_NATS_PID="$nats_pid" TMPDIR="$work/tmp-$arm" \
       bash -c 'mkdir -p "$TMPDIR" && exec "$0" -test.count=1 -test.timeout=3h -test.v -test.run "^$1\$"' "$work/bin/driver.test" "$test_name") \
     2>&1 | tee "$dir/proof.log" || status=$?
@@ -262,7 +303,7 @@ run_arm() {
 judge() {
   (cd "$work/head/packages/daemon/internal/daemon" &&
     ADMISSION_LOAD_REPORTS="$1" ADMISSION_LOAD_CHECKS="${checks[*]}" "$work/bin/driver.test" -test.count=1 -test.run '^TestAdmissionPassLoadJudge$') |
-    grep -E '^(RESULT|VERDICT|FAIL|---)' | tee -a "$out/judge.log" || true
+    grep -E '^(RESULT|VERDICT|TURNS|FAIL|---)' | tee -a "$out/judge.log" || true
 }
 
 test_of() {

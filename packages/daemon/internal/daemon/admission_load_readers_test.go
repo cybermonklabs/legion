@@ -9,6 +9,7 @@ package daemon
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -44,6 +45,9 @@ const (
 	// temporary instrumentation writes (a base through LOAD_BASE_PATCH); a head without it writes
 	// none, and its run reads no refresh.
 	loadRefreshMsg = "daemon: live records refresh timing (temporary)"
+	// loadTurnHolderMsg is the line of each fact that held the fact turn long, which the rig's
+	// temporary turn patch adds (scripts/e2e/admission-pass-load-turn-holder.patch).
+	loadTurnHolderMsg = "intake: a fact held the fact turn (temporary)"
 	// loadWaitsMsg is admission's line naming what one issue waits on (admit's logWaits).
 	loadWaitsMsg = "admission waits for what this issue waits on"
 	// loadRankFallbackMsg opens the line a daemon writes when Dispatch serves no delivery-rank
@@ -254,6 +258,51 @@ func (l loadLine) refresh() (loadRefresh, error) {
 	return r, err
 }
 
+// loadTurnHold is one fact that held the fact turn long (loadTurnHolderMsg): the fact's type, its
+// source and event id, how long it held the turn, its wait for the fact lock, each handler's
+// time, named by the handler's Go type, and its settle's time.
+type loadTurnHold struct {
+	At       time.Time
+	Fact     string
+	Source   string
+	EventID  string
+	Held     time.Duration
+	LockWait time.Duration
+	Handlers []loadTurnHandler
+	Settle   time.Duration
+}
+
+// loadTurnHandler is one handler's time on a fact that held the turn long.
+type loadTurnHandler struct {
+	Handler string        `json:"handler"`
+	Took    time.Duration `json:"took"`
+}
+
+func (l loadLine) turnHold() (loadTurnHold, error) {
+	h := loadTurnHold{At: l.Time}
+	err := l.fields(map[string]any{"fact": &h.Fact, "source": &h.Source, "event_id": &h.EventID, "held": &h.Held,
+		"lock_wait": &h.LockWait, "handlers": &h.Handlers, "settle": &h.Settle})
+	return h, err
+}
+
+// String names the hold for a TURNS line: the fact, its event, and its times in seconds.
+func (h loadTurnHold) String() string {
+	parts := []string{fmt.Sprintf("lock %.3fs", h.LockWait.Seconds())}
+	for _, handler := range h.Handlers {
+		parts = append(parts, fmt.Sprintf("%s %.3fs", handler.Handler, handler.Took.Seconds()))
+	}
+	parts = append(parts, fmt.Sprintf("settle %.3fs", h.Settle.Seconds()))
+	return fmt.Sprintf("%s %s/%s at %s held %.3fs (%s)", h.Fact, h.Source, h.EventID, h.At.UTC().Format(time.RFC3339Nano), h.Held.Seconds(),
+		strings.Join(parts, ", "))
+}
+
+// longestTurnHolds is the n holds of holds that held the turn longest, longest first.
+func longestTurnHolds(holds []loadTurnHold, n int) []loadTurnHold {
+	sorted := slices.Clone(holds)
+	slices.SortStableFunc(sorted, func(a, b loadTurnHold) int { return cmp.Compare(b.Held, a.Held) })
+	return sorted[:min(n, len(sorted))]
+}
+
 // loadWaits is one line naming what an issue waits on.
 type loadWaits struct {
 	At       time.Time
@@ -302,6 +351,7 @@ type loadLog struct {
 	Behind        []loadBehind
 	ListenerOld   []loadListenerOld
 	Refreshes     []loadRefresh
+	TurnHolds     []loadTurnHold
 	Waits         []loadWaits
 	OpenedRuns    []loadOpenedRuns
 	Repairs       []loadCutoverRepair
@@ -344,6 +394,11 @@ func (g *loadLog) add(line loadLine) error {
 		var r loadRefresh
 		if r, err = line.refresh(); err == nil {
 			g.Refreshes = append(g.Refreshes, r)
+		}
+	case loadTurnHolderMsg:
+		var h loadTurnHold
+		if h, err = line.turnHold(); err == nil {
+			g.TurnHolds = append(g.TurnHolds, h)
 		}
 	case loadWaitsMsg:
 		var w loadWaits
@@ -543,7 +598,7 @@ func readEveryLine(t *testing.T, name string) loadLog {
 		}
 	}
 	read := len(log.Passes) + len(log.OwedFailures) + len(log.Completions) + len(log.Behind) + len(log.ListenerOld) +
-		len(log.Refreshes) + len(log.Waits) + len(log.OpenedRuns) + len(log.Repairs)
+		len(log.Refreshes) + len(log.TurnHolds) + len(log.Waits) + len(log.OpenedRuns) + len(log.Repairs)
 	if log.Other != 0 || log.RankFallbacks != 0 || read != lines {
 		t.Fatalf("%s: read %d of its %d lines (%d of another kind, %d rank fallbacks)", name, read, lines, log.Other, log.RankFallbacks)
 	}
@@ -551,8 +606,9 @@ func readEveryLine(t *testing.T, name string) loadLog {
 }
 
 // The rig's readers read each line its fixtures hold, every field each check reads, from a
-// production daemon's log, the head arm's log of the rig's smoke, and the state route's consumers,
-// and the event mix the Dispatch publisher draws by.
+// production daemon's log, the head arm's log of the rig's smoke, a base daemon's boot, both arms'
+// turn-holder lines of a smoke, and the state route's consumers, and the event mix the Dispatch
+// publisher draws by.
 func TestTheLoadRigReadsEveryLineItsFixturesHold(t *testing.T) {
 	t.Parallel()
 	t.Run("production-lines.jsonl", func(t *testing.T) {
@@ -622,6 +678,39 @@ func TestTheLoadRigReadsEveryLineItsFixturesHold(t *testing.T) {
 		}
 		if len(log.Repairs) != 2 || log.Repairs[0].Duplicate || !log.Repairs[1].Duplicate || log.Repairs[0].Count != 0 || log.Repairs[1].Count != 0 {
 			t.Errorf("cutover repairs = %+v, want one that ran and one taken as a duplicate, each owing no merger", log.Repairs)
+		}
+	})
+	t.Run("turn-lines.jsonl", func(t *testing.T) {
+		t.Parallel()
+		log := readEveryLine(t, "turn-lines.jsonl")
+		if len(log.TurnHolds) != 5 {
+			t.Fatalf("turn holds = %+v, want the fixture's five", log.TurnHolds)
+		}
+		for _, h := range log.TurnHolds {
+			if !strings.HasPrefix(h.Fact, "intake.") || h.Source == "" || h.EventID == "" || h.Held < 50*time.Millisecond ||
+				h.LockWait <= 0 || h.LockWait >= h.Held || len(h.Handlers) != 3 {
+				t.Errorf("turn hold = %+v, want a fact, its source and event, a hold over the smoke's 50 ms with its lock wait inside it, and three handlers", h)
+			}
+			var handled time.Duration
+			for _, handler := range h.Handlers {
+				if !strings.HasPrefix(handler.Handler, "*") || handler.Took <= 0 {
+					t.Errorf("handler time = %+v, want a handler's Go type and its time", handler)
+				}
+				handled += handler.Took
+			}
+			if handled+h.LockWait+h.Settle > h.Held {
+				t.Errorf("turn hold = %+v: its lock wait, handlers and settle add up past the time it held the turn", h)
+			}
+		}
+		longest := longestTurnHolds(log.TurnHolds, 2)
+		if len(longest) != 2 || longest[0].Held != 4312118926 || longest[1].Held != 3213471875 {
+			t.Errorf("the two longest holds = %+v, want the base's and the head's first boots", longest)
+		}
+		if got := longest[0].String(); !strings.HasPrefix(got, "intake.DaemonBooted daemon/boot:ACME:1 at 2026-12-10T10:01:25.295009751Z held 4.312s (lock 0.002s, *blockers.Mirror 0.000s, *workflow.Engine 3.778s") {
+			t.Errorf("the longest hold reads %q", got)
+		}
+		if all := longestTurnHolds(log.TurnHolds, 10); len(all) != 5 {
+			t.Errorf("the ten longest of five holds = %d, want all five", len(all))
 		}
 	})
 	t.Run("state-consumers.json", func(t *testing.T) {

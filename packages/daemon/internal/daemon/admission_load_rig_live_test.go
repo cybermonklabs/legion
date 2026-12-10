@@ -54,6 +54,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -76,12 +77,25 @@ const (
 	// loadDelayEnv is the round-trip delay, in whole milliseconds, between the daemon and
 	// PostgreSQL (0 for none; 1 in the rig's model).
 	loadDelayEnv = "ADMISSION_LOAD_DELAY_MS"
-	// loadSleepEnv is the sleep, a Go duration, that each live records read of the arm's daemon
-	// takes after its query (scripts/e2e/admission-pass-load-live-issues-sleep.patch), which the
-	// driver hands the daemon as loadSleepDaemonEnv; 0 sleeps nothing.
-	loadSleepEnv = "ADMISSION_LOAD_SLEEP"
+	// loadLiveIssuesSleepEnv is Y, the sleep, a Go duration, that each live records read of the
+	// arm's daemon takes after its query, for every caller (record.liveIssuesSleep of
+	// scripts/e2e/admission-pass-load-read-sleeps.patch), which the driver hands the daemon as
+	// loadLiveIssuesSleepDaemonEnv; 0 sleeps nothing.
+	loadLiveIssuesSleepEnv = "ADMISSION_LOAD_LIVE_ISSUES_SLEEP"
+	// loadPassReadSleepEnv is X, the sleep, a Go duration, that each pass's read (admit's readPass)
+	// takes after its reads (admit.passReadSleep of the same patch), which the driver hands the
+	// daemon as loadPassReadSleepDaemonEnv; 0 sleeps nothing.
+	loadPassReadSleepEnv = "ADMISSION_LOAD_PASS_READ_SLEEP"
 	// loadSleepPatchEnv is the sha256 of that patch as the script applied it to both arms' trees.
 	loadSleepPatchEnv = "ADMISSION_LOAD_SLEEP_PATCH"
+	// loadTurnPatchEnv is the sha256 of the temporary rig-only patch that logs each fact holding the
+	// fact turn long, as the script applied it to this arm's tree after the sleeps (LOAD_TURN_PATCH),
+	// or none where this arm runs without it.
+	loadTurnPatchEnv = "ADMISSION_LOAD_TURN_PATCH"
+	// loadTurnHoldLongEnv is how long a fact holds the turn before the turn patch logs it, a Go
+	// duration: 5 s, and 50 ms in a smoke, which the driver hands the daemon as
+	// loadTurnHoldLongDaemonEnv.
+	loadTurnHoldLongEnv = "ADMISSION_LOAD_TURN_HOLD_LONG"
 	// loadCommitEnv is the commit the arm's tree was archived from, which every result names.
 	loadCommitEnv = "ADMISSION_LOAD_COMMIT"
 	// loadScaleEnv is the seed's size as a share of INFRA's (1 for 3,600 live issues).
@@ -99,13 +113,24 @@ const (
 // loadProject is the seeded project, the placeholder the fixtures captured from the rig name.
 const loadProject = "ACME"
 
-// loadSleepDaemonEnv is the variable the rig's builds of `legion` read the sleep inside each live
-// records read from (the patch's record.liveIssuesSleep).
-const loadSleepDaemonEnv = "LEGION_RIG_LIVE_ISSUES_SLEEP"
+// The variables the rig's builds of `legion` read the two sleeps from, Y inside each live records
+// read (the patch's record.liveIssuesSleep) and X inside each pass's read (admit.passReadSleep),
+// and the turn patch its threshold (intake.turnHolderLong).
+const (
+	loadLiveIssuesSleepDaemonEnv = "LEGION_RIG_LIVE_ISSUES_SLEEP"
+	loadPassReadSleepDaemonEnv   = "LEGION_RIG_PASS_READ_SLEEP"
+	loadTurnHoldLongDaemonEnv    = "LEGION_RIG_TURN_HOLD_LONG"
+)
 
 // loadPoolConns is the daemon's pool size, INFRA's: its deployment builds its DSN with
 // pool_max_conns=32, where pgxpool's default is the machine's CPU count.
 const loadPoolConns = 32
+
+// loadControllerWake is the controller's wake interval, INFRA's: controller_wake_interval_seconds'
+// default (config/keytable.go), which INFRA's rendered legion.yaml leaves unset. The daemon's
+// first tick comes a minute after its runtime starts (daemon's firstControllerTick), and the next
+// an hour after that, so a run sees one tick a boot (loadRig.awaitFirstTick).
+const loadControllerWake = time.Hour
 
 // The stated rates of R3: Dispatch issue events, GitHub check settlements and listener wakes a
 // second, and the share of a stated rate a run must reach to count.
@@ -119,13 +144,16 @@ const (
 // loadInputs is one run's inputs (loadInputsOf).
 type loadInputs struct {
 	legion, arm, standin, contract, out string
-	delay, sleep                        time.Duration
-	sleepPatch, commit                  string
-	scale                               float64
-	window                              time.Duration
-	natsURL                             string
-	natsPID                             int
-	adminDSN                            string
+	delay                               time.Duration
+	// liveIssuesSleep is Y and passReadSleep X (loadLiveIssuesSleepEnv, loadPassReadSleepEnv), and
+	// turnHoldLong the turn line's threshold (loadTurnHoldLongEnv).
+	liveIssuesSleep, passReadSleep, turnHoldLong time.Duration
+	sleepPatch, turnPatch, commit                string
+	scale                                        float64
+	window                                       time.Duration
+	natsURL                                      string
+	natsPID                                      int
+	adminDSN                                     string
 }
 
 // loadInputsOf reads the run's inputs, skipping where LEGION_E2E_NATS_URL is unset, which is a run
@@ -141,7 +169,8 @@ func loadInputsOf(t *testing.T) loadInputs {
 		name string
 		into *string
 	}{{loadLegionEnv, &in.legion}, {loadArmEnv, &in.arm}, {loadStandinEnv, &in.standin}, {loadContractEnv, &in.contract},
-		{loadOutEnv, &in.out}, {loadSleepPatchEnv, &in.sleepPatch}, {loadCommitEnv, &in.commit}, {"LEGION_TEST_PG_DSN", &in.adminDSN}} {
+		{loadOutEnv, &in.out}, {loadSleepPatchEnv, &in.sleepPatch}, {loadTurnPatchEnv, &in.turnPatch}, {loadCommitEnv, &in.commit},
+		{"LEGION_TEST_PG_DSN", &in.adminDSN}} {
 		if *required.into = os.Getenv(required.name); *required.into == "" {
 			t.Fatalf("%s is required", required.name)
 		}
@@ -154,8 +183,13 @@ func loadInputsOf(t *testing.T) loadInputs {
 		t.Fatalf("%s is %q, want whole milliseconds", loadDelayEnv, os.Getenv(loadDelayEnv))
 	}
 	in.delay = time.Duration(delay) * time.Millisecond
-	if in.sleep, err = time.ParseDuration(cmp.Or(os.Getenv(loadSleepEnv), "0s")); err != nil || in.sleep < 0 {
-		t.Fatalf("%s is %q, want a Go duration of 0 or more", loadSleepEnv, os.Getenv(loadSleepEnv))
+	for _, sleep := range []struct {
+		name, fallback string
+		into           *time.Duration
+	}{{loadLiveIssuesSleepEnv, "0s", &in.liveIssuesSleep}, {loadPassReadSleepEnv, "0s", &in.passReadSleep}, {loadTurnHoldLongEnv, "5s", &in.turnHoldLong}} {
+		if *sleep.into, err = time.ParseDuration(cmp.Or(os.Getenv(sleep.name), sleep.fallback)); err != nil || *sleep.into < 0 {
+			t.Fatalf("%s is %q, want a Go duration of 0 or more", sleep.name, os.Getenv(sleep.name))
+		}
 	}
 	if in.scale, err = strconv.ParseFloat(cmp.Or(os.Getenv(loadScaleEnv), "1"), 64); err != nil || in.scale <= 0 || in.scale > 1 {
 		t.Fatalf("%s is %q, want a share of INFRA's size in (0, 1]", loadScaleEnv, os.Getenv(loadScaleEnv))
@@ -521,8 +555,8 @@ func startLoadRig(t *testing.T, in loadInputs, shape loadShape) *loadRig {
 	if r.projectToken, err = claim.ProjectToken(loadProject); err != nil {
 		t.Fatal(err)
 	}
-	r.note("arm %s: %s, seed of %d live issues (%d waiting, %d holding slots, %d of them P0), cap %d, delay %s, sleep %s in each live records read",
-		in.arm, in.legion, shape.live, shape.line, shape.holders, shape.p0Holders, shape.cap, in.delay, in.sleep)
+	r.note("arm %s: %s, seed of %d live issues (%d waiting, %d holding slots, %d of them P0), cap %d, delay %s, Y %s in each live records read, X %s in each pass's read",
+		in.arm, in.legion, shape.live, shape.line, shape.holders, shape.p0Holders, shape.cap, in.delay, in.liveIssuesSleep, in.passReadSleep)
 	r.openDatabase()
 	r.openStream()
 	r.startBoard()
@@ -624,8 +658,10 @@ func (r *loadRig) step(name string, body func()) {
 	fmt.Printf("ok %s (%ds)\n", name, int(time.Since(started).Seconds()))
 }
 
-// openDatabase creates the arm's database on the PostgreSQL LEGION_TEST_PG_DSN names, migrates it
-// with this build's migrations, and opens the delay in front of it for the daemon.
+// openDatabase creates the arm's database on the PostgreSQL LEGION_TEST_PG_DSN names, by file copy
+// and with JIT off as production's Cloud SQL database has it (docs/testing.md, "A database a Go
+// test creates"; the rig's server runs with jit=off too), migrates it with this build's
+// migrations, and opens the delay in front of it for the daemon.
 func (r *loadRig) openDatabase() {
 	t := r.t
 	ctx := t.Context()
@@ -639,7 +675,10 @@ func (r *loadRig) openDatabase() {
 	if _, err := admin.Exec(ctx, "drop database if exists "+r.database+" with (force)"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := admin.Exec(ctx, "create database "+r.database); err != nil {
+	if _, err := admin.Exec(ctx, "create database "+r.database+" strategy file_copy"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, testdb.WithoutJIT(r.database)); err != nil {
 		t.Fatal(err)
 	}
 	direct := r.dsnFor(r.in.adminDSN, "")
@@ -899,8 +938,8 @@ func (r *loadRig) token(key string, role claim.Role) claim.Token {
 // writeConfig writes the daemon's legion.yaml and its environment: runtime tmux with the OMP
 // stand-in, the board as Dispatch, the listener as Envoy, the loopback GitHub through its CONNECT
 // proxy, the arm's database through the delay with INFRA's pool of 32 connections, the held API
-// socket, the controller's wake every 30 seconds, as the live rig's smoke sets it, and the sleep
-// inside each live records read.
+// socket, the controller's wake at INFRA's interval (loadControllerWake), and the two sleeps, Y
+// inside each live records read and X inside each pass's read.
 func (r *loadRig) writeConfig() {
 	t := r.t
 	var wrapper string
@@ -959,18 +998,20 @@ envoy_url: %q
 nats_urls: [%q]
 admission_cap: %d
 worker_wakes_per_minute: 0
-controller_wake_interval_seconds: 30
+controller_wake_interval_seconds: %d
 projects: {%s: {}}
 omp_invocation: %q
 github_apps:
   implement: {app_id: "1", token_command: %q}
   review: {app_id: "2", token_command: %q}
 `, loadProject, host, port, r.base, dsn.String(), r.stateDir, operator, r.board.url, dispatchToken, r.envoyURL,
-		r.in.natsURL, r.cap, loadProject, wrapper, app("implement"), app("review"))
+		r.in.natsURL, r.cap, int(loadControllerWake.Seconds()), loadProject, wrapper, app("implement"), app("review"))
 	if err := os.WriteFile(r.config, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r.env = append(archivedDaemonEnv(r.home, r.in.legion, wrapper, proxy, ca), loadSleepDaemonEnv+"="+r.in.sleep.String())
+	r.env = append(archivedDaemonEnv(r.home, r.in.legion, wrapper, proxy, ca),
+		loadLiveIssuesSleepDaemonEnv+"="+r.in.liveIssuesSleep.String(), loadPassReadSleepDaemonEnv+"="+r.in.passReadSleep.String(),
+		loadTurnHoldLongDaemonEnv+"="+r.in.turnHoldLong.String())
 	r.logPath = filepath.Join(r.in.out, "daemon.log")
 	t.Cleanup(func() {
 		cleanup := exec.Command("tmux", "-L", "legion-"+strings.ToLower(loadProject), "kill-server")

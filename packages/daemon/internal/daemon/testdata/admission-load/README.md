@@ -91,6 +91,22 @@ grep -m1 -F '"msg":"cutover merger repair: owed a start to 0 mergers","count"' "
 grep -m1 -F '"msg":"cutover merger repair: owed a start to 0 mergers; the repair ran at an earlier boot"' "$CAPTURE_B/daemon.log"
 ```
 
+## turn-lines.jsonl
+
+Five `intake: a fact held the fact turn (temporary)` lines, which the rig's temporary turn patch (`scripts/e2e/admission-pass-load-turn-holder.patch`, sha256 `d6b72ac657f0ab86c7d775aabe86249e62f92e8ca153877a3133fcbfad0eeb8f`) writes, from the two-arm smoke of the Job `admission-pass-load-k4z8h` (run `infra-8673/rig-e51c5f0b/smoke-base-head`, head `e51c5f0bad45bf2f81995feb5ba6075182755b36`, base `b989e76d937d51eca866286031f578c1ac000505`), whose turn threshold was the smoke's 50 ms.
+The first three are from the head arm's `smoke/head/daemon.log` (object `smoke-head.tgz`): its first boot, the restart's first controller tick, and a Dispatch issue fact that waited on the fact lock.
+The last two are from the base arm's `smoke/base/daemon.log` (object `smoke-base.tgz`): its first boot and the repair of the owners' acceptances that follows it.
+No line was synthesized.
+
+```sh
+m='"msg":"intake: a fact held the fact turn (temporary)"'
+grep -F "$m" "$CAPTURE/smoke/head/daemon.log" | grep -m1 -F '"event_id":"boot:ACME:1"'
+grep -F "$m" "$CAPTURE/smoke/head/daemon.log" | grep -m1 -F '"event_id":"controller-tick:ACME:1796897316326308655:1796897379035784098"'
+grep -F "$m" "$CAPTURE/smoke/head/daemon.log" | grep -m1 -F '"event_id":"dispatch-ACME-223-1"'
+grep -F "$m" "$CAPTURE/smoke/base/daemon.log" | grep -m1 -F '"event_id":"boot:ACME:1"'
+grep -F "$m" "$CAPTURE/smoke/base/daemon.log" | grep -m1 -F '"event_id":"owners-acceptance-repair:ACME:1"'
+```
+
 ## pg-stat-statements.csv and pg-stat-statements-base.csv
 
 The head CSV was captured at 2026-12-09T22:14:04Z; the base CSV at 22:09:53Z.
