@@ -91,9 +91,10 @@ interface UseAskAnswerFormOptions {
   takeInitialChangeFocus?: () => boolean;
   /** Whether the form reads the ask's thread (`GET /api/v1/asks/{id}`), which the card's thread,
    *  its recipients and its edit history draw, and which tells the form the ask changed or
-   *  closed under the reader. Default `true`, as every card reads it; a caller that draws no
-   *  thread and sends no such read turns it off, and the form then draws from the ask it is
-   *  handed and the answers it records. */
+   *  closed under the reader. Default `true`. `AskCard` turns it on only while the card stands on
+   *  screen or near it (`useQueriesOnScreen`), and a card out of sight keeps the thread it holds; a
+   *  caller that draws no thread and sends no such read turns it off, and the form then draws
+   *  from the ask it is handed and the answers it records. */
   readThread?: boolean;
 }
 
