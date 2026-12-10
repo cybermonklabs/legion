@@ -368,31 +368,49 @@ func TestCandidateBuildsThatDifferKeepTheTransitionIncomplete(t *testing.T) {
 }
 
 // Candidate builds that agree on each re-entry question read the transition, and the window counts
-// each such reading once (window.Window.AgreedReadings): a4afc224 and 9689e2c5 both read ACME-9's
-// liveness at ACME-1's labelled todo at 08:00 from its slot lines and find it not live, and both
-// record the tree the orphan left, so ACME-1 re-enters as its own root. The five readings they
-// agree on are that liveness, that record, ACME-9's liveness at ACME-1's first record at 07:00
-// (storedTreeLiveAt), and two slot questions: ACME-9's slot in planning at 07:10 and ACME-1's in
-// admitted at 08:00.
+// each such reading once (window.Window.AgreedReadings). a4afc224 and 9689e2c5 both record the tree
+// an orphan left (noFormerTreeAt) and read ACME-9's liveness at ACME-1's labelled todo at 08:00
+// from its slot lines:
+//   - with ACME-9's slot released at 07:20 both find it not live, so ACME-1 re-enters as its own
+//     root; the five readings they agree on are that liveness, that record, ACME-9's liveness at
+//     ACME-1's first record at 07:00 (storedTreeLiveAt), and two slot questions: ACME-9's slot in
+//     planning at 07:10 and ACME-1's in admitted at 08:00;
+//   - with ACME-9 still holding its slot both find it live, so ACME-1 re-enters under it; the three
+//     readings they agree on are that record, which no hand-over mark reads here, that liveness, and
+//     ACME-1's slot in admitted at 08:00.
 func TestCandidateBuildsThatAgreeReadTheTransitionAndCountIt(t *testing.T) {
 	t.Parallel()
-	opts := reentryOptions(t, `[{"from":"2001-03-05T06:00:00Z","to":"2001-03-05T09:00:00Z","daemon":"running","builds":[{"commit":"a4afc2242b0c126fe578487d9f277bc9fdf4b7cf"},{"commit":"9689e2c547a23abe6d5794ef46c7630a639e5db8"}],"evidence":["synthetic rolling-image uncertainty"]}]`)
-	w := reentryWindowWithOptions(t, shortWindow(t), opts, map[string]string{
-		"ACME-9": reentryEvent("ACME-9", 1, "06:30:00", "todo", "", reentryPerson, `["legion"]`),
-		"ACME-1": reentryEvent("ACME-1", 1, "07:00:00", "todo", "ACME-9", reentryPerson, `[]`) +
-			reentryEvent("ACME-1", 2, "07:30:00", "in_progress", "ACME-9", reentryPerson, `[]`) +
-			reentryEvent("ACME-1", 3, "08:00:00", "todo", "ACME-9", reentryPerson, `["legion"]`),
-	},
-		`{"time":"2001-03-05T06:45:00Z","msg":"admission: slot taken","issue":"ACME-9","slots":1,"cap":4}`,
-		`{"time":"2001-03-05T07:10:00Z","msg":"workflow: phase changed","issue":"ACME-9","tree":"ACME-9","from":"admitted","to":"planning","trigger":"gate_opened","status":"in_progress"}`,
-		`{"time":"2001-03-05T07:20:00Z","msg":"admission: slot released","issue":"ACME-9","slots":0,"cap":4}`)
-	in := w.Issues["ACME-1"].Timeline
-	refused := slices.ContainsFunc(w.Unreadable, func(u window.UnreadableInput) bool {
-		return u.Subject == "ACME-1" && (strings.Contains(u.Reason, "candidate builds disagree") || strings.Contains(u.Reason, "orphan former tree incomplete"))
-	})
-	if len(in.Entries) != 2 || in.Entries[1].Tree != "ACME-1" || refused || w.AgreedReadings != 5 {
-		t.Fatalf("entries = %+v, agreed readings = %d, unreadable = %+v; want ACME-1 re-entered as its own root at 08:00 and five readings agreed",
-			in.Entries, w.AgreedReadings, w.Unreadable)
+	released := `{"time":"2001-03-05T07:20:00Z","msg":"admission: slot released","issue":"ACME-9","slots":0,"cap":4}`
+	for _, row := range []struct {
+		name   string
+		lines  []string
+		tree   string
+		agreed int
+	}{
+		{name: "a tree that is not live", lines: []string{released}, tree: "ACME-1", agreed: 5},
+		{name: "a tree that is live", tree: "ACME-9", agreed: 3},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			opts := reentryOptions(t, `[{"from":"2001-03-05T06:00:00Z","to":"2001-03-05T09:00:00Z","daemon":"running","builds":[{"commit":"a4afc2242b0c126fe578487d9f277bc9fdf4b7cf"},{"commit":"9689e2c547a23abe6d5794ef46c7630a639e5db8"}],"evidence":["synthetic rolling-image uncertainty"]}]`)
+			w := reentryWindowWithOptions(t, shortWindow(t), opts, map[string]string{
+				"ACME-9": reentryEvent("ACME-9", 1, "06:30:00", "todo", "", reentryPerson, `["legion"]`),
+				"ACME-1": reentryEvent("ACME-1", 1, "07:00:00", "todo", "ACME-9", reentryPerson, `[]`) +
+					reentryEvent("ACME-1", 2, "07:30:00", "in_progress", "ACME-9", reentryPerson, `[]`) +
+					reentryEvent("ACME-1", 3, "08:00:00", "todo", "ACME-9", reentryPerson, `["legion"]`),
+			}, append([]string{
+				`{"time":"2001-03-05T06:45:00Z","msg":"admission: slot taken","issue":"ACME-9","slots":1,"cap":4}`,
+				`{"time":"2001-03-05T07:10:00Z","msg":"workflow: phase changed","issue":"ACME-9","tree":"ACME-9","from":"admitted","to":"planning","trigger":"gate_opened","status":"in_progress"}`,
+			}, row.lines...)...)
+			in := w.Issues["ACME-1"].Timeline
+			refused := slices.ContainsFunc(w.Unreadable, func(u window.UnreadableInput) bool {
+				return u.Subject == "ACME-1" && (strings.Contains(u.Reason, "candidate builds disagree") || strings.Contains(u.Reason, "orphan former tree incomplete"))
+			})
+			if len(in.Entries) != 2 || in.Entries[1].Tree != row.tree || refused || w.AgreedReadings != row.agreed {
+				t.Fatalf("entries = %+v, agreed readings = %d, unreadable = %+v; want ACME-1 re-entered under %s at 08:00 and %d readings agreed",
+					in.Entries, w.AgreedReadings, w.Unreadable, row.tree, row.agreed)
+			}
+		})
 	}
 }
 
@@ -1344,31 +1362,69 @@ func TestALeaveNamingAnotherTreeAfterASightingBreaksTheCount(t *testing.T) {
 // The six early builds' readmit records no tree the issue left, since their record.Issue has no
 // HandedOverFrom (e614c109, 59214edf and 7d025708 admit/admit.go:617-690; 3bab1a8a, 356d642d and
 // 8298fc71 :620-693), unlike every later read build's (v20.42.5 :1333, v22.14.1 :1341). A pre-reach
-// orphan under one leaves no hand-over mark, and candidates that disagree on it leave it
-// incomplete.
+// orphan under one leaves no hand-over mark. Candidates that differ on whether readmit records the
+// tree the orphan left (noFormerTreeAt) decide the orphan on the stored tree and the entry's tree:
+// where those are the same tree, both open the same run and only the mark is incomplete, as for
+// 3bab1a8a with a4afc224 and for 8298fc71 with 571f729b, both in force for 34 seconds on 2026-10-29;
+// where ACME-1 was recorded as its own root while its entry's tree is ACME-9, the re-entry is
+// incomplete. Under a live tree both open the child's run under it, and no mark is read.
 func TestAPreReachOrphanUnderAnEarlyBuildLeavesNoHandOverMark(t *testing.T) {
 	t.Parallel()
+	const (
+		early, later = `{"commit":"e614c109000b3bf0239611d341fa3a0d5175ced7"}`, `{"commit":"958173da0ea4cd03290a1964edf9eb92e6685200"}`
+		mixed        = `{"commit":"3bab1a8a7381af585e5a0a54f2fbe0a9851d564e"},{"commit":"a4afc2242b0c126fe578487d9f277bc9fdf4b7cf"}`
+		closed       = `{"time":"2001-03-05T07:30:00Z","msg":"workflow: linger closed the tree","tree":"ACME-9","generation":1,"issues":2}`
+	)
+	recorded := reentryEvent("ACME-1", 1, "07:00:00", "todo", "ACME-9", reentryPerson, `[]`)
+	returned := reentryEvent("ACME-1", 2, "07:30:00", "in_progress", "ACME-9", reentryPerson, `[]`) +
+		reentryEvent("ACME-1", 3, "08:00:00", "todo", "ACME-9", reentryPerson, `["legion"]`)
 	for _, row := range []struct {
-		name, builds string
-		mark, unread bool
+		name, builds, child, tree, refused string
+		lines                              []string
+		mark, markUnread                   bool
 	}{
-		{name: "an early build", builds: `{"commit":"e614c109000b3bf0239611d341fa3a0d5175ced7"}`},
-		{name: "a later build", builds: `{"commit":"958173da0ea4cd03290a1964edf9eb92e6685200"}`, mark: true},
-		{name: "candidates that disagree", builds: `{"commit":"3bab1a8a7381af585e5a0a54f2fbe0a9851d564e"},{"commit":"a4afc2242b0c126fe578487d9f277bc9fdf4b7cf"}`, unread: true},
+		{name: "an early build", builds: early, lines: []string{closed}, tree: "ACME-1"},
+		{name: "a later build", builds: later, lines: []string{closed}, tree: "ACME-1", mark: true},
+		{name: "candidates that disagree", builds: mixed, lines: []string{closed}, tree: "ACME-1", markUnread: true},
+		{name: "the two builds of 2026-10-29 that disagree", lines: []string{closed}, tree: "ACME-1", markUnread: true,
+			builds: `{"commit":"8298fc7103233dade49e90a1a2ecc1ac920be64f"},{"commit":"571f729be5e11f625281fa8a9e076f29adfb855c"}`},
+		{name: "candidates that disagree where the stored tree is not the entry's", builds: mixed,
+			child: reentryEvent("ACME-1", 1, "07:00:00", "todo", "ACME-9", reentryPerson, `["legion"]`) + returned,
+			lines: []string{
+				`{"time":"2001-03-05T06:40:00Z","msg":"admission: slot taken","issue":"ACME-9","slots":1,"cap":4}`,
+				`{"time":"2001-03-05T06:45:00Z","msg":"workflow: phase changed","issue":"ACME-9","tree":"ACME-9","from":"admitted","to":"planning","trigger":"gate_opened","status":"in_progress"}`,
+				`{"time":"2001-03-05T06:50:00Z","msg":"admission: slot released","issue":"ACME-9","slots":0,"cap":4}`,
+				closed},
+			refused: "orphan former tree incomplete: candidate builds disagree on whether readmit records no former tree of ACME-1: " +
+				"3bab1a8a7381af585e5a0a54f2fbe0a9851d564e, a4afc2242b0c126fe578487d9f277bc9fdf4b7cf, and the stored tree ACME-1 is not the entry's tree ACME-9"},
+		{name: "candidates that disagree under a live tree", builds: mixed, child: recorded + returned, tree: "ACME-9"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
+			child := row.child
+			if child == "" {
+				child = recorded + reentryEvent("ACME-1", 2, "08:00:00", "todo", "ACME-9", reentryPerson, `["legion"]`)
+			}
 			opts := reentryOptions(t, `[{"from":"2001-03-05T06:00:00Z","to":"2001-03-05T12:00:00Z","daemon":"running","builds":[`+row.builds+`],"evidence":["synthetic deployment record"]}]`)
 			w := reentryWindowWithOptions(t, historicalReentryManifest(t), opts, map[string]string{
 				"ACME-9": reentryEvent("ACME-9", 1, "06:30:00", "todo", "", reentryPerson, `["legion"]`),
-				"ACME-1": reentryEvent("ACME-1", 1, "07:00:00", "todo", "ACME-9", reentryPerson, `[]`) +
-					reentryEvent("ACME-1", 2, "08:00:00", "todo", "ACME-9", reentryPerson, `["legion"]`),
-			}, `{"time":"2001-03-05T07:30:00Z","msg":"workflow: linger closed the tree","tree":"ACME-9","generation":1,"issues":2}`)
+				"ACME-1": child,
+			}, row.lines...)
+			entries, got := w.Issues["ACME-1"].Timeline.Entries, projectHandovers(t, w.Issues["ACME-1"].Timeline)
+			if row.refused != "" {
+				if len(entries) != 1 || len(got) != 0 || !reentryUnread(w, "ACME-1", row.refused) {
+					t.Fatalf("entries = %+v, handovers = %+v, unreadable = %+v; want the re-entry at 08:00 incomplete: %s",
+						entries, got, w.Unreadable, row.refused)
+				}
+				return
+			}
 			requireReentry(t, w, "ACME-1", "08:00:00")
-			got := projectHandovers(t, w.Issues["ACME-1"].Timeline)
 			marked := len(got) == 1 && got[0].From == "ACME-9"
-			if marked != row.mark || len(got) > 1 || reentryUnread(w, "ACME-1", "hand-over mark") != row.unread {
-				t.Fatalf("handovers = %+v, unreadable = %+v; want a mark %t and an incomplete mark %t", got, w.Unreadable, row.mark, row.unread)
+			if entries[len(entries)-1].Tree != row.tree || marked != row.mark || len(got) > 1 ||
+				reentryUnread(w, "ACME-1", "candidate builds disagree on the hand-over mark") != row.markUnread ||
+				reentryUnread(w, "ACME-1", "orphan former tree incomplete") {
+				t.Fatalf("entries = %+v, handovers = %+v, unreadable = %+v; want a run under %s, a mark %t and an incomplete mark %t",
+					entries, got, w.Unreadable, row.tree, row.mark, row.markUnread)
 			}
 		})
 	}
@@ -2012,7 +2068,7 @@ func TestAReparentAfterTheRecordAsksEveryCandidateWhetherReadmitRecordsAFormerTr
 		// and at ACME-8's at 09:10, and the slot in admitted of ACME-9 at 09:00 and of ACME-8 at 09:10.
 		{name: "builds that agree", builds: []string{untagged9689, e9be}, agreed: 5},
 		{name: "builds that differ", builds: []string{noFrozenSlotRule, lateUntagged},
-			disagree: "candidate builds disagree on whether readmit records no former tree in the stored-tree history of ACME-1: " +
+			disagree: "candidate builds disagree on whether readmit records no former tree of ACME-1: " +
 				noFrozenSlotRule + ", " + lateUntagged},
 	} {
 		t.Run(row.name, func(t *testing.T) {

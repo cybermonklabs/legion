@@ -308,16 +308,17 @@ body: |-
     former tree, and the start, goes to every candidate build the record names, and is read only
     where the reader holds each build's rule, each build's code has the phase asked about, and all
     give the same answer, whatever their whole rules; the window's `agreedReadings` counts the
-    readings two or more builds decided so, each issue, instant and question once. A record build's slot rule is the frozen rule that
-    reads its admission code: untagged 9689e2c5 its own, which eleven untagged builds with its slot
-    code share; four untagged builds, e614c109 among them, keep the slot in every phase they have
-    but done; 356d642d and 8298fc71 have none. A question whose input is a reading the reader could
-    not read stays unread, and where no build can be read each such reading is an unreadable
-    input, a work start keeping its segment with its start unread. A slot some
-    rule would infer there stays an `unknown` slot span with an `unplaced-slot` input until a rule
-    the reader reads gives it back or a slot line, leave or move into done ends it, a rule needed
-    only after that give-back being no input, and none is kept where a later slot line grants one
-    before that give-back. It is no held slot and no missing one, so the score withholds every
+    readings two or more builds decided so, each issue, instant and question once. A record
+    build's slot rule is the frozen rule that reads its admission code: untagged 9689e2c5 its own,
+    which eleven untagged builds with its slot code share; four untagged builds, e614c109 among
+    them, keep the slot in every phase they have but done; 356d642d and 8298fc71 have none. A
+    question whose input is a reading the reader could not read stays unread, and where no build
+    can be read each such reading is an unreadable input, a work start keeping its segment with
+    its start unread. A slot some rule would infer there stays an `unknown` slot span with an
+    `unplaced-slot` input until a rule the reader reads gives it back or a slot line, leave or move
+    into done ends it, a rule needed only after that give-back being no input, and none is kept
+    where a later slot line grants one before that give-back. It is no held slot and no missing
+    one, so the score withholds every
     measure that reads slot holdings over its time, and the line wait where it stands between a
     release for a wait and a slot line at or after the window's start that takes one again; a run
     that enters its issue with it standing refuses, and the work it would start keeps its segment,

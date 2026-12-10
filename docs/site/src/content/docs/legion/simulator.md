@@ -690,7 +690,8 @@ A child moved to `todo` under a live tree starts its next generation even withou
 A lingering or done root re-enters when a newer observation shows `todo` and the `legion` label; adding that label can supply the observation.
 The same status or label arrival makes a child whose tree is no longer live a root of its own.
 A boot listing's snapshot of that arrival only records the child: no read build's boot listing makes an orphan.
-Under a build whose readmit records no tree the issue left, as each of the six early builds' does, that orphan leaves no hand-over mark; candidate builds that differ there leave the mark incomplete.
+Under a build whose readmit records no tree the issue left, as each of the six early builds' does, that orphan leaves no hand-over mark.
+Candidate builds that differ there decide the orphan on the tree the release stored for the child and on the entry's tree: where those are the same tree, the run is read and only the mark is incomplete; where they differ or the stored tree is unproved, the re-entry is incomplete.
 Those early builds still decide orphanhood on the stored tree below: a live stored tree keeps the child in that tree, and an unproved one leaves the transition incomplete.
 Under any other read build, the mark before the reach takes the tree the release stored for the child, as below, and the orphan stays incomplete where that stored tree is unproved or differs from the tree whose liveness decided it.
 Inside the reach, an orphan's former tree is the one the native leave of the run directly before it names at that leave's instant, where the observation that brought the issue back opened the orphan's run and handed it over and no membership move came after the leave; the earlier run keeps the tree its entry has.

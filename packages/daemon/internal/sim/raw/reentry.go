@@ -912,18 +912,24 @@ func (b *traceBuilder) beforeReach(iss *issueTrace, ev DispatchEvent, read readE
 	}
 	// Even builds with no HandedOverFrom decide orphan on stored.Tree, not the entry's
 	// Dispatch-inferred tree (e614c109 admit/admit.go:541-557; readmit :617-690). Resolve it
-	// before liveness: it may be live when the inferred tree is closed, or the reverse.
+	// before liveness: it may be live when the inferred tree is closed, or the reverse. Every
+	// candidate answers whether its readmit records no former tree (noFormerTreeAt). Candidates
+	// that differ there (split) decide on the stored tree and the entry's tree, so the re-entry is
+	// read only where the stored tree is the entry's tree; only the hand-over mark then differs.
+	noFormer, split := false, false
 	if tree != iss.key && !read.snapshot && !ev.Issue.LabelsMissing && !prev.Issue.LabelsMissing &&
 		hasLegionLabel(ev.Issue.Labels) && (changed || !hasLegionLabel(prev.Issue.Labels)) {
-		early := true
-		for _, build := range builds {
-			early = early && historicalReleases[build.Commit].noFormerTree
+		if noFormer, split, reason = b.noFormerTreeAt(iss.key, ev.At); reason != "" && !split {
+			b.unreadReentry(iss, ev.At, "orphan former tree incomplete: "+reason)
+			return true
 		}
-		if early {
-			b.history.agree(iss.key, ev.At, "whether readmit records no former tree", len(builds))
-			stored, reason := b.storedTree(iss, ev.At, nil)
-			if reason != "" {
-				b.unreadReentry(iss, ev.At, "orphan former tree incomplete: "+reason)
+		if noFormer || split {
+			stored, why := b.storedTree(iss, ev.At, nil)
+			if why == "" && split && stored != tree {
+				why = reason + ", and the stored tree " + stored + " is not the entry's tree " + tree
+			}
+			if why != "" {
+				b.unreadReentry(iss, ev.At, "orphan former tree incomplete: "+why)
 				return true
 			}
 			tree = stored
@@ -963,17 +969,14 @@ func (b *traceBuilder) beforeReach(iss *issueTrace, ev DispatchEvent, read readE
 		}
 		if hasLegionLabel(ev.Issue.Labels) && (changed || !hasLegionLabel(prev.Issue.Labels)) {
 			// readmit records the tree the orphan left, except under a build whose record has no
-			// such field (noFormerTree); candidates that disagree leave the mark undecided.
-			marked := 0
-			for _, build := range builds {
-				if !historicalReleases[build.Commit].noFormerTree {
-					marked++
-				}
+			// such field (noFormerTree), as every candidate answered above; candidates that differ
+			// there open the same run but leave the mark undecided.
+			if split {
+				b.openHistoricalRun(iss, ev, iss.key)
+				b.unreadReentry(iss, ev.At, "candidate builds disagree on the hand-over mark: "+buildNames(builds))
+				return true
 			}
-			if marked == 0 || marked == len(builds) {
-				b.history.agree(iss.key, ev.At, "whether readmit records no former tree", len(builds))
-			}
-			if marked == len(builds) {
+			if !noFormer {
 				// The tree it records is the one the release stored for the child (storedTree),
 				// never the entry's tree as Dispatch parents gave it. orphan reads that
 				// stored tree's root (v22.14.1 admit/admit.go:1226-1242, :1318, :1340-1342), so a
@@ -996,9 +999,6 @@ func (b *traceBuilder) beforeReach(iss *issueTrace, ev DispatchEvent, read readE
 				return true
 			}
 			b.openHistoricalRun(iss, ev, iss.key)
-			if marked > 0 {
-				b.unreadReentry(iss, ev.At, "candidate builds disagree on the hand-over mark: "+buildNames(builds))
-			}
 		}
 		return true
 	}
@@ -2089,7 +2089,7 @@ func (b *traceBuilder) storedTreeSince(iss *issueTrace, tree string, from, until
 			}
 			if ev.Issue.Parent != "" && (previous == nil || previous.Issue.Parent != ev.Issue.Parent ||
 				tree == iss.key && ev.Issue.Status == "todo") {
-				none, reason := b.noFormerTreeAt(iss.key, ev.At)
+				none, _, reason := b.noFormerTreeAt(iss.key, ev.At)
 				if reason != "" {
 					return "", reason
 				}
@@ -2178,20 +2178,20 @@ func (b *traceBuilder) storedTreeLiveAt(issue, tree string, at time.Time) (bool,
 
 // noFormerTreeAt asks every build in force at at (inForceAt) whether its record keeps no tree an
 // issue left (historicalRule.noFormerTree; those builds also predate adoption), and says why the
-// answer cannot be read, "" where it can: no build read, or builds whose answers differ. Their
-// whole rules need not agree.
-func (b *traceBuilder) noFormerTreeAt(issue string, at time.Time) (bool, string) {
+// answer cannot be read, "" where it can: no build read, or builds whose answers differ, which
+// split also reports. Their whole rules need not agree.
+func (b *traceBuilder) noFormerTreeAt(issue string, at time.Time) (none, split bool, reason string) {
 	builds, _, reason := b.history.inForceAt(at)
 	if reason != "" {
-		return false, reason
+		return false, false, reason
 	}
-	none := builds[0].rule.noFormerTree
+	none = builds[0].rule.noFormerTree
 	for _, build := range builds[1:] {
 		if build.rule.noFormerTree != none {
-			return false, "candidate builds disagree on whether readmit records no former tree in the stored-tree history of " +
-				issue + ": " + inForceNames(builds)
+			return false, true, "candidate builds disagree on whether readmit records no former tree of " + issue + ": " +
+				inForceNames(builds)
 		}
 	}
 	b.history.agree(issue, at, "whether readmit records no former tree", len(builds))
-	return none, ""
+	return none, false, ""
 }
