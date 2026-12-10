@@ -12,19 +12,18 @@
 // readers; the cost tests of #3178 that drove them are gone from main (no Verification of an open
 // child names them), and the helpers stay for the INFRA-1098 tree's branches.
 //
-// The census tool refuses by name at its first step (requireTheSizingRunsBeforeTheMigration)
-// against any base that already holds the store, whatever the head: on such a base the census
-// reads graph_nodes as a store, and finds no row of the kinds the older build cannot write
-// (graphcensus's verdict). That is every fork point with main after #3178 until
-// cybermonklabs/legion#4173 lands, which lets the census read the store only over a database
-// migrated to the build under test (graphcensus.storeAbsence). Until then, give the census tool a
-// base from before the store: 62110c253b58ea2c852b60b85a7cd371f4951eac, the parent of #3178. A
-// branch that carries #4173 can use its own fork point with main, as the INFRA-1098 tree's do.
+// The census needs a base that lacks at least one migration of the build under test, since
+// graphcensus.storeAbsence reads the store only over a database that a newer build migrates. A
+// branch that adds a migration uses its fork point with main. A branch that adds none uses the
+// first parent of the newest commit that adds a migration on its fork point's first-parent
+// history; this command names that commit:
+//
+//	git log --first-parent --diff-filter=A -1 <fork point> -- packages/envoy/internal/dispatch/store/migrations/
 //
 // They carry a build tag of their own and no CI job runs it: each is run on the pod, one at a
 // time and by name, as
 //
-//	BASELINE_SHA=62110c253b58ea2c852b60b85a7cd371f4951eac go test -tags basebuild ./cmd/dispatch/ -run '^TestTheStoreCensusReadsZeroDifferences$' -count=1 -v
+//	BASELINE_SHA=<that base> go test -tags basebuild ./cmd/dispatch/ -run '^TestTheStoreCensusReadsZeroDifferences$' -count=1 -v
 
 package main
 
