@@ -318,8 +318,8 @@ func (c *Client) AddDrainHook(hook func(ctx context.Context)) {
 var ErrConnectionLost = errors.New("bus: the connection was lost during the drain")
 
 // runDrainHooks runs the drain hooks on conn, each on a goroutine of its own and all at once, and
-// returns once every one has returned, so no hook waits for another and the connection's drain,
-// which its caller begins next, follows the last of them. They share one context, bounded by
+// returns once every one has returned, so no hook waits for another and the connection's drain or
+// close, which its caller does next, follows the last of them. They share one context, bounded by
 // deadline, a moment on the client's clock (WithClock) whose deadline a call into nats.go still
 // reads (clock.WithShownDeadline), and by conn staying connected. A connection already lost ends
 // the base context before the deadline contexts are built from it, so every hook finds it ended

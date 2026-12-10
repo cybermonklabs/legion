@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -136,14 +137,6 @@ type capturedFixtures struct {
 	listener string
 }
 
-// listenerOf is the listener commit the fixture of id must name.
-func (f capturedFixtures) listenerOf(id string) string {
-	if f.listener == "" {
-		return capturedAnswerRules[id].listener
-	}
-	return f.listener
-}
-
 // judgedFixtures is the fixtures TestEveryAnswerOfThePublishRouteHasACapturedFixture judges, by
 // the values of capturedAnswersDirVariable (dir) and capturedListenerRevisionVariable (revision):
 // with neither, capturedAnswersDir, each fixture held to the listener its rule pins; with both,
@@ -199,7 +192,7 @@ func capturedUnlistedProblems(dir string) []string {
 
 // capturedFixtureProblems is every way the fixture of id in fixtures.dir is missing, or is not that
 // answer to a role publish request, or does not say where it came from: a capture of the listener
-// fixtures holds it to (listenerOf).
+// fixtures holds it to, or of the one its rule pins where fixtures names none.
 func capturedFixtureProblems(fixtures capturedFixtures, id string) []string {
 	if _, err := os.Stat(filepath.Join(fixtures.dir, id+".json")); errors.Is(err, fs.ErrNotExist) {
 		return []string{fmt.Sprintf("%s has no captured fixture (%s.json)", id, id)}
@@ -214,7 +207,7 @@ func capturedFixtureProblems(fixtures capturedFixtures, id string) []string {
 		return problems
 	}
 	rule := capturedAnswerRules[id]
-	listener := fixtures.listenerOf(id)
+	listener := cmp.Or(fixtures.listener, rule.listener)
 	if fixture.Answer != id {
 		fail("names the answer %q", fixture.Answer)
 	}
@@ -449,7 +442,7 @@ func TestThePinnedFixturesRefuseAnotherListenerRevision(t *testing.T) {
 func TestACaptureIsHeldToItsExpectedListenerRevision(t *testing.T) {
 	t.Parallel()
 	for _, revision := range []string{"", capturedLaterListener[:12], strings.ToUpper(capturedLaterListener)} {
-		if fixtures, err := judgedFixtures(t.TempDir(), revision); err == nil {
+		if fixtures, err := judgedFixtures("captures", revision); err == nil {
 			t.Errorf("judgedFixtures with a directory and the revision %q = %+v, want it refused", revision, fixtures)
 		}
 	}

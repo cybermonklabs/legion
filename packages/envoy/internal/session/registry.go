@@ -277,17 +277,18 @@ func WithSessionReplicas(n int) SessionRegistryOption {
 	return func(o *sessionRegistryOpts) { o.replicas = n }
 }
 
-// BucketMaxAge is the maximum age the envoy_sessions bucket is created with
-// (bus.CopiedBucketConfig): by the operator's `envoy-infra buckets`, or by a test fixture on a
-// server of its own, since OpenSessionRegistry opens the bucket only if it exists and creates none.
-// It is the gone horizon plus one hour. A record the bucket expires reads gone, whatever its own age
-// says, and at this age a stalled session's record stands past the gone horizon, so the session
-// reads unresponsive and then gone before the bucket drops its record. So it is the age a
-// registration record lives for in a deployment that sets no ENVOY_SESSION_MAX_AGE
-// (WithSessionMaxAge). A bucket that already exists keeps its own age until that setting changes
-// it, and a bucket an older build created was created at 5 minutes. bus holds the value, since bus
-// cannot import this package, and TestANewSessionBucketOutlivesTheGoneHorizon holds it to the gone
-// horizon plus one hour.
+// BucketMaxAge is the maximum age the envoy_sessions bucket is created with: by the operator's
+// `envoy-infra buckets` and a test fixture's provisioning (bus.CopiedBucketConfig, through
+// bus.CreateCopiedBucket), and, as the registry's default TTL (WithSessionTTL), by
+// OpenSessionRegistry on a connection a test fixture marked as its own (bus.CreateCopiedBucketsOn),
+// the only connection it creates the bucket on. It is the gone horizon plus one hour. A record the
+// bucket expires reads gone, whatever its own age says, and at this age a stalled session's record
+// stands past the gone horizon, so the session reads unresponsive and then gone before the bucket
+// drops its record. So it is the age a registration record lives for in a deployment that sets no
+// ENVOY_SESSION_MAX_AGE (WithSessionMaxAge). A bucket that already exists keeps its own age until
+// that setting changes it, and a bucket an older build created was created at 5 minutes. bus holds
+// the value, since bus cannot import this package, and TestANewSessionBucketOutlivesTheGoneHorizon
+// holds it to the gone horizon plus one hour.
 const BucketMaxAge = bus.SessionBucketMaxAge
 
 func WithSessionTTL(d time.Duration) SessionRegistryOption {

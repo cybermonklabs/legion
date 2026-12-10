@@ -1,8 +1,9 @@
 // This file implements KV bucket stream creation, nats.go's CreateKeyValue made one request at a
 // time (createBucketStream), for every open that creates a missing bucket (openKeyValue):
 // EnsureKeyValue's, of a bucket no listener copies or on a connection a test fixture marked as its
-// own (CreateCopiedBucketsOn), and the operator's, of a bucket a listener copies, through
-// `envoy-infra buckets` (CreateCopiedBucket, CreateMissingCopiedBucket).
+// own (CreateCopiedBucketsOn), and CreateCopiedBucket's and CreateMissingCopiedBucket's, of a
+// bucket a listener copies: the operator's, through `envoy-infra buckets`, and a test fixture's
+// provisioning of its own server (bustest.Provision).
 
 package bus
 
