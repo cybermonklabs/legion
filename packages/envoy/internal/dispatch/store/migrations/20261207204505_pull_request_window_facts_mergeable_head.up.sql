@@ -30,10 +30,7 @@
 -- The runner's lock_timeout (pgmigrate.LockTimeout, 5 s) bounds the wait for the lock.
 -- Older releases name their own columns in every write, so they serve on this schema and a
 -- rollback leaves these columns unread. Their UNKNOWN writes can leave an affirmative pair
--- unchanged, so the pair alone is not a rolling-deploy barrier. The additive
--- pull_request_window_mergeable_read_at migration supplies the dedicated new-reader time.
--- A print process requires that time to be at or after its database-clock start and refreshes
--- stale candidates in bounded oldest-first batches. Keep the off-first rollout order.
+-- unchanged, so the pair alone is not a rolling-deploy barrier.
 alter table pull_request_window_facts
     add column mergeable_head text,
     add column mergeable_base_ref text;
