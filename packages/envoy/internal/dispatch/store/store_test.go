@@ -603,12 +603,7 @@ func TestTouchedTablesOfEveryMigrationAreTablesTheSetCreates(t *testing.T) {
 func TestTheFirstLockOfEveryMigrationTakesEachTableItLocksInAModeAnAutovacuumBlocks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { conn.Close(context.Background()) })
+	conn := connectForTest(t, ctx, openEmptyTestStore(t))
 	if err := pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, migrationFiles, "migrations"); err != nil {
 		t.Fatal(err)
 	}
@@ -734,12 +729,7 @@ func TestTheFirstLockAuditAcceptsWhatTheFirstLockTakes(t *testing.T) {
 func auditTwoMigrations(t *testing.T, first, second string) error {
 	t.Helper()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { conn.Close(context.Background()) })
+	conn := connectForTest(t, ctx, openEmptyTestStore(t))
 	set := fstest.MapFS{
 		"migrations/0001_first.up.sql":  {Data: []byte(first)},
 		"migrations/0002_second.up.sql": {Data: []byte(second)},

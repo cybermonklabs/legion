@@ -69,10 +69,8 @@ var touchedIndexPatterns = []*regexp.Regexp{
 // EXCLUSIVE holder. It reads the statements the migration runs (readMigration): not its
 // comments, its string literals or the body of a function it defines, and a DO block's body as
 // statements; it lowercases and strips a public. qualifier and quotes. The forms are the ones
-// the repository's migrations use. It is not the runner's first lock: firstLockNames reads the
-// same touches but leaves out every table the migration only inserts into, updates or deletes
-// from, and adds the table of each index the migration drops or alters and each table a foreign
-// key of a dropped table references; FirstLockTables then skips a table that does not exist yet.
+// the repository's migrations use. It is not the runner's first lock, which FirstLockTables
+// answers from the same touches; firstLockNames says what the first lock leaves out and adds.
 func TouchedTables(sql string) []string {
 	var names []string
 	for _, touch := range matchedTouches(readMigration(sql)) {

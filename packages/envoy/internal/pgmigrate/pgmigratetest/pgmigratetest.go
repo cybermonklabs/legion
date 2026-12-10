@@ -144,12 +144,11 @@ var autovacuumBlockedModes = []string{"ShareUpdateExclusiveLock", "ShareLock", "
 // earlier migrations left it, applies the migration's text in a transaction of its own, and reads
 // the relation locks its backend holds before it commits, an index's lock counted as its table's.
 // It reports an error naming the migration and the table where a table that existed before the
-// migration is held in a mode an autovacuum blocks (autovacuumBlockedModes: SHARE UPDATE
-// EXCLUSIVE, SHARE, SHARE ROW EXCLUSIVE, EXCLUSIVE or ACCESS EXCLUSIVE) and is not in that answer.
-// Such a table is locked by a statement form touched.go's patterns do not read, so the runner
-// takes no first lock on it, and the statement can wait behind a routine autovacuum of it. A table
-// the migration creates is not held to this: no autovacuum can hold it before the migration runs,
-// and the first lock skips it too. The check applies the migration's text itself, not through
+// migration is held in a mode an autovacuum blocks (autovacuumBlockedModes) and is not in that
+// answer. Such a table is locked by a statement form touched.go's patterns do not read, so the
+// runner takes no first lock on it, and the statement can wait behind a routine autovacuum of it. A
+// table the migration creates is not held to this: no autovacuum can hold it before the migration
+// runs, and the first lock skips it too. The check applies the migration's text itself, not through
 // Locking.Exec, whose own first lock would show in pg_locks as the very lock the check looks for.
 //
 // A table the migration only writes rows to (ROW EXCLUSIVE: an insert, an update, a delete, and
