@@ -35,7 +35,6 @@ import {
 import { pathToTarget } from "./issue-address";
 import type { TreeNode } from "./issue-tree";
 import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
-import { type FailedRead, NO_FAILED_READS } from "./outline-reads";
 import { useFocusBranch, useTakeOutlineRequest } from "./outline-request";
 import { threadMarks } from "./outline-thread-read";
 import {
@@ -72,6 +71,7 @@ import {
   zoomBreadcrumb,
 } from "./tree-fold";
 import { everythingOpened, nodesInOrder, rowKeyOf } from "./tree-keys";
+import { type FailedRead, NO_FAILED_READS } from "./tree-read-state";
 import { type OnEditing, useNodeEditing } from "./useNodeEditing";
 import { moveToRow, useTreeKeymap } from "./useTreeKeymap";
 

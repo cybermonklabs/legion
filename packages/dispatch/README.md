@@ -32,6 +32,9 @@ Snooze and hand-on keep their Retry controls there, as they do beside the readin
 Reply previews use `reply.first_line_tree` when the replies read supplies it.
 An older server's response uses the existing client-rendering path.
 
+The issue outline keeps held content when a source refresh fails.
+A source read that fails before its first answer shows its own Retry.
+
 The desktop shell has a sidebar, issue content, and review margin. Issue content has Spec,
 Conversation, Children, Artifacts, and Activity tabs; the Conversation lists one card per
 conversation and the Activity tab holds the issue's whole event history. The Spec document
