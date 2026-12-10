@@ -181,9 +181,6 @@ func (in SelectionInput) commit(ctx context.Context, tx pgx.Tx, op preparedOpera
 		if err := validateReservation(reservation); err != nil {
 			return WorkOperationReceipt{}, err
 		}
-		if err := checkReservationWork(reservation, works[reservation.WorkID]); err != nil {
-			return WorkOperationReceipt{}, err
-		}
 		binding, held, err := checkReservation(ctx, tx, reservation, works[reservation.WorkID])
 		if err != nil {
 			return WorkOperationReceipt{}, err
@@ -248,7 +245,7 @@ func (in ReservationInput) commit(ctx context.Context, tx pgx.Tx, op preparedOpe
 	if err != nil {
 		return WorkOperationReceipt{}, err
 	}
-	// Refuse stale requests before storing a pending preparation.
+	// Refuse a stale request, or one its work cannot hold, before storing a pending preparation.
 	binding, held, err := checkReservation(ctx, tx, in, works[in.WorkID])
 	if err != nil {
 		return WorkOperationReceipt{}, err
@@ -261,9 +258,6 @@ func (in ReservationInput) commit(ctx context.Context, tx pgx.Tx, op preparedOpe
 		if pending != nil {
 			return *pending, err
 		}
-		return WorkOperationReceipt{}, err
-	}
-	if err := checkReservationWork(in, works[in.WorkID]); err != nil {
 		return WorkOperationReceipt{}, err
 	}
 	reservation, err := applyReservation(ctx, tx, in, binding, held, nil)
@@ -314,8 +308,11 @@ func checkReservationAvailable(held *WorkReservationRecord) error {
 	return nil
 }
 
-// checkReservation checks locked control state once, with the exact revision
-// before binding authority. Both a standalone change and a selection use it.
+// checkReservation checks locked control state once, in this order: the exact revision, that only
+// an original task holds an execution reservation, and binding authority. A selection and a
+// standalone change both call it, the standalone change before it collects any consent, so a
+// stale request is a revision conflict through either, and a request on a work that cannot hold
+// its kind is refused at once, never stored pending.
 func checkReservation(ctx context.Context, q store.Queryer, in ReservationInput, work WorkRecord) (*WorkBindingRecord, *WorkReservationRecord, error) {
 	held, err := latestReservation(ctx, q, in.WorkID, in.Kind)
 	if err != nil {
@@ -328,6 +325,9 @@ func checkReservation(ctx context.Context, q store.Queryer, in ReservationInput,
 	if err := checkRevision(in.ExpectedRevision, revision); err != nil {
 		return nil, nil, err
 	}
+	if in.Kind == ReservationExecution && work.Kind != KindTask {
+		return nil, nil, invalid("only original tasks own execution reservations")
+	}
 	binding, err := activeBinding(ctx, q, in.WorkID)
 	if err != nil {
 		return nil, nil, err
@@ -336,13 +336,6 @@ func checkReservation(ctx context.Context, q store.Queryer, in ReservationInput,
 		return nil, nil, err
 	}
 	return binding, held, nil
-}
-
-func checkReservationWork(in ReservationInput, work WorkRecord) error {
-	if in.Kind == ReservationExecution && work.Kind != KindTask {
-		return invalid("only original tasks own execution reservations")
-	}
-	return nil
 }
 
 func applyReservation(ctx context.Context, tx pgx.Tx, in ReservationInput, binding *WorkBindingRecord, held *WorkReservationRecord, facts *factBatch) (WorkReservationRecord, error) {

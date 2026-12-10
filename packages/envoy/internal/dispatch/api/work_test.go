@@ -762,6 +762,70 @@ func TestWorkReservationRefusesAnUnauthorizedSource(t *testing.T) {
 	}
 }
 
+// TestAStaleExecutionAcquireOnAWorkflowIsARevisionConflictThroughEitherRoute: a reservation change
+// checks its expected revision before it checks that its work may hold the kind, through a
+// selection and through POST /api/v2/work/{id}/reservations alike. The subject's containing
+// workflow holds no execution reservation, so an execution acquire on it that expects revision 1
+// is stale: each route answers 409 WORK_REVISION_CONFLICT, changes nothing and keeps the refusal.
+func TestAStaleExecutionAcquireOnAWorkflowIsARevisionConflictThroughEitherRoute(t *testing.T) {
+	t.Parallel()
+	rig := newCanonicalRig(t, true)
+	parent, _ := rig.bindInsideAManagedWorkflow(t)
+	acquire := canonicalReservationChange{WorkID: parent, Kind: "execution", Action: "acquire", ExpectedRevision: 1,
+		HolderSession: "worker", HolderClaim: rig.workerClaim, HolderClaimIssue: rig.source}
+	selection := rig.selection("stale-workflow-execution-selection")
+	selection.ExpectedCompositionRevision = 1
+	selection.ExpectedManagementRevisions = map[string]int64{parent: 0}
+	selection.Bindings, selection.Reservations = nil, []canonicalReservationChange{acquire}
+	reservation := canonicalReservationInput{OperationID: "stale-workflow-execution-reservation", PreparedState: json.RawMessage(`{"reference":"worker-source-state"}`),
+		Kind: acquire.Kind, Action: acquire.Action, ExpectedRevision: acquire.ExpectedRevision,
+		HolderSession: acquire.HolderSession, HolderClaim: acquire.HolderClaim, HolderClaimIssue: acquire.HolderClaimIssue}
+	before := rig.structuralState(t)
+	for _, request := range []struct {
+		path, operation string
+		body            any
+	}{
+		{"/api/v2/work-selections", selection.OperationID, selection},
+		{"/api/v2/work/" + parent + "/reservations", reservation.OperationID, reservation},
+	} {
+		response := rig.send(t, "legion-daemon:ACME", http.MethodPost, request.path, request.body, request.operation)
+		if response.Code != http.StatusConflict {
+			t.Fatalf("a stale execution acquire on a workflow through %s answered %d %s, want 409 WORK_REVISION_CONFLICT",
+				request.path, response.Code, response.Body.String())
+		}
+		canonicalCode(t, response, http.StatusConflict, "WORK_REVISION_CONFLICT")
+		rig.unchanged(t, before)
+		stored := rig.send(t, "legion-daemon:ACME", http.MethodGet, "/api/v2/work-operations/"+request.operation, nil, "")
+		canonicalStatus(t, stored, http.StatusOK)
+		if operation := decodeBody[workgraph.WorkOperationReceipt](t, stored); operation.Status != "refused" || operation.ErrorCode != "WORK_REVISION_CONFLICT" {
+			t.Fatalf("a stale execution acquire on a workflow refused through %s was stored %+v, want refused WORK_REVISION_CONFLICT", request.path, operation)
+		}
+	}
+}
+
+// TestAManagersExecutionAcquireOnAWorkflowIsRefusedBeforeAnyConsent: only an original task holds
+// an execution reservation. manager-b manages the subject's containing workflow but is not its
+// source writer: its claim passes the reservation's authority check, and its acquire would wait
+// for the source writer's consent. Its execution acquire on that workflow through
+// POST /api/v2/work/{id}/reservations is refused 400 WORK_INPUT at once instead: nothing changes
+// and no operation is stored.
+func TestAManagersExecutionAcquireOnAWorkflowIsRefusedBeforeAnyConsent(t *testing.T) {
+	t.Parallel()
+	rig := newCanonicalRig(t, true)
+	parent, _ := rig.bindInsideAManagedWorkflow(t)
+	body := canonicalReservationInput{OperationID: "workflow-execution-by-its-manager", PreparedState: json.RawMessage(`{"reference":"worker-source-state"}`),
+		Kind: "execution", Action: "acquire", HolderSession: "worker", HolderClaim: rig.workerClaim, HolderClaimIssue: rig.source}
+	before := rig.structuralState(t)
+	response := rig.send(t, "manager-b", http.MethodPost, "/api/v2/work/"+parent+"/reservations", body, body.OperationID)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("an execution acquire on a workflow by its manager, who is not its source, answered %d %s, want 400 WORK_INPUT before any consent",
+			response.Code, response.Body.String())
+	}
+	canonicalCode(t, response, http.StatusBadRequest, "WORK_INPUT")
+	rig.unchanged(t, before)
+	canonicalCode(t, rig.send(t, "legion-daemon:ACME", http.MethodGet, "/api/v2/work-operations/"+body.OperationID, nil, ""), http.StatusNotFound, "WORK_NOT_FOUND")
+}
+
 func TestCanonicalConsentPinsOperationDigestClaimAndPreparedState(t *testing.T) {
 	t.Parallel()
 	rig := newCanonicalRig(t, true)
