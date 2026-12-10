@@ -2228,8 +2228,6 @@ func main() {
 	// publishes before it returns, so before the setOwned(true) below.
 	observeBeforeBind(stopping)
 	bind, err := bindListenerDurable(stopping, clock.Real(), client, consumer, jetStreamDeliveryHandler(deliveryConfig), logger, listenerDurableBindInterval, durableBindDeadline, bindings.acquire())
-	// A start the bind ends shuts down in order: /v1 and the role lane already serve, and no
-	// background loop has started yet. shutdownListener exits, so nothing below runs on an error.
 	if err != nil {
 		switch {
 		case durableRefused(err):
