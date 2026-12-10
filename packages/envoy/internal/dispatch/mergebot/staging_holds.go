@@ -6,12 +6,19 @@ import "context"
 type StagingHoldReader interface {
 	StagingHold(context.Context, string, []Member) (StagingHold, error)
 	StagingUnitHold(context.Context, string, []Member) (StagingHold, error)
+	StagingCooldown(context.Context, string, []Member) (StagingCooldown, error)
+	StagingUnitCooldown(context.Context, string, []Member) (StagingCooldown, error)
 }
 
 type StagingMemberHold struct {
-	Members []Member
-	History StagingHold
-	Whole   bool
+	Members  []Member
+	History  StagingHold
+	Whole    bool
+	Cooldown StagingCooldown
+}
+
+func (h StagingMemberHold) blocks(base string) bool {
+	return h.History.Holds(base) || h.Cooldown.Active
 }
 
 // StagingUnits keeps each stacked chain together, in admission order.
@@ -41,8 +48,12 @@ func ReadStagingHolds(ctx context.Context, source StagingHoldReader, repo string
 		return nil, err
 	}
 	var holds []StagingMemberHold
-	if whole.Count > 0 {
-		holds = append(holds, StagingMemberHold{Members: members, History: whole, Whole: true})
+	cooldown, err := source.StagingCooldown(ctx, repo, members)
+	if err != nil {
+		return nil, err
+	}
+	if whole.Count > 0 || cooldown.Active {
+		holds = append(holds, StagingMemberHold{Members: members, History: whole, Cooldown: cooldown, Whole: true})
 	}
 	for _, unit := range StagingUnits(members) {
 		for n := range len(unit) {
@@ -51,8 +62,12 @@ func ReadStagingHolds(ctx context.Context, source StagingHoldReader, repo string
 			if err != nil {
 				return nil, err
 			}
-			if h.Count > 0 {
-				holds = append(holds, StagingMemberHold{Members: prefix, History: h})
+			cooldown, err := source.StagingUnitCooldown(ctx, repo, prefix)
+			if err != nil {
+				return nil, err
+			}
+			if h.Count > 0 || cooldown.Active {
+				holds = append(holds, StagingMemberHold{Members: prefix, History: h, Cooldown: cooldown})
 			}
 		}
 	}
@@ -66,14 +81,14 @@ func EligibleAfterStagingHolds(members []Member, base string, holds []StagingMem
 		return members
 	}
 	for _, h := range holds {
-		if h.Whole && h.History.Holds(base) && sameStagingMembers(h.Members, members) {
+		if h.Whole && h.blocks(base) && sameStagingMembers(h.Members, members) {
 			return nil
 		}
 	}
 	var blocked map[int]bool
 	for _, unit := range StagingUnits(members) {
 		for _, h := range holds {
-			if h.Whole || !h.History.Holds(base) || len(h.Members) > len(unit) || !sameStagingMembers(h.Members, unit[:len(h.Members)]) {
+			if h.Whole || !h.blocks(base) || len(h.Members) > len(unit) || !sameStagingMembers(h.Members, unit[:len(h.Members)]) {
 				continue
 			}
 			if blocked == nil {

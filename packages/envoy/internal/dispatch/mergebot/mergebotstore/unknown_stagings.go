@@ -16,7 +16,7 @@ type stagingQuerier interface {
 // These expressions match the exact-head partial indexes. Each authority lookup
 // reads at most three rows, independent of the repository's retained history.
 const stagingHoldMatch = `select base_sha from merge_bot_stagings
- where repo=$1 and verdict in ('unknown','stalled','cancelled_three_times')
+ where repo=$1 and verdict='unknown'
  and jsonb_path_query_array(members,'$[*].number')=to_jsonb($2::int[])
  and jsonb_path_query_array(members,'$[*].head')=to_jsonb($3::text[])`
 const stagingHoldOrder = ` order by ended_at desc,id desc limit 3`
@@ -69,24 +69,30 @@ func (s *Store) StagingUnitHold(ctx context.Context, repo string, members []merg
 }
 
 // EndUnknownStaging records the unit's outcome and notice context, never blame.
-func (s *Store) EndUnknownStaging(ctx context.Context, repo string, id uuid.UUID, n int, run int64, reason string) (bool, error) {
-	return s.endUnclassifiedStaging(ctx, repo, id, n, run, mergebot.StagingUnknown, reason)
+func (s *Store) EndUnknownStaging(ctx context.Context, repo string, id uuid.UUID, n int, run int64, reason, mode string) (bool, error) {
+	return s.endUnclassifiedStaging(ctx, repo, id, n, run, mergebot.StagingUnknown, reason, mode)
 }
 
-func (s *Store) EndStalledStaging(ctx context.Context, repo string, id uuid.UUID, n int, run int64, reason string) (bool, error) {
-	return s.endUnclassifiedStaging(ctx, repo, id, n, run, mergebot.StagingStalled, reason)
+func (s *Store) EndStalledStaging(ctx context.Context, repo string, id uuid.UUID, n int, run int64, reason, mode string) (bool, error) {
+	return s.endUnclassifiedStaging(ctx, repo, id, n, run, mergebot.StagingStalled, reason, mode)
 }
 
-func (s *Store) endUnclassifiedStaging(ctx context.Context, repo string, id uuid.UUID, n int, run int64, verdict mergebot.StagingVerdict, reason string) (bool, error) {
+func (s *Store) endUnclassifiedStaging(ctx context.Context, repo string, id uuid.UUID, n int, run int64, verdict mergebot.StagingVerdict, reason, mode string) (bool, error) {
 	if reason == "" {
 		return false, errors.New("unclassified staging needs a reason")
 	}
 	return s.transition(ctx, repo, id, n, run, func(tx pgx.Tx) (bool, error) {
-		count, err := nextStagingHoldCount(ctx, tx, repo, id)
+		holdCount, cooldownCount := 0, 0
+		var err error
+		if verdict == mergebot.StagingUnknown {
+			holdCount, err = nextStagingHoldCount(ctx, tx, repo, id)
+		} else {
+			cooldownCount, err = nextStagingCooldownCount(ctx, tx, repo, id)
+		}
 		if err != nil {
 			return false, err
 		}
-		tag, err := tx.Exec(ctx, `update merge_bot_stagings set verdict=$3,unknown_reason=$4,hold_count=$5,ended_at=now() where repo=$1 and id=$2`, repo, id, verdict, reason, count)
+		tag, err := tx.Exec(ctx, `update merge_bot_stagings set verdict=$3,unknown_reason=$4,hold_count=$5,cooldown_count=$6,ended_at=now(),ended_mode=$7 where repo=$1 and id=$2`, repo, id, verdict, reason, holdCount, cooldownCount, mode)
 		return tag.RowsAffected() == 1, err
 	})
 }
