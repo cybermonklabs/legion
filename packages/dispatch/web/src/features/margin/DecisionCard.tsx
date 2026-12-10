@@ -6,7 +6,6 @@ import {
   cardPaths,
   fromEntry,
   type StatementWords,
-  textBelowHeading,
   withStatementTexts,
 } from "../decision-card/adapters";
 import {
@@ -16,6 +15,7 @@ import {
 } from "../decision-card/DecisionCard";
 import { StatementNamesError } from "../decision-card/StatementNamesError";
 import { useStatementExcerpts } from "../decision-card/useStatementExcerpts";
+import { useTextBelowHeading } from "../decision-card/useTextBelowHeading";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { decisionHeading, useDecisionHeadingWords } from "../issue/decision-heading";
@@ -41,8 +41,7 @@ function MarginDecisionText({
   readonly source: TextSource | undefined;
   readonly text: DecisionText;
 }): ReactNode {
-  const { markdown, tree } = text;
-  const body = useMemo(() => textBelowHeading({ markdown, tree }, name), [markdown, tree, name]);
+  const body = useTextBelowHeading(text, name);
   return (
     <MarkdownBody
       markdown={body.markdown}
@@ -82,9 +81,14 @@ export function DecisionCard({
   statementExcerpt: (reference: string) => StatementWords;
 }): ReactNode {
   const { decision } = item;
+  // Two memos, as `fromEntry` copies a decision block's reading on each call (`ownTree`): the
+  // reading is made again only when the decision changes, so a new lookup of the statements'
+  // names keeps it, and with it the nodes the passage was painted into (`MarginDecisionText`).
+  // `withStatementTexts` keeps the card's text and its reading.
+  const cardDecision = useMemo(() => fromEntry(decision), [decision]);
   const shown = useMemo(
-    () => withStatementTexts(fromEntry(decision), statementExcerpt),
-    [decision, statementExcerpt]
+    () => withStatementTexts(cardDecision, statementExcerpt),
+    [cardDecision, statementExcerpt]
   );
   const route = parseDispatchReference(decision.ref);
   // A decision names the record it was made in; one naming no page of this dashboard - a

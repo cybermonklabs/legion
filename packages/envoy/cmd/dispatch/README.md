@@ -856,6 +856,10 @@ Dispatch refuses to start if the list has an invalid entry or `DISPATCH_NATS_DIS
 No project setting adds a repository.
 
 `DISPATCH_MERGE_WINDOW_QUEUE_CAPS` gives repositories of that list a queue cap: comma-separated `owner/name=<cap>` entries, each repository one `DISPATCH_MERGE_WINDOW_REPOS` names and named once, and each cap a whole number of at least 1, such as `example/repo=10`.
+The cap applies only while the recorded required checks of the base branch include the exact name `merge-window`.
+Otherwise, the effective cap is 0: the cap holds no ready pull request, even above the configured limit, and the tail command and API plan no removal.
+Conflict, delivery-rank and unread-fact holds still apply.
+Adding or removing that requirement takes effect at the next evaluation of the recorded rules, without a cap-setting change.
 A repository with no entry has no cap, and the window judges it as it did before the cap.
 Dispatch refuses to start on any other entry, naming the setting and the entry.
 The value is read at boot, so a new value takes effect at the evaluator's first pass after the restart that reads it, with no change of code.
@@ -1035,7 +1039,7 @@ A listed pull request whose read fails does not stop the list: the pass reads an
 One repository's failed read, a rate limit's included, does not stop the next one's: GitHub budgets each installation of the App apart, its GraphQL points as well as its REST calls, so a limit met on one repository's installation leaves another installation's repository to be read, and a repository on the limited installation has its reads held by the shared ledger before any is sent (`github_rate_limits`, below).
 The pass's error names each repository whose read failed, and only the pass's deadline or a cancellation ends it.
 
-Each window query is followed by a wait of twice its duration (`githubapp.GraphQLWait`), so the reconcile takes 20 seconds of GraphQL time a minute (`delivery.WindowGraphQLTimePerMinute`); the CI reconcile sends no query, and 40 are left for delivery's search and other reads, inside GitHub's 60 seconds a minute for the App ([GitHub's GraphQL limits](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)).
+Each window query is followed by a wait of twice its duration (`githubapp.GraphQLWait`), so the reconcile takes 20 seconds of GraphQL time a minute (`delivery.WindowGraphQLTimePerMinute`); the CI reconcile's queries of CI rollups, which a process's first pass sends, take 10 (`cireconcile.RollupGraphQLTimePerMinute`, CI reconcile, below), and 30 are left for delivery's search and other reads, inside GitHub's 60 seconds a minute for the App ([GitHub's GraphQL limits](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)).
 A query without a mutation costs one point of GitHub's secondary limit of 2,000 a minute.
 The live driver observed one primary point per queue query, and per list query with the selection before the approval history (`reviews`) joined it.
 On 2026-12-07 GitHub's dry run (`rateLimit(dryRun: true)`) priced a list page of cybermonklabs/legion at 1 primary point with that selection, and 2 with the approval history.
@@ -1173,7 +1177,7 @@ A failed stack read does not establish a trunk for a pull request based on anoth
 Only a selected in-repository branch defines each lower layer.
 Members of a valid stack do not hold one another.
 
-A repository with a queue cap gets one more rule, after every other one.
+A configured queue cap adds one more rule, after every other one, only while the base branch requires `merge-window`.
 A pull request that every other rule frees takes a place in the merge queue, and the queue has as many places as its cap leaves beside the entries its last read found: every entry counts, one a client put in against a held verdict and one GitHub names no pull request for included.
 Some places are taken first, since the cap cannot hold their checks: a pull request whose queue place waits for a read after a move of it, and that the recorded queue does not name, is on its way in and may already be in the queue, so it keeps its verdict and takes a place, as does each pull request every other rule frees at its head; and a pull request at the head of a queued one takes a place.
 Each of them is logged by its head's verdict: where another pull request at that head is held or not judged, the head's check is a failure, and the log says so.
@@ -1315,7 +1319,7 @@ A post the check-write limits refuse logs `dispatch: merge window: check-write b
 An ordinary non-failure post that an unavailable sibling repository defers logs `dispatch: merge window: defer the check run`, with its `head`, `create`, `conclusion`, `title` and `group` (false).
 Each pass of the evaluator logs one line for each repository it judges (`dispatch: merge window pass`), and one for each other repository whose installation lookup called GitHub, and its `requests` field counts that repository's GitHub requests as the reconcile pass counts its own (above): by method and endpoint template, configured repository, App installation ID, and HTTP status.
 It counts the installation lookups, the token mints, the App identity read, the check-run reads and the check-run writes, including a write GitHub refused.
-It also carries the queue's length (`queue_entries`), its cap (`queue_cap`, 0 for none), how many of its entries clients put in against a held verdict (`queue_entries_against_held`), and the admission list the pass judged (`admissions`), each pull request every other rule frees, in this order: first those whose place the cap cannot hold, one on its way into the queue and one at the head of a pull request queued or on its way in, each by its head's verdict; then those the cap frees, in the order it gives them places while places are short and in the order of the heads otherwise; then those that wait, for a place or for a layer below them; and last those whose rank was not read, or, with the queue not read, every other one, not judged; each as `#<n> free`, `#<n> waits`, `#<n> not judged` or `#<n> held`, then its effective rank with each board rank, its readiness, when it became ready (`ready since <time>` or `unknown`) and why, a wait for a layer below it starting `waits for #<lower>, a layer below it, to enter first` and naming no queue cap; a pull request at a head kept as published is not in it.
+It also carries the queue's length (`queue_entries`), its effective cap (`queue_cap`, 0 when no cap is configured or the recorded base-branch required checks do not include the exact name `merge-window`), how many of its entries clients put in against a held verdict (`queue_entries_against_held`), and the admission list the pass judged (`admissions`), each pull request every other rule frees, in this order: first those whose place the cap cannot hold, one on its way into the queue and one at the head of a pull request queued or on its way in, each by its head's verdict; then those the cap frees, in the order it gives them places while places are short and in the order of the heads otherwise; then those that wait, for a place or for a layer below them; and last those whose rank was not read, or, with the queue not read, every other one, not judged; each as `#<n> free`, `#<n> waits`, `#<n> not judged` or `#<n> held`, then its effective rank with each board rank, its readiness, when it became ready (`ready since <time>` or `unknown`) and why, a wait for a layer below it starting `waits for #<lower>, a layer below it, to enter first` and naming no queue cap; a pull request at a head kept as published is not in it.
 Its `queue_stays_kept` and `queue_stays_withheld` count the heads a queue stay or the cap's keep kept as published, and those left with no run because none was published there.
 Every GitHub call of the window made with an installation token, of the reconcile and of the evaluator, the reads that confirm the conflict worker's token mints included, is counted in the GitHub rate reading under the caller `merge_window` (`mergewindow.GitHubCaller`, below); a mint itself runs under the App's JWT, which no count holds.
 A pass whose check-token mint fails logs the line too, with every other count zero and the requests the mint made.
@@ -1335,14 +1339,15 @@ In this shadow mode, a Legion merger still waits before adding a pull request to
 ### The one removal of a queue's tail
 
 When a cap first applies to a repository, the entries behind every merge group GitHub is building leave the queue once, from the tail, and wait outside it by rank; after that removal, a queued entry lands.
-`envoy-dispatch merge-window-tail <owner/name>` prints that removal for one repository of `DISPATCH_MERGE_WINDOW_REPOS`, at its cap in `DISPATCH_MERGE_WINDOW_QUEUE_CAPS`, from one read of the window's facts in the database `DATABASE_URL` names, in one read-only transaction: when the queue and GitHub were last read and when the plan was made, the queue's length and its cap, the entries GitHub builds a merge group for, front first, and each entry to take out, tail first, each by its place, its pull request, its state and its head commit (`mergewindow.TailRemovals`).
+The cap applies only while the recorded base-branch required checks include the exact name `merge-window`; otherwise, the tail command and API list nothing.
+`envoy-dispatch merge-window-tail <owner/name>` prints that removal for one repository of `DISPATCH_MERGE_WINDOW_REPOS`, at its effective cap from `DISPATCH_MERGE_WINDOW_QUEUE_CAPS` and the recorded base-branch required checks, from one read of the window's facts in the database `DATABASE_URL` names, in one read-only transaction: when the queue and GitHub were last read and when the plan was made, the queue's length and its cap, the entries GitHub builds a merge group for, front first, and each entry to take out, tail first, each by its place, its pull request, its state and its head commit (`mergewindow.TailRemovals`).
 An entry is being built in each of GitHub's states but `QUEUED`: `AWAITING_CHECKS`, `MERGEABLE`, `LOCKED`, `UNMERGEABLE` (taken as built, the safe side) and a state the window does not know; the queue read records each entry's state and place (`MergeQueueEntry.state` and `position`).
 It lists every entry behind the hindmost one being built, and every entry where none is; none at or ahead of a building one.
-It writes nothing and dequeues nothing: a role runs it once per repository after the deploy that brings the cap, and dequeues the entries it lists, tail first, with a Legion App that may dequeue.
+It writes nothing and dequeues nothing: a role runs it once per repository after the cap first applies, and dequeues the entries it lists, tail first, with a Legion App that may dequeue.
 GitHub starts building entries while the removal runs, so before each dequeue the role reads that entry again, and dequeues it only while it is still `QUEUED` and behind every entry that is not; otherwise it stops and runs `merge-window-tail` again for a new plan.
 The command prints that line under its list.
-It exits 0 when it lists, an empty list included; 1, printing why, when it lists nothing (a repository with no cap, GitHub not read within 15 minutes, the queue not read, an entry whose state was not recorded, or a recorded order that is not GitHub's positions), when a setting it reads is refused, or when the database cannot be read; and 2 on a usage error: no repository, more than one, or one the window does not serve.
-`GET /api/v1/merge-window/repos/{owner}/{name}/tail` serves the same plan, from the same read at the repository's cap in the process that answers (`delivery.ReadWindowTail`), to any authenticated caller, a read-only token included, and writes nothing (Routes, below).
+It exits 0 when it lists, an empty list included; 1, printing why, when it lists nothing (a repository with no configured cap or without the exact name `merge-window` in its recorded base-branch required checks, GitHub not read within 15 minutes, the queue not read, an entry whose state was not recorded, or a recorded order that is not GitHub's positions), when a setting it reads is refused, or when the database cannot be read; and 2 on a usage error: no repository, more than one, or one the window does not serve.
+`GET /api/v1/merge-window/repos/{owner}/{name}/tail` serves the same plan, from the same read at the repository's effective cap in the process that answers (`delivery.ReadWindowTail`), to any authenticated caller, a read-only token included, and writes nothing (Routes, below).
 A plan that lists nothing is a `200` whose `refused` says why, and a repository the window does not serve in that process is `404 NOT_FOUND`.
 
 ## Merge-group cancel
@@ -1538,7 +1543,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   For each, the pass asks the CI bucket whether the head's record carries it on by itself, which is no GitHub call (`cistore.Writer.ReadHead`): a record a webhook marked (`webhook`, `cistore.State.Webhook`) that holds a check run, finished or not, or GitHub Actions' suite waiting for a person to approve its run (below).
   Where it does, the pass stamps the row read at that commit: the record settles, or the listener holds it and asks Dispatch to read it (read requests, below).
   Where it does not -- no record, one of commit statuses or finished suites alone, or one no webhook has marked -- the pass reads the head from GitHub whole, records what it read, and asks the bucket again.
-  So a pass costs GitHub the heads whose record no webhook has marked and nothing for the rest.
+  So a pass costs GitHub the heads whose record no webhook has marked and nothing for the rest, and a process's first pass costs the queries and reads of its start besides (What a new process starts with, and What a new process asks GitHub at its start, below).
   A read whose writes all land and make the head's record where the bucket held none, or move the record's snapshot (`cistore.State.Hash`: its check runs, suites and commit statuses as the settlement reads them), logs one INFO line, `ci reconcile repaired a head's CI record`, with `repository`, `pr` and `sha`.
   A write that changes only what the snapshot leaves out, such as an App id it restores, logs none, nor does a write that fails or one that changes nothing; the pass line's `records` counts such writes too, so it is no count of repairs.
   The pass keys every record by the name GitHub gives the repository, which each check suite of the read carries as its `full_name`, and remembers it for the row's later heads: a row a rename pair maps is stored lower-cased, while the listener keys a webhook's record by GitHub's own case.
@@ -1558,16 +1563,35 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A head whose run write did not land gets no stamp and no other write, no suite and no status, and is read again after that same wait.
   A head the pass waits on is left out of its read of the heads, so it holds no place of the 500.
   Beside a listener that marks records the pass names each head it leaves to wait at INFO, `ci reconcile reads a head again later: its record carries nothing on by itself`, with `retry_in`.
-  The waits are the process's own memory and each process the lease hands the pass to keeps its own; a restart forgets them, and the next pass reads each such head again, since its record carries nothing still, after the heads pushed since, which the newest-first order takes first.
+  The waits are the process's own memory and each process the lease hands the pass to keeps its own; a restart forgets them, and the next pass reads each such head again, since its record carries nothing still, in the order a new process's first pass takes its heads up (The order a new process takes its heads up in, below).
 
 - **What a new process starts with.**
   At a process's first pass that reads the heads it takes up, before it takes up any, the pass reads the record of each of those heads, at most 500, from the CI bucket alone, with no GitHub request, within the pass's bound (`cireconcile.readStart`).
   It logs one INFO line, `ci reconcile start: no record for head`, with `repository`, `pr` and `sha`, for each head the bucket holds no record of, and then one INFO line, `ci reconcile start: records read`, with `heads_inspected`, `records_missing`, `records_uncarried` (a record that exists and carries nothing on by itself, `cistore.Carriage.Carried`, beside either listener) and `complete`, false where the read left a head unjudged, with the first failed read's `error`.
   A pass that finds no head to take up logs the second line with every count at zero, `complete=true`; no later pass of the process logs either.
-  That first pass then takes up first the heads of its start lines, the heads with no record at all, newest first among them, and then the rest of its heads, newest first, a head the start read left unjudged among them; this orders reads the pass makes anyway and adds no GitHub request, and every later pass keeps the newest-first order alone.
   The bucket keys a record by the name GitHub gives the repository, in GitHub's letter case, and also by a row's lower-cased spelling where a pass wrote it before a read taught it GitHub's, and a new process knows no GitHub name yet, so the pass's read of the marks takes the distinct owner and repository segments of every key its scan of every record's metadata visits (`cistore.Marks.Spellings`), with no request and no value read of its own, and the start read looks for each head's record under every one of them that matches the row's without letter case, one KV read each.
   A head is missing where every one of those reads misses, or where the keys hold no spelling of its repository at all, which costs no read; its record carries nothing where one is found and none found carries the head.
+  Its record waits on an end where the record found that carries it does, and where none found carries it, where any record found does.
   Where that read of the marks failed or did not read every key, the start read reads each head under its row's spelling alone and judges only a head whose record found there carries it; every other head, one that read misses and one whose record found there carries nothing alike, since a record under another spelling may carry it, is left unjudged, named on no line and counted in neither `records_missing` nor `records_uncarried`, and the line reads `complete=false`.
+
+- **What a new process asks GitHub at its start.**
+  Then, still before it takes up any head, the pass asks GitHub's GraphQL API for the CI rollup (`statusCheckRollup`) of the commit of each head whose record does not carry it, a head the start read left unjudged among them, and of each head whose record carries it while the record waits on an end, a check run not finished or a suite that holds the head (`cistore.HeadRecord.WaitsOnAnEnd`), with the installation token a head's read takes (`cireconcile.readRollups`).
+  It sends one query for each 100 heads, or fewer, of each installation of the App the heads' repositories are on; each query is within the pass's bound, paced as a REST request of the pass is (`cireconcile.RequestPace`), and not sent while `github_rate_limits` holds a limit on the App, on the installation, or on the App's or the installation's GraphQL points.
+  Each query after the first waits, before it is sent, five times the duration of the query before it (`githubapp.GraphQLWait`), so these queries take 10 seconds of GitHub's GraphQL time a minute on average (`cireconcile.RollupGraphQLTimePerMinute`), and no wait follows the last of them.
+  The read has a share of its own of the pass's period, a fifth from the read's start on the pass's clock, 60 seconds at a 5-minute interval (`cireconcile.RollupShare`), so the heads keep the rest of their share of the bound: at or past its end the read begins no token lookup and no query, and it sleeps no wait that would end past it; its `error` names that bound where nothing failed before.
+  The one call to GitHub in flight as the share ends is not cut: a query, which GitHub's own 10-second limit on a GraphQL query and the client's 20-second deadline of a request (`githubapp.RequestTimeout`) end, or a token lookup, which in a cold first pass makes the installation lookup, the grant read and the mint, each under the client's deadline of its own requests; and between its check of the share before a wait and its check before a query it reads `github_rate_limits` once and leaves one pause (`cireconcile.RequestPace`), so the read ends within its share, one read of the shared limits, one pause and that one call.
+  Where it has nothing to decide, no head to ask about or one head whose record does not carry it, which the pass reads whatever its rollup says, it sends nothing and logs nothing; a lone head whose record carries it while the record waits on an end is still asked about, since its rollup decides whether the pass reads it or stamps it.
+  It logs one INFO line, `ci reconcile start: rollups read`, after the start's lines and before the pass takes up any head, with `heads`, the heads it asked about; `queries`, the queries it sent, a failed one among them; `concluded`, those whose rollup is `SUCCESS`, `FAILURE` or `ERROR`; `pending`, those whose rollup is `PENDING` or `EXPECTED`; `none`, those whose rollup is null, a commit with no check run and no commit status at all; `unread`, the rest of them; and `error`, the first failure, where a token, a query or an entry of GitHub's `errors` failed, or the read's share, where that ended the read first.
+
+- **The order a new process takes its heads up in.**
+  That first pass then takes up first the heads whose rollup concluded, then those whose rollup is pending, then those whose rollup it did not read, a carried head it did not ask about among them, and last those whose rollup is null.
+  Within each class it takes the heads with no record at all first, newest first, and then the rest of its heads, newest first; among the rest of the heads whose rollup concluded, it takes the records that wait on an end, carried or not, before the others.
+  So a head whose record lacks CI that GitHub has concluded is read ahead of heads with no CI at all where the read read its rollup, however many of those the pass's bound holds, and a head whose rollup is null is still read, last; a head of a failed or unsent query, or of a repository whose token failed, is in the unread class, after the heads whose rollup concluded or is pending.
+  The pass reads, rather than stamps, a head whose record carries it while the record waits on an end where the head's rollup concluded, and stamps it or leaves it unread by its record after the read, as any head it reads; it stamps every other carried head with no read.
+  The first query that fails ends the read of the rollups, and every head it did not class stays unread: one GitHub answers with a rate limit or `github_rate_limits` holds one for, one that meets a transport error or times out, one GitHub fails or refuses, one whose answer does not decode or holds no data, and one whose answer holds an `errors` entry whose path is empty or does not begin with the field of a head of that query, which leaves every head of the query unread; a rate limit at a token and the end of the pass's bound end the read too.
+  Any other token that fails leaves its repository's heads unread and the read goes on, and an `errors` entry whose path begins with a head's field leaves that head unread whatever GitHub answers there, as with a rollup GitHub refuses a token that cannot read checks (`FORBIDDEN`), and the read goes on; so does a field GitHub answers null or with no commit.
+  The heads whose rollup it did not read keep the start order among them, the heads with no record first, newest first, then the rest, newest first, so where the first query fails the pass takes its heads up in that order, drops none and reads each as it would with no rollups, and the line's `error` names why.
+  Every later pass keeps the newest-first order alone, stamps every carried head with no read and sends no GraphQL query.
 
 - **The listener the pass runs beside.**
   The pass tells it by what that listener writes, with no setting (`besideMarks`, `waits.go`): a listener of #6376's release or later sets the mark at every webhook write, and one of the release before neither writes it nor keeps it.
@@ -2072,7 +2096,7 @@ The seed writes `artifact_versions`, the block index and the reference rows, and
 Two things follow, and a measurement has to work around both:
 an upload over a seeded document (`POST /api/v1/issues/{key}/artifacts` under its name) answers `404`, where an upload over a document the API itself made answers `201`;
 and `GET /api/v1/issues/{key}/artifacts/{slug}/text` answers an empty markdown for one, however large its latest version is.
-`dispatch census` and every statement this tool exists to measure read the rows and are unaffected.
+Every statement this tool exists to measure reads the rows and is unaffected.
 A write-route measurement therefore creates its own document through the API on the seeded database and writes over that;
 the triggers a version insert fires, which is what such a measurement is about, do not depend on who wrote the document's earlier versions.
 
@@ -2909,8 +2933,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A subcommand of an earlier build that an operator runs beside this one neither publishes nor registers, so it is never in the fleet.
   Of those subcommands, `rebuild-refs` takes issues' and documents' rows `for no key update` (from `legion-envoy-v30.21.1` on), and `backfill-block-ids` and `backfill-anchor-blocks` settle a document they open that owes a settlement, which takes its owner's row and appends its events: run those from a build that carries this change.
   The others write no owner's row: `census` reads in one read-only transaction, `stored-order` reads, `backfill-files` writes only file versions' bytes, `keyword-versions-restore` writes only the keyword table's issue versions and their marks, `redeliver-webhooks` writes the shared GitHub rate limits and asks GitHub to deliver again to the serving processes, and `settings`, `routes` and `openapi` open no database.
-  The production deployment runs two of them as Jobs from the image its server is moving to (example-org/deployment, `dispatch/main.go`), and neither writes an owner's row.
-  `census` runs before the server's Deployment moves to that image, and runs again only when the Job's template changes, a new image among them, or after a run that failed (`declareCensusJob`): so a roll forward runs the later build's census beside the earlier server, and a rollback the earlier build's census beside the later server.
+  The production deployment runs one of them as a Job from the image its server is moving to (example-org/deployment, `dispatch/main.go`), and it writes no owner's row.
+  No deployment step runs `census`; its no-flag form exits 2 (Migration guardrails, below), and `census --store` is the graph store census.
   `backfill-files` runs once the server has rolled out, and only when a file move or restore is set (`declareFileJob`).
 
 - **What the fleet does not see of this build: a lapse.**
@@ -3590,15 +3614,16 @@ No migration is an exception to that rule: a change that cannot be written that 
 `0113`, `0117` and `20261111210103` below were each deployed with no server of the earlier release running, under an exception this rule no longer has (`20261111210103` ships in `legion-envoy-v30.11.0`), and a deployment still on a release before one of them crosses it once that way, before it runs more than one replica.
 So a release from a build below `20261111210103` onto this one or any later one is stop-the-world: stop every server process of the old release, then start the new one.
 The two-build guarantee does not cover that release, and it is an outage for as long as the migration and the new release's start take; it covers every release after it.
-The pre-deploy census ("Pre-deploy census" below) is unchanged by that rule and still applies to every migration:
-it is taken before any migration of the release applies, and a census that refuses fails the deploy before the service moves.
+The migration guardrails ("Migration guardrails" below) are unchanged by that rule and apply to every migration:
+CI lints each added migration with Squawk, and the runner keeps its lock timeouts and retries.
+Transactional migrations also run under a five-minute statement timeout.
 The rule in brief is `internal/dispatch/store/README.md`, beside the migrations directory rather than in it, since the loader below refuses a set holding a file named anything else.
 
 **A column that holds a credential, or a hash of one, is on the list of columns that the deployment's read-only database login does not read before the release that adds it reaches that deployment's production.**
 A migration that adds such a column names it, in its pull request, to whoever keeps that list, so that it is on the list by then.
 That login reads each table a later migration adds from the moment the table exists, so a column that is not on the list is readable through it from the first deploy of the release that adds it.
 
-A migration added from now on is named `<UTC timestamp>_<name>.up.sql`, the timestamp the moment its author created it, `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`), with its census as `<same timestamp>_<name>.census.sql`.
+A migration added from now on is named `<UTC timestamp>_<name>.up.sql`, the timestamp the moment its author created it, `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`).
 The numbered versions are the sequence the set grew up with;
 every one of those files keeps the number it landed with, and no number is added again:
 the series closed at `0161_delivery_run_warnings.up.sql`, which `migrationid` records once for Dispatch, and a set holding a number above it is refused (`migrationid.Check`), so a branch that takes the next number fails on its own, before it merges.
@@ -3623,8 +3648,7 @@ So a migration must not depend on its order relative to one written in a concurr
 one that needs another's effect is written after that one has merged.
 
 The runner applies every version it has not recorded, so before it touches the database it reads the whole directory the binary embeds (`pgmigrate.LoadBuilt`, every check `pgmigrate.Load` makes but the parse of non-transactional migrations below) and refuses to start, applying nothing and naming every file concerned, when two migrations share a version (it would apply the first and skip the rest as already applied;
-keep the version on the file that merged to `main` first, since a database may already have applied it, and give each of the rest the UTC moment it was created), when a file is named other than `<version>_<name>.up.sql`, `<version>_<name>.down.sql` or `<version>_<name>.census.sql` (a `.down.sql` is a rollback script an operator runs by hand, and a `.census.sql` is the migration's census, "Pre-deploy census" below;
-each needs its `.up.sql`), when a census is not one `select` or calls a function it may not (below), when a version is not decimal digits of a positive number the `bigint` column holds, and when a file cannot be read.
+keep the version on the file that merged to `main` first, since a database may already have applied it, and give each of the rest the UTC moment it was created), when a file is named other than `<version>_<name>.up.sql` or `<version>_<name>.down.sql` (a `.down.sql` is a rollback script an operator runs by hand, and needs its `.up.sql`; a `.census.sql` is refused because the pre-deploy migration census was removed), when a version is not decimal digits of a positive number the `bigint` column holds, and when a file cannot be read.
 The directory is embedded with `all:`, which keeps a name beginning with `_` or `.`, so such a name is refused like any other.
 An editor's swap file therefore stops a locally built `envoy-dispatch` from booting, and fails the store's tests, until it is removed, and a binary built while it was there keeps refusing to boot until it is rebuilt;
 Vim writes its swap file beside the file it edits by default.
@@ -3639,7 +3663,7 @@ For a file with no `-- replaces:` line that identity is the file's own; for one 
 A row the runner fills, which an earlier runner wrote, records no applied text, since nothing says which text ran.
 The runner adds the nullable columns itself to a table an earlier runner made, in the locked transaction that creates the table (`prepareVersionTable`), reading the columns first so that the `alter table` runs once per database:
 it takes `ACCESS EXCLUSIVE` on `schema_migrations`, and its wait is bounded by `pgmigrate.LockTimeout`, five seconds.
-A wait that outlasts it, behind a `pg_dump` or a census, rolls the transaction back and tries it again after a pause while what the run's timed-out attempts and pauses have spent, plus the next pause, fits within the run's three-minute retry budget, as a migration is tried (`pgmigrate.RetryVersionTableLockTimeouts`, `pgmigrate.LockTimeoutRetryBudget`); a holder that outlives the budget fails the boot with the lock-timeout error, not a refusal.
+A wait that outlasts it, behind a `pg_dump` for example, rolls the transaction back and tries it again after a pause while what the run's timed-out attempts and pauses have spent, plus the next pause, fits within the run's three-minute retry budget, as a migration is tried (`pgmigrate.RetryVersionTableLockTimeouts`, `pgmigrate.LockTimeoutRetryBudget`); a holder that outlives the budget fails the boot with the lock-timeout error, not a refusal.
 Adding the columns is a catalog change that rewrites no row; where the same boot also widens the version column (above), once, for a table from before the timestamps, the one statement does both, and the widen rewrites the table's few hundred rows.
 Every statement the release before it sends on the table names its columns, so that release serves beside it while it rolls, and the rows it writes record no name.
 In the same transaction, before it applies anything, the runner reads every row and judges it against this build's file of the row's version (`pgmigrate.Reconcile`):
@@ -3723,8 +3747,10 @@ So a pull request that edits a migration the previous release holds, with its re
 Every row a runner before this one wrote has a null name, so a database's first boot of this runner fills each one with the identity this runner records of its file, and refuses none.
 A migration edited in place after this runner's first release needs its replaces line, which the pre-merge check requires.
 `DATABASE_URL=<url> envoy-dispatch versions`, run as a one-off task of the image about to roll out, reads in a read-only transaction what that image's next boot would do with each row, and exits 1 when a recorded version has no file, a row would be refused, or the table records nothing on the connection's `search_path`, which it reports as `NOTHING CHECKED` rather than as a clean check (`pgmigrate.CheckVersions`); a `search_path` that names no schema is an error, exit 2.
+`envoy-dispatch versions` (`store.CheckVersions`) does not apply the migration runner's public-schema guard ("Database migrations" above).
+It rejects a null `current_schema()`, but an existing non-public schema is not itself a refusal, since it judges recorded identities rather than requiring `public`.
+A passing check does not establish the runner's public-schema requirement: check the effective schema separately with the query in "Database migrations".
 `envoy-broker versions` is the broker's, signing in as a broker pod does (`docs/site/src/content/docs/broker/operate.md`).
-The pre-deploy census (`envoy-dispatch census`) reads only which versions are recorded, and judges no identity.
 
 A file whose first line is exactly `-- pgmigrate:non-transactional` runs outside a transaction (`pgmigrate.ExecNonTransactional`).
 The store's test `TestTheEmbeddedMigrationsPassEveryCheckLoadMakes` holds the embedded set to `pgmigrate.Load`, which accepts that marker only on one statement, parsed as PostgreSQL parses it: one non-unique `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, or one `DROP INDEX CONCURRENTLY IF EXISTS` of one index with `RESTRICT`, the default.
@@ -3753,7 +3779,7 @@ Two seconds is longer than `deadlock_timeout` (1 s), so Postgres cancels a routi
 `SHARE UPDATE EXCLUSIVE` conflicts with an autovacuum, `VACUUM`, `ANALYZE`, `CREATE INDEX`, `CREATE INDEX CONCURRENTLY`, some `ALTER TABLE` forms and another migration, and with no plain read or write (`ACCESS SHARE`, `ROW SHARE`, `ROW EXCLUSIVE`): a read or a write never waits for the first lock and can never be in a deadlock with it.
 Once the runner holds it, no autovacuum holds up the migration's own statements on those tables: a routine autovacuum skips a table whose lock it cannot take at once (`VACOPT_SKIP_LOCKED`), and an anti-wraparound one, which waits for that lock instead, waits behind the first lock, and Postgres queues the runner's stronger lock on the table ahead of a waiter whose request conflicts with a lock the runner holds.
 The cost: while the migration runs, the first lock holds up Dispatch's own `ANALYZE` (`internal/dispatch/graphcensus/backfill.go`), a manual `VACUUM` or `ANALYZE`, and another session's DDL or index build on those tables.
-Postgres cancels none of those holders, and no anti-wraparound autovacuum, so the first lock times out on one that outlasts its two seconds, as any wait does, and the census refuses the migration while an anti-wraparound autovacuum runs ("Pre-deploy census" below); what that wait costs a boot is below.
+Postgres cancels none of those holders, and no anti-wraparound autovacuum, so the first lock times out on one that outlasts its two seconds, as any wait does; what that wait costs a boot is below.
 Non-transactional migrations (`pgmigrate.ExecNonTransactional`, `create index concurrently`, `drop index concurrently`) take no first lock, because neither statement can run inside a transaction that holds one.
 A concurrent build waits, as a `ShareLock` on a `virtualxid`, for every transaction in its database whose snapshot is older than its own, and a `DROP INDEX CONCURRENTLY`, a marked one or the drop of a build's leftover, waits the same way for every transaction that holds any lock on its table.
 Serving pods run search statements of up to 15 s all the time (`searchStatementBound` in `internal/dispatch/api/search.go`), so under five seconds every attempt of a build beside them gave up, and on 2026-11-29 a booting pod restarted on `20261120140004_events_message_state` for that reason.
@@ -3766,7 +3792,6 @@ A build or drop that gives up on its first wait spends more than the runner's th
 A build or drop that succeeds spends none of the budget, however long it ran.
 The cut of the run's budget (`D`, below) does not cancel a build's wait on a `virtualxid`, which holds only `SHARE UPDATE EXCLUSIVE` and no reader: past `D` a build still makes each of its remaining waits (for writers, for older snapshots, and the drop of a leftover), each up to `IndexBuildLockTimeout` (five minutes).
 Nothing stops a build or drop at the Deployment's 600 s progress deadline: the deploy's apply reports a roll whose build or drop runs past it as failed, and the build or drop goes on, up to the app container's startup probe of 30 minutes (`answersProbe(8766, 10, 180)` in `infra/gcp/dispatch_kube.go`).
-The pre-deploy census judges a non-transactional migration's lock holders against the same five minutes ("Pre-deploy census" below).
 A migration queued behind a long transaction gives up instead of holding every read and write of its table behind its request.
 The runner then rolls the transaction back or closes the owned connection and releases its advisory key, diagnoses the holders once that cleanup has ended (`pgmigrate.DiagnoseLockTimeout`), holds nothing for a pause so queued requests run, and tries again (`pgmigrate.RetryLockTimeouts`).
 The pause doubles from two seconds up to ten (`pgmigrate.LockTimeoutRetryPause`, `pgmigrate.LockTimeoutRetryPauseMax`): 2 s after the first attempt, 4 s after the second, 8 s after the third and 10 s after each one after it.
@@ -3835,7 +3860,7 @@ A build that failed, or one still running, may leave an INVALID index of the mig
 Each timed-out attempt is logged at WARN with its number, what the run's timed-out attempts and pauses have spent of the budget with it (`spent`), and the budget.
 A migration that times out on its last attempt fails the boot; each of its own statement lock waits lasted at most five seconds, and each first-lock wait at most two seconds.
 Each wait of a concurrent build or of its drop lasted at most five minutes, and held up no read or write.
-The failure names the migration, the bound that ran out (the first lock's two seconds, the index build's five minutes, the concurrent drop's five minutes, the runner's five seconds, or the cut of the run's three-minute retry budget), the lock it wanted, the sessions it was queued behind with each one's diagnosis (as the census's refusals carry it, "Pre-deploy census" below), and a `pg_stat_activity` query for the sessions holding the lock;
+The failure names the migration, the bound that ran out (the first lock's two seconds, the index build's five minutes, the concurrent drop's five minutes, the runner's five seconds, or the cut of the run's three-minute retry budget), the lock it wanted, the sessions it was queued behind with each one's diagnosis ("Migration guardrails" below), and a `pg_stat_activity` query for the sessions holding the lock;
 end the holder or let it finish and start the server again.
 That query can come back empty: a prepared transaction's locks carry no pid, so the join to `pg_stat_activity` drops them (LEGION-432).
 A migration that needs another bound sets its own `SET LOCAL lock_timeout`, which each attempt sets again after the first lock.
@@ -3850,14 +3875,14 @@ A step whose one attempt succeeds spends none of the budget, however long it wai
 `pgmigrate.Locking.BeforeStep` gives the transaction its own cut as it begins; without it the transaction would run under the cut of the step's last attempt, which an attempt that succeeds after a long wait for the broker's migration lock leaves minutes behind.
 
 The runner also applies each migration with `standard_conforming_strings` on, `backslash_quote` at `safe_encoding` and `client_encoding` at `UTF8` (`textSettings` in `internal/pgmigrate/lock.go`), set in the statement that sets `lock_timeout`: transaction-local in `pgmigrate.Exec`, or session-local and restored on return in `pgmigrate.ExecNonTransactional`.
-So Postgres reads a migration's text as the census reads it ("Pre-deploy census" below), whatever a session setting, a connection option or a database default says.
+So Postgres reads a migration's text as the runner's own parser reads it, whatever a session setting, a connection option or a database default says.
 A `set` without `local` in a migration stays on its connection after the migration's transaction ends, until the runner resets the connection's session (below).
 So no later migration meets the setting.
-With `standard_conforming_strings` off, a backslash before a quote in a plain literal escapes that quote, so a text that the census reads as one statement can hold a second statement for Postgres.
+With `standard_conforming_strings` off, a backslash before a quote in a plain literal escapes that quote, so a text that the runner reads as one statement can hold a second statement for Postgres.
 With `client_encoding` at `SJIS`, the last byte of a UTF-8 character and a backslash after it can be one character, so that backslash escapes nothing.
-With `backslash_quote` off, Postgres refuses a `\'` in an `E'…'` literal, which the census reads as an escaped quote.
+With `backslash_quote` off, Postgres refuses a `\'` in an `E'…'` literal, which the runner's parser reads as an escaped quote.
 The runner needs a database whose encoding is `UTF8`: migration `20261130131125_pull_request_texts` refuses every other encoding, `SQL_ASCII` included, with the line `dispatch: database <name> has encoding <encoding>, and the attribution of a pull request needs UTF8`, and a database whose `lower()` or `upper()` folds an ASCII letter in another way than the collation `"C"` does, with a line that names the collation (`attribution_database_refusal()`).
-Its census answers `1` for such a database, so the pre-deploy census stops the deploy before a pod is replaced.
+So such a database fails that migration and the boot that applies it.
 With `client_encoding` at `UTF8`, Postgres converts the text of each migration to the database's encoding, and it stops at the first character that this encoding does not have.
 On PostgreSQL 18.6, `select 1 -- em dash —` fails on a `LATIN1` database with `character with byte sequence 0xe2 0x80 0x94 in encoding "UTF8" has no equivalent in encoding "LATIN1"`; a `SQL_ASCII` database runs it, and the guard of `20261130131125` refuses that database all the same.
 
@@ -3870,18 +3895,12 @@ A migration can change each of the three for the session, with a `set` or throug
 The change stays on the connection after the migration's transaction ends, until the runner resets the connection's session (below), so no later migration meets it.
 The runner still gives the three these values at the start of each migration, whatever session the pooled connection brings.
 Without either reset, on PostgreSQL 18.6, an insert ran a column default that put another schema first in the `search_path`.
-The next migration on that connection added a column of type `mood`, which then named that schema's domain `mood` in place of the enum that the census read, and Postgres rewrote the table.
-The census reads with the same three values ("Pre-deploy census" below), so a migration resolves its names as the census did, whatever an earlier migration did to the session.
+The next migration on that connection added a column of type `mood`, which then named that schema's domain `mood` in place of the enum the migration meant, and Postgres rewrote the table.
+So a migration resolves its names as a new connection would, whatever an earlier migration did to the session.
 The value that `reset` gives comes from a connection option, the role's default or the database's default, and never from a session `set`.
-So the census and the runner must connect as the same login with the same connection options, which gives both the same values.
-In a deployment, both take `DATABASE_URL` from the same Secret.
 The runner gives the three these values for its own check and record of a migration's version too: before the check, and again after the migration's statements (`pgmigrate.Pin`), since stored code that a migration runs can change them for the rest of its transaction.
 Without the second reset, stored code that put another schema with its own `schema_migrations` first in the `search_path` made the runner record the version in that table.
 The runner does not give the three these values between two statements of one migration, so stored code that one statement runs can change what the names of a later statement of the same migration resolve to.
-In a migration that the census exempts, only an added column's default runs code.
-The census holds that default to a constant, a cast of a constant, an SQL value function or a stable or immutable `pg_catalog` function with no argument.
-So such a change reaches a later statement of an exempt migration only through a cast whose function is user-written and not volatile.
-Only an earlier release can have created such a cast, because a pending `create cast` stops the census's catalog reads ("Pre-deploy census" below).
 
 After each migration's transaction ends, the runner gives its advisory key back and then resets the connection's session, before the connection goes back to the pool (`pgmigrate.ResetSession`).
 The reset runs `discard all`, which gives every setting its `reset` value, ends a `set role`, and drops the temporary tables and prepared statements that the migration left.
@@ -3898,11 +3917,11 @@ A new migration describes itself in the header comment of its own `.up.sql`, as 
 Migrations `0056`–`0062` make search indexing linear.
 Each table has its own migration, so its transaction holds an `ACCESS EXCLUSIVE` lock only for the `DROP EXPRESSION` and trigger setup;
 `0062` re-indexes only rows holding sixteen or more underscore-joined segments under `ROW EXCLUSIVE`.
-Their censuses answer `0` for 0056–0061, which neither refuse nor rewrite a row, and, for 0062, the candidate rows whose stored vector the new expression changes.
+0056–0061 neither refuse nor rewrite a row, and 0062 rewrites only the candidate rows whose stored vector the new expression changes.
 
 Migration `0063_doc_settlements_pending` creates the table in which every durable document update records the settlement it owes, which the settlement deletes when it commits.
 A room's load and the server's minute-by-minute resumption arm the settlement a row names, whether or not the document's issue is closed, so one that a shutdown or a close cuts short still runs.
-It creates a table and touches no row; its census answers `0`.
+It creates a table and touches no row.
 
 Migrations `0064`–`0066` let an approval request follow its document's versions.
 `0064` backfills `requested_version` into every approval ask from its `version`, rebuilds `asks_approval_kind_check` to require it, and adds the nullable `asks.handed_back_reply_id` and an insert trigger that gives an older binary's approval row the same value; it locks `asks` alone.
@@ -3915,15 +3934,15 @@ A comment write that goes on to write `asks` (accepting a suggestion, or an edit
 Postgres checks a waiter once, `deadlock_timeout` (1 s by default) after it starts to wait, so a write that closes the cycle within that second fails `0066` and one that closes it later is itself the victim, answered `500`.
 `0066` therefore sets its own `lock_timeout` of 500 ms, shorter than `deadlock_timeout`:
 it gives up first (`55P03`, nothing applied), the write finishes, and the runner's next attempt, or the next boot, applies it;
-the cost is that a comment write holding `comments` past half a second on every attempt fails that boot too, and so does an autovacuum of either table that Postgres does not cancel for the runner's first lock: an anti-wraparound one, or a routine one where `deadlock_timeout` is not shorter than the first lock's two seconds, since the first lock then gives up before Postgres cancels the autovacuum; the census refuses both (below).
-Every census answers `0`: 0053's check guarantees every approval ask a `version` to backfill from, and the other two change no row.
+the cost is that a comment write holding `comments` past half a second on every attempt fails that boot too, and so does an autovacuum of either table that Postgres does not cancel for the runner's first lock: an anti-wraparound one, or a routine one where `deadlock_timeout` is not shorter than the first lock's two seconds, since the first lock then gives up before Postgres cancels the autovacuum.
+0053's check guarantees every approval ask a `version` to backfill from, and the other two change no row.
 
 Migration `0067_user_agent_reply_read` creates the table of replies a human has read by id, which the broadcast page writes for the replies it shows and the unread count leaves out, beside the per-session read mark, and its `(login, session_id)` index, which the read mark's prune of one session's rows reads.
-It creates a table and touches no row; its census answers `0`.
+It creates a table and touches no row.
 
 Migration `0068_people` creates `people`, everyone who has signed in, holding the sign-in pool's refresh token for a person who signed in through it, and drops `users`, the GitHub OAuth token pair of each GitHub login that signed in, which the GitHub proxy acted with before it read GitHub as the App.
 It locks `users` alone, `ACCESS EXCLUSIVE` for the drop; `people` is new.
-Its census counts the `users` rows the drop deletes.
+The drop deletes the `users` rows with the table.
 
 No migration retires the refresh tokens that `0068`'s release stored in plain text:
 every boot does (Identity, above), since a task of that release can write one during the roll, or after a rollback, once every migration has run, and a token written after a boot waits for the next one.
@@ -3945,14 +3964,14 @@ a project, `project_key` alone; or a session, a non-empty `session_id` alone), a
 `DROP EXPRESSION` keeps every value and rewrites no row, the trigger computes 0009's expression for every other row and `agent/<session id>/<slug>` for a session's, and `artifacts_ref_key_key` keeps it unique.
 It adds the partial index `artifacts_session_id`, which serves the two lookups an upload to an agent's conversation makes by `session_id` (its artifact by name, and whether a slug is taken).
 It locks `artifacts` alone, `ACCESS EXCLUSIVE` for milliseconds while the check reads its metadata rows;
-its census counts the rows the check would refuse, `project_key is null`, which 0009's `not null` keeps at `0`.
+the check would refuse a row whose `project_key` is null, which 0009's `not null` already refuses.
 
 Migration `0082_answers_by_person` adds two partial indexes for `GET /api/v1/me/answers`:
 one on `events` for user-authored `ask.answered` events, which the route filters to events whose actor is the answer's user, and one on `comments` for user replies on asks.
-Building them takes `SHARE` on `events` and `comments`; its census answers `0` because it refuses and rewrites no row.
+Building them takes `SHARE` on `events` and `comments`; it refuses and rewrites no row.
 
 Migration `0087_search_vector_bound` creates `search_vector` and replaces the bodies of four search triggers' functions (documents, comments, asks and messages) so that each builds its vector with it ([Search](#search)).
-Replacing a function locks no table, and for every text whose vector fits, which is every row already stored, the new functions build the vector the old ones did, so it re-indexes nothing; its census answers `0`.
+Replacing a function locks no table, and for every text whose vector fits, which is every row already stored, the new functions build the vector the old ones did, so it re-indexes nothing.
 
 Migrations `0088_issues_title_lexemes` and `0089_issues_title_lexemes_backfill` store each issue title's lexemes, which the duplicate-title check reads ([Search](#search)).
 `0088` adds `issues.title_lexemes` with the constant default `{}`, a catalog change that rewrites no row, so it holds `issues` `ACCESS EXCLUSIVE` for milliseconds (3 ms on 2,905 issues with production's titles), creates `title_lexemes(title)`, the one definition of a title's lexemes, and has the issues trigger build `search` with `search_vector` and fill the column on every insert and every retitle.
@@ -3960,15 +3979,15 @@ Migrations `0088_issues_title_lexemes` and `0089_issues_title_lexemes_backfill` 
 a read does not wait, while every write of an issue's row, and of a row that references an issue, waits until it commits (0.58 s on those issues at load 85).
 The update alone locked each issue's row in the order rows lie on disk, which a reparent, locking its two issues in key order, could cross:
 on 60,000 issues the two deadlocked (`40P01`) in each of two runs, and with the table lock the reparent waited for the migration and committed.
-Neither refuses a row; both censuses answer `0`.
+Neither refuses a row.
 
 Migration `0091_artifacts_project_documents` adds the partial index `artifacts_project_documents`, on `artifacts (project_key)` where `issue_key` and `session_id` are null: a project's unlinked documents.
 Settlement of a project document holding an ask block no ask of its own indexes reads its project's other documents through it, for the ask the block may be a copy of and for the copies of an ask it retracts, and so do the answer and resolve routes, for the copies of the ask they close (LEGION-651).
-Building it takes `SHARE` on `artifacts`; its census answers `0` because it refuses and rewrites no row.
+Building it takes `SHARE` on `artifacts`; it refuses and rewrites no row.
 
 A decided ask that a release before LEGION-651 reworded gets back, in code, the wording its decision was given on:
 the `previous` wording of the first `ask.edited` after its latest `ask.answered` or `ask.resolved`, with no `ask.opened` between.
-No migration rewrites those rows, since the census refuses one that does (Pre-deploy census, below).
+No migration rewrites those rows.
 Every boot runs the restoration over every decided ask in one statement (`docs.Service.RestoreDecidedWordings`, bounded at 30 s), reading `events` through `events_ask_payload_id` and writing only the rows whose wording differs;
 it logs `dispatch: restored a decided ask's wording` for each with the ask, its document and the question it asks again.
 In the same transaction it marks owed, in one upsert, the settlement of each restored block ask's own document, whose block still asks the rewording beside the decision, and of every other document of each restored ask's owner whose latest version holds the ask's block with no ask of its own under that id, a copy that may have matched the rewording and shown the decision on it, and arms those settlements once it commits; then it logs `dispatch: restored
@@ -3980,7 +3999,7 @@ block`.
 Each document's settlement runs the same statement over its own decided asks before it reconciles them, and marks the restored asks' copies owed the same way, so a rewording a task of the earlier release writes during the roll is undone by that document's next settlement on this release, which also writes the decided wording back into the block and settles its copies again.
 
 A close by a release before the withdrawal left its issue's asks open, and a reopen by one left the asks a close withdrew resolved.
-No migration writes the withdrawals, since the census refuses one that rewrites rows (Pre-deploy census, below);
+No migration writes the withdrawals;
 code repairs them instead (`api.RepairIssueAsks`).
 Every boot runs a pass, bounded at 30 s, and then every 10 minutes (`api.IssueAskRepairInterval`) one process runs another under the lease `issue-ask-repair`, bounded at 5 minutes, for the life of the process.
 Each issue is repaired in its own transaction holding the issue's row:
@@ -4009,16 +4028,15 @@ This release names that editor on no version that adds none of their text: a ver
 The earlier release neither reads nor deletes the table:
 a pending row that its reopen's write inserts names no editor, so the settlement after such a reopen names `SettlementActor` rather than the kept editor, whichever release runs it, and the kept editor stays until this release's next settlement of the document deletes it;
 a pending row that a write of this release inserts before then, naming no editor of its own, names that kept editor, and a settlement of that row by the earlier release names that editor on its version too, since that release does not tell the kept editor apart.
-The table is new and its foreign key cascades with the document, so no row is refused or rewritten, and its census answers `0`.
+The table is new and its foreign key cascades with the document, so no row is refused or rewritten.
 
 Migration `0092_refs_excerpts` adds three nullable columns to `refs` with no default (`excerpt_block_id`, `excerpt_text`, `excerpt_version`), a catalog change that rewrites no row, and the partial index `refs_excerpt_drift` over the rows whose `excerpt_version` is null:
 the stored excerpt `GET /api/v1/references` answers a document mention with, which every version write fills and the reference-excerpt reconciliation fills for every row stored before it (`docs.Service.RunReferenceExcerptReconciliation`).
 On the 2026-10-10 production dump the reconciliation's first pass filled 7,498 mentions of 2,150 documents in 248 s at `GOMAXPROCS=2`.
-Its census answers `0`.
 
 Migration `0094_issue_links` creates `issue_links`, the issues each issue waits on through `blocked_by`, and its target index, and re-states the `graph_edges` view with the `blocked_by` arm.
 The table's two foreign keys take `SHARE ROW EXCLUSIVE` on `issues` for the migration's short transaction, so an issue write waits behind it while an issue read does not, and re-stating the view holds `graph_edges` `ACCESS EXCLUSIVE`, so a reference read waits too.
-It touches no row; its census answers `0`.
+It touches no row.
 
 Migrations `0095_user_threads` through `0099_user_threads_catch_up` build `user_threads`, the table behind the Inbox's Reply rows, which `20261105093500` through `20261105093503` give its dismissal mark and the two indexes the Inbox list and the Dismissed view read.
 `0095` creates the table, its partial index `user_threads_unread` and its `(thread_id)` index, the functions `user_threads_login`, `user_threads_record`, `user_threads_comment` and `user_threads_message`, and the trigger on `comments`;
@@ -4031,14 +4049,13 @@ The triggers are live by then, so a write that lands while it runs on a thread w
 A participant the seed is still inserting has no row the trigger's update can see, and the seed's snapshot cannot see that write, so `0099` reads the same writes under `ACCESS SHARE` on `comments`, `asks` and `messages` and moves each row to any write by someone else newer than its `replied_at`, which makes it unread past its read mark;
 it moves nothing backwards, and a write the seed saw stays read.
 On a copy of the 2026-10-12 production dump (11,497 comments, 3,882 asks, 14,289 messages) the seed wrote 3,819 rows for three logins, all of them read, in 0.93 s, and `0099` ran in 0.11 s under the server's own runner and moved no row, taking `ACCESS SHARE` on the three tables it reads and `ROW EXCLUSIVE` on `user_threads` alone.
-All five censuses answer `0`: `0095`-`0097` create functions and triggers and refuse or rewrite no row, and `0098` and `0099` write only the table `0095` creates.
+None of the five refuses or rewrites a stored row: `0095`-`0097` create functions and triggers, and `0098` and `0099` write only the table `0095` creates.
 
 Migration `0113_repo_projects_default_and_issue_repo` adds `repo_projects.is_default` and `issues.repo`.
 From its release on, an issue sits at most 32 links below its root, and the API refuses a write past that (`409 PARENT_INPUT`);
 the release before it did not, so `0113` refuses to apply while any issue sits more than 32 links below its root or in a parent loop, naming up to 20 of them and the repair:
 `PATCH /api/v1/issues/<ancestor>` with `{"parent": null}`, on the release still running.
-Its census counts the same issues.
-It takes `repo_projects` and `issues` in `ACCESS EXCLUSIVE` before it counts and holds both to commit, so a write of the earlier release that commits while it waits is in the count.
+It takes `repo_projects` and `issues` in `ACCESS EXCLUSIVE` before it counts them and holds both to commit, so a write of the earlier release that commits while it waits is in the count.
 
 **`0113` was deployed with no server of the earlier release running, and no release older than it is started over it again.**
 That instruction was `0113`'s own, not the rule for `0114` and after:
@@ -4064,7 +4081,7 @@ Migration `0117_architecture_sources_per_repo` lets a project import its compone
 Both columns are added with the constant default `0`, which rewrites no row, and the default is then dropped:
 every existing source reads `id` 0, every existing component `source_id` 0 (its project's one existing source), and a source added later gets an `id` from 1 on.
 It takes `architecture_sources` and `components` in `ACCESS EXCLUSIVE` first and holds both to commit.
-Its census counts the components whose project has no source, the rows the foreign key would refuse:
+The foreign key refuses a component whose project has no source; this query counts them:
 
 ```sql
 select count(*) from components c
@@ -4072,8 +4089,8 @@ where not exists (select 1 from architecture_sources s where s.project_key = c.p
 ```
 
 Only direct SQL writes such a component: the importer writes components under their source's row lock, and deleting a source deletes its components.
-A census that refuses on it is repaired on the release still serving, before the deploy, by deleting them:
-`delete from components c where not exists (select 1 from architecture_sources s where s.project_key = c.project_key)`; then take the census again.
+Where such rows exist, the migration fails; repair it on the release still serving, before the deploy, by deleting them:
+`delete from components c where not exists (select 1 from architecture_sources s where s.project_key = c.project_key)`; then deploy again.
 
 **`0117` was deployed with no server of the earlier release running:
 deploy it that way, and never start a release older than `0117` over it again.**
@@ -4106,12 +4123,12 @@ Both columns are additive and the earlier release names neither: it inserts only
 `0119` drops `embeddings_backfill_progress`, the checkpoints of the removed `backfill-embeddings` subcommand.
 Dropping a table in the same release as the code that stopped using it is what the rule below forbids for a table a running build reads;
 no server of any release read or wrote this one, only that person-run subcommand did, so the drop breaks no build still serving through the roll.
-Both censuses answer `0`: `0118`'s updates write only the columns it adds, and `0119` drops nothing a running build still reads.
+Neither refuses a row: `0118`'s updates write only the columns it adds, and `0119` drops nothing a running build still reads.
 
 Migration `0120_artifact_reviews_event_seq` adds `artifact_reviews.event_seq`, the sequence of the `artifact.*` event each review appended on its document's owner, which `docs.QueueReview` writes in the transaction that appends the event and the approval read returns as `seq`.
 It is nullable, so a review recorded before it reads with no `seq`, and the release before it, which names no `event_seq` in its insert, rolls beside it.
 Adding a nullable column with no default writes the catalog alone, under `artifact_reviews`' `ACCESS EXCLUSIVE` lock for milliseconds;
-it refuses and rewrites no row, and its census answers `0`.
+it refuses and rewrites no row.
 Its `event_seq > 0` check is a second statement, added `not valid` as the rule below requires:
 an inline check would read every row of the table while it held that lock, and `not valid` still refuses every row written or updated after it.
 Nothing validates it later — every row below the migration carries no sequence at all — so the constraint stays `not valid` for good.
@@ -4121,8 +4138,8 @@ last, created_at desc, id desc)`, `docs.ReviewOrder` per document, so the newest
 It is a plain `create index`, not `concurrently`:
 this unmarked migration runs inside one transaction (`internal/dispatch/store/store.go`, `pgmigrate.Exec`), where `concurrently` cannot run.
 The build takes no lock the migration does not already hold
-— its `alter table` statements hold `artifact_reviews`' `ACCESS EXCLUSIVE` — and holds it while it reads the table's rows, which the census bounds by its 1 GiB limit;
-the census still answers `0`, since the build refuses and rewrites no row.
+— its `alter table` statements hold `artifact_reviews`' `ACCESS EXCLUSIVE` — and holds it while it reads the table's rows;
+the build refuses and rewrites no row.
 `artifact_reviews_by_artifact` (`0014`, `created_at desc, id desc`) stays, because the release before `0120` orders by it while it serves.
 
 The release before `0120` keeps serving beside it while the app Deployment rolls (below), and again for as long as a rollback lasts, and it inserts every review naming no `event_seq`.
@@ -4135,7 +4152,7 @@ An event is the transaction's own when it carries the transaction's `now()` and 
 It is deferred because every release inserts a review before it appends the event.
 Every row that carries no sequence was therefore committed before `0120`, whose `ACCESS EXCLUSIVE` lock waits out every transaction that has inserted a review, and every sequenced row is newer.
 The trigger is on `artifact_reviews`, the table `0120` already locks, so the migration holds no second lock:
-a trigger on `events` would need that table's `SHARE ROW EXCLUSIVE` while holding `artifact_reviews`, against a transaction that appended an event and then waits to insert a review (a carried approval), and the census holds every table a migration names to its 1 GiB limit.
+a trigger on `events` would need that table's `SHARE ROW EXCLUSIVE` while holding `artifact_reviews`, against a transaction that appended an event and then waits to insert a review (a carried approval).
 
 `0120` is additive — a nullable column, a `not valid` check, an index and a trigger
 — so rolling Dispatch back past it is an image rollback alone, with no schema to restore and no backup to take for it:
@@ -4148,33 +4165,33 @@ It creates the trigger function `block_grammar_owe`, which no trigger calls unti
 a block's mentions and its `part_of` edge to its document.
 The five foreign keys take `SHARE ROW EXCLUSIVE` on `artifacts` for the migration's short transaction, so an artifact write waits behind it while a read does not, and re-stating the view holds `graph_edges` `ACCESS EXCLUSIVE`, so a reference read waits too.
 Its one insert marks every document owed a block index in `document_block_versions`, a table it creates, and the server's reconciliation indexes them with no command run.
-It refuses and rewrites no existing row; its census answers `0`.
+It refuses and rewrites no existing row.
 
 Migration `0122_artifact_versions_block_index_trigger` creates `document_block_versions_owe` and an `after insert` trigger on `artifact_versions` that marks a document owed a block index whenever any build inserts a version carrying markdown.
 A version a build without the block index writes during the roll is then indexed by the reconciliation, and a block-aware build's own index of the version, later in the same transaction, settles the mark.
 The trigger takes `SHARE ROW EXCLUSIVE` on `artifact_versions` alone, so a version write waits behind it while a read does not.
-It touches no row; its census answers `0`.
+It touches no row.
 
 Migration `0123_comments_block_grammar_trigger` attaches `block_grammar_owe` to `comments`, `after insert or update of body`, for a body that holds `#b-`:
 a comment any build writes that may cite a block is owed an index with the block grammar, which a build that predates the grammar does not give it.
 The trigger takes `SHARE ROW EXCLUSIVE` on `comments` alone, so a comment write waits behind it while a read does not.
-It touches no row; its census answers `0`.
+It touches no row.
 
 Migration `0124_asks_block_grammar_trigger` does the same for `asks`, `after insert or update of
 question`, for a question that holds `#b-`.
 Its trigger takes `SHARE ROW EXCLUSIVE` on `asks` alone, so an ask write waits behind it while a read does not.
-It touches no row; its census answers `0`.
+It touches no row.
 
 Migration `0125_messages_block_grammar_trigger` does the same for `messages`, `after insert or
 update of body`, for an issue message (`issue_key` set) whose body holds `#b-`; a direct message is indexed by nothing, so it owes nothing.
 Its trigger takes `SHARE ROW EXCLUSIVE` on `messages` alone, so a message write waits behind it while a read does not.
-It touches no row; its census answers `0`.
+It touches no row.
 
 Migration `0126_block_grammar_seed` owes the same index to every comment, ask and issue message already stored whose text holds `#b-`, read with the three triggers' predicates.
 The triggers are live by then, so a write that lands while it runs is owed by its trigger, and a row a trigger has already written keeps its `enqueued_at`.
 It takes `ACCESS SHARE` on `comments`, `asks` and `messages` and writes only `block_grammar_owed`.
 A write of a text it has already owed still waits until it commits, since that write's trigger meets the `(kind, id)` key the seed has inserted and not yet committed, and a writer touching two such texts in the reverse of the seed's order can deadlock with it (`40P01`), which the migration runner does not retry.
-Its census answers `0`: the one table it writes is `0121`'s, which holds no row at deploy, and the rows it inserts are new work owed, not a rewrite.
+The one table it writes is `0121`'s, which holds no row at deploy, and the rows it inserts are new work owed, not a rewrite.
 
 Migration `0127_asks_block_id_key` creates `block_id_key(id)`, the SHA-256 of a block id's UTF-8 bytes, written to be immutable so an index can use it, and rebuilds `asks_block_id_unique` (`0018`) and `asks_anchor_block_id_idx` (`0023`) under their names over it.
 A B-tree entry holds at most 2704 bytes, and both indexes keyed the id itself, so an ask block or an ask anchored in a block whose incompressible id a browser's edit made longer failed its write, a settlement opening that ask included;
@@ -4185,59 +4202,58 @@ Each rebuild is a plain `create index`, not `concurrently`, which cannot run ins
 How long that wait lasts under production-scale data is unmeasured:
 this entry claims no duration, since a run on a throwaway Postgres gives a number off other disks, another cache and no live workload, which a deployer must not plan a lock window by.
 It refuses and rewrites no row: rows the old unique index held apart differ in their id, so they differ in its SHA-256.
-Its census answers `0`.
 
 Migration `0128_comments_anchor_block_id_key` rebuilds `comments_anchor_block_id_idx` (`0023`) over `0127`'s `block_id_key` the same way, so a comment anchored in a block whose id is any length is written.
 Its own migration, so its transaction holds `comments` alone:
 the drop holds it `ACCESS EXCLUSIVE`, and every read and write of a comment waits while the one index builds.
 That rebuild is a plain `create index` too, not `concurrently`, for the same reason: the runner's one transaction cannot run it.
 How long the wait lasts under production-scale data is unmeasured here as well, and this entry claims no duration.
-It refuses and rewrites no row; its census answers `0`.
+It refuses and rewrites no row.
 
 Migration `0129_document_edit_notices` creates `document_edit_notices`, one row per document holding a person's pending edit notice:
 the versions its quiet window spans, every person who wrote one, the actor the notice's event carries and when the window ends.
 A settlement of a person's browser edit opens or moves the row in its own transaction, and the leased edit-notice sweep deletes each due row and appends its `artifact.human_edited` event in the same transaction, so a notice still pending when a process stops is sent by either process's next sweep.
 A settlement of a closed issue's document opens no row, and when it writes a version it deletes the document's row, so neither a reopen inside the quiet time nor the first notice after the reopen reports the edits that it saved.
 The migration also adds `doc_settlements_pending.last_person`, the latest person sender of the document's pending edits, which names who edited last.
-The table is new and the column a plain nullable add, so no row is refused or rewritten and its census answers `0`;
+The table is new and the column a plain nullable add, so no row is refused or rewritten;
 the foreign key takes `artifacts`' lock for the length of the migration, and the alter waits for `doc_settlements_pending` within the five-second lock bound.
 
 Migration `0130_comments_written_version` adds `comments.written_version`, the version of its document current when a comment was written on it without an anchor (the comment's graph node's `parent_version`, [Reference graph](#reference-graph)), and a `before insert` trigger that sets it to the highest `artifact_versions.number` of the document on every comment with `artifact_id` set and `anchor` null whose insert names none, so the earlier release's inserts during the roll record it too.
 The column is nullable with no default, a catalog change that rewrites and scans no row;
 its own migration, so its transaction holds `comments` `ACCESS EXCLUSIVE` alone, for milliseconds.
-It refuses and rewrites no row; its census answers `0`.
+It refuses and rewrites no row.
 
 Migration `0131_asks_written_version` does the same for `asks`:
 its trigger sets an approval ask's `written_version` to `approval.version`, the version the request names when it opens, which stays while the row's `approval.version` moves with later versions, and that of an ask with `artifact_id` set, `anchor` null and `block_artifact_id` null to the highest version of its document.
 Its own migration, so its transaction holds `asks` `ACCESS EXCLUSIVE` alone, for milliseconds.
-It refuses and rewrites no row; its census answers `0`.
+It refuses and rewrites no row.
 
 Migration `0132_component_facts` creates `component_facts`, when each component was made and last changed and the digest of its own fields at its last recorded change, keyed `(project_key, id)` as `components` is, which every import keeps from then on ("Reference graph" below).
 Its foreign key to `projects` cascades, and it has none to `components`, whose rows every import deletes and inserts again.
 Its one insert seeds a row with all three null for each component already stored: when those were made or last changed was never recorded.
 It reads `components` under `ACCESS SHARE`, and the foreign key takes `SHARE ROW EXCLUSIVE` on `projects` for the catalog change.
-It refuses and rewrites no existing row; its census answers `0`.
+It refuses and rewrites no existing row.
 
 Migration `0133_comments_written_version_backfill` fills `written_version` on the comments with `artifact_id` set and `anchor` null stored before `0130`'s trigger:
 each takes the highest version of its document created at or before it, the only record those rows have, so a comment written while a version's transaction was still open can name that version.
 A comment the trigger recorded keeps its value, one on a document with no version that old keeps null, and no update trigger fires.
 It takes `comments` `EXCLUSIVE` before it writes a row, as `0089` takes `issues`, so no write that locks two of its rows in another order deadlocks with it:
 every read goes on, and every comment write waits until it commits.
-Its census answers `0`: it fills a column only this release reads and changes no value any reader had, and it cannot name the column, which does not exist when the census is taken.
+It fills a column only this release reads and changes no value any reader had.
 
 Migration `0134_asks_written_version_backfill` does the same for `asks`, holding `asks` `EXCLUSIVE`:
 an approval ask takes `approval.version` of its `ask.opened` event (the type list of `events_ask_payload_id`, `0030`, lets the lookup read that index), the version the request named when it opened, and keeps null without one;
 another ask with `artifact_id` set, `anchor` null and `block_artifact_id` null takes the highest version of its document created at or before it, as `0133` reads a comment's.
-Its census answers `0` for the same reasons.
+It changes no value any reader had, for the same reason.
 
 Migration `0135_server_processes` creates two tables:
 `server_processes`, the registry of live server processes, and `server_build_announcements`, each build the fleet has announced as `server.started` (Running more than one process, above).
-It reads, locks and rewrites nothing that exists, and the release before it neither reads nor writes either table, so that release runs over the new schema unchanged and the census answers `0`.
+It reads, locks and rewrites nothing that exists, and the release before it neither reads nor writes either table, so that release runs over the new schema unchanged.
 Migration `20261115051200_server_build_announcements_tuple_kinds` later adds `tuple_kinds` to `server_build_announcements`, a nullable `text[]` with no default: the relation kinds the announced build writes as tuples, from which the release that deletes an old arm of `graph_edges` reads whether the release a rollback would reach answers that arm's kinds from the store too.
-A row a build of an earlier release inserts names only `commit` and lists no kinds, which is true of it; the column rewrites no row, the release before it never reads it, and its census answers `0`.
+A row a build of an earlier release inserts names only `commit` and lists no kinds, which is true of it; the column rewrites no row, and the release before it never reads it.
 
 Migration `0136_dashboard_assets` creates `dashboard_builds`, `dashboard_assets` and `dashboard_build_assets`, where every server process publishes its dashboard build's assets at boot and from which it answers a page of another build that asks it for that build's chunks (`internal/dispatch/dashboard`).
-It creates tables and touches no row; its census answers `0`.
+It creates tables and touches no row.
 The release before it never reads or writes these tables, so it serves beside `0136` unaffected while both run
 — its own pages are served from its own image, as before
 — and rolling Dispatch back past `0136` is an image rollback alone, with no schema to restore:
@@ -4246,18 +4262,18 @@ the tables are left for the next release that carries them, whose boot prunes wh
 Migration `20261130115613_dashboard_builds_last_live` adds `dashboard_builds.last_live_at`, when a server process of the build last left the registry, and a statement trigger on `server_processes` that stamps it for every build a delete takes a row of: a deregistration, or the prune of a process gone without one (`processes.PruneAge`, which stamps it ten minutes or more after the process left, never earlier).
 The live socket's retirement reads it to count its hour from when the fleet last served another build (`GET /ws/live`, below).
 The column is a plain nullable add, a catalog change that rewrites no row, and `create trigger` takes `SHARE ROW EXCLUSIVE` on `server_processes`, a few rows, for the migration's short transaction, so a heartbeat waits behind it;
-it refuses and rewrites no row, and its census answers `0`.
+it refuses and rewrites no row.
 The release before it names its columns in every statement on `dashboard_builds` and never reads the new one, and the trigger stamps that release's builds too as their processes leave, so the two roll side by side; rolling back past it is an image rollback alone.
 
 Migration `0137_request_keys` creates `request_keys`, the one record of every keyed write (Keyed writes, below), and its two indexes:
 `request_keys_created_at`, for the sweep that deletes a key past its 24 hours, and the partial `request_keys_owed_sends` (`created_at`, over rows with no answer yet whose recovery point names a message), for the delivery sweep's read of a keyed send whose process died before its first attempt.
-It is a new table that touches no row, which the release before it neither reads nor writes; its census answers `0`.
+It is a new table that touches no row, which the release before it neither reads nor writes.
 It follows `0129_document_edit_notices`, `0130_comments_written_version`, `0131_asks_written_version`, `0132_component_facts`, `0133_comments_written_version_backfill`, `0134_asks_written_version_backfill`, `0135_server_processes` and `0136_dashboard_assets`, which already use the preceding migration numbers.
 From its release on, nothing reads or writes `broadcast_idempotency_keys` (`0055`), the broadcast's own key table before it;
 it was kept through that release so a deploy of it could roll back, and `0141_drop_broadcast_idempotency_keys` drops it in a later release.
 
 Migration `0138_pending_delivery_indexes` adds two partial indexes, `message_deliveries_pending` and `comment_deliveries_pending`, on the delivery attempts still pending, which the delivery sweep reads every minute (Keyed writes, below).
-It reads, refuses and rewrites no row, and the release before it neither reads nor depends on them; its census answers `0`.
+It reads, refuses and rewrites no row, and the release before it neither reads nor depends on them.
 Each build holds its table's writes (a `SHARE` lock) for as long as it reads the table once.
 
 Migration `0139_related_checks` adds three tables for the related-item check, which this release makes search by meaning first and by the project's rarest words.
@@ -4269,7 +4285,7 @@ its client leaving for a write sent without an `Idempotency-Key`, the keyed run'
 the term-statistics refresh, added with it, rebuilt a project's rows whole at boot and every 10 minutes, where `20261101182508`-`20261101182522` have it apply what changed, and the check only reads them.
 Every row names its project with `on
 delete cascade`, and a check's row also cascades from its issue, document or ask.
-The tables are new, so the migration rewrites and refuses no row and its census answers `0`;
+The tables are new, so the migration rewrites and refuses no row;
 its foreign keys take the referenced tables' locks for milliseconds, as `0070`'s did.
 
 Migration `0140_issue_embedding_spec` makes an issue's meaning-search text its title and its spec:
@@ -4277,7 +4293,7 @@ Migration `0140_issue_embedding_spec` makes an issue's meaning-search text its t
 It replaces the function of `0073`'s issues trigger, which still fires on an insert or a title change, and adds a trigger on `artifact_versions` that queues the issue again when a new version of its primary document is written.
 Replacing a function's body locks no table, so the migration takes `artifact_versions`' lock alone, for its trigger, as `0073`–`0077` each take one table's.
 The coverage pass (Search, below) builds the same text, so an existing issue, whose row holds its title alone, is queued again by the first pass once an embedder runs and re-embedded at its title and spec;
-nothing is re-embedded by the migration itself, and its census answers `0`.
+nothing is re-embedded by the migration itself.
 While the release before it still serves, its coverage pass points those rows back at the title alone, and each pass of either release queues them again, so a roll that spans passes embeds some issues more than once;
 a deployment with no embedder runs no pass and sees none of this.
 
@@ -4285,7 +4301,6 @@ Migration `0141_drop_broadcast_idempotency_keys` drops `broadcast_idempotency_ke
 a deploy that carries it can no longer roll back to a build from before `0137`, whose broadcast send writes that table.
 It reads no row; dropping the table takes `ACCESS
 EXCLUSIVE` on `broadcasts` too, because the table's foreign key puts triggers there, so a broadcast read or send waits for the instant the migration's transaction lasts.
-Its census answers `0`.
 It follows `0139_related_checks` and `0140_issue_embedding_spec`, which already use the preceding migration numbers.
 Migrations `0145_events_person_words` and `0146_comment_deliveries_session` add two partial indexes for `GET /api/v1/agents/{session_id}/answers` (`sessionanswers.List`, Routes below), which every agent host reads on every model request.
 `0145` created `events_person_words` on `events (created_at desc, id desc)` where the actor is a person and the type is `ask.answered`, `comment.created`, `message.created` or `message.answered`, and `20261111002445_drop_events_person_words` drops it:
@@ -4298,7 +4313,7 @@ That holds for an index of every row, and not for the partial GIN index `2026112
 the route reads the session's mentions created since an hour before its window as one range of it.
 Each of these two was a plain `create index` inside the runner's transaction, so it held `SHARE` on its table while it built: writes to it wait, reads do not.
 On a local Postgres 17 (two CPUs, `maintenance_work_mem` 64 MB) with `events` seeded to 1,000,000 rows (421 MB with its indexes, 126,541 of them in the index), `0145` built in 0.66-1.13 s over three runs and `0146` in 0.11-0.14 s on 50,003 deliveries.
-Both censuses answer `0`: an index build refuses and rewrites no row, and the census report already counts and sizes each table it reads.
+An index build refuses and rewrites no row.
 
 Migration `20261111002444_events_person_words_with_declines` creates `events_person_words_with_declines` on `events (created_at desc, id desc)` where the actor is a person and the type is `ask.answered`, `comment.created`, `message.created`, `message.answered` or `ask.resolved`, and `20261111002445_drop_events_person_words` drops `0145`'s index behind it.
 The answers route lists a decline now — an ask a person chose not to answer — which it reads from the `ask.resolved` events whose `published_destinations` hold the session's own topic, so its read names five types and the four-type index cannot serve it at all.
@@ -4307,7 +4322,7 @@ The build runs `concurrently`, outside the runner's transaction (`-- pgmigrate:n
 The drop lands in the same release because a read of four types implies the five-type predicate:
 the release before this one reads `ask.answered`, `comment.created`, `message.created` and `message.answered`, a subset of the values the wider index is partial on, and Postgres proves that implication, so the wider index serves that build's read for as long as it keeps serving requests (`api.TestTheAnswersListHoldsADeclineForEachSessionItReached` explains both reads over a seeded `events` table and holds each to an index scan of it).
 `drop index` takes `ACCESS EXCLUSIVE` on `events` for the instant it unlinks the index, inside the runner's transaction, so every read and write of an event waits behind it for that moment, and it reads no row of the table.
-Both censuses answer `0`: an index build and an index drop each refuse and rewrite no row.
+An index build and an index drop each refuse and rewrite no row.
 A failed concurrent build leaves an INVALID index of the new name on `events`, which the runner drops with `DROP INDEX CONCURRENTLY` and builds again on the next boot, so one failed build stops no later boot.
 
 Migration `20261125131000_events_person_words_destinations` creates `events_person_words_destinations` on `events using gin (published_destinations, created_at) with (fastupdate = off)`, partial on the predicate of `events_person_words_with_declines`: a person's event of the five types.
@@ -4318,10 +4333,8 @@ Where the window holds far fewer of a person's events, the planner can read them
 `events_person_words_with_declines` stays for two reasons: this release's read takes it on such a window, and a pod of the release before tests `= any` and reads through it while this release rolls out.
 The index takes entries only for a person's event of the five types, at its insert and when the outbox writes the event's array, so the outbox's writes of every other event write nothing to it.
 `fastupdate` is off: with GIN's pending list on, every search also reads the whole list beside the index, this read runs on every model request of every agent host, and the inserts that match the predicate are few, so each of them writes its entries into the index at once.
-The operator class of `created_at` in a GIN index is `btree_gin`'s, which migration `20261125125703_btree_gin` creates, and a deploy applies `20261125125703` before the deploy that applies this migration:
-a pending migration that creates an extension takes the concurrent index exemption from every later pending migration, so the census refuses this build beside it while `events` is above the table limit ("Pre-deploy census" below).
+The operator class of `created_at` in a GIN index is `btree_gin`'s, which migration `20261125125703_btree_gin` creates; that migration sorts before this one, so the runner creates the extension before it builds the index.
 The build runs `concurrently`, outside the runner's transaction, for the reason `20261111002444` gives, and a start applies it before it serves, so its build is time the server is down at the deploy that carries it.
-Its census answers `0`.
 
 Migration `20261125131100_events_backlog_moves` creates `events_backlog_moves` on `events (issue_key, seq)`, partial on the conditions `backlogMoveLateral` (`internal/dispatch/api/priority_queries.go`) writes on the event: `type = 'issue.updated'`, `payload->'changed' @> '"status"'::jsonb` and `payload->>'status' in ('icebox', 'backlog')`.
 That lateral reads when an issue in `backlog` or `icebox` was moved there, for the second fault of `GET /api/v1/priorities` and for the listing's `?moved=true`.
@@ -4329,7 +4342,6 @@ Postgres uses a partial index only where the query's conditions imply its predic
 a change to `model.IssueStatusesParked` needs a new index whose predicate holds the new list.
 Through the index the lateral reads the issue's moves backwards from the newest and stops at the first, where before it read every event of each issue in backlog or icebox and sorted them.
 It is built `concurrently` too, after `20261125125703`, and a start applies it before it serves, so its build adds to the time the server is down at the deploy that carries it.
-Its census answers `0`.
 
 Migration `20261210003351_events_issue_person_events` creates `events_issue_person_events` on `events (issue_key, id)`, partial on a person's events on an issue (`actor->>'kind' = 'user' and issue_key is not null`), and `20261210003352_events_issue_session_writes` creates `events_issue_session_writes` on `events (issue_key, (actor->>'id'), id)`, partial on a session's messages, comments and asks on an issue (`actor->>'kind' = 'session'`, `type in ('message.created', 'comment.created', 'ask.opened')` and `issue_key is not null`).
 A session's write on an issue answers `session_writes_since_human`, the session's writes since the issue's newest event by a person (`sessionWritesSinceHumanQuery` in `internal/dispatch/api/write_advice.go`), and the count reads through the two: the first finds that event with one walk back from the issue's newest entry, and the second walks the session's writes after it back from the newest and stops after 100 live writes, the count's cap (`SESSION_WRITES_SINCE_HUMAN_MAX` in `packages/contracts`).
@@ -4341,23 +4353,21 @@ On a local Postgres 18 with 1,523,420 events, the concurrent builds took 3.6 s a
 Production's `events` held 2,870,703 live rows in a 2,773 MB heap (6,314 MB with its indexes) when read on 2026-12-10 at 01:49Z, so each build reads about twice the local table, twice over.
 Both are built `concurrently`, outside the runner's transaction, and a start applies them before it serves.
 A `dispatch` command released before this change prints a capped count as it is, "You've sent 100 messages", where the session may have sent more; its thresholds at 3 and 6 do not change, and the command released with this change says "100 or more".
-Each census answers `0`.
 
 Migration `20261125143901_issues_last_event_at` adds two nullable columns to `issues`, `last_event_at` (`timestamptz`) and `last_event_at_seq` (`bigint`), with no default and no check: the time and the seq of the issue's newest event.
 An event append writes both in the `update issues` that advances `last_seq` (`QueueAppendWithLogins` in `internal/dispatch/events/broker.go`), and `GET /api/v1/priorities` takes each member issue's newest event from them where `last_event_at_seq` equals `last_seq` (`priorityReadQuery` in `internal/dispatch/api/priority_queries.go`), reading no event.
 Where the two differ or the pair is null, the read probes the event of `last_seq` through `events_issue_key_seq_key`, so its answer is the same before the fill, in a roll and after a rollback.
 Its `alter table` writes only the catalog: it reads no row and rewrites none, and holds `ACCESS EXCLUSIVE` on `issues` for the catalog write alone, under the runner's `lock_timeout`.
 The release before names its own columns of `issues`, so it serves on this schema; an event it appends leaves the pair behind `last_seq`, and the read probes that row.
-Its census answers `0`.
 
 Migration `20261125144002_issues_last_event_at_backfill` fills that pair once, in one `update`, on each issue whose `last_seq` names an event and whose pair does not name it, from the issue's event of `last_seq`.
 It takes a row lock on each issue it writes, and skips each row another transaction holds (`for no key update skip locked`), so it waits on no request's write and is in no deadlock cycle with one.
 A row it skipped keeps its pair as it was, and the read probes that row until the row's next append fills the pair.
-Its census answers `0`: it writes only the two columns `20261125143901` adds in the same release, so it changes no value any reader had, and it cannot name them, since they do not exist when the census is taken.
+It writes only the two columns `20261125143901` adds in the same release, so it changes no value any reader had.
 
 Migrations `20261203101732_priority_members`, `20261203101733_priority_members_tuples` and `20261203101734_priority_members_fill` store the `advances` membership that `GET /api/v1/priorities` otherwise walks on every request, the walk from each asserted `advances` relation down `issues.parent_key`.
 `priority_members` holds one row for each priority and each issue its walk reaches: `own` where the issue's own newest `advances` tuple for that priority asserts it, `inherited` where an issue 1 to 32 links above it along `parent_key` does, and a row exists exactly when one of the two holds.
-It keeps the pairs of a priority that has gone, which the reads leave out as they leave out its relations, and it declares no foreign key, so the census sizes no other table for it.
+It keeps the pairs of a priority that has gone, which the reads leave out as they leave out its relations, and it declares no foreign key, so it locks no other table.
 `20261203101732` creates the table, its index on `issue_key`, the functions `priority_members_lock` and `priority_members_recompute`, and two deferred constraint triggers on `issues`: after an insert with a parent, and after an update that changes `parent_key`.
 `20261203101733` creates the deferred constraint trigger on `priority_tuples`, after an insert of an `advances` fact.
 `priority_members_recompute` is the table's one writer: each trigger calls it at the commit of the write that fired it, for the subtree of the issue the write names, and the boot fill below calls it for each batch of issues; no Go code writes a row and no script reconciles the table.
@@ -4366,8 +4376,7 @@ An event append's update of `issues` sets no `parent_key`, so it fires neither t
 Each trigger migration takes `SHARE ROW EXCLUSIVE` on its one table, which waits for that table's writers and for no reader, under a 500 ms `lock_timeout`, and no `ACCESS EXCLUSIVE` lock on any existing table.
 The two tables' triggers are two migrations because a priority write locks `priority_tuples` and then `issues`, and an issue write `issues` and then `priority_tuples`: one migration that held the lock of one table while it waited for the other would wait for a write that waits for it, until its `lock_timeout` ended the attempt (`TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders` in `internal/dispatch/store`).
 `20261203101734` creates `priority_members_fill`, the fill's one progress row: its cursor, `done`, and `migration_xid`, the migration's own transaction id, later than the commits of both trigger migrations.
-Every statement of the two trigger migrations is catalog-only, so the census exempts them from its table-size limit, and `20261203101734` locks only the table it creates (`TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables`).
-Each census answers `0`.
+Every statement of the two trigger migrations is catalog-only, and `20261203101734` locks only the table it creates (`TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables`).
 
 The fill, `store.FillPriorityMembers`, writes the membership of the issues and relations stored before the triggers existed; every process runs it in the background from boot (`api.RunPriorityMembersFill`), with no lease.
 Before its first batch it waits until every write transaction older than `migration_xid` has ended (`pg_snapshot_xmin(pg_current_snapshot())` past it), so a write that began before a trigger existed is visible to it and none is missed.
@@ -4395,7 +4404,6 @@ It refuses to run under REPEATABLE READ or SERIALIZABLE, for the reason `priorit
 An event append's update of `issues` sets none of the four columns, so it fires none of the table's triggers.
 Each trigger migration takes `SHARE ROW EXCLUSIVE` on its one table, which waits for that table's writers and for no reader, under a 500 ms `lock_timeout`, and no `ACCESS EXCLUSIVE` lock on any existing table; the two are apart so that no migration holds the lock of one table while it waits for the other's (`TestTheIssueResolvedMigrationsTakeNoAccessExclusiveLockOnReadTables` in `internal/dispatch/store`).
 `20261205103102` creates `issue_resolved_fill`, the fill's one progress row, with `migration_xid` later than the commits of both trigger migrations.
-Each census answers `0`.
 
 The fill, `store.FillIssueResolved`, writes the row of every issue stored before the triggers existed; every process runs it in the background from boot (`api.RunIssueResolvedFill`), with no lease, as the fill of `priority_members` runs: it waits for every write transaction older than `migration_xid`, and each batch is one short transaction that takes `priority_members_lock`, then the progress row `for update`, recomputes the next 500 issues above the cursor (`store.IssueResolvedBatch`), moves the cursor and commits.
 It logs `dispatch: the issue_resolved fill began`, `dispatch: the issue_resolved fill is filling` every 30 s, `dispatch: the issue_resolved fill finished`, and, where it has to, `dispatch: the issue_resolved fill is waiting for transactions older than the migration` or `dispatch: the issue_resolved fill has nothing to do: every issue stored before this release has its row`.
@@ -4414,18 +4422,18 @@ The first write that inserts a repository's row stores the pass's watched time, 
 No later write moves `watched_at`; every replica counts a never-read repository's 15 minutes from that first stored time and names it in the give-way's title.
 It is additive: the release before names its columns of the table and never reads this one, so the two roll side by side, and rolling back past it is an image rollback alone.
 An existing row gets the migration's time, which only delays a give-way.
-`now()` is a stable default, which Postgres stores once in the catalog, so the add rewrites no row and holds `merge_window_passes` `ACCESS EXCLUSIVE` for milliseconds; its census answers `0`.
+`now()` is a stable default, which Postgres stores once in the catalog, so the add rewrites no row and holds `merge_window_passes` `ACCESS EXCLUSIVE` for milliseconds.
 
 Migration `20261206125702_merge_window_passes_mint_retry` adds `merge_window_passes.mint_retry_at` and `merge_window_passes.mint_give_way_since`, both `timestamptz`, nullable and with no default: when the evaluator may mint a repository's check token again, which every replica reads, and the start of the unread gap whose one give-way mint was tried (Merge window, above).
 It is additive: the release before names its columns of the table and reads neither, so the two roll side by side, a row that release writes leaves both as they were, and rolling back past it is an image rollback alone.
-A nullable column with no default is a catalog change that rewrites no row and holds `merge_window_passes` `ACCESS EXCLUSIVE` for milliseconds; its census answers `0`.
+A nullable column with no default is a catalog change that rewrites no row and holds `merge_window_passes` `ACCESS EXCLUSIVE` for milliseconds.
 
 Migration `20261206010000_priority_tuples_priority_members_exclusive` creates `priority_members_mark_exclusive`, the function of every twin of a trigger that takes the lock of `priority_members` exclusive, and `priority_tuples_priority_members_exclusive`, the immediate twin of `priority_tuples_priority_members` (`20261203101733`); the paragraphs of the lock below say why.
-It takes `SHARE ROW EXCLUSIVE` on `priority_tuples` alone, under a 500 ms `lock_timeout`, and its census answers `0`.
+It takes `SHARE ROW EXCLUSIVE` on `priority_tuples` alone, under a 500 ms `lock_timeout`.
 It sorts before the stored fields' migrations so that every twin exists by the commit of `20261206010101`, which creates the first triggers that take the lock shared.
 
 Migration `20261206010001_issue_components_priority_members_exclusive` creates `issue_components_issue_resolved_exclusive` and `issue_components_issue_resolved_moved_exclusive`, the immediate twins of the two triggers `20261205103101` puts on `issue_components`, whose `issue_resolved_recompute` takes the lock of `priority_members` exclusive.
-It takes `SHARE ROW EXCLUSIVE` on `issue_components` alone, under a 500 ms `lock_timeout`, and its census answers `0`; it is a migration of its own, apart from the twins on `priority_tuples` and on `issues`, for the reason `20261205103101` is apart from `20261205103100`.
+It takes `SHARE ROW EXCLUSIVE` on `issue_components` alone, under a 500 ms `lock_timeout`; it is a migration of its own, apart from the twins on `priority_tuples` and on `issues`, for the reason `20261205103101` is apart from `20261205103100`.
 It sorts after `20261206010000`, which creates `priority_members_mark_exclusive`, and before the stored fields' migrations, for that migration's reason.
 
 Migrations `20261206010100_priority_members_fields`, `20261206010101_priority_members_fields_trigger` and `20261206010102_priority_members_fields_fill` store on each row of `priority_members` the values of its issue that the priorities read counts, narrows and dates by:
@@ -4447,7 +4455,7 @@ It logs `dispatch: the priority_members fields fill began`, `… is filling`, `�
 Once both fills' records read `done`, the full read and the summary take the seven from the table (`priorityReadQuery`, `prioritySummaryQuery`), probing `events_issue_key_seq_key` for an issue whose stored pair does not name its event of `last_seq`, as the read over `issues` does;
 until the fields' fill is done they send the read over `issues` that this release's predecessor sends (`priorityReadIssuesQuery`, `prioritySummaryIssuesQuery`), and the three paths answer the same bytes (`TestThePrioritiesReadAnswersAsTheMergeBaseAnswers`, `TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns`).
 `graphcensus.CensusPriorityMembers` compares the seven of each row with its issue's too, printing `census: priority_members fields_differing=N` and each row that differs.
-Each census answers `0`; a rollback leaves the columns, the functions and the triggers, which keep the rows right whichever build writes.
+A rollback leaves the columns, the functions and the triggers, which keep the rows right whichever build writes.
 
 Migration `20261206010103_issues_in_flight` created `issues_in_flight` on `issues (key)`, partial on the open issues in flight (`closed_at is null and status in ('in_progress', 'testing', 'needs_review', 'retro')`, `model.IssueStatusesInFlight` in its order), which the first fault of the priorities read and its summary read through in place of a scan of `issues`.
 Migration `20261207080200_issues_in_flight_projects` replaces it with `issues_in_flight_projects`, the same partial index on `issues (key)` with `project_key` included, and `20261207080201_drop_issues_in_flight` drops the old one (`TestTheInFlightIndexHoldsTheStatusesInFlight` holds the predicate and the read's conditions to one list).
@@ -4458,7 +4466,7 @@ The new index is built `concurrently`, outside the runner's transaction, as `202
 A plain `drop index` takes ACCESS EXCLUSIVE on `issues`, and while it waits for that lock behind an older transaction, every new read and write of an issue queues behind its wait, and every page reads `issues`.
 The concurrent drop takes SHARE UPDATE EXCLUSIVE on `issues`, which no read or write of an issue waits on, waits for each older transaction that holds a lock on `issues` under the index build's five minutes, and takes ACCESS EXCLUSIVE on the index alone, once no session can use it.
 Its `IF EXISTS` makes a repeat after a failed version record drop nothing, and a retry finishes a drop that failed part-way.
-The drop reads no row, and each census answers `0`.
+The drop reads no row.
 
 Migrations `20261206095642_priority_members_order`, `20261206095643_priority_members_rank_trigger`, `20261206095644_priority_members_order_fill` and `20261206095645_priority_members_order_index` store on each row of `priority_members` the two values of its issue that the listing orders by beyond the status: `rank`, `collate "C"` as `issues.rank`, and `created_at`, the same on every row of one issue.
 `20261206095642` adds the two as nullable columns, which writes the catalog alone and holds `priority_members` `ACCESS EXCLUSIVE` for that write under a 500 ms `lock_timeout`, replaces `priority_members_recompute` so every row it writes takes the two from its issue, and creates the function of the rank's trigger.
@@ -4475,7 +4483,7 @@ It answers what the listing's text answers, which every other listing still send
 Only the page's own statement answers `next_after`, so until then a page that more rows follow carries none, and a caller pages it by `total`, `limit` and `offset` ("Routes").
 A page read from a cursor answers `offset` 0: its issues are the rows after the cursor's row, not those at `[offset, offset+limit)`.
 `graphcensus.CensusPriorityMembers` compares the two values of each row with its issue's beside the seven.
-Each census answers `0`; a rollback leaves the columns, the functions, the trigger and the index, which the triggers keep right whichever build writes.
+A rollback leaves the columns, the functions, the trigger and the index, which the triggers keep right whichever build writes.
 
 The lock of `priority_members`: every writer of the table takes the advisory transaction lock that `priority_members_lock` spells (`hashtext('dispatch-priority-members'), 0`) before it reads a source row, and holds it to the end of its transaction.
 `priority_members_recompute` and `issue_resolved_recompute`, whichever trigger calls them, and each batch of the four fills (the membership's, the fields', the order's and `issue_resolved`'s) take it exclusive: two recomputes each read what the other may write, so they run one after the other, and a recompute deletes and inserts the rows of every issue it reaches, which no other writer may update beside it.
@@ -4524,7 +4532,6 @@ costed as a plain `(session_id, created_at desc)` index it came within a percent
 On the seeded database above, with one session given 60,003 sent deliveries (1,019 since an hour before its window), the read of them went from 58,984 rows fetched and discarded (798 buffers, 20-22 ms) to an index-only scan of the 1,019 (11 buffers, 0.3-0.4 ms), in the custom and the generic plan alike;
 the index built in 0.34-0.52 s over three runs on 110,003 deliveries.
 A plain `create index` inside the runner's transaction, it held `SHARE` on `message_deliveries` while it built: writes to it waited, reads did not.
-Its census answers `0`.
 
 Migration `20261114081434_delivery_queued_state` adds the fourth delivery attempt state, `queued`: the Envoy listener took the message and stored it for a session it knows and that is not running, which reads it when it runs again.
 It drops `comment_deliveries_state_check` (`0039`) and `message_deliveries_state_check` (`0046`) without `cascade` and adds each back `not valid` with `queued` beside `pending`, `sent` and `failed`, so no stored row is read:
@@ -4533,8 +4540,8 @@ It adds `message_deliveries.connected_only`, a nullable `text` column with no de
 attempt 1 records the request's `connected_only`, and every later attempt of the message inherits attempt 1's value.
 No row records the switch rule: every send of a person's own Send or Aside, not one an agent wrote for them, on no issue, no broadcast's copy, whose body is one `/model <value>` or `/effort <value>` line asks it whatever its row holds (`isSessionSwitch`, `deliverMessageResuming`), so a switch an earlier release stored with no flag is held to a running session on its Retry, Use Aside instead or resume too, and every other message, a BTW and an agent's message for its person among them, is queued.
 The release before this one writes only `pending`, `sent` and `failed` and never names the column, so the two builds run against the widened schema at once.
-Each statement is one of the census's catalog-only `alter table` forms, so the census exempts the migration from its table size limit at any size, and each takes `ACCESS EXCLUSIVE` on its table for its catalog write alone.
-Its census answers `0`: it refuses and rewrites no row.
+Each statement drops or adds a constraint without reading a stored row, and each takes `ACCESS EXCLUSIVE` on its table for its catalog write alone.
+It refuses and rewrites no row.
 Rolling back past it is an image rollback alone while no row carries `queued`; once one does, the checks have to be widened again by hand before an earlier set is restored.
 
 Migration `20261114081435_message_deliveries_session_taken` creates `message_deliveries_session_taken` on `message_deliveries (session_id, created_at desc) include (message_id, state)` where `state` is `sent` or `queued`, and `20261114081436_drop_message_deliveries_session_created` drops `0147`'s index behind it.
@@ -4545,14 +4552,13 @@ The build runs `concurrently`, outside the runner's transaction (`-- pgmigrate:n
 The drop lands in the same release because a read of `sent` alone implies the two-state predicate:
 the release before this one reads `state = 'sent'`, and the wider index carries every column that read returns, so the planner reads it index-only through the wider index for as long as that build keeps serving requests.
 `drop index` takes `ACCESS EXCLUSIVE` on `message_deliveries` for the instant it unlinks the index, inside the runner's transaction, and it reads no row of the table.
-Both censuses answer `0`: an index build and an index drop each refuse and rewrite no row.
+An index build and an index drop each refuse and rewrite no row.
 A failed concurrent build leaves an INVALID index of the new name on `message_deliveries`, which the runner drops with `DROP INDEX CONCURRENTLY` and builds again on the next boot, so one failed build stops no later boot.
 
 Migration `20261122230407_graph_nodes_interaction_live_index` creates `graph_nodes_interaction_live` on `graph_nodes (made_at)`, partial on the `interaction` kind, on every state but `gone` and on the `source` `going_requests`, the index the maintenance sweep reads the runs past the hour whose row is gone through (`goingRowlessRuns`, Background loops, above).
 The gone nodes grow with every question asked, so without the index that read is a scan of every interaction ever written, each minute; the index holds the runs not gone, about an hour of them, and its key is the moment the run was asked, which the read bounds an hour back and orders by (`api.TestTheSweepReadsOfTheRunsPastTheHourAreBounded` holds the read to it, in the plan Postgres builds for the sweep's values and in the generic plan a prepared statement settles on).
 It is built `concurrently`, outside the runner's transaction (`-- pgmigrate:non-transactional`), as every later index on `graph_nodes` is, and nothing depends on it; `20261122230407_graph_nodes_interaction_live_index.down.sql` is the by-hand script that drops it, after which that read scans `graph_nodes` again.
-Its census answers `0`.
-Migration `20261122230406_interaction_source` writes the `attribute` node `interaction/source`, kind `string`, the fourth of the interaction type's attributes, with its tuples and its `attribute_of` tuple to the `interaction` supertag, as `20261123174710` writes `words`, `ends_at` and `frame`, in literal rows; its census answers `0`.
+Migration `20261122230406_interaction_source` writes the `attribute` node `interaction/source`, kind `string`, the fourth of the interaction type's attributes, with its tuples and its `attribute_of` tuple to the `interaction` supertag, as `20261123174710` writes `words`, `ends_at` and `frame`, in literal rows.
 
 Migration `0142_item_blocks` creates the tables behind the blocks of a comment or message as graph nodes ("Reference graph" below):
 `comment_blocks`, `message_blocks`, `comment_block_texts`, `comment_block_state`, `message_block_state`, `comment_block_refs` and `message_block_refs`, each with a foreign key to `comments` or `messages` that cascades, with their indexes, among them the partial `comment_block_state_owed` and `message_block_state_owed` through which the block-index reconciliation reads what is owed.
@@ -4561,23 +4567,23 @@ It creates the trigger function `item_blocks_owe`, which no trigger calls until 
 a current block's `part_of` edge to its comment or message, the links a current block holds, and a reply's `replies_to` edge to the block it names, under the storage kinds `comment_block` and `message_block`, which a build without them skips as unknown kinds.
 Adding the columns holds `comments` and `messages` `ACCESS EXCLUSIVE`, and re-stating the view holds `graph_edges` `ACCESS EXCLUSIVE`, for the migration's short transaction, so every read and write of a comment or message, and every reference read, waits behind it.
 It writes no row: the state rows are seeded by `0143` and `0144`, after their triggers.
-It refuses and rewrites no existing row; its census answers `0`.
+It refuses and rewrites no existing row.
 
 Migration `0143_comments_item_blocks_trigger` attaches `item_blocks_owe` to `comments`, `after
 insert or update of body`: a comment any build writes is owed a block index (`comment_block_state.owed_at`), which a block-aware build clears by indexing the comment in the same transaction, so a comment a build without the index writes during the roll, or after a rollback, stays owed until the reconciliation indexes it.
 In the same transaction it then owes an index to every comment already stored, reading `comments` once.
 The trigger takes `SHARE ROW EXCLUSIVE` on `comments` alone until the commit, so a comment write waits behind it, while a read does not, and no comment is written between the trigger and the seed.
-Its census answers `0`: the one table it writes is `0142`'s, which holds no row at deploy, and the rows it inserts are new work owed, not a rewrite.
+The one table it writes is `0142`'s, which holds no row at deploy, and the rows it inserts are new work owed, not a rewrite.
 
 Migration `0144_messages_item_blocks_trigger` does the same for `messages`, `after insert`, a direct message included (no release of that build edited a message), and owes an index to every message already stored, reading `messages` once.
 Its trigger takes `SHARE ROW EXCLUSIVE` on `messages` alone, so a message write waits behind it while a read does not.
-Its census answers `0` for the same reasons.
+It writes only `0142`'s table, for the same reasons.
 Migration `20261110224508_post_corrections` replaces that trigger with `after insert or update of body`, the comment twin of `0143`'s, so an edited message is owed a block index as an edited comment is.
 
 Migration `0148_asks_anchor_artifact_id` creates `asks_anchor_artifact_id`, an index over the asks whose `anchor` is set of `case when anchor->>'artifact_id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (anchor->>'artifact_id')::uuid end`:
 the uuid cast `comments_anchor_artifact` (`0032`) indexes, guarded by the form every server-written anchor carries, since an unguarded cast would fail the boot over an anchor an earlier release could store.
 Settlement's sweep reads through it the marks a document's asks record, by the anchor's document alone, so an ask that also names an ask block on another document (`block_artifact_id`) keeps its mark on the document its anchor names.
-Building it takes `SHARE` on `asks`, so ask writes wait for the build; it rewrites no row and refuses none, so its census answers `0`.
+Building it takes `SHARE` on `asks`, so ask writes wait for the build; it rewrites no row and refuses none.
 An anchor whose artifact id is not a lower-case document id is left out of the index, which costs the read nothing
 — its text comparison never matched such a spelling either — and each boot logs the count of those asks with a warning when there are any.
 The release before it never reads the index and serves beside it unchanged, except that its sweep still drops the mark of an ask holding both columns (no such row is written today), and rolling Dispatch back past `0148` is an image rollback alone:
@@ -4586,23 +4592,23 @@ the index is left for the next release that reads it.
 Migration `0150_dpop_proofs` creates `dpop_proofs`, the record of every RFC 9449 DPoP proof Dispatch has accepted, and its expiry index.
 A caller presenting an access token the secrets broker issued signs a fresh proof of that token's key for each request (`internal/ciphertoken`), and the row keyed on the proof's `jti` and normalized `htu` is what refuses the same proof presented twice;
 the maintenance pass deletes every record past its proof's acceptance window beside the idempotency-key sweep.
-It is a new table that touches no row, which the release before it neither reads nor writes; its census answers `0`.
+It is a new table that touches no row, which the release before it neither reads nor writes.
 
 Migration `20261028195714_doc_compaction_owed` creates `doc_compaction_owed`, the documents with rows a compaction could fold, which the hourly compaction sweep reads in place of a scan of `doc_updates`:
 every append names its document there in the statement that inserts its row once that row is not the document's first, and a compaction that leaves no row above its fold point, a rebuild, a delete and the sweep (for a document with no row after its first) remove it, each under the document's lock.
 It has no foreign key, so no append that names a document locks `artifacts`.
 Its one insert names every document holding more than one row;
-it reads `doc_updates` under `ACCESS SHARE` and writes only the table it creates, so `doc_updates`, which may be past the census's 1 GiB limit, is not a table it touches.
+it reads `doc_updates` under `ACCESS SHARE` and writes only the table it creates, so it takes no stronger lock on `doc_updates`, which may be past 1 GiB.
 The release before it neither reads nor writes the table:
 a document only that release appends to during the roll is compacted by the new release's queue on its next append or load.
-It refuses and rewrites no existing row; its census answers `0`.
+It refuses and rewrites no existing row.
 
 Migration `20261101143201_duty_holds` creates `duty_holds (name, holder, token, expires_at)`, one row per name a process holds by renewing it (`duty.Hold`):
 the events outbox's publisher holds `dispatch-outbox` there, and each delivery intake holds one name per durable (Running more than one process, above).
 `expires_at` is always the database's `now()` plus the hold's TTL, so a lapse is judged on the database's clock and never on two hosts' wall clocks.
 `token` is free text the holder records: the outbox's host and process id, and an intake's deliver subject, or `<subject> start=<seq>` while a take-over is pending, from just before the take-over deletes the durable until it has created it again at stream sequence `<seq>` (`delivery/held_durable.go`, `intakeHoldToken`).
 A release deletes the row and notifies `dispatch_duty_holds` with the name in one statement, which wakes a standby at once.
-It creates a table and touches no row, and the release before it neither reads nor writes it; its census answers `0`.
+It creates a table and touches no row, and the release before it neither reads nor writes it.
 Its identifier is the UTC moment it was created, as every migration added since the numbered series closed is (Database migrations, above).
 
 Migration `20261118020802_github_read_attempts` creates `github_read_attempts`, the newest attempt of each GitHub read Dispatch makes under a lease, which `/healthz` answers as `github` (Routes below).
@@ -4610,7 +4616,7 @@ The key is `read`, and a check holds it to the four names `webhook_redelivery`, 
 `at` is when the attempt was recorded, by the database's clock, `succeeded` whether it sent requests to GitHub and noted no failure, and `cause` the text of its first failure, at most 1,024 bytes;
 two checks hold `cause` to that length and null exactly when `succeeded` is true.
 The loop that holds a read's lease writes that read's row over the one before it when its pass ends (`store.GitHubReadAttempts.Record`), and a row trigger notifies `dispatch_github_read_attempts` with the read's name at each write, which refreshes every process's copy of the record (Background loops, above).
-A new table: nothing existing is read, locked or rewritten, the previous release neither reads nor writes it, and its census answers `0`.
+A new table: nothing existing is read, locked or rewritten, and the previous release neither reads nor writes it.
 
 Migration `20261117100000_issue_facts` creates `issue_facts`, one row of each issue's stored Legion facts per project and issue (`internal/dispatch/legionfacts`; Background loops, above, says who writes it, and Routes, below, who reads it), with `issue_facts_closed` on `(project_key, closed_at desc)`, `issue_facts_root` on `(project_key, root_key)`, `issue_facts_written_build` on `(project_key, written_build)` and the partial `issue_facts_merged` on `merged_at`, and `issue_facts_cursor`, the facts consumer's positions in the event log, the Legion state intake's observations and the change log, and the row `stamped_builds_roll`, whose `at` is the last moment a pass found two stamped builds serving at once.
 Migration `20261117100003_issue_facts_computed` creates `issue_facts_computed`, the build that last read each project whole (`main.buildCommit`, or the process's own build name where the image build stamped none).
@@ -4618,14 +4624,14 @@ Migration `20261117100007_issue_filings` creates `issue_filings`, each issue a L
 Migration `20261117100001_delivery_changes_pending` creates the change log's outbox, `delivery_changes_pending`, with the function `delivery_changes_drain` that moves its rows into `delivery_changes` under the change log's lock, a batch at a time, and the plain function `delivery_change_log_pending` that the tables' trigger functions call to record a change there: it inserts one pending row, notifies `delivery_changes` and answers the row's id as a `bigint`, taking no lock.
 It widens `delivery_changes_kind_check` to the kinds `issue_facts` and `issue_filings`, and to the three eval kinds, whose triggers a later release adds, in two statements of its one transaction, which drop the check and add it again `not valid`, so no moment passes with the column unchecked.
 Migrations `20261117100002_issue_facts_changes` and `20261117100019_issue_filings_changes` add the triggers `issue_facts_changed` and `issue_filings_changed`, which record each changed row as one pending change (`issue_facts`: the project, the issue and its close time before and after; `issue_filings`: the project, the filed issue and its filing time before and after), and record none for an update that moves only `updated_at`.
-New tables and triggers on them, and a check constraint dropped and added again `not valid` on `delivery_changes`, which scans no row, so the migration holds `ACCESS EXCLUSIVE` on the table for the catalogue change alone: the previous release neither reads nor writes the new tables, writes only the kinds the old constraint admitted, and each census answers `0`.
+New tables and triggers on them, and a check constraint dropped and added again `not valid` on `delivery_changes`, which scans no row, so the migration holds `ACCESS EXCLUSIVE` on the table for the catalogue change alone: the previous release neither reads nor writes the new tables, and writes only the kinds the old constraint admitted.
 
 Migration `20261127133240_delivery_changes_drain_at` replaces `delivery_changes_drain` so each moved row takes its `at` from the database clock under the change log's lock.
 This keeps a delayed outbox row from aging out before a change with an earlier sequence.
-The migration changes one function without reading or rewriting any stored row, so its census answers `0`.
+The migration changes one function without reading or rewriting any stored row.
 
 Migration `20261128041128_issue_facts_plan_tuples` adds `issue_facts.plan_tuples` and `issue_facts.run_tuples`, each `bigint not null default 0`: the counts of the tuples of the issue's plans and of its runs that the row's computation read, which the Legion facts consumer compares with the counts now to find a plan or run write whose `dispatch_workflow_plans` or `dispatch_workflow_runs` notification it never heard (Background loops, above).
-A column with a constant default is a catalogue change that rewrites no row, so the migration holds `ACCESS EXCLUSIVE` on `issue_facts` for its one `alter table` alone; a row it leaves at `0` is written again by the first whole read of each project under the new build, and its census answers `0`.
+A column with a constant default is a catalogue change that rewrites no row, so the migration holds `ACCESS EXCLUSIVE` on `issue_facts` for its one `alter table` alone; a row it leaves at `0` is written again by the first whole read of each project under the new build.
 
 Migration `20261120222732_block_refs_to_source` creates `block_refs_to_source` on `block_refs (to_kind, to_id, ((artifact_id)::text))`, and `20261120222733_drop_block_refs_to` drops `0121`'s `block_refs_to` on `(to_kind, to_id)` behind it.
 `heldByABlock`'s probe of `block_refs` (`refs/graph.go`) compares all three columns, and through `block_refs_to` it read every block link into the node once for each document that mentions it and filtered the source document: 999,000 rows removed for an issue that 1,000 documents mention in their text and in two blocks each.
@@ -4633,22 +4639,22 @@ The new index's first two columns are the old one's, so every read `block_refs_t
 The build is a plain `create index` in the runner's transaction, not `concurrently`.
 Under the `Recreate` rollout of the release it shipped in, production ran one app pod, which migrates before it listens, so no writer ran while the build held `SHARE` on `block_refs` for one scan of the table.
 Production now runs two replicas under `strategy: RollingUpdate`, which overlaps the old and the new pods, so where a deployment applies this migration in a rolling update, the build holds off the old pods' writes to `block_refs` for that scan (below).
-The census admits it only while `block_refs` is under `CensusTableLimit` and refuses it above, and then the build must be rewritten in the concurrent form (`-- pgmigrate:non-transactional`, `create index concurrently if not exists`, alone in its file) before the deployment can move.
+On a large `block_refs`, write the build in the concurrent form instead (`-- pgmigrate:non-transactional`, `create index concurrently if not exists`, alone in its file).
 The drop sets `lock_timeout` to `120s` for its own transaction, because it takes `ACCESS EXCLUSIVE` on `block_refs` for the instant it unlinks the index and waits for any read an earlier pod left running or still runs, which can outlast the runner's 5 s bound on each attempt.
 That bound holds on each try, and `store.Migrate` tries a migration again after a lock timeout while what the run's timed-out attempts and pauses have spent, plus the next pause, fits within the run's three-minute retry budget (`pgmigrate.RetryLockTimeouts`), cancelling a wait for `ACCESS EXCLUSIVE` still running once its attempt would take the run past that budget: so the drop gets one full 120 s wait and, if that times out, a second try cut once the budget is spent.
 Where two builds serve at once, the build holds off the earlier build's writes to `block_refs` for its scan, and the drop its reads and writes for as long as it waits, up to 120 s on a try.
-Both censuses answer `0`: an index build and an index drop each refuse and rewrite no row.
+An index build and an index drop each refuse and rewrite no row.
 The release before them reads `block_refs` by `to_kind` and `to_id` alone, which the new index serves, so it runs unchanged beside them.
 
 Migration `20261101030537_server_processes_schema` adds four columns to `server_processes`:
 `schema_version` and `schema_creatable`, the document schema numbers each process reads and creates, which the document socket's admission reads (Two builds at once, above);
 `embedder_identity`, the identity of the process's embedder; and `file_store`, whether it stores files in a bucket.
 Their defaults are constants (`0`, `0`, `''` and null), so Postgres rewrites no row, and a row at the defaults is a process of the release before it, which names its columns in every statement on the table and so neither reads nor writes these.
-Nothing else is read, locked or rewritten, and its census answers `0`.
+Nothing else is read, locked or rewritten.
 
 Migration `20261101030538_embedder_active` creates `embedder_active (one, identity, since)`, at most one row (`one` is the primary key and can only be true):
 the embedder identity whose processes embed and drop vectors (Search, below).
-It is a new table: nothing existing is read, locked or rewritten, the release before it neither reads nor writes it, and its census answers `0`.
+It is a new table: nothing existing is read, locked or rewritten, and the release before it neither reads nor writes it.
 
 Migration `20261101143203_outbox_claim` gives the outbox's batch read three partial indexes and drops the two the per-row claim read.
 `events_outbox_fresh` on `(id)` holds the unpublished events never tried, `events_outbox_retry` on `(next_attempt_at, id)` those waiting on a back-off, and `events_outbox_owner` on `(coalesce(issue_key, artifact_id::text, project_key), id)` each owner's unpublished events;
@@ -4664,7 +4670,7 @@ The migration runs in one transaction, so every lock it takes is held until it c
 It builds the three indexes first: each reads every row of `events` under `SHARE`, which holds writes to `events` from then until the commit and lets reads go on (no `concurrently`, which a migration's transaction cannot run):
 1.1 s on 1,000,000 event rows and 7.2 s on 5,000,000, on Postgres 17 with two cores.
 It then adds the column and drops the two old indexes, each under `ACCESS EXCLUSIVE`, which holds reads of `events` too, so reads wait only for those last statements, which rewrite no row, and for the commit.
-Its census answers `0`, since it refuses and rewrites no row, and the census reports `events`, the table it locks, with its row count and size.
+It refuses and rewrites no row.
 
 From `20261101143203`'s release on, `next_attempt_at` is only a back-off, and an unpublished event holds back its owner's later events from each destination it has not reached.
 The rows that start doing so at the deploy are the unpublished events that are not pending commands;
@@ -4680,16 +4686,16 @@ The outbox writes each such subject there, merged with what the row holds, and n
 Its planner skips the subjects of both columns, so no retry sends a refused destination again (`publishBatch`).
 An event whose other destinations are all reached is published, with no attempt counted.
 The release before it neither reads nor writes the column and still records a refused destination in `published_destinations`, so the two roll side by side.
-It refuses and rewrites no row; its census answers `0`.
+It refuses and rewrites no row.
 
 Migration `20261101180039_comment_fallback_copies` creates `comment_fallback_copies`, the copies of a new comment the outbox held back for a mention it waits on no longer - one the delivery sweep resends, one a sender still holds queued behind a lane held past a claim lease, and one a Retry overtook while its sender holds it - one row per comment and destination topic, which the outbox's fallback pass publishes once that send fails and settles with nothing published once it lands, or once the author has deleted the comment (`publishFallbackCopies` and `fallbackCopyWithdrawn` in `internal/dispatch/outbox/mentions.go`), and its partial index of the unsettled rows.
-It names no other table, so a plain `create table` and `create index` in the runner's transaction lock only the new table, and the release before it neither reads nor writes it, so that release runs over the new schema unchanged and the census answers `0`.
+It names no other table, so a plain `create table` and `create index` in the runner's transaction lock only the new table, and the release before it neither reads nor writes it, so that release runs over the new schema unchanged.
 That release does not publish a `comment_fallback_copies` row either:
 it has no fallback pass, and its outbox skips an event already published, so a copy a row holds is never sent once it serves alone.
 Before rolling back past `20261101180039`, run `select count(*) from comment_fallback_copies where settled_at is null` and roll back only when it answers `0`, or let this build drain the rows first.
 
 Migration `20261124134448_outbox_role_copy_expiries` creates `outbox_role_copy_expiries`, one row for each copy the outbox kept on a role's kept lane whose hour ended with no session taking it, as the listener's expiry notice names it (event, role, its stream sequence, its dedupe key, and when it was kept and dropped), keyed by event, role and `keep_attempt`, the outbox's own count of that pair's expiries (1 for the first), with the outbox's keep of the next attempt as the row's own outcome (`readKeptExpiries` and `keepExpiredCopiesAgain` in `internal/dispatch/outbox/role_expiry.go`), and its partial index of the unsettled rows; `outbox_kept_expiry_cursor`, the one row holding the stream sequence of the last notice the outbox read and the identity of the stream that sequence counts in, so a stream created again is read from its first notice; and `outbox_role_undelivered_notes`, one row for each event recorded undelivered to a role, grouped into one-hour windows per issue and role, each window's message posted on the issue once its hour ends (`postUndeliveredNotes` in `internal/dispatch/outbox/role_undelivered_notes.go`), with its two indexes.
-It names no other table, so a plain `create table` and `create index` in the runner's transaction lock only the new tables, and the release before it neither reads nor writes them, so that release runs over the new schema unchanged and the census answers `0`.
+It names no other table, so a plain `create table` and `create index` in the runner's transaction lock only the new tables, and the release before it neither reads nor writes them, so that release runs over the new schema unchanged.
 That release reads no notice either: the notices the listeners store meanwhile wait in the stream, and the first process of this release reads them from the stream's first one on, so a notice stored while the earlier release served is acted on as long as the stream still holds it.
 Before rolling back past `20261124134448`, run `select (select count(*) from outbox_role_copy_expiries where settled_at is null) + (select count(*) from outbox_role_undelivered_notes where posted_at is null)` and roll back only when it answers `0`, or let this build drain the rows first: the release before has no expiry pass, so a row left unsettled is an event that is neither kept again nor recorded undelivered, and a note left unposted is a message nobody posts.
 
@@ -4697,7 +4703,7 @@ Migration `20261101144855_block_pointer_links` gives `block_refs` a nullable `to
 any), creates the function `block_ref_listed(to_types, to_id)`, true when `to_types` is null or no current `document_blocks` row of the target has a type outside it, and re-states `graph_edges` with `0142`'s arms, its `block_refs` arm listing a row only while `block_ref_listed` holds ("Reference graph" below states the typed block rules).
 The column is added with no default, so no row is rewritten, and the previous release, which neither reads nor writes it, keeps writing rows that hold null and so are listed as before.
 The column takes `block_refs` `ACCESS EXCLUSIVE` and the view `graph_edges` `ACCESS EXCLUSIVE` for the migration's short transaction, so a block index write and a reference read wait behind it.
-It refuses and rewrites no row; its census answers `0`.
+It refuses and rewrites no row.
 The shipped `plan_task` and `check` declare the `block[]` attributes `serves` and `needs`, so a document written since they shipped holds pointer rows, which a build that does not read `to_types` lists as it lists every other `block_refs` row.
 
 Migration `20261101182419_ask_followers_session` creates `ask_followers_session_id` on `ask_followers (session_id)`, for the `followed_by` arm of `graph_edges`, which `refs.BacklinkCounts` now reads directly rather than leaving the planner the whole view.
@@ -4705,7 +4711,7 @@ The arm reads `ask_followers` by `session_id` and had no index for it:
 the table's primary key leads with `ask_id`, which cannot serve that predicate, and its only other index, `ask_followers_ask_id_text` (`0032`), is on the ask as well, so every count of a session's backlinks scanned the table.
 A plain `create index` inside the runner's transaction, it holds `SHARE` on `ask_followers` while it builds:
 the build waits out a write of a follower already open and holds off a new one for that moment, while reads are not held, and the table is small.
-Its census answers `0`: one index on an existing column, refusing no row and rewriting none.
+One index on an existing column refuses no row and rewrites none.
 
 Migration `20261101182426_asks_issue_key` creates `asks_issue_key` on `asks (issue_key)`, for the read of every ask of one issue that `GET /api/v1/issues/{key}/asks` makes with no state filter (`api/asks.go` `listIssueAsksQueryAll`) and for the reference closure's read of an issue's asks.
 No index served either: `asks_open` (`0001`) is partial on `state = 'open'`, which a read asking for every state cannot use, and every other index of `asks` is keyed on something else, so both scanned the table.
@@ -4713,7 +4719,7 @@ The read orders by `created_at, id` within the issue, so `(issue_key, created_at
 — the index would answer the order too and leave the plan no sort
 — and this migration keeps the plain key the spec names, because the sort is over one issue's asks and this release does not change the statement.
 A plain `create index` inside the runner's transaction, it holds `SHARE` on `asks` while it builds: ask writes wait, reads do not.
-Its census answers `0`: one index on an existing column, refusing no row and rewriting none.
+One index on an existing column refuses no row and rewrites none.
 
 Migration `20261101182433_messages_issue_roots` creates `messages_issue_roots` on `messages (issue_key, created_at, id)`, for the read of an issue's root messages that `GET /api/v1/issues/{key}/messages` makes, `where issue_key = $1 and in_reply_to is null order by created_at, id` (`api/messages.go` `listIssueRootMessagesQuery`).
 No index of `messages` led with `issue_key` — `messages_in_reply_to` (`0033`) leads with the parent and `messages_search` (`0061`) is the text index
@@ -4722,8 +4728,7 @@ The key is the read's predicate and then its order, so the plan takes one range 
 It is deliberately not partial on `in_reply_to is null`:
 the reference closure reads an issue's messages whatever they reply to, and one whole index serves both reads.
 A plain `create index` inside the runner's transaction, it holds `SHARE` on `messages` while it builds:
-message writes wait, reads do not, and the census of 2026-10-30 gives `messages` 5,810 rows and 20 MiB.
-Its census answers `0`.
+message writes wait, reads do not, and on 2026-10-30 `messages` held 5,810 rows and 20 MiB.
 
 Migration `20261101182440_drop_asks_open_artifact` drops `asks_open_artifact`, `asks (artifact_id) where state = 'open' and artifact_id is not null` (`0009`).
 It was built for the one read that lists a document's open asks (`api/asks.go` `listArtifactAsksQueryOpen`), and that read uses `asks_artifact_id` (`0032`) instead, which a plan test holds it to;
@@ -4732,29 +4737,29 @@ An index nothing reads is write cost on every ask that opens, closes or changes 
 The drop is a contracting change, and the expand-then-contract rule does not hold it to the next release:
 an index is not a shape the running code reads, so the release before this one and the release after it both keep working over this schema, with one plan choice fewer.
 `drop index` takes `ACCESS EXCLUSIVE` on `asks` for the instant it unlinks the index, inside the runner's transaction, so every read and write of an ask waits behind it for that moment.
-Its census answers `0`: the drop reads no row, refuses none and rewrites none, and the census report still names `asks`, the table behind the index, so a deployment sees what it locks.
+The drop reads no row, refuses none and rewrites none.
 No operator follow-up: nothing is left to rebuild, and a rollback past it is an image rollback alone, since no release reads the index.
 
 Migration `20261101182447_document_search` creates `document_search`, one row for each document holding its latest version's `search` vector (`artifact_id`, `number`, `created_at`, `search`), and `document_search_vector`, the GIN index over that vector.
 Search's document arm, the related-item check's and the related-terms probe's each read every document's latest version through a lateral join and tested `v.search @@ q.tsq` on it before this release, because `artifact_versions.search` has no index and can have none:
-`0010` left it out, since an index over every version would also find a word only an old version holds, and `artifact_versions` is 5.2 GiB, above the size the pre-deploy census lets a migration touch.
+`0010` left it out, since an index over every version would also find a word only an old version holds, and `artifact_versions` is 5.2 GiB, too large to index in the runner's transaction.
 One row per document is an index over exactly the versions search reads.
 The table declares no foreign key to `artifacts` or to `artifact_versions`:
-a `references` makes the census size the table it points at, and when this migration was written the census did not admit a `create table`, so a key to `artifact_versions` would have refused every deploy carrying this migration.
-Today the census still sizes the table a `references` points at, and it holds that table to the limit unless the migration is exempt ("Pre-deploy census" below), which needs the census to admit every statement of the migration.
+a `references` locks the table it points at for the migration's catalog write.
+A key to `artifact_versions` would also lock that large table for the migration's catalog write.
 Nothing is lost by leaving it out, because every reader joins `artifacts` on `a.kind = 'doc'`, so a row whose document no longer exists cannot surface;
 there is no delete path and no trigger for one, since no production code path deletes an artifact or a version.
 Both statements lock only the table this same migration creates, which no other session can reach before the commit, so the transaction holds nothing of `artifacts` or `artifact_versions` and takes milliseconds.
-Its census answers `0`: the table is new and holds no row, and the migration reads no other table.
+The table is new and holds no row, and the migration reads no other table.
 No operator follow-up — `20261101182454` keeps the table in step and the boot's fill (`20261101182501` below) covers the documents already stored, both in the same boot.
 
 Migration `20261101182454_artifact_versions_document_search_trigger` creates `artifact_versions_document_search`, the function and the `after insert or update of markdown, search` trigger on `artifact_versions` that writes each version into `20261101182447`'s table under `on conflict (artifact_id) do update … where excluded.number >= document_search.number`, so a late write of an older version and an edit of an old version both leave the latest version's vector in place.
 It fires after `0058`'s BEFORE trigger has filled `search`, and `when (new.markdown is not null)` keeps a version with no markdown
 — an image or a file upload, whose vector is null — from blanking the document's row, exactly as `0122`'s trigger guards itself.
 `update of search` is in the column list so that a writer setting the vector directly cannot leave the table behind.
-A function and a trigger are the migration's only two statements, which is what exempts it from the census's table-size limit (`internal/pgmigrate/exempt.go`):
+A function and a trigger are the migration's only two statements:
 neither reads a row, so the time they hold their lock does not grow with the table.
-Its census answers `0`: a trigger runs only on later writes and rewrites no row already stored.
+A trigger runs only on later writes and rewrites no row already stored.
 
 The risk `20261101182454` carries is its lock.
 `create trigger` takes `SHARE ROW EXCLUSIVE` on `artifact_versions`, the 5.2 GiB table every document save writes and every search page still reads for its snippet:
@@ -4767,7 +4772,7 @@ A retry is safe — the failed attempt's transaction rolled back, so nothing of 
 Migration `20261101182501_document_search_backfill` creates `document_search_backfill`, the one row that records how far the fill of `20261101182447`'s table has got:
 the keyset cursor (`artifact_id`, the highest document the pass has covered, the all-zero uuid before its first batch) and `done`.
 It writes no `document_search` row and reads no large table, so it locks only the table it creates and commits in milliseconds.
-Its census answers `0`: a new table, whose one row the migration inserts.
+It is a new table, whose one row the migration inserts.
 
 The fill itself is `store.FillDocumentSearch`, which the boot runs immediately after the migrations and before the server serves (`cmd/dispatch/startup_database.go`), not a migration.
 A migration is one transaction, and the single statement this used to be
@@ -4788,17 +4793,17 @@ a pod of this release takes the fill's time (about 35 s on production's shape) t
 Migration `20261117100008_session_titles` creates `session_titles`, one row for each session that ever stamped a title: `session_id`, the primary key; `title`, the title its newest titled event stamped, which a check holds to a non-empty string; and `titled_at`, that event's `created_at`.
 `delivery.ResolveSessionTitles` reads it by primary key, one `session_id = any($1)` read of `session_titles_pkey` for a page's whole list, where it read `events` on every page read: the `distinct on` read before #3517 cost 42 to 133 ms of a Delivery answer over three projects and 812,386 events, and #3517's ordered read a session of `events_session_actor_created_at_idx` still read `events` each time.
 A session with no row is named by its id, as one with no titled event was.
-The table is new and declares no foreign key, so the migration locks only it and commits in milliseconds; the release before it neither reads nor writes it, and its census answers `0`.
+The table is new and declares no foreign key, so the migration locks only it and commits in milliseconds; the release before it neither reads nor writes it.
 
 Migration `20261117100010_issues_unowned_p0` builds `issues_open_p0` on `issues (project_key) where priority = 0 and status <> 'done'`, the open issues whose own priority is 0 (161 rows in production on 2026-11-23, of 13,279 issues).
 No index of `issues` held `priority` before it, so a read of the open P0 issues scanned every issue of every project.
 The build runs `concurrently`, outside the runner's transaction (`-- pgmigrate:non-transactional`), because every issue write, claim, route and status change writes `issues`:
 a concurrent build takes `SHARE UPDATE EXCLUSIVE`, which no read or write of an issue waits for.
 A failed build leaves an INVALID index of that name on `issues`, which the runner drops with `DROP INDEX CONCURRENTLY` and builds again on the next boot.
-Its census answers `0`: an ordinary index refuses and rewrites no row.
+An ordinary index refuses and rewrites no row.
 
 Migration `20261127112234_issues_done_p0` builds `issues_done_p0` on `issues (key) where priority = 0 and status = 'done'`, the done issues whose own priority is 0, `concurrently` and recovered from a failed build as `20261117100010` is.
-Its census answers `0` (`select 0;`) for the same reason: an ordinary, non-unique index refuses and rewrites no row, where a count of the rows it will hold, hundreds of done issues with an own P0 in production, is a census the deploy would refuse to apply.
+An ordinary, non-unique index refuses and rewrites no row, for the same reason.
 An issue with no priority of its own takes the priority of the nearest issue above it that has one, at any status and in any project, within `refs.IssueDepthCap` links (dispatch://INFRA-5793), so the open P0 issues are the issues not done whose resolved priority is 0, and a done P0 passes P0 to an open child.
 `delivery.ListUnownedP0`, `delivery.CountUnownedP0` and `delivery.OpenP0Keys`, the live hub's set of open P0 keys, read them by one descent (`openP0Descent` in `internal/dispatch/delivery/unowned.go`): from every issue whose own priority is 0, the open ones through `issues_open_p0` and the done ones through `issues_done_p0`, each read repeating its index's predicate so the planner reads the whole of each and no other row of `issues` for them, then through `issues_parent_key` to the children whose own priority is null, their children whose own priority is null, and so on, at most `refs.IssueDepthCap` links, keeping what is not done and, for the unowned reads, has no claim and no route.
 A read of one project starts from every project's P0 issues too, since an issue of the project can take P0 from an issue of another, and keeps that project's issues of what the descent reaches.
@@ -4810,12 +4815,12 @@ Every event of one transaction has the transaction's start as its `created_at`, 
 Two transactions of one session that start in the same microsecond also give their events one `created_at`: the one that commits first keeps the title, where the read it replaces could name the other, and a later titled event of the session replaces either.
 The row is written in the event's own transaction, at its commit: a reader sees the new title exactly when it sees the event, and the title row is locked after every lock the transaction's statements took.
 It is a trigger rather than a write in `events.Broker.Append` because a process of an earlier release over this schema, and every test that seeds events with a bare insert, write events without that code.
-A function and a trigger are the migration's only two statements, which exempts it from the census's table-size limit (`internal/pgmigrate/exempt.go`): neither reads a row of `events`.
+A function and a trigger are the migration's only two statements: neither reads a row of `events`.
 `create trigger` takes `SHARE ROW EXCLUSIVE` on `events`, which waits for every transaction that has inserted an event and holds new inserts back while it waits, under `pgmigrate.LockTimeout`'s five seconds a try.
-Its census answers `0`: a trigger runs only on later inserts and rewrites no row already stored.
+A trigger runs only on later inserts and rewrites no row already stored.
 
 Migration `20261117100016_session_titles_backfill` creates `session_titles_backfill`, the one row that stands for the fill of `20261117100008`'s table for the events stored before `20261117100015`'s trigger: `session_id`, the keyset cursor, `''` before the first batch.
-It writes no `session_titles` row and reads no other table, so it locks only the table it creates; its census answers `0`.
+It writes no `session_titles` row and reads no other table, so it locks only the table it creates.
 The fill is `store.FillSessionTitles`, which the boot runs after `store.FillDocumentSearch` and before the server listens (`cmd/dispatch/startup_database.go`), not a migration, for `20261101182501`'s reason: one statement would read every session's events in one transaction while the trigger is live, and a write of a session the statement had already written would wait for the whole statement at its commit.
 Production runs two replicas under `strategy: RollingUpdate`.
 A new pod listens only after the migrations and the fill, so the old pods serve requests while the migrations and the fill run.
@@ -4833,13 +4838,13 @@ The timeline lists each deploy run with its failed jobs and the job that failed 
 The predicate is the read's own `conclusion = 'failure'`, written into its statement rather than bound, so the planner proves the index under a generic plan too.
 The build runs `concurrently`, outside the runner's transaction (`-- pgmigrate:non-transactional`), because the intake and the reconcile write `delivery_run_jobs` on every job listing: a concurrent build takes `SHARE UPDATE EXCLUSIVE`, which no read or write of a job waits for.
 A failed build leaves an INVALID index of that name, which the runner drops with `DROP INDEX CONCURRENTLY` and builds again on the next boot.
-Its census answers `0`: an ordinary index refuses and rewrites no row.
+An ordinary index refuses and rewrites no row.
 
 Migration `20261117100023_delivery_run_jobs_named` builds `delivery_run_jobs_named` on `delivery_run_jobs (repo, name, run_id)` with `include (started_at, completed_at, conclusion, apply_step, apply_step_conclusion)`.
 `delivery.ListRunJobsForRuns` reads deploy jobs by name through this index in an index-only scan, which skips heap pages that the visibility map marks all-visible.
 The build runs `concurrently`, outside the runner's transaction (`-- pgmigrate:non-transactional`), so ordinary reads and writes of jobs can continue.
 If a failed build leaves an INVALID index of that name on `delivery_run_jobs`, the runner drops it with `DROP INDEX CONCURRENTLY` before it builds the index again on the next attempt or boot.
-Its census answers `0`: this non-unique index refuses and rewrites no row.
+This non-unique index refuses and rewrites no row.
 
 Migration `20261101182508_search_term_queue` creates `search_term_queue`, the items whose search text has changed since each project's word counts were last written.
 The related-terms refresh counted every issue, document, comment, ask and message of every project every ten minutes, 1,882 s of database time in the 24 hours to 2026-10-30;
@@ -4849,11 +4854,11 @@ Each row names the kind of item, the item
 — and the issue or the artifact whose project it takes, all copied from the row the trigger was handed, so a pass finds the project of an item that has since been deleted.
 It carries the vector the item held before the change, which is what a pass subtracts, and the `pg_current_xact_id()` of the transaction that wrote it, which is what tells a change a pass's own snapshot sees from one committed after it.
 The table declares no foreign key, to any table:
-a `references` makes the census size the table it points at, and when this migration was written the census did not admit a `create table`, so it would have held that table to the size limit.
+a `references` locks the table it points at for the migration's catalog write.
 A key to an item would also refuse the very row a delete queues.
-Today the census still sizes the table a `references` points at, and it holds that table to the limit unless the migration is exempt ("Pre-deploy census" below), which needs the census to admit every statement of the migration.
+A key would also lock the referenced item tables for the migration's catalog write.
 Both statements lock only the table this migration creates, which no other session can reach before the commit, so it takes milliseconds.
-Its census answers `0`: the table is new and the migration reads no other.
+The table is new and the migration reads no other.
 No operator follow-up — the queue starts empty, and the first pass of this release counts every project in full, so nothing is owed for the writes made before it.
 
 Migration `20261101182515_search_term_totals_snapshot` adds `snapshot pg_snapshot` and `snapshot_at timestamptz` to `search_term_totals`, both nullable and with no default.
@@ -4862,7 +4867,7 @@ A later pass applies the queue on top of those counts only where the row is its 
 The signal is that comparison and not a null snapshot, because the release before this one updates `items` and `refreshed_at` alone and leaves this release's snapshot in place, so during a roll a rule keyed on a null snapshot would apply the queue on top of counts that rebuild already held.
 Adding a nullable column with no default writes `pg_attribute` and rewrites no row;
 the `ACCESS EXCLUSIVE` it takes on `search_term_totals`, one row per project, is held for that catalog write alone.
-Its census answers `0`: it reads no row, rewrites none and refuses none, and every row already there reads as the null snapshot of a project this release has not counted yet.
+It reads no row, rewrites none and refuses none, and every row already there reads as the null snapshot of a project this release has not counted yet.
 No operator follow-up.
 
 Migration `20261101182522_search_term_queue_triggers` creates the five functions and the five triggers that fill `20261101182508`'s queue:
@@ -4870,26 +4875,26 @@ Migration `20261101182522_search_term_queue_triggers` creates the five functions
 — and `document_search` on `insert or update of search`, which is where a document's change is taken from, because `20261101182447`'s table already holds exactly the vector the refresh counts and `20261101182454`'s trigger writes it inside the `artifact_versions` write.
 The event broker advances `issues.last_seq` and `artifacts.last_seq` on every event and neither column is in a list here, so an event append queues nothing.
 Each trigger is one insert that reads no row, which is what holds the writes to the 10% this change allows them.
-Eleven statements, a `set` and then each a `create function` or a `create trigger`, which is what exempts the migration from the census's table-size limit (`internal/pgmigrate/exempt.go`):
-the exemption is per migration and not per table, so one migration carries all five where five would have taken five lock windows and four more migrations.
+Eleven statements, a `set` and then each a `create function` or a `create trigger`:
+one migration carries all five where five would have taken five lock windows and four more migrations.
 `create trigger` takes `SHARE ROW EXCLUSIVE` on its table
 — reads are not held, writes wait for the commit
 — and the five are taken in one fixed order, `asks`, `comments`, `issues`, `messages`, then `document_search`, so two migrations written to this rule cannot each hold a lock the other waits for.
-The four item tables are small (the census of 2026-10-30 gives `comments` 110 MiB and `messages` 20 MiB), and the functions, which lock no table, are created first, so the lock window is the five `create trigger` statements alone.
+The four item tables are small (on 2026-10-30 `comments` held 110 MiB and `messages` 20 MiB), and the functions, which lock no table, are created first, so the lock window is the five `create trigger` statements alone.
 The migration still holds each table's lock while it waits for the next, and a live writer that writes two of these tables in the other order closes a cycle with it:
 a comment write that goes on to write `asks`, as for `0066`, or a version write, whose insert takes `document_search` through `20261101182454`'s trigger and whose task-progress update then takes `issues`.
 So it sets its own `lock_timeout` of 500 ms, shorter than `deadlock_timeout` (1 s by default), as `0066` does:
 it gives up first (`55P03`, nothing applied), the writer finishes, and the runner applies it again while what the run's timed-out attempts and pauses have spent, plus the next pause, fits within the run's three-minute retry budget (`pgmigrate.LockTimeoutRetryBudget`), with pauses of two seconds doubling up to ten, then at the next boot.
 The cost is `0066`'s too: a holder that outlasts half a second on every attempt fails that boot, and so does an autovacuum of `asks`, `comments`, `issues`, `messages` or `document_search` that Postgres does not cancel for the runner's first lock, as for `0066`;
 the release before keeps serving, and a retry is safe because the failed attempt's transaction rolled back.
-Its census answers `0`: a trigger runs only on later writes and rewrites no row already stored.
+A trigger runs only on later writes and rewrites no row already stored.
 The operator follow-up is the queue itself:
 each row carries a copy of an item's old vector, a 660 KB document's included, so if the refresh loop stops, `select count(*) from search_term_queue` grows, and the recovery is a full build, which the refresh already runs for a project whose snapshot is null.
 
 Migration `20261101183525_graph_edges_ask_parts_and_block_pointers` re-states `graph_edges` once with the arms of both migrations of this release that wrote it.
 `20261101143211` added an ask's parts and `20261101144855` filtered the `block_refs` arm by `block_ref_listed`, each from `0142`'s arms, and timestamps sort them, so the later one replaced the view the earlier one wrote.
 This states every arm of both, and is the arm list a later migration re-states from.
-It creates nothing and reads no stored row; it refuses and rewrites no row, and its census answers `0`.
+It creates nothing and reads no stored row; it refuses and rewrites no row.
 It takes the view `ACCESS EXCLUSIVE` for its short transaction, as the two before it do.
 
 Migration `20261103205037_refs_grammar_owed` creates `refs_grammar_owed (kind, id, enqueued_at)`, the queue of text owed an index with the whole reference grammar
@@ -4898,7 +4903,7 @@ Migration `20261103205037_refs_grammar_owed` creates `refs_grammar_owed (kind, i
 It is a queue of its own rather than a row in `0121`'s `block_grammar_owed` because a server of the previous release drains that table:
 during a rolling update it would consume the rows seeded there, index that text with the grammar it knows and delete them, and this release would never re-index them.
 It also creates the three trigger functions no trigger calls until the four migrations after it (`refs_grammar_owe`, whose kind is its trigger's argument, `refs_grammar_owe_version` and `refs_grammar_owe_ask_scope`).
-It creates a table, an index and three functions and touches no row, and the release before it neither reads nor writes any of them; its census answers `0`.
+It creates a table, an index and three functions and touches no row, and the release before it neither reads nor writes any of them.
 
 Migrations `20261103205038_comments_refs_grammar_trigger`, `20261103205039_asks_refs_grammar_trigger`, `20261103205040_messages_refs_grammar_trigger` and `20261103205041_artifact_versions_refs_grammar_trigger` attach those functions, each in its own migration so each transaction holds one table's `SHARE ROW EXCLUSIVE` alone (`0122`-`0125`'s precedent), so a write of that table waits behind it while a read does not.
 They enqueue whatever the text says: no cheap SQL predicate finds a bare issue key, a `#id` or a short id, where `0123`-`0125` could test `like '%#b-%'`, and `0122`'s document trigger is the precedent for a trigger that enqueues every write.
@@ -4915,14 +4920,14 @@ it keys the question map of the document the block is on (`refs.QuestionMap`) ra
 A markdown version owes its document and that document's scope, since the version declares the question blocks every `#id` in its scope resolves against, and an image's or file's version owes neither.
 An ask that gains or changes `block_id` or `block_artifact_id` is the settlement of a question block, so it owes that document's scope, and the document it left as well where its block moved.
 A write this release makes settles its own row in the write's transaction (`refs.replaceRefs`), so only a write of an earlier build is left owed.
-Each touches no row; each census answers `0`.
+Each touches no row.
 
 Migration `20261103205042_refs_grammar_seed` owes that index to every text already stored:
 each comment, each ask, each issue message and each document with a markdown version, and each such document's scope.
 Those triggers are live by then, so a write that lands while it runs is owed by its trigger, and a row a trigger has already written keeps its `enqueued_at`.
 It takes `ACCESS SHARE` on `comments`, `asks`, `messages`, `artifacts` and `artifact_versions` and writes only `refs_grammar_owed`.
 A write of a text already stored still waits until it commits, since that write's trigger meets the `(kind, id)` key the seed has inserted and not yet committed, and a writer touching two stored sources in the reverse of the seed's order can deadlock with it (`40P01`), which the migration runner does not retry.
-Its census answers `0`: the one table it writes is `20261103205037`'s, which holds no row at deploy, and the rows it inserts are new work owed, not a rewrite.
+The one table it writes is `20261103205037`'s, which holds no row at deploy, and the rows it inserts are new work owed, not a rewrite.
 The server drains them itself, a fourth batch of `docs.Service.RunBlockIndexReconciliation`, so the links and the edges of text stored before this release appear with no edit and no command run.
 
 Migration `20261117025900_refs_forms_owed` creates `refs_forms_owed (kind, id, enqueued_at)`, the queue of text owed an index with the reference forms this release adds
@@ -4934,7 +4939,7 @@ a server of the previous release drains that table and settles a row by `(kind, 
 this release drains that table inside the block-index pass, under `block-index`, a lease whose period one process serves for all, so a period an older process served would drain nothing of this step;
 and that drain settles a document's row by owing it a block index, which any build's block-index pass may then write with the grammar it knows.
 It also creates the two trigger functions the four migrations after it attach (`refs_forms_owe`, whose kind is its trigger's argument, and `refs_forms_owe_version`).
-It creates a table, an index and two functions and touches no row, and the release before it neither reads nor writes any of them; its census answers `0`.
+It creates a table, an index and two functions and touches no row, and the release before it neither reads nor writes any of them.
 
 Migrations `20261117025901_comments_refs_forms_trigger`, `20261117025902_asks_refs_forms_trigger`, `20261117025903_messages_refs_forms_trigger` and `20261117025904_artifact_versions_refs_forms_trigger` attach those functions on the writes `20261103205038`-`20261103205041` owe `refs_grammar_owed` for, with the same predicates, each in its own migration so each transaction holds one table's `SHARE ROW EXCLUSIVE` alone:
 a build that predates these forms re-reads the whole text on each such write, which deletes their rows.
@@ -4942,20 +4947,20 @@ The asks trigger also owes every write of an ask's `options` and of its `answer`
 they are the ask's other parts, which such a build re-indexes on that write, its answer's one row write (`update asks set state = 'answered', answer = …`) included.
 The asks' scope triggers have no counterpart here.
 A write this release makes settles its own row in the write's transaction once it has indexed the source's whole text (`refs.Replacement.SettlingForms` and `refs.ItemIndexing.SettlingForms`, each riding in a statement of the write's batch), so only a write of an earlier build is left owed.
-Each touches no row; each census answers `0`.
+Each touches no row.
 
 Migration `20261117025905_refs_forms_seed` owes that index to every text already stored: each comment, each ask, each issue message and each document with a markdown version.
 Those triggers are live by then, so a write that lands while it runs is owed by its trigger, and a row a trigger has already written keeps its `enqueued_at`.
 It takes `ACCESS SHARE` on `comments`, `asks`, `messages`, `artifacts` and `artifact_versions` and writes only `refs_forms_owed`.
 A write of a text already stored still waits until the seed commits, since its trigger's insert meets the `(kind, id)` key the seed has inserted and not yet committed, and a writer touching two stored sources in the reverse of the seed's order (comments, asks, messages, documents) can deadlock with it (`40P01`), which the migration runner does not retry.
-Its census answers `0`: the one table it writes is `20261117025900`'s, which holds no row at deploy, and the rows it inserts are new work owed, not a rewrite.
+The one table it writes is `20261117025900`'s, which holds no row at deploy, and the rows it inserts are new work owed, not a rewrite.
 
 Migration `20261117025906_refs_forms_delete_trigger` owes `refs_forms_owed` every source whose edges a delete from `refs` removes, through one statement trigger over the deleted rows (`refs_forms_owe_deleted`), which owes each source of the statement once and keeps a row already owed as it stands.
 An older build re-indexes text without writing its source row
 — its drain of a `refs_grammar_owed` `scope` row, and its block-index pass of a document left owed one —
 and no source trigger sees that, while its delete drops the edges of these forms all the same.
 Only the four source kinds are owed, and only a `from_id` in the canonical lowercase spelling a source's `id::text` writes; a synthetic source's id owes nothing and is passed over rather than refused.
-It holds `refs`' lock alone for its short transaction and touches no row; its census answers `0`.
+It holds `refs`' lock alone for its short transaction and touches no row.
 
 Migrations `20261117025907_block_refs_refs_forms_delete_trigger`, `20261117025908_comment_block_refs_refs_forms_delete_trigger`, `20261117025909_message_block_refs_refs_forms_delete_trigger` and `20261117025910_ask_block_refs_refs_forms_delete_trigger` owe the same on a delete from each block table, through a statement trigger of the same shape on each:
 `block_refs` owes its document, `comment_block_refs` its comment, `message_block_refs` its issue message and `ask_block_refs` its ask.
@@ -4963,7 +4968,7 @@ Such a build's re-index drops the edges a block holds with a delete of its own, 
 — a bare `CORE-1` in one block and `dispatch://CORE-1/plan` in another keep the refs edge, which the bare key still finds, while the second block loses its own —
 and its re-index of an ask's parts on a resolution writes no column the asks trigger watches.
 A delete that cascades from the owner's own delete owes nothing: the owner is gone, and owes no text.
-Each holds its table's lock alone for its short transaction and touches no row; each census answers `0`.
+Each holds its table's lock alone for its short transaction and touches no row.
 
 This release settles a source's row only in a transaction that indexed the source's whole text, its blocks too, after every delete that index made:
 `refs.replaceRefs` after the block index the same write made before it, an ask's parts index after its question (`refs.PlanAskParts` queued with `ItemIndexing.SettlingForms`, and the question reconciled after the parts on a write that holds the parts alone, as an answer, a resolution and the block index of an owed ask do), a gone source's re-index and `refs.ForgetDocument` after their delete, and `rebuild-refs`' orphan sweep, which deletes the edges of every gone source and then what the queue holds for every gone source, in one transaction.
@@ -4978,7 +4983,7 @@ It has the columns of `refs_forms_owed` and the index (`refs_decisions_forms_owe
 It is a queue of its own because `refs_forms_owed` cannot hold this debt:
 the release before drains that table too, and settles a source's row of it as soon as it has indexed the text itself, in the transaction that deleted the edges of this reading, so nothing there says the text was indexed without them.
 A row stays in the new queue until a build that reads the page has indexed that text itself.
-It creates two tables and their indexes and touches no row, and the release before neither reads nor writes them; its census answers `0`.
+It creates two tables and their indexes and touches no row, and the release before neither reads nor writes them.
 
 Migration `20261126040100_refs_forms_decisions_relay_trigger` relays each row a delete from `refs_forms_owed` removes into `refs_decisions_forms_owed`, whoever sends the delete, through one statement trigger over the deleted rows (`refs_decisions_forms_relay`) that keeps a row already owed as it stands.
 Only the row of a source that still exists is relayed, by the orphan sweep's predicate (an issue message needs its issue), so a gone source owes nothing and the sweep's own delete relays nothing.
@@ -4994,7 +4999,7 @@ A removal by the release before relays a row for a document whose own row it del
 After a rollback to the release before the relay keeps writing a row for each source that release settles, which the next release drains.
 The relay and the deletes after it come out once no build that settles `refs_forms_owed` without clearing this queue can be in the fleet.
 `create trigger` takes `SHARE ROW EXCLUSIVE` on `refs_forms_owed`, which both builds' writes of a text insert into, so the migration waits for each writer of the table, within the runner's lock timeout, and is tried again;
-it holds that table's lock alone, for milliseconds, and touches no row; its census answers `0`.
+it holds that table's lock alone, for milliseconds, and touches no row.
 
 Migrations `20261126040200_block_refs_decisions_forms_insert_trigger`, `20261126040300_comment_block_refs_decisions_forms_insert_trigger`, `20261126040400_message_block_refs_decisions_forms_insert_trigger` and `20261126040500_ask_block_refs_decisions_forms_insert_trigger` use statement triggers over inserted block edges to owe the owner when the target names the former decisions document.
 The release before can re-index a text and delete nothing:
@@ -5002,7 +5007,7 @@ a block that names the issue as a bare key beside the Decisions page's link keep
 Nothing is deleted for the triggers of `20261117025906`-`20261117025910` to see, and its settle of a row it does not hold relays nothing, so the retired document's edge is the one trace, though the block now holds an edge this release's index of the same text does not write.
 Only the four block tables are watched, since that release writes a source's own references alone only in `rebuild-refs` and for a document version with no rendering, each of which leaves the source owed a block index, and its block index then inserts the edge into the block table; a link in an ask's option or answer is in `ask_block_refs` and nowhere else.
 An explicit link to the retired document writes the same edge in this build: a write of this release that indexes the source's whole text clears the row, and a re-index that does not leaves it for one pass of the drain.
-Each holds its table's lock alone for its short transaction and touches no row; each census answers `0`.
+Each holds its table's lock alone for its short transaction and touches no row.
 
 Migration `20261126040600_refs_decisions_forms_seed` owes that index to every text already stored: each comment, each ask, each issue message and each document with a markdown version, as `20261117025905` does for `refs_forms_owed`, and for its reason, since no SQL predicate finds the texts (a link's address may be written percent-encoded).
 It writes `refs_decisions_forms_seed_owed`, the bootstrap queue, and no other table, and nothing else inserts into that table:
@@ -5013,7 +5018,7 @@ The bootstrap queue has no such writer, so the seed waits for no write and no wr
 A source can be in both queues, and a complete index of it by this build clears its row of each: the delete of the live row, and of the bootstrap row beside it, is the statement after the delete from `refs_forms_owed`.
 The seed runs after every trigger above, so no write is between a seed that has read it and a trigger that has not begun, and in a migration of its own, so that no `create trigger` holds the lock of a table the writers of a text write for as long as the seed runs.
 It takes `ACCESS SHARE` on `comments`, `asks`, `messages`, `artifacts` and `artifact_versions` and `ROW EXCLUSIVE` on the queue it writes.
-Its census answers `0`: the one table it writes is `20261126040000`'s, which holds no row at deploy, and the rows it inserts are new work owed, not a rewrite.
+The one table it writes is `20261126040000`'s, which holds no row at deploy, and the rows it inserts are new work owed, not a rewrite.
 
 The duty that drains `refs_forms_owed` drains both queues too, one pass of each in a tick, the forms queue first, the live queue next and the bootstrap queue last, each with a cursor, a memo of the documents it found live ahead and a log line of its own (`queue=`);
 the tick waits 2 s when any pass was full and 30 s otherwise, and a pass that fails or is full never keeps another from running.
@@ -5030,7 +5035,7 @@ It has the columns of `refs_forms_owed` and the index (`refs_store_forms_owed_en
 It is a queue of its own because neither `refs_forms_owed` nor `refs_decisions_forms_owed` can hold this debt:
 the release before settles a source's row of the first as soon as it has indexed the text itself, in the transaction that deleted the edges, and clears the row that settle relayed into the second in the statement after it, so nothing in either says the text was indexed without them.
 A row stays in the new queue until a build that reads these forms has indexed that text itself.
-It creates a table and its index and touches no row, and the release before neither reads nor writes them; its census answers `0`.
+It creates a table and its index and touches no row, and the release before neither reads nor writes them.
 
 Migration `20261206140100_refs_forms_store_relay_trigger` relays each row a delete from `refs_forms_owed` removes into `refs_store_forms_owed`, whoever sends the delete, through one statement trigger over the deleted rows (`refs_store_forms_relay`) that keeps a row already owed as it stands.
 Only the row of a source that still exists is relayed, by `20261126040100`'s predicate, so a gone source owes nothing and the orphan sweep's own delete relays nothing.
@@ -5043,7 +5048,7 @@ Under a shared name, this build's process would find that period served and skip
 So in a roll forward or back, the queue would wait while such a process kept serving each period first.
 After a rollback to the release before the relay keeps writing a row for each source that release settles, which the next release drains.
 `create trigger` takes `SHARE ROW EXCLUSIVE` on `refs_forms_owed`, which both builds' writes of a text insert into, so the migration waits for each writer of the table, within the runner's lock timeout, and is tried again;
-it holds that table's lock alone, for milliseconds, and touches no row; its census answers `0`.
+it holds that table's lock alone, for milliseconds, and touches no row.
 
 Migration `20261102110000_artifact_document_roles` gives `artifacts` a nullable `role`, `verification` for the document an issue holds as `verification.md` and `plan` for its `plan.md`, null for every other document.
 The upload route sets it from the slug when it creates the row and never changes it, as `is_primary` never changes, and the Verification and Plan tabs find their document by it rather than by reading names back.
@@ -5051,7 +5056,7 @@ Two checks hold it to those two values and to a markdown document of an issue, a
 The backfill gives the role to the issue documents already stored under those slugs, so the Plan tab works on a plan written before this deploy;
 `artifacts_ref_key_key` (`0009`) makes `<issue key>/<slug>` unique, so no issue holds two of either.
 The column is nullable with no default, so the previous release keeps writing documents with no role, and the add and the backfill take `artifacts` `ACCESS EXCLUSIVE` in the migration's transaction.
-It refuses and rewrites no row; its census answers `0`.
+It refuses and rewrites no row.
 
 Migration `20261102110100_asks_approval_documents` lets one approval request name more than one document:
 a spec and its issue's Verification document are approved in one Inbox card, and the human's answer records a review on each.
@@ -5061,32 +5066,32 @@ The backfill writes the array every stored approval already implies, and the tri
 the rebuilt `asks_approval_kind_check` then requires the array, each entry held to the bounds the top-level four have always been held to.
 `asks_open_approvals` (`0014`) still indexes the first document alone, and the new `asks_open_approval_documents` indexes every document of an open request, so a read by any of them seeks.
 Every statement locks `asks` alone, the index build taking `SHARE`, so an ask write waits for it;
-it refuses no stored row and rewrites only the approval blobs it fills in, and its census answers `0`.
+it refuses no stored row and rewrites only the approval blobs it fills in.
 
 Migration `20261102110200_artifact_review_kinds` gives `artifact_reviews` a not-null `kind` defaulted `person`, the other value being `plan_review`:
 the approval a plan review records of a plan version (`POST /api/v1/artifacts/{id}/plan-reviews`), which no human is ever asked to give.
 A plan review's state is `approved`, so `0120`'s trigger gives its row a sequence as it gives every other review one, and the approval goes stale at a later version exactly as a spec's does.
-The constant default rewrites no row, so the statement holds `artifact_reviews` `ACCESS EXCLUSIVE` for the catalog change alone; its census answers `0`.
+The constant default rewrites no row, so the statement holds `artifact_reviews` `ACCESS EXCLUSIVE` for the catalog change alone.
 
 Migration `20261102122200_check_results` creates `check_results`, one row per result recorded against a `check` block of an issue's Verification document (`dispatch result`).
 A row names the issue the result was recorded on, the check's own issue, document, block id, that block's `changed_version` and `text_sha256` when the result was recorded, the `role` (the role its session held on the recording issue, and `""` for none, as `POST /api/v1/issues/{key}/results` below stores it since migration `20261128161114_check_results_no_role`; a row recorded before that keeps the role its request named), the `surface`, `run`, `observed`, `commit_sha`, `negative_control`, the `failed`, `skipped` and `excluded` counts, the `verdict`, the `screenshots`, the session and actor, and the `event_seq` of the `result.recorded` event on the check's issue.
 The stored digest and changed version are what say the check's words moved after a result was recorded: a read compares them with the block's digest and changed version now, and the words moved where both differ.
 Nothing updates a row — another run is another row — and a table check refuses a `pass` that counts a failed, skipped or excluded case.
 `check_results_check` serves the Verification tab's read of one check's results newest first, and `check_results_issue` an issue's own reads.
-A new table: nothing existing is read, locked or rewritten, the previous release neither reads nor writes it, and its census answers `0`.
+A new table: nothing existing is read, locked or rewritten, and the previous release neither reads nor writes it.
 
 Migration `20261116094741_spec_check_results` creates `spec_check_results`, one row per result of a check of the spec files at the commit a CI run tested, which a CI job wrote with its results token (`POST /api/v1/projects/{key}/results`) or Dispatch's own read of a CI-results run wrote (`20261201131239`, below).
 A row names the project, the repository, the check, the commit, the check's procedure digest, the job and the leg read from the run's check run, the check run, the workflow run and its attempt, the verdict (`pass`, `fail` or `could_not_run`), the in-toto statement the read answers, the session of the token (`dispatch:ci-results-read` on a result Dispatch's own read of the run wrote, `20261201131239` below) and `recorded_at`, and `seq`, Dispatch's record order, which the read orders by.
 Nothing updates or deletes a row: another run, attempt or leg is another row, and the table has no foreign key, so no delete of another table removes one.
 `spec_check_results_commit` on `(project_key, commit_sha, check_id)` serves the read of one project's results at one commit.
-A new table: nothing existing is read, locked or rewritten, the previous release neither reads nor writes it, and its census answers `0`.
+A new table: nothing existing is read, locked or rewritten, and the previous release neither reads nor writes it.
 
 Migration `20261201131239_spec_check_run_reads` creates `spec_check_run_reads`, one row for each attempt of a CI-results run Dispatch read with its own GitHub App to record the results of the checks of the spec files its jobs' reports hold.
 A row names the run's repository (`owner/name` in lower case), the run and its attempt, which are its primary key, the project whose default repository the run is of, the path of the run's workflow file and its event as GitHub names them, the commit the run ran at, the outcome (`recorded`, the read wrote the run's results, or `refused`, the run failed a condition of the read and it wrote none), a refusal's code and words (null on a recorded read, and a table check holds the pair to the outcome), how many results the read wrote (0 on a refusal) and `read_at`.
 The one writer (`specresults.RecordRead` and `specresults.RefuseRead`) inserts the row first in the transaction that writes the read's results, with `on conflict (repository, run_id, attempt) do nothing`: a second read of the same run and attempt finds the row and writes nothing, and of two readers at once the second's insert waits on the first's uncommitted row and writes nothing once the first commits.
 A result such a read writes names the read as its recorder (`specresults.ReadSession`, the principal of the run's workflow, and the run and attempt read, `model.SpecCheckRecorder.Read`), a member a release before it does not know and a reader of the session and the principal alone reads past.
 Only the boot's repository-rename pass writes a row after its insert: it moves a row to its repository's new name, and deletes one whose key the new name already holds (below), so a run listed under the new name finds its read; the table has no foreign key.
-A new table: nothing existing is read, locked or rewritten, the previous release neither reads nor writes it, and its census answers `0`.
+A new table: nothing existing is read, locked or rewritten, and the previous release neither reads nor writes it.
 Rolling back past it is an image rollback alone.
 By hand, `20261201131239_spec_check_run_reads.down.sql` refuses while the table holds a row, saying why, and changes nothing: the results those reads wrote stay in `spec_check_results`, and without the reads' record a release that carries the migration would read each run GitHub still holds the report of again and write its results a second time.
 On an empty table it drops the table and deletes the version row, in one transaction, so the next boot of a release that carries the migration applies it again.
@@ -5094,14 +5099,14 @@ On an empty table it drops the table and deletes the version row, in one transac
 Migration `20261203134531_spec_check_run_reads_commit` builds `spec_check_run_reads_project_commit` on `spec_check_run_reads (project_key, head_sha)`, the index through which `GET /api/v1/projects/{key}/results` reads its `run_reads`, every read recorded of a run of one project at one commit (`specresults.ReadsAt`, Routes below); the table's primary key on `(repository, run_id, attempt)` serves no read by project and commit, so without it each read of the route scans the table.
 The build runs `concurrently`, outside the runner's transaction (`-- pgmigrate:non-transactional`), because each read of a CI-results run writes the table: a concurrent build takes `SHARE UPDATE EXCLUSIVE` and no `ACCESS EXCLUSIVE` lock, so no read or write of the table waits for it.
 A failed build leaves an INVALID index of that name on `spec_check_run_reads`, which the runner drops with `DROP INDEX CONCURRENTLY` and builds again on the next boot.
-Its census answers `0`: an ordinary index refuses and rewrites no row.
+An ordinary index refuses and rewrites no row.
 By hand, `20261203134531_spec_check_run_reads_commit.down.sql` drops the index concurrently and keeps the version row, so no boot builds it again; its `.up.sql` statement run by hand does.
 
 Migration `20261207134734_event_write_ids` creates `event_write_ids`, one row for each UUID a marked status write (`POST /api/v2/issues/{key}/status-writes`, Routes below) stored on its event, so Dispatch stores a given UUID on at most one event.
 A row names the UUID, its primary key, the `issue.updated` or `issue.closed` that carries it (`event_id`, unique, a foreign key to `events` with `on delete cascade`), that event's issue and `created_at`.
 The route's write inserts the row in the transaction that appends the event, right after the event's insert, and a write whose UUID a row holds, on any issue, fails on the primary key and answers `409 WRITE_ID_TAKEN` with no event.
-The rule is a table of its own because `events` is past `pgmigrate.CensusTableLimit`: a unique index on it can be built neither in the runner's transaction, which the census refuses for the table's size, nor concurrently, which the loader refuses for a unique index (`internal/dispatch/store/README.md`).
-A new table: nothing existing is read or rewritten, the previous release neither reads nor writes it, and its census answers `0`; the foreign key takes `SHARE ROW EXCLUSIVE` on `events` for its catalog write, so a write of `events` waits for that moment and a read does not.
+The rule is a table of its own because `events` is large: a unique index on it built in the runner's transaction would hold off its writes for the whole build, and the loader refuses a concurrent unique index (`internal/dispatch/store/README.md`).
+A new table: nothing existing is read or rewritten, and the previous release neither reads nor writes it; the foreign key takes `SHARE ROW EXCLUSIVE` on `events` for its catalog write, so a write of `events` waits for that moment and a read does not.
 Rolling back past it is an image rollback alone: the table and its version row stay.
 By hand, `20261207134734_event_write_ids.down.sql` refuses while the table holds a row, saying why, and changes nothing: the events that carry those UUIDs stay in `events`, and an empty table would let a release that carries the migration take a write that copies one of them onto a second event.
 On an empty table it drops the table and deletes the version row, in one transaction, so the next boot of a release that carries the migration applies it again; the drop takes `ACCESS EXCLUSIVE` on `events` for the catalog write that removes the foreign key.
@@ -5109,11 +5114,11 @@ On an empty table it drops the table and deletes the version row, in one transac
 Migration `20261117093000_check_results_commit_repo` adds the nullable column `check_results.commit_repo`: the repository the record route took a result's commit to be of, written only where that is a repository the check's issue links a pull request in rather than the one the issue resolves to, and null for every other row, the rows before it included.
 Such a repository is one with an open or merged linked pull request that GitHub said holds the commit, and no other: where a linked read did not answer and no repository is shown to hold the commit, no result is stored at all (`502 GITHUB_UNREADABLE`).
 The results read compares an `after_merge` or `default_branch` result with that repository's branches where the column names one, and reads a `before_merge` result's pull requests through it.
-A nullable column with no default rewrites no row; the ALTER holds ACCESS EXCLUSIVE on `check_results` for the catalog write alone, the previous release neither reads nor writes the column, and its census answers `0`.
+A nullable column with no default rewrites no row; the ALTER holds ACCESS EXCLUSIVE on `check_results` for the catalog write alone, and the previous release neither reads nor writes the column.
 
 Migration `20261128161114_check_results_no_role` widens the role check of `check_results` to take the empty string beside every role of a-z and - it took: the role of a result stored with no role, which is a session's that holds no role of its recording issue, a session's whose credential does not prove it on a project that records proven sessions, and a person's (dispatch://INFRA-3994).
 It drops `check_results_role_check` without `cascade` and adds it back `not valid`, so it reads no stored row: none can fail a check wider than the one it was written under.
-Both are the census's catalog-only `alter table` forms, so the migration is exempt from the table size limit at any size, it holds `check_results` `ACCESS EXCLUSIVE` for the catalog write alone, and its census answers `0`.
+Both are catalog-only `alter table` forms, so the migration reads no row at any size and holds `check_results` `ACCESS EXCLUSIVE` for the catalog write alone.
 The release before it writes only roles of a-z and -, which the wider check takes, so the two run against it at once.
 Rolling back past it is an image rollback alone; once a row holds the empty role, the narrower check cannot be put back without refusing that row.
 
@@ -5162,7 +5167,6 @@ The rename pass writes `commit_holds.repo` and `deploys.repo` (below).
 New columns have constant defaults or none, so they rewrite no rows.
 Each ALTER takes ACCESS EXCLUSIVE and each index on an existing table SHARE while it reads the table, and the migration transaction holds both until it commits.
 The previous release names insert columns and ignores these fields, so both builds can run together.
-Its census answers `0`.
 An image rollback leaves these tables and columns intact.
 `20261125125702_after_merge_states.down.sql` removes them by hand, with no process of this release serving.
 It loses stored holds, deploys, merge commits, merge times and marks.
@@ -5181,7 +5185,6 @@ The migration replaces `delivery_pull_requests_attribution_unread` (`0085`) to f
 The release before this one keeps working across the drop: its backfill's condition is `attribution_title_keys is null and not partial and unfetchable_at is null`, which implies the new predicate, so the new index serves it with the test on the title keys left to the recheck, and an index decides a plan and never an answer.
 The two nullable columns with no default are a catalog write alone and rewrite no row.
 The ALTER takes `ACCESS EXCLUSIVE` on `delivery_pull_requests`, and the runner's one transaction holds it until the commit, so every read and write of the table waits through the `drop index` and the build of the new index over the delivery population's merged pull requests; the new index's predicate names the new columns, so it cannot be built before the ALTER.
-Its census answers `0`.
 The previous release names its insert columns and ignores these, so both builds can run together, and an image rollback leaves them in place.
 
 Migration `20261128191029_pull_request_heads_merged_unread_any_issue` rebuilds `pull_request_heads_merged_unread` partial on `state = 'merged' and checked_at is null`, where `20261111060005` made it partial on `issue_key is null` as well.
@@ -5189,7 +5192,6 @@ The reconcile's merged arm now takes a merged row no read has reached since its 
 The release before this one keeps working across the drop: its unread term is `state = 'merged' and issue_key is null and checked_at is null`, which implies the new predicate, so the new index serves it with the test on `issue_key` left to the recheck, and an index decides a plan and never an answer.
 `drop index` takes `pull_request_heads` in `ACCESS EXCLUSIVE` first and the runner's one transaction holds it until the commit, so every read and write of the table waits through the build of the new index, over a table that holds a row per pull request Dispatch has seen an event for.
 The new index is not built first under a name of its own: that order holds `SHARE` and then asks for `ACCESS EXCLUSIVE`, and a head write that records an attribution move holds `ROW SHARE` from its `for no key update` read while its insert waits behind the `SHARE`, which is a deadlock Postgres breaks by aborting one side, and the runner does not retry a migration aborted that way.
-Its census answers `0`.
 
 `pull_request_link_reads` holds one pending attribution per pull request, keyed by lowercase canonical `repo` and `number`.
 An issue link change or an incomplete head repair writes a generation from `pull_request_link_read_generations`.
@@ -5197,7 +5199,6 @@ The window settles a read only when the selected generation still matches.
 The rename pass moves the entry to the new name and folds it into any entry already present.
 An index on `(repo, due_at)` serves the window's selection of due reads.
 A new table and sequence: nothing existing is read, locked or rewritten, and the release before this one neither reads nor writes them, so both builds can run together; a link a process of that release writes owes the window no read, and the delivery reconcile's pass reads that pull request's head row.
-Its census answers `0`.
 
 Migration `20261202010920_pull_request_window_facts_closed_head` adds the nullable `closed_head` column.
 The window records the head of a pull request it reads as closed or merged under the same write fence as its other facts.
@@ -5207,7 +5208,6 @@ The runner bounds acquisition of the table lock.
 The migration holds it through commit.
 Older builds ignore the column.
 A newer build waits for an open read or a newer open event to clear an observation that an older build leaves in place.
-Its census answers `0`.
 
 Migration `20261206113015_pull_request_window_facts_conflicting_head` adds nullable `conflicting_head` and `conflicting_base_ref` columns.
 A `CONFLICTING` answer records the head and base branch together, and a `MERGEABLE` answer clears them.
@@ -5215,7 +5215,6 @@ A `CONFLICTING` answer records the head and base branch together, and a `MERGEAB
 The columns have no defaults or checks, so the migration reads and rewrites no rows.
 The runner bounds acquisition of the table lock, which lasts through commit.
 Older builds ignore the columns and leave existing observations unchanged.
-Its census answers `0`.
 
 Migration `20261206131500_pull_request_window_approval_history` adds nullable `approval_history` and `approval_history_at` columns.
 The JSON stores the first-approved boundary and complete historical review evidence separately from each reviewer's latest opinion.
@@ -5224,7 +5223,6 @@ Absent or overtaken history is unread until the reconcile completes another read
 Older builds can serve on this additive schema, but their facts writes cannot certify historical evidence.
 The columns have no defaults or constraints, so the migration changes only the catalog and rewrites no rows.
 The runner bounds acquisition of the table lock, which lasts through commit.
-Its census answers `0`.
 
 Migration `20261129203708_pull_request_heads_open_unread` sets `checked_at` to null on every open row of `pull_request_heads`, once.
 From this release the reconcile's head pass reads an open row only while no read has decided it (`delivery.ListStalePullRequestHeads`), where it read every open row again once its read was 4.5 minutes old.
@@ -5232,20 +5230,18 @@ That re-read was the one repair of an open row stored wrong and stamped: a close
 Unread, each open row is read once by the first passes of this release, at most `delivery.PullRequestHeadBatch` (200) a pass, and then not again until a write leaves it unread.
 The release before this one reads an unread open row as it reads one read long ago, so both builds can run together.
 The update takes `ROW EXCLUSIVE` on `pull_request_heads` and a lock on each open row until the runner's one transaction commits, so a head write of an open pull request waits for that commit.
-Its census answers `0`.
 
 Migration `20261130021129_pull_request_heads_ci_read` adds `pull_request_heads.ci_read_sha`, the head commit the CI reconcile last took up for the row (CI reconcile, above), and `pull_request_heads_ci_unread`, a partial index on `(event_at, repo, number)` where `state = 'open' and ci_read_sha is distinct from head_sha`, which holds exactly the rows `cireconcile.unreadHeadsQuery` reads.
 No writer of the row's head touches the column, so a write that moves `head_sha` leaves the head unread for CI.
 The column is null on every row the migration finds, so the first passes of this release take up every open head once, at most `cireconcile.UnreadPerPass` (500) a pass, and stamp a head the webhooks recorded with no GitHub call.
 An added nullable column with no default writes no row; the index is built in the runner's one transaction under `SHARE` on `pull_request_heads`, over the open rows alone.
 The release before this one neither reads nor writes the column and rolls beside this one.
-Its census answers `0`.
 
 Migration `20261116163813_issue_role_holders` creates `issue_role_holders`, the session that holds each Legion role of an issue, which the Legion daemon publishes (`PUT /api/v1/issues/{key}/role-holders`, Routes below).
 The key is `(issue_key, role)`, and a unique index on `(issue_key, session)` keeps a session to one role of an issue.
 The `role` check names the six Legion roles, and a row goes with its issue.
 The results route reads the table in the write transaction of a result (`POST /api/v1/issues/{key}/results`, Routes below), so that the stored role of a result is the role that its session holds on the recording issue, and no role where it holds none; the release that added the table stored the role the request named.
-A new table: the foreign key holds `issues` in `SHARE ROW EXCLUSIVE` for the migration's transaction, so an issue write waits behind it while a read does not; otherwise nothing existing is read or rewritten, the previous release neither reads nor writes it, and its census answers `0`.
+A new table: the foreign key holds `issues` in `SHARE ROW EXCLUSIVE` for the migration's transaction, so an issue write waits behind it while a read does not; otherwise nothing existing is read or rewritten, and the previous release neither reads nor writes it.
 
 Migration `20261125002856_issue_role_holders_daemon_proven` adds `issue_role_holders.daemon_proven`, `boolean not null default false`: whether the credential that wrote a pair held `legion-status` and proved a daemon's session, which only a daemon's own broker token does.
 That session is `legion-daemon:<project>` of the issue's project, or `legion-daemon:<P>` of another project's daemon whose token names `P`.
@@ -5254,7 +5250,6 @@ A row stored before the migration reads unmarked (`false`), and the next publica
 With `DISPATCH_LEGION_STATUS_SCOPE` on, R26 lets the write of a Legion issue's status by the architect that owns the issue through only where a marked pair names that architect.
 The constant default rewrites no row, so the ALTER holds `issue_role_holders` `ACCESS EXCLUSIVE` for the catalog write alone.
 The previous release neither reads nor writes the column: a pair that its publication inserts takes the default, unmarked.
-The migration's census answers `0`.
 
 Migration `20261203183106_issue_role_holders_by_session` is the expanding half of an expand-then-contract change, so it drops, renames and narrows nothing.
 `issue_role_holders` keeps its primary key on `(issue_key, role)`, its unique index on `(issue_key, session)` and its columns, as the previous release has them, and that release reads and writes it unchanged.
@@ -5266,7 +5261,7 @@ It serves the by-session set, with each holder's claim and `works_step`, at `PUT
 `/api/v1/issues/{key}/role-holders` and `/api/v2/issues/{key}/role-holder-set`, which the previous release serves too, keep their one-session-per-role shape and answer the fold (Routes below).
 A server of the previous release writes `issue_role_holders` alone, with its `PUT`'s `on conflict (issue_key, role)` insert, which the kept primary key still takes, so the two builds that serve while this release rolls out both answer `200`;
 its write reaches `issue_role_session_holders` through the `role_holders_mirror` trigger (`AFTER INSERT OR UPDATE OR DELETE`), which this release's own write of `issue_role_holders` does not fire, because it sets `legion.role_holders_by_session` for its transaction and the trigger reads and skips it.
-A new table and a trigger: nothing existing is refused or rewritten, and its census answers `0`.
+A new table and a trigger: nothing existing is refused or rewritten.
 The `role_holders_mirror` trigger mirrors only rows of `issue_role_holders`, so during a roll that mixes this release's by-session publications with the previous release's writes, a session that exists only in `issue_role_session_holders` survives a previous-release whole-set replace, and the new table can hold a session the old table does not.
 There is no deploy order: a publication of a role two sessions hold to `/api/v2/issues/{key}/role-holder-session-set` that a server of the previous release does not serve is answered with its router's `404 NO_ROUTE`, which a publisher must read as a wait, so Dispatch and its callers deploy in either order.
 The `role-holder-set` and `/api/v1` routes, which the previous release serves with its own handler, keep their one-session-per-role shape; a claim member sent to them is dropped in silence (the decode ignores a field the shape does not declare), and two sessions of one role are refused a coded `400`.
@@ -5282,7 +5277,7 @@ It holds one row at most: `id` is always true, which its primary key and its che
 `unlinked` counts the issues that the fix unlinked from a `done` parent, and `moved` counts the issues that it moved to `in_progress`.
 With `DISPATCH_PARENT_STATUS_RULE` on, the process that runs the fix writes the row after the fix's last change commits, and every process serves only once the row is there (`api.RunParentStatusFixAtBoot`).
 A boot that finds the row runs no fix, also after the setting was off for a time.
-A new table: nothing existing is read, locked or rewritten, the previous release neither reads nor writes it, and its census answers `0`.
+A new table: nothing existing is read, locked or rewritten, and the previous release neither reads nor writes it.
 
 Migration `20261120204136_spec_writer_guard` adds `projects.proven_sessions`, `boolean not null default false`, the project's proven-sessions setting (`/api/v1/projects/{key}/proven-sessions`, Routes below), and creates `project_role_holder_marks`, one row for each project whose role holders Dispatch has taken a publication of (`PUT /api/v1/issues/{key}/role-holders`).
 The check of who writes the spec and the Verification document of an issue that Legion runs reads both (`403 DOCUMENT_WRITER_NOT_ARCHITECT`, Document errors below): it holds only the issues of a marked project, and the setting decides whether an architect's session must be proven.
@@ -5290,19 +5285,19 @@ The role-holder route writes the project's row of `project_role_holder_marks` in
 The mark is a table of its own and not a column of `projects`: a write of a `projects` row from the role-holder route would take that row's lock under the issue's owner lock, while an issue create takes the project's owner lock and then waits for that row to number the issue, the order that deadlocked (`internal/dispatch/api/project_gated_steps.go`).
 The setting is off by default, so every project keeps the behaviour it has until a `PUT` turns it on, and a project the previous release inserts, naming its own columns alone, reads as off.
 A column with a constant default writes the catalog alone and rewrites no row; the `ALTER` holds `projects` `ACCESS EXCLUSIVE`, and the foreign key its `SHARE ROW EXCLUSIVE`, until the migration commits, the fill included.
-The previous release neither reads nor writes either, and the census answers `0`.
+The previous release neither reads nor writes either.
 
 Migration `20261121043859_request_key_steps` creates `request_key_steps`, one row for each committed step of a keyed status change (`POST /api/v1/issues/{key}/status-change`), in the order the steps committed.
 A row holds the step's entry as the route answers it, its issue included, so a repeat of the call answers each issue as its step's write answered it, rather than as it stands then.
 A row of a step of an option also holds, in `moved`, what that step changed, which the comment on the issue the call names lists; `moved` is null for the step of the issue the call names.
 The head of the call's recovery point stays in `request_keys.recovery`, and a row goes with its key through the foreign key's cascade.
 Each step adds one row, where the step would otherwise rewrite a growing value in the key's row.
-A new table: the foreign key holds `request_keys` in `SHARE ROW EXCLUSIVE` for the migration's transaction, so a keyed request's claim waits behind it while a read does not; otherwise nothing existing is read or rewritten, the previous release neither reads nor writes it, and its census answers `0`.
+A new table: the foreign key holds `request_keys` in `SHARE ROW EXCLUSIVE` for the migration's transaction, so a keyed request's claim waits behind it while a read does not; otherwise nothing existing is read or rewritten, and the previous release neither reads nor writes it.
 
 Migration `20261124122030_issue_role_holders_any_role` widens the `role` check of `issue_role_holders` from the six Legion roles to the role grammar, `^[a-z][a-z0-9-]{0,31}$` other than `controller`, the names `legionclaim.IsRole` takes: a role a Legion deployment defines in its settings holds a role of an issue as the six do, and the route takes it (`PUT /api/v1/issues/{key}/role-holders`, Routes below).
 The check is dropped without `cascade` and added back `not valid`, so no stored row is read: each was written under the narrower check.
 It narrows nothing, so it rolls: the release before it writes only the six, which the wider check takes, and reads a role as text.
-Both statements are catalog-only, so the census exempts it from the table size limit at any size, and its census answers `0`.
+Both statements are catalog-only, so it reads no row at any size.
 
 Migration `20261117190118_events_owed_keys` adds `events.owed_keys`, nullable `text[]` with no default: what an event still owes once the outbox's last record of it was written (`recordBatch`, `owedKeys`).
 It holds the key of each destination of the event's list that no batch has reached, the owner's topic family spelled `topic-family`, a session's own subject and a role's topic by their subjects, and `any-session` beside them when the event's recipient read failed;
@@ -5313,7 +5308,7 @@ The same `ALTER` adds `events.owed_seq`, nullable `integer`: the owner's `last_s
 A copy of a mention - the API's own send and the outbox's fallback row - waits behind every earlier event of its owner that still owes a send its session may take, or whose `owed_seq` is behind the owner's newest event - a write since the record may have made the session a destination of it (`model.MentionCopyHolderSQL`, read with the role routes in one statement, `model.MentionCopyRuleSQL`) - and null owes the topic family, so an event written before the migration holds those copies until the outbox records it again or publishes it.
 The newest event is the newest that is no pending subscription command, which makes no session a destination and which no batch reads, so it leaves the record current.
 The read walks `events_outbox_owner`, and reads the owner's newest seq once, backwards over its unique `(owner, seq)` index: the subquery ends with `offset 0`, so the planner does not run it again for each earlier event.
-The columns are a catalog change that rewrites no row, and the `ALTER` holds `events` `ACCESS EXCLUSIVE` for that alone; its census answers `0`.
+The columns are a catalog change that rewrites no row, and the `ALTER` holds `events` `ACCESS EXCLUSIVE` for that alone.
 The previous release neither reads nor writes them, so the two roll side by side.
 An event that release records keeps the values this release wrote last, or null, and every event written since - by either release - moves its owner's `last_seq` past them, so a copy this release sends waits until this release records the event again: while the previous release holds the publisher hold, copies on an owner with an unpublished earlier event wait longer, and pass none of its events.
 This release also writes both again for every unpublished event a batch reads not due, when either changed.
@@ -5328,12 +5323,12 @@ and `envoy-dispatch keyword-versions-restore` writes such a row whole again.
 `search_text_versions_item_start` on `(kind, id, started_at)` serves the relation's test for a later version of the same item.
 `search_text_versions_search` is a GIN index on the vector with `fastupdate = off`, so a search never scans a pending list and an insert never empties one.
 Neither table has a foreign key: a key locks the table it names, and a version is history that a later change to its item must not follow or refuse.
-It is a new-table migration: it holds only `create table` and `create index` on the two new tables, the release before it neither reads nor writes them, and its census answers `0`.
+It is a new-table migration: it holds only `create table` and `create index` on the two new tables, and the release before it neither reads nor writes them.
 No migration writes a row of either table, except migration `20261202072449_search_text_versions_spec`: the volatile default of its `token` column makes Postgres rewrite the one cursor row of `search_text_versions_fill` to give it a token.
 The migration estimated the table and its indexes at about 2 GB, growing by 30 to 40 MB a day, from production's counts at the time.
 A read of production's `pg_total_relation_size` at 2026-12-02T06:59:16Z gave 3,673,063,424 bytes, and the total grew by about 160 MB a day between that read and one 11.8 hours before it.
 With the spec vector pass, the growth is predicted, not measured, to fall to about 134 MB a day at 2026-12-01's versions, once new rows have used the space the pass's first sweep frees.
-A filled table of that size is far above the census's 1 GiB limit, so the census refuses a later migration that names it unless the census admits every statement of that migration.
+A later migration that scans or rewrites a filled table of that size holds its lock for as long as that takes.
 A change to its shape is a new table that the fill writes again.
 The cursor row's `rules` holds the lowest version of the event rules that wrote the rows up to the cursor: each batch keeps the lower of its own version and the one stored, so a newer build that takes the hold after an older one does not hide the older one's events.
 Version 2 reads, besides version 1's, `message.edited`, `comment.deleted` and `message.deleted`, and takes a cut post body from the post's body history (`post_body_history`).
@@ -5347,7 +5342,7 @@ Its read takes the events of the types that change a post's text through `events
 
 Migration `20261121160853_events_post_text_changes` creates `events_post_text_changes` on `events (id)` where the type is `comment.deleted`, `comment.edited`, `message.deleted` or `message.edited`: the events the keyword fill's re-read reads, in id order, which it took from a scan of the whole log before, 7.4 s of an 8.0 s re-read at 900,000 events.
 The re-read's statement names the same list as text, not as a bound argument, so a generic plan proves the predicate too (`textversions`' `rereadLogTypes`, held to the migration and to the plan by `TestTheReReadsLogReadUsesItsIndex`).
-It is built `concurrently` and non-transactional, as `20261111002444_events_person_words_with_declines` is, so it holds off no write to `events`; its census answers `0`.
+It is built `concurrently` and non-transactional, as `20261111002444_events_person_words_with_declines` is, so it holds off no write to `events`.
 
 Migration `20261202072449_search_text_versions_spec` lets an issue version that a later version of the same issue replaced store its spec's vector once, since the spec version's own vector is already stored in its `artifact_versions.search`.
 The fill still writes every version whole and marks none, so an issue's latest version is always whole.
@@ -5364,7 +5359,7 @@ A fill of the release before this one knows no mark: where it finds the log rese
 `store.TextVersions` reads a row whose mark carries another token as an unmarked one, its stored vector as its `search`, reading the cursor row's token once in each statement; the first batches of each first sweep of this build's pass, so at the start of each hold, delete such marks, at most 5,000 a batch, before any batch marks a row, and log how many; and `envoy-dispatch keyword-versions-restore` deletes such a mark, writes no row, and counts it as `stale`.
 A reset of this build's fill deletes every mark itself.
 It adds no column to `search_text_versions`, since an added column takes `ACCESS EXCLUSIVE` on that table for the catalog write: the marks are a table of their own, and no statement of the migration names the keyword table.
-The new tables hold no row; the volatile default of `token` makes Postgres rewrite `search_text_versions_fill`, one row at most, under `ACCESS EXCLUSIVE` until the migration commits, so a fill batch and a read of the cursor row wait only for the migration's last statements; no value a row holds changes, so its census answers `0`.
+The new tables hold no row; the volatile default of `token` makes Postgres rewrite `search_text_versions_fill`, one row at most, under `ACCESS EXCLUSIVE` until the migration commits, so a fill batch and a read of the cursor row wait only for the migration's last statements; no value a row holds changes.
 The release before it names neither new table nor the new column.
 Databases that ran the original `20261202072449` text keep its unused keyword column.
 Migration `20261206134926_server_process_registrations` supplies both registration tables where either original column-adding migration ran, with no backfill and no lock on `server_processes`.
@@ -5423,18 +5418,18 @@ a recorded result makes one, and so does the read of an issue's results, which s
 — the first partial on `state = 'merged' and checked_at is null` (`20261128191029_pull_request_heads_merged_unread_any_issue`), the second on `state = 'merged'` and keyed by `attribution_rule` (`20261111060005_pull_request_heads_merged_rule`)
 — and `pull_request_heads_repo_head` (`20261105112616`, below) the question the results read asks before it reads GitHub:
 whether any open or merged stored pull request has this commit of this repository as its head.
-A new table, as above; its census answers `0`.
+A new table, as above.
 
 Migration `20261202061244_pull_request_closes` records the comment ID, when Dispatch marked the close request as sent, and when the attempt was refused, dropped or recorded closed.
 It saves the issue status that Dispatch checked before its latest close request, or the status at attempt creation if it sent no close request.
 It keeps one row per pull request, issue, rule and entry, using the issue's status-entry event for `done` and `backlog` or GitHub's last update time for `idle`.
-Its census answers `0`; the previous release neither reads nor writes the table.
+The previous release neither reads nor writes the table.
 
 Migration `20261102122400_default_branch_commits` creates `default_branch_commits`, what Dispatch's GitHub App answered about one commit of one repository: whether the repository's default branch carries it.
 It cached the answer the results read asked for while that one question decided an `after_merge` and a `default_branch` check alike, a yes kept for good and a no re-read after five minutes.
 `20261107234701_branch_commits` below took that answer over, keyed by the branch as well and seeded by a merge with its own merge commit on the base branch, and `20261110004829_drop_default_branch_commits` drops this table.
 A build from before `20261107234701`'s release still serves on the schema that drop leaves, but its results read finds no cache: every `after_merge` and `default_branch` check reads GitHub on each results read, and logs `dispatch: read a commit's default-branch answer` and `dispatch: record a commit's default-branch answer` at WARN.
-A new table, as above; its census answers `0`.
+A new table, as above.
 
 Migration `20261107234701_branch_commits` creates `branch_commits`, what Dispatch's GitHub App answered about one commit of one branch of one repository: whether that branch carries it.
 A result for an `after_merge` check stands at a commit on the branch the check's issue's pull request merged into or on the repository's default branch, and one for a `default_branch` check only at a commit on the repository's default branch, so the question the results read asks names a branch and the answer is kept under one; the answer is read when the results are read, never written by a push, so this cache keeps those reads off GitHub.
@@ -5445,7 +5440,7 @@ Merges recorded before this release get no such row and nothing backfills them, 
 It is a new table and not a `branch` column on `default_branch_commits`, whose primary key was `(repo, sha)`, because a Dispatch release rolls: the release before this one ran `insert ... on conflict (repo, sha) do update` against that schema, and widening that key would have left that statement targeting no unique constraint, so every such write would have failed, while that build's single-row read could have answered another branch's yes as the default branch's.
 So the release that added this table wrote nothing to `default_branch_commits` and left it as it was.
 The table starts empty, with no backfill: a `default_branch_commits` row named no branch, and the default branch it was asked about may since have been renamed, so no backfill could be faithful and every answer is earned again with one GitHub read.
-A new table, as above; its census answers `0`.
+A new table, as above.
 
 Migrations `20261105093500_user_threads_dismissed_at` through `20261105093507_user_agent_thread_dismissed_clear` are the Inbox's dismissal:
 a thread stays in a person's Inbox, read or not, until they dismiss it.
@@ -5469,7 +5464,7 @@ Somebody else on this half is the session, the only writer the Inbox reads in su
 With it, "dismissed" is what it is on the other half
 — a mark exists — so no read compares two times, and the Inbox's own reads leave a dismissed root out without reading its thread, which was 66 ms of the Inbox read's 69 at 10,000 dismissed Agent threads.
 `create function` takes no table lock and `create trigger ... after insert on messages` takes `SHARE ROW EXCLUSIVE` on `messages` for the one catalogue write, blocking that table's writers and no reader; neither reads or rewrites a row.
-Every census in the run answers `0`, and each up-file names the lock it takes and the row count its window was judged against.
+None of the run refuses or rewrites a stored row, and each up-file names the lock it takes and the row count its window was judged against.
 
 Migration `20261105014808_comments_answers` gives `comments` a nullable `answers`, the comment a reply answers, and re-states `graph_edges` with one more arm, `answers` from the reply to that comment ("Reference graph" below).
 A comment write stores the thread head in `reply_to` and the comment it answers in `answers`.
@@ -5482,11 +5477,11 @@ A reply listed under a current comment block is not also listed as an answer to 
 explicit `answers` queries still return it.
 The column is nullable with no default, a catalog change that rewrites no row, and its foreign key to `comments(id)` matches `reply_to`'s (`0001`), so the add holds `comments` `ACCESS EXCLUSIVE` for milliseconds and the partial index `comments_answers` holds `SHARE` while it builds.
 Migration `20261105083800_comments_answers_text` adds the partial expression index on `answers::text` used by graph reads and backlink counts, retaining the UUID index for foreign-key checks.
-It holds `comments` `SHARE` while the index builds, rewrites no row, and its census answers `0`.
+It holds `comments` `SHARE` while the index builds, and rewrites no row.
 Re-stating the view holds `graph_edges` `ACCESS EXCLUSIVE` for the migration's short transaction, so a reference read waits behind it.
 The arm list it re-states is `20261101183525`'s, with the new arm beside the comment reply arm, and it is the arm list a later migration re-states from.
 The release before it names the column in no statement and writes every reply with `reply_to` alone, so a reply written during the roll, or after a rollback, carries no `answers` and reads as a reply to its thread's head, which is what every release before this one shows.
-It refuses and rewrites no row; its census answers `0`.
+It refuses and rewrites no row.
 Rolling Dispatch back past it is an image rollback alone;
 `20261105014808_comments_answers.down.sql` is the by-hand script that also drops the column, which loses which comment each reply answered.
 
@@ -5505,7 +5500,6 @@ its query is partial on all three columns, so every row that query wants is in t
 Adding a column with a constant default writes the catalog alone and rewrites no row, `not null` included;
 that release neither reads nor writes the column and names its columns in every insert, so it keeps writing heads while it still serves.
 The ALTER takes `pull_request_heads` in `ACCESS EXCLUSIVE` and the runner's one transaction holds it until the commit, so every read and write of the table waits through the `drop index` and the `create index` that follow, over a table that holds a row per pull request Dispatch has seen an event for.
-Its census answers `0`.
 
 Migration `20261105075455_repo_projects_renamed_to` gives `repo_projects` a nullable `renamed_to`, the full `owner/name` that mapping's repository is called today, null for one that was never renamed, which is every row the migration leaves.
 One GitHub repository under two names was two repositories to Dispatch:
@@ -5519,7 +5513,6 @@ The listener holds the other half of a rename:
 `ENVOY_GITHUB_REPOSITORY_RENAMES` publishes every GitHub envelope of the current repository a second time under its former name, so the operator configures there each pair the rows hold (`packages/envoy/deploy/README.md`, "Listener configuration").
 Adding a nullable column with no default writes the catalog alone, so it holds `repo_projects` in `ACCESS EXCLUSIVE` for milliseconds and rewrites no row;
 the release before it neither reads nor writes the column and names its columns in every insert, so it keeps writing mappings while it still serves.
-Its census answers `0`.
 From the release of `20261119000230_projects_default_repo` (below) on, no route writes the column, and the server reads it once, at boot.
 
 Migration `20261119000230_projects_default_repo` gives `projects` a nullable `default_repo`, the project's default repository:
@@ -5533,8 +5526,8 @@ Neither of them sees a default that is set after the migration, which is on the 
 A default that the release before this one writes to `repo_projects` while the release rolls stays in `repo_projects` alone, and this release does not read it.
 The release before this one names its own columns of `projects` in every read and write, so it serves on this schema, and a project it creates has no default repository.
 The `ALTER` holds `projects` in `ACCESS EXCLUSIVE` to commit, the copy included, over one row for each project, and the copy reads `repo_projects` under `ACCESS SHARE`.
-Its census counts the defaults the column's check would refuse, an empty name or one not in lower case, because the copy of one fails the migration and the boot with it.
-The copy itself counts for nothing, by the rule `0133` states: it fills a column only this release reads and changes no value any reader had.
+The column's check refuses an empty name or one not in lower case, so the copy of such a name fails the migration and the boot with it.
+The copy otherwise fills a column only this release reads and changes no value any reader had.
 
 The same release ends every write of a rename pair, the `renamed_to` of a `repo_projects` row.
 The server reads the pairs once, at boot, after it migrates (`store.ReadRepoRenames`), with both names of each pair in lower case, and it reads no pair once the table is gone.
@@ -5587,19 +5580,18 @@ a row written from a `pull_request` envelope carries GitHub's own spelling (`Acm
 No index served that lookup: `pull_request_heads_issue_head` is keyed `(issue_key, head_sha)` and partial on `issue_key is not null`, which answers the heads of one issue and no lookup by repository and head commit, and the primary key is `(repo, number)`, so every results read of such a commit scanned the table.
 `create index` takes `SHARE` on `pull_request_heads` while it builds, holding that table's writes for one read of a table that holds a row per pull request Dispatch has seen an event for;
 the release before it neither reads nor writes the index, an index deciding a plan and never an answer, so it rolls beside this one.
-Its census answers `0`.
 
 Migrations `20261105145242_issues_search_spec` and `20261105145243_artifact_versions_issues_search_trigger` put an issue's primary document into the issue's own keyword vector ([Search](#search)), as `0140` put it into the issue's embedding.
 `20261105145242` creates `issue_search_vector(key, title, spec)`, the one definition of that vector — the key and the title at weight `A`, exactly what `0088` wrote, joined with the spec's lexemes at weight `C` — has the issues trigger build `search` with it, and re-indexes the issues whose primary document holds text.
 It keeps `0087`'s bound over the joined vector, halving the spec's part until it fits, so no write fails because an issue's spec is large.
 The re-index writes `search` directly rather than `0062`'s no-op write of the title, which would queue every issue for re-embedding through `0073`'s trigger;
 a direct write of `search` is still seen by `20261101182522`'s `issues_search_term_queue`, which must count those vectors again.
-It takes `issues` in `ROW EXCLUSIVE`, and `search_term_queue` through that trigger, and reads each issue's latest primary version under `ACCESS SHARE` through `0140`'s `issue_embedding_spec`, so it names neither `artifacts` nor `artifact_versions` and no deploy is refused over the size of the 5.2 GiB table.
-Its census answers `0`: `search` is a derived column no application code writes, every row it rewrites keeps at weight `A` every lexeme its key and title gave, and an issue whose document holds no text is not written at all.
+It takes `issues` in `ROW EXCLUSIVE`, and `search_term_queue` through that trigger, and reads each issue's latest primary version under `ACCESS SHARE` through `0140`'s `issue_embedding_spec`, so it names neither `artifacts` nor `artifact_versions`, the 5.2 GiB table.
+`search` is a derived column no application code writes, every row it rewrites keeps at weight `A` every lexeme its key and title gave, and an issue whose document holds no text is not written at all.
 `20261105145243` adds the function and the `after insert` trigger on `artifact_versions` that re-indexes an issue when its primary document gains a version, with `0140`'s join to the primary artifact and `20261101182454`'s `when (new.markdown is not null)` guard.
-A function and a trigger are its only two statements, which is what exempts it from the census's table-size limit, and the re-index is the other migration's for that reason: an update is not such a statement, and one in this file would cost the exemption and refuse every deploy carrying it.
+A function and a trigger are its only two statements, so it reads no row of `artifact_versions`; the re-index is the other migration's, which locks `issues` and not that table.
 It is applied second so that a version an older build writes between the two commits meets no function the database does not have yet; such a version does not re-index its issue, which the next write of that document does.
-Its census answers `0`: the trigger runs only on versions written after it.
+The trigger runs only on versions written after it.
 
 Migration `20261121060636_search_document_text` creates `search_document_text(markdown)`, the one definition of a document's search text: its ask blocks removed, then `search_text` ([Search](#search)).
 It replaces the bodies of `artifact_versions_search` and `20261105145242`'s `issue_search_vector`, which removed the ask blocks after `search_text`, so a block between two underscore runs joined them into one that the parser read in time quadratic in its length.
@@ -5608,14 +5600,13 @@ It writes no row.
 The two orders give a different text only where text the ask-block pattern matches has an underscore run's character on each side of it, which a real ask block, on a line of its own, never has: only `:::ask{…}:::` written inside a run, in a paragraph or a code block, is indexed differently.
 Where the parser reads the joined run as words, as it reads `a_a_…`, both texts give the same vector; where it reads the run as one host name, email address, path or URL, the vector differs in that run's lexemes and in the positions of the words after it, and such a row keeps its vector until its document's next version.
 While the release before this one still serves, its related-item check and duplicate check build that text in the old order, so for such a text they compare with a vector built in the other order.
-Its census answers `0`.
 
 Migration `20261124011834_search_coverage_counts` creates the counts `GET /api/v1/search/coverage` reads and the triggers that keep them in each write's own transaction ([Search](#search)).
 `search_coverage_counts` is the folded base, one row per class (`kind`, `model`, `matched`, `dead`) with how many items it holds;
 `search_coverage_deltas` holds one row per class a write statement moved, which the counts loop folds into the base, with `autovacuum_vacuum_scale_factor = 0` and `autovacuum_vacuum_threshold = 10000`, since each fold leaves every row it folds dead while the table's live rows stay near zero;
 `search_coverage_issues` holds each issue's row of the report, with two partial indexes the route reads the oldest lacking issue from;
 and `search_coverage_filled` holds the one row a fill inserts when it ends, which the migration does not insert, so the counts are not filled until a fill of this release has ended.
-The triggers are ordinary ones, since the census admits no `enable always trigger`, so a write under `session_replication_role = replica` fires none of them and the next recount follows it.
+The triggers are ordinary ones, so a write under `session_replication_role = replica` fires none of them and the next recount follows it.
 On `embeddings` three statement triggers, after insert, update and delete, write one delta row per window class a statement moved and refresh the state row of each issue whose row the statement wrote, an update only where it changed `embedding is null`, `embedded_hash`, `model`, `dead` or `pending_since`, so the queue's claims, which move `next_attempt_at` alone, refresh nothing;
 `components`, `artifact_versions`, `check_results` and `handoffs` each carry two statement triggers, after insert and after delete;
 row triggers on `issues`, `artifacts` and `artifact_versions` refresh the state row of the issue a write concerns, and one on `search_coverage_issues` writes the delta rows of an issue's class;
@@ -5631,8 +5622,7 @@ against such a writer it gives up first (`55P03`, nothing applied), the writer f
 Production runs one replica under `Recreate` (`packages/envoy/infra/README.md`), so no writer of this server's own runs during the migration there;
 the rule holds where two builds serve at once, where several processes run, and against a writer outside the server.
 The cost is `20261101182522`'s: a holder that outlasts half a second on every attempt fails that boot, and so does an autovacuum of one of the seven tables that Postgres does not cancel for the runner's first lock, as for `0066`, and a retry is safe because the failed attempt's transaction rolled back.
-Every statement is a `set`, a `create table` of a table that holds no row, a `create index` on such a table, a `create function` or a `create trigger`, which is what exempts the migration from the census's table-size limit (`internal/pgmigrate/exempt.go`) whatever the size of `embeddings` and `artifact_versions`;
-its census answers `0`.
+Every statement is a `set`, a `create table` of a table that holds no row, a `create index` on such a table, a `create function` or a `create trigger`, so it reads no row of `embeddings` or `artifact_versions`, whatever their size.
 The release before it neither reads nor writes the new tables, and the triggers are the database's, so its writes keep the counts as well;
 rolled back past it, the triggers stay and write delta rows that no process folds, a few for each write statement, until a release with the counts loop runs again.
 
@@ -5640,14 +5630,14 @@ Migrations `20261124011835_embeddings_window_unembedded_since` and `202611240118
 The coverage route reads kept counts (`20261124011834`), and its oldest lacking age is no count:
 it is the earliest `pending_since` of a window item neither current nor dead, which the route reads for each window kind as the first entry of `kind = k and not dead` in the unembedded half, and in the embedded half of `kind = k and not dead and model is null` and of `kind = k and not dead and model = m` for each model other than the identity's that the kind's counts name, one probe each, whatever the corpus holds.
 Each new index's predicate is the old one's word for word, so the release before this one, whose coverage statement ORs the two predicates, reads the window rows through a BitmapOr of the two new indexes, and the drops land in the same release.
-Each build runs `concurrently`, outside the runner's transaction (`-- pgmigrate:non-transactional`), and so is exempt from the census's size limit:
+Each build runs `concurrently`, outside the runner's transaction (`-- pgmigrate:non-transactional`):
 it takes `SHARE UPDATE EXCLUSIVE` on `embeddings`, which no read or write of the table waits on, for two passes over the table and a wait for every older snapshot between them.
 On a synthetic corpus of production's size, on the builds Job `scripts/coverage-scale.sh` runs (2026-11-18), the old indexes took 7.5 to 10.6 s (unembedded) and 3.9 to 5.8 s (embedded) to build, and the new ones store more in each entry, so their builds write more;
 under `Recreate` the old pod has stopped before the boot that builds them, so that time is downtime.
-Each drop takes `ACCESS EXCLUSIVE` on `embeddings` for the instant it unlinks its index, inside the runner's transaction, and reads no row of the table, so the census admits it whatever the size of `embeddings` (`catalogOnlyDrop`).
+Each drop takes `ACCESS EXCLUSIVE` on `embeddings` for the instant it unlinks its index, inside the runner's transaction, and reads no row of the table.
 Each sets `lock_timeout` to `120s` for its own transaction, for `20261120222733`'s reasons: a read of `embeddings` the stopped pod left can still run when the drop asks for its lock, and under the runner's 5 s bound alone, reads that hold `embeddings` through every attempt of the run's three-minute budget (`pgmigrate.LockTimeoutRetryBudget`) would make the boot exit and start again.
 So each drop waits up to 120 s on a try (and any second try is cut once the run's three-minute retry budget is spent), and where two builds serve at once its queued lock holds off the earlier build's reads and writes of `embeddings` for as long as it waits.
-The four censuses answer `0`: an index build and an index drop each refuse and rewrite no row.
+An index build and an index drop each refuse and rewrite no row.
 A failed concurrent build leaves an INVALID index of the new name on `embeddings`, which the runner drops with `DROP INDEX CONCURRENTLY` and builds again on the next boot;
 while it is invalid, the probe reads that half's rows another way and answers the same age, more slowly.
 
@@ -5675,9 +5665,8 @@ in each of the nine, while its `SHARE ROW EXCLUSIVE` request waits for a writer 
 `20261203165018` locks no existing table, and a lock wait it meets anyway ends its attempt in the same way.
 The runner commits each migration in a transaction of its own, so no migration transaction holds the lock of one of the nine tables while it waits for another's:
 the server writes `graph_nodes` before `comments` and `document_blocks`, and `artifact_versions` and `graph_nodes` in both orders, and the release before serves while the migrations run, so one transaction that held one table's lock while it waited for another's could close a cycle with one of its writes, as the first text, which created all twenty-one in one transaction, could.
-Every statement of `20261203165018` is a `set`, a `create table`, a `create index` on a table it creates or a `create function` in plpgsql (the replace of `messages_search_items_queue()` among them), and every statement of the nine is a `set` or a `create or replace trigger`, which exempts each from the census's table-size limit (`internal/pgmigrate/exempt.go`) whatever the size of the nine tables;
-each census is `select 0`, since none reads, alters or refuses a stored row.
-The three `graph_nodes` triggers (`20261203165024`) are on the census's reviewed list (`reviewedTriggers`, Pre-deploy census below), so a later bounded write of `graph_nodes` is still admitted.
+Every statement of `20261203165018` is a `set`, a `create table`, a `create index` on a table it creates or a `create function` in plpgsql (the replace of `messages_search_items_queue()` among them), and every statement of the nine is a `set` or a `create or replace trigger`, so none reads, alters or refuses a stored row of the nine tables, whatever their size.
+The three `graph_nodes` triggers (`20261203165024`) read at most a bounded number of rows for each node they run for.
 The migration's first text, which its replaces line names, created two triggers on `messages` instead (`messages_question_revisions_changed` and `messages_question_revisions_deleted`, running `messages_question_revisions()`), and `create trigger` takes `SHARE ROW EXCLUSIVE`, which waits on every open writer of `messages`, so a release's migration run stopped behind the old release's writes.
 Production never ran that text.
 A database that did keeps those two triggers, their function and the old body of `messages_search_items_queue()`, since the replaces line accepts its row and the new text never runs there, and its triggers move the same revisions;
@@ -5693,7 +5682,7 @@ Migration `20261130120654_search_records` creates the two tables of the search r
 `search_records` holds one row for each search `runSearch` handles, which the search inserts once it has answered, in one statement on the server's background work, and which the maintenance sweep deletes 90 days after its `searched_at`;
 its results are two parallel arrays of each result's kind and id in rank order, and `search_records_searched_at` on `(searched_at, id)` serves the read route's pages and the sweep's oldest-first delete.
 `search_opened_hits` holds one row for each hit a person opened from a search in the command bar, at its rank, which the opened-hit route writes, the read route reads by its search through `search_opened_hits_search`, and its search's delete deletes (`on delete cascade`).
-It is a new-table migration: the release before it neither reads nor writes either table, so it serves beside this one while the release rolls, its searches storing no record and its answers carrying no `search_id`, and its census answers `0`.
+It is a new-table migration: the release before it neither reads nor writes either table, so it serves beside this one while the release rolls, its searches storing no record and its answers carrying no `search_id`.
 
 Migration `0009_project_artifacts` deletes malformed derived artifact references, reports their count, and re-derives them from source text on the next write.
 It aborts server boot before a migration record or schema change only when an existing artifact has no owning issue.
@@ -5709,9 +5698,9 @@ Both sources are held to `people`, because a login no `people` row holds reaches
 A project an agent session created with the shared bearer names nobody in its event (`api/projects_test.go`, `TestASessionBearerCreatesAProject`), so it is filled from its issues or not at all.
 A project neither source names stops the migration with its key in the message, raised from a `DO` block, since a `select` cannot raise.
 It locks `projects` alone, in `ACCESS EXCLUSIVE`, taken before the fill reads anything and held to commit, so no project created between the fill and the `ALTER` escapes with a null default;
-`issues`, `events` and `people` are read under `ACCESS SHARE`, which no write waits behind, so the census's one-gigabyte table limit reaches none of them.
-Its census counts the projects naming no default, which is every project the fill writes, so it refuses the deploy of a database nobody has filled.
-That is the point of it: run the fill on the release still serving, which is the migration's own two statements, and then take the census again, so that whoever deploys types no login at all.
+`issues`, `events` and `people` are read under `ACCESS SHARE`, which no write waits behind.
+The two statements below are the migration's fill, and the select after them lists each project neither source names.
+Run all three on the release still serving before the deploy, so that the boot's migration finds a default on every project and whoever deploys types no login at all.
 
 ```sql
 -- 1. The login holding most of the project's issues, the most recent issue breaking a tie.
@@ -5749,9 +5738,12 @@ from (
 ) creator
 join people person on person.email = creator.login
 where p.key = creator.project_key and p.default_assignee is null;
+
+-- 3. Read-only: each project neither step named, which still has no default_assignee.
+select key from projects where default_assignee is null order by key;
 ```
 
-A project left with no default after both statements is one to name a person on by hand, `PUT /api/v1/projects/<key>/default-assignee` with `{"assignee": "<the person's email>"}`, which this release still serves.
+A project the third statement lists is one to name a person on by hand, `PUT /api/v1/projects/<key>/default-assignee` with `{"assignee": "<the person's email>"}`, which this release still serves.
 Reaching the migration with one left stops it, and its refusal names the repair that works from there: nothing is serving by then, so it is `update projects set default_assignee = '<the person''s email>' where key = '<KEY>';` on the database itself.
 
 **`20261111210103` is a stop-the-world migration: deploy it with no server of the earlier release running.**
@@ -5768,8 +5760,8 @@ A migration may therefore only add: a table, an index, a trigger, a column that 
 In the same release as the code that depends on it, it may not drop or rename a column or a table, change a column's type, or tighten a constraint the running build's queries would violate.
 Each of those is split across two releases: the first makes the schema accept both shapes, and the second removes the old one once no pod serves it.
 
-The census below does not cover this.
-It reports locks, sizes and counts — what a migration would wait behind and how much it would rewrite
+The migration guardrails below do not cover this.
+They bound each migration's lock waits and statement time and lint its text
 — not whether the previous build's queries still answer against the new schema;
 that one-release gap is the author's to reason about, and the two-build test (Two builds at once, above) boots the previous release on this tree's schema and drives it.
 The five-second `pgmigrate.LockTimeout` also bites harder under a rolling update than under `Recreate`, which stops the previous pods before the new one boots:
@@ -5794,9 +5786,9 @@ Giving a project to the person who owns it already writes nothing, and the comma
 
 Migration `20261116015736_project_access` gives each project its default assignee as owner where that person has signed in.
 An insert that names no owner, every project create included, takes its default assignee as owner (`projects_owner_from_default`).
-A project whose default assignee had never signed in when the migration ran would keep no owner, so the migration's census counts such projects, and a count above `0` refuses the deploy.
-Repair them before it, on the release still serving: give each a default assignee who has signed in with `PUT /api/v1/projects/{key}/default-assignee`, then deploy again.
-They are listed there by the query `20261116015736_project_access.census.sql`'s header gives:
+A project whose default assignee had never signed in when the migration ran keeps no owner, and the boot then refuses to serve (below).
+Repair them before the deploy, on the release still serving: give each a default assignee who has signed in with `PUT /api/v1/projects/{key}/default-assignee`, then deploy again.
+This query lists them:
 
 ```sql
 select key, default_assignee from projects p
@@ -5807,393 +5799,42 @@ Should a project still have no owner at boot, the boot refuses to serve while an
 set `DISPATCH_PROJECT_OWNER_FALLBACK` to the lowercase email of a full member who has signed in, and the next boot makes that person the owner of every such project, each grant recorded as the command's is (`project.access_changed`, written by the actor `{"kind": "system", "id": "DISPATCH_PROJECT_OWNER_FALLBACK"}`);
 or give each one an owner with the command above.
 
-### Pre-deploy census
-
-`envoy-dispatch census` is run before a new image goes out, with the service's `DATABASE_URL` and under the service's own database credentials, and it is a gate:
-a census that refuses stops the deploy before the service moves, and nothing accepts a refusal and rolls past it.
-The `envoy-infra:gcp:Dispatch` component registers no census task, so a deployment runs it itself against its database before it updates the image:
-as a Kubernetes Job from the new image, or by hand as the one-off pod in `packages/envoy/infra/README.md` ("The pods"), which runs `census` and `versions` alike.
-
-```bash
-DATABASE_URL=postgres://... envoy-dispatch census
-```
-
-Neither `envoy-dispatch census` (`store.Census`) nor `envoy-dispatch versions` (`store.CheckVersions`) applies the migration runner's public-schema guard.
-Both reject a null `current_schema()`, but an existing non-public schema is not itself a refusal.
-The census can report a fresh database for an empty unintended schema, and the versions check judges recorded identities rather than requiring `public`.
-A passing preflight does not establish the runner's public-schema requirement.
-Check the effective schema separately as described under "Database migrations".
-
-The census is one `repeatable read, read only` transaction over the migrations this binary carries that the database has not applied:
-every migration whose version `schema_migrations` does not record, the rule the runner applies them by (a database without that table records none, so everything is pending).
-For each it prints the tables the migration locks above ACCESS SHARE (`pgmigrate.CensusTables`), with each table's total size, its row count and the sessions holding locks on it;
-the transactions open longer than a minute anywhere in the database, and those whose age it cannot see (another role's without `pg_read_all_stats`, any with `track_activities` off, or a WAL sender's), which it tells from a session in no transaction by the virtual transaction id every transaction locks;
-and the count the migration's own census answers.
-Postgres reads `pg_stat_activity` once per transaction and serves that copy until the transaction ends, while `pg_locks` is read anew each time, so before each read of lock holders and of long transactions the census discards that copy (`pg_stat_clear_snapshot()`), and it measures a transaction's age at that read (`clock_timestamp()`), not at its own start.
-The transaction gives `session_authorization`, `role` and `search_path` the values that `reset` gives them, as the runner does for each migration ("Database migrations" above), so a name resolves for the census as it resolves for the runner.
-Those tables are:
-
-- the ones its statements name (`pgmigrate.TouchedTables`:
-  the targets of `alter table`, `create index … on`, `drop table`, `truncate`, `create trigger … on`, `drop trigger … on`, `update` with or without an alias, `delete from`, `insert into`, `lock table`, and a foreign key's `references`), read as Postgres's lexer reads the migration:
-  not in its comments, its string literals or the body of a function it defines, and in a `DO` block's body, which it runs;
-
-- the table behind each index it drops or alters;
-
-- every table a foreign key reaches from a table whose rows it writes, or from a table it drops, read from `pg_constraint` when the census is taken, and from the `references` an earlier pending migration adds, which applies first at boot (in a `create table` or `alter table`, inside a `DO` block too, behind an `if not exists` over `pg_constraint` or not):
-  a row inserted or updated (an upsert's `do update` included) is checked against the table its key references, a dropped table's own foreign keys go with it and take ACCESS EXCLUSIVE on each table they reference, and a row deleted, or one whose key an update changes, is checked against every table that references it or cascades into it, and on from there.
-  The report prints such a table as `touches <table>
-  through a foreign key with <table>`, and checks its holders and that it can be read, but neither counts its rows nor holds it to the size limit:
-  the migration locks it to check or act on the rows that key connects, or, for a drop, only for the catalog change, reading no row.
-
-A table a statement only reads (`insert … select from`, `create view … as`) is not listed: its ACCESS SHARE waits only behind an ACCESS EXCLUSIVE holder.
-Each store's tests apply every migration in its declared execution mode and require that reading to be the tables a transactional migration locks above ACCESS SHARE (`pgmigratetest.CheckTouchedTablesAgainstLocks`); a concurrent build releases its table locks before the command-end event, so its actual index target is checked in the catalog there instead.
-A concurrent drop still holds `SHARE UPDATE EXCLUSIVE` on its table in the last of its transactions, so the audit reads the drop's own granted locks at its `sql_drop` event.
-A migration written in a form the patterns do not know (`reindex`, `cluster`, `create policy … on`, `merge into`) fails the audit and needs a pattern.
-They apply the real set to an empty database, where a foreign key locks nothing, since it locks only the rows it checks or cascades into;
-the audit's own tests seed rows to hold the foreign-key reading to the locks it predicts.
-A table only a `DO` block's body names is not held to the other half, a table read that the migration never locks:
-the block can branch on rows the empty database does not hold (`if exists (select 1 from things) then update others …`).
-The census checks such a table all the same.
-
-For top-level `ALTER TABLE … SET (…)` and `ALTER TABLE … RESET (…)` of storage options, the census also checks the attached TOAST table, if present.
-Postgres takes SHARE UPDATE EXCLUSIVE on both tables even for a heap-only change such as setting `fillfactor`.
-The TOAST check reads only locks that conflict with that mode, not locks from ordinary reads and writes.
-It uses the TOAST table's own freeze age and the migration statements' lock timeout, not the runner's first-lock timeout.
-A refusal names both tables.
-The census does not list TOAST separately or add its size again, because the parent table's total size already includes it.
-
-A fresh database, one that records no version and holds no table, has no row a migration could refuse and no session to wait on:
-the census prints `census: fresh database, nothing to check` and passes, so a new stack's first deploy takes the census like every later one.
-It refuses:
-
-- a migration whose census answers non-zero, naming the migration, the count and the census file;
-
-- a table a migration names above 1 GiB (`pgmigrate.CensusTableLimit`, table, indexes and TOAST), whose rows it then does not count:
-  a migration that locks a table that size needs another shape (`CONCURRENTLY`, batches).
-  A migration is exempt when the census admits every one of its statements, as Postgres's own parser reads them (libpg_query, run in pure Go by `github.com/wasilibs/go-pgquery`).
-  The census admits a statement of the kinds below (`catalogOnlyStatements` in `internal/pgmigrate/exempt.go`), under the rules of its item:
-  each changes only the catalog or the transaction's own settings, or takes a lock, and reads no existing row of the table, so the time it holds its lock does not grow with the table.
-
-  - `create function` (or procedure) in `plpgsql` or `sql`, or with an SQL-standard body (`begin atomic`, `return`), which is `sql`:
-    Postgres writes `pg_proc`, and the language's validator checks the body without reading a row.
-    The census does not admit a function in another language, since creating a C function loads its library, which can run any code.
-
-  - `create trigger`, of any form:
-    Postgres writes `pg_trigger`, and the trigger runs only on later writes, never on the rows already there.
-
-  - `drop trigger`, `drop function`, `drop index` and `drop table`, with `restrict`, which is the default:
-    Postgres deletes the catalog rows of the object, and the files of a dropped index or table, and it reads no row.
-    The census does not admit a drop with `cascade`, since what it drops besides the object it names is not in the statement the census reads.
-    It does not admit a drop of anything else (a view, a schema, a procedure) either.
-    A `drop index concurrently`, which only a marked migration can hold (`-- pgmigrate:non-transactional`), is admitted the same way: it does the same catalog work, and it takes `SHARE UPDATE EXCLUSIVE` on the table where a plain `drop index` takes `ACCESS EXCLUSIVE`.
-
-  - `set` and `reset` of a run-time parameter, local or session, `set role` included:
-    a setting takes no lock, reads no row and names no table, so a migration that bounds its own lock wait with `set local lock_timeout` keeps the exemption its other statements earn.
-    Only a `set` or `reset` of `lock_timeout` or `statement_timeout` keeps the catalog reads on.
-    Every other `set` or `reset`, and a `reset all`, stops them (below): a `set local` for its own migration alone, and any other for its own migration and every later one.
-
-  - `alter table`, of a table, when the census admits each of its subcommands (`catalogOnlyAlterTable`):
-    `drop constraint` and `drop column` without `cascade`, `add constraint … check … not valid`, `add constraint … foreign key … not valid`, `add column` under the rules of the next item, `alter column … set default` of any expression, `alter column … drop default`, `alter column … drop not null` and `alter column … drop expression`.
-    None of them reads an existing row.
-    Postgres deletes the catalog rows of a dropped constraint, and its index with them.
-    It marks a dropped column as dropped in `pg_attribute`, and each row keeps the column's bytes until the next write of that row.
-    It tests a `not valid` constraint on no existing row, of the table or of the table a foreign key references.
-    `set default` and `drop default` change only what later inserts write, `drop not null` checks no row, and `drop expression` keeps the values a stored generated column holds.
-    The census admits no other subcommand: `set not null` scans the table for nulls, `alter column … type` rewrites it, and `validate constraint` and a validated `add constraint` scan it.
-    It does not admit `alter view`, `alter materialized view`, `alter index`, `alter sequence`, `alter foreign table` or `alter type … add attribute`, which Postgres parses as an `alter table` too.
-    Each admitted subcommand still takes ACCESS EXCLUSIVE briefly under the runner's `lock_timeout`: the exemption removes a size refusal, not the lock bound.
-
-  - `add column`, in such an `alter table`, of a column whose types and default the census admits (`catalogOnlyColumn`):
-    Postgres then writes only the catalog, whatever the type, and stores a non-null default as the value every existing row reads.
-    The column may carry `collate`, `storage` and `compression`, since each changes only what the catalog says of the column.
-    The census judges every type the statement names, the column's type and the type its default casts to, by the rules below (`admittedType`).
-    It admits a base type, an enum, a range, a composite type made with `create type … as`, and an array of one of these.
-
-    - The type name must have one or two parts, and the type must resolve in the database the census reads.
-      The census reads the catalog before any pending migration applies, so a type or a function that an `add column` uses must ship in an earlier release than the column.
-      The census does not find one that an earlier pending migration creates, and then it does not admit the column.
-
-    - A type name of one part must not be one of the six serial names (`smallserial`, `serial2`, `serial`, `serial4`, `bigserial`, `serial8`), in the column or in a cast, whatever type of that name exists.
-      Postgres gives a column of such a name a sequence and a `nextval` default, which rewrites the table.
-      Postgres resolves the name in a cast as it resolves any other type name, so the rule refuses more casts than it must, and no default a migration ships casts to one.
-      The census also refuses an array of one of these names, in the column or in a cast.
-
-    - The type must not be a domain, with constraints or without.
-      Postgres rewrites the table for a domain with constraints, and the census reads only the type's kind (`typtype`) to refuse every domain.
-
-    - The type must not be the row type of a table, a view or another relation.
-      A pending `drop table` or `drop view` does not stop the catalog reads, and after it the same name can resolve to a type in a later schema of the `search_path`, which the census did not read.
-      That type can be a domain with a constraint, or a type whose cast from the default calls a volatile function.
-
-    - When the type is an array, its element type must not be a domain or the row type of a relation either.
-      The drop can change what the element type resolves to in the same way, and the census refuses an array of a domain as it refuses the domain.
-
-    A default, when the column has one, must be one of these four kinds:
-
-    - a constant (a number, a string, a bit string, a boolean or `null`), or an `array[…]` of constants that holds no other array.
-
-    - a cast of one of those to a type that the census admits by the rules above, such as `'x'::text` or `'x'::varchar(5)`.
-
-    - a SQL value function, such as `current_timestamp`, `current_date` or `current_user`.
-
-    - a call with no argument, written `f()` or `pg_catalog.f()`, of a `pg_catalog` function that is no aggregate, no window function and no set-returning function, and that the catalog marks stable or immutable, such as `now()` (`admittedCall`).
-      The census judges `pg_catalog.f()` by the function in `pg_catalog` alone, since Postgres searches only that schema for a qualified name.
-      It admits `f()` only when `pg_catalog` is the first schema of the census's `search_path` other than the temporary schema, and no function outside `pg_catalog` has the name, in any schema.
-      Postgres's call resolution also takes a function whose arguments all have defaults, and of two candidates in different schemas the one in the earlier schema of the `search_path` wins.
-      So `s1.now(a int default 0)` takes the call `now()` when `s1` comes before `pg_catalog`, and a pending `create function` can create such a function, which the census does not see.
-      With `pg_catalog` first, the function of `pg_catalog` wins over the function of every other schema, a function that a pending migration creates included.
-      Postgres never searches the temporary schema for a function.
-      The rule about the name also covers a runner whose `search_path` is not the census's, for every function that exists when the census runs.
-
-    The census admits no other default.
-    A volatile function (`gen_random_uuid()`, `clock_timestamp()`) makes Postgres rewrite the table to give each row a value of its own, and a function of another schema can read any table while Postgres holds ACCESS EXCLUSIVE.
-    The census does not admit an operator (`1 + 1`), a column reference, a subquery, or a cast of a cast or of a function either.
-    Postgres can put a cast of its own between the default and the column (`int8(int4)` puts `0` into a `bigint`), and a volatile cast function makes it rewrite the table.
-    So the census does not admit a column with a default when a cast to the column's type, to the default's cast type or to the element type of either calls a volatile function, which no cast of a stock PostgreSQL 18 does.
-    The census admits `not null` only beside an admitted default that is not a null constant, cast or not, since Postgres scans the table for nulls when the default gives the column no value.
-    A `pg_catalog` function that returns null at run time (`inet_client_addr()`) passes the census, and Postgres then fails on the first row and the migration rolls back: a failed deploy, not a long lock.
-    The census admits `references`, with its `deferrable` and `initially` clauses, only on a column with no `default` clause at all, not even `default null`, since Postgres checks the key against every row when the column has one.
-    The census admits no other column constraint and no explicit `null`: `check` scans the table, `unique` and `primary key` build an index over its rows, and an identity or a stored generated column rewrites it.
-
-  - `rename column` (`alter table … rename column`), of a table:
-    Postgres rewrites the column's `pg_attribute` row, and no row of the table holds a column's name.
-    The census admits no other rename, a table, an index or a constraint rename among them.
-    It reads every pending migration against the database as it stands before any of them applies, and it finds a table or an index by its name.
-    So when a later pending migration names a renamed table or index, the census finds nothing under the new name and reads neither its size nor its lock holders: the later migration escapes the census.
-    A constraint rename counts, because Postgres renames the index of a primary key, a unique constraint or an exclusion constraint with it.
-
-  - `create table`, without `inherits`, `partition of` or `as`:
-    the new table holds no row, so Postgres reads no existing row to create it with its columns, its constraints, its `like` clauses and its references to existing tables.
-    Postgres checks no foreign key of the new table, and it locks the table a key references without reading it.
-    `inherits` and `partition of` join the new table to an existing one, so the census does not admit them.
-    `create table … as`, `select … into` and `create materialized view` fill a table with the rows their query reads, and the census does not admit them either.
-
-  - `create index`, on a table that an earlier `create table` of the same migration creates without `if not exists`, named exactly as that `create table` names it, when that name resolves to no relation in the database the census reads:
-    the build reads the rows of that table, and the new table has none.
-    The name must resolve to no relation before the migration, so that it can resolve to nothing but the new table.
-    The census does not admit an index on any other table, nor one on the table of a `create table if not exists`, since the build reads the rows of a table that already exists.
-    `create index concurrently` has an exception of its own (below).
-
-  - `create view` and `create or replace view`:
-    Postgres writes the view's catalog rows and analyzes its query, which reads no row of the tables it names.
-    The query runs only when a session reads the view.
-
-  - `lock table`, in any mode:
-    it takes a lock and reads no row.
-    The lock lasts to the end of the migration, and the census must admit every other statement of the migration too, so the time the migration holds the lock does not grow with the table either.
-    The runner's `lock_timeout` bounds its wait, as it bounds the wait of every statement.
-
-  The census reads the catalog of the database it judges, in its read-only transaction, for an added column's type, for the cast and the function of its default, and for whether the table of a created index is new.
-  No other kind needs a catalog read to be admitted.
-  The census reads no catalog to admit a statement of the migrations below, so it admits none of their added columns, `text` included, and none of their created indexes:
-
-  - a migration that sets or resets any setting other than `lock_timeout` and `statement_timeout`, `set local` included, or runs `reset all`.
-    A setting can make the migration's names resolve to other objects than the census's names do, as `search_path`, `role` and `session_authorization` can, since the default `search_path` starts with `"$user"`.
-    A setting can also change how Postgres reads a migration's text, as `standard_conforming_strings` can.
-    The runner sets that setting and two others for each migration, and it gives `search_path`, `role` and `session_authorization` their `reset` values ("Database migrations" above), but the census cannot list every setting of either kind.
-    So the census lists the two settings that it knows to do neither: `lock_timeout` and `statement_timeout`, which bound how long a statement waits or runs.
-    The census compares the setting's name without regard to case, as Postgres does, so `set "Search_Path" = public` stops the reads and `set "Lock_Timeout" = '1s'` does not.
-
-  - every migration after a pending migration that sets or resets such a setting for the session, without `local`, or runs `reset all`.
-    Such a setting stays on the runner's connection after its migration's transaction ends, until the runner resets the connection's session before the connection goes back to its pool ("Database migrations" above).
-    So no later migration meets the setting.
-    The census still turns off the catalog reads of the later migrations, which only refuses more.
-    At the start of each migration the runner sets `lock_timeout`, the three text settings and the three settings that resolve names, and no other setting.
-    The census tells `lock_timeout` and `statement_timeout` from the other settings, because those two keep the reads on.
-    It tells none of the other six settings that the runner sets from the rest, which only refuses more.
-    A `set local` ends with its migration's transaction, so the later migrations still read the catalog.
-
-  - a migration that holds a statement that is not on the list below, and every migration after it.
-    The census reads the catalog as it stands before any pending migration applies.
-    So the catalog that a later migration meets is the catalog the census reads only while each earlier statement leaves type and function names as they are.
-    The list holds the statements that this repository's migrations write and that are known to leave these names as they are:
-
-    - `insert`, `update`, `delete` and `select`, with a `with` or without, but not `select … into`, which creates a table and fills it as `create table … as` does.
-
-    - `lock table`, `create trigger` and `create index`.
-
-    - `create table` and `create view`, with or without `or replace`, when `pg_catalog` holds no type of the same name.
-      The new row type can hide a type of the same name in a later schema of the `search_path`.
-      But no cast targets the new row type, and it is not a domain, so Postgres adds a column of that type in the catalog alone.
-      A `create table int4` stops the reads all the same: the census reads a later column of type `int4` as the `pg_catalog` type, and under a `search_path` that lists `pg_catalog` after the new table's schema, Postgres reads it as the new row type.
-
-    - `alter table` of a table, and `alter index` other than a rename, when no subcommand has `cascade`.
-      A `drop column … cascade` or a `drop constraint … cascade` can drop objects that the statement does not name.
-
-    - `rename column` of a table, which renames no type.
-
-    - `drop index`, `drop trigger`, `drop function`, `drop table` and `drop view`, with `restrict`, which is the default.
-      Without `cascade`, Postgres does not drop a function that a cast calls, or a table or a view whose row type a cast or a function names.
-
-    - `create function` and `create procedure` in `plpgsql` or `sql`, with or without `or replace`, when `pg_catalog` holds no function of the same name and no cast calls a function of that name.
-      The census matches the name in any schema.
-      The census admits a default that calls a `pg_catalog` function such as `now()`, and it reads that function in the catalog as the catalog is before the pending migrations.
-      A function of the same name that a pending migration creates in another schema can take the call.
-      A `create or replace function pg_catalog.now()` can make `now()` volatile, and on PostgreSQL 18.6 Postgres then rewrote the table for a later added column whose default calls `now()`.
-      A volatile cast function makes Postgres rewrite the table for an added column with a default.
-
-    - `set` and `reset` of `lock_timeout` and `statement_timeout`.
-      A `set` or `reset` of any other setting stops the reads as the two items above say, so a `set local` stops them for its own migration alone.
-
-    A statement on the list stops the reads all the same when it names a relation of `pg_catalog`, or a relation whose rules read one, or when it calls `set_config`.
-    The census reads the whole statement for these: a `from`, a `join` or a `with`, the table that an `insert`, `update`, `delete` or `merge` writes, the table of a `lock`, a `create index` or a `create trigger`, a `references`, a `like` or an `inherits`, an expression such as a column's default, and an SQL-standard function body.
-    The census counts a view over a `pg_catalog` relation, such as a view over `pg_proc` or a view of `information_schema`, and a table with a rule that reads one, as a relation of `pg_catalog`, through views over views to any depth.
-    A write to `pg_proc` or `pg_cast`, by a superuser or through such a view, can make a cast's function volatile or add a cast, and an update of `pg_settings` changes a setting.
-    The census reads the catalog as it was before the write, and it does not tell a read of such a relation from a write.
-    A statement that names such a relation also takes the exemption from every later migration (below).
-    A call of `set_config` changes a setting as a `set` does, `search_path` included.
-    A view's query or a rule that calls `set_config`, of a relation that the statement names, stops the reads too, through views over views to any depth.
-    A `select` of a view runs the view's query, and an `insert`, `update` or `delete` runs the rules of its table.
-    The census counts every rule of such a relation, whatever the statement does, which only refuses more.
-
-    Every other statement stops the reads, for its own migration and for every later one, and it also takes the exemption from every later migration (below).
-    A `do` block, a `call`, an `alter function`, an `alter role … set` and an `alter database … set` stop them.
-    So do `create table … as`, `select … into`, `create materialized view`, a drop with `cascade` and a function in another language.
-    So do `create event trigger` and `alter event trigger`.
-    So does every statement that creates, alters, renames or drops a type, a domain, a cast, a schema, an extension or a role.
-    A rename of a table, a view, a materialized view or a foreign table stops the reads for every later migration, because the relation's row type keeps the casts that target it under its new name.
-    After such a rename, a later migration's type name can resolve to that row type in an earlier schema of the `search_path`, through a cast that the census did not read.
-    `create table`, `create view`, `drop table` and `drop view` do not stop the reads, because they are on the list.
-    The census lists the statements that keep the reads on, and not the statements that stop them.
-    A statement that a list of the second kind misses admits a column that Postgres rewrites the table for.
-    A statement that this list misses only costs the later migrations their catalog reads and their exemption, which is a refusal.
-
-  - every migration after a pending migration that does not parse in the census's Postgres 17 grammar, since the census cannot see what such a migration changes.
-    A migration can parse on the PostgreSQL 18 server and not in the census (a `virtual` generated column).
-    Such a migration is not exempt itself either, and no later migration is exempt (below).
-
-  The census reads every statement that a pending migration's text shows, whoever may run it, a superuser included.
-  It also reads the query of every view and every rule of a relation that a statement names, for a relation of `pg_catalog` and for a call of `set_config`.
-  It does not read the body of a function, whether a statement, a view's query or a rule calls it, and it does not read a trigger's body.
-  Nor does it read the code of a column default, a check or a domain, which changes no later migration's names, and a later statement's only through a cast function ("Database migrations" above).
-  The limit is the rest of what stored code does, such as create a type or enable an event trigger.
-
-  A marked single non-unique `CREATE INDEX CONCURRENTLY IF NOT EXISTS` has a separate size exception: its scans do not hold off ordinary writes, not because the build is catalog-only.
-  The census still reports its table size, skips counting rows above the limit, and checks its holders and census as usual.
-  Neither exception applies while an enabled event trigger on `ddl_command_start`, `ddl_command_end` or `sql_drop`, which every drop fires, carries no command tags or tags naming `CREATE FUNCTION`, `CREATE PROCEDURE`, `CREATE TRIGGER`, `DROP FUNCTION`, `DROP TRIGGER`, `DROP INDEX`, `ALTER TABLE`, `CREATE INDEX`, `CREATE TABLE`, `CREATE VIEW` or `DROP TABLE`, since it runs code of its own, and the size refusal then names it.
-  A `rename column` fires its event triggers under the tag `ALTER TABLE`, and `lock table`, `set` and `reset` fire no event trigger.
-  A trigger whose tags name none of those commands counts for nothing.
-  The census reads those event triggers once for the whole database, so an enabled one that counts takes the exemption from every migration, a migration holding no drop included, which is the side that refuses rather than the side that applies.
-  A pending migration takes both exceptions from every later pending migration, and the size refusal names that migration and says why, when it holds a statement that can create or enable an event trigger that the census does not see, or when it does not parse:
-
-  - `create event trigger` and `alter event trigger`, whatever the trigger's tags.
-
-  - a statement that names a relation of `pg_catalog`, or a relation whose rules read one, as the list of statements that keep the catalog reads on counts them (above), whether the statement is on that list or not.
-    An `update pg_catalog.pg_event_trigger set evtenabled = 'O'` enables a disabled event trigger, as `alter event trigger … enable` does, and an `update` of a view over `pg_event_trigger` does the same.
-    For each relation name that a statement gives, the census reads every relation of that name in every schema, whatever schema the name gives and whatever the `search_path` is.
-    It makes this read in its own transaction, whether or not it reads the catalog for the migration.
-    A pending `set` of `search_path`, a `drop table`, a `drop view`, a rename or a `set schema` can change which relation the name finds, and the census reads the catalog before any of them applies.
-    So a statement that names a table counts when a view over a `pg_catalog` relation in another schema has the table's name, as the view `information_schema.columns` has the name `columns`.
-    A name that no relation has does not count, because the statement that creates the relation is judged itself.
-    A statement on the list that stops the reads only because it creates a function, a table or a view whose name `pg_catalog` holds, or because it calls `set_config` itself or through a view or a rule, takes no exception away.
-    A function that such a statement creates or replaces runs only when a statement calls it.
-
-  - every statement of a kind that is not on the list of statements that keep the catalog reads on, such as a `do` block, a `call`, a `create extension`, an `alter extension` or a `create table … as`.
-    A `do` block and a `call` run code that the census does not read.
-    The script of an extension can create an event trigger, as the scripts of pg_graphql and Citus do.
-    A `set` or a `reset` of any setting takes no exception away: a setting creates and enables no event trigger, and the census counts every event trigger that is not disabled.
-
-  - a migration that does not parse, since the census cannot see whether it creates an event trigger.
-
-  The report still prints the table's size beside the limit and says why the migration is exempt, and its lock holders refuse it as they refuse any other.
-  A trigger named only in a comment, a string literal or a function body exempts nothing, and one statement of any other kind beside it ends the exemption.
-
-  - A table above the limit is also admitted, table by table, for bounded writes (`boundedWrites` in `internal/pgmigrate/bounded_writes.go`), when every statement of the migration that touches it, as the census reads touches, is one of these, as Postgres's own parser reads it:
-
-    - an `insert` into the table of a `values` list of at most 1,000 rows (`pgmigrate.BoundedWriteRows`), each value a literal, with no `with`, `returning` or `overriding`, and with no `on conflict` or with `on conflict … do nothing`, under any conflict target or none.
-      A conflict target only names the index Postgres checks, and Postgres evaluates none of it on a row, so a target of index expressions with a predicate (`on conflict (from_kind, from_id, kind, md5(to_id), source_event, asserted) where to_kind = 'value' and source_event <> 0 do nothing`) counts as no target does.
-
-    - an `update` of the table, under its name or an alias, with no `with`, `from` or `returning`, that sets columns to literals and names at most 1,000 rows by its primary key, in a `where` clause of `pk = v`, `pk in (v, …)`, `(pk1, pk2) in ((v, v), …)` or `pk1 = v and pk2 = v`, which names each column of the key once and nothing else.
-      It sets no column of the primary key and no column a foreign key references, since a change of such a key checks the table that references it.
-      Each key value is a string constant or `null`, which takes the column's type, an integer constant for a `smallint`, `integer` or `bigint` column, or a cast to the column's own type: a comparison Postgres searches the key's index by, where `seq = 1.5` casts a `bigint` column to `numeric` and scans the table.
-
-  - A literal is what Postgres stores as an added column's default without a rewrite, and none of them reads a table: a constant (a negative number and `null` among them), an `array[…]` of constants, a cast of one of those to a type the census admits for a column (`'{"a":1}'::jsonb`), a SQL value function (`current_timestamp`), or a call of no argument of a stable or immutable `pg_catalog` function under the rules for a default (`now()`).
-    A cast and a call need the catalog reads, so a migration without them has only the others.
-    An operator, a subquery, a call with arguments (`jsonb_build_object(…)`), a function outside `pg_catalog` and a column reference are not literals, and neither is `default`, since the census does not read the default it stands for.
-    Such a write takes ROW EXCLUSIVE, which holds off no read and no write of another row, and reads and writes only the rows it names, so its time grows with its rows and not with the table:
-    on this pod's PostgreSQL 18.6, over `graph_tuples` at 3,000,000 rows and 1.2 GiB, an insert of 1,000 literal rows took 63 to 194 ms and an update of 1,000 rows by `seq` 170 to 344 ms, where 10,000 took 1.0 s and 2.9 s (`pgmigrate.BoundedWriteRows` holds the measurement).
-
-  - The table is held to more, since each of these makes a write of one row able to read the whole table:
-    no rule (`pg_rewrite`), no row-level security (`relrowsecurity`), and, for an `update` without `only`, no child table.
-    The census reads the table's keys, rules and triggers as they stand before any pending migration applies, so no earlier pending migration may touch the table with more than bounded writes, and neither the migration nor an earlier pending one may hold a statement whose effect the census cannot read, the ones that take the exceptions above from every later migration.
-    Nor may the migration hold a statement after which its names can resolve to another table, a `set` of any setting but `lock_timeout` and `statement_timeout` among them.
-    Three kinds of earlier pending migration do not count as touching the table with more than bounded writes, since none changes what the census judges those writes by:
-    a single non-unique `create index concurrently` of the table;
-    a migration exempt above as catalog-only that only adds columns to the table, each nullable with no default and no constraint (`alter table t add column c text`);
-    and a migration exempt above as catalog-only that names the table only as the table its foreign keys reference, each by columns of the table's primary key (`alter table other add constraint other_t foreign key (t_id) references t (id) not valid`).
-    An index adds no key, rule, row-level security, child table or trigger, a column with nothing on it is in no key and no foreign key references it, an update may not set a primary-key column anyway, and the triggers Postgres makes for a foreign key are internal ones, which the census leaves out of the table's triggers.
-    A column with a default still counts, since an insert that leaves the column out runs its default for each row, and so does a key to a column outside the primary key, since an update may set such a column.
-    The census reads the primary key in the catalog, so a migration that has no catalog reads still counts for every table its keys reference.
-    An enabled trigger of the table, and the default of a column an insert leaves out, run for each row written, and the census reads neither, as it reads no function's body.
-    A column default does not refuse, but an enabled trigger can read any table, so the admission is refused while the table has one that is not on the census's reviewed list (`reviewedTriggers`), whose entry says why its body is bounded; an admitted table's report prints the number of statements, the bound and the table's reviewed enabled triggers (`reviewed enabled triggers: …`), whether or not the writes run them.
-    The list holds `graph_nodes`' five triggers: `graph_nodes_block_schema_written` and `graph_nodes_block_schema_removed` (migration `20261109051232`), each running `block_schema_changed`, which reads no table and sends one `dispatch_block_schema` notification, one per transaction however many rows it writes, and `graph_nodes_question_revisions_inserted`, `graph_nodes_question_revisions_changed` and `graph_nodes_question_revisions_deleted` (migration `20261203165024`, running the function `20261203165018` creates), each running `graph_nodes_question_revisions` only for an `artifact`, `ask`, `comment` or `message` node inserted or deleted reserved for its author, changing its `visibility`, or changing its `made_by` while either side is reserved, which reads at most one row of the node's own thing for each side and bumps at most eight kept revisions, each bump reading and writing at most 17 rows and waiting on no lock.
-    An enabled event trigger does not take the admission away either, since an `insert` and an `update` fire none.
-    A migration that writes rows of such a table any other way is refused with what is not bounded (`…, and lock table is not one`, `…, and an insert of 1,001 rows, above the 1,000 a bounded write may hold, is not one`), and one that writes none of its rows and is not exempt above is refused on the size alone, but for a delete of `graph_tuples` (below);
-
-    - `graph_tuples` alone is admitted beside its three question-map triggers where the census proves that none runs for the migration's writes.
-      The triggers are `graph_tuples_question_revisions_inserted`, `graph_tuples_question_revisions_changed` and `graph_tuples_question_revisions_deleted` (migration `20261203165025`), which are not on the list.
-      Each trigger must be defined exactly as that migration creates it, as `pg_get_triggerdef` prints it in the census's transaction.
-      The columns `kind` and `to_kind` must compare by deterministic collations.
-      The report then names none of the three triggers.
-      Otherwise the refusal keeps the list's words, followed by why the census cannot prove it.
-      For example: `…, and the census cannot prove that none of them runs for the migration's writes of graph_tuples: statement 1 of the migration inserts into graph_tuples, and its row 1 is a copied_from tuple to an ask, which graph_tuples_question_revisions_inserted runs for`.
-
-    - The census reads no function's or trigger's body, so the proof reads every statement of the migration, and each must be one of these:
-      a bounded `insert` into `graph_tuples` that names `kind` and `to_kind` in its column list and gives each as a bare string constant in every row, none of them a `copied_from` tuple to an `ask`;
-      a bounded write, as above, of an ordinary table (`relkind` `r`) the database holds before the pending migrations apply: an `insert` of literal rows, or an `update` by its primary key;
-      or a `set` or `reset` of `lock_timeout` or `statement_timeout`.
-      Such an `update` sets no column of the table's primary key and no column a foreign key references, so it starts no `on update` action of a foreign key, which would write another table the census does not judge.
-      A bounded write names no relation but the table it writes, and it calls a function only in a literal, so an operator other than the key's `=` or `in`, a cast of a key column, a cast to a domain and a call of a function outside `pg_catalog` are refused, in its values and in its `where` clause.
-      A write of a view, of a partitioned or a foreign table, or of a table only a pending migration creates is refused, naming the relation.
-      Every other statement on the list of statements that keep the catalog reads on is refused, naming the statement by its place: an `update` of `graph_tuples`, a `create function`, `create table`, `create trigger` or `create view`, a `select`, a `drop` and an `alter table` among them.
-      The census refuses the others before the proof, since each takes every bounded-write admission of the migration away (above): a `call`, a `do` block, a `create rule` or `create policy`, an `alter domain`, an event trigger, a `prepare`, and a `set` or `reset` of any other setting.
-      That refusal names what the migration does, but no statement's place (`…, and the migration calls a procedure, and the census cannot read what such a statement changes of the table before the writes run`).
-      A delete of `graph_tuples` is refused as `…, and delete is not one`, not on the size alone: `graph_tuples_question_revisions_deleted` runs for a delete by the rows it meets, so no delete takes this route, however few rows it names.
-
-    - The proof reads each statement's parse tree for `graph_tuples`, in any schema and spelling, the names a `drop` gives included.
-      A statement that names it in a spelling the census's reader of touched tables does not read as the table, such as `public . graph_tuples` or `public."graph_tuples"`, is refused, naming the statement and its spelling.
-      That reader matches names by their text for every admission.
-
-    - No earlier pending migration may name `graph_tuples`, in any spelling, but in such an `insert`.
-      Nor may it name a relation that a statement of the migration names but in a bounded write of it, as the migration may write it.
-      Nor may it create or replace a view, function, procedure or trigger, or enable or disable a trigger or a rule.
-      The proof refuses each of these naming the earlier migration and its statement.
-      So a view over `graph_tuples` that the migration writes through, a rename of `kind` or `to_kind`, and a foreign key from the table `on update cascade` each refuse the migration.
-      So do a default, a check or a trigger that an earlier migration gives a relation that a statement of the migration names, and another table's foreign key `on update cascade` to it.
-      An earlier migration that holds a statement off the list of statements that keep the catalog reads on, a `create rule`, a `create policy`, an `alter domain`, an event trigger, an `alter` or a rename of a function or a view, a `call` and a `do` block among them, takes every bounded-write admission of the later migrations away, and that refusal names the earlier migration and what it does, but no statement's place.
-      Code the catalog already holds before the pending migrations apply is not read, as for every bounded-write admission: a trigger, rule, default or policy of an ordinary table the migration writes, and an operator that an unqualified `=` resolves to, a cast function or a type input function outside `pg_catalog`, which a bounded write's values and key can run.
-
-- a session holding a lock on a touched table whose transaction has been open at least a minute (`pgmigrate.CensusLongTransaction`):
-  the migration would give up on that lock during the rollout;
-
-- a session holding a lock on a touched table whose transaction's age the census cannot see.
-  `pg_stat_activity` shows another role's `xact_start` and `state` only to a superuser, a member of that role or a member of `pg_read_all_stats`, so without that grant every holder of another role (an operator's session, a dump) refuses, since the census cannot tell it is young, and the refusal names the grant;
-  granting the census's role `pg_read_all_stats` lets it read the age of a holder of another role, and then it judges such a holder as it judges one of its own role, and the refusal never names the grant for a holder of the census's own role.
-  A session with `track_activities` off shows its state as `disabled` and no `xact_start` to every role, so it refuses too, and the refusal says so.
-  Postgres never shows a WAL sender's `xact_start`, to any role, and a `replication=database` connection runs SQL, so it can hold a lock in a transaction of any age:
-  a holder that shows no `xact_start` and a state other than `idle` refuses, of the census's own role too, and the refusal names its state.
-  Only an `idle` holder with no `xact_start` passes:
-  `pg_stat_activity` read it between transactions, in the query that read its lock, so the transaction holding that lock began or ended within that query.
-  A session caught at a statement's start or end reads `active` with no `xact_start` and refuses too, spuriously and only at that instant, so the census taken again passes it;
-
-- an autovacuum worker holding a lock on a touched table, only when Postgres will not cancel it for the migration.
-  Postgres cancels an autovacuum that holds a lock another session waits for once that session has waited `deadlock_timeout`, so an autovacuum passes at any age, with the grant or without (to a role without it, autovacuum is the holder that runs as no role), except an anti-wraparound vacuum, which Postgres does not cancel, or one on a server whose `deadlock_timeout` is not shorter than the lock timeout that waits on that table:
-  for a transactional migration's first-locked tables (computed by the same function `pgmigrate.Exec` uses), the runner's `SHARE UPDATE EXCLUSIVE` first lock's bound (`pgmigrate.FirstLockTimeout`, two seconds), for a non-transactional migration, the five minutes its build and its drop wait under (`pgmigrate.IndexBuildLockTimeout`), and for tables the runner does not first-lock, the runner's five seconds or the migration's own `SET LOCAL lock_timeout`, each read in a savepoint of the census's (a value Postgres refuses there refuses the migration).
-  At the default one-second `deadlock_timeout`, a routine autovacuum on the first-locked tables of `0066` (`asks`, `comments`), `20261101182522_search_term_queue_triggers` (`asks`, `comments`, `issues`, `messages`, `document_search`) or `20261124011834_search_coverage_counts` (the seven tables it counts) is cancelled during the two-second first lock and does not refuse the deploy, nor does one on a non-transactional migration's table, which Postgres cancels within the build's five minutes, while an anti-wraparound autovacuum, a routine autovacuum on a table not first-locked, or a server with `deadlock_timeout` at or above two seconds refuses.
-  Postgres marks a vacuum anti-wraparound when it launches it, in its activity, which only a role with `pg_read_all_stats` can read, and which Postgres records only with `track_activities` on;
-  where the census cannot read it, it refuses every vacuum of a table past its freeze age (`age(relfrozenxid)` or the multixact age at its `autovacuum_freeze_max_age`), one launched before the table passed it included;
-
-- a touched table the census cannot read within five seconds (`pgmigrate.LockTimeout`), because another session holds a lock every read waits behind, or within the statement timeout (a minute, `pgmigrate.CensusStatementTimeout`), naming the holders;
-
-- a census that fails or answers anything but one integer in one row;
-
-- a database that records no version yet holds tables, on its first migration: the runner would apply every migration from `0001` over them.
-
-Every refusal a lock holder causes (an old transaction, one whose age the census cannot see, an autovacuum Postgres will not cancel, a table it could not read) carries each such holder's diagnosis, read when the census refused, since the holder has usually gone by the time anyone looks:
+### Migration guardrails
+
+Dispatch has no pre-deploy migration census.
+`envoy-dispatch census` with no flag exits 2, reads no database, and says that the pre-deploy migration census was removed and that `--store` is the graph store census ("The node and tuple store census" below).
+No command, flag or Job takes its place.
+`pgmigrate.Load` refuses a set that holds a `<version>_<name>.census.sql` file, naming the file and saying that the census was removed, so a branch that still adds one fails its store tests and every boot until it deletes the file.
+
+The standard guardrails hold each migration instead:
+
+- CI lints each `<version>_<name>.up.sql` file a pull request adds under a `migrations` directory of `packages/envoy`, outside `testdata`, with Squawk, a maintained PostgreSQL migration linter.
+  A finding fails the pull request.
+  CI lints no `.down.sql` file, which an operator runs by hand, and no migration the base already holds.
+  `.github/scripts/squawk-migrations.sh` selects those files against the same base as the edited-migrations check.
+  It lints a file whose first line is `-- pgmigrate:non-transactional` outside a transaction, and every other file inside one.
+  `.squawk.toml` holds Squawk's configuration and names each rule it turns off with the reason.
+  A migration that needs a reviewed exception says so beside its statement with Squawk's `-- squawk-ignore <rule>` comment.
+
+- The runner applies each transactional migration under its `lock_timeout` (`pgmigrate.LockTimeout`, five seconds, and the first lock's two seconds, `pgmigrate.FirstLockTimeout`) and tries it again after a lock timeout while the run's three-minute retry budget (`pgmigrate.LockTimeoutRetryBudget`) holds the next pause ("Database migrations" above).
+  A concurrent index build or drop waits under `pgmigrate.IndexBuildLockTimeout`, five minutes, and is tried again the same way.
+
+- The runner applies each transactional migration under a transaction-local `statement_timeout` of 5 minutes too (`pgmigrate.MigrationStatementTimeout`).
+  Postgres cancels a statement that exceeds this bound, so a slow scan or rewrite fails the boot: the runner reads that cancellation as a statement timeout, not as a lock timeout, and does not try the migration again.
+  A migration that needs longer says so in its own text with `SET LOCAL statement_timeout`, where the lint and the review see it.
+  The runner sets no statement timeout for a concurrent index build or drop.
+
+A release that must repair rows it already holds does so in code: an idempotent pass at boot, and on the path that reads the rows, so a task of the earlier release still running during the roll cannot undo it.
+The restoration of decided asks' wordings (`docs.Service.RestoreDecidedWordings`, Database migrations above) is one.
+The repair of closed and reopened issues' asks (`api.RepairIssueAsks`, Database migrations above) is the exception:
+it repairs at boot and then every 10 minutes (`api.IssueAskRepairInterval`), never on a read, because those rows are read by every issue, ask, Inbox and count route, and a read that repaired them would put a close's document writes on all of them.
+During a roll a close or reopen by a process of the earlier release stays unconverged for at most one interval and one pass, and the Inbox, `GET /api/v1/asks/open` and the counts keep leaving out the open asks of a closed issue to cover that window.
+
+A migration that gives up on a lock names each session it was queued behind with that session's diagnosis, read when the migration gave up, since the holder has usually gone by the time anyone looks:
 its state, transaction start, `backend_xid`, wait event and query from `pg_stat_activity`, and every lock it holds or waits for from `pg_locks`.
-Its query is printed with every literal, number and comment replaced (read with `standard_conforming_strings` on), so the values a query carries in those do not reach the report;
-what Postgres hides from the census's role prints as `not visible`.
-A diagnosis that cannot be read says so with its SQLSTATE, and the refusal stands as it is.
+Its query is printed with every literal, number and comment replaced (read with `standard_conforming_strings` on), so the values a query carries in those do not reach the log;
+what Postgres hides from the runner's role prints as `not visible`.
+A diagnosis that cannot be read says so with its SQLSTATE.
 To read the same by hand for a session `<pid>`:
 
 ```sql
@@ -6204,54 +5845,13 @@ where a.pid = <pid>
 order by l.granted desc, l.locktype, l.relation::regclass::text, l.mode;
 ```
 
-So a migration that changes values readers already had, whose census counts the rows it rewrites, cannot pass the census wherever such a row exists, and a release that must repair existing rows does so in code instead:
-an idempotent pass at boot, and on the path that reads the rows, so a task of the earlier release still running during the roll cannot undo it.
-The restoration of decided asks' wordings (`docs.Service.RestoreDecidedWordings`, Database migrations above) is one.
-The repair of closed and reopened issues' asks (`api.RepairIssueAsks`, Database migrations above) is the exception:
-it repairs at boot and then every 10 minutes (`api.IssueAskRepairInterval`), never on a read, because those rows are read by every issue, ask, Inbox and count route, and a read that repaired them would put a close's document writes on all of them.
-During a roll a close or reopen by a process of the earlier release stays unconverged for at most one interval and one pass, and the Inbox, `GET /api/v1/asks/open` and the counts keep leaving out the open asks of a closed issue to cover that window.
-
-A migration declares its census in `<version>_<name>.census.sql` beside it:
-one `select` (or `with … select`) answering one integer, how many existing rows the migration would refuse (a validating constraint's violators) or rewrite.
-Every migration from `censusRequiredFrom` (`internal/dispatch/store/store_test.go`, 56) on declares one, which from now on is every migration added:
-a timestamped version is above every number.
-one that cannot refuse or rewrite a row says so with `select 0` and a comment (`0054_message_delivery_acceptance.census.sql`;
-`0053_asks_approval_kind_check.census.sql`, the check's own predicate negated, is the other shape).
-A census is written against the schema just before its migration, and the store's tests run every shipped census at exactly that schema and require it to answer (`TestEveryShippedCensusAnswersAtTheSchemaBeforeItsMigration`).
-A deployment takes every census before any migration of its release applies, so a census names only what exists before its release.
-One that names a table or column the database does not have refuses, even behind an earlier pending migration that may be what creates it:
-the census cannot tell that from a typo without applying that migration, which takes the very locks it measures.
-A release whose census reads what an earlier migration of the same release creates, renames or gives a new type therefore refuses every deploy, until a release carrying the earlier migration without the later one deploys first.
-The store's tests find such a pair before it ships (`TestEveryShippedCensusNamesTheNewMigrationsItReads`, `pgmigratetest.CheckCensusNamesTheMigrationsItReads`):
-a census that reads a table, column, function or type a migration from `censusRequiredFrom` on creates, renames or, for a column, gives a new type names that migration in a comment saying it ships in an earlier release.
-A rename or a new type keeps the catalog row, so the check compares every object's name, and every column's type, before and after each migration.
-Where releases split is not in the repository, so the comment is the author's word;
-when both would ship together, split the release, or write the census without what the earlier one makes, which for a new table or column holds no row at deploy (`select 0` with a comment).
-The runner never runs a census.
-Exit 0 passes, 1 refuses (every reason is in the report), 2 the census could not be taken (no `DATABASE_URL`, no connection, a `search_path` naming no schema that exists, where `current_schema()` is null and the runner can create nothing, a migration set `pgmigrate.Load` refuses).
-
-**A census is production-executed code, reviewed like the migration beside it.**
-It runs as the service's own database role.
-The read-only transaction stops every write, and the census's statement is sent through the extended protocol whatever the connection string asks for, so it cannot carry a second statement (a `commit` of its own, then a write).
-Read-only does not stop `pg_terminate_backend` (which, as that role, ends the service's own sessions), `pg_cancel_backend`, advisory locks (`pg_try_advisory_*` included) or `pg_sleep`, nor a function that runs a query given as text (`query_to_xml` and its kin, `ts_stat`, `ts_rewrite`):
-`pgmigrate.Load` refuses a census naming any of them, bare or quoted and in any case, anywhere outside its comments and string literals, and refuses a Unicode escape (`U&"…"`, `U&'…'`) outright, since one can spell any name and no census needs it.
-`Load` finds the comments and literals as Postgres 18's lexer does (nested comments, `E'…'` escapes, continued and dollar-quoted literals), and the census runs with `standard_conforming_strings` on, `backslash_quote` at `safe_encoding` and `client_encoding` at `UTF8`, the settings the runner applies each migration with, so Postgres reads its literals the same way.
-Review is the control past that, since any non-zero integer a census answers is printed.
-
-**What the report prints:** counts, sizes (in KiB, MiB and GiB, or in bytes where a size above the limit would round to the limit's figure), versions, file names, the names of the enabled triggers of a table admitted for bounded writes, and session metadata (pid, role, application name, state, transaction age as Postgres measured it, to the microsecond, the figure the minute's bound is compared with;
-never query text, "not visible" for a field Postgres hides, and "autovacuum worker" for one).
-For a census that fails, its file name and the SQLSTATE;
-Postgres's own message only when the error points into the census's own text (a position, which a parse or analysis error carries), since then it quotes that text and its identifiers.
-An error raised while the census runs carries none, and its message is never printed:
-a data exception's quotes the row value that failed to cast, and a `reg*` cast's (`regclass`, `regtype`, `regproc`) quotes the row's text under a class-42 SQLSTATE;
-the advice about an earlier migration creating a missing name is given only for a name the census's own text spells.
-The census writes nothing.
 An argument `envoy-dispatch` does not know is refused with exit 2, never served, so an image that predates a subcommand cannot boot and migrate when a deployment asks it for one.
 
 ### The node and tuple store census
 
-`envoy-dispatch census --store` is the other census: the node and tuple store (`store/migrations/20261109013400_graph_store.up.sql`) held against the tables that project it (`20261109022248_graph_projections.up.sql`), rather than the pending migrations held against the database.
-It reads `DATABASE_URL` like every other subcommand, migrates nothing, writes nothing, and keeps the same exit convention: 0 when nothing refuses, 1 when the report refuses, 2 when the census could not be taken.
+`envoy-dispatch census --store` is the graph store census: the node and tuple store (`store/migrations/20261109013400_graph_store.up.sql`) held against the tables that project it (`20261109022248_graph_projections.up.sql`).
+It reads `DATABASE_URL` like every other subcommand, migrates nothing and writes nothing.
+It exits 0 when nothing refuses, 1 when the report refuses, and 2 when the census could not be taken.
 It is one `repeatable read, read only` transaction on a connection of its own, so everything it reports is one snapshot.
 It records the read sequence that snapshot saw, the highest `graph_tuples.seq` it holds, or 0 for a store that holds no tuple, as R29 of the parent change has a query, a census and an approval each record the read sequence they read.
 It reads that sequence inside its own transaction, so the sequence names the commit every count it prints answers, and not the end of the log when the census finishes.
@@ -6363,7 +5963,7 @@ A database that is not a store of this build holds no kind to read: where `graph
 Two writes can state one fact twice by design and nothing reads wrong for it — a tuple at the `source_event` sentinel is outside both repeat keys, and the backfill writes every fact it cannot date from a row's own event at that sentinel — so the census counts nodes and projection rows, and of a kind held triple by triple each relation the store states now once, never tuple rows.
 
 `envoy-dispatch census --store --sizing` adds the growth pass after that census, each line a driver can look for by its leading fields:
-the write rate by kind over the last 28 days of `events`; the row count and total relation size of every table this branch's migrations touch; the tuples and nodes one write of each kind states, with how many such writes the window holds or, for a kind no table holds yet, is assumed to hold; the rows a day that puts in `graph_tuples` and in `graph_nodes`; the bytes a row each is measured at; and where each reaches in a year against `pgmigrate.CensusTableLimit`.
+the write rate by kind over the last 28 days of `events`; the row count and total relation size of every table this branch's migrations touch; the tuples and nodes one write of each kind states, with how many such writes the window holds or, for a kind no table holds yet, is assumed to hold; the rows a day that puts in `graph_tuples` and in `graph_nodes`; the bytes a row each is measured at; and where each reaches in a year.
 The kinds are a term for each kind R20 gives the five children of the parent change, each printed on a `census: sizing tuples-a-write ` line and a `census: sizing share ` line that names the child that moves it (`moved_by=`, one of the five names below), its writes inside the window and its share of the tuples a day.
 Where a write states facts beyond its node, each such fact is a term of its own, counted over the writes that state it:
 
@@ -6386,11 +5986,7 @@ It last prints the block-index reconciliation's backlog on two `census: sizing b
 `owed_documents=` is how many documents are owed a block index (`document_block_versions.version` null, or this build's mark `store_owed_at` set, by the backfill or by the block-index tick's marking of the documents the events after its build's cursor name, of a marking rule a build of this binary's rule lists, as the tick's own count reads it), and `oldest_owed_at=` is when the oldest of those debts was incurred, with `oldest_owed_age_seconds=` beside it and `against=` naming the time that age is measured to.
 No column dates a null version, so a debt is dated by the write that owed it — the `created_at` of the latest markdown version the document holds, or the document's own `created_at` where it holds no version — and a document holding the backfill's mark is dated the same way, and the line says so under `dated_by=`.
 The age is measured against the newest write the database recorded (the `created_at` of its highest `events` id) and not against `now()`, so two runs print one age; a database that recorded no event prints `none` and an age of zero.
-The growth pass refuses nothing on size.
-Once the store is backfilled `graph_tuples` stays past the limit, so a pass that refused on size would refuse every run;
-the gate is the migration census's bounded-write rule instead, under which a pending migration writes rows of a table above the limit only as an insert of at most 1,000 literal rows or an update of at most 1,000 rows by their primary key (`pgmigrate.BoundedWriteRows`, "Pre-deploy census" above).
-Beside each table at or above the limit now, and each store table that projection puts past the limit inside a year, the pass names that rule on a line of its own, with the table's verdict now (`absent` for a table the database does not hold) and its year's (`unprojected` for a table other than the two store tables):
-`census: sizing bounded-writes table=graph_tuples now=inside year=past: a pending migration that writes rows of graph_tuples may write them only with bounded writes once it is above the limit (pgmigrate's census: an insert of at most 1,000 literal rows, or an update of at most 1,000 rows by their primary key)`.
+The pass refuses nothing on size: it prints the sizes and the year's projection, and a driver that watches them decides.
 So `--store --sizing` exits 1 only where the store census itself refuses and 2 where it could not make a read, and the pass's last line is always `census: sizing ok`.
 A backlog refuses nothing either: how large a backlog is too large depends on the write rate the lines above it carry, and the driver that watches it decides.
 Every figure comes from a count or from a timestamp the database already holds, so two runs over one unchanged database print the same output.
@@ -6516,7 +6112,7 @@ A full page moves the cursor to the last event it read and brings the next tick 
 The mark is the backfill's own, set in one statement that takes the documents' `document_block_versions` rows in ascending `artifact_id` order and no owner row.
 The tick's transaction takes its cursor row first, then those rows, and only then the comments' nodes, tuples and rows, since every writer under the revision fence takes a document's `document_block_versions` row before any node it writes; the marks, the comments and the cursor's move commit together.
 The tick's `dispatch: block index` line carries `events=`, the events it read, `marked=`, the documents it marked, `comments=`, the comments it gave their nodes, and `another_build=`, whether a live process of the registry (`server_processes`) registered a commit other than this process's own (`main.buildCommit`, which `docs.Deps.BuildCommit` carries), which decides nothing of what the tick marks (`TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore`) and decides whether it owes the object pass (below).
-The migration's census answers `0`: the two tables are new and hold no row at deploy.
+The migration's two tables are new and hold no row at deploy.
 
 That release also writes an issue, a document, an ask and a message with no node, a file it uploads to an agent's conversation appends no event at all, and its removal of a document states nothing, so the node this build wrote for it stands behind no row.
 So the tick records in its cursor's row that its build owes the object pass (`block_index_event_cursors.object_nodes_owed_at`, in the statement that moves the cursor) and then runs it, on four kinds of tick.
@@ -6549,7 +6145,7 @@ The column is `not null default 1`: the release before this one and the trigger 
 A pass of rule r lists a document whose mark is of rule r or lower, and one marked by a higher rule only where its `store_version` is null or below its `version`, which is work of its own there; it wins the fence at the version the row stands at only where a mark stands and the same holds; and it clears the mark only where the mark's rule is r or lower, decided in the fence's own statement against the row as it then stands (`TestALowerRulesDrainLeavesAHigherRulesMark`, `TestAHigherRulesPassListsAndClearsALowerRulesMark`, `TestAHigherRulesMarkWrittenDuringALowerRulesPassSurvivesItsStand`).
 So a build of rule 1 that drains a document a build of rule 2 marked, during a roll or after a rollback, states the version and leaves the mark for the build of rule 2.
 The tick's `owed_documents` and the sizing's backlog count only the documents the build lists (`TestABuildsBacklogCountsOnlyTheDocumentsItLists`).
-Migration `20261120122600`'s census answers `0`: each column's constant default is kept in the catalog and rewrites no row, and every row that stands reads rule 1.
+Migration `20261120122600`'s column defaults are constants kept in the catalog, so it rewrites no row, and every row that stands reads rule 1.
 
 A row the release before this one deleted is nothing the run reads.
 That release, indexing a version of a document the store has stated, deletes the `document_blocks` row of each block the version drops and the `block_refs` row of each link a block stops holding, and it states no node `gone` and retracts no tuple.
@@ -6594,36 +6190,30 @@ A line naming a check of another project, a check of a retired document, or a ch
 Migration `20261113230000` is the first type change after `20261109051232` seeded the types: it adds `check`'s `ci_check` attribute node and moves every block type to version 4, the version `pmdoc/schema/blocks.json` declared at the time.
 Migration `20261115130000` gives each type and attribute node the element versions of the manifest, `since` and `creatable_since`, which reach a store only as a migration.
 Migration `20261123080000` adds `plan_task`'s `steps` attribute node and moves every block type to version 5, the version `pmdoc/schema/blocks.json` declared at the time.
-It is the first type change written after the store's backfill (`backfill-graph-store`), which the releases from legion-envoy v34.11.0 on may have run over `graph_nodes` and `graph_tuples`, so it writes both tables by bounded writes alone (`boundedWrites`, Pre-deploy census, above): literal rows, and each block type's supertag node by its primary key, to the whole attributes the earlier type migrations left with the version moved (`TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema`).
+It is the first type change written after the store's backfill (`backfill-graph-store`), which the releases from legion-envoy v34.11.0 on may have run over `graph_nodes` and `graph_tuples`.
+It writes both tables with literal rows, and each block type's supertag node by its primary key, to the whole attributes the earlier type migrations left with the version moved, and leaves every node and tuple the backfill wrote as it was (`TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema`).
 Migration `20261125125701` adds `check`'s `subject` and `program` attribute nodes.
-It sorts below `20261125125703_btree_gin` on purpose: a pending `create extension` takes the census's size exemptions from every later pending migration, and this migration needs them.
 Each is read from version 6 and created from version 7.
 It moves every block type to version 6, the version `pmdoc/schema/blocks.json` declared at the time.
-Like `20261123080000`, it uses bounded writes alone.
+Like `20261123080000`, it writes literal rows and updates by primary key alone.
 Migration `20261127114415` adds `plan_task`'s `parent` attribute node, read from version 7 and created from version 8, and moves every block type to version 7 in the same shape.
-It sorts above `20261125125703_btree_gin`, so it needs a store where `btree_gin` is applied already: its release follows the release that first holds `btree_gin`, as that migration's release note requires of every later migration, and `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes the census of each type migration with the migrations through `btree_gin` applied first.
 Migration `20261128205540` adds `plan_task`'s `owner` attribute node, read from version 8 and created from version 9, and moves every block type to version 8.
-It requires `btree_gin` to be applied first, as `20261127114415` does.
 Migration `20261129030553` requires `20261128205540` to be applied first.
 It adds `plan_task`'s `merges` attribute node, read from version 11 and created from version 12, and moves every block type to version 11.
 This makes `owner` creatable without changing its node.
 Migration `20261129151022` requires `20261129030553` to be applied first.
-It also sorts above `20261129073743_pull_request_window_facts`, whose `create sequence` is off the census's keep-on list ([Pre-deploy census](#pre-deploy-census)) and takes the census's size exemptions from every later pending migration, so it needs a store where `20261129073743` is applied already: its release follows `legion-envoy-v35.69.0`, and `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes its census with the migrations through `20261129073743` applied first.
 It makes `decision` and `reading` block types and adds their attribute nodes and `ask`'s `shaped`, each read from version 12 and created from version 13, marks `ask`'s `invalid` `markdown: false`, and moves every block type to version 12 in the same bounded shape.
 The attribute nodes of `plan_task`'s `parent`, `owner` and `merges` stay as `20261127114415`, `20261128205540` and `20261129030553` wrote them, so this makes `merges` creatable without changing its node.
 Migration `20261201075933` requires `20261129151022` to be applied first.
 It adds the typed block `plan_role`, after `reading`, with its `type` and `model` attribute nodes, read from version 13 and created from version 14, and moves every block type from 12 to 13, writing on each type node the attributes `20261129151022` left on it but the version.
 It moves `creatable_since` from 13 to 14 on `decision` and `reading` and on the attribute nodes of `decision`'s eight attributes and `ask`'s `shaped`, which `20261129151022` wrote, and leaves their `since` at 12, so a build at version 13 creates none of them: a raise of the version by a change that is not an element's writer sets that element's `creatable_since` to the new version plus one.
-It also requires `20261129073743_pull_request_window_facts` to be applied first: that migration's `create sequence` takes the census's size exemptions from every later pending migration, as `btree_gin`'s `create extension` does, so its release, `legion-envoy-v35.69.0`, is applied before this one, and `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes this migration's census with the migrations through `20261129073743` applied first.
-`TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema` runs it, `20261201081635` and `20261201193844` over a backfilled store of the release before (`releaseBeforePlanRole` in `supertag_nodes_test.go`), where the three are the pending type migrations: the census at a one-byte table limit must judge all three and admit each for bounded writes, and the store they leave must build the file's schema.
+`TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema` runs it, `20261201081635` and `20261201193844` over a backfilled store of the release before (`releaseBeforePlanRole` in `supertag_nodes_test.go`), where the three are the pending type migrations, and the store they leave must build the file's schema.
 Migration `20261201081635` requires `20261201075933` to be applied first, for the order of the versions: it moves every block type from 13 to 14, writing on each type node the attributes `20261201075933` left on it but the version.
 It adds `check`'s `ci_repo` attribute node, a string read from version 14 and created from version 15, and moves all eight block types, `plan_role` among them, to version 14 in the same bounded shape.
 It moves `creatable_since` from 14 to 15 on `decision`, `reading` and `plan_role` and on the attribute nodes of `decision`'s eight attributes and `ask`'s `shaped`, and leaves their `since` as it was, so a build at version 14 creates none of them, by the same rule: this change writes none of them.
-It requires `20261129073743` to be applied first, as `20261201075933` does, so its release follows `legion-envoy-v35.69.0` too.
 Migration `20261201193844` requires `20261201081635` to be applied first, for the order of the versions: it moves every block type from 14 to 15, the version `pmdoc/schema/blocks.json` declares, writing on each type node the attributes `20261201081635` left on it but the values it moves, in the same bounded shape.
 It leaves the `creatable_since` of `decision`, `reading`, `decision`'s eight attributes and `ask`'s `shaped` at the 15 that `20261201081635` set, so from this release a build creates them: this release writes them.
 It moves `creatable_since` from 15 to 16 on `plan_role` and on `check`'s `ci_repo` attribute node, by the same rule: this release writes neither, so a build at version 15 creates none of them.
-Its release follows `legion-envoy-v35.69.0` for the same reason as `20261201075933`'s.
 
 ### The view over the store
 
@@ -6875,8 +6465,7 @@ Summarizing indexes, such as BRIN, are excluded from this rule.
 A HOT update adds no GIN entries.
 
 The migration changes no TOAST or index settings.
-Its census returns `0` because the migration rewrites and refuses no row.
-The usual [pre-deploy census size limit](#pre-deploy-census) still applies.
+The migration rewrites and refuses no row.
 
 **A search at a past time reads the keyword table.**
 `search_text_versions` (migration `20261120021308`, Database migrations above) holds one row for each version of the text that keyword search reads.
@@ -8957,9 +8546,9 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/merge-window/repos/{owner}/{name}/tail` (GET; cookie, trusted header, or bearer)
 
-  The one removal of a queue's tail (Merge window, above) that `envoy-dispatch merge-window-tail` prints, for a repository the merge window serves in the process that answers, `{owner}/{name}` read in lower case, at its cap there, from one read in one read-only transaction:
+  The one removal of a queue's tail (Merge window, above) that `envoy-dispatch merge-window-tail` prints, for a repository the merge window serves in the process that answers, `{owner}/{name}` read in lower case, at its effective cap there, from one read in one read-only transaction:
   `{repo, queue_read_at, github_read_at, made_at, queue_entries, queue_cap, refused, building, remove}`, each entry of `building` (front first) and of `remove` (tail first, the order to dequeue them in) `{place, number, head, group, state, against_held}`.
-  `queue_read_at` and `github_read_at` are `null` where no read is recorded, `queue_cap` is 0 where the repository has no cap, and `number` is 0 for an entry GitHub names no pull request for.
+  `queue_read_at` and `github_read_at` are `null` where no read is recorded, `queue_cap` is the effective cap, 0 where no cap is configured or the recorded base-branch required checks do not include the exact name `merge-window`, and `number` is 0 for an entry GitHub names no pull request for.
   A plan that lists nothing is `200`, with `refused` saying why and `[]` for both lists; a repository the window does not serve there is `404 NOT_FOUND`, naming it.
   It writes nothing, and any authenticated caller may read it, a read-only token included.
 
@@ -9169,7 +8758,7 @@ Each item below names a path with its method and identity, then its purpose.
   It returns a nonempty keyword page with `degraded: "meaning_timeout"`.
   Otherwise a statement timeout returns `503 SEARCH_TIMEOUT`, which the web app and CLI do not retry automatically.
   The web app does not automatically repeat a search after it returns marked keyword hits because of a meaning timeout.
-  A fifth concurrent meaning search returns `503 SEARCH_BUSY` with `Retry-After: 1`; the web app and CLI honor that header.
+  A fifth concurrent meaning search returns `503 SEARCH_BUSY` with `Retry-After: 1`; the web app honors that header, and the CLI sends the search once and tells the agent to continue without it.
   Keyword-only searches use no slot, and related-item checks can use only three of the four slots.
   This route declares `q`, `project`, `limit` and `offset` alone.
   `number_project`, `status`, `author`, `updated_since`, `keywords_only` and `kind` are declared on `GET /api/v1/search/results` below, and a client sends a search carrying one of them there.
