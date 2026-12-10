@@ -17,9 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// update has each test of this package that holds what it computes to a committed fixture write
-// that fixture from what it computed instead. Two tests read it, and the command that writes each
-// fixture names its test with -run, so it writes that fixture alone:
+// update has the recipient-count and wake-envelope fixture tests write what they computed rather
+// than compare it. Their commands name the test with -run, so each writes its own fixture:
 // TestRecipientCountsEqualMainsOverOneThousandPublishes writes testdata/recipient-counts-at-main.json,
 // run at the baseline commit testdata/README.md names with the files it names copied in, since the
 // file holds main's counts; TestTheProjectWakeFixtureIsTheListenersEnvelope writes
