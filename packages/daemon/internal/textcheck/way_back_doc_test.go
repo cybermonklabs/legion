@@ -1,15 +1,5 @@
 package textcheck
 
-// internal/daemon/upgrade_phase_entry_way_back_test.go reads no text outside its own package
-// any more and has no row: upgrade_way_back_extract.txt and
-// upgrade_architect_entry_way_back_extract.txt stand in its own directory, and this row is what
-// holds those copies to the guide, in the text-check job (dispatch://INFRA-1413).
-//ci:reads docs/kubernetes.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads it under ../../../.. for wayBackBlockOfTheGuide
-//ci:reads docs/rollbacks/*.md `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages` reads them under ../../../.. (shippedText) for wayBackBlockOfTheGuide
-//ci:reads docs/rollbacks/sections/*.md `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages` reads section-only pages for wayBackBlockOfTheGuide
-//ci:reads packages/daemon/internal/daemon/upgrade_way_back_extract.txt `packages/daemon/internal/textcheck/waiting_line_texts_test.go#readExtract` reads it as ../daemon/upgrade_way_back_extract.txt for assertTheExtractIsTheGuidesBlock, the committed copy it holds the guide's block to (quotedBody)
-//ci:reads packages/daemon/internal/daemon/upgrade_architect_entry_way_back_extract.txt `packages/daemon/internal/textcheck/waiting_line_texts_test.go#readExtract` reads it as ../daemon/upgrade_architect_entry_way_back_extract.txt for assertTheExtractIsTheGuidesBlock, the committed copy it holds the guide's contract 146 block to (quotedBody)
-
 import (
 	"errors"
 	"fmt"
@@ -27,14 +17,11 @@ import (
 // The way back of store migration 20261111225552 stands in the migration's header, which ships
 // it with the migration, and in a fenced block of docs/kubernetes.md, which is where an operator
 // reads it at a rollback; internal/daemon's
-// TestTheUpgradesWayBackBlockIsOneTextInTheHeaderAndTheGuide holds the two to one text. That
-// comparison is in two halves, because a test that reads the guide puts the guide in its job's
-// filter — a declared read applies to every compiled source file of a run — and a
-// documentation-only edit would then start the whole daemon Go lane. The product half compares
-// the migration's header with internal/daemon/upgrade_way_back_extract.txt, a copy of the guide's
-// block committed beside it; this half holds that copy to the block the guide carries, byte for
-// byte. Neither half alone is the guarantee: together they are the one the single test used to
-// give.
+// TestTheUpgradesWayBackBlockIsOneTextInTheHeaderAndTheGuide holds the two to one text. The product
+// half compares the migration's header with internal/daemon/upgrade_way_back_extract.txt, a copy
+// of the guide's block committed beside it; this half holds that copy to the block the guide
+// carries, byte for byte. Neither half alone is the guarantee: together they hold the header's
+// block and the guide's to one text.
 //
 // The way back of contract 146 stands the same way, in the headers of its four migrations and in
 // a fenced block of the guide of its own, and is held the same way: internal/daemon's
@@ -59,9 +46,9 @@ const (
 	rollbackSectionsDir = rollbackDir + "/sections"
 	// wayBackMark is the line that deletes the migration's version row, which no other rollback's
 	// block carries. The version is internal/daemon's phaseEntryMigration, written out because
-	// importing internal/daemon would put the daemon, and every file that package's own tests
-	// read, back in this job's filter, which is what splitting the check took out; the one product
-	// package this file imports, internal/store/migrations, imports no other package of the daemon.
+	// importing internal/daemon would make textcheck_test build the daemon and every package it
+	// imports; the one product package this file imports, internal/store/migrations, imports no
+	// other package of the daemon.
 	// A version that moved cannot pass silently either way: the header, the guide and the extract
 	// all carry it, so a guide whose block names another version holds no fence this mark finds,
 	// which fails loudly.

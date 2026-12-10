@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "artifact": {
+      "$ref": "#/components/schemas/Artifact"
+    },
+    "version": {
+      "$ref": "#/components/schemas/Version"
+    }
+  },
+  "required": [
+    "artifact",
+    "version"
+  ],
+  "type": "object"
+}
