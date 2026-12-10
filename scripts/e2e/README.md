@@ -159,6 +159,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [envoy-session-delivery.sh](docs/envoy-session-delivery.md)
 
+## [relay-too-large-sessions.sh](docs/relay-too-large-sessions.md)
+
 ## [claude-bridge-stop.sh](docs/claude-bridge-stop.md)
 
 ### [Negative controls](docs/claude-bridge-stop.md#negative-controls)
