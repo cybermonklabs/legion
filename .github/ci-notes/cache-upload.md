@@ -68,7 +68,8 @@ A compare that GitHub answers 404, as for a commit that shares no history with m
 
 It writes bazel-remote's S3 names in its `uncompressed` mode, `ac/<2 hex>/<hash>` and `cas/<2 hex>/<hash>`, so a bazel-remote in that mode, pointed at the bucket, reads what it writes.
 Each object carries the metadata `legion-kind`, `legion-run` and `legion-attempt`, which `HeadObject` reads: with the object listing, which carries no metadata, that is the bucket's write log.
-Each pass entry, each blob and each index row of a pass carries the tag `legion-expire=yes`, and no failure entry, row of a failure or marker does, because the bucket's lifecycle rules, `tools/bazelci/bytehours/lifecycle.json` (the file the bucket's owner applies), delete an object only when it carries that tag.
+Each pass entry, each blob and each index row of a pass carries the tag `legion-expire=yes`, and no failure entry, row of a failure or marker does.
+The bucket's lifecycle rules, `tools/bazelci/bytehours/lifecycle.json` (the file the bucket's owner applies), delete every object under `ac/` (30 days), `cas/` (31) and `scratch/` (7) whatever its tags, since the objects bazel-remote writes carry none, and an object under `index/` (45) only when it carries that tag, so in the shared namespace the row of a failure and the marker stay.
 Those rules count days from an object's creation, so a blob that a new pass entry names and that the bucket already holds is copied onto itself, its metadata and tags kept; S3 refuses a copy of an object onto itself that changes nothing, so the copy replaces the metadata with its own.
 In the shared namespace the blob then expires no earlier than the entry, 31 days against 30; under `scratch/` both fall under the one 7-day rule, so a blob copied just before a midnight UTC can expire a day before an entry written just after it.
 

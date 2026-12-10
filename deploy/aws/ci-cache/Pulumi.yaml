@@ -213,29 +213,25 @@ resources:
     options:
       provider: ${aws}
 
-  # A rule deletes an object only when the upload job tagged it legion-expire=yes, so no rule
-  # deletes a failure entry or its index row. Days count from an object's creation.
+  # The ac/, cas/ and scratch/ rules delete an object by its prefix alone, whatever its tags, since
+  # the objects bazel-remote writes carry none. The index/ rule deletes only a row the upload job
+  # tagged legion-expire=yes, so no rule deletes the index row of a failure outside scratch/. Days
+  # count from an object's creation.
   cache-lifecycle:
     type: aws:s3:BucketLifecycleConfiguration
     properties:
       bucket: ${cache.id}
       rules:
-        - id: expire-ac-pass
+        - id: expire-ac
           status: Enabled
           filter:
-            and:
-              prefix: ac/
-              tags:
-                legion-expire: "yes"
+            prefix: ac/
           expiration:
             days: 30
         - id: expire-cas
           status: Enabled
           filter:
-            and:
-              prefix: cas/
-              tags:
-                legion-expire: "yes"
+            prefix: cas/
           expiration:
             days: 31
         - id: expire-index-pass
@@ -250,10 +246,7 @@ resources:
         - id: expire-scratch
           status: Enabled
           filter:
-            and:
-              prefix: scratch/
-              tags:
-                legion-expire: "yes"
+            prefix: scratch/
           expiration:
             days: 7
         - id: abort-multipart

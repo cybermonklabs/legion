@@ -76,11 +76,12 @@ type lifecycleRule struct {
 }
 
 // lifecycleFilter is a rule's Filter. Of its size keys, the reader models ObjectSizeGreaterThan
-// and refuses ObjectSizeLessThan: the bucket's applied rules carry "ObjectSizeGreaterThan": 0
-// inside each Filter.And, which the AWS provider of the owner's stack adds to lifecycle.json's
-// rules, and get-bucket-lifecycle-configuration answers them so. That key keeps a rule from
-// expiring an object of 0 bytes, so refusing it would refuse the bucket's own configuration, and
-// dropping it would expire what S3 keeps; no rule here limits an object's largest size.
+// and refuses ObjectSizeLessThan: the bucket's applied index/ rule carries
+// "ObjectSizeGreaterThan": 0 inside its Filter.And, which the AWS provider of the owner's stack
+// adds to lifecycle.json's rule, and get-bucket-lifecycle-configuration answers it so. That key
+// keeps the rule from expiring an object of 0 bytes, so refusing it would refuse the bucket's own
+// configuration, and dropping it would expire what S3 keeps; no rule here limits an object's
+// largest size.
 type lifecycleFilter struct {
 	Prefix *string `json:"Prefix"`
 	Tag    *tag    `json:"Tag"`
@@ -212,8 +213,10 @@ func (r Rule) matches(key string, size int64, tags map[string]string) bool {
 // UTC, as S3 computes it (https://docs.aws.amazon.com/AmazonS3/latest/userguide/intro-lifecycle-rules.html,
 // "Days"); a time that is already midnight stays. Where several rules match, the earliest
 // expiration wins, since S3 applies the least costly action. It answers false where no rule
-// matches: an object with no tag, such as a failure entry, matches none of lifecycle.json's rules,
-// and an object of 0 bytes none of the applied rules, whose filters hold ObjectSizeGreaterThan 0.
+// matches: of lifecycle.json's rules, none matches a key under no prefix they name, such as
+// uploads/<run>-<attempt>, a marker's, nor a key under index/ with no tag, such as a failure's
+// row; of the applied rules, none matches an index/ object of 0 bytes either, since the index/
+// rule's filter holds ObjectSizeGreaterThan 0.
 func Expiry(rules []Rule, key string, size int64, tags map[string]string, created time.Time) (time.Time, bool) {
 	var at time.Time
 	found := false

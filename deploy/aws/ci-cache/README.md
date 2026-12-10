@@ -3,7 +3,7 @@
 `Pulumi.yaml` holds the AWS side of the Bazel remote cache that `ci.yaml`'s jobs read and write, and that `cache-upload.yaml` also writes until it is removed, and the Actions secrets that name it:
 
 - the cache bucket in `us-east-1`: all four Block Public Access settings on, Object Ownership `BucketOwnerEnforced`, SSE-S3, versioning off, no bucket policy;
-- its lifecycle rules, which delete only objects the upload job tagged `legion-expire=yes`;
+- its lifecycle rules: those of `ac/` (30 days), `cas/` (31) and `scratch/` (7) delete every object under their prefix, whatever its tags, and that of `index/` (45) only a row the upload job tagged `legion-expire=yes`;
 - the logs bucket, in the same account and region: the same four blocks, ownership and encryption, a lifecycle rule that deletes each object after 45 days, and a bucket policy that lets S3's logging service write for the cache bucket alone;
 - the cache bucket's server access logging into the logs bucket, under a prefix of the cache bucket's name, partitioned by the day of each request;
 - the tag `legion-ci-cache=cache` on both buckets, activated as a cost allocation tag, so the bill and Cost Explorer show the cache's charges apart;
@@ -17,7 +17,7 @@ The writer role, the reader role and the check role each allow a credential that
 That maximum is the longest duration that a job or pod may request when it assumes the role.
 A larger maximum does not change the duration that a job or pod requests.
 
-The four tagged lifecycle rules carry `ObjectSizeGreaterThan: 0` inside their `Filter.And`, which the AWS provider adds; a tagged object of 0 bytes therefore never expires.
+The one tagged lifecycle rule, `index/`'s, carries `ObjectSizeGreaterThan: 0` inside its `Filter.And`, which the AWS provider adds; a tagged index row of 0 bytes therefore never expires.
 
 AWS refuses to activate a cost allocation tag until its billing data has seen the key, up to 24 hours after a resource first carries it, and takes up to 24 more to apply it to the bill. Until AWS lists the key (`aws ce list-cost-allocation-tags --tag-keys legion-ci-cache --profile personal`), `pulumi up` fails at `cost-tag` and starts no other change after that failure: run `pulumi up --continue-on-error` until then, and a plain `pulumi up` once the key is listed.
 
