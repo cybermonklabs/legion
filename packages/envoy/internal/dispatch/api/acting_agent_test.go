@@ -18,9 +18,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // actingSession is the session an agent names when it acts for its person, and actingTokenName
@@ -403,7 +405,7 @@ func TestThePersonChangesTheAnswerTheirAgentMadeAndEveryReaderStillSeesThem(t *t
 	if mine.Code != http.StatusOK {
 		t.Fatalf("read my answers: status=%d body=%s", mine.Code, mine.Body.String())
 	}
-	rows := decodeBody[model.MyAnswersResponse](t, mine).Rows
+	rows := decodeBody[displaymodel.MyAnswersResponse](t, mine).Rows
 	if len(rows) != 2 || rows[0].Answer == nil || rows[1].Answer == nil {
 		t.Fatalf("my answers = %+v, want both answers", rows)
 	}
@@ -461,7 +463,7 @@ func TestAMessageAnAgentSentForItsPersonIsRecordedWithItsActAndRefusedByTheAccep
 	live := true
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, database := newTargetedMessageHandler(t, listener.URL)
 	token := mintPersonalToken(t, handler, "alice", actingTokenName, nil)
 

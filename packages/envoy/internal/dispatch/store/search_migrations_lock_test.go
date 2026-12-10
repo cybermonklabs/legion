@@ -82,7 +82,9 @@ func readWhileTheRunnerWaits(t *testing.T, store *Store, read string) int {
 // 0056-0060 and commits each, gives up on 0061 at its lock timeout, and meanwhile a read of
 // `issues` - whose lock a single-file migration would still be holding - answers at once. Once the
 // holder ends, the runner finishes. This is what dispatch_rollout_rehearsal.sh, which holds one
-// table at a time, cannot see across tables.
+// table at a time, cannot see across tables. The Store retries under threeAttempts, so the runner
+// gives up on 0061 after three attempts rather than go on for production's three minutes
+// (pgmigrate.LockTimeoutRetryBudget).
 //
 // The store runs under production's Timeout on a fake clock. While the runner waits for messages,
 // one reading of pg_locks shows that its backend holds no lock a read of issues waits behind
@@ -91,14 +93,16 @@ func readWhileTheRunnerWaits(t *testing.T, store *Store, read string) int {
 // once). Both must land inside the runner's wait, so the Timeout is production's, which no slowed
 // step outlasts. The runner's pauses between its attempts run on the fake clock, which the test
 // moves past each (movePastEveryPause), and its give-up is the error it returns after the last.
-// Once the holder has ended, the runner applies the rest of the set, concurrent builds among it,
-// and the test moves the fake past each pause the runner arms between two tries for the migration
-// key once no session holds the key (receiveMovingPastTheKeyPauses): a session the runner closed
-// without freeing the key on can still hold it when the next migration tries.
+// Once the holder has ended, the runner applies the rest of the set under production's retry
+// budget, concurrent builds among it, and the test moves the fake past each pause the runner arms
+// between two tries for the migration key once no session holds the key
+// (receiveMovingPastTheKeyPauses): a session the runner closed without freeing the key on can
+// still hold it when the next migration tries.
 func TestSearchMigrationsLockOneTableAtATime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, 55)
+	store.locking = threeAttempts
 	fake := underLocking(store, 0)
 	holder, err := store.Pool.Begin(ctx)
 	if err != nil {
@@ -129,6 +133,7 @@ func TestSearchMigrationsLockOneTableAtATime(t *testing.T) {
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("release messages: %v", err)
 	}
+	store.locking = pgmigrate.Locking{Clock: fake}
 	go func() { migrated <- store.Migrate(ctx) }()
 	if err := receiveMovingPastTheKeyPauses(t, store, fake, "migrate to return once the holder ended", migrated); err != nil {
 		t.Fatalf("migrate once the holder ended: %v", err)

@@ -4,8 +4,9 @@
 # ci.yaml or a file only ci.yaml calls (12), the re-run term in every job's `if:` (13), the cache
 # key and path
 # pairs between the fill workflows and every restore (14), no merge-group workflow but ci.yaml
-# (15), the job shapes ci-ok's accounting reads (16), the browser-binaries fill's texts (17), the
-# go test lines of a job that runs the results action (18) and the results workflows (19).
+# (15), the job shapes ci-ok's accounting reads, and the verdict jobs' cancellation condition (16),
+# the browser-binaries fill's texts (17), the go test lines of a job that runs the results action
+# (18) and the results workflows (19).
 #
 # Rule 17's cases are written for the table the rule holds itself. Each case builds a miniature
 # repository under a temporary directory, the router fixture() writes, and runs the real
@@ -124,7 +125,7 @@ jobs:
   ci-ok:
     name: ${{ github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true' && 'ci-ok (dispatch)' || 'ci-ok' }}
     needs: [changes, app, image, lint]
-    if: ${{ always() }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
       - name: Judge every job of this run
@@ -435,6 +436,51 @@ replace "$root/.github/workflows/ci.yaml" $'\n  image:\n' \
 run_check "$root"
 check "a name expression that names no required check passes" "$(is "$status" 0)"
 
+echo "case: a ci-ok carrier whose job condition calls always() is refused, whatever its case or spacing"
+n=0
+for given in 'always()' 'AlWaYs ( )'; do
+  n=$((n + 1))
+  root=$(fixture "ci-ok-cancel-always-$n")
+  replace "$root/.github/workflows/ci.yaml" '    if: ${{ !cancelled() }}' "    if: \${{ $given }}"
+  run_check "$root"
+  check "$given: the carrier is refused, naming its name and the always() call" \
+    "$(is "$status $(has "$out" "job ci-ok can carry ci-ok (\`name: $ciok_name\`) and its \`if:\` calls \`always()\`")" '1 true')"
+done
+
+echo "case: a carrier named by its default job ID cannot keep always()"
+root=$(fixture ci-ok-cancel-default-name)
+replace "$root/.github/workflows/ci.yaml" "    name: $ciok_name"$'\n' ""
+replace "$root/.github/workflows/ci.yaml" '    if: ${{ !cancelled() }}' '    if: ${{ always() }}'
+run_check "$root"
+check "the default-named carrier is refused for its condition, apart from any refusal of its name" \
+  "$(is "$status $(has "$out" 'job ci-ok can carry ci-ok (`name: ci-ok`) and its `if:` calls `always()`')" '1 true')"
+
+echo "case: an extra job that can be named ci-ok, plainly or by an expression literal, cannot keep always()"
+for form in plain expression; do
+  root=$(fixture "ci-ok-cancel-extra-$form")
+  named=ci-ok
+  if [ "$form" = expression ]; then
+    named="\${{ github.event_name == 'merge_group' && 'ci-ok' || 'image' }}"
+  fi
+  replace "$root/.github/workflows/ci.yaml" $'\n  image:\n' $'\n  image:\n'"    name: $named"$'\n'
+  replace "$root/.github/workflows/ci.yaml" \
+    "    if: github.event_name == 'pull_request' && needs.changes.outputs.image == 'true'" \
+    "    if: always() && github.event_name == 'pull_request' && needs.changes.outputs.image == 'true'"
+  run_check "$root"
+  check "the $form carrier is refused for its condition, apart from the refusal of its duplicate name" \
+    "$(is "$status $(has "$out" "job image can carry ci-ok (\`name: $named\`) and its \`if:\` calls \`always()\`")" '1 true')"
+done
+
+echo "case: always() in a quoted string, a job no carrier names or a step condition is allowed"
+root=$(fixture ci-ok-cancel-boundaries)
+replace "$root/.github/workflows/ci.yaml" '    if: ${{ !cancelled() }}' \
+  "    if: \${{ !cancelled() && 'always()' != '' && 'it''s AlWaYs ( )' != '' }}"
+replace "$root/.github/workflows/ci.yaml" \
+  "    if: github.event_name == 'pull_request' && needs.changes.outputs.image == 'true'" \
+  "    if: always() && github.event_name == 'pull_request' && needs.changes.outputs.image == 'true'"
+run_check "$root"
+check "the strings, the other job's condition and the step conditions pass" "$(is "$status" 0)"
+
 echo "case: the verdict job's reconcile step runs on a dispatch of another ref, or after the hold"
 # On a dispatch of another ref every other ci-ok of the head is a pull request's or the queue's,
 # and the step would set each posted one to that run's verdict; `if: always()` alone runs the step
@@ -541,8 +587,8 @@ check "names the if: it must carry and why" \
 
 echo "case: the verdict job holding the re-run term"
 root=$(fixture ci-ok-rerun-guard)
-replace "$root/.github/workflows/ci.yaml" "    if: \${{ always() }}" \
-  "    if: \${{ always() && (github.event_name != 'merge_group' || github.run_attempt == '1') }}"
+replace "$root/.github/workflows/ci.yaml" "    if: \${{ !cancelled() }}" \
+  "    if: \${{ !cancelled() && (github.event_name != 'merge_group' || github.run_attempt == '1') }}"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the verdict and what a skip would hand the group" \
@@ -639,7 +685,7 @@ echo "case: the file has no ci-ok job"
 # The job is the last of the fixture, and `replace` reads the file without its trailing newline,
 # so the block to cut starts at the newline before it and ends at its last line.
 root=$(fixture ci-ok-absent)
-replace "$root/.github/workflows/ci.yaml" $'\n  ci-ok:\n    name: '"$ciok_name"$'\n    needs: [changes, app, image, lint]\n    if: ${{ always() }}\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Judge every job of this run\n        run: echo verdict\n      - name: Set every other ci-ok on this head to this job\'s conclusion\n        if: '"$reconcile_if"$'\n        run: echo reconcile' ""
+replace "$root/.github/workflows/ci.yaml" $'\n  ci-ok:\n    name: '"$ciok_name"$'\n    needs: [changes, app, image, lint]\n    if: ${{ !cancelled() }}\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Judge every job of this run\n        run: echo verdict\n      - name: Set every other ci-ok on this head to this job\'s conclusion\n        if: '"$reconcile_if"$'\n        run: echo reconcile' ""
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the check nothing would carry" \
@@ -1795,8 +1841,10 @@ for trigger in schedule workflow_dispatch; do
 done
 # (c) A save in go-checks in each form cache_save reads: actions/cache/save, actions/cache, a
 # setup-go whose cache input is not false, a local action one of whose steps saves one, and a local
-# action the rule cannot read; a setup-go with `cache: false`, which saves none and passes; each
-# part of formal-models' corpus-save the rule holds; and an `if:` of corpus-save on
+# action the rule cannot read; a setup-go with `cache: false`, which saves none and passes; a
+# remote action whose owner and repository are not in lower case, which GitHub reads as the same
+# action, in go-checks and in a step of a local action whose path, in mixed case, is read as
+# written; each part of formal-models' corpus-save the rule holds; and an `if:` of corpus-save on
 # github.event_name in place of the depth.
 results_refused "a cache save in go-checks" "$refused_at job go-checks step save saves a cache (actions/cache/save): rule 19 (c)" \
   "$(results_step checks)" \
@@ -1834,6 +1882,26 @@ rm -r "$root/.github/actions/saver"
 results_refused "a local action in go-checks the rule cannot read" \
   "$refused_at job go-checks step saver saves a cache (./.github/actions/saver, which this rule cannot read, so it may save one): rule 19 (c)" \
   "$(results_step checks)" $'      - id: saver\n        uses: ./.github/actions/saver\n'"$(results_step checks)"
+results_refused "a cache save in go-checks whose owner and repository are not in lower case" \
+  "$refused_at job go-checks step save saves a cache (actions/cache/save): rule 19 (c)" \
+  "$(results_step checks)" \
+  $'      - id: save\n        uses: Actions/Cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: ~/go/pkg/mod\n          key: go-envoy-test-x\n'"$(results_step checks)"
+mkdir -p "$root/.github/actions/Saver"
+cat > "$root/.github/actions/Saver/action.yml" <<'YAML'
+name: Saver
+description: A local action at a path in mixed case, one of whose steps sets up Go with its cache.
+runs:
+  using: composite
+  steps:
+    - name: Set up Go
+      uses: Actions/Setup-Go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      with:
+        go-version-file: mod/go.mod
+YAML
+results_refused "a local action at a mixed-case path whose step sets up Go under an owner and repository not in lower case" \
+  "$refused_at job go-checks step saver saves a cache (./.github/actions/Saver, whose step Set up Go saves one: actions/setup-go, whose cache input is not false): rule 19 (c)" \
+  "$(results_step checks)" $'      - id: saver\n        uses: ./.github/actions/Saver\n'"$(results_step checks)"
+rm -r "$root/.github/actions/Saver"
 results_refused "a corpus-save that also saves at the depth ci" \
   "$refused_at job formal-models step corpus-save saves a cache (actions/cache/save), and its if: is not .*: rule 19 (c)" \
   "        if: \${{ !cancelled() && (inputs.depth || 'deep') == 'deep' }}" "        if: \${{ !cancelled() }}"
@@ -1851,12 +1919,15 @@ results_refused "a corpus-save before step upload" \
   "$refused_at job formal-models step corpus-save saves a cache (actions/cache/save), and it does not stand after step upload: rule 19 (c)" \
   "$(results_step upload formal-models)"$'\n'"$(results_step corpus-save formal-models)" \
   "$(results_step corpus-save formal-models)"$'\n'"$(results_step upload formal-models)"
-# (d) In either file.
+# (d) In either file, and after a `}}` inside a quoted string, which ends no expression.
 results_refused "a vars expression" "$refused_at job go-checks step checks's env.LEVEL reads the vars context in \`vars.LEVEL\`: rule 19 (d)" \
   "$(results_step checks)" "$(results_step checks)"$'\n        env:\n          LEVEL: ${{ vars.LEVEL }}'
 caller_refused "a vars expression in the caller" \
   "$caller_refused_at's env.LEVEL reads the vars context in \`vars.LEVEL\`: rule 19 (d)" \
   $'\njobs:\n' $'\nenv:\n  LEVEL: ${{ vars.LEVEL }}\njobs:\n'
+results_refused "a vars read after a }} inside a quoted string" \
+  "$refused_at job go-checks step checks's env.LEVEL reads the vars context in \`format('}}{0}', vars.LEVEL)\`: rule 19 (d)" \
+  "$(results_step checks)" "$(results_step checks)"$'\n        env:\n          LEVEL: ${{ format(\'}}{0}\', vars.LEVEL) }}'
 # (i) go-checks on ubuntu-latest, and formal-models on ubuntu-24.04, the runner of every other job.
 results_refused "a job on ubuntu-latest" "$refused_at job go-checks runs on \"ubuntu-latest\", where job go-checks runs on ubuntu-24.04: rule 19 (i)" \
   "    runs-on: ubuntu-24.04" "    runs-on: ubuntu-latest"
@@ -2002,9 +2073,12 @@ rm "$root/.github/workflows/other-call.yaml"
 caller_refused "a caller with no job" \
   "$caller_refused_at holds 0 jobs, where it holds exactly one, the call: rule 19 (p)" \
   $'jobs:\n  ci-results:\n    permissions:\n      contents: read\n'"$call_uses" "jobs: {}"
-# (q) In either file: a read of the secrets context, in a step's env and in the caller's, and in
-# another spelling in a step's name; `id-token: write` in a job and in the file's permissions of
-# each file, and write-all in a job; and a step of the Tailscale action and of the results action.
+# (q) In either file: a read of the secrets context, in a step's env and in the caller's, in
+# another spelling in a step's name, and after a `}}` inside a quoted string that holds a quote
+# written twice, which ends no expression; and, with (d), vars and secrets as a quoted string's
+# text, which reads no context and passes; `id-token: write` in a job and in the file's
+# permissions of each file, and write-all in a job; and a step of the Tailscale action and of the
+# results action.
 results_refused "a secrets. expression in ci-results.yaml" \
   "$refused_at job go-checks step tests's env.CONFIG reads the secrets context in \`secrets.CONFIG\`: rule 19 (q)" \
   '        run: go -C "$dir" test' $'        env:\n          CONFIG: ${{ secrets.CONFIG }}\n        run: go -C "$dir" test'
@@ -2014,6 +2088,15 @@ caller_refused "a secrets. expression in the caller" \
 results_refused "the secrets context in another spelling, in a step's name" \
   "$refused_at job go-checks step checks's name reads the secrets context in \`toJSON(SECRETS)\`: rule 19 (q)" \
   $'      - id: checks\n' $'      - id: checks\n        name: Checks ${{ toJSON(SECRETS) }}\n'
+results_refused "a secrets read after a }} inside a quoted string that holds a quote written twice" \
+  "$refused_at job go-checks step tests's env.CONFIG reads the secrets context in \`format('it''s }}', secrets.CONFIG)\`: rule 19 (q)" \
+  '        run: go -C "$dir" test' $'        env:\n          CONFIG: ${{ format(\'it\'\'s }}\', secrets.CONFIG) }}\n        run: go -C "$dir" test'
+printf '%s\n' "$results_passing" > "$results"
+printf '%s\n' "$caller_passing" > "$caller"
+replace "$results" "$(results_step checks)" \
+  "$(results_step checks)"$'\n        env:\n          LEVEL: ${{ \'no vars.LEVEL\' }}\n          CONFIG: ${{ \'no secrets.CONFIG\' }}'
+run_check "$root"
+check "passes with vars and secrets only as a quoted string's text" "$(is "$status" 0)"
 results_refused "id-token: write in a job of ci-results.yaml" \
   "$refused_at job go-checks's permissions grant \`id-token: write\`: rule 19 (q)" \
   $'      contents: read\n' $'      contents: read\n      id-token: write\n'

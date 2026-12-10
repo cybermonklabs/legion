@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -26,12 +27,10 @@ import (
 // The project test has two parts, and the `is not null` part is necessary: `null <> $2` is unknown,
 // so an ask that belongs to no project would drop out of the answer and nothing would say so.
 //
-// Those tests sit inside the candidate CTE, before its LIMIT. The transaction that runs the
-// statement sets hnsw.iterative_scan = relaxed_order (searchMeaningScan), which keeps the index
-// scan going until the LIMIT is met or hnsw.max_scan_tuples (20,000) rows are read. An arm with
-// narrow filters rarely meets its LIMIT, so that budget is what bounds the cost. Because the
-// tests sit before the LIMIT, the scan never hands back a row the check must not offer, and such
-// a row never takes the place of a qualifying one.
+// Those tests sit inside the candidate read, before its LIMIT. A short per-kind HNSW walk
+// is reused when it covers all qualifying rows, or replaced by an exact sort otherwise
+// (searchMeaningCandidates), so neither the index's graph nor a narrow filter can silently
+// reduce the candidate set.
 //
 // The candidate CTE takes searchWindowCandidates windows, as the same-project ask arm does: one
 // ask holds more than one window. The rows at or above searchMeaningFloor are then folded to the
@@ -46,32 +45,29 @@ import (
 // and name), the project of the row, the document the ask stands on (its slug, its name and
 // whether it is the issue's primary document, which the href reads), the ask's id, the ask's
 // typed block while that block is a node of the reference graph (askBlockNodeSQL), and its cosine score.
-var relatedOtherProjectsSQL = `with candidates as (
+var relatedOtherProjectsSQL = `with ` + searchMeaningCandidates("other_project", `
   select k.id, k.issue_key,
          case when k.issue_key is null then coalesce(k.artifact_id, k.block_artifact_id) end as owner_artifact_id,
-         coalesce(k.artifact_id, k.block_artifact_id, ` + store.CastableUUID(`k.anchor->>'artifact_id'`) + `) as artifact_id,
-         ` + askBlockNodeSQL + ` as block_id,
+         coalesce(k.artifact_id, k.block_artifact_id, `+store.CastableUUID(`k.anchor->>'artifact_id'`)+`) as artifact_id,
+         `+askBlockNodeSQL+` as block_id,
          i.title as issue_title, i.status as issue_status,
          coalesce(i.project_key, a.project_key) as project,
          a.slug as owner_slug, a.name as owner_name,
          e.id as window_id,
-         1 - (e.embedding <=> $1::vector) as r
+         e.embedding <=> $1::vector as distance
     from embeddings e
-    join asks k on k.id = ` + windowItemUUID + `
+    join asks k on k.id = `+windowItemUUID+`
     left join issues i on i.key = k.issue_key
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
    where e.kind = 'ask_part' and e.embedding is not null and e.model = $3
-     and k.kind = 'question' and ` + asks.NodeStateOf("k") + ` = '` + asks.StateAnswered + `'
-     and btrim(coalesce(` + asks.NodeAnswerTextOf("k") + `, '')) <> ''
+     and k.kind = 'question' and `+asks.NodeStateOf("k")+` = '`+asks.StateAnswered+`'
+     and btrim(coalesce(`+asks.NodeAnswerTextOf("k")+`, '')) <> ''
      and coalesce(i.project_key, a.project_key) is not null
-     and coalesce(i.project_key, a.project_key) <> $2
-   order by e.embedding <=> $1::vector
-   ` + searchWindowLimit + `
-),
-best as (
-  select distinct on (candidates.id) * from candidates
-   where r >= $4
-   order by candidates.id, r desc, window_id
+     and coalesce(i.project_key, a.project_key) <> $2`,
+	"e.embedding <=> $1::vector", fmt.Sprint(searchWindowCandidates)) + `best as (
+  select distinct on (other_project_candidates.id) *, 1 - distance as r from other_project_candidates
+   where 1 - distance >= $4
+   order by other_project_candidates.id, r desc, window_id
 )
 select b.issue_key, b.issue_title, b.issue_status, b.owner_artifact_id::text, b.owner_slug, b.owner_name,
        b.project, ar.slug, ar.name, coalesce(ar.is_primary, false), b.id::text, b.block_id,
@@ -94,13 +90,13 @@ select b.issue_key, b.issue_title, b.issue_status, b.owner_artifact_id::text, b.
 // searchMeaningScan says what each setting is for, and this statement needs
 // hnsw.iterative_scan most of all, because its filters are narrow.
 //
-// Each row becomes one model.SearchResult of kind "ask". Owner.Project carries the project of the
+// Each row becomes one displaymodel.SearchResult of kind "ask". Owner.Project carries the project of the
 // row for every row, an issue's as well as a project document's, so that a reader of the item
 // knows which project answered the question; the shared scan (scanSearchRows) fills it for a
 // document owner alone, and the items of the asking project keep that shape.
 func (s *server) relatedOtherProjects(
 	ctx context.Context, vector []float32, project, identity string,
-) ([]model.SearchResult, error) {
+) ([]displaymodel.SearchResult, error) {
 	// The cross-project read takes its own related slot within ctx, which ends at the grace.
 	slot := relatedMeaningSlot{slots: s.meaningSearchSlots()}
 	defer slot.release()
@@ -125,7 +121,7 @@ func (s *server) relatedOtherProjects(
 		return nil, fmt.Errorf("search the answered questions of other projects: %w", err)
 	}
 	defer rows.Close()
-	results := []model.SearchResult{}
+	results := []displaymodel.SearchResult{}
 	for rows.Next() {
 		var issueKey, issueTitle, issueStatus, ownerArtifactID, ownerSlug, ownerName *string
 		var slug, name, blockID *string
@@ -138,7 +134,7 @@ func (s *server) relatedOtherProjects(
 		); err != nil {
 			return nil, fmt.Errorf("scan an answered question of another project: %w", err)
 		}
-		result := model.SearchResult{Kind: "ask", ID: id, Rank: rank}
+		result := displaymodel.SearchResult{Kind: "ask", ID: id, Rank: rank}
 		if issueKey != nil {
 			result.Owner = model.SearchOwner{
 				Kind:    "issue",
