@@ -42,3 +42,12 @@ a21479d956aa2d00588352797eeb74c5507fe42787c54d0659ad8bc2f57cbf78 bazel-affected/
 d86e99800c47fdc66d46ea560dddeb16a3b014a5077f58a550757f0dda36b001 event-fields/event-fields.json
 
 The source predates selection.json transport. Its per-unit reached files are genuine captured input. Tests construct the new snapshot from those records and this exact tested-source CI universe; the snapshot is a replay output, not an artifact claimed to have existed in that run. No plan.json or answer.json artifact was available from the source run.
+
+Machine merge identity restored on 2026-12-10:
+gh api repos/cybermonklabs/legion/git/commits/54469a1a8726af6dd3d61cadae835992999a6ef1 --jq '{sha,parents:[.parents[].sha]}'
+merge.json holds that API projection unchanged. Its sha equals event-fields.sha, its first parent equals event-fields.pull_request.base_sha, and its second parent is the run head.
+
+Immutable workflow source restored on 2026-12-10:
+curl --fail --silent --show-error --output workflow.yaml https://raw.githubusercontent.com/cybermonklabs/legion/54469a1a8726af6dd3d61cadae835992999a6ef1/.github/workflows/ci.yaml
+SHA-256: 3d74588e733ec03d9fe8a99d1b8914f12984e577dddd9dabe78d0e3a53054d60 workflow.yaml
+The Git fixture adapter attributes these unchanged bytes to that exact commit/path. Replay run IDs, check-run IDs and refs remain synthetic context.

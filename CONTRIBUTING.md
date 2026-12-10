@@ -11,19 +11,19 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - A pull request runs the fast checks, and the merge queue runs a slow suite when Bazel (`bazel/affected.sh`, running bazel-diff) reaches one of its targets against the queue's base.
   Add a `lane:<output>` label, which runs that one slow suite on the pull request, only for a need the pull request's body names: a `ci_check` of the issue names its job, a test only that suite runs is the change's proof, or the change fixes that suite's failure that took the pull request out of the queue.
   No label runs every slow suite: before the approval of a change to `packages/envoy/internal/dispatch/store/migrations/**` or `packages/envoy/internal/pgmigrate/**`, add the `lane:<output>` label of each suite the changes job's log says the run held back, and the merge queue runs every other reached suite on the tree that lands.
+  `.github/ci-notes/ci.md` says when to take a lane label off.
 
-- A Verification check that names `ci_target` is CI-owned just as a job check is.
-  Its result comes from the target's own Bazel records, not the job's conclusion; an optional `ci_test` selects one exact reported case, and an optional `ci_config` selects one exact set of declared `--config` flags.
+- A Verification check's `ci_target` selects the Bazel target whose records determine the result, not its reporting job's conclusion.
+  An optional `ci_test` selects one exact reported case, and an optional `ci_config` selects one exact set of declared `--config` flags.
+  A blank or space-only `ci_config` means no selector, so any configuration can supply a pass; `ci_config="ci"` is refused.
+  A nonempty selector names an exact nonempty configuration set; plain reports still carry `configuration: ""` and cannot satisfy a `race` selector.
   The three attributes (`ci_target`, `ci_test`, `ci_config`) are readable in schema 16 and creatable from schema 17, the next release.
   To find a target's CI lane, read the job and unit patterns that `bazel/bazel-select.sh units` extracts from the workflows, and match the target against those patterns with the unit's declared configuration flags.
-  Use the existing `lane:<output>` label for that job when the target needs a slow lane on a pull request, and state the reason in the pull request body.
+  Use the `lane:<output>` label for that job when the target needs a slow lane on a pull request, and state the reason in the pull request body.
   This mapping changes neither target selection nor cache reuse.
 
-- The existing `dispatch-results` action reports Bazel targets to `POST /api/v1/projects/{key}/ci-targets` and selection snapshots to `POST /api/v1/projects/{key}/ci-selections`.
-  Dispatch derives a target check's result from the append-only `ci_target_reports`, `ci_target_rows`, `ci_selection_reports` and `ci_selection_rows` tables, not the job's conclusion.
-  Only the authenticated report POST's own router refusal, `404 NOT_FOUND` with `no route for …`, continues as `not_reported`, with a notice naming the method, actual project route and status, never the private URL.
-  No route-index probe is sent; resource, authentication, proxy and lost-answer errors still fail.
-  A binary rollback leaves the tables and rows in place.
+- `.github/actions/dispatch-results/README.md` describes target reports, selection snapshots and the report POST's missing-route compatibility rule.
+  A Verification check can instead name a CI job with `ci_check`; `.github/ci-notes/ci.md` says how both work.
 
 - Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`: the `lint` job refuses a path with no class, and a ShellCheck error in a shell file the change adds or edits.
   The `quality-report` check lists each standard linter's new and fixed findings on the change and refuses nothing; the repository variable `QUALITY_REPORT=off` turns it off.

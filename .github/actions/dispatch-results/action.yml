@@ -45,14 +45,14 @@ description: >-
   nothing and succeeds. Otherwise it installs Bun and the
   workspace and tries to join the tailnet as tag:dispatch-results, with the federated identity of
   the run's event. A failed join prints a notice and still runs ci-report against config's url,
-  with the same --caller-workflow, whose dispatch command presents the token as its bearer. It writes one
-  JSON line for each check of the job to $RUNNER_TEMP/dispatch-results.jsonl and to the log, prints
-  each write Dispatch refused, or that failed, as an error annotation that names the check and the
-  answer, and fails after every write was tried.
+  with the same --caller-workflow, whose dispatch command presents the token as its bearer.
+  It logs one JSON line per check or Bazel report and annotates failed writes after trying them all.
+  Spec-check lines go to $RUNNER_TEMP/dispatch-results.jsonl; Bazel target lines go to
+  bazel-results/dispatch-results.jsonl, and selection lines to $RUNNER_TEMP/dispatch-selection-results.jsonl.
 
-  The calling job checks out this repository and installs the Go that packages/envoy/go.mod names,
-  since the action builds spec-check and ci-report with go. The job holds `id-token: write` and
-  `checks: read`. The calling step runs after the job's test steps with an `if:` whose expression
+  The calling job checks out this repository. Spec-check modes need the Go that packages/envoy/go.mod
+  names to build spec-check; Bazel modes install Go here. Both build ci-report after planning.
+  The job holds `id-token: write` and `checks: read`. The reporting step's `if:` expression
   is `!cancelled()`, written in the expression braces, since YAML reads a bare leading `!` as a
   tag: under a step's default `if: success()`, a test step that failed skips this one, and none of
   the job's results is written, its passes among them. It runs with `continue-on-error: true`, so
@@ -89,13 +89,13 @@ inputs:
       is no check of the job writes nothing.
     default: ''
   bazel-results:
-    description: One captured Bazel invocation directory, with bep.json, test-results.jsonl and the referenced testlogs. Mutually exclusive with other modes.
+    description: One captured Bazel invocation directory with bep.json, test-results.jsonl, configs.json and referenced testlogs; Go results also need go-cases.jsonl and cases/. Mutually exclusive with other modes.
     default: ''
   bazel-selection:
-    description: A JSON array of the existing selector's complete tested-graph snapshots and explicit complements, one per configuration set. Mutually exclusive with other modes.
+    description: Path to a JSON file holding the selector's complete tested-graph snapshot array and explicit complements, one per configuration set. Mutually exclusive with other modes.
     default: ''
   unit:
-    description: The existing Bazel unit name, required with bazel-results.
+    description: The Bazel unit name, required with bazel-results.
     default: ''
 
 runs:
@@ -281,7 +281,6 @@ runs:
           if [ "$checks" = '[]' ]; then
             stop "no check of .dispatch/spec at $commit names the job of the check run $name, so nothing is written"
           fi
-          go build -o "$work/bin/ci-report" ./packages/envoy/cmd/ci-report
         fi
         printf '%s' "$name" > "$work/check-run-name"
         printf '%s' "$commit" > "$work/commit"
@@ -295,8 +294,8 @@ runs:
         go-download-base-url: https://go.dev/dl
         token: ''
         cache: false
-    - name: Build the one CI reporter
-      if: steps.plan.outputs.join == 'true' && (inputs.bazel-results != '' || inputs.bazel-selection != '')
+    - name: Build the CI reporter
+      if: steps.plan.outputs.join == 'true'
       shell: bash
       run: go build -o "$RUNNER_TEMP/dispatch-results/bin/ci-report" ./packages/envoy/cmd/ci-report
 
@@ -330,13 +329,9 @@ runs:
     # A new token for the writes: GitHub's lives five minutes, and the builds, the install and the
     # join can take a good part of that. ci-report gets it in DISPATCH_RESULTS_TOKEN, and each
     # dispatch command it runs presents it as its bearer, at the config's url in DISPATCH_URL; the
-    # step plan masked each value of the config already. ci-report gets each file of the report as
-    # a --report of its own, and on pull_request_review the file the run entered through, which the
-    # step plan read, as its --caller-workflow. Every line it prints goes to the log and to
-    # $RUNNER_TEMP/dispatch-results.jsonl; each line of a call that exited non-zero, a refused or
-    # a failed write, becomes one error annotation that names the check and the answer, and the
-    # step ends with ci-report's status once every check got its call: 1 for a failed call, 2 for
-    # an input it could not read, with one error that says so where no write was refused.
+    # step plan masked every config value. Spec-check modes pass report files and caller-workflow;
+    # Bazel modes pass their invocation directory or snapshot file. Every line goes to the mode's
+    # log file below. Failed writes become error annotations, and the step keeps ci-report's status.
     - id: report
       name: Write one result for each check of the job
       if: steps.plan.outputs.join == 'true'
@@ -365,6 +360,7 @@ runs:
         [ -n "$token" ] || { echo "::error title=Dispatch results not written::GitHub's token endpoint answered no token for the writes"; exit 1; }
         echo "::add-mask::$token"
         given=()
+        log="$RUNNER_TEMP/dispatch-results.jsonl"
         if [ -n "$BAZEL_RESULTS" ]; then
           given=(--bazel-results "$BAZEL_RESULTS" --unit "$UNIT")
           log="$BAZEL_RESULTS/dispatch-results.jsonl"
@@ -373,10 +369,8 @@ runs:
           log="$RUNNER_TEMP/dispatch-selection-results.jsonl"
         elif [ -n "$OUTCOMES" ]; then
           printf '%s\n' "$OUTCOMES" > "$work/outcomes.txt"
-          log="$RUNNER_TEMP/dispatch-results.jsonl"
           given=(--outcomes-file "$work/outcomes.txt")
         else
-          log="$RUNNER_TEMP/dispatch-results.jsonl"
           mapfile -d '' -t reports < "$work/reports"
           for report in "${reports[@]}"; do
             given+=(--report "$report")

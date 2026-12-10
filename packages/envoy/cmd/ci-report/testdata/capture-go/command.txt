@@ -1,0 +1,5 @@
+This is raw local go-test JSON for cases_test.go, timestamped 2026-12-09 by the event stream.
+The original command and Go toolchain were not retained and cannot be verified from these bytes.
+It is neither a hosted CI capture nor the normalized output of the action's test.log pipeline.
+The fixture is kept unchanged for direct event-reader coverage.
+A fresh local runner capture with its observed command, Go version, expected fixture exit and shared-pipeline hashes is under ../capture-go-pipeline.

@@ -76,6 +76,12 @@ permissions:
 
 jobs:
   build:
+    permissions:
+      contents: read
+      packages: write
+      actions: read
+      checks: write
+      id-token: write
     # why: .github/ci-notes/ci-job-worker-image.md#why-the-workflow-has-build-only-and-attest-only-calls
     if: ${{ inputs.attest_digest == '' }}
     runs-on: ubuntu-24.04
@@ -251,7 +257,7 @@ jobs:
           PI_LEGION_VERSION: ${{ inputs.pi_legion_version }}
           PI_ENVOY_VERSION: ${{ inputs.pi_envoy_version }}
         with:
-          dispatch-results: ${{ secrets.dispatch_results || secrets.DISPATCH_RESULTS }}
+          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: worker-image
           changes: ${{ inputs.ci-ok-changes }}

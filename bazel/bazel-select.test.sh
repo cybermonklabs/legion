@@ -33,11 +33,10 @@ work=$(mktemp -d)
 # One removal, of this harness's own root by its exact path.
 trap 'rm -rf "$work"' EXIT
 
-# The stand-in Bazel: `query --output=label --query_file=<file>` over the universe below, with
-# the target patterns the units write (//a/..., //a:all, //a:b) and the operators the script
-# builds a query of (+, -, tests(...), parentheses). STUB_FAIL makes every query fail. It logs
-# every call to STUB_LOG, a query's text or any other command's words (which it refuses), so an
-# empty log is a run that called no Bazel at all.
+# The stand-in Bazel answers query output as labels or streamed_jsonproto over the universe below.
+# It reads //a/..., //a:all, //a:b and the query's +, -, tests(...) and parentheses.
+# STUB_TAGS supplies graph tags, and STUB_FAIL makes every query fail. STUB_LOG records
+# every query, or the words of a non-query command it refuses; an empty log means no call.
 cat > "$work/bazel" <<'STUB'
 #!/usr/bin/env python3
 import json
@@ -1344,8 +1343,7 @@ git -C "$root" tag -f base >/dev/null
 change "$root" packages/daemon/internal/lookpath/lookpath.go
 run_select "$root" merge_group "$MERGE_GROUP" go-leaf
 check "the selector answers the fixture without failing" "$(is "$status/$(value selector_failed)" 0/false)"
-jq -nc --arg base "$(git -C "$root" rev-parse base)" --arg tree "$(git -C "$root" rev-parse HEAD)" \
-  '{base:$base,tested_tree:$tree,comparison_head:""}' > "$root.run/select/comparison.json"
+printf '{"comparison_head":""}\n' > "$root.run/select/comparison.json"
 printf '{"//packages/envoy/cmd/dispatch:dispatch_test":["external"]}\n' > "$root.run/tags.json"
 report_selection() {
   selection_status=0
@@ -1365,7 +1363,7 @@ check "the combined snapshot includes the dual unit and keeps the dispatch targe
 check "the race snapshot has its own universe and includes the same dual unit" \
   "$(is "$(jq -c '.[] | select(.configuration=="race") | [.universe | map(.label)] + [.reached,.not_selected]' "$snapshots")" '[["//packages/daemon/internal/admit:admit_test","//packages/daemon/internal/lookpath:lookpath_test","//packages/daemon/internal/workspace:workspace_test","//tools/quality/internal/gitx:gitx_test"],["//packages/daemon/internal/admit:admit_test","//packages/daemon/internal/lookpath:lookpath_test","//packages/daemon/internal/workspace:workspace_test"],["//tools/quality/internal/gitx:gitx_test"]]')"
 check "the tested graph's tags survive in the correct configuration" \
-  "$(is "$(jq -c '.[] | .universe[] | select(.label=="//packages/envoy/cmd/dispatch:dispatch_test") | .tags' "$snapshots")" '["external"]')"
+  "$(is "$(jq -c '.[] | select(.configuration=="natslive race") | .universe[] | select(.label=="//packages/envoy/cmd/dispatch:dispatch_test") | .tags' "$snapshots")" '["external"]')"
 check "each snapshot binds the exact comparison and tested tree" \
   "$(is "$(jq -c --arg base "$(git -C "$root" rev-parse base)" --arg tree "$(git -C "$root" rev-parse HEAD)" 'all(.base==$base and .tested_tree==$tree)' "$snapshots")" true)"
 check "the step outputs the single snapshot-array path" \

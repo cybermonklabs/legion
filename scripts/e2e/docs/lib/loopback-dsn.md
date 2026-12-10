@@ -31,7 +31,7 @@ require_loopback_dsn db_host DATABASE_URL "$database_url" "this run resets the d
 
 `require_loopback_env` takes the variable's name rather than its value and hands the value to `require_loopback_dsn` with the shell's xtrace off, so a run under `bash -x` traces no DSN, where a caller's own line that passed the DSN would trace it.
 `run_database_url_env` takes the variable's name in the same way.
-[`envoy-session-delivery.sh`](../envoy-session-delivery.md#envoy-session-deliverysh), [`dispatch-session-settings.sh`](../dispatch-session-settings.md#dispatch-session-settingssh) and [`dispatch-live-stop.sh`](../dispatch-live-stop.md#dispatch-live-stopsh) create and drop their database with `psql_env`, which takes the name in the same way too.
+[`envoy-session-delivery.sh`](../envoy-session-delivery.md#envoy-session-deliverysh), [`dispatch-session-settings.sh`](../dispatch-session-settings.md#dispatch-session-settingssh), [`dispatch-live-stop.sh`](../dispatch-live-stop.md#dispatch-live-stopsh) and [`verification-results.sh`](../verification-results.md#verification-resultssh) use `psql_env`, which reads a DSN by variable name too.
 `envoy-session-delivery.sh` and `dispatch-session-settings.sh` pass the rebuilt connection string to Dispatch from a subshell.
 They turn xtrace off before that subshell expands the string, so `bash -x` traces no part of the DSN.
 This guard is the first of two frames for the whole-daemon proofs: it reads the caller's DSN with libpq in the shell, and the test binary each of them runs reads every DSN it builds from that one back with pgx inside itself (`DatabaseURL`, `packages/daemon/internal/testpg/testdb/testdb.go`).
@@ -131,7 +131,8 @@ Each call site that [`lib/loopback-dsn.py`](#libloopback-dsnpy) lists has this f
 - `psql_env NAME ARG…`
 
   runs `psql` on the DSN the variable NAME holds, with ARG… after it, and returns `psql`'s status; the DSN is read inside the function rather than passed by its caller, as `require_loopback_env` reads it.
-  [`envoy-session-delivery.sh`](../envoy-session-delivery.md#envoy-session-deliverysh), [`dispatch-session-settings.sh`](../dispatch-session-settings.md#dispatch-session-settingssh) and [`dispatch-live-stop.sh`](../dispatch-live-stop.md#dispatch-live-stopsh) create and drop their run's database through it.
+  `envoy-session-delivery.sh`, `dispatch-session-settings.sh` and `dispatch-live-stop.sh` create and drop their database through it.
+  `verification-results.sh` uses it for reset-and-remigrate; its caller creates and drops that proof-owned database.
 
 - `empty_public_schema URL`
 
@@ -144,7 +145,9 @@ Each call site that [`lib/loopback-dsn.py`](#libloopback-dsnpy) lists has this f
   A `drop schema public cascade` would remove `vector` with the schema and leave a database no build can migrate.
   A Legion pod's test server is one such case: every database made from its `template1` holds `vector`, and its login may not create it again.
   [`verification-results.sh`](../verification-results.md#verification-resultssh), [`dispatch-claimant-delivery.sh`](../dispatch-claimant-delivery.md#dispatch-claimant-deliverysh) and [`lib/two-builds.sh`](./two-builds.md#libtwo-buildssh)'s `two_builds_reset_database` call it
-  Its regression is the `reset-and-remigrate` step of [`verification-results.sh`](../verification-results.md#verification-resultssh), which runs in `e2e.yaml` against a migrated Dispatch database.
+  Its regression is the `reset-and-remigrate` step of [`verification-results.sh`](../verification-results.md#verification-resultssh).
+  The hosted `e2e.yaml` route runs the unfiltered proof from a depth-1 checkout using committed capture evidence, not checkout history.
+  That workflow forwards no local `VERIFICATION_RESULTS_E2E_CASE_FILTER`; filtered local runs still perform reset-and-remigrate.
   That schema already holds identity and serial columns and the standalone `merge_window_queue_requests` sequence; the step adds a quoted standalone sequence and a materialized view, resets, checks that no non-extension relation is left and that the extensions and their members are unchanged, and starts `envoy-dispatch` on the emptied database so it migrates again.
 
 `require_loopback_dsn` and `run_database_url` share one call to `lib/loopback-dsn.py`, which takes the DSN from the environment of a command substitution's own subshell, so no process list holds the password.

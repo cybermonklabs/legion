@@ -103,6 +103,13 @@
 #       and in the query mode setup and affected); BAZEL_AFFECTED_DIR, where bazel/affected.sh
 #       left reached.txt (its stdout) and bazel-diff.txt (the tool's raw answer).
 #
+#   report-selection
+#       Observes answer.json and the tested graph without selecting again. Writes selection.json,
+#       a complete snapshot array per declared configuration set: tested tree, compared base,
+#       universe with tags, reached targets and explicit complement. Reads comparison.json's
+#       comparison_head, recorded by edited-migrations-base.sh; a missing observation refuses
+#       only this best-effort report. Outputs selection_report with the JSON file's path.
+#
 #   leg <file> <legs> <leg> <command>
 #       The targets one leg of a unit runs, one a line: the file's labels as the first job wrote
 #       them, or, for a `whole` file, the leg's share of `tests(<patterns>)` (command test) or the
@@ -811,8 +818,7 @@ def captured_universe(producers, path):
 
 
 def report_selection():
-    """Observe the existing answer and head graph, one snapshot for each --config set; never
-    select affectedness again."""
+    """Observe the selector answer and head graph per --config set; never select affectedness again."""
     try:
         plan_record = json.loads((SELECT_DIR / "plan.json").read_text())
         answer_record = json.loads((SELECT_DIR / "answer.json").read_text())
@@ -821,8 +827,6 @@ def report_selection():
         raise Failed(f"no readable selector/comparison snapshot: {error}") from error
     if plan_record.get("mode") != "query" or answer_record.get("mode") != "query":
         raise Failed("whole or failed selection makes no nonselection claim")
-    if compared.get("base") != plan_record.get("base") or compared.get("tested_tree") != plan_record.get("head"):
-        raise Failed("the comparison record does not bind the selector's tested tree and exact base")
     if git("rev-parse", "HEAD").stdout.strip() != plan_record.get("head"):
         raise Failed("the checkout moved after the selector read its tested graph")
     runs = {}
@@ -851,7 +855,7 @@ def report_selection():
                     raise Failed(f"{job}/{unit} reached targets outside the captured test universe "
                                  f"of the configuration {configuration!r}")
                 reached.update(selected)
-        snapshots.append({"commit": "", "tested_tree": compared["tested_tree"], "base": compared["base"],
+        snapshots.append({"commit": "", "tested_tree": plan_record["head"], "base": plan_record["base"],
                           "comparison_head": compared.get("comparison_head", ""), "configuration": configuration,
                           "universe": [{"label": label, "tags": tags[label]} for label in sorted(tags)],
                           "reached": sorted(reached), "not_selected": sorted(tags.keys() - reached)})

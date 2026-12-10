@@ -3825,8 +3825,9 @@ export class DispatchClient {
     } catch (error) {
       if (error instanceof DispatchServiceError && !error.fromDispatch) throw error;
       throw this.#refusalOfNoRoute(error, path, () => {
-        const shown = requestForText(this.#baseUrl, this.#url(path), DISPATCH_URL_SETTING);
-        const route = URL.canParse(shown) ? new URL(shown).pathname : shown;
+        const route = isCleanUrl(this.#baseUrl)
+          ? new URL(this.#url(path)).pathname
+          : `/${path.map(encodeURIComponent).join("/")}`;
         return new DispatchCIReportNoRouteError(`POST ${route}`);
       });
     }

@@ -20,10 +20,10 @@ description: >-
   handed a `changes` that succeeded, whose download of bazel-reached failed, fails instead: the
   other legs run their files, and its share of the unit whole could leave out a target its own
   file named. Then,
-  pass or fail, it uploads `bazel-bep-<job>-<unit>-<leg>`: the BEP file and each target's
-  testlogs directory, test.xml, test.log and the test's own outputs, unzipped
-  (--nozip_undeclared_test_outputs). test-results.jsonl records each BEP test result as executed,
-  local reuse or remote reuse. Each Go result is converted with `go tool test2json` from its own
+  pass or fail, it uploads `bazel-bep-<job>-<unit>-<leg>`: the BEP file, declared configurations
+  (configs.json), per-result status and execution kind (test-results.jsonl), and each target's
+  testlogs directory, including test.xml, test.log and unzipped test outputs
+  (--nozip_undeclared_test_outputs). Each Go result is converted with `go tool test2json` from its own
   test.log, whether or not CPU sampling is enabled. An executed result becomes a `*.jsonl` file
   under `$RUNNER_TEMP/go-test-events/`, the execution stream, and the leg's
   `go-test-events/bazel/<job>-<unit>-<leg>/executed.jsonl` names each such file by its BEP result
@@ -33,6 +33,11 @@ description: >-
   no reused result enters the execution stream, its CPU evidence or its coverage list. A reused
   result whose test.log is not on disk prints a warning and gets no file.
   .github/actions/go-test-events-upload uploads the execution events.
+  Go result associations (go-cases.jsonl) and their case streams (cases/) are kept in the
+  invocation directory too. After test execution, the action reports those target observations
+  through dispatch-results, even when tests fail; reporting is best effort and needs the
+  calling job's id-token: write and the dispatch-results configuration input. The upload
+  includes the reporter's dispatch-results.jsonl.
 
   With `list-only`, the action reads the leg's targets as above, writes them to the output
   `labels` and keeps them in the leg's directory, and stops: it runs and uploads nothing, so a
@@ -103,7 +108,7 @@ inputs:
     required: false
     default: "false"
   dispatch-results:
-    description: The caller's DISPATCH_RESULTS configuration for the one existing reporting action.
+    description: The caller's DISPATCH_RESULTS configuration for .github/actions/dispatch-results.
     required: false
     default: ""
 outputs:
@@ -264,101 +269,9 @@ runs:
         read -r -a flags <<<"$FLAGS"
         .github/scripts/bazel-target-capture.sh "$OUT" "${flags[@]}"
 
-    # Read each result's own log, so shards and attempts stay distinct rather than borrowing
-    # another result's top-level test.log. A result executed in this invocation becomes current-run
-    # events in $RUNNER_TEMP/go-test-events/, and the leg's executed.jsonl, which go_cpu_record.py
-    # reads, records its file under the result's BEP id. A reused result (cachedLocally or
-    # executionInfo.cachedRemotely) describes an earlier run: it becomes events in
-    # $RUNNER_TEMP/go-test-reused/, which the results step reads beside the execution stream, since
-    # Bazel's reuse of an unchanged run counts as a run of its test, and nothing of it reaches the
-    # execution stream, executed.jsonl or the CPU record. Each result is one or the other, so no run
-    # is in both streams. A reused result whose log is not on disk prints a warning and is left out;
-    # an executed one fails the step. test2json -t keeps each test's Elapsed. Use the result's BEP
-    # time for package Elapsed, where a reused result may give none, and drop conversion-time Time
-    # stamps, so go_cpu_record.py still takes its window from CPU rows.
-    - name: Keep each Go test target's test2json events
-      if: always() && inputs.list-only != 'true' && inputs.command == 'test'
-      shell: bash
-      env:
-        OUT: ${{ runner.temp }}/bazel-test/${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}
-        UNIT: ${{ inputs.unit }}
-        LEG: ${{ inputs.leg }}
-      run: |
-        set -euo pipefail
-        [ -f "$OUT/bep.json" ] || exit 0
-        grep -qF 'go_test rule' "$OUT/bep.json" || exit 0
-        events="$RUNNER_TEMP/go-test-events"
-        reused="$RUNNER_TEMP/go-test-reused"
-        mkdir -p "$events" "$reused"
-        jq -rs '
-          [ .[] | select(.id.targetConfigured and .configured.targetKind == "go_test rule") |
-            .id.targetConfigured.label ] as $go |
-          .[] | select(.id.testResult) |
-          select(.id.testResult.label as $label | $go | index($label)) |
-          .id.testResult as $id |
-          .testResult as $res |
-          (if ($res.cachedLocally // false) or ($res.executionInfo.cachedRemotely // false)
-           then "reused" else "executed" end) as $kind |
-          ($res.testActionOutput[]? | select(.name == "test.log")) as $log |
-          (if $res.testAttemptDurationMillis != null then
-             $res.testAttemptDurationMillis | tonumber / 1000
-           elif ($res.testAttemptDuration // "" | test("^[0-9]+(\\.[0-9]+)?s$")) then
-             $res.testAttemptDuration | rtrimstr("s") | tonumber
-           elif $kind == "reused" then
-             null
-           else
-             "::error::bazel-test: executed result \($id.label) (\($id.run // 1)/\($id.shard // 0)/\($id.attempt // 1)) has no testAttemptDurationMillis or testAttemptDuration\n" | halt_error(1)
-           end) as $elapsed |
-          [$kind, $id.label, ($id.run // 1), ($id.shard // 0), ($id.attempt // 1), $log.uri, ($id | tojson), ($elapsed | tojson)] | @tsv
-        ' "$OUT/bep.json" |
-          while IFS=$'\t' read -r kind label run shard attempt uri id elapsed; do
-            target=${label#"${label%%//*}"}
-            target=${target#//}
-            package=${target%%:*}
-            name=${target#*:}
-            log=${uri#file://}
-            if [ ! -f "$log" ]; then
-              if [ "$kind" = reused ]; then
-                echo "::warning::bazel-test: reused result $label ($run/$shard/$attempt) has no test.log at $log, so the results step gets no run of it"
-                continue
-              fi
-              echo "::error::bazel-test: executed result $label ($run/$shard/$attempt) has no test.log at $log" >&2
-              exit 1
-            fi
-            module=$package
-            while [ -n "$module" ] && [ ! -f "$GITHUB_WORKSPACE/$module/go.mod" ]; do
-              case "$module" in
-                */*) module=${module%/*} ;;
-                *) module= ;;
-              esac
-            done
-            [ -n "$module" ] || continue
-            path=$(awk '$1 == "module" { print $2; exit }' "$GITHUB_WORKSPACE/$module/go.mod")
-            if ! command -v go > /dev/null; then
-              echo "::error::bazel-test: converting $label/test.log requires go on PATH. Run actions/setup-go before bazel-test." >&2
-              exit 1
-            fi
-            file="bazel-$UNIT-$LEG-${package//\//-}-$name-$run-$shard-$attempt.jsonl"
-            into=$events
-            [ "$kind" = executed ] || into=$reused
-            go tool test2json -t -p "$path${package#"$module"}" < "$log" |
-              jq -c --argjson elapsed "$elapsed" '
-                del(.Time) |
-                if $elapsed != null and (.Test | not) and (.Action == "pass" or .Action == "fail" or .Action == "skip")
-                then .Elapsed = $elapsed else . end
-              ' > "$into/$file"
-            mkdir -p "$OUT/cases"
-            cp "$into/$file" "$OUT/cases/$file"
-            jq -nc --argjson id "$id" --arg events "$file" '{id: $id, events: $events}' >> "$OUT/go-cases.jsonl"
-            if [ "$kind" = executed ]; then
-              jq -nc --argjson id "$id" --arg events "$file" '{id: $id, events: $events}' \
-                >> "$events/bazel/$(basename "$OUT")/executed.jsonl"
-            fi
-          done
-
     # The report runs after failed tests too; a result comes from Bazel, not this step's outcome.
     - name: Report this invocation's target observations
-      if: ${{ !cancelled() && inputs.command == 'test' && inputs.list-only != 'true' && steps.run.outputs.invoked == 'true' }}
+      if: ${{ !cancelled() && inputs.command == 'test' && steps.run.outputs.invoked == 'true' }}
       continue-on-error: true
       uses: ./.github/actions/dispatch-results
       with:
@@ -366,10 +279,9 @@ runs:
         bazel-results: ${{ runner.temp }}/bazel-test/${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}
         unit: ${{ inputs.unit }}
 
-    # include-hidden-files: a target of a package under .github keeps its test.log under
-    # testlogs/.github/, which upload-artifact leaves out by default. The directory holds only the
-    # BEP file, the leg's lists of targets and the testlogs directories the step "Keep each
-    # target's test.xml, test.log and outputs beside the BEP file" copied there.
+    # include-hidden-files keeps testlogs/.github/ for targets under .github. The upload holds
+    # BEP, target lists, configs.json, test-results.jsonl, referenced testlogs, go-cases.jsonl,
+    # cases/ and the reporter's dispatch-results.jsonl.
     - if: always() && inputs.list-only != 'true'
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:

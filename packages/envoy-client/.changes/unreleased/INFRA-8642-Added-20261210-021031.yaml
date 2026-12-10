@@ -1,12 +1,13 @@
 kind: Added
 body: |-
   A Verification check can name a Bazel target, an exact test case and a declared configuration
-  set with ci_target, ci_test and ci_config. These attributes are readable now at schema 16 and
-  creatable in the next release at schema 17. CI jobs report target results and the selection
-  through the existing result command, and Dispatch derives the check's result from them.
-  A report POST's missing-route compatibility answer now names the actual project route and
-  404 NOT_FOUND without exposing the server URL. The report remains not_reported, not stored;
-  resource, authentication, proxy and unknown-outcome errors still fail.
+  set with ci_target, ci_test and ci_config. These attributes are readable at schema 16 and
+  creatable at schema 17. CI jobs report target results and selection snapshots with the result
+  command's bazel_targets and bazel_selection arguments; Dispatch derives checks from that evidence.
+  A report POST's missing-route compatibility answer names the actual project route and
+  404 NOT_FOUND without exposing the server URL. The command prints skipped_missing_route;
+  ci-report records not_reported and no report is stored. Resource, authentication, proxy and
+  unknown-outcome errors still fail.
 time: 2026-12-10T02:10:31Z
 custom:
   Issue: INFRA-8642

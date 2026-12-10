@@ -58,7 +58,7 @@ export interface ActionsRun {
   readonly checkRunId: number;
   /** The check run's name: the job's name, then its matrix values in parentheses. */
   readonly checkRunName: string;
-  /** Fixture context; omitted members retain the legacy push-run defaults. */
+  /** Omitted context members use the push-run defaults. */
   readonly eventName?: string;
   readonly workflowSha?: string;
   readonly jobWorkflowSha?: string;
@@ -68,6 +68,25 @@ export interface ActionsRun {
   readonly conclusion?: string;
   /** Whether each token of the run is signed by a key the issuer's key set does not hold. */
   readonly forged?: boolean;
+}
+
+function checkRunRecord(run: ActionsRun, listed: boolean): Record<string, unknown> {
+  const record: Record<string, unknown> = {
+    id: run.checkRunId,
+    name: run.checkRunName,
+    head_sha: run.headSha ?? run.sha,
+    status: run.conclusion === undefined ? "in_progress" : "completed",
+    app: { slug: "github-actions" },
+  };
+  if (listed || run.conclusion !== undefined) {
+    record.conclusion = run.conclusion ?? null;
+    record.html_url = `https://github.com/${run.repository}/actions/runs/${run.runId}/job/${run.checkRunId}`;
+  }
+  if (listed) {
+    record.completed_at = run.conclusion === undefined ? null : "2026-12-01T00:00:00Z";
+    record.output = { title: null, summary: null };
+  }
+  return record;
 }
 
 /** The two variables a runner sets in a job granted `id-token: write`. */
@@ -544,7 +563,7 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
           const answer = pulls.get(`${repository}#${pull[1]}`);
           return answer === undefined ? notFound("pull request") : Response.json(answer);
         }
-        // Opt-in listings keep GitHub's 404 for the fixture consumers that predate them.
+        // Listings are opt-in; without them this fake answers GitHub's 404.
         const commitPulls = rest.match(/^commits\/([0-9a-f]{40})\/pulls$/);
         if (options.commitListings === true && commitPulls !== null) return Response.json([]);
         const commitChecks = rest.match(/^commits\/([0-9a-f]{40})\/check-runs$/);
@@ -554,17 +573,7 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
           );
           return Response.json({
             total_count: found.length,
-            check_runs: found.map((run) => ({
-              id: run.checkRunId,
-              name: run.checkRunName,
-              head_sha: run.headSha ?? run.sha,
-              status: run.conclusion === undefined ? "in_progress" : "completed",
-              conclusion: run.conclusion ?? null,
-              completed_at: run.conclusion === undefined ? null : "2026-12-01T00:00:00Z",
-              html_url: `https://github.com/${run.repository}/actions/runs/${run.runId}/job/${run.checkRunId}`,
-              app: { slug: "github-actions" },
-              output: { title: null, summary: null },
-            })),
+            check_runs: found.map((run) => checkRunRecord(run, true)),
           });
         }
 
@@ -572,19 +581,7 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
         if (checkRun !== null) {
           const run = checkRuns.get(`${repository}#${checkRun[1]}`);
           if (run === undefined) return notFound(`check run ${checkRun[1]}`);
-          return Response.json({
-            id: run.checkRunId,
-            name: run.checkRunName,
-            head_sha: run.headSha ?? run.sha,
-            status: run.conclusion === undefined ? "in_progress" : "completed",
-            ...(run.conclusion === undefined
-              ? {}
-              : {
-                  conclusion: run.conclusion,
-                  html_url: `https://github.com/${run.repository}/actions/runs/${run.runId}/job/${run.checkRunId}`,
-                }),
-            app: { slug: "github-actions" },
-          });
+          return Response.json(checkRunRecord(run, false));
         }
 
         // `git/trees/{sha}:{dir}`, the ":" kept and the "/" of the directory percent-encoded, as

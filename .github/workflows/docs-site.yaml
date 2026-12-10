@@ -215,7 +215,7 @@ jobs:
       - name: Typecheck and build the docs site with Bazel for the caller's deploy
         id: direct-bazel
         if: inputs.ci-ok-changes == ''
-        run: .github/scripts/bazel-test-direct.sh docs site deploy --config=ci --test_env=HOME --test_env=DATABASE_URL //docs/site:typecheck //docs/site:build
+        run: .github/scripts/bazel-test-direct.sh docs docs deploy --config=ci --test_env=HOME --test_env=DATABASE_URL //docs/site:typecheck //docs/site:build
       - name: Report the direct documentation target observations
         if: ${{ !cancelled() && steps.direct-bazel.outputs.invoked == 'true' }}
         continue-on-error: true
@@ -223,7 +223,7 @@ jobs:
         with:
           config: ${{ secrets.dispatch_results }}
           bazel-results: ${{ steps.direct-bazel.outputs.results }}
-          unit: site
+          unit: docs
       # Every shot this run took, on every run and not on a failure alone, with the time
       # elements of each beside it. The pages' images are made rather than committed, so nothing
       # else in this repository can say whether two builds render them the same; and the

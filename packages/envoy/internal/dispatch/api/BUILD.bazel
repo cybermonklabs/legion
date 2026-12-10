@@ -1746,8 +1746,9 @@ go_test(
         ":commands_go_srcs",  # keep
         "//:bun_install_inputs",  # keep
         "//:github_workflows",  # keep
-        "//.github/actions/bazel-test:action.yml",  # keep
         "//.github/actions/dispatch-results:action.yml",  # keep
+        "//.github/scripts:reads_dispatch_api",  # keep
+        "//bazel:bazel_patterns.py",  # keep
         "//packages/cipher-client:srcs",  # keep
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep

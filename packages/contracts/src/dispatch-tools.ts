@@ -995,6 +995,7 @@ const RESULT_PROJECT_FIELDS: readonly string[] = ["check", "verdict", "commit", 
 
 /** The three of them the record cannot do without. */
 const RESULT_PROJECT_REQUIRED = ["check", "verdict", "commit"] as const;
+const RESULT_BAZEL_REPORT_FIELDS = ["bazel_targets", "bazel_selection"] as const;
 
 /** What retract does, written once: the tool's description gives it, and so does the refusal of
  *  a call that mixes a retraction with a record. */
@@ -1005,8 +1006,10 @@ const RESULT_RETRACT_RULE =
 /** What a CI job's record of a check of the spec files takes, written once: the refusal of a
  *  call that breaks it gives it whole. */
 const RESULT_PROJECT_RULE =
-  "With project, the call records a CI job's result of a check of the spec files. It takes " +
-  "project, check, verdict, commit and observed, and no other argument.";
+  "With project, record a CI job's spec-check result or one Bazel report. A spec-check result " +
+  "takes project, check, verdict, commit and observed, with no other arguments. A Bazel report " +
+  "takes project and exactly one of bazel_targets or bazel_selection as JSON object text, " +
+  "with no other result fields.";
 
 /** The arguments the project form refuses: a role's record and a retraction. Dispatch reads who
  *  ran the check and how from the job's token, from GitHub and from the spec files, so none of
@@ -1017,10 +1020,10 @@ const RESULT_NOT_PROJECT_FIELDS = [
   "reason",
 ] as const;
 
-/** The whole rule a call of this tool keeps: one shape records a result, the other retracts one. */
+/** A call records an issue result, a project spec-check result or a Bazel report, or retracts a result. */
 const RESULT_SHAPE_RULE =
-  `${RESULT_RETRACT_RULE} A call with retract takes reason and no other argument. A call ` +
-  "without retract records a result, and it takes issue, check, role, verdict and commit. " +
+  `${RESULT_RETRACT_RULE} A call with retract takes reason and no other argument. ` +
+  "An issue result takes issue, check, role, verdict and commit. " +
   RESULT_PROJECT_RULE;
 
 const DEPLOY_REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -1071,17 +1074,21 @@ function resultProblem(value: unknown): string | undefined {
   // Destructured, not read as `input.project`: claude-envoy compiles this file under
   // noPropertyAccessFromIndexSignature, and Biome asks for no `input["project"]`.
   const { project, verdict } = input;
-  const reports = ["bazel_targets", "bazel_selection"].filter((field) => input[field] !== undefined);
+  const reports = RESULT_BAZEL_REPORT_FIELDS.filter((field) => input[field] !== undefined);
   if (reports.length > 0) {
-    if (project === undefined || reports.length !== 1 ||
-        Object.keys(input).some((field) => field !== "project" && field !== reports[0])) {
+    if (
+      project === undefined ||
+      reports.length !== 1 ||
+      Object.keys(input).some((field) => field !== "project" && field !== reports[0])
+    ) {
       return "A Bazel report takes project and exactly one of bazel_targets or bazel_selection, with no other result fields.";
     }
     const raw = input[reports[0] as string];
     if (typeof raw !== "string") return "A Bazel report is a JSON object read as text.";
     try {
       const report: unknown = JSON.parse(raw);
-      if (report === null || typeof report !== "object" || Array.isArray(report)) return "A Bazel report is one JSON object.";
+      if (report === null || typeof report !== "object" || Array.isArray(report))
+        return "A Bazel report is one JSON object.";
     } catch {
       return "A Bazel report is valid JSON.";
     }
@@ -2797,11 +2804,21 @@ export const dispatchToolSpecs = [
       project: z
         .string()
         .describe(
-          "A project key such as ACME. With project, the call records a CI job's result of a check of the spec files."
+          "A project key such as ACME. Records a CI job's spec-check result or, with bazel_targets or bazel_selection alone, one Bazel report."
         )
         .optional(),
-      bazel_targets: z.string().describe("With project alone: one target-observation batch as JSON text; --bazel-targets-file reads it from a file or stdin.").optional(),
-      bazel_selection: z.string().describe("With project alone: one complete selection snapshot as JSON text; --bazel-selection-file reads it from a file or stdin.").optional(),
+      bazel_targets: z
+        .string()
+        .describe(
+          "With project alone: one target-observation batch as JSON text; --bazel-targets-file reads it from a file or stdin."
+        )
+        .optional(),
+      bazel_selection: z
+        .string()
+        .describe(
+          "With project alone: one complete selection snapshot as JSON text; --bazel-selection-file reads it from a file or stdin."
+        )
+        .optional(),
       check: z
         .string()
         .describe(

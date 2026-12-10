@@ -36,7 +36,6 @@ import {
 } from "@legion/contracts";
 import { z } from "zod";
 
-
 /** The components of an issue as `architectureGuidance` and `componentsChange` read them. The
  *  route answers `ids` as `null` when empty, where the payload's `IssueComponentsSchema` has a
  *  list, and `mode` as any string. */

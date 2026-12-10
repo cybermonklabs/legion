@@ -10,17 +10,18 @@
 //
 //   VERIFICATION_RESULTS_E2E_AGENT_TOKEN=<token> \
 //     VERIFICATION_RESULTS_E2E_DATABASE_URL=<dsn> \
+//     CI_TARGET_FIXTURES=<captured-run-directory> \
+//     VERIFICATION_RESULTS_E2E_CI_REPORT=<ci-report> \
+//     VERIFICATION_RESULTS_E2E_WORK=<owned-directory> \
 //     [VERIFICATION_RESULTS_E2E_DISPATCH_CLI=<bin/dispatch.ts>] \
 //     bun scripts/e2e/verification-results.ts <dispatch-url> <nats-url> <fake-github-url>
 //
 // The `dispatch` command is the bin/dispatch.ts VERIFICATION_RESULTS_E2E_DISPATCH_CLI names, an
 // absolute path the shell script made, else this checkout's packages/envoy-client/bin/dispatch.ts.
 //
-// The database URL is the run's own, which the shell script resets before the server migrates it.
-// The driver writes SQL for one fixture and reads it for one answer: a stored pull request row of
-// the attribution rule before this build's, which no route of Dispatch can write, since every
-// write stamps the rule this build judges by; and the issue and the source that row holds now,
-// which no route answers either.
+// The shell resets the proof-owned database before the server migrates it. SQL seeds legacy
+// pull-request attribution, temporarily makes the three target attributes creatable in this
+// database, and reads attribution, schema and persisted target/selection evidence.
 //
 // Each case prints `== <case>`, what it read, then `ok <case>` or `FAIL <case>: <why>`; a summary
 // follows, and the exit status is 1 when any case failed. The first case,
@@ -40,6 +41,7 @@ import type {
   CheckResultRecorded,
   IssueSummaryPage,
 } from "@legion/contracts";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { connect, StringCodec } from "nats";
 // By path: the root package does not depend on @legion/contracts, so bun resolves no value from
 // it here. The type import above is erased before the driver runs.
@@ -54,10 +56,13 @@ if (
   natsUrl === undefined ||
   githubUrl === undefined ||
   !agentToken ||
-  !databaseUrl
+  !databaseUrl ||
+  !process.env.CI_TARGET_FIXTURES ||
+  !process.env.VERIFICATION_RESULTS_E2E_CI_REPORT ||
+  !process.env.VERIFICATION_RESULTS_E2E_WORK
 ) {
   process.stderr.write(
-    "usage: VERIFICATION_RESULTS_E2E_AGENT_TOKEN=<token> VERIFICATION_RESULTS_E2E_DATABASE_URL=<dsn> bun verification-results.ts <dispatch-url> <nats-url> <fake-github-url>\n"
+    "usage: VERIFICATION_RESULTS_E2E_AGENT_TOKEN=<token> VERIFICATION_RESULTS_E2E_DATABASE_URL=<dsn> CI_TARGET_FIXTURES=<captured-run-directory> VERIFICATION_RESULTS_E2E_CI_REPORT=<ci-report> VERIFICATION_RESULTS_E2E_WORK=<owned-directory> bun verification-results.ts <dispatch-url> <nats-url> <fake-github-url>\n"
   );
   process.exit(2);
 }
@@ -445,7 +450,7 @@ async function runDispatch(
         DISPATCH_URL: dispatchUrl,
         HOME: home,
         TMPDIR: home,
-        BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+        ...bunCacheOff,
         PATH: process.env.PATH ?? "",
       },
       stderr: "pipe",
@@ -532,9 +537,8 @@ function commandHeadLines(printed: string): string[] {
   return printed.split("\n").filter((line) => line.startsWith("- "));
 }
 
-/** Runs one statement against the run's own database and answers what psql printed, rows bare
- *  and columns separated by `|` (`-tA`). The driver reads and writes one table this way,
- *  pull_request_heads, for the one fixture and the one answer no route of Dispatch carries. */
+/** Runs SQL against the proof-owned database: legacy attribution, staged target attributes and
+ *  persisted evidence. Answers psql's bare rows and `|`-separated columns (`-tA`). */
 async function sql(statement: string): Promise<string> {
   const child = Bun.spawn(
     ["psql", databaseUrl, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-tA", "-c", statement],
@@ -609,11 +613,26 @@ function note(line: string): void {
 const results: { name: string; ok: boolean }[] = [];
 const caseFilterInput = process.env.VERIFICATION_RESULTS_E2E_CASE_FILTER;
 const caseFilter = caseFilterInput === undefined ? undefined : new RegExp(caseFilterInput);
+const prerequisites = {
+  "target-row-9-missing-named-case": "p1-genuine-target-report",
+  "target-row-11-legacy-job-only": "p1-genuine-target-report",
+};
+let requestedCases = 0;
 if (caseFilter)
   note(`case filter ${JSON.stringify(caseFilterInput)}; this is not the full positive proof`);
 
 async function runCase(name: string, body: () => Promise<string | undefined>): Promise<void> {
-  if (name !== "the-results-route-is-served" && caseFilter && !caseFilter.test(name)) return;
+  const requested = caseFilter === undefined || caseFilter.test(name);
+  if (requested) requestedCases++;
+  if (name !== "the-results-route-is-served") {
+    if (
+      !requested &&
+      !Object.entries(prerequisites).some(
+        ([dependent, prerequisite]) => prerequisite === name && caseFilter?.test(dependent)
+      )
+    )
+      return;
+  }
   console.log(`== ${name}`);
   let failure: string | undefined;
   try {
@@ -626,6 +645,9 @@ async function runCase(name: string, body: () => Promise<string | undefined>): P
 }
 
 function summarise(stopped?: string): never {
+  if (caseFilter && requestedCases === 0) {
+    setupFailed("case filter", `${JSON.stringify(caseFilterInput)} matches no requested case`);
+  }
   const failed = results.filter((result) => !result.ok).map((result) => result.name);
   if (stopped !== undefined) console.log(`   ${stopped}`);
   console.log(
@@ -2322,6 +2344,6 @@ await runTargetProcessProof({
   refusal,
   runCase,
   publishPullRequest,
-});
+}).catch((error: unknown) => setupFailed("target process proof", error));
 
 summarise();

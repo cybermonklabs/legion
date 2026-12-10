@@ -10,12 +10,16 @@ const resultIdSchema = z.object({
   shard: z.number(),
   attempt: z.number(),
 });
-const caseSchema = z.object({
+export const caseSchema = z.object({
   name: z.string(),
   status: z.enum(["pass", "fail", "skip", "unfinished"]),
 });
-const rawSchema = z.object({ id: resultIdSchema, status: z.string(), execution: z.string() });
-const summarySchema = z.object({
+export const rawSchema = z.object({
+  id: resultIdSchema,
+  status: z.string(),
+  execution: z.string(),
+});
+export const summarySchema = z.object({
   label: z.string(),
   configuration: z.string(),
   status: z.string(),
@@ -67,7 +71,7 @@ const graphSchema = z.object({
     ),
   }),
 });
-const selectionSchema = z.object({
+export const selectionSchema = z.object({
   commit: z.string(),
   base: z.string(),
   configuration: z.string(),
@@ -108,14 +112,27 @@ const actualSchema = z.object({
     })
   ),
 });
-export type RawRecord = z.infer<typeof rawSchema> & {
+type RawRecord = z.infer<typeof rawSchema> & {
   tags: string[];
   cases: z.infer<typeof caseSchema>[];
 };
-export interface CapturedInvocation {
+interface CapturedInvocation {
   configuration: string;
   records: RawRecord[];
   summaries: z.infer<typeof summarySchema>[];
+}
+
+export function capturedIdentity(directory: string): { head: string; tree: string; base: string } {
+  const sha = z.string().regex(/^[0-9a-f]{40}$/);
+  const event = z
+    .object({ sha, pull_request: z.object({ base_sha: sha }) })
+    .parse(JSON.parse(readFileSync(join(directory, "event-fields/event-fields.json"), "utf8")));
+  const merge = z
+    .object({ sha, parents: z.tuple([sha, sha]) })
+    .parse(JSON.parse(readFileSync(join(directory, "merge.json"), "utf8")));
+  equalEvidence("captured tested merge", merge.sha, event.sha);
+  equalEvidence("captured first parent", merge.parents[0], event.pull_request.base_sha);
+  return { head: merge.parents[1], tree: merge.sha, base: merge.parents[0] };
 }
 function jsonLines(path: string): unknown[] {
   return readFileSync(path, "utf8")
@@ -140,7 +157,7 @@ function canonical(value: unknown): string {
 export function equalEvidence(what: string, actual: unknown, expected: unknown): void {
   if (canonical(actual) !== canonical(expected))
     throw new Error(
-      `${what} mismatch: actual ${JSON.stringify(actual)}, raw ${JSON.stringify(expected)}`
+      `${what} mismatch: actual ${JSON.stringify(actual)}, expected ${JSON.stringify(expected)}`
     );
 }
 function outputPath(directory: string, uri: string): string {
@@ -208,7 +225,7 @@ const playwrightSuite: z.ZodType<PlaywrightSuite> = z.lazy(() =>
   })
 );
 
-export function readCapturedInvocation(directory: string, graphPath?: string): CapturedInvocation {
+function readCapturedInvocation(directory: string, graphPath?: string): CapturedInvocation {
   const events = jsonLines(join(directory, "bep.json")).map((row) => eventSchema.parse(row));
   const raw = jsonLines(join(directory, "test-results.jsonl")).map((row) => rawSchema.parse(row));
   const configs = z
@@ -284,7 +301,8 @@ export function readCapturedInvocation(directory: string, graphPath?: string): C
         for (const spec of suite.specs)
           for (const test of spec.tests) {
             const last = [...test.results].sort((a, b) => a.retry - b.retry).at(-1);
-            const status = last?.status ?? test.expectedStatus;
+            const status =
+              last?.status ?? (test.expectedStatus === "skipped" ? "skipped" : "interrupted");
             const statuses: Record<string, RawRecord["cases"][number]["status"]> = {
               passed: "pass",
               failed: "fail",
@@ -330,7 +348,7 @@ export function readCapturedInvocation(directory: string, graphPath?: string): C
           })
         )
       );
-    } else if (/\(pass\)|\(fail\)|=== RUN|Running [12] tests?/.test(log)) {
+    } else if (/\(pass\)|\(fail\)|=== RUN|Running [1-9][0-9]* tests?/.test(log)) {
       throw new Error(`${id.label}: case-bearing log has no structured case record`);
     }
     return { id, status: row.status, execution: row.execution, tags, cases };
@@ -356,14 +374,14 @@ export function compareCapturedReport(
     equalEvidence(`${row.id.label} target identity`, got.id, row.id);
     equalEvidence(`${row.id.label} status`, got.status, row.status);
     equalEvidence(`${row.id.label} execution`, got.execution, row.execution);
-    equalEvidence(`${row.id.label} tagged-target tags`, got.tags ?? [], row.tags);
+    equalEvidence(`${row.id.label} tagged-target tags`, got.tags, row.tags);
     // XML may interleave nested suites and direct cases; compare identities/statuses as a
     // multiset, retaining duplicates, rather than require a decoder's traversal order.
     const orderCase = (a: RawRecord["cases"][number], b: RawRecord["cases"][number]): number =>
       a.name.localeCompare(b.name) || a.status.localeCompare(b.status);
     equalEvidence(
       `${row.id.label} exact runner cases`,
-      [...(got.cases ?? [])].sort(orderCase),
+      [...got.cases].sort(orderCase),
       [...row.cases].sort(orderCase)
     );
   }
@@ -386,7 +404,7 @@ interface CompareOptions {
   head: string;
   testCase?: string;
 }
-export function compareResults(options: CompareOptions): string {
+function compareResults(options: CompareOptions): string {
   const actual = actualSchema.parse(JSON.parse(readFileSync(options.actual, "utf8")));
   const check = actual.checks.find((row) => row.block_id === options.check);
   if (!check?.ci) throw new Error(`${options.check}: actual answer holds no target CI result`);
@@ -403,9 +421,7 @@ export function compareResults(options: CompareOptions): string {
       : {
           invocations: [
             {
-              commit: /Run head_sha: ([0-9a-f]{40})/.exec(
-                readFileSync(join(root, "command.txt"), "utf8")
-              )?.[1],
+              commit: capturedIdentity(root).head,
               directory: "envoy-client",
             },
           ],

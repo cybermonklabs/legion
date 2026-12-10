@@ -3,7 +3,6 @@ exports_files(
     ["action.yml"],
     visibility = [
         "//packages/envoy/cmd/ci-report:__pkg__",  # keep
-        "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
 )
 

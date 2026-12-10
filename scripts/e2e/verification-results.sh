@@ -6,9 +6,9 @@
 # (recordPullRequestHead, packages/envoy/internal/dispatch/delivery/pull_request_heads.go). It runs
 # the real envoy-dispatch binary against a PostgreSQL the caller names, a NATS server of the run's
 # own (internal/testnats/cmd/natsd), the e2e harness's fake Envoy listener
-# (packages/dispatch/e2e/fake-envoy.ts) and its fake GitHub (packages/dispatch/e2e/fake-github.ts,
-# which the server reads as DISPATCH_GITHUB_API_BASE), drives it over HTTP as one session and one
-# person seeded through dev sign-in, and publishes each pull-request event as the normalized
+# (packages/dispatch/e2e/fake-envoy.ts) and two loopback GitHub fakes: the ordinary
+# comparison/delivery fake and a proof-owned Actions issuer/API transport. It drives the server as
+# one session and one person seeded through dev sign-in, and publishes each pull-request event as the normalized
 # `pull_request` envelope on `notifications.github.<owner>.<repo>.pr.<number>`, which is the one
 # path Dispatch's delivery intake reads (verification-results.ts beside this script).
 #
@@ -53,20 +53,24 @@
 # materialized view, empties public with lib/loopback-dsn.sh's empty_public_schema, checks that no
 # relation an extension does not own is left and that the extensions are unchanged, and starts the
 # server again on that database, which must migrate it from nothing.
+# Target/configuration cases run the real dispatch-results shell action and CI reporter over
+# captured runner evidence and explicit semantic fixtures; they need no checkout history or network.
 # Each case prints `== <case>`, what it read, and `ok <case>` or `FAIL <case>`; the first case
 # failing stops the run, since every later case records a result too, and any FAIL exits 1.
 #
 #   DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-#     [DISPATCH_BIN=<envoy-dispatch>] \
+#     [DISPATCH_BIN=<envoy-dispatch>] [CI_REPORT_BIN=<ci-report>] \
+#     [CI_TARGET_FIXTURES=<recorded-run-directory>] \
+#     [VERIFICATION_RESULTS_E2E_CASE_FILTER=<case-name-regex>] \
 #     [VERIFICATION_RESULTS_E2E_DISPATCH_CLI=<bin/dispatch.ts>] \
 #     bash scripts/e2e/verification-results.sh
 #
 # DATABASE_URL is required, and the run refuses to start without it: it names a loopback PostgreSQL
 # (127.0.0.1, localhost or ::1, as scripts/e2e/lib/loopback-dsn.py reads the DSN with libpq's own
 # parser) whose `public` schema this run empties before the server migrates it, keeping the
-# extensions that schema holds, and it leaves what the run wrote there for inspection. The driver
-# reads it too, for the one fixture no route of Dispatch can write: a stored pull request row of
-# the attribution rule before this build's. DISPATCH_BIN is optional and names a prebuilt
+# extensions that schema holds, and leaves the proof's data for inspection. The driver uses SQL
+# for legacy attribution, staged target attributes and persisted target/selection evidence.
+# DISPATCH_BIN is optional and names a prebuilt
 # envoy-dispatch: built from the base commit it is this change's negative control, and it fails at
 # the first result write, the route it does not serve; unset, the script builds ./cmd/dispatch from
 # this checkout.
@@ -80,6 +84,11 @@
 # line for its flag; naming the command of a worktree of the head whose rule refuses every value
 # that starts with `-`, `values-kept` fails at step 1, which exits 2 with the line for
 # --negative-control.
+# CI_REPORT_BIN optionally names the prebuilt reporter; otherwise the script builds it.
+# CI_TARGET_FIXTURES defaults to ci-report/testdata/recorded-run and includes captured event/merge
+# identity, runner evidence and graph inputs; configs.json is derived from captured unit flags.
+# A case filter runs its named cases plus the route probe and any named prerequisites; an empty
+# match fails. A filtered run is not the full proof. The proof guide lists the dependencies.
 #
 # The ports are VERIFICATION_RESULTS_E2E_DISPATCH_PORT (19061), VERIFICATION_RESULTS_E2E_ENVOY_PORT
 # (19063) and VERIFICATION_RESULTS_E2E_GITHUB_PORT (19065), each refused when something already
@@ -111,8 +120,7 @@ timeout_hook=''
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
 
-# DISPATCH_BIN is this script's input, read before the sweep below drops every DISPATCH_* variable.
-# VERIFICATION_RESULTS_E2E_DISPATCH_CLI, its other input, is read beside it; the sweep leaves it.
+# Read the binary and CLI inputs before the inherited-service environment is cleared.
 dispatch_bin=${DISPATCH_BIN:-}
 dispatch_cli=${VERIFICATION_RESULTS_E2E_DISPATCH_CLI:-}
 ci_report_bin=${CI_REPORT_BIN:-}
@@ -172,9 +180,10 @@ trap 'cleanup 143' TERM
 begin prerequisites
 [ -n "$database_url" ] ||
   fail "DATABASE_URL is required: it names a loopback PostgreSQL database this run resets (postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable)"
-for tool in go bun curl psql openssl python3; do
+for tool in go bun curl psql openssl jq python3; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
+python3 -c 'import yaml' 2>/dev/null || fail "python3 cannot import PyYAML"
 case "$database_url" in
   postgres://* | postgresql://*) ;;
   *) fail "DATABASE_URL must be a postgres:// or postgresql:// URL" ;;
@@ -340,6 +349,7 @@ kill -0 "$dispatch_pid" 2>/dev/null || fail "envoy-dispatch exited during the ru
 case "$status" in
   0) ;;
   1) fail "a case failed (above)" ;;
+  2) check=setup; fail "the driver's setup failed (above)" ;;
   *) fail "the driver stopped before its cases (status $status)" ;;
 esac
 

@@ -56,6 +56,8 @@
 #                      merge-group-entries.sh runs this script there.
 #   GITHUB_REF         workflow_dispatch only: the ref the run was started on.
 #   MIGRATION_BASE     workflow_dispatch only: ci.yaml's migration-base input; may be empty.
+#   BAZEL_COMPARISON_FILE  optional JSON observation path for target selection reporting.
+#                      A write failure warns and never changes the base or the exit status.
 #
 # Stdout holds the base's sha and nothing else. Every message goes to stderr: the line that names
 # the base and why, a refusal as an ::error:: line, and git's own output. Any other command that
@@ -82,9 +84,10 @@ sha=${GITHUB_SHA:?GITHUB_SHA must name the commit the run checked out}
 # Optional observation for target reporting; it changes no choice of base.
 record_comparison() {
   [ -n "${BAZEL_COMPARISON_FILE:-}" ] || return 0
-  mkdir -p "$(dirname -- "$BAZEL_COMPARISON_FILE")"
-  jq -nc --arg tree "$sha" --arg base "$1" --arg comparison "$2" \
-    '{tested_tree:$tree,base:$base,comparison_head:$comparison}' > "$BAZEL_COMPARISON_FILE"
+  if ! mkdir -p "$(dirname -- "$BAZEL_COMPARISON_FILE")" ||
+    ! jq -nc --arg comparison "$2" '{comparison_head:$comparison}' > "$BAZEL_COMPARISON_FILE"; then
+    echo "::warning::could not write optional Bazel comparison observation" >&2
+  fi
 }
 case "$#:${1:-}" in
   0:|1:--require-ancestor) ;;
@@ -140,6 +143,10 @@ else
   remedy="; name one with -f migration-base=<commit>"
 fi
 if [ "$event" = workflow_dispatch ] && [ -n "${MIGRATION_BASE:-}" ]; then
+  # A caller may name a local abbreviated commit; fetch its canonical identity, not a short ref.
+  if resolved=$(git rev-parse --verify "$MIGRATION_BASE^{commit}" 2>/dev/null); then
+    MIGRATION_BASE=$resolved
+  fi
   "$script_dir/fetch-depth-if-shallow.sh" --depth=1 --no-tags origin "$MIGRATION_BASE" >&2
   if [ "${1:-}" = --require-ancestor ]; then
     explicit_ancestor_ready() {

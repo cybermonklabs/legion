@@ -1325,3 +1325,11 @@ filegroup(
     ],
     visibility = ["//packages/envoy/cmd/ci-report:__pkg__"],  # keep
 )
+
+# TestTheResultsActionWritesTheChecksOfItsCheckRunsJob in //packages/envoy/internal/dispatch/api runs the shared Go result capture.
+# keep
+filegroup(
+    name = "reads_dispatch_api",
+    srcs = ["bazel-target-capture.sh"],  # keep
+    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],  # keep
+)

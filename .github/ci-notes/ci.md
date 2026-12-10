@@ -933,12 +933,14 @@ Neither has step-models-chain, whose test runs with `-test.v` (its target's args
 
 It is `continue-on-error: true`: a write Dispatch refuses or a secret that is not set shows as a
 red step on the run, and never fails the job or blocks a merge, since the job's verdict is its
-tests'. The Tailscale join is best effort: if it fails, the action prints a notice and still
-reports to the configured URL. The calling jobs of ci.yaml grant `id-token: write`
+tests'.
+The Tailscale join is best effort: if it fails, the action prints a notice and still
+reports to the configured URL.
+The calling jobs of ci.yaml grant `id-token: write`
 for the token and pass the secret DISPATCH_RESULTS, the action's config, never `secrets:
-inherit`. Their scopes and the secret are one YAML anchor each, `go_test_permissions` and
-`dispatch_results_secret` on daemon-go, the first of them, which the others name as aliases: 17
-blocks written out would take ci.yaml over check-workflow-files.sh's 64,000 bytes.
+inherit`.
+`go_test_permissions` on `changes` holds the four reporting scopes, and
+`dispatch_results_secret` on `ci-images` holds the secret mapping; callers reuse their aliases.
 
 A pull request review's run of large-pr-lanes.yaml, which runs a large pull request's slow jobs
 of ci.yaml at its approval, reports too. Its job approval passes ci.yaml DISPATCH_RESULTS by
@@ -2500,8 +2502,10 @@ docs-site.yaml's own job carries the limit.
 A calling job that declares no `permissions:` hands the called workflow the default
 GITHUB_TOKEN permissions, not this file's block (GitHub's reusable-workflow reference,
 "Supported keywords for jobs that call a reusable workflow"), so the scopes docs-site.yaml
-needs are declared here. `contents: read` is its checkout's; `actions: read` and
+needs are declared here.
+`contents: read` is its checkout's; `actions: read` and
 `checks: write` are its last step's, the ci-ok report this call turns on.
+The fourth scope, `id-token: write`, supplies the target reporter's GitHub Actions token.
 
 ## Why the session message-wait suite carries a database of its own
 
@@ -2600,10 +2604,11 @@ Each job of dispatch-browser.yaml carries its own limit.
 
 The same rule as the docs job's: a caller that declares no `permissions:` hands the
 called workflow the default GITHUB_TOKEN permissions rather than this file's block, so
-dispatch-browser and dispatch-browser-pr each declare the same three.
+dispatch-browser and dispatch-browser-pr each declare the same four scopes.
 `contents: read` is every job of dispatch-browser.yaml's checkout; `actions: read` is the
 merge job's `gh api .../actions/runs/<id>/jobs` read of this run's jobs, and `checks: write`
 that job's last step, the ci-ok report.
+`id-token: write` supplies each target reporter's GitHub Actions token.
 
 ## What the lane input reads
 
@@ -2686,9 +2691,11 @@ over the 18 legs named above, with 3 more for the reference rows' step, the 92 s
 The full lane's documented sum is 56 minutes 9 seconds, 9 seconds above that ceiling; the pull-request lane's sum is 39 minutes 26 seconds.
 `merge-references` carries `timeout-minutes: 5`.
 
-Permissions. dispatch-browser-pr's own block holds them: `contents: read` is every job's checkout,
+Permissions.
+dispatch-browser-pr's own block holds them: `contents: read` is every job's checkout,
 `actions: read` the merge jobs' read of this run's jobs, and `checks: write` the lane's ci-ok report,
 which `merge-references` does not post.
+`id-token: write` supplies the target reporters' tokens.
 
 ## envoy-go-build: envoy's Go build, vet, format, generated-code and migration checks
 
@@ -3646,7 +3653,8 @@ whatever their `if:`
 (.github/ci-notes/release.md#why-the-worker-image-call-declares-every-scope-worker-imageyaml-names
 says the same): its workflow-level block
 (the build's packages: write, and the actions: read and checks: write of its ci-ok-report
-step) and its `attest` job's id-token and attestations: write. A merge-group run skips `attest`,
+step), the build job's id-token: write for target reports, and `attest`'s id-token and attestations: write.
+A merge-group run skips `attest`,
 whose `if:` requires `github.event_name != 'merge_group'`
 (.github/ci-notes/ci-job-worker-image.md#why-a-merge-group-pushes-and-attests-nothing), and,
 passing no `attest_digest`, leaves it empty, so the build job runs.

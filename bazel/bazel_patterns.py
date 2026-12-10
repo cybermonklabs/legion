@@ -8,6 +8,7 @@ otherwise than Bazel and the first job do: bazel/bazel-select.sh, bazel/coverage
 .github/scripts/go_name_lists.py and .github/scripts/ci-bazel-jobs.test.sh.
 .github/scripts/check-image-trigger-paths.sh takes only its query and path_of, and
 packages/envoy/scripts/database-skips-targets.py only its query and flag_value.
+The result capture adapter, .github/scripts/bazel-target-capture.sh, reads configurations.
 
 BAZEL names the Bazel command (default: bazel).
 """

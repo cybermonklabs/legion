@@ -818,7 +818,7 @@ function reportHeader(commit: string, checkRun: number, job: string, jobName: st
     repository,
     run_attempt: 1,
     run_id: 40,
-    tested_tree: commit,
+    tested_tree: `${commit.slice(0, -1)}f`,
     unit: "widgets/unit",
   };
 }
@@ -880,7 +880,12 @@ function targetReport(report: {
  * selected all but `baseTest`, which it compared with `base`.
  */
 function selectionReport(commit: string, base: string, checkRun: number): string {
-  const header = reportHeader(commit, checkRun, "changes", "changes");
+  const header = {
+    ...reportHeader(commit, checkRun, "changes", "changes"),
+    job_workflow: ".github/workflows/ci.yaml",
+    unit: "",
+    invocation: "",
+  };
   const universe = [listTest, cacheTest, remoteTest, baseTest]
     .map((target) => `(${sqlLiteral(target)}, ${target !== baseTest})`)
     .join(", ");

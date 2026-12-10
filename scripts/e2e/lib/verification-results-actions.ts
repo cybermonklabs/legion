@@ -12,9 +12,10 @@ import {
 
 export const proofRepository = "cybermonklabs/legion";
 export const runnerApiToken = "verification-results-fixture-api-only";
+const installationId = 8642;
 
 // Only this proof's Dispatch process trusts this ephemeral certificate and uses this CONNECT
-// transport. The production issuer, audience, expiry and signature verification are unchanged.
+// transport. It verifies GitHub's fixed issuer, the canonical audience, expiry and signatures.
 async function serve(work: string, ordinaryGitHub: string): Promise<void> {
   const key = join(work, "issuer-key.pem");
   const ca = join(work, "issuer-ca.pem");
@@ -41,7 +42,7 @@ async function serve(work: string, ordinaryGitHub: string): Promise<void> {
   );
   const github = startFakeGitHubActions({
     issuer: GITHUB_ACTIONS_ISSUER,
-    installations: { [proofRepository]: 8642 },
+    installations: { [proofRepository]: installationId },
     runnerApiToken,
     commitListings: true,
   });
@@ -129,18 +130,18 @@ async function serve(work: string, ordinaryGitHub: string): Promise<void> {
           })
           .parse(await request.json());
         for (const [path, text] of Object.entries(input.files)) {
-          github.setFile(proofRepository, input.run.jobWorkflowSha ?? input.run.sha, path, text);
+          github.setFile(proofRepository, input.run.jobWorkflowSha, path, text);
         }
-        for (const [sha, parents] of Object.entries(input.parents ?? {}))
+        for (const [sha, parents] of Object.entries(input.parents))
           github.setParents(proofRepository, sha, parents);
-        for (const [base, head, status] of input.compares ?? [])
+        for (const [base, head, status] of input.compares)
           github.setCompare(proofRepository, base, head, status);
         return Response.json(github.addRun(input.run));
       }
-      // Existing comparison/delivery cases keep the original fake and its fixture API unchanged.
+      // Comparison/delivery cases use the ordinary fake's fixture API.
       const actions =
         url.pathname.startsWith(`/repos/${proofRepository}`) ||
-        url.pathname.startsWith("/app/installations/8642/");
+        url.pathname.startsWith(`/app/installations/${installationId}/`);
       return fetch(
         new Request(`${actions ? github.url : ordinaryGitHub}${url.pathname}${url.search}`, request)
       );

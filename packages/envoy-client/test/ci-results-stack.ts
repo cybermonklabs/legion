@@ -478,9 +478,8 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
         binaries: "./cmd/cipherd, ./cmd/dev-oidc-issuer, ./cmd/dev-proxy-stands and ./cmd/cipher",
       });
     }
-    const agentSecrets = options.prebuilt === undefined
-      ? await buildAgentSecrets(bin)
-      : path.join(bin, "agent-secrets");
+    const agentSecrets = path.join(bin, "agent-secrets");
+    if (options.prebuilt === undefined) await buildAgentSecrets(bin);
     const stands = path.join(bin, "dev-proxy-stands");
 
     // The cluster's issuer: Dispatch's own token at the brokers, rewritten before it lapses, and
@@ -645,7 +644,13 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
     for (let n = 1; n <= BROKER_COUNT; n++) {
       const log = path.join(work, `broker${n}.log`);
       brokerLogs.push(log);
-      brokers.push(spawnLogged([path.join(bin, options.prebuilt === undefined ? "cipherd" : "envoy-broker")], brokerEnv, log));
+      brokers.push(
+        spawnLogged(
+          [path.join(bin, options.prebuilt === undefined ? "cipherd" : "envoy-broker")],
+          brokerEnv,
+          log
+        )
+      );
     }
     const apiAddresses: string[] = [];
     const proxyAddresses: string[] = [];

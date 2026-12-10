@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Run an inventoried direct test invocation unchanged, adding only result capture.
-# The caller follows this step with the existing dispatch-results action.
+# Run a direct test invocation with unzipped test outputs and capture its target evidence.
+# The following dispatch-results action reports it. Test failure wins over capture failure;
+# capture failure fails an otherwise passing invocation.
 set -euo pipefail
 [ "$#" -ge 3 ] || { echo 'usage: bazel-test-direct.sh <job> <unit> <invocation> [bazel test arguments...]' >&2; exit 2; }
 job=$1 unit=$2 invocation=$3
@@ -13,6 +14,6 @@ fi
 status=0
 bazel test "$@" --nozip_undeclared_test_outputs --build_event_json_file="$out/bep.json" || status=$?
 capture=0
-"$(dirname -- "${BASH_SOURCE[0]}")/bazel-target-capture.sh" "$out" "$@" || capture=$?
+COMMAND=test "$(dirname -- "${BASH_SOURCE[0]}")/bazel-target-capture.sh" "$out" "$@" || capture=$?
 [ "$status" -eq 0 ] || exit "$status"
 exit "$capture"

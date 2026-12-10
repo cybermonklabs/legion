@@ -95,7 +95,7 @@ env:
 jobs:
   # why: .github/ci-notes/ci.md#what-the-changes-job-selects-and-the-two-terms-every-job-carries
   changes:
-    permissions:
+    permissions: &go_test_permissions
       contents: read
       actions: read
       checks: write
@@ -103,7 +103,7 @@ jobs:
     if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 40 # 32 min of step limits: 10 + 4 × 3 + 2 + 8 × 1.
+    timeout-minutes: 40 # 41 min of step limits: 10 + 5 + 5 × 3 + 2 + 9 × 1.
     outputs:
       # why: .github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request
       typecheck: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.typecheck }}
@@ -296,12 +296,15 @@ jobs:
       - name: Report this run's explicit target selection
         if: ${{ !cancelled() && steps.selection.outputs.selection_report != '' }}
         continue-on-error: true
+        timeout-minutes: 5
         uses: ./.github/actions/dispatch-results
         with:
           config: ${{ secrets.DISPATCH_RESULTS }}
           bazel-selection: ${{ steps.selection.outputs.selection_report }}
       - name: Keep the selection comparison and tested graph
         if: ${{ !cancelled() && steps.selection.outputs.selection_report != '' }}
+        continue-on-error: true
+        timeout-minutes: 1
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: bazel-selection
@@ -437,11 +440,7 @@ jobs:
   typecheck:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.typecheck == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-      id-token: write
+    permissions: *go_test_permissions
     uses: ./.github/workflows/ci-job-typecheck.yaml
     secrets: *dispatch_results_secret
     with:
@@ -466,11 +465,7 @@ jobs:
   tooling-checks:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.tooling_checks == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-      id-token: write
+    permissions: *go_test_permissions
     uses: ./.github/workflows/ci-job-test.yaml
     secrets: *dispatch_results_secret
     with:
@@ -483,11 +478,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.daemon_go_tests == 'true') }}
     # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
-    permissions: &go_test_permissions
-      contents: read
-      actions: read
-      checks: write
-      id-token: write
+    permissions: *go_test_permissions
     uses: ./.github/workflows/ci-job-daemon-go.yaml
     secrets: *dispatch_results_secret
     with:
@@ -509,11 +500,7 @@ jobs:
   step-models-chain:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.step_models_chain == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-      id-token: write
+    permissions: *go_test_permissions
     uses: ./.github/workflows/ci-job-plugin-pack.yaml
     secrets: *dispatch_results_secret
     with:
@@ -525,11 +512,7 @@ jobs:
   private-names-port:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.private_names_port == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-      id-token: write
+    permissions: *go_test_permissions
     uses: ./.github/workflows/ci-job-private-names-port.yaml
     secrets: *dispatch_results_secret
     with:
@@ -540,11 +523,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.docs == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     # why: .github/ci-notes/ci.md#why-the-docs-job-declares-the-scopes-the-called-workflow-needs
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-      id-token: write
+    permissions: *go_test_permissions
     uses: ./.github/workflows/docs-site.yaml
     secrets: *dispatch_results_secret
     with:
@@ -553,11 +532,7 @@ jobs:
   contracts:
     needs: changes
     if: needs.changes.outputs.contracts == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-      id-token: write
+    permissions: *go_test_permissions
     uses: ./.github/workflows/ci-job-contracts.yaml
     secrets: *dispatch_results_secret
     with:
@@ -567,11 +542,7 @@ jobs:
   test-fixtures:
     needs: changes
     if: needs.changes.outputs.test_fixtures == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-      id-token: write
+    permissions: *go_test_permissions
     uses: ./.github/workflows/ci-job-test-fixtures.yaml
     secrets: *dispatch_results_secret
     with:
@@ -580,11 +551,7 @@ jobs:
   conflicts-script:
     needs: changes
     if: needs.changes.outputs.conflicts_script == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-      id-token: write
+    permissions: *go_test_permissions
     uses: ./.github/workflows/ci-job-conflicts-script.yaml
     secrets: *dispatch_results_secret
     with:
@@ -594,11 +561,7 @@ jobs:
   sessions-script:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.sessions_script == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-      id-token: write
+    permissions: *go_test_permissions
     uses: ./.github/workflows/ci-job-sessions-script.yaml
     secrets: *dispatch_results_secret
     with:
@@ -608,11 +571,7 @@ jobs:
   broker-client:
     needs: changes
     if: needs.changes.outputs.broker_client == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-      id-token: write
+    permissions: *go_test_permissions
     uses: ./.github/workflows/ci-job-broker-client.yaml
     secrets: *dispatch_results_secret
     with:
@@ -621,11 +580,7 @@ jobs:
   envoy-client:
     needs: changes
     if: needs.changes.outputs.envoy_client == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-      id-token: write
+    permissions: *go_test_permissions
     uses: ./.github/workflows/ci-job-envoy-client.yaml
     secrets: *dispatch_results_secret
     with:
@@ -634,11 +589,7 @@ jobs:
   pi-shared:
     needs: changes
     if: needs.changes.outputs.pi_shared == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-      id-token: write
+    permissions: *go_test_permissions
     uses: ./.github/workflows/ci-job-pi-shared.yaml
     secrets: *dispatch_results_secret
     with:
@@ -647,11 +598,7 @@ jobs:
   pi-envoy:
     needs: changes
     if: needs.changes.outputs.pi_envoy == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-      id-token: write
+    permissions: *go_test_permissions
     uses: ./.github/workflows/ci-job-pi-envoy.yaml
     secrets: *dispatch_results_secret
     with:
@@ -661,11 +608,7 @@ jobs:
   pi-legion:
     needs: changes
     if: needs.changes.outputs.pi_legion == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-      id-token: write
+    permissions: *go_test_permissions
     uses: ./.github/workflows/ci-job-pi-legion.yaml
     secrets: *dispatch_results_secret
     with:
@@ -677,11 +620,7 @@ jobs:
   pi-legion-build:
     needs: changes
     if: needs.changes.outputs.pi_legion_build == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-      id-token: write
+    permissions: *go_test_permissions
     uses: ./.github/workflows/ci-job-pi-legion.yaml
     secrets: *dispatch_results_secret
     with:
@@ -693,11 +632,7 @@ jobs:
   dispatch-ui:
     needs: changes
     if: needs.changes.outputs.dispatch_ui == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-      id-token: write
+    permissions: *go_test_permissions
     uses: ./.github/workflows/ci-job-dispatch-ui.yaml
     secrets: *dispatch_results_secret
     with:
@@ -708,11 +643,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.dispatch_browser == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     # why: .github/ci-notes/ci.md#why-the-dispatch-browser-job-declares-the-scopes-the-called-workflow-needs
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-      id-token: write
+    permissions: *go_test_permissions
     uses: ./.github/workflows/dispatch-browser.yaml
     secrets: *dispatch_results_secret
     with:
@@ -727,11 +658,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && needs.changes.outputs.pull_request == 'true' && needs.changes.outputs.dispatch_browser_pr == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/ci.md#why-the-dispatch-browser-job-declares-the-scopes-the-called-workflow-needs
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-      id-token: write
+    permissions: *go_test_permissions
     uses: ./.github/workflows/dispatch-browser.yaml
     secrets: *dispatch_results_secret
     with:
@@ -743,11 +670,7 @@ jobs:
   claude-envoy:
     needs: changes
     if: needs.changes.outputs.claude_envoy == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-      id-token: write
+    permissions: *go_test_permissions
     uses: ./.github/workflows/ci-job-claude-envoy.yaml
     secrets: *dispatch_results_secret
     with:
@@ -768,11 +691,7 @@ jobs:
   envoy-go-checks:
     needs: changes
     if: needs.changes.outputs.envoy_go_checks == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-      id-token: write
+    permissions: *go_test_permissions
     uses: ./.github/workflows/ci-job-envoy-go-checks.yaml
     secrets: *dispatch_results_secret
     with:
@@ -945,11 +864,7 @@ jobs:
   envoy-e2e-local:
     needs: changes
     if: needs.changes.outputs.envoy_e2e_local == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-      id-token: write
+    permissions: *go_test_permissions
     uses: ./.github/workflows/ci-job-envoy-e2e-local.yaml
     secrets: *dispatch_results_secret
     with:
@@ -961,11 +876,7 @@ jobs:
   envoy-session-stall:
     needs: changes
     if: needs.changes.outputs.envoy_session_stall == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-      id-token: write
+    permissions: *go_test_permissions
     uses: ./.github/workflows/ci-job-envoy-session-stall.yaml
     secrets: *dispatch_results_secret
     with:
@@ -975,11 +886,7 @@ jobs:
   envoy-refill:
     needs: changes
     if: needs.changes.outputs.envoy_refill == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-      id-token: write
+    permissions: *go_test_permissions
     uses: ./.github/workflows/ci-job-envoy-e2e-local.yaml
     secrets: *dispatch_results_secret
     with:
@@ -991,11 +898,7 @@ jobs:
   ci-filters:
     needs: changes
     if: needs.changes.outputs.ci_filters == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-      id-token: write
+    permissions: *go_test_permissions
     uses: ./.github/workflows/ci-job-ci-filters.yaml
     secrets: *dispatch_results_secret
     with:
@@ -1066,11 +969,7 @@ jobs:
   merge-window-image:
     needs: changes
     if: needs.changes.outputs.merge_window_image == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-      id-token: write
+    permissions: *go_test_permissions
     uses: ./.github/workflows/ci-job-merge-window-image.yaml
     secrets: *dispatch_results_secret
     with:

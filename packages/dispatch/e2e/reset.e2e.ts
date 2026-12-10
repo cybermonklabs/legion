@@ -48,6 +48,27 @@ const thisDatabase = "(select oid from pg_database where datname = current_datab
 
 const pairsIssue = "RSET-1";
 
+const reportTables = [
+  "ci_target_reports",
+  "ci_target_rows",
+  "ci_selection_reports",
+  "ci_selection_rows",
+];
+const reportStatements = [
+  `with report as (
+    insert into ci_target_reports
+      (project_key,repository,commit_sha,job,unit,bazel_configuration,run_id,run_attempt,check_run_id,invocation,header)
+    values ('RSET','acme/reset','${"1".repeat(40)}','bazel','reset','',1,1,1,'reset','{}')
+    returning id)
+  insert into ci_target_rows (report_id,target,records,summaries)
+    select id,'//reset:test','[]','[]' from report`,
+  `with report as (
+    insert into ci_selection_reports (project_key,repository,commit_sha,base_sha,bazel_configuration,header)
+    values ('RSET','acme/reset','${"1".repeat(40)}','${"2".repeat(40)}','','{}')
+    returning id)
+  insert into ci_selection_rows (report_id,target,selected,tags)
+    select id,'//reset:test',false,'[]' from report`,
+];
 /** The statements that write the issue the pairs are of and its events, in one multi-row insert:
  *  two sessions, the first with two events, and a person's event, which names no pair. */
 const pairsStatements = [
@@ -104,6 +125,12 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
     await expectPairsOfTheLog("after a multi-row insert of session events", "2");
     await dateIssueBack(pairsIssue, "12 hours");
     await expectPairsOfTheLog("after dateIssueBack", "2");
+    await sql(...reportStatements);
+    for (const table of reportTables) {
+      expect(await sql(`select count(*) from ${table}`), `the fixture populated ${table}`).toBe(
+        "1"
+      );
+    }
     expect(
       await sql("select count(*) from issue_sessions where first_at > now() - interval '12 hours'"),
       "after dateIssueBack, the pairs whose first time is within the 12 hours it moved them out of"
@@ -177,6 +204,9 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
       "the reset took the events of the issue the row wrote"
     ).toBe("0");
     await expectPairsOfTheLog("after the reset", "0");
+    for (const table of reportTables) {
+      expect(await sql(`select count(*) from ${table}`), `the reset emptied ${table}`).toBe("0");
+    }
     expect(
       await tablesTheResetMisses(),
       "the tables of the migrated schema the reset neither empties, reaches through a foreign key, deletes a scenario's rows from, writes back nor keeps with a reason"

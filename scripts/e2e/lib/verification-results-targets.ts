@@ -1,8 +1,25 @@
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { z } from "zod";
-import { compareCapturedReport, equalEvidence } from "./ci-target-results-compare";
+import {
+  capturedIdentity,
+  caseSchema,
+  compareCapturedReport,
+  equalEvidence,
+  rawSchema,
+  selectionSchema,
+  summarySchema,
+} from "../ci-target-results-compare";
 import { proofRepository, runnerApiToken } from "./verification-results-actions";
 
 interface Proof {
@@ -65,43 +82,18 @@ const schemaSchema = z.object({
     })
   ),
 });
-const rawIdSchema = z.object({
-  label: z.string(),
-  configuration: z.object({ id: z.string() }),
-  run: z.number(),
-  shard: z.number(),
-  attempt: z.number(),
-});
-const recordSchema = z.object({
-  id: rawIdSchema,
-  status: z.string(),
-  execution: z.string(),
+const recordSchema = rawSchema.extend({
   tags: z
     .array(z.string())
     .nullable()
     .transform((tags) => tags ?? []),
   cases: z
-    .array(z.object({ name: z.string(), status: z.enum(["pass", "fail", "skip", "unfinished"]) }))
+    .array(caseSchema)
     .nullable()
     .transform((cases) => cases ?? []),
 });
-const summarySchema = z.object({
-  label: z.string(),
-  configuration: z.string(),
-  status: z.string(),
-  runs: z.number(),
-  shards: z.number(),
-  total: z.number(),
-});
-const snapshotSchema = z.object({
-  commit: z.string(),
-  tested_tree: z.string(),
-  base: z.string(),
-  configuration: z.string(),
-  universe: z.array(z.object({ label: z.string(), tags: z.array(z.string()) })),
-  reached: z.array(z.string()),
-  not_selected: z.array(z.string()),
-});
+const snapshotSchema = selectionSchema.extend({ tested_tree: z.string() });
+const selectorAttributes = ["ci_target", "ci_test", "ci_config"];
 
 export async function runTargetProcessProof(proof: Proof): Promise<void> {
   const root = resolve(import.meta.dir, "../../..");
@@ -113,12 +105,10 @@ export async function runTargetProcessProof(proof: Proof): Promise<void> {
       "target proof needs its captured source, built ci-report and proof-owned work directory"
     );
   const work = mkdtempSync(join(parent, "target-process-"));
-  const source = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
-  const base = execFileSync("git", ["rev-parse", "HEAD^"], { cwd: root, encoding: "utf8" }).trim();
-  const terminal = execFileSync("git", ["rev-parse", "HEAD^^"], {
-    cwd: root,
-    encoding: "utf8",
-  }).trim();
+  // Semantic cases use invented identities; captured head/tree/base identities stay unchanged.
+  const source = "1".repeat(40);
+  const base = "2".repeat(40);
+  const terminal = "3".repeat(40);
   const action = actionSchema.parse(
     JSON.parse(
       execFileSync(
@@ -143,6 +133,25 @@ export async function runTargetProcessProof(proof: Proof): Promise<void> {
     `#!/bin/sh\nif [ "$*" = 'install --frozen-lockfile' ]; then exit 0; fi\nexec "$PROOF_BUN" "$@"\n`,
     { mode: 0o755 }
   );
+  // Git reads are limited to the same exact SHA/path fixtures seeded into fake GitHub.
+  writeFileSync(
+    join(fakes, "git"),
+    `#!/usr/bin/env python3
+import json,os,sys
+args=sys.argv[1:]
+with open(os.environ["PROOF_GIT_MATERIALIZATION"]) as source:
+    materialized=json.load(source)
+if len(args)==3 and args[:2]==["cat-file","-e"] and args[2].endswith("^{commit}"):
+    sys.exit(0 if args[2][:-9] in materialized["commits"] else 1)
+elif len(args)==2 and args[0]=="show":
+    if args[1] not in materialized["files"]:
+        sys.exit("absent proof SHA/path: "+args[1])
+    sys.stdout.write(materialized["files"][args[1]])
+else:
+    sys.exit("unexpected proof git invocation: "+repr(args))
+`,
+    { mode: 0o755 }
+  );
   let sequence = 0;
   const config = JSON.stringify({
     project: "TGT",
@@ -162,15 +171,19 @@ export async function runTargetProcessProof(proof: Proof): Promise<void> {
     tree?: string;
     base?: string;
     workflowSha?: string;
+    workflowText?: string;
     event?: string;
     workflow?: string;
     conclusion?: string;
   }
-  async function actionRun(input: Invocation): Promise<{ log: string; joined: boolean }> {
+  async function actionRun(
+    input: Invocation
+  ): Promise<{ log: string; joined: boolean; git: string }> {
     const number = ++sequence;
     const directory = join(work, `runner-${number}`);
     const home = join(directory, "home");
     mkdirSync(home, { recursive: true });
+    symlinkSync(join(root, "packages"), join(directory, "packages"), "dir");
     const event = input.event ?? (input.selection ? "pull_request" : "schedule");
     const tree =
       input.tree ?? (input.selection ? number.toString(16).padStart(40, "0") : input.head);
@@ -180,11 +193,12 @@ export async function runTargetProcessProof(proof: Proof): Promise<void> {
       : ".github/workflows/ci-job-envoy-client.yaml";
     const workflowSha = input.workflowSha ?? source;
     const ref = event === "pull_request" ? `refs/pull/${number}/merge` : "refs/heads/main";
-    const workflowText = execFileSync("git", ["show", `${workflowSha}:${jobWorkflow}`], {
-      cwd: root,
-      encoding: "utf8",
-      maxBuffer: 4 * 1024 * 1024,
-    });
+    // Captured invocations use their immutable source file; semantic rows use an explicit model.
+    const workflowText =
+      input.workflowText ??
+      JSON.stringify({
+        jobs: input.selection ? { changes: {} } : { "envoy-client-share": {} },
+      });
     const run = {
       repository: proofRepository,
       workflow,
@@ -203,13 +217,22 @@ export async function runTargetProcessProof(proof: Proof): Promise<void> {
       checkRunName: input.selection ? "changes" : "envoy-client / envoy-client-share",
       conclusion: input.conclusion ?? "success",
     };
+    const parents = input.base ? { [tree]: [input.base, input.head] } : {};
+    const materialization = join(directory, "git-materialization.json");
+    writeFileSync(
+      materialization,
+      JSON.stringify({
+        commits: [input.head, workflowSha, tree],
+        files: { [`${workflowSha}:${jobWorkflow}`]: workflowText },
+      })
+    );
     const seeded = await fetch(`${proof.githubUrl}/__proof/run`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         run,
         files: { [jobWorkflow]: workflowText },
-        parents: input.base ? { [tree]: [input.base, input.head] } : {},
+        parents,
         compares: input.base ? [["main", input.base, "behind"]] : [],
       }),
     });
@@ -255,16 +278,17 @@ export async function runTargetProcessProof(proof: Proof): Promise<void> {
         GIT_CONFIG_GLOBAL: "/dev/null",
         GIT_CONFIG_NOSYSTEM: "1",
         GIT_TERMINAL_PROMPT: "0",
-        BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+        ...bunCacheOff,
         PROOF_CI_REPORT: binary,
         PROOF_BUN: process.execPath,
+        PROOF_GIT_MATERIALIZATION: materialization,
         GITHUB_ACTIONS: "true",
         GITHUB_EVENT_NAME: event,
         GITHUB_REPOSITORY: proofRepository,
         GITHUB_EVENT_PATH: payload,
         GITHUB_WORKFLOW_REF: `${proofRepository}/${workflow}@${ref}`,
         GITHUB_API_URL: proof.githubUrl,
-        GITHUB_WORKSPACE: root,
+        GITHUB_WORKSPACE: directory,
         GITHUB_OUTPUT: output,
         RUNNER_TEMP: directory,
         ACTIONS_ID_TOKEN_REQUEST_URL: request.requestUrl,
@@ -279,7 +303,7 @@ export async function runTargetProcessProof(proof: Proof): Promise<void> {
           throw new Error(`unsupported action environment expression ${expression}`);
         });
       const child = Bun.spawn(["bash", "--noprofile", "--norc", "-eo", "pipefail", script], {
-        cwd: root,
+        cwd: directory,
         env,
         stdout: "pipe",
         stderr: "pipe",
@@ -309,11 +333,11 @@ export async function runTargetProcessProof(proof: Proof): Promise<void> {
       }
       if (code !== 0) throw new Error(`actual action ${id} exited ${code}: ${safe}`);
     }
-    return { log: combined, joined: outputs.join === "true" };
+    return { log: combined, joined: outputs.join === "true", git: materialization };
   }
   async function selectors(version: number): Promise<void> {
     await proof.sql(
-      `update graph_nodes set attributes=jsonb_set(attributes,'{creatable_since}',to_jsonb(${version}::int)) where kind='attribute' and id in ('check/ci_target','check/ci_test','check/ci_config') and attributes->>'creatable_since' is distinct from '${version}'`
+      `update graph_nodes set attributes=jsonb_set(attributes,'{creatable_since}',to_jsonb(${version}::int)) where kind='attribute' and id in (${selectorAttributes.map((name) => `'check/${name}'`).join(",")}) and attributes->>'creatable_since' is distinct from '${version}'`
     );
     const deadline = Date.now() + 30_000;
     for (;;) {
@@ -321,9 +345,7 @@ export async function runTargetProcessProof(proof: Proof): Promise<void> {
       const check = schema.types.find((row) => row.name === "check");
       if (
         schema.version === 16 &&
-        ["ci_target", "ci_test", "ci_config"].every(
-          (name) => check?.attributes[name]?.creatable_since === version
-        )
+        selectorAttributes.every((name) => check?.attributes[name]?.creatable_since === version)
       )
         return;
       if (Date.now() >= deadline)
@@ -334,7 +356,7 @@ export async function runTargetProcessProof(proof: Proof): Promise<void> {
   function block(id: string, label: string, configuration?: string, test?: string): string {
     return `:::check{#${id} serves="dispatch://%KEY%/spec#b-r1" surface="api" ci_target="${label}"${configuration === undefined ? "" : ` ci_config="${configuration}"`}${test === undefined ? "" : ` ci_test="${test}"`} negative_control="Change the captured target evidence."}\nThe target's own result proves this check.\n:::\n`;
   }
-  const publishedHeads = new Map<string, number>();
+  const publishedHeads = new Set<string>();
   async function headFor(issue: string, head: string): Promise<void> {
     const key = `${issue}/${head}`;
     if (publishedHeads.has(key)) return;
@@ -386,7 +408,7 @@ export async function runTargetProcessProof(proof: Proof): Promise<void> {
         throw new Error(`${issue}: pull-request head event did not settle`);
       await Bun.sleep(50);
     }
-    publishedHeads.set(key, number);
+    publishedHeads.add(key);
   }
   async function outcome(
     issue: string,
@@ -411,10 +433,12 @@ export async function runTargetProcessProof(proof: Proof): Promise<void> {
     equalEvidence(`${id} head`, check.ci.commit, head);
     equalEvidence(`${id} pass stands`, check.pass_stands.answer === "yes", want === "pass");
     const printed = await proof.resultsCommand(issue, head);
+    const verdictLine = printed.split("\n").find((line) => line.startsWith(`- ${id} (`));
+    const verdict = want === "no_result" ? "no result" : want;
     if (
       !printed.includes(head) ||
       !printed.includes(check.ci.target ?? "") ||
-      !printed.includes(want)
+      !verdictLine?.includes(`): ${verdict}${want === "no_result" ? ":" : " at "}`)
     )
       throw new Error(
         `${id}: real dispatch results omitted its head, target or ${want}: ${printed}`
@@ -435,10 +459,12 @@ export async function runTargetProcessProof(proof: Proof): Promise<void> {
   let bundleNumber = 0;
   function bundle(
     label: string,
-    status = "PASSED",
-    execution = "executed",
-    flags = "",
-    external = false
+    {
+      status = "PASSED",
+      execution = "executed",
+      flags = "",
+      external = false,
+    }: { status?: string; execution?: string; flags?: string; external?: boolean } = {}
   ): string {
     const path = join(work, `semantic-invocation-${++bundleNumber}`);
     mkdirSync(path);
@@ -450,10 +476,6 @@ export async function runTargetProcessProof(proof: Proof): Promise<void> {
       shard: 1,
       attempt: 1,
     };
-    writeFileSync(
-      join(path, "test-results.jsonl"),
-      `${JSON.stringify({ id, status, execution })}\n`
-    );
     writeFileSync(
       join(path, "bep.json"),
       [
@@ -479,33 +501,30 @@ export async function runTargetProcessProof(proof: Proof): Promise<void> {
     );
     // The same declared-flags reader the Bazel wrapper/selector uses; names never come from the
     // opaque checksum, unit, check-run display name, directory, leg or shard.
-    const configs = execFileSync(
-      "python3",
+    execFileSync(
+      "bash",
       [
-        "-c",
-        "import json,sys; from bazel_patterns import configurations; print(json.dumps(configurations(sys.argv[1].split())))",
-        flags,
+        join(root, ".github/scripts/bazel-target-capture.sh"),
+        path,
+        ...flags.split(/\s+/).filter(Boolean),
       ],
       {
         cwd: root,
-        env: {
-          PATH: process.env.PATH,
-          PYTHONPATH: join(root, "bazel"),
-          PYTHONDONTWRITEBYTECODE: "1",
-        },
+        env: { PATH: process.env.PATH, PYTHONDONTWRITEBYTECODE: "1" },
         encoding: "utf8",
       }
     );
-    writeFileSync(join(path, "configs.json"), configs);
     return path;
   }
   async function selection(
     label: string,
     head: string,
     atBase: string,
-    configuration = "",
-    selected = false,
-    external = false
+    {
+      configuration = "",
+      selected = false,
+      external = false,
+    }: { configuration?: string; selected?: boolean; external?: boolean } = {}
   ): Promise<void> {
     const path = join(work, `semantic-selection-${++bundleNumber}.json`);
     const tree = (86420000 + bundleNumber).toString(16).padStart(40, "0");
@@ -525,27 +544,52 @@ export async function runTargetProcessProof(proof: Proof): Promise<void> {
   await proof.asSession("PUT", "/api/v1/projects/TGT/default-repository", {
     repo: proofRepository,
   });
-  let readerIssue = "";
   try {
     await selectors(17);
     await selectors(16);
-    const provenance = readFileSync(join(fixtures, "command.txt"), "utf8");
-    const capturedHead = /Run head_sha: ([0-9a-f]{40})/.exec(provenance)?.[1];
-    const capturedTree = /Tested tree: ([0-9a-f]{40})/.exec(provenance)?.[1];
-    const capturedBase = /base_sha: ([0-9a-f]{40})/.exec(provenance)?.[1];
-    if (!capturedHead || !capturedTree || !capturedBase)
-      throw new Error("capture command.txt lacks immutable head/tree/base provenance");
+    const {
+      head: capturedHead,
+      tree: capturedTree,
+      base: capturedBase,
+    } = capturedIdentity(fixtures);
     const capture = join(work, "genuine-envoy-client");
     cpSync(join(fixtures, "envoy-client"), capture, { recursive: true });
     await proof.runCase("p1-genuine-target-report", async () => {
-      await actionRun({
+      const workflowText = readFileSync(join(fixtures, "workflow.yaml"), "utf8");
+      const replay = await actionRun({
         directory: capture,
         head: capturedHead,
         tree: capturedTree,
         base: capturedBase,
         workflowSha: capturedTree,
+        workflowText,
         event: "pull_request",
       });
+      const gitEnvironment = {
+        PATH: process.env.PATH ?? "",
+        PROOF_GIT_MATERIALIZATION: replay.git,
+      };
+      const materialized = Bun.spawnSync(
+        [join(fakes, "git"), "show", `${capturedTree}:.github/workflows/ci-job-envoy-client.yaml`],
+        { env: gitEnvironment }
+      );
+      equalEvidence("materialized workflow read", materialized.exitCode, 0);
+      equalEvidence(
+        "workflow attributed to exact fixture SHA/path",
+        materialized.stdout.toString(),
+        workflowText
+      );
+      for (const args of [
+        ["cat-file", "-e", `${"e".repeat(40)}^{commit}`],
+        ["show", `${"e".repeat(40)}:.github/workflows/ci-job-envoy-client.yaml`],
+        ["show", `${capturedTree}:missing-workflow.yaml`],
+        ["fetch", "--quiet", "--no-tags", "--depth=1", "origin", capturedHead],
+        ["rev-parse", "HEAD"],
+      ]) {
+        const missing = Bun.spawnSync([join(fakes, "git"), ...args], { env: gitEnvironment });
+        if (missing.exitCode === 0)
+          throw new Error(`materialization admitted absent identity ${args.join(" ")}`);
+      }
       const stored = z
         .object({
           configuration: z.string(),
@@ -559,6 +603,49 @@ export async function runTargetProcessProof(proof: Proof): Promise<void> {
             )
           )
         );
+      const unit = z
+        .object({
+          runs: z.array(
+            z.object({
+              steps: z.array(z.object({ command: z.string(), flags: z.array(z.string()) })),
+            })
+          ),
+        })
+        .parse(
+          JSON.parse(readFileSync(join(fixtures, "graph/units.json"), "utf8"))["envoy-client"][
+            "envoy-client"
+          ]
+        );
+      const declared = unit.runs
+        .flatMap((run) => run.steps)
+        .filter((step) => step.command === "test");
+      if (declared.length === 0) throw new Error("captured unit has no test invocation");
+      for (const step of declared) equalEvidence("captured plain unit flags", step.flags, []);
+      const started = z
+        .array(
+          z.object({
+            started: z.object({ optionsDescription: z.string() }).optional(),
+          })
+        )
+        .parse(
+          readFileSync(join(capture, "bep.json"), "utf8")
+            .trim()
+            .split("\n")
+            .map((line) => JSON.parse(line))
+        )
+        .flatMap((event) => (event.started ? [event.started.optionsDescription] : []));
+      equalEvidence(
+        "captured BEP common configuration",
+        started.flatMap((options) =>
+          [...options.matchAll(/(?:^|\s)--config(?:=|\s+)(\S+)/g)].map((match) => match[1])
+        ),
+        ["ci"]
+      );
+      equalEvidence(
+        "derived configuration metadata",
+        JSON.parse(readFileSync(join(capture, "configs.json"), "utf8")),
+        []
+      );
       compareCapturedReport(stored, capture, join(fixtures, "graph/graph.jsonl"));
       console.log(
         `   genuine capture: ${stored.records.length} targets, ${stored.records.reduce((count, row) => count + row.cases.length, 0)} exact cases; external and untagged targets; declared plain flags`
@@ -592,19 +679,23 @@ export async function runTargetProcessProof(proof: Proof): Promise<void> {
         snapshots,
         oracle
       );
-      const first = snapshots[0];
+      const first = oracle[0];
+      const capturedSelectionHead = capturedIdentity(selectionCapture).head;
       await actionRun({
         selection: path,
-        head: first.commit,
+        head: capturedSelectionHead,
         tree: first.tested_tree,
         base: first.base,
         workflowSha: first.tested_tree,
+        workflowText: readFileSync(join(selectionCapture, "workflow.yaml"), "utf8"),
       });
       const stored = z
         .array(
           z.object({
             configuration: z.string(),
             base: z.string(),
+            commit: z.string(),
+            tested_tree: z.string(),
             universe: z.array(
               z.object({ label: z.string(), tags: z.array(z.string()), selected: z.boolean() })
             ),
@@ -613,7 +704,7 @@ export async function runTargetProcessProof(proof: Proof): Promise<void> {
         .parse(
           JSON.parse(
             await proof.sql(
-              `select jsonb_agg(jsonb_build_object('configuration',h.bazel_configuration,'base',h.base_sha,'universe',(select jsonb_agg(jsonb_build_object('label',r.target,'tags',r.tags,'selected',r.selected) order by r.target) from ci_selection_rows r where r.report_id=h.id)) order by h.bazel_configuration) from ci_selection_reports h where project_key='TGT' and commit_sha='${first.commit}'`
+              `select jsonb_agg(jsonb_build_object('commit',h.commit_sha,'tested_tree',h.header->>'tested_tree','configuration',h.bazel_configuration,'base',h.base_sha,'universe',(select jsonb_agg(jsonb_build_object('label',r.target,'tags',r.tags,'selected',r.selected) order by r.target) from ci_selection_rows r where r.report_id=h.id)) order by h.bazel_configuration) from ci_selection_reports h where project_key='TGT' and commit_sha='${capturedSelectionHead}'`
             )
           )
         );
@@ -626,6 +717,8 @@ export async function runTargetProcessProof(proof: Proof): Promise<void> {
         const got = stored.find((row) => row.configuration === expected.configuration);
         if (!got)
           throw new Error(`stored selection omitted configuration ${expected.configuration}`);
+        equalEvidence("captured selection head", got.commit, capturedSelectionHead);
+        equalEvidence("captured selection tested tree", got.tested_tree, expected.tested_tree);
         equalEvidence("captured selection base", got.base, expected.base);
         equalEvidence(
           "captured universe/tags",
@@ -719,10 +812,10 @@ export async function runTargetProcessProof(proof: Proof): Promise<void> {
         );
         if (!row.genuine && !row.noReport)
           await actionRun({
-            directory: bundle(label, row.status, row.execution, "", row.external),
+            directory: bundle(label, row),
             head: row.base ? base : head,
           });
-        if (row.base) await selection(label, head, base, "", row.selected, row.external);
+        if (row.base) await selection(label, head, base, row);
         await outcome(issue, "target", head, row.want, {
           execution: row.execution ?? "executed",
           base: row.base ? base : undefined,
@@ -730,8 +823,8 @@ export async function runTargetProcessProof(proof: Proof): Promise<void> {
           test: row.test,
         });
         if (row.external) {
-          await selection(label, terminal, base, "", false, true);
-          await actionRun({ directory: bundle(label, "PASSED", "executed", "", true), head: base });
+          await selection(label, terminal, base, { external: true });
+          await actionRun({ directory: bundle(label, { external: true }), head: base });
           await outcome(issue, "target", terminal, "pass", {
             execution: "executed",
             base,
@@ -745,7 +838,7 @@ export async function runTargetProcessProof(proof: Proof): Promise<void> {
               block("target", externalLabel)
             );
             await actionRun({
-              directory: bundle(externalLabel, "PASSED", execution, "", true),
+              directory: bundle(externalLabel, { execution, external: true }),
               head: source,
             });
             await outcome(externalIssue, "target", source, "no_result");
@@ -785,9 +878,9 @@ export async function runTargetProcessProof(proof: Proof): Promise<void> {
         ["--config=race --config=natslive --config=ci", "natslive race"],
       ];
       for (const [flags, expected] of configs) {
-        const directory = bundle(label, "PASSED", "executed", flags);
+        const directory = bundle(label, { flags });
         await actionRun({ directory, head: source });
-        await selection(label, source, base, expected);
+        await selection(label, source, base, { configuration: expected });
       }
       const targets = await proof.sql(
         `select string_agg(bazel_configuration,',' order by bazel_configuration) from ci_target_reports h join ci_target_rows r on r.report_id=h.id where project_key='TGT' and r.target='${label}'`
@@ -875,15 +968,15 @@ export async function runTargetProcessProof(proof: Proof): Promise<void> {
           row.id,
           block("target", label, row.noSelector ? undefined : "race")
         );
-        if (row.noSelector) readerIssue = issue;
         const reportHead = row.two ? terminal : row.base ? base : source;
         await actionRun({
-          directory: bundle(label, "PASSED", "executed", row.flags),
+          directory: bundle(label, row),
           head: reportHead,
         });
-        if (row.failure) await actionRun({ directory: bundle(label, "FAILED"), head: source });
-        if (row.base) await selection(label, source, base, row.selection);
-        if (row.two) await selection(label, base, terminal, row.second);
+        if (row.failure)
+          await actionRun({ directory: bundle(label, { status: "FAILED" }), head: source });
+        if (row.base) await selection(label, source, base, { configuration: row.selection });
+        if (row.two) await selection(label, base, terminal, { configuration: row.second });
         await outcome(issue, "target", source, row.want, {
           execution: "executed",
           base: row.base ? base : undefined,
@@ -893,6 +986,11 @@ export async function runTargetProcessProof(proof: Proof): Promise<void> {
         return undefined;
       });
     await proof.runCase("configuration-row-12-reader-before-create-refusals", async () => {
+      const readerIssue = await proof.seedIssue(
+        "TGT",
+        "Reader-only target document",
+        block("target", "//proof:reader-only")
+      );
       const malformed = await proof.seedIssue("TGT", "A plain issue for malformed selectors", "");
       const withoutTarget = await proof.refusal("POST", `/api/v1/issues/${malformed}/artifacts`, {
         name: "invalid.md",
@@ -914,11 +1012,10 @@ export async function runTargetProcessProof(proof: Proof): Promise<void> {
         .object({ token: z.string() })
         .parse(await proof.asSession("GET", `/api/v1/artifacts/${artifact.id}/text`));
       await selectors(17);
-      const content = block(
-        "target",
-        "//proof:configuration-row-11-no-selector-preserves-r1",
-        "race"
-      ).replaceAll("%KEY%", readerIssue);
+      const content = block("target", "//proof:reader-only", "race").replaceAll(
+        "%KEY%",
+        readerIssue
+      );
       const refused = await proof.refusal("POST", `/api/v1/issues/${readerIssue}/artifacts`, {
         name: "verification.md",
         content,
@@ -931,7 +1028,7 @@ export async function runTargetProcessProof(proof: Proof): Promise<void> {
     });
   } finally {
     await selectors(17);
-    // Keep only sanitized runner logs on a failing outer proof; the shell owns the work lifetime.
+    // Remove executable stand-ins; the shell keeps the remaining evidence only on failure.
     rmSync(fakes, { recursive: true, force: true });
   }
 }

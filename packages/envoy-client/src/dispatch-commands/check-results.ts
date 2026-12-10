@@ -432,9 +432,10 @@ function ciCheckLines(
     perHead || ci.case === "no_head" ? [] : [`  Pull request line: ${ci.line}`];
   const heads = subjectLines(check);
   const targetSource = ciTargetSourceWords(check);
+  const target = targetSource === undefined ? undefined : `Bazel target ${targetSource}`;
   if (derived === undefined) {
     return [
-      `- ${check.block_id} (${check.when}): no result: ${targetSource === undefined ? "" : `Bazel target ${targetSource}; `}${ci.detail} ${check.text}`,
+      `- ${check.block_id} (${check.when}): no result: ${target === undefined ? "" : `${target}; `}${ci.detail} ${check.text}`,
       passStandsLine,
       ...heads,
       ...pullRequestLine,
@@ -442,8 +443,7 @@ function ciCheckLines(
     ];
   }
   const stands = commitStandsText(derived.commit_stands, undefined);
-  const source =
-    targetSource === undefined ? `CI run ${ci.run}, ${ci.case}` : `Bazel target ${targetSource}`;
+  const source = target ?? `CI run ${ci.run}, ${ci.case}`;
   return [
     `- ${check.block_id} (${check.when}): ${derived.verdict} at ${derived.commit_sha} by ${derived.role} (${source}), ${stands.charAt(0).toLowerCase()}${stands.slice(1)}. ${check.text}`,
     passStandsLine,

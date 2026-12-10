@@ -4,16 +4,16 @@ Attempt: 1
 Event: pull_request
 Entry workflow: .github/workflows/ci.yaml
 Run head_sha: fec63b02f49734b0fcf9d820b8faf4bacf0c2cd3
-Tested tree: 6e635b0da87f65d49c26903ba7356cf35f47299a (GITHUB_SHA and GITHUB_WORKFLOW_SHA in the captured BEP; also event-fields.sha)
+Tested tree: 6e635b0da87f65d49c26903ba7356cf35f47299a (the original event-fields artifact's sha, confirmed by merge.json)
 Event's pull-request base_sha: 6b508202a09d55743b6aedc3fef4daad7d1e94a2
 The run API's pull_requests entry now names a later head (56062baf91511b0a655ce79e7988cc7264980645); that mutable entry is NOT the source head of these artifacts.
 
 Commands run from the retained clone:
 gh api --paginate 'repos/cybermonklabs/legion/actions/runs/48337904700/artifacts?per_page=100' --jq '.artifacts[] | [.id,.name,.size_in_bytes,.expires_at,.expired] | @tsv'
-gh run download 48337904700 --repo cybermonklabs/legion --name bazel-bep-envoy-client-envoy-client-1 --dir /legion/scratch/tmp/ci-target-reader.QTd023/capture/48337904700/envoy-client
-gh run download 48337904700 --repo cybermonklabs/legion --name bazel-bep-dispatch-browser-pr-embedder-1 --dir /legion/scratch/tmp/ci-target-reader.QTd023/capture/48337904700/embedder
-gh run download 48337904700 --repo cybermonklabs/legion --name bazel-reached --dir /legion/scratch/tmp/ci-target-reader.QTd023/capture/48337904700/bazel-reached
-gh run download 48337904700 --repo cybermonklabs/legion --name event-fields --dir /legion/scratch/tmp/ci-target-reader.QTd023/capture/48337904700/event-fields
+gh run download 48337904700 --repo cybermonklabs/legion --name bazel-bep-envoy-client-envoy-client-1 --dir <capture>/48337904700/envoy-client
+gh run download 48337904700 --repo cybermonklabs/legion --name bazel-bep-dispatch-browser-pr-embedder-1 --dir <capture>/48337904700/embedder
+gh run download 48337904700 --repo cybermonklabs/legion --name bazel-reached --dir <capture>/48337904700/bazel-reached
+gh run download 48337904700 --repo cybermonklabs/legion --name event-fields --dir <capture>/48337904700/event-fields
 gh api repos/cybermonklabs/legion/actions/runs/48337904700 --jq '{id,html_url,run_attempt,event,head_sha,run_started_at,path,pull_requests:[.pull_requests[]|{number,head:.head.sha,base:.base.sha}]}'
 
 Actual artifact metadata:
@@ -52,21 +52,19 @@ fb6da35814cca9a9daca586fee8faf572510baa504048d8958e8e85245975eef graph/graph.jso
 a16f86411720afa03b805e290a23b2c81e3ce9a3a9bd2be81fd62d5ac416a411 graph/ci-tests.query
 eeda57a01ff84f97c2387bf4e6672a516d3240989e34bb50520b298da052287c graph/units.json
 
-The genuine selective-run reached files, compared-base evidence and its own tested-source graph are under ../recorded-selection. A separate genuine Go nested pass/fail/skip runner capture is under ../capture-go. These inputs alone are not P1: the authenticated process comparison and its four independent controls have not run.
+The genuine selective-run reached files, compared-base evidence and its tested-source graph are under ../recorded-selection. The raw local Go event-reader fixture under ../capture-go has no retained command/toolchain provenance; it is not hosted CI or an action-pipeline capture.
 
 Derived configuration metadata:
 The original run predates configs.json capture. envoy-client/configs.json was derived after the run from the unit's declared flags, not downloaded as an artifact of that run.
-git cat-file -e 6e635b0da87f65d49c26903ba7356cf35f47299a^{commit} did not find the tested tree in this clone.
-Workflow read at the checkpoint base: 56062baf91511b0a655ce79e7988cc7264980645, .github/workflows/ci-job-envoy-client.yaml.
-The envoy-client bazel-test step has no flags input, whose action default is empty.
-Exact command (from the repository root; its stdout was written unchanged to envoy-client/configs.json):
-(set -o pipefail; git show 56062baf91511b0a655ce79e7988cc7264980645:.github/workflows/ci-job-envoy-client.yaml | PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=bazel python3 -c 'import json,sys,yaml; from bazel_patterns import configurations; steps=yaml.safe_load(sys.stdin)["jobs"]["envoy-client"]["steps"]; step=next(s for s in steps if s.get("uses")=="./.github/actions/bazel-test" and s.get("with",{}).get("unit")=="envoy-client"); print(json.dumps(configurations(str(step.get("with",{}).get("flags", "")).split())))')
-Output: []
+The captured graph/units.json names the envoy-client unit with flags=[] on its test step.
+Its BEP started.optionsDescription names only --config=ci, the common wrapper excluded from the declared set.
+The derived configs.json is therefore [].
+The exact tested-source unit model is the evidence, not a later workflow revision.
 
 Restored referenced logs:
 The checkpoint omitted all seven BEP-referenced test.log files. They were downloaded again from the original run's artifact, not regenerated or reconstructed.
 gh api repos/cybermonklabs/legion/actions/artifacts/16303805139
-gh run download 48337904700 --repo cybermonklabs/legion --name bazel-bep-envoy-client-envoy-client-1 --dir /legion/scratch/tmp/infra8642-selection-artifact.xbSvpg
+gh run download 48337904700 --repo cybermonklabs/legion --name bazel-bep-envoy-client-envoy-client-1 --dir <capture>/restored-envoy-client
 Run 48337904700, attempt 1; artifact 16303805139, bazel-bep-envoy-client-envoy-client-1; expired=false; expires_at=2027-03-09T15:33:54Z.
 GitHub-reported archive digest: sha256:f1288985c8f89b6d0af2004dd80aa7b14f824c48d8fdd617d37a512647792aa6.
 The downloaded bep.json and test-results.jsonl match the raw hashes above. Each test.log was copied byte-for-byte to its BEP-referenced fixture path. No projection was applied to these logs; their addresses are loopback or public test examples. The existing public BEP projection is unchanged.
@@ -78,3 +76,14 @@ ce4204afb2328fbd9d8ed0274c8a16e2218d8db0c9e48e2b59e2a0094960743f packages/envoy-
 873e12c985458875cd75a462c25755fd3e82ff018722de738198b4bb8b88f62d packages/envoy-client/typecheck/test.log
 f64e9f1308de99a2edd8f5895c636287b53d3fb3ec0f9ffdaf87dbcd24a50ef4 packages/envoy-client/bun_test/test.log
 4744707a82c2886d3b08a9ef45af9036729c17ccd41696272de45cc76dbdf53f packages/envoy-client/bun_test_long/test.log
+
+Original machine identity restored on 2026-12-10:
+gh run download 48337904700 --repo cybermonklabs/legion --name event-fields --dir <capture>/event-fields
+The committed event-fields/event-fields.json is the original artifact file, SHA-256 ab0b0b7364b8bc2fda507de7345d72febf9b0eecdd806d04966f2a684f90b42a.
+gh api repos/cybermonklabs/legion/git/commits/6e635b0da87f65d49c26903ba7356cf35f47299a --jq '{sha,parents:[.parents[].sha]}'
+merge.json holds that API projection unchanged. Its first parent equals event-fields.pull_request.base_sha; its second parent is the run head.
+
+Immutable workflow source restored on 2026-12-10:
+curl --fail --silent --show-error --output workflow.yaml https://raw.githubusercontent.com/cybermonklabs/legion/6e635b0da87f65d49c26903ba7356cf35f47299a/.github/workflows/ci-job-envoy-client.yaml
+SHA-256: feaec1807641ab2f2c88d342ed030f9c6b492e107ab89f46a930592854ffc3f6 workflow.yaml
+The Git fixture adapter attributes these unchanged bytes to that exact commit/path. Replay run IDs, check-run IDs and refs remain synthetic context; the reporter, CLI, authenticated report POST and stored evidence are real.
