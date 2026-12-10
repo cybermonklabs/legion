@@ -284,10 +284,11 @@ func (r *newsReconcileRig) runOn(issue string, role claim.Role, token claim.Toke
 // role (record.PhaseHolder, record.Run.ClaimOf), not that role's own claim. Here the run of the
 // tester's step is on the claim of the agent of a key, started as the implementer (runOn), and
 // the tester's own claim of an earlier version of the plan stands beside it, given the same entry.
-// The member is owed the spec's news: the keyed agent's claim is named its holder, the reconcile
-// queues the member's news-only start naming that claim and the run's task, since a start naming
-// none reads back as the tester's own token (record.SuperviseRequest.ClaimOf), and that start
-// hands the news to the keyed agent's claim. The tester's own claim is told nothing.
+// The member is owed the spec's news on the record of the agent that claim names: the keyed
+// agent's claim is named its holder, the reconcile queues the member's news-only start naming
+// that claim and the run's task, since a start naming none reads back as the tester's own token
+// (record.SuperviseRequest.ClaimOf), and that start hands the news to the keyed agent's claim. The
+// tester's own claim is told nothing.
 func TestADesignNewsOfAStepAKeyedAgentWorksReachesThatAgentsClaim(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -306,7 +307,8 @@ func TestADesignNewsOfAStepAKeyedAgentWorksReachesThatAgentsClaim(t *testing.T) 
 		return err
 	})
 
-	member := record.ToldKey{Issue: reconcileRoot, Audience: record.AudienceHolder, Agent: claim.Agent(claim.RoleTester)}
+	_, keyedAgent, _ := keyed.Cut()
+	member := record.ToldKey{Issue: reconcileRoot, Audience: record.AudienceHolder, Agent: keyedAgent}
 	var holders map[record.ToldKey]record.OwedHolder
 	r.inTx(func(tx pgx.Tx) error {
 		var err error
@@ -368,7 +370,8 @@ func TestANewsStartForTheRolesOwnClaimDoesNotCountForAKeyedHolder(t *testing.T) 
 	r.runOn(root.Key, claim.RoleTester, keyed)
 	r.inTx(func(tx pgx.Tx) error { return queue(tx, start) })
 
-	member := record.ToldKey{Issue: root.Key, Audience: record.AudienceHolder, Agent: claim.Agent(claim.RoleTester)}
+	_, keyedAgent, _ := keyed.Cut()
+	member := record.ToldKey{Issue: root.Key, Audience: record.AudienceHolder, Agent: keyedAgent}
 	read := func() record.OwedHolder {
 		var holder record.OwedHolder
 		r.inTx(func(tx pgx.Tx) error {

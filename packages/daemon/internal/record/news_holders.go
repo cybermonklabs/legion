@@ -52,9 +52,7 @@ func OwedNewsItems(news TreeNews, root string) []OwedNewsItem {
 // role of the member's step that takes work and that agent works (PhaseHolder), or, for a member
 // in accepting, the architect that owns it. Issue is the issue whose role that claim holds, the
 // member itself or the issue the owning architect's token names, Role is that role, Phase is the
-// phase of that running step (empty for an architect), and Token is the claim's. step is that
-// running step, the zero step for an architect, whose own phases row ReadOwedHolders reads
-// (ownRow).
+// phase of that running step (empty for an architect), and Token is the claim's.
 type NewsHolder struct {
 	Issue Issue
 	Role  claim.Role
@@ -77,7 +75,8 @@ func PhaseHolder(ctx context.Context, tx pgx.Tx, c *NewsClaims, records Store, m
 			continue
 		}
 		var token claim.Token
-		if run, open := RunOfStep(runs, member.Key, step); open {
+		run, open := RunOfStep(runs, member.Key, step)
+		if open {
 			var ours bool
 			token, ours = run.ClaimOf(c.project)
 			if !ours {
@@ -93,11 +92,22 @@ func PhaseHolder(ctx context.Context, tx pgx.Tx, c *NewsClaims, records Store, m
 				return NewsHolder{}, false, err
 			}
 		}
-		if _, name, _ := token.Cut(); name == agent || agent == "" && step.RunsAsAgent == "" {
+		if newsAgent(step, run, open) == agent {
 			return NewsHolder{Issue: member, Role: step.Role, Phase: step.Phase, Token: token}, true, nil
 		}
 	}
 	return NewsHolder{}, false, nil
+}
+
+// newsAgent is the name whose record keeps the news of step: the agent of its stored run's claim,
+// or the assigned name before a run starts. A step with no assigned issue agent keeps the issue's
+// own record, including the key owner's acceptance and retro.
+func newsAgent(step RunningStep, run Run, open bool) claim.Agent {
+	if step.RunsAsAgent != "" && open {
+		_, agent, _ := run.Claim.Cut()
+		return agent
+	}
+	return step.RunsAsAgent
 }
 
 // NewsClaims names the holder of each member of one tree (HolderOf). project is the tree's project
@@ -216,7 +226,7 @@ func (c *NewsClaims) readRuns(ctx context.Context, tx pgx.Tx, records Store, iss
 // accepts it, which ends at its own architect while that claim holds its role, else at the nearest
 // one above it whose claim does, else at the tree root's), told on the record of agent, its
 // accepting step's; for a member in any other phase, the claim that works the role of the agent's
-// step that takes work, read from the member's phases rows (PhaseHolder). The daemon's reconcile
+// step that takes work, read from the member's stored runs (PhaseHolder). The daemon's reconcile
 // hands an agent's news to it, a start carries the news of the agents it holds, a send tells an
 // agent only while the claim it is held for is it, and the root architect's summary says how it is
 // told.
@@ -261,10 +271,8 @@ func (c *NewsClaims) HoldsRecord(ctx context.Context, tx pgx.Tx, records Store, 
 		return false, err
 	}
 	for _, step := range member.Running {
-		name := step.RunsAsAgent
-		if run, open := RunOfStep(runs, member.Key, step); open && name != "" {
-			_, name, _ = run.Claim.Cut()
-		}
+		run, open := RunOfStep(runs, member.Key, step)
+		name := newsAgent(step, run, open)
 		if ToldRow(told, member.Key, AudienceHolder, name).Agent != agent {
 			continue
 		}
