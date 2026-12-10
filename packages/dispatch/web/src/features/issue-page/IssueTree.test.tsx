@@ -49,6 +49,7 @@ import {
   issueCoverageWithoutWordsQuery,
   issueResultsQuery,
   issueResultsViewQuery,
+  referenceTargetsQuery,
 } from "../../api/queries";
 import type {
   Artifact,
@@ -131,7 +132,7 @@ import { ProvidersSlot } from "./slots/providers";
 import { SLOT_FILLED, StageSlot, VIEW_SLOTS, type ViewSlots } from "./slots/stage";
 import { TAB_STOP_ROW } from "./tree-focus";
 import { ZOOMED_TREE_QUERY } from "./tree-fold";
-import { treeDocumentIds } from "./useIssueTree";
+import { treeDocumentIds, treeNamesQuery } from "./useIssueTree";
 import type { OnEditing, RowEditorHandlers } from "./useNodeEditing";
 import { viewOf } from "./view-reads-fixtures";
 import { overflowing } from "./words-scroll-fixtures";
@@ -11436,6 +11437,117 @@ test("a failed names read's line stays drawn, with the focus on its Retry, while
   } finally {
     await act(async () => namesOut.resolve({ targets: [] } as never));
     asks.mockRestore();
+    names.mockRestore();
+  }
+});
+
+// The class search of #4205's 2fffbc34, on the names reads the page sends now: the tree's one
+// read (`treeNamesQuery`, under `cited=include`) and an act's read of the names its new rows need
+// (`useIssueTree`'s `actNames`, under no option). With both failed, the line's alert was keyed by
+// the sum of their own failures, so one of them answering took its failures out of the sum and
+// drew the alert again, which says a failure again that came only once. The line stays drawn
+// while the other has not answered, with the focus on its Retry and the same alert, and goes once
+// both have answered.
+test("a names line both names reads stand failed by keeps its alert and the focus on its Retry as one of them answers", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  // The reply the unfold of `head-a` draws, whose address the tree's read was not asked for, so
+  // the act's read asks for it.
+  const reply = buildDispatchReference({ id: "reply-a", key: KEY, kind: "comment" });
+  // The tree's read, asked under `cited=include`, fails until the first of these is set, and the
+  // act's read, asked under no option, until the second is.
+  let treeAnswers = false;
+  let actAnswers = false;
+  const names = spyOn(api, "getReferenceTargets").mockImplementation(
+    (_refs: readonly string[], options?: { readonly cited?: "include" }) => {
+      const answers = options?.cited === "include" ? treeAnswers : actAnswers;
+      return (answers ? Promise.resolve({ targets: [] }) : Promise.reject(serverDown())) as never;
+    }
+  );
+  try {
+    const body = renderAddressedBody(presetPath(KEY, "conversation"), TWO_THREADS);
+    const { container } = body.view;
+    const { line, retry } = await failedLines(container, 1, "tree's names");
+    await framesPass();
+    const firstAlert = line.querySelector('[role="alert"]');
+    const treeSet = names.mock.calls
+      .filter(([, options]) => options?.cited === "include")
+      .at(-1)?.[0];
+    if (treeSet === undefined) throw new Error("the tree's names read was not asked for");
+    const treeRead = treeNamesQuery(treeSet).queryKey;
+    const actRead = referenceTargetsQuery([reply]).queryKey;
+
+    // The reader unfolds the thread, and the act's read of its reply's name fails: both reads
+    // stand failed, and the one names line says the new failure.
+    await user.click(rowControl(container, "head-a", CONTROL_LABELS.unfold));
+    await waitFor(
+      () =>
+        expect(
+          body.client.getQueryState(actRead)?.status,
+          "the act's names read of the reply did not fail"
+        ).toBe("error"),
+      OWN_WORDS
+    );
+    await waitFor(
+      () =>
+        expect(
+          line.querySelector('[role="alert"]'),
+          "the act's names read's failure drew no alert of its own"
+        ).not.toBe(firstAlert),
+      OWN_WORDS
+    );
+    expect(
+      container.querySelectorAll("[data-failed-read]").length,
+      "the two failed names reads drew other than one line"
+    ).toBe(1);
+    expect(
+      failedLineSaying(container, STATE_LINES.names_unreadable),
+      "the act's names read drew a names line of its own"
+    ).toBe(line);
+    await framesPass();
+    await act(async () => retry.focus());
+    await framesPass();
+    expect(focusPlace(container), "the names' Retry took no focus").toBe(
+      onRetryOf(STATE_LINES.names_unreadable)
+    );
+    const alert = line.querySelector('[role="alert"]');
+
+    // The tree's read alone is read again, as an event's refresh of it reads it, and answers; the
+    // act's read stands failed.
+    treeAnswers = true;
+    await act(async () => {
+      void body.client.invalidateQueries({ exact: true, queryKey: treeRead });
+    });
+    await waitFor(
+      () =>
+        expect(
+          body.client.getQueryState(treeRead)?.status,
+          "the tree's names read did not answer"
+        ).toBe("success"),
+      OWN_WORDS
+    );
+    await framesPass();
+    expect(
+      line.isConnected,
+      "the names' line left the page as the tree's names read answered, while the act's stands failed"
+    ).toBe(true);
+    expect(
+      focusPlace(container),
+      "the focus left the names' Retry as the tree's names read answered"
+    ).toBe(onRetryOf(STATE_LINES.names_unreadable));
+    expect(
+      line.querySelector('[role="alert"]'),
+      "the names' alert was drawn again as the tree's names read answered, which says a failure again that came only once"
+    ).toBe(alert);
+
+    // The act's read is read again the same way and answers: no names read stands failed, and
+    // the line goes.
+    actAnswers = true;
+    await act(async () => {
+      void body.client.invalidateQueries({ exact: true, queryKey: actRead });
+    });
+    await failedLinesGone(container, "names");
+  } finally {
     names.mockRestore();
   }
 });
