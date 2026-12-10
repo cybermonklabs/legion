@@ -267,7 +267,7 @@ func TestAFailedChildsEvidenceIsBoundedAndHoldsNoCredential(t *testing.T) {
 			Reaped:   reaped,
 		}
 		state.Exit.Seen, state.Exit.Code, state.Exit.Reason = reaped, 1, "exit status 1"
-		line = evidenceLine([]holdnative.ProcessState{state}, []string{secret})
+		line = evidenceLine([]holdnative.ProcessState{state}, []string{secret, "s3cr", ""})
 		_, quoted, found := strings.Cut(line, " log ends: ")
 		text, err := strconv.Unquote(quoted)
 		if !found || err != nil || strings.ContainsAny(line, "\n\t\x1b") || len(text) > logTailBytes {
@@ -284,6 +284,7 @@ func TestAFailedChildsEvidenceIsBoundedAndHoldsNoCredential(t *testing.T) {
 	log.WriteString("route nats-route://route:" + secret + "@127.0.0.1:6222 refused\n")
 	log.WriteString("dial postgres://postgres:ci@localhost:5432/hold failed\n")
 	log.WriteString("bare " + secret + " beside " + token + "\n")
+	log.WriteString("short s3cr\n")
 	log.WriteString("seed " + string(seed) + "\n")
 	log.WriteString("escape \x1b[31mred\x1b[0m\ttab\n")
 	log.WriteString(last)
@@ -297,6 +298,7 @@ func TestAFailedChildsEvidenceIsBoundedAndHoldsNoCredential(t *testing.T) {
 		"route nats-route://[redacted]@127.0.0.1:6222 refused",
 		"dial postgres://[redacted]@localhost:5432/hold failed",
 		"bare [redacted] beside [redacted]",
+		"short [redacted]",
 		"[line withheld: it holds an nkey seed]",
 		"escape ?[31mred?[0m tab",
 		last,

@@ -133,7 +133,7 @@ The test downloads nothing: it resolves the two `nats-server` releases, candidat
 It logs the candidate revision, driver and server digests, actual deployment image entries, membership and each JSON case report.
 A setup that fails ends its detail with one line for each started child: every generation's identity and wait status from `Process.History`, then the end of the latest generation's retained log.
 A child found down when a case ends, a restarted generation among them, gets the same line under `child_failures` in the case report, which keeps at most 16 lines and counts the rest in `child_failures_omitted`.
-The log text is at most 2,048 bytes of whole lines, quoted on one line: it masks the stack's own secret values of 8 bytes or more, a URL's userinfo and a JSON Web Token, and withholds a line that holds an nkey seed.
+The log text is at most 2,048 bytes of whole lines, quoted on one line: it masks every nonempty secret value the stack holds, a URL's userinfo and a JSON Web Token, and withholds a line that holds an nkey seed.
 `TestAFailedChildsEvidenceIsBoundedAndHoldsNoCredential` holds the driver to that.
 Missing binaries, checksums or Postgres fail the test; no case may skip or reuse a result.
 Set `BROKER_TEST_DATABASE_URL` (or `LEGION_TEST_PG_DSN` / `DATABASE_URL` for this target).

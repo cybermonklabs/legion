@@ -13,6 +13,6 @@ body: |-
   case report (at most 16 lines, the rest counted in `child_failures_omitted`): every generation's
   identity and wait status, then the end of the latest generation's retained log, read before the
   case's work directory is removed. The log text is at most 2,048 bytes of whole lines, quoted on one
-  line; it masks the proof's own secret values of 8 bytes or more, a URL's userinfo and a JSON Web
-  Token, and withholds a line that holds an nkey seed.
+  line; it masks every nonempty secret value the proof holds, a URL's userinfo and a JSON Web Token,
+  and withholds a line that holds an nkey seed.
 time: 2026-12-10T20:26:36Z

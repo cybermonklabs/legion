@@ -187,13 +187,10 @@ func (s *stack) close() {
 }
 
 // A failure's evidence is bounded: logTailBytes is the most log text one child adds to it and
-// maxChildFailures the most lines a case report keeps of children found down. minSecretBytes is
-// the shortest of the stack's secrets that redactLine masks wherever it stands: masking every
-// place a few bytes occur would show a short value by where the masks land.
+// maxChildFailures the most lines a case report keeps of children found down.
 const (
 	logTailBytes     = 2048
 	maxChildFailures = 16
-	minSecretBytes   = 8
 )
 
 // The credential shapes redactLine masks whatever their source: a URL's userinfo, where a
@@ -345,11 +342,10 @@ func cleanLine(line string, secrets []string) string {
 	}, redactLine(line, secrets))
 }
 
-// redactLine is line with "[redacted]" in place of each credential: every place one of secrets of
-// minSecretBytes or more stands, then every URL's userinfo and every compact JSON Web Token.
+// redactLine masks every nonempty known credential, then every URL's userinfo and compact JWT.
 func redactLine(line string, secrets []string) string {
 	for _, secret := range secrets {
-		if len(secret) >= minSecretBytes {
+		if secret != "" {
 			line = strings.ReplaceAll(line, secret, "[redacted]")
 		}
 	}
