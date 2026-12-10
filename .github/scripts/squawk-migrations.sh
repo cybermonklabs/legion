@@ -10,7 +10,10 @@
 # by hand and no runner applies (internal/pgmigrate/set.go), and nothing under a `testdata`
 # directory, which holds fixtures the go tool ignores and no runner applies. It prints each name
 # it lints shell-quoted (printf %q) on the line that announces the call: a name read so can hold a
-# newline, and a log line that starts with `::` is a GitHub workflow command.
+# newline, and a log line that starts with `::` is a GitHub workflow command. Squawk's own report
+# prints each name raw, so when an added migration's name holds a control character, which no
+# migration name needs, it calls Squawk on no file of the change and prints that name shell-quoted
+# on a line that refuses it.
 #
 # It runs from the repository root that git names, whatever directory it is called from, since a
 # pathspec is read from the working directory and .squawk.toml is the root's.
@@ -26,9 +29,10 @@
 #   SQUAWK   the Squawk command, split on spaces (default `squawk`). CI runs the image of
 #            .github/ci-images.yaml's squawk row through `docker run`, with no network and the
 #            checkout mounted read-only at /data.
-# Exit 0: no added migration, or no finding. Exit 1: a finding, with Squawk's own report, which
-# names each rule. Exit 2: the script could not run (no BASE, no repository, or git could not list
-# the change).
+# Exit 0: no added migration, or no finding. Exit 1: the change is at fault: a finding, with
+# Squawk's own report, which names each rule, or an added migration whose name holds a control
+# character. Exit 2: the script could not run (no BASE, no repository, or git could not list the
+# change).
 #
 # .github/scripts/squawk-migrations.test.sh is its test.
 set -uo pipefail
@@ -51,8 +55,13 @@ if ! git diff --name-only -z --no-renames --diff-filter=A "$BASE" HEAD -- ':(glo
 fi
 transactional=()
 non_transactional=()
+refused=()
 while IFS= read -r -d '' file; do
   [[ /$file/ == */testdata/* ]] && continue
+  if [[ $file == *[[:cntrl:]]* ]]; then
+    refused+=("$file")
+    continue
+  fi
   first_line=$(head -n 1 -- "$file")
   if [[ ${first_line%$'\r'} == '-- pgmigrate:non-transactional' ]]; then
     non_transactional+=("$file")
@@ -60,6 +69,13 @@ while IFS= read -r -d '' file; do
     transactional+=("$file")
   fi
 done <"$added"
+
+if ((${#refused[@]} > 0)); then
+  for file in "${refused[@]}"; do
+    echo "squawk-migrations: refusing an added migration whose name holds a control character, which no migration name needs and which Squawk's report would print raw: $(printf '%q' "$file")"
+  done
+  exit 1
+fi
 
 if ((${#transactional[@]} + ${#non_transactional[@]} == 0)); then
   echo "squawk-migrations: the change adds no migration under packages/envoy since $BASE"

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tests for `squawk-migrations.sh`: which migrations the CI lint hands Squawk, in which mode, and
-# how its log lines name them.
+# Tests for `squawk-migrations.sh`: which migrations the CI lint hands Squawk, in which mode, which
+# names it refuses, and how its log lines name them.
 #
 # Each case builds a fixture repository with a base commit and a head commit and runs the script
 # there with SQUAWK set to a stub, which records each call's arguments and fails for an unreadable
@@ -128,17 +128,44 @@ check "it prints the non-ASCII file's finding" "$(contains "$out" 'stub-finding'
 check "it hands Squawk the unquoted non-ASCII filename" \
   "$(is "$calls" "transaction $store/20261209120000_café.up.sql")"
 
-echo "case: an added migration whose filename holds a newline starts no line of the log"
+# The line that refuses an added migration's name, before the name shell-quoted.
+refusal="squawk-migrations: refusing an added migration whose name holds a control character, which no migration name needs and which Squawk's report would print raw:"
+
+echo "case: an added migration whose filename holds a newline is refused and starts no line of the log"
 dir=$(repo newline)
 newline_file=$store/$'20261231000006_x\n::warning::x.up.sql'
 printf 'select 1;\n' >"$dir/$newline_file"
 git_fixture -C "$dir" add -A && git_fixture -C "$dir" commit -q -m head
 run "$dir"
-check "it exits 0 for a filename that holds a newline" "$(is "$status" 0)"
-check "it hands Squawk the filename as git lists it" "$(is "$calls" "transaction $newline_file")"
-check "it prints the filename shell-quoted on the line that announces the call" \
-  "$(is "$out" "squawk-migrations: linting 1 transactional migration(s): \$'$store/20261231000006_x\\n::warning::x.up.sql'")"
+check "it exits 1 for a filename that holds a newline" "$(is "$status" 1)"
+check "it calls Squawk no time for a filename that holds a newline" "$(is "$calls" '')"
+check "it refuses the filename, printed shell-quoted" \
+  "$(is "$out" "$refusal \$'$store/20261231000006_x\\n::warning::x.up.sql'")"
 check "no line of its output starts with ::" "$(is "$(contains "$out" '^::')" false)"
+
+echo "case: an added migration whose filename holds a newline and whose text has a finding is refused and starts no line of the log"
+dir=$(repo newline-finding)
+newline_finding_file=$store/$'20261231000007_x\n::error file=a::injected.up.sql'
+printf 'create index i on t (c); -- FINDING\n' >"$dir/$newline_finding_file"
+git_fixture -C "$dir" add -A && git_fixture -C "$dir" commit -q -m head
+run "$dir"
+check "it exits 1 for a finding in a filename that holds a newline" "$(is "$status" 1)"
+check "it calls Squawk no time for a finding in a filename that holds a newline" "$(is "$calls" '')"
+check "it refuses the filename with the finding, printed shell-quoted" \
+  "$(is "$out" "$refusal \$'$store/20261231000007_x\\n::error file=a::injected.up.sql'")"
+check "no line of its output starts with :: for a finding in such a filename" \
+  "$(is "$(contains "$out" '^::')" false)"
+
+echo "case: an added migration whose filename holds a tab is refused, and no migration of the change is linted"
+dir=$(repo tab)
+printf 'select 1;\n' >"$dir/$store/"$'20261231000008_x\ty.up.sql'
+printf 'select 1;\n' >"$dir/$store/20261231000009_ordinary.up.sql"
+git_fixture -C "$dir" add -A && git_fixture -C "$dir" commit -q -m head
+run "$dir"
+check "it exits 1 for a filename that holds a tab" "$(is "$status" 1)"
+check "it calls Squawk no time, for the ordinary file either" "$(is "$calls" '')"
+check "it refuses the tab's filename alone, printed shell-quoted" \
+  "$(is "$out" "$refusal \$'$store/20261231000008_x\\ty.up.sql'")"
 
 echo "case: invocation from a subdirectory still lints an added migration"
 dir=$(repo subdirectory)
