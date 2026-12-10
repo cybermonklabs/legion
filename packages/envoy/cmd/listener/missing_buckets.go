@@ -32,16 +32,11 @@ import (
 // (infra/aws/rendering/metricfilters.go). The operator makes the bucket with `envoy-infra buckets
 // create` (missingBucketRepair).
 //
-// The one exception is optionalCopiedBucket, the known-session bucket: a listener serves without
-// it, missing at its start or lost later, and creates it no more than any other.
+// With topology reporting enabled, known sessions is checked and held at startup like every
+// other needed store. The copied-bucket-only helpers retain their earlier optional-store
+// behavior for callers that do not attach a topology report.
 
-// optionalCopiedBucket is the one copied bucket a listener serves without: the known-session
-// bucket, whose store no delivery depends on and which a hub can lack, since older listeners
-// created it only once their NATS user held its grant. Missing at the start or lost later, it holds
-// no start (awaitCopiedBuckets reads it not), /healthz answers 200 "degraded" naming it, the
-// listener logs it once at WARN (missingBuckets.report) and not missingBucketLine, and the store
-// answers no record and writes none (session.KnownSessions.RecordWithin) until it opens the bucket
-// the operator created.
+// optionalCopiedBucket names the known-session store in the copied-bucket-only helpers.
 const optionalCopiedBucket = bus.KnownSessionBucket
 
 // optionalBucketMissingLine is the WARN a listener logs, once in its life, for optionalCopiedBucket
@@ -74,8 +69,11 @@ const (
 // until a read finds it present; a read that failed says nothing of its bucket and changes
 // nothing. A nil one holds nothing missing, as a test's cache list that names no tracker does.
 type missingBuckets struct {
-	mu    sync.Mutex
-	names []string
+	mu sync.Mutex
+	// topology is set by main; a bare tracker still supports the copied-bucket-only callers.
+	topology   *listenerTopology
+	sessionAge *deployedSessionAge
+	names      []string
 	// warned is whether this listener has logged optionalCopiedBucket missing (report,
 	// foundMissingAtStart): it does so once in its life.
 	warned bool
@@ -116,8 +114,11 @@ func (m *missingBuckets) list() []string {
 	return slices.Clone(m.names)
 }
 
-// required is list without optionalCopiedBucket: the buckets a listener cannot serve without.
+// required lists the missing buckets, including known sessions when topology reporting is enabled.
 func (m *missingBuckets) required() []string {
+	if m.topologyState() != nil {
+		return m.list()
+	}
 	return slices.DeleteFunc(m.list(), func(bucket string) bool { return bucket == optionalCopiedBucket })
 }
 
@@ -306,7 +307,23 @@ func readBuckets(ctx context.Context, js nats.JetStreamContext, buckets []string
 // (session.KnownSessions.BucketPresent). A tick ctx ended (the shutdown) says nothing, logs nothing
 // and returns no read.
 func checkCopiedBuckets(ctx context.Context, logger *logging.Logger, js nats.JetStreamContext, buckets []string, missing *missingBuckets) bucketReads {
-	reads := readBuckets(ctx, js, buckets)
+	return checkCopiedBucketsOn(ctx, logger, js, buckets, missing, clock.Real())
+}
+
+func checkCopiedBucketsOn(ctx context.Context, logger *logging.Logger, js nats.JetStreamContext, buckets []string, missing *missingBuckets, clk clock.Clock) bucketReads {
+	var reads bucketReads
+	if topology := missing.topologyState(); topology != nil {
+		var complete bool
+		reads, complete = topology.read(ctx, js, clk)
+		if !complete {
+			if ctx.Err() == nil {
+				missing.report(logger)
+			}
+			return bucketReads{}
+		}
+	} else {
+		reads = readBuckets(ctx, js, buckets)
+	}
 	if ctx.Err() != nil {
 		return bucketReads{}
 	}
@@ -326,7 +343,11 @@ func checkCopiedBuckets(ctx context.Context, logger *logging.Logger, js nats.Jet
 // a tick of the operator creating it, rather than at its retry's next attempt, up to five minutes
 // later, while /healthz already reads the bucket there.
 func checkMonitoredBuckets(ctx context.Context, logger *logging.Logger, js nats.JetStreamContext, copied []string, known *session.KnownSessions, missing *missingBuckets) {
-	reads := checkCopiedBuckets(ctx, logger, js, monitoredBuckets(copied, known), missing)
+	buckets := copied
+	if missing.topologyState() == nil {
+		buckets = monitoredBuckets(copied, known)
+	}
+	reads := checkCopiedBuckets(ctx, logger, js, buckets, missing)
 	if slices.Contains(reads.present, bus.KnownSessionBucket) {
 		known.BucketPresent(ctx)
 	}
@@ -337,11 +358,14 @@ func checkMonitoredBuckets(ctx context.Context, logger *logging.Logger, js nats.
 // the listener's life.
 func (m *missingBuckets) report(logger *logging.Logger) {
 	for _, bucket := range m.required() {
+		if m.topologyState() != nil && bucket == optionalCopiedBucket {
+			continue // The topology report and its labelled gauge report this store.
+		}
 		logger.Error(missingBucketLine,
 			slog.String("bucket", bucket),
 			slog.String("action", missingBucketRepair+"; no listener creates a bucket it copies"))
 	}
-	if m == nil {
+	if m == nil || m.topologyState() != nil {
 		return
 	}
 	m.mu.Lock()
@@ -362,24 +386,38 @@ func (m *missingBuckets) report(logger *logging.Logger) {
 // on the next turn unless a grant refusal is still in backoff. The bus logs the refusal once
 // until the server answers; the start does not log it on each turn. The start creates nothing.
 //
-// It neither reads nor waits for optionalCopiedBucket, which a listener serves without: that
-// bucket's store finds it at its own open (session.OpenKnownSessions), which no missing bucket and
-// no refused or slow read of it holds, and the self-health monitor reads it from then on.
+// A topology-enabled start reads every needed store, known sessions included. Without a topology
+// report, the copied-bucket-only wait leaves that optional store to its own opener.
 func awaitCopiedBuckets(ctx context.Context, logger *logging.Logger, js nats.JetStreamContext, buckets []string, missing *missingBuckets) error {
 	return awaitCopiedBucketsOn(ctx, logger, js, buckets, missing, clock.Real())
 }
 
 func awaitCopiedBucketsOn(ctx context.Context, logger *logging.Logger, js nats.JetStreamContext, buckets []string, missing *missingBuckets, clk clock.Clock) error {
-	buckets = slices.DeleteFunc(slices.Clone(buckets), func(bucket string) bool { return bucket == optionalCopiedBucket })
+	if missing.topologyState() == nil {
+		buckets = slices.DeleteFunc(slices.Clone(buckets), func(bucket string) bool { return bucket == optionalCopiedBucket })
+	}
 	var logged time.Time
 	for {
-		reads := readBuckets(ctx, js, buckets)
+		var reads bucketReads
+		complete := true
+		if topology := missing.topologyState(); topology != nil {
+			reads, complete = topology.read(ctx, js, clk)
+		} else {
+			reads = readBuckets(ctx, js, buckets)
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		missing.observe(reads)
-		if len(reads.missing) == 0 && len(reads.unread) == 0 {
-			return nil
+		if complete {
+			missing.observe(reads)
+			if topology := missing.topologyState(); topology != nil {
+				report, _ := topology.snapshot()
+				if !slices.ContainsFunc(report.Missing, func(store topologyMissingStore) bool { return store.Reason == "missing" }) {
+					return nil
+				}
+			} else if len(reads.missing) == 0 && len(reads.unread) == 0 {
+				return nil
+			}
 		}
 		if now := clk.Now(); missing.count() > 0 && now.Sub(logged) >= missingBucketLogInterval {
 			missing.report(logger)
