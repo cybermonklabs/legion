@@ -243,7 +243,7 @@ func New(c Config) (*Provider, error) {
 		// The token login gives a token answered 503 its address's request back, so while an
 		// issuer's key set cannot be read, this spacing and not that bucket is what holds a flood
 		// of the issuer's tokens to one read of its key set in 5 seconds.
-		p.issuers = newIssuerReads(oidc.NewIssuerSet(c.Issuers, oidc.DefaultKeysFailureSpacing, c.KeysFor), c.Issuers)
+		p.issuers = newIssuerReads(oidc.NewIssuerSet(c.Issuers, oidc.DefaultKeysFailureSpacing, oidc.WithKeysReader(c.KeysFor)), c.Issuers)
 	}
 	for _, issuer := range c.ExchangeIssuers {
 		if !slices.Contains(c.Issuers, issuer) {

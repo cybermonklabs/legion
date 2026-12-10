@@ -11,15 +11,17 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // twoIssuers starts two issuers, each publishing one key, and the set naming them first and
-// second, with no key-set spacing.
+// second, with no key-set spacing. The set is armed at the test's give-up (testwait.BoundArm), so
+// a slow runner is not taken for an issuer that never answered.
 func twoIssuers(t *testing.T) (set *IssuerSet, first, second *oidctest.Issuer, firstKey, secondKey *oidctest.Key) {
 	t.Helper()
 	first, second = oidctest.New(t), oidctest.New(t)
 	firstKey, secondKey = first.PublishKey(t, "signing-key"), second.PublishKey(t, "signing-key")
-	set = NewIssuerSet([]NamedIssuer{{Name: "first", URL: first.URL()}, {Name: "second", URL: second.URL()}}, 0, nil)
+	set = NewIssuerSet([]NamedIssuer{{Name: "first", URL: first.URL()}, {Name: "second", URL: second.URL()}}, 0, WithWaitArm(testwait.BoundArm(t)))
 	return set, first, second, firstKey, secondKey
 }
 
@@ -150,7 +152,7 @@ func TestAnIssuerSetBootsAndReadsTheRestInTheBackground(t *testing.T) {
 
 	var mu sync.Mutex
 	var reported []NamedIssuer
-	runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	runCtx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	set.Run(runCtx, func(issuer NamedIssuer) {
 		mu.Lock()
@@ -181,7 +183,7 @@ func TestAnIssuerSetSpacesTheRefreshOfAKeySetItHolds(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			issuer := oidctest.New(t)
 			issuer.PublishKey(t, "signing-key")
-			set := NewIssuerSet([]NamedIssuer{{URL: issuer.URL()}}, c.spacing, nil)
+			set := NewIssuerSet([]NamedIssuer{{URL: issuer.URL()}}, c.spacing, WithWaitArm(testwait.BoundArm(t)))
 			ctx := context.Background()
 			if _, err := set.Key(ctx, issuer.URL(), "signing-key", testAlgorithm); err != nil {
 				t.Fatalf("Key(the first call): %v", err)
@@ -208,11 +210,14 @@ func TestAnIssuerSetSpacesTheRefreshOfAKeySetItHolds(t *testing.T) {
 }
 
 // A provider that discovers its own issuers uses the fixture's existing boot reader, including
-// its key cache's clock. A failed key read recovers only after that clock passes the spacing.
+// its key cache's clock. A failed key read recovers only after that clock passes the spacing. The
+// boot reader's key cache reads the issuer under the test's give-up (testwait.BoundArm), as
+// twoIssuers' set does; the set itself reads no issuer and takes no arm, so the reader sees the
+// discovery attempt's own deadline.
 func TestAnIssuerSetKeepsItsBootReadersKeyCacheAndClock(t *testing.T) {
 	issuer := oidctest.New(t)
 	issuer.PublishKey(t, "signing-key")
-	keys, err := NewKeys(context.Background(), issuer.URL())
+	keys, err := NewKeys(testwait.Context(t), issuer.URL(), WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatalf("NewKeys: %v", err)
 	}
@@ -227,7 +232,7 @@ func TestAnIssuerSetKeepsItsBootReadersKeyCacheAndClock(t *testing.T) {
 		}
 		return keys, nil
 	}
-	set := NewIssuerSet([]NamedIssuer{{URL: issuer.URL()}}, DefaultKeysFailureSpacing, read)
+	set := NewIssuerSet([]NamedIssuer{{URL: issuer.URL()}}, DefaultKeysFailureSpacing, WithKeysReader(read))
 	want := []IssuerRead{{Issuer: NamedIssuer{URL: issuer.URL()}, Read: true}}
 	if got := set.Boot(context.Background()); !slices.Equal(got, want) {
 		t.Fatalf("Boot = %+v, want %+v", got, want)

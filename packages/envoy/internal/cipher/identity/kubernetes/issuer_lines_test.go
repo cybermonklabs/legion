@@ -48,7 +48,7 @@ func logLines(logged *bytes.Buffer, message string) []string {
 // verifies through, with no spacing: every token of an issuer whose key set fails reads that set
 // again, so the one line of a burst is the log's doing and not the spacing's.
 func readsOf(issuers []oidc.NamedIssuer) (identity.PodVerifier, *issuerReads) {
-	reads := newIssuerReads(oidc.NewIssuerSet(issuers, 0, nil), issuers)
+	reads := newIssuerReads(oidc.NewIssuerSet(issuers, 0), issuers)
 	p := &Provider{config: Config{Issuers: issuers, Audiences: []string{linesAudience}}, issuers: reads}
 	return p.PodVerifier([]string{linesAudience}), reads
 }

@@ -435,7 +435,9 @@ func ParsePodPrincipal(setting, text, principal string) (string, error) {
 // built first (TestTwoProvidersEntriesAreRefusedForTheWorkflowFirst).
 func Open(ctx context.Context, s Settings, keysFor KeysFunc) (Boot, error) {
 	if keysFor == nil {
-		keysFor = oidc.NewKeys
+		keysFor = func(ctx context.Context, issuer string) (*oidc.Keys, error) {
+			return oidc.NewKeys(ctx, issuer)
+		}
 	}
 	read := map[string]*oidc.Keys{}
 	var mu sync.Mutex

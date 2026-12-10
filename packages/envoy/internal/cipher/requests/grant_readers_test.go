@@ -1,10 +1,11 @@
 // grant_readers_test.go holds the two checks of the statements that read grants for one
-// enrollment, one request or the broker's live grants (liveGrantsQuery, getRequestQuery,
-// grantsForApproverQuery, proxyGrantsOfEnrollmentQuery, withholdReadQuery, withholdWriteQuery
-// and enrollmentHoldsForItsSession): that each answers the same rows in the same order as main's
-// statement on every state a broker writer produces, and that each plan reads grants through an
-// index and reads no grant the statement does not answer for, where main's statement reads every
-// expired grant of the enrollment, or every grant of the broker.
+// enrollment, one request or a person's grants among the broker's live grants (liveGrantsQuery,
+// getRequestQuery, grantsForApproverQuery, proxyGrantsOfEnrollmentQuery, withholdReadQuery,
+// withholdWriteQuery and enrollmentHoldsForItsSession): that each answers the same rows in the
+// same order as its frozen reference statement on every state a broker writer produces, and that
+// each plan reads grants through an index and reads no grant the statement does not answer for,
+// where the reference statement, as main wrote it, reads every expired grant of the enrollment,
+// or every grant of the broker.
 package requests
 
 import (
@@ -27,12 +28,12 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The statements below are main's, frozen as literals with their expiry tests,
-// grantAndEnrollmentLive("g", "e"), credentialColumns and holdsForItsSession written out, so a
-// later edit of a helper cannot move the oracle. mainProxyGrantsOfEnrollmentQuery and
-// mainGrantsForApproverQuery also select the issuer columns the code reads (e.issuer, and
-// enr.issuer through credentialColumns), so their rows compare with the code's, and
-// mainProxyGrantsOfEnrollmentQuery has the code's tie-break added to its order by.
+// The statements below are main's (mainProxyGrantsOfEnrollmentQuery with the code's tie-break
+// added to its order by), and GrantsForApprover's own (frozenGrantsForApproverQuery), frozen as
+// literals with their expiry tests, grantAndEnrollmentLive("g", "e"), credentialColumns and
+// holdsForItsSession written out, so a later edit of a helper cannot move the oracle. Both
+// select the issuer columns the code reads (e.issuer, and enr.issuer through credentialColumns),
+// so their rows compare with the code's.
 
 // mainLiveGrantsQuery is LiveGrants' statement on main.
 const mainLiveGrantsQuery = `select id, request_id, approver, expires_at from grants g
@@ -53,24 +54,21 @@ const mainProxyGrantsOfEnrollmentQuery = `select g.id, g.request_id, g.expires_a
 		and exists (select 1 from airlock_placeholders b where b.grant_id = g.id and b.name = any($3))
 		order by g.id, p.name, p.slot`
 
-// mainGrantsForApproverQuery is GrantsForApprover's statement on main, with e.issuer and
+// frozenGrantsForApproverQuery is GrantsForApprover's statement, which selects a person's grants
+// by three relationships alone: the grant's approver is $1, the person, or one of $2, the person's
+// group approvers, or its enrollment records $1 as its operator. It selects e.issuer and
 // enr.issuer among its columns. grantsForApproverQuery is the same text; grants_live_expiry is the
 // index that serves its expiry test.
-const mainGrantsForApproverQuery = `select g.id, r.record_id, e.kind, e.runtime_id, coalesce(e.operator,''), e.slot, coalesce(g.approver,''), coalesce(r.decided_by,''), g.expires_at, g.created_at,
+const frozenGrantsForApproverQuery = `select g.id, r.record_id, e.kind, e.runtime_id, coalesce(e.operator,''), e.slot, coalesce(g.approver,''), coalesce(r.decided_by,''), g.expires_at, g.created_at,
 		coalesce((select array_agg(rs.name order by rs.name) from request_secrets rs where rs.request_id=r.id and rs.decision<>'deny'), '{}'),
 		coalesce(e.projects, '{}'), e.subject, e.issuer, r.reason, coalesce(enr.kind, ''), enr.operator, enr.subject, enr.issuer, coalesce(enr.projects, '{}')
 		from grants g
 		join requests r on r.id=g.request_id
 		join enrollments e on e.id=g.enrollment_id
-		join launcher_credentials c on c.id=e.launcher_credential_id
 		left join credential_requests cr on cr.id=r.record_id
 		left join enrollments enr on enr.id=cr.enrollment_id
 		where g.revoked_at is null and (g.expires_at is null or g.expires_at > now())
-		and (g.approver=$1 or e.operator=$1 or g.approver=$2 or g.approver = any($5::text[])
-			or (g.approver is null and c.service is not null and (e.operator is null
-				or (e.kind='pod' and not exists (select 1 from unnest($3::text[], $4::text[]) as mapped(account, person)
-					where mapped.account=e.subject
-					and mapped.person=translate(e.operator, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'))))))
+		and (g.approver=$1 or e.operator=$1 or g.approver = any($2::text[]))
 		order by g.created_at desc`
 
 // mainGetRequestQuery is Get's first statement on main.
@@ -115,19 +113,20 @@ const mainHoldsForItsSessionProbe = `select exists (select 1 from grants g where
 var holdsForItsSessionProbe = `select ` + enrollmentHoldsForItsSession + ` from enrollments e where e.id=$1`
 
 const (
-	// grantReaderMappedAccount is the service account of a person's pod that the calls passing
-	// the mapping map to fixtureOperator, as BROKER_POD_OPERATORS would.
+	// grantReaderMappedAccount is the service account of a person's pod enrolled for
+	// fixtureOperator, as BROKER_POD_OPERATORS maps one.
 	grantReaderMappedAccount = "system:serviceaccount:legion:sami-pod"
-	// grantReaderUnmappedAccount is the service account of a person's pod no call maps.
+	// grantReaderUnmappedAccount is the service account of a person's pod enrolled for
+	// otherPerson.
 	grantReaderUnmappedAccount = "system:serviceaccount:legion:alice-pod"
 	// grantReaderGroup is a group approver, as a grant records one.
 	grantReaderGroup = record.GroupPrefix + "infra@example.com"
 )
 
-// grantReader is one statement under test beside main's: its name, main's frozen text, the text
-// the code runs, whether its answer's arrays carry no order (an array(select ...) without order
-// by), which the comparison then sorts, whether it writes, and the deliberately wrong variant of
-// the new text the comparison must catch.
+// grantReader is one statement under test beside its reference: its name, the reference's frozen
+// text, the text the code runs, whether its answer's arrays carry no order (an array(select ...)
+// without order by), which the comparison then sorts, whether it writes, and the deliberately
+// wrong variant of the new text the comparison must catch.
 type grantReader struct {
 	name, main, statement string
 	sortArrays, writes    bool
@@ -172,10 +171,10 @@ func runGrantReader(t *testing.T, ctx context.Context, tx pgx.Tx, query string, 
 	return out
 }
 
-// runGrantReaderCall runs r's main statement, r's statement and variant with args, in that order,
-// in one transaction of the call's own that it rolls back, and answers each one's rows
-// (runGrantReader). The three read one snapshot of the data at one now(), so an answer that
-// differs from main's differs by its text, not by a later time or another snapshot. The
+// runGrantReaderCall runs r's reference statement (r.main), r's statement and variant with args,
+// in that order, in one transaction of the call's own that it rolls back, and answers each one's
+// rows (runGrantReader). The three read one snapshot of the data at one now(), so an answer that
+// differs from the reference's differs by its text, not by a later time or another snapshot. The
 // transaction of a reader that does not write is read only, so a statement that writes fails
 // unless its reader says it writes; a writer's statements each start from a savepoint taken
 // before the first, so none reads another's write, and the rollback leaves nothing behind.
@@ -229,12 +228,13 @@ func formatGrantReaderValue(v any, sortArrays bool) string {
 	return fmt.Sprint(v)
 }
 
-// grantReaderDifferences runs r's main statement, r's statement and variant for every call, each
-// call's three in one transaction (runGrantReaderCall), and answers one line for each call where
-// the statement's answer differs from main's, one for each call where variant's does, the rows
-// main's statement answered over all calls, and how many distinct answers it gave, so a caller can
-// hold the fixture to telling states apart. Main's statement runs once per call, and the
-// statement's and variant's answers of that call are both held to that one answer.
+// grantReaderDifferences runs r's reference statement, r's statement and variant for every call,
+// each call's three in one transaction (runGrantReaderCall), and answers one line for each call
+// where the statement's answer differs from the reference's, one for each call where variant's
+// does, the rows the reference statement answered over all calls, and how many distinct answers
+// it gave, so a caller can hold the fixture to telling states apart. The reference statement runs
+// once per call, and the statement's and variant's answers of that call are both held to that one
+// answer.
 func grantReaderDifferences(t *testing.T, ctx context.Context, pool *pgxpool.Pool, r *grantReader, variant string, calls []grantReaderCall) (diffs, variantDiffs []string, oracleRows, distinctAnswers int) {
 	t.Helper()
 	answers := map[string]bool{}
@@ -309,16 +309,16 @@ func placeEveryNamedGrant(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 }
 
 // TestGrantReadersAnswerAsMainDoes is the oracle of the statements that read grants for one
-// enrollment, one request or the broker's live grants: over grants live until a time and until
-// the session ends, expired, revoked while live and revoked once expired, requests pending,
-// denied, cancelled and expired, grants with and without placeholders, records asked by another
-// enrollment, approvers that are a person, record.AnyoneApprover, a group and none (automatic
-// grants of a service's pod and of a person's pod the calls map and do not map), an ended
-// enrollment, one whose lease lapsed and a moved session, each statement answers the same rows in
-// the same order as main's frozen statement for every argument set. A control per statement
-// holds the comparison to failing when the new statement is deliberately wrong, held to the answer
-// main's statement gave the same call in the same transaction, so only the control's text can
-// make it differ. An enrollment reader's control drops its expiry test written literally as
+// enrollment, one request or a person's grants among the broker's live grants: over grants live
+// until a time and until the session ends, expired, revoked while live and revoked once expired,
+// requests pending, denied, cancelled and expired, grants with and without placeholders, records
+// asked by another enrollment, approvers that are a person, record.AnyoneApprover, a group and
+// none (automatic grants of a service's pod and of persons' pods), an ended enrollment, one whose
+// lease lapsed and a moved session, each statement answers the same rows in the same order as its
+// frozen reference statement for every argument set. A control per statement holds the comparison
+// to failing when the new statement is deliberately wrong, held to the answer the reference
+// statement gave the same call in the same transaction, so only the control's text can make it
+// differ. An enrollment reader's control drops its expiry test written literally as
 // grants_enrollment_live_expiry keys it, so a statement that does not write that text fails here
 // as well as in the plan test.
 func TestGrantReadersAnswerAsMainDoes(t *testing.T) {
@@ -459,14 +459,12 @@ func TestGrantReadersAnswerAsMainDoes(t *testing.T) {
 	for _, id := range append(requestIDs, uuid.NewString()) {
 		getCalls = append(getCalls, grantReaderCall{"request " + id, []any{id}})
 	}
-	mapped := []any{[]string{grantReaderMappedAccount}, []string{fixtureOperator}}
-	unmapped := []any{[]string(nil), []string(nil)}
 	approverCalls := []grantReaderCall{
-		{"the operator, pod mapped", append(append([]any{fixtureOperator, record.AnyoneApprover}, mapped...), []string{})},
-		{"the operator, no pod mapped", append(append([]any{fixtureOperator, record.AnyoneApprover}, unmapped...), []string{})},
-		{"alice in the group, pod mapped", append(append([]any{otherPerson, record.AnyoneApprover}, mapped...), []string{grantReaderGroup})},
-		{"a member of the group alone", append(append([]any{"bob@example.com", record.AnyoneApprover}, unmapped...), []string{grantReaderGroup})},
-		{"a person nothing names, pod mapped", append(append([]any{"carol@example.com", record.AnyoneApprover}, mapped...), []string{})},
+		{"the operator", []any{fixtureOperator, []string{}}},
+		{"alice in the group", []any{otherPerson, []string{grantReaderGroup}}},
+		{"alice alone", []any{otherPerson, []string{}}},
+		{"a member of the group alone", []any{"bob@example.com", []string{grantReaderGroup}}},
+		{"a person nothing names", []any{"carol@example.com", []string{}}},
 	}
 
 	// expiry is the expiry test as grants_enrollment_live_expiry (migration 0056) keys it, written out
@@ -481,7 +479,7 @@ func TestGrantReadersAnswerAsMainDoes(t *testing.T) {
 			control: grantReaderControl{"without_expiry_adds_expired_grants", expiry, ""}}, liveCalls},
 		{grantReader{name: "ProxyGrantsOfEnrollment", main: mainProxyGrantsOfEnrollmentQuery, statement: proxyGrantsOfEnrollmentQuery, sortArrays: false, writes: false,
 			control: grantReaderControl{"without_expiry_adds_expired_grants", expiry, ""}}, proxyCalls},
-		{grantReader{name: "GrantsForApprover", main: mainGrantsForApproverQuery, statement: grantsForApproverQuery, sortArrays: false, writes: false,
+		{grantReader{name: "GrantsForApprover", main: frozenGrantsForApproverQuery, statement: grantsForApproverQuery, sortArrays: false, writes: false,
 			control: grantReaderControl{"without_expiry_adds_expired_grants", " and (g.expires_at is null or g.expires_at > now())", ""}}, approverCalls},
 		{grantReader{name: "Get", main: mainGetRequestQuery, statement: getRequestQuery, sortArrays: false, writes: false,
 			control: grantReaderControl{"without_revoked_test_answers_revoked_grants", " and g.revoked_at is null limit 1", " limit 1"}}, getCalls},
@@ -497,10 +495,10 @@ func TestGrantReadersAnswerAsMainDoes(t *testing.T) {
 			variant := replaceOnce(t, r.control.name, r.statement, r.control.old, r.control.replacement)
 			diffs, variantDiffs, oracleRows, distinct := grantReaderDifferences(t, ctx, pool, &r.grantReader, variant, r.calls)
 			if oracleRows == 0 || distinct < 2 {
-				t.Fatalf("main's %s answered %d rows in %d distinct answers over %d calls; the fixture must tell states apart", r.name, oracleRows, distinct, len(r.calls))
+				t.Fatalf("the reference of %s answered %d rows in %d distinct answers over %d calls; the fixture must tell states apart", r.name, oracleRows, distinct, len(r.calls))
 			}
 			if len(diffs) > 0 {
-				t.Fatalf("%s disagrees with main's statement on %d of %d calls:\n  %s", r.name, len(diffs), len(r.calls), strings.Join(diffs, "\n  "))
+				t.Fatalf("%s disagrees with its reference statement on %d of %d calls:\n  %s", r.name, len(diffs), len(r.calls), strings.Join(diffs, "\n  "))
 			}
 			if len(variantDiffs) == 0 {
 				t.Errorf("control %s of %s passed the oracle comparison with 0 differences; the oracle must catch it", r.control.name, r.name)
@@ -518,19 +516,20 @@ func withholdFrom(t *testing.T, ctx context.Context, pool *pgxpool.Pool, enrollm
 }
 
 // TestGrantReadersReadOnlyTheGrantsTheyAnswerFor pins the plans of the statements that read grants
-// for one enrollment, one request or the broker's live grants. The caller holds thousands of
-// expired and revoked grants beside 3 live ones, each grant holding the placeholders of the names
-// its live grants hold, and 40 other enrollments hold thousands more expired and revoked grants
-// beside 25 live ones each; every grant's expiry follows its insert order. For each statement the
-// generic plan reads grants through an index condition, and its analyzed custom, generic and
-// planner-default plans read at most the grants the statement answers for: the caller's live
-// grants, the broker's live grants (GrantsForApprover), or the request's one grant (Get).
-// withhold's read and write read at most the live grants' names from request_secrets too. No
-// plan of a read keyed by the enrollment reads through grants_live_expiry, the broker-wide index,
-// LiveGrants' order by expires_at included. Main's frozen statement fails the same bound on every
-// plan; Get's and GrantsForApprover's statements are main's own text, so their controls are that
-// text without the index migration 0057 builds for it (grants_request, grants_live_expiry), dropped
-// in the transaction the plan is measured in and rolled back with it. A last control rebuilds
+// for one enrollment, one request or a person's grants among the broker's live grants. The caller
+// holds thousands of expired and revoked grants beside 3 live ones, each grant holding the
+// placeholders of the names its live grants hold, and 40 other enrollments hold thousands more
+// expired and revoked grants beside 25 live ones each; every grant's expiry follows its insert
+// order. For each statement the generic plan reads grants through an index condition, and its
+// analyzed custom, generic and planner-default plans read at most the grants the statement
+// answers for: the caller's live grants, the broker's live grants (GrantsForApprover, which
+// selects a person's among them), or the request's one grant (Get). withhold's read and write
+// read at most the live grants' names from request_secrets too. No plan of a read keyed by the
+// enrollment reads through grants_live_expiry, the broker-wide index, LiveGrants' order by
+// expires_at included. Each reference statement fails the same bound on every plan; Get's is
+// main's own text and GrantsForApprover's is the code's own, so their controls are that text
+// without the index migration 0057 builds for it (grants_request, grants_live_expiry), dropped in
+// the transaction the plan is measured in and rolled back with it. A last control rebuilds
 // grants_live_expiry on grantUnexpiredIndexed's expression and holds some plan of the enrollment
 // readers to failing its bound under it, so the bounds catch the broker-wide index keyed that way.
 func TestGrantReadersReadOnlyTheGrantsTheyAnswerFor(t *testing.T) {
@@ -624,12 +623,12 @@ func TestGrantReadersReadOnlyTheGrantsTheyAnswerFor(t *testing.T) {
 	defer conn.Release()
 	quote := func(s string) string { return "'" + s + "'" }
 
-	// planCase is one statement measured over one argument set: main's frozen text and the text
-	// the code runs, the parameter types and literals of its generic plan, the values of its custom
-	// plans, the rows each relation's scans may read, the statements main's plans run under first
-	// (mainSchema), which put back main's schema where the statement's text is main's own, and
-	// whether the read is keyed by the enrollment, so no plan of it may read through
-	// grants_live_expiry.
+	// planCase is one statement measured over one argument set: its reference's frozen text and
+	// the text the code runs, the parameter types and literals of its generic plan, the values of
+	// its custom plans, the rows each relation's scans may read, the statements the reference's
+	// plans run under first (mainSchema), which take away the index the statement's text reads
+	// where that text is the reference's own, and whether the read is keyed by the enrollment, so
+	// no plan of it may read through grants_live_expiry.
 	type planCase struct {
 		name, main, statement string
 		params, literals      []string
@@ -645,10 +644,10 @@ func TestGrantReadersReadOnlyTheGrantsTheyAnswerFor(t *testing.T) {
 			[]string{"uuid"}, []string{quote(caller)}, []any{caller}, enrollmentLive, nil, true},
 		{"ProxyGrantsOfEnrollment", mainProxyGrantsOfEnrollmentQuery, proxyGrantsOfEnrollmentQuery,
 			[]string{"uuid", "text", "text[]"}, []string{quote(caller), "''", "'{LIVE_A}'"}, []any{caller, "", []string{"LIVE_A"}}, enrollmentLive, nil, true},
-		{"GrantsForApprover", mainGrantsForApproverQuery, grantsForApproverQuery,
-			[]string{"text", "text", "text[]", "text[]", "text[]"},
-			[]string{quote(fixtureOperator), quote(record.AnyoneApprover), "'{}'", "'{}'", "'{}'"},
-			[]any{fixtureOperator, record.AnyoneApprover, []string{}, []string{}, []string{}},
+		{"GrantsForApprover", frozenGrantsForApproverQuery, grantsForApproverQuery,
+			[]string{"text", "text[]"},
+			[]string{quote(fixtureOperator), "'{}'"},
+			[]any{fixtureOperator, []string{}},
 			map[string]float64{"grants": float64(brokerLive)}, []string{"drop index grants_live_expiry"}, false},
 		{"Get (a live grant's request)", mainGetRequestQuery, getRequestQuery,
 			[]string{"uuid"}, []string{quote(liveRequest)}, []any{liveRequest}, map[string]float64{"grants": 1}, withoutGrantsRequest, false},
