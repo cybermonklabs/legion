@@ -572,8 +572,14 @@ func TestDispatchSendReconciliationLeavesALaterPromptsTurnToItself(t *testing.T)
 
 // writes is how many user messages of uuid the bridge wrote to the fake Claude Code.
 func (r *rig) writes(uuid string) int {
+	return writesIn(r.recorded(), uuid)
+}
+
+// writesIn is how many user messages of uuid recorded, one read of the fake Claude Code's record
+// (rig.recorded), shows the bridge wrote.
+func writesIn(recorded, uuid string) int {
 	n := 0
-	for _, line := range strings.Split(r.recorded(), "\n") {
+	for _, line := range strings.Split(recorded, "\n") {
 		if strings.HasPrefix(line, "in ") && strings.Contains(line, `"type":"user"`) && strings.Contains(line, `"uuid":"`+uuid+`"`) {
 			n++
 		}

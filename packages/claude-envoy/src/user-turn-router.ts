@@ -1,9 +1,9 @@
-// Where a person's message from Dispatch's Agents page goes (INFRA-1026).
+// Where a person's message from Dispatch's Agents page goes.
 //
-// Every inbound frame used to become one rendered card naming its sender. A frame that is a
-// person's own direct message to this session becomes the session's own user turn instead, and a
-// `/` message runs as the command it is, a pick sets what it names, and a BTW is answered off to
-// the side. Everything else still arrives as the card, which is the delivery.
+// An inbound frame arrives as one rendered card naming its sender, which is the delivery, unless
+// it is a person's own direct message to this session: that becomes the session's own user turn,
+// a `/` message runs as the command it is, a pick sets what it names, and a BTW is answered off
+// to the side.
 //
 // The accept step is the security of all of it, and it is one step both Envoy plugins take:
 // `acceptUserTurn` in `@legion/pi-shared/accept-user-turn`, which the Oh My Pi plugin
@@ -1134,7 +1134,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   /**
    * A person's pick of a model, which is their own `/model` message. Nothing of the run is
    * expected back as a row: Claude Code echoes the command it ran - `/model haiku` for the
-   * `/model anthropic/haiku` the person sent, measured live on 2.1.310 (INFRA-1026) - and the
+   * `/model anthropic/haiku` the person sent, measured live on 2.1.310 - and the
    * live view draws no row of a run of this session's at all, so their own line reaches the
    * page as the message Dispatch stored and nothing beside it.
    *
@@ -1590,7 +1590,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       // drift from it, but it reads the streamed row - a frame any client of the bus can
       // publish - by a check of its own first (`turnSaysBody` and `rowLines`,
       // `packages/dispatch/web/src/features/agent-view/conversation.ts`).
-      const said = comparableLines(rowText(message.content)).join("\n")
+      // The row's words are read once, and only where an awaited row has no id to match.
+      let words: string | undefined
+      const said = (): string => (words ??= comparableLines(rowText(message.content)).join("\n"))
       // In a Legion pane the bridge writes a Send's line under the line's own row id
       // (`AwaitedRow.uuid`): only a row of that id is that Send's row, tagged as its message and
       // the bridge's evidence of its write, which `written` weighs, whatever the row says. A row
@@ -1600,7 +1602,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       // the mod wrote the row, which carries no such id.
       const index = awaited.findIndex((row) =>
         row.uuid === undefined
-          ? comparableLines(row.body).join("\n") === said
+          ? comparableLines(row.body).join("\n") === said()
           : row.uuid === event.uuid,
       )
       const row = awaited[index]

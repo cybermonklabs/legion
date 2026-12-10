@@ -6,9 +6,11 @@
 import { expect, test } from "bun:test";
 import { isDeepStrictEqual } from "node:util";
 import {
+  type CoverSelection,
   cellCover,
   formatOrder,
   formatSelectedOrder,
+  type GeneratedOrders,
   orderCoverage,
   orderSummary,
   ordersFor,
@@ -23,6 +25,8 @@ import { ReferenceDriver } from "./attempt-orders-reference";
 import {
   ATTEMPT_HOSTS,
   ATTEMPT_KINDS,
+  type AttemptHandoffMode,
+  type AttemptKind,
   type AttemptOrder,
   type AttemptState,
   advanceOrderState,
@@ -122,6 +126,22 @@ function replay(walk: ModelWalk, order: AttemptOrder, taken: Taken): void {
 }
 const orderCells = new Set(ORDER_ATTEMPT_CELLS.map((cell) => cell.key));
 const orderCellHosts = new Map(ORDER_ATTEMPT_CELLS.map((cell) => [cell.key, cell.hosts]));
+/** Each kind/mode's cell cover, built at its first use and read by every row below that takes
+ *  one: a cover depends on its variant alone, as the covers row checks of a rebuilt graph. */
+const cellCovers = new Map<string, CoverSelection>();
+/** The cell cover of `kind`/`mode`, built from `generated` where the row holds the graph. */
+const sharedCellCover = (
+  kind: AttemptKind,
+  mode: AttemptHandoffMode,
+  generated?: GeneratedOrders
+): CoverSelection => {
+  const key = `${kind}/${mode}`;
+  const shared = cellCovers.get(key);
+  if (shared !== undefined) return shared;
+  const cover = cellCover(generated ?? ordersFor(host, kind, mode));
+  cellCovers.set(key, cover);
+  return cover;
+};
 
 for (const kind of ATTEMPT_KINDS) {
   for (const mode of handoffModesFor(host)) {
@@ -203,7 +223,7 @@ for (const kind of ATTEMPT_KINDS) {
       const generated = ordersFor(host, kind, mode);
       const walk = walkModel(variant);
       const transitions = transitionCover(generated);
-      const cells = cellCover(generated);
+      const cells = sharedCellCover(kind, mode, generated);
       for (const cover of [transitions, cells]) {
         const taken: Taken = {
           transitions: new Set(),
@@ -303,7 +323,7 @@ if (host === "claude") {
     for (const mode of handoffModesFor(host)) {
       test(`claude/${kind}/${mode}: the cell cover ends an order inside a named withdrawal's Stop answer window, and only settlement posts its one Stop error`, () => {
         const variant = { host, kind, mode };
-        const cover = cellCover(ordersFor(host, kind, mode));
+        const cover = sharedCellCover(kind, mode);
         let witnesses = 0;
         for (const [index, order] of cover.orders.entries()) {
           let state = initialOrderState();
@@ -366,7 +386,7 @@ test(`${host}: every /order cell of the attempt table has a cell-cover order`, (
   for (const kind of ATTEMPT_KINDS) {
     for (const mode of handoffModesFor(host)) {
       const variant = { host, kind, mode };
-      for (const order of cellCover(ordersFor(host, kind, mode)).orders) {
+      for (const order of sharedCellCover(kind, mode).orders) {
         let state = initialOrderState();
         for (const step of order) {
           covered.add(`${modelStateName(state)}/${step.event}/order`);

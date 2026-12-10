@@ -294,9 +294,9 @@ export interface UserTurnState {
   /** Records that no answer of the Stop that withdrew the attempt `key` names it, so Dispatch
    *  never records that answer for it: the withdrawal's answer is owed at once
    *  (`stopAnswerDue`). The file then gives the withdrawal no time, so a restart reads it owed at
-   *  once too; that write runs behind the state's other writes, and one that fails leaves the
-   *  time, after which a restart reads it owed once its window has passed. An attempt no Stop
-   *  withdrew is left as it is. */
+   *  once too; that write runs behind the state's other writes, the marks made before it starts
+   *  share it, and one that fails leaves the time, after which a restart reads it owed once its
+   *  window has passed. An attempt no Stop withdrew is left as it is. */
   withdrawalUnnamed(key: string): void
   /** Saves the times this restore gave the withdrawals of a file an earlier release wrote, which
    *  saved none: each was given the time of the restore, and is owed nothing (`stopAnswerDue`)
@@ -376,8 +376,10 @@ export function userTurnState(
   /** The reservations whose only native evidence is message-scoped (`legacyUnknown`): a row under
    *  their message's tag alone, or a bridge's answer to a line under it. */
   const legacyUnknown = new Set<string>()
-  /** The reservations whose line a guarded bridge held back (`legacyConflict`). */
-  const legacyConflicts = new Set<string>()
+  /** The reservations whose line a guarded bridge held back (`legacyConflict`), each with its
+   *  message's tag (`inboxUserUUID`), which a row under it matches (`nativeRow`), or undefined
+   *  for a key that names no attempt. */
+  const legacyConflicts = new Map<string, string | undefined>()
   /** Takes the rows `found`, a read of the transcript, holds of the restored reservations `keys`. */
   const takeRows = (found: ReadonlySet<string>, keys: Iterable<string>): void => {
     for (const key of keys) {
@@ -440,6 +442,8 @@ export function userTurnState(
   /** Each withdrawal that write carries, with the withdrawal it replaced: what a failed write puts
    *  back, reason and time together. */
   const unwrittenWithdrawals = new Map<string, Withdrawal | undefined>()
+  /** The write the marks of `withdrawalUnnamed` made since the last one started share. */
+  let unnamedWrite: Promise<void> | undefined
 
   /** Bounds apply only to settled history, never to work a restart still has to finish. */
   const pruneSettled = <Status>(records: Map<string, Status>, settled: Status): void => {
@@ -640,8 +644,14 @@ export function userTurnState(
       if (withdrawal === undefined || withdrawal.unnamed === true) return
       withdrawals.set(key, { ...withdrawal, unnamed: true })
       // The file then gives the withdrawal no time. A write that fails leaves the time, and a
-      // restart then reads the answer owed once its window has passed rather than at once.
-      if (withdrawal.recordedAt !== undefined) void write().catch(() => undefined)
+      // restart then reads the answer owed once its window has passed rather than at once. A mark
+      // made before the shared write starts rides it; one made after queues the next.
+      if (withdrawal.recordedAt === undefined || unnamedWrite !== undefined) return
+      unnamedWrite = afterWrites(() => {
+        unnamedWrite = undefined
+        return writeAtomicStateFile(file, snapshot())
+      })
+      void unnamedWrite.catch(() => undefined)
     },
     receiptAttempts: () =>
       [...receipts].filter(([, status]) => status !== "confirmed").map(([key]) => key),
@@ -665,7 +675,9 @@ export function userTurnState(
       if (mayMarkUnknown(key)) legacyUnknown.add(key)
     },
     legacyConflict(key) {
-      if (mayMarkUnknown(key)) legacyConflicts.add(key)
+      if (!mayMarkUnknown(key) || legacyConflicts.has(key)) return
+      const parsed = parseAttemptKey(key)
+      legacyConflicts.set(key, parsed === undefined ? undefined : inboxUserUUID(parsed.messageId))
     },
     nativeRow(uuid) {
       const own = restoredByRow.get(uuid)
@@ -680,9 +692,8 @@ export function userTurnState(
       for (const key of restoredByLegacyRow.get(uuid) ?? []) {
         if (!withdrawals.has(key) && !recoverNative.has(key)) legacyUnknown.add(key)
       }
-      for (const key of legacyConflicts) {
-        const parsed = parseAttemptKey(key)
-        if (parsed !== undefined && inboxUserUUID(parsed.messageId) === uuid) legacyUnknown.add(key)
+      for (const [key, tag] of legacyConflicts) {
+        if (tag === uuid) legacyUnknown.add(key)
       }
     },
     readNativeWrites() {

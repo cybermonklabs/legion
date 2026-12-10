@@ -56,12 +56,15 @@ func (r *rig) transcriptHolds(rows string) {
 }
 
 // messageWrites fails t unless the bridge wrote the message's legacy line to Claude Code legacy
-// times and its first attempt's exact line exact times.
-func (r *rig) messageWrites(legacy, exact int) {
+// times and its first attempt's exact line exact times, and answers the one read of the fake
+// Claude Code's record it judged, for a caller that counts another line in it.
+func (r *rig) messageWrites(legacy, exact int) string {
 	r.t.Helper()
-	if l, e := r.writes(dispatchUUID), r.writes(exactUUID); l != legacy || e != exact {
-		r.t.Fatalf("the bridge wrote the legacy line %d times and the exact line %d times, want %d and %d:\n%s", l, e, legacy, exact, r.recorded())
+	recorded := r.recorded()
+	if l, e := writesIn(recorded, dispatchUUID), writesIn(recorded, exactUUID); l != legacy || e != exact {
+		r.t.Fatalf("the bridge wrote the legacy line %d times and the exact line %d times, want %d and %d:\n%s", l, e, legacy, exact, recorded)
 	}
+	return recorded
 }
 
 // The bridge names its inbox as the sign that it guards an exact line's legacy UUID, whatever
@@ -176,9 +179,9 @@ func TestAnOlderClientsLineAfterAnExactLineIsSuperseded(t *testing.T) {
 		exact.deliveryAnswer("retry", "", "")
 		r.expect("agent_end", nil)
 		r.quiet()
-		r.messageWrites(0, 1)
-		if n := r.writes(exactRetryUUID); n != 1 {
-			t.Fatalf("the bridge wrote the second attempt's exact line %d times, want once:\n%s", n, r.recorded())
+		recorded := r.messageWrites(0, 1)
+		if n := writesIn(recorded, exactRetryUUID); n != 1 {
+			t.Fatalf("the bridge wrote the second attempt's exact line %d times, want once:\n%s", n, recorded)
 		}
 	})
 	t.Run("Claude Code took the exact line", func(t *testing.T) {
@@ -424,8 +427,9 @@ func TestOnlyUUIDsEqualButForTheirLow31BitsAreOneMessages(t *testing.T) {
 		exact.attemptLine("exact", "opaque-attempt", "opaque-message-1", "say the message")
 		exact.refusedAs("exact", "legacy_unknown")
 		r.quiet()
-		if l, e := r.writes("opaque-message-1"), r.writes("opaque-attempt"); l != 1 || e != 0 {
-			t.Fatalf("the bridge wrote the older line %d times and the exact line %d times, want once and never:\n%s", l, e, r.recorded())
+		recorded := r.recorded()
+		if l, e := writesIn(recorded, "opaque-message-1"), writesIn(recorded, "opaque-attempt"); l != 1 || e != 0 {
+			t.Fatalf("the bridge wrote the older line %d times and the exact line %d times, want once and never:\n%s", l, e, recorded)
 		}
 	})
 }
@@ -445,8 +449,8 @@ func TestAnotherAttemptsExactLineAfterARestartIsWrittenBesideTheFirstAttemptsRow
 	exact.attemptLine("retry", exactRetryUUID, dispatchUUID, "say the message again")
 	exact.deliveryAnswer("retry", "", "")
 	r.quiet()
-	r.messageWrites(0, 0)
-	if n := r.writes(exactRetryUUID); n != 1 {
-		t.Fatalf("the bridge wrote the second attempt's exact line %d times, want once:\n%s", n, r.recorded())
+	recorded := r.messageWrites(0, 0)
+	if n := writesIn(recorded, exactRetryUUID); n != 1 {
+		t.Fatalf("the bridge wrote the second attempt's exact line %d times, want once:\n%s", n, recorded)
 	}
 }

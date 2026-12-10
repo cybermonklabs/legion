@@ -630,10 +630,11 @@ func (w stopOrderWorld) requireReplyForbidden(what string, response *httptest.Re
 	}
 }
 
-// requireNoReplies fails the test unless no attempt of message holds a reply.
-func (w stopOrderWorld) requireNoReplies(what string, message model.Message) {
+// requireNoReplies fails the test unless no attempt among attempts, one read of a message's
+// attempts (stopOrderWorld.attempts), holds a reply.
+func (w stopOrderWorld) requireNoReplies(what string, attempts []model.MessageDelivery) {
 	w.t.Helper()
-	for _, attempt := range w.attempts(message) {
+	for _, attempt := range attempts {
 		if attempt.ReplyID != nil {
 			w.t.Fatalf("%s: attempt %d = %+v, want no reply on any attempt", what, attempt.Attempt, attempt)
 		}
@@ -660,8 +661,9 @@ func TestAFollowUpNamingAWithdrawnLaterAttemptStoresNothingAndIsNotMoved(t *test
 				t.Fatalf("follow-up naming withdrawn attempt 2: %d %s, want 200 and attempt 2 as the Stop left it", reply.Code, reply.Body)
 			}
 			requireAsTheStopLeftIt(t, decodeBody[model.MessageDelivery](t, reply), withdrawn)
-			requireAsTheStopLeftIt(t, w.attempts(message)[1], withdrawn)
-			w.requireNoReplies("after the follow-up naming withdrawn attempt 2", message)
+			attempts := w.attempts(message)
+			requireAsTheStopLeftIt(t, attempts[1], withdrawn)
+			w.requireNoReplies("after the follow-up naming withdrawn attempt 2", attempts)
 		})
 	}
 }
@@ -681,7 +683,7 @@ func TestAFollowUpNamingAnotherSessionsLaterAttemptIsRefusedAndNotMoved(t *testi
 			reply := httptest.NewRecorder()
 			w.handler.ServeHTTP(reply, w.followUpAs(interruptTestSession, message, 2, map[string]any{"body": "The last run passed."}))
 			w.requireReplyForbidden("a follow-up naming another session's attempt 2", reply)
-			w.requireNoReplies("after the follow-up naming another session's attempt 2", message)
+			w.requireNoReplies("after the follow-up naming another session's attempt 2", w.attempts(message))
 		})
 	}
 }
@@ -706,8 +708,9 @@ func TestABodyReplyWithoutFollowUpNamingTheFirstAttemptIsNotMoved(t *testing.T) 
 					t.Fatalf("reply naming withdrawn attempt 1 without follow_up: %d %s, want 200 and attempt 1 as the Stop left it", reply.Code, reply.Body)
 				}
 				requireAsTheStopLeftIt(t, decodeBody[model.MessageDelivery](t, reply), withdrawn)
-				requireAsTheStopLeftIt(t, w.attempts(message)[0], withdrawn)
-				w.requireNoReplies("after the reply naming withdrawn attempt 1", message)
+				attempts := w.attempts(message)
+				requireAsTheStopLeftIt(t, attempts[0], withdrawn)
+				w.requireNoReplies("after the reply naming withdrawn attempt 1", attempts)
 			})
 			t.Run("attempt 1 another session's", func(t *testing.T) {
 				w := newStopOrderWorld(t, version)
@@ -717,7 +720,7 @@ func TestABodyReplyWithoutFollowUpNamingTheFirstAttemptIsNotMoved(t *testing.T) 
 				reply := httptest.NewRecorder()
 				w.handler.ServeHTTP(reply, w.answerAs(otherInterruptTestSession, message, 1, map[string]any{"body": "The last run passed."}))
 				w.requireReplyForbidden("a reply naming another session's attempt 1 without follow_up", reply)
-				w.requireNoReplies("after the reply naming another session's attempt 1", message)
+				w.requireNoReplies("after the reply naming another session's attempt 1", w.attempts(message))
 			})
 		})
 	}

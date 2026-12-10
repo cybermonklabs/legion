@@ -180,11 +180,12 @@ test("a line carries its attempt's own row id beside its message's tag only wher
 })
 
 // A guarded line's own row id is its message's tag with the low 31 bits XORed with the attempt,
-// for every attempt Dispatch stores (a Postgres `int`, 1 to 2,147,483,647). It is never the tag
-// itself, keeps the tag's version and variant, and is equal to the tag and to every other attempt
-// of the message outside the low 31 bits, while another message's ids are not. An attempt Dispatch
+// for every attempt Dispatch stores (a Postgres `int`, 1 to 2,147,483,647), and an attempt Dispatch
 // could not store is refused, never cut down to 31 bits. The vectors are worked out apart from the
-// code; the second message's low word starts with a set bit, which the attempt never changes.
+// code, which must write their row ids; the second message's low word starts with a set bit, which
+// the attempt never changes. The table is checked too: each of its row ids is never the tag
+// itself, keeps the tag's version and variant, and is equal to the tag and to every other attempt
+// of the message outside the low 31 bits, while another message's ids are not.
 test("a guarded line's row id is its message's tag with the low 31 bits XORed with the attempt, for attempts 1 to 2,147,483,647, and no other attempt is written", async () => {
   const { socketPath, lines } = await inbox(({ id }) => ({ id, ok: true }))
   const notifier = createInboxNotifier(socketPath, socketPath)
@@ -205,6 +206,8 @@ test("a guarded line's row id is its message's tag with the low 31 bits XORed wi
     })
   }
   expect(lines.map(({ uuid }) => uuid)).toEqual(vectors.map(([, , uuid]) => uuid))
+  // Checks of the table itself, not of the code: its row ids hold what the encoding promises, and
+  // the line above holds the code's row ids to them.
   /** A UUID outside its low 31 bits, where every row id of one message is equal. */
   const family = (uuid: string): string =>
     `${uuid.slice(0, 28)}${Number.parseInt(uuid.slice(28), 16) >>> 31}`

@@ -41,21 +41,20 @@ import {
   sessionOptions,
   settled,
   transcriptOf,
-  useScratchState,
   waitFor,
 } from "./channel-session-harness"
 import { isolatePaneEnvironment } from "./pane-environment"
 
 isolatePaneEnvironment()
 afterEach(resetUserTurnAcceptsForTests)
-const scratch = useScratchState()
-// Each inbox's unix socket stands in for the bridge's, which Go binds
-// (packages/daemon/internal/claudebridge/inbox.go) and so holds to the 107 bytes a socket path holds
-// on Linux (`socketPathRefusal`). So it goes in a directory made under TMPDIR when its path fits
-// there and under /tmp otherwise, which says so (`socketRoot`). The maker names a directory
-// <prefix>-XXXXXX.
+// Each row's directories come from this one maker, so one removal process runs after each row:
+// the pane's, holding its turn file and transcript, and each inbox's. An inbox's unix socket
+// stands in for the bridge's, which Go binds (packages/daemon/internal/claudebridge/inbox.go) and
+// so holds to the 107 bytes a socket path holds on Linux (`socketPathRefusal`). So every directory
+// is made under TMPDIR when that path fits there and under /tmp otherwise, which says so
+// (`socketRoot`). The maker names a directory <prefix>-XXXXXX.
 const prefix = "attempt-rows"
-const socketDirectories = temporaryDirectories(prefix, {
+const scratch = temporaryDirectories(prefix, {
   root: socketRoot("restored-attempt-rows.test.ts's inbox", (root) =>
     socketPathRefusal(join(root, `${prefix}-XXXXXX`, "inbox.sock")),
   ),
@@ -97,7 +96,7 @@ interface BridgeLine {
  * transcript or a queued line carries.
  */
 async function bridgeStandIn(transcript: string, guarded: boolean) {
-  const socketPath = join(socketDirectories(), "inbox.sock")
+  const socketPath = join(scratch(), "inbox.sock")
   const lines: BridgeLine[] = []
   const queued: { readonly line: BridgeLine; readonly socket: Socket }[] = []
   const open = new Set<Socket>()
@@ -415,21 +414,29 @@ async function history(
   bridge.answer = (line) =>
     line.message === Z ? (which === "Send refused" ? "refuse" : "withhold") : "write"
   const first = await paneProcess({ directory, fake, bridge, inboxRows })
-  const send = first.channel.enqueue(personSend(Z, 1), openDelivery)
-  if (which === "Send refused") {
-    await expect(send).rejects.toThrow()
-    expect(await first.channel.enqueue(personSend(Z, 2), openDelivery)).toBe(true)
+  let send: Promise<unknown> | undefined
+  try {
+    send = first.channel.enqueue(personSend(Z, 1), openDelivery)
+    if (which === "Send refused") {
+      await expect(send).rejects.toThrow()
+      expect(await first.channel.enqueue(personSend(Z, 2), openDelivery)).toBe(true)
+    } else {
+      await waitFor(async () => rowIds(transcript).length === 1, "the bridge's row of Z/1's Send")
+    }
+  } finally {
     await first.close()
-  } else {
-    await waitFor(async () => rowIds(transcript).length === 1, "the bridge's row of Z/1's Send")
-    await first.close()
-    await send.catch(() => undefined)
+    await send?.catch(() => undefined)
+  }
+  if (which === "Send written before a death") {
     // The restarted process takes the retry, whose accept Dispatch refuses: it is a card. Its
     // recovery of Z/1 gets no answer, so the turn file it leaves is the other history's.
     fake.recovers = false
     const second = await paneProcess({ directory, fake, bridge, inboxRows })
-    expect(await second.channel.enqueue(personSend(Z, 2), openDelivery)).toBe(true)
-    await second.close()
+    try {
+      expect(await second.channel.enqueue(personSend(Z, 2), openDelivery)).toBe(true)
+    } finally {
+      await second.close()
+    }
     fake.recovers = true
   }
   const card = bridge.lines.findLast((line) => line.message === undefined)
@@ -899,15 +906,25 @@ async function behindQueuedLine(input: {
   await writeFile(transcript, "")
   const fake = dispatchFake({ threads: [[Z, input.threads]] })
   const bridge = await bridgeStandIn(transcript, input.guarded)
-  bridge.answer = (line) => (line.message === Z ? "queue" : "write")
-  const earlier = await paneProcess({ directory, fake, bridge, inboxRows: "message" })
-  const sent = earlier.channel.enqueue(personSend(Z, 1), openDelivery)
-  await waitFor(async () => bridge.lines.length === 1, "the earlier process's line of Z/1")
-  await earlier.close()
-  await sent.catch(() => undefined)
-  bridge.answer = () => "write"
-  const pane = await paneProcess({ directory, fake, bridge, inboxRows: input.inboxRows })
-  return { pane, bridge, fake, transcript }
+  // The caller closes the bridge once it has the pane; a step that fails first closes it here.
+  try {
+    bridge.answer = (line) => (line.message === Z ? "queue" : "write")
+    const earlier = await paneProcess({ directory, fake, bridge, inboxRows: "message" })
+    let sent: Promise<unknown> | undefined
+    try {
+      sent = earlier.channel.enqueue(personSend(Z, 1), openDelivery)
+      await waitFor(async () => bridge.lines.length === 1, "the earlier process's line of Z/1")
+    } finally {
+      await earlier.close()
+      await sent?.catch(() => undefined)
+    }
+    bridge.answer = () => "write"
+    const pane = await paneProcess({ directory, fake, bridge, inboxRows: input.inboxRows })
+    return { pane, bridge, fake, transcript }
+  } catch (error) {
+    bridge.close()
+    throw error
+  }
 }
 
 // An earlier release's process handed the bridge Z/1's Send under the message's tag and died,
@@ -1255,23 +1272,24 @@ for (const path of ["a legacy ACK", "recovery"] as const) {
         inboxRows: "message",
         bridge: (transcript) => bridgeStandIn(transcript, false),
       })
-      const { state, router } = pane.routing()
-      const action =
-        path === "recovery"
-          ? router.recover()
-          : pane.channel.enqueue(personSend(Z, 1), openDelivery)
-      let finished = false
-      void action.then(
-        () => {
-          finished = true
-        },
-        () => {
-          finished = true
-        },
-      )
       const ownerRelease = Promise.withResolvers<void>()
+      let action: Promise<unknown> | undefined
       let settlement: Promise<void> | undefined
       try {
+        const { state, router } = pane.routing()
+        action =
+          path === "recovery"
+            ? router.recover()
+            : pane.channel.enqueue(personSend(Z, 1), openDelivery)
+        let finished = false
+        void action.then(
+          () => {
+            finished = true
+          },
+          () => {
+            finished = true
+          },
+        )
         await waitFor(async () => fake.waits > 0 || finished, "the held thread proof")
         expect(finished).toBe(false)
         expect(state.legacyUnknown(Z1)).toBe(true)
@@ -1312,7 +1330,7 @@ for (const path of ["a legacy ACK", "recovery"] as const) {
         gate.resolve()
         ownerRelease.resolve()
         await settlement?.catch(() => undefined)
-        await action.catch(() => undefined)
+        await action?.catch(() => undefined)
         await pane.close()
       }
     })

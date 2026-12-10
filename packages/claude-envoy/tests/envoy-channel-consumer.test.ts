@@ -30,23 +30,22 @@ import {
   recordingClient,
   sessionOptions,
   settled,
-  useScratchState,
   waitFor,
 } from "./channel-session-harness"
 import { isolatePaneEnvironment } from "./pane-environment"
 
 isolatePaneEnvironment()
 
-const scratchState = useScratchState()
-// The inbox's unix socket stands in for `legion claude-bridge`'s, which Go binds
-// (packages/daemon/internal/claudebridge/inbox.go) and so holds to the 107 bytes a socket path holds
-// on Linux (`socketPathRefusal`); Bun's own server binds past that. So it goes in a directory of its
-// own, made under TMPDIR when its path fits there and under /tmp otherwise, which says so
-// (`socketRoot`). The maker names a directory <prefix>-XXXXXX.
-const inboxPrefix = "claude-envoy-inbox"
-const inboxDirectory = temporaryDirectories(inboxPrefix, {
+// Each row's directories come from this one maker, so one removal process runs after each row:
+// the session's, and the inbox's where a row has one. The inbox's unix socket stands in for
+// `legion claude-bridge`'s, which Go binds (packages/daemon/internal/claudebridge/inbox.go) and so
+// holds to the 107 bytes a socket path holds on Linux (`socketPathRefusal`); Bun's own server binds
+// past that. So every directory is made under TMPDIR when that path fits there and under /tmp
+// otherwise, which says so (`socketRoot`). The maker names a directory <prefix>-XXXXXX.
+const prefix = "claude-envoy-state"
+const scratchState = temporaryDirectories(prefix, {
   root: socketRoot("envoy-channel-consumer.test.ts's inbox", (root) =>
-    socketPathRefusal(join(root, `${inboxPrefix}-XXXXXX`, "inbox.sock")),
+    socketPathRefusal(join(root, `${prefix}-XXXXXX`, "inbox.sock")),
   ),
 })
 
@@ -138,7 +137,7 @@ async function heldInbox() {
     stopped(withdrawn: readonly string[]): void
   }[] = []
   const sockets = new Set<Socket>()
-  const path = join(inboxDirectory(), "inbox.sock")
+  const path = join(scratchState(), "inbox.sock")
   const server = createServer((socket: Socket) => {
     sockets.add(socket)
     let buffered = ""

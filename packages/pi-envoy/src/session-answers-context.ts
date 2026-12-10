@@ -467,11 +467,10 @@ function isAnswersSent(data: unknown): data is AnswersSent {
   );
 }
 
-/** The messages a Stop withdrew among the session's `entries` that every automatic reference list
- *  leaves out (`withdrawnMessages`). A message stays listed where the latest saved native write
- *  receipt (`NATIVE_WRITE_RECEIPT_ENTRY`) of an attempt of it the Stop did not withdraw says the
- *  session wrote it, Dispatch holds its outcome, or the plugin holds it accepted for the host. */
-function stopWithdrawn(entries: readonly unknown[]): ReadonlySet<string> {
+/** Whether each attempt of each message among the session's `entries` reached it, by the latest
+ *  saved native write receipt (`NATIVE_WRITE_RECEIPT_ENTRY`) of the attempt: the session wrote
+ *  it, Dispatch holds its outcome, or the plugin holds it accepted for the host. */
+function receiptsReached(entries: readonly unknown[]): Map<string, Map<number, boolean>> {
   const held = new Map<string, Map<number, boolean>>();
   for (const data of customEntries(entries, NATIVE_WRITE_RECEIPT_ENTRY)) {
     if (
@@ -491,7 +490,19 @@ function stopWithdrawn(entries: readonly unknown[]): ReadonlySet<string> {
     attempts.set(data.attempt, taken);
     held.set(data.message_id, attempts);
   }
+  return held;
+}
+
+/** The messages a Stop withdrew among the session's `entries` that every automatic reference list
+ *  leaves out (`withdrawnMessages`). A message stays listed where the latest saved native write
+ *  receipt of an attempt of it the Stop did not withdraw says it reached the session
+ *  (`receiptsReached`). `withdrawnMessages` asks of a message only while it is still withdrawn,
+ *  so the receipts are read at its first question, from the same `entries`, which nothing
+ *  changes in between: a branch with no Stop entry reads none. */
+function stopWithdrawn(entries: readonly unknown[]): ReadonlySet<string> {
+  let held: Map<string, Map<number, boolean>> | undefined;
   return withdrawnMessages(entries, (messageId, withdrawn) => {
+    held ??= receiptsReached(entries);
     for (const [attempt, reached] of held.get(messageId) ?? []) {
       if (reached && !withdrawn.has(attempt)) return true;
     }
