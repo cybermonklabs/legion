@@ -912,7 +912,7 @@ The holder takes each batch in this order:
    A message this listener observed in a batch it could not record, its commit refused, unanswered or not made, is not observed again by this listener when the server delivers it again.
    The listener keeps such a message in mind until the record shows it classified, at or below F and not on the awaited list.
    A message the record holds as awaited stays in mind, so this listener commits it without observing it again.
-   Where this listener's start rule proves the removal of a message it keeps in mind, as an awaited sequence or as a hole in (F, d], its start commit records that message as counted, never as `uncounted`, since it is in this listener's histograms already.
+   Where this listener proves the removal of a message it keeps in mind, as an awaited sequence or as a hole in (F, d] at its start rule, as an awaited sequence at its removal pass, or as a sequence of (F, L] at its tail rule, the commit records that message as counted, never as `uncounted`, since it is in this listener's histograms already.
    The message stays in mind until that commit lands.
    A change of the stream's identity empties that memory, since a new stream's sequences start again at 1.
    A successor that takes the count meanwhile still counts such a message again, within the bound below.
@@ -967,7 +967,10 @@ An earlier holder can commit F = d with an awaited message and end before it cou
 The joined list holds at most 256 distinct sequences, which the listener checks before the commit.
 A list over that bound makes no commit, counts nothing and acknowledges nothing, and is never truncated.
 The server delivers the awaited messages again once the census's `AckWait` runs out, and each counts once then, in its batch.
-At each read of the consumer list, the holder proves the removal of awaited sequences with the same helper: a proved removal leaves the list and adds one to U in a commit, and a failed read keeps it on the list.
+At each read of the consumer list, the listener that holds a pin id proves the removal of awaited sequences with the same helper, before it runs the tail rule (below).
+It does so also while a batch it left unacknowledged waits to come again and its next start rule has not run: each commit is fenced on the record it read, and the unacknowledged batch keeps the tail rule from committing.
+A proved removal leaves the list and adds one to U in one commit, except a sequence this listener keeps in mind ("Each batch", step 3), which leaves the list as counted.
+A get that proves nothing keeps its sequence, and every later awaited sequence, on the list.
 The start and that periodic pass compare and update the same revision, so they cannot both count one removal.
 
 ### The tail rule
@@ -975,12 +978,16 @@ The start and that periodic pass compare and update the same revision, so they c
 A removal at the stream's end, with no later message, leaves no hole for a batch to see.
 So at each read of the consumer list, in the batch loop's own goroutine and between two batches, so that no commit runs beside it, the holder reads first the stream's last sequence L and then the census durable's info.
 A message stored between the two reads then shows as pending and stops the rule.
-Where the census has nothing to deliver and nothing unacknowledged (`num_pending` and `num_ack_pending` both 0) and L is above F, those counts are only a hint, since a stream leader and a consumer leader can be at different replication positions.
+Where the census durable still pins this listener, has nothing to deliver and nothing unacknowledged (`num_pending` and `num_ack_pending` both 0), and L is above F, those counts are only a hint, since a stream leader and a consumer leader can be at different replication positions.
 Before it moves F, the holder asks the stream's leader, which alone answers that request, for the next stored message at or after F + 1 (`STREAM.MSG.GET` with `seq` F + 1 and `next_by_subj` `>`).
 A message at or below L moves nothing, and the holder waits for its delivery.
-No message, or a next message above L, proves that (F, L] holds only removed messages: the holder commits F = L and adds L − F to U.
+No message, or a next message above L, proves that (F, L] holds only removed messages: the holder commits F = L and adds L − F to U, less the messages of (F, L] it keeps in mind ("Each batch", step 3), which that commit records as counted.
 Any error but the explicit no-message answer moves nothing.
 A later message has a sequence above L, so it cannot change that prefix.
+
+The census schedules its reads of the consumer list on the real clock.
+In the observation build it schedules them on the controlled clock that the control server reads and moves (`GET` and `POST /test/clock`), so a test can bring the next read due without waiting `ENVOY_STREAM_CENSUS_LIST_INTERVAL`.
+The census's fetches, its pin and its NATS requests keep the real clock in both builds.
 
 ### A new baseline and a lost record
 

@@ -23,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/censusstate"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/listenertest"
@@ -301,6 +303,15 @@ type censusHolder struct {
 	store  *censusstate.Store
 	logs   *cmdtest.LockedBuffer
 	events testwait.Stream[censusEvent]
+	// listInterval is the engine's list interval, and fetches how many times it has passed
+	// census-before-fetch.
+	listInterval time.Duration
+	fetches      atomic.Int64
+	// nextInfo, when set, answers the engine's next read of the durable's info made at a read of
+	// the consumer list (atListRead), the tail rule's, in place of the read, which it is handed
+	// (infoOnce). listing says the engine runs atListRead now; only its goroutine touches it.
+	nextInfo atomic.Pointer[func(ctx context.Context, read func(context.Context) (bus.CensusInfo, error)) (bus.CensusInfo, error)]
+	listing  bool
 
 	mu    sync.Mutex
 	gates map[string]*censusGate
@@ -315,7 +326,9 @@ type holderConfig struct {
 	storeURL, getsURL, consumersURL string
 	requestWait, retryWait          time.Duration
 	listInterval                    time.Duration
-	judge                           func(context.Context, *censusDurables, []bus.CensusMessage) ([]censusCount, error)
+	// listClock is the engine's list schedule's clock, the real one where nil.
+	listClock clock.Clock
+	judge     func(context.Context, *censusDurables, []bus.CensusMessage) ([]censusCount, error)
 }
 
 type holderOption func(*holderConfig)
@@ -324,7 +337,7 @@ type holderOption func(*holderConfig)
 // durable on a session-consumer connection of its own, reads the stream's stored messages on a
 // client of its own, commits through a census store of its own, and judges each batch on the
 // rig's copies. Its requests wait to the shared give-up, and it reads the consumer list once an
-// hour past its first reads, unless options say otherwise.
+// hour past its first reads on the real clock, unless options say otherwise.
 func (rig *frontierRig) newHolder(t *testing.T, name string, options ...holderOption) *censusHolder {
 	t.Helper()
 	cfg := holderConfig{
@@ -347,7 +360,7 @@ func (rig *frontierRig) newHolder(t *testing.T, name string, options ...holderOp
 		t.Fatalf("connect %s's client: %v", name, err)
 	}
 	t.Cleanup(func() { bustest.Close(t, gets) })
-	h := &censusHolder{name: name, met: metrics.New(), logs: &cmdtest.LockedBuffer{}, gates: map[string]*censusGate{}, done: make(chan struct{})}
+	h := &censusHolder{name: name, met: metrics.New(), logs: &cmdtest.LockedBuffer{}, gates: map[string]*censusGate{}, done: make(chan struct{}), listInterval: cfg.listInterval}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the census engine %s logged:\n%s", name, h.logs.String())
@@ -361,6 +374,24 @@ func (rig *frontierRig) newHolder(t *testing.T, name string, options ...holderOp
 		pinnedTTL: frontierTTL, listInterval: cfg.listInterval, requestWait: cfg.requestWait, retryWait: cfg.retryWait,
 	})
 	h.engine.observe = h.observe
+	if cfg.listClock != nil {
+		h.engine.listClock = cfg.listClock
+	}
+	atListRead := h.engine.atListRead
+	h.engine.atListRead = func(ctx context.Context, list bus.ConsumerList) {
+		h.listing = true
+		defer func() { h.listing = false }()
+		atListRead(ctx, list)
+	}
+	h.engine.readInfo = func(ctx context.Context) (bus.CensusInfo, error) {
+		if !h.listing {
+			return consumers.CensusInfo(ctx)
+		}
+		if answer := h.nextInfo.Swap(nil); answer != nil {
+			return (*answer)(ctx, consumers.CensusInfo)
+		}
+		return consumers.CensusInfo(ctx)
+	}
 	return h
 }
 
@@ -419,6 +450,9 @@ func (h *censusHolder) ended(t *testing.T) {
 // waits at a gate the row armed on the boundary, which holds one reach.
 func (h *censusHolder) observe(ctx context.Context, boundary string, census observedCensus) {
 	h.events.Add(censusEvent{boundary: boundary, census: census})
+	if boundary == barrierCensusBeforeFetch {
+		h.fetches.Add(1)
+	}
 	h.mu.Lock()
 	gate := h.gates[boundary]
 	delete(h.gates, boundary)
@@ -516,6 +550,62 @@ func storeThrough(url string) holderOption {
 // unanswered ends there.
 func requestsWithin(wait time.Duration) holderOption {
 	return func(cfg *holderConfig) { cfg.requestWait = wait }
+}
+
+// listingOn has the holder's list schedule run on fake, which the row moves (listDueNow).
+func listingOn(fake *clocktest.Fake) holderOption {
+	return func(cfg *holderConfig) { cfg.listClock = fake }
+}
+
+// infoOnce has answer answer the engine's next read of the census durable's info made at a read
+// of the consumer list, the tail rule's, in place of it; answer is handed the read, so it can
+// make it.
+func (h *censusHolder) infoOnce(answer func(ctx context.Context, read func(context.Context) (bus.CensusInfo, error)) (bus.CensusInfo, error)) {
+	h.nextInfo.Store(&answer)
+}
+
+// listReads is the holder's envoy_stream_census_list_reads_total.
+func (h *censusHolder) listReads(t *testing.T) float64 {
+	t.Helper()
+	return censusSample(t, h.met, streamCensusListReadsMetric, streamCensusListReadsMetric)
+}
+
+// listDueNow brings the holder's next list read due on fake, its list schedule's clock: once
+// the read is armed there, the clock moves past it, so the engine reads the consumer list at its
+// next pass of census-before-fetch, before its fetch.
+func (h *censusHolder) listDueNow(t *testing.T, fake *clocktest.Fake) {
+	t.Helper()
+	fake.AwaitArmed(t, "the holder's next consumer-list read", 1)
+	fake.Advance(h.listInterval)
+}
+
+// listTicked waits until the holder has made a consumer-list read past before reads and the
+// passes that follow it are done: it has passed census-before-fetch since, which it does only
+// once the list tick that read is over.
+func (h *censusHolder) listTicked(t *testing.T, before float64) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("the census engine %s to read the consumer list past %v reads", h.name, before), func() (float64, bool) {
+		reads := h.listReads(t)
+		return reads, reads > before
+	})
+	passed := h.fetches.Load()
+	testwait.Until(t, "the census engine "+h.name+" to pass census-before-fetch after its list tick", func() (int64, bool) {
+		fetches := h.fetches.Load()
+		return fetches, fetches > passed
+	})
+}
+
+// listReadNow has the holder read the consumer list and waits until that tick is over: it moves
+// fake, the holder's list schedule's clock, past the next read until a read is made.
+func (h *censusHolder) listReadNow(t *testing.T, fake *clocktest.Fake) {
+	t.Helper()
+	before := h.listReads(t)
+	testwait.Until(t, "the census engine "+h.name+" to read the consumer list once its schedule's clock moves", func() (float64, bool) {
+		fake.Advance(h.listInterval)
+		reads := h.listReads(t)
+		return reads, reads > before
+	})
+	h.listTicked(t, before)
 }
 
 // kvFrontierSubject is the subject a write of the census record is published on.
@@ -888,6 +978,43 @@ func TestABatchWhoseCommitCouldNotBeMadeIsObservedOnce(t *testing.T) {
 		requireRecord(t, "after the start rule found the counted message removed", rig.frontierRecord(t), batch[2], nil, 0)
 		rig.awaitAcknowledged(t, batch[2])
 	})
+
+	t.Run("a message of it removed: the list read's removal pass before the start rule", func(t *testing.T) {
+		t.Parallel()
+		rig := newFrontierRig(t)
+		relay := testnats.StartUnansweredRelayOn(t, rig.url, kvFrontierSubject)
+		fake := clocktest.New(time.Now())
+		a := rig.newHolder(t, "a", storeThrough(relay.URL()), requestsWithin(time.Second), listingOn(fake))
+		fetch := a.hold(barrierCensusBeforeFetch)
+		a.start(t)
+		fetch.await(t)
+		batch := rig.storedN(t, 3)
+		parked := leftUncommitted(t, rig, a, relay, fetch, batch)
+		left := rig.frontierRecord(t)
+		requireRecord(t, "with the batch awaited by the pin gain's start and left uncommitted", left, batch[2], batch, 0)
+		rig.deleted(t, batch[1])
+		reads := a.listReads(t)
+		a.listDueNow(t, fake)
+		started := a.hold(barrierCensusAfterStart)
+		parked.open()
+
+		started.await(t)
+		if got := a.listReads(t); got <= reads {
+			t.Fatalf("the holder made %v consumer-list reads before its start rule ran again, want more than %v", got, reads)
+		}
+		read := rig.frontierRecord(t)
+		requireRecord(t, "once the removal pass and then the start rule ran", read, batch[2], []uint64{batch[0], batch[2]}, 0)
+		if read.Revision != left.Revision+2 {
+			t.Fatalf("the record is at revision %d once the start rule ran, want 2 commits past %d: the list read's removal pass and the start rule's", read.Revision, left.Revision)
+		}
+		started.open()
+		a.acknowledged(t, batch[2])
+		if got := a.observed(t); got != 3 {
+			t.Fatalf("the holder counted %d messages, want the batch's 3, each once", got)
+		}
+		requireRecord(t, "after the batch came again", rig.frontierRecord(t), batch[2], nil, 0)
+		rig.awaitAcknowledged(t, batch[2])
+	})
 }
 
 // S5. A holder whose fetch began more than its wait and a second ago reads the durable before it
@@ -1060,6 +1187,380 @@ func TestAnAwaitedMessageCountsOnceWhenItComesBack(t *testing.T) {
 	}
 	requireRecord(t, "after the awaited message came back", rig.frontierRecord(t), later, nil, 0)
 	rig.awaitAcknowledged(t, later)
+}
+
+// awaitedAtAHolder has the listener b hold the count with three messages on the record's awaited
+// list: an earlier holder was delivered them and ended before it committed them, and b gained the
+// pin by a later message, which it counted. b's list schedule runs on fake, and b waits before
+// its next fetch, so the server delivers the three to no one meanwhile. It answers b, the gate it
+// waits at, the three and the later message, the record's frontier.
+func (rig *frontierRig) awaitedAtAHolder(t *testing.T, fake *clocktest.Fake) (b *censusHolder, parked *censusGate, awaited []uint64, later uint64) {
+	t.Helper()
+	b = rig.newHolder(t, "b", listingOn(fake))
+	fetch := b.hold(barrierCensusBeforeFetch)
+	b.start(t)
+	fetch.await(t)
+	awaited = rig.storedN(t, 3)
+	rig.delivered(t, 3)
+	rig.unpinned(t)
+	later = rig.stored(t)
+	fetch.open()
+	parked = b.hold(barrierCensusBeforeFetch)
+	b.acknowledged(t, later)
+	parked.await(t)
+	requireRecord(t, "with the later message counted and the earlier holder's awaited", rig.frontierRecord(t), later, awaited, 0)
+	return b, parked, awaited, later
+}
+
+// S9. An awaited message the stream removed leaves the list at a read of the consumer list, and
+// U grows by one for it, once: the holder's removal pass proves it removed with the start rule's
+// proof. Each removal, an interior DeleteMsg and a purge, is then met by both paths, the removal
+// pass and a start rule, in either order, and is classified once: the path that comes second
+// finds it off the list.
+func TestARemovedAwaitedMessageCountsUncountedOnce(t *testing.T) {
+	t.Parallel()
+	removals := []struct {
+		name string
+		// remove removes some of the three awaited sequences, and answers those it removed and
+		// those the stream still holds.
+		remove func(t *testing.T, rig *frontierRig, awaited []uint64) (removed, kept []uint64)
+	}{
+		{"an interior DeleteMsg", func(t *testing.T, rig *frontierRig, awaited []uint64) ([]uint64, []uint64) {
+			rig.deleted(t, awaited[1])
+			return awaited[1:2], []uint64{awaited[0], awaited[2]}
+		}},
+		{"a purge", func(t *testing.T, rig *frontierRig, awaited []uint64) ([]uint64, []uint64) {
+			rig.purged(t, jetstream.WithPurgeSequence(awaited[2]))
+			return awaited[:2], awaited[2:]
+		}},
+	}
+	for _, removal := range removals {
+		t.Run(removal.name+": the removal pass, then a start", func(t *testing.T) {
+			t.Parallel()
+			rig := newFrontierRig(t)
+			fake := clocktest.New(time.Now())
+			b, parked, awaited, later := rig.awaitedAtAHolder(t, fake)
+			removed, kept := removal.remove(t, rig, awaited)
+			b.listDueNow(t, fake)
+			parked.open()
+
+			b.acknowledged(t, kept[len(kept)-1])
+			if got := b.observed(t); got != 1+len(kept) {
+				t.Fatalf("the holder counted %d messages, want %d: the later one and the %d the stream kept", got, 1+len(kept), len(kept))
+			}
+			requireRecord(t, "once the kept awaited messages came back", rig.frontierRecord(t), later, nil, uint64(len(removed)))
+			b.stop(t)
+
+			fakeC := clocktest.New(time.Now())
+			c := rig.startHolder(t, "c", listingOn(fakeC))
+			rig.unpinned(t)
+			last := rig.stored(t)
+			c.acknowledged(t, last)
+			requireRecord(t, "after the next holder's start", rig.frontierRecord(t), last, nil, uint64(len(removed)))
+			c.listReadNow(t, fakeC)
+			requireRecord(t, "after the next holder's read of the consumer list", rig.frontierRecord(t), last, nil, uint64(len(removed)))
+		})
+
+		t.Run(removal.name+": a start, then the removal pass", func(t *testing.T) {
+			t.Parallel()
+			rig := newFrontierRig(t)
+			b, _, awaited, later := rig.awaitedAtAHolder(t, clocktest.New(time.Now()))
+			removed, kept := removal.remove(t, rig, awaited)
+			b.end(t)
+
+			fake := clocktest.New(time.Now())
+			c := rig.newHolder(t, "c", listingOn(fake))
+			started := c.hold(barrierCensusAfterStart)
+			c.start(t)
+			rig.unpinned(t)
+			started.await(t)
+			requireRecord(t, "after the start that proved the removal", rig.frontierRecord(t), later, kept, uint64(len(removed)))
+			started.open()
+
+			c.acknowledged(t, kept[len(kept)-1])
+			if got := c.observed(t); got != len(kept) {
+				t.Fatalf("the holder counted %d messages, want the %d the stream kept", got, len(kept))
+			}
+			requireRecord(t, "once the kept awaited messages came back", rig.frontierRecord(t), later, nil, uint64(len(removed)))
+			c.listReadNow(t, fake)
+			requireRecord(t, "after the holder's read of the consumer list", rig.frontierRecord(t), later, nil, uint64(len(removed)))
+		})
+	}
+}
+
+// tailAtAHolder has the listener a hold the count, its list schedule on fake, with the frontier at
+// the one message it counted, and waits before its next fetch. It answers a, the gate it waits
+// at, and that message's sequence.
+func (rig *frontierRig) tailAtAHolder(t *testing.T, fake *clocktest.Fake, options ...holderOption) (*censusHolder, *censusGate, uint64) {
+	t.Helper()
+	a, first := rig.holding(t, "a", append(options, listingOn(fake))...)
+	return a, a.pausedBeforeFetch(t), first
+}
+
+// infoRead has the tail rule's next read of the census durable's info (infoOnce) made as ever,
+// and hands what it read to the row on the channel answered.
+func (h *censusHolder) infoRead() <-chan bus.CensusInfo {
+	read := make(chan bus.CensusInfo, 1)
+	h.infoOnce(func(ctx context.Context, readInfo func(context.Context) (bus.CensusInfo, error)) (bus.CensusInfo, error) {
+		info, err := readInfo(ctx)
+		if err == nil {
+			read <- info
+		}
+		return info, err
+	})
+	return read
+}
+
+// publishing is a store of one message on frontierSubject that the engine's goroutine can make
+// (storedOn calls t.Fatalf, which only the test's goroutine may), and the channel its answer
+// comes on (storedBetween).
+func (rig *frontierRig) publishing(t *testing.T) (func(ctx context.Context), <-chan publishAnswer) {
+	t.Helper()
+	data := marshalListenerEnvelope(t, listenerTestEnvelope(frontierSubject, "census-frontier-"+id.New()))
+	answer := make(chan publishAnswer, 1)
+	return func(ctx context.Context) {
+		ack, err := rig.js.Publish(ctx, frontierSubject, data)
+		if err != nil {
+			answer <- publishAnswer{err: err}
+			return
+		}
+		answer <- publishAnswer{sequence: ack.Sequence}
+	}, answer
+}
+
+// publishAnswer is the stream sequence of the message a publishing store stored, or its error.
+type publishAnswer struct {
+	sequence uint64
+	err      error
+}
+
+// storedBetween waits for the answer of a publishing store made inside the engine's read of the
+// census durable, and answers the message's stream sequence, failing where it stored none.
+func storedBetween(t *testing.T, stored <-chan publishAnswer) uint64 {
+	t.Helper()
+	answer := testwait.Receive(t, "the store of a message inside the engine's read of the census durable", stored)
+	if answer.err != nil {
+		t.Fatalf("store a message inside the engine's read of the census durable: %v", answer.err)
+	}
+	return answer.sequence
+}
+
+// S10. Messages the stream removed past the frontier before the census read them, with nothing
+// stored after them, count at a read of the consumer list: with nothing pending or
+// unacknowledged and the stream's last sequence L above F, the stream's leader answers that it
+// holds no message in (F, L], so the holder commits F = L and grows U by L - F. A message stored
+// later counts once, above L.
+func TestTheTailRuleCountsAnUnreadRemovalAtTheTail(t *testing.T) {
+	t.Parallel()
+	rig := newFrontierRig(t)
+	fake := clocktest.New(time.Now())
+	a, fetch, _ := rig.tailAtAHolder(t, fake)
+	removed := rig.storedN(t, 2)
+	rig.deleted(t, removed...)
+	before := rig.frontierRecord(t)
+	reads := a.listReads(t)
+	a.listDueNow(t, fake)
+	fetch.open()
+
+	a.listTicked(t, reads)
+	read := rig.frontierRecord(t)
+	requireRecord(t, "after the read of the consumer list", read, removed[1], nil, 2)
+	if read.Revision != before.Revision+1 {
+		t.Fatalf("the record is at revision %d after the tail rule, want one commit past %d", read.Revision, before.Revision)
+	}
+	if got := a.observed(t); got != 1 {
+		t.Fatalf("the holder counted %d messages, want its first alone", got)
+	}
+
+	later := rig.stored(t)
+	a.acknowledged(t, later)
+	requireRecord(t, "after a later message was counted", rig.frontierRecord(t), later, nil, 2)
+	if got := a.observed(t); got != 2 {
+		t.Fatalf("the holder counted %d messages, want its first and the later one", got)
+	}
+}
+
+// S11. With a message pending, or delivered and unacknowledged, the tail rule commits nothing at
+// a read of the consumer list, though the stream removed a message past F: the durable's info it
+// reads there shows the message, and the message's own batch counts it and the hole.
+func TestTheTailRuleWaitsWhileAMessageIsPending(t *testing.T) {
+	t.Parallel()
+	t.Run("pending", func(t *testing.T) {
+		t.Parallel()
+		rig := newFrontierRig(t)
+		fake := clocktest.New(time.Now())
+		a, fetch, _ := rig.tailAtAHolder(t, fake)
+		removed := rig.stored(t)
+		pending := rig.stored(t)
+		rig.deleted(t, removed)
+		before := rig.frontierRecord(t)
+		info := a.infoRead()
+		a.listDueNow(t, fake)
+		fetch.open()
+
+		if read := testwait.Receive(t, "the tail rule's read of the census durable", info); read.NumPending != 1 {
+			t.Fatalf("the tail rule read the durable with %d pending, want the 1 stored message", read.NumPending)
+		}
+		a.acknowledged(t, pending)
+		read := rig.frontierRecord(t)
+		requireRecord(t, "after the pending message's batch", read, pending, nil, 1)
+		if read.Revision != before.Revision+1 {
+			t.Fatalf("the record is at revision %d, want the batch's one commit past %d and no tail commit", read.Revision, before.Revision)
+		}
+		if got := a.observed(t); got != 2 {
+			t.Fatalf("the holder counted %d messages, want its first and the pending one", got)
+		}
+	})
+
+	t.Run("unacknowledged", func(t *testing.T) {
+		t.Parallel()
+		rig := newFrontierRig(t)
+		fake := clocktest.New(time.Now())
+		var notReady atomic.Bool
+		a, fetch, _ := rig.tailAtAHolder(t, fake, func(cfg *holderConfig) {
+			judge := cfg.judge
+			cfg.judge = func(ctx context.Context, durables *censusDurables, batch []bus.CensusMessage) ([]censusCount, error) {
+				if notReady.Load() {
+					return nil, errCensusNotReady
+				}
+				return judge(ctx, durables, batch)
+			}
+		})
+		notReady.Store(true)
+		removed := rig.stored(t)
+		message := rig.stored(t)
+		rig.deleted(t, removed)
+		before := rig.frontierRecord(t)
+		fetch.open()
+		left := a.hold(barrierCensusBeforeFetch)
+		if end := a.settled(t); end.End != censusEndLeft || end.LastSeq != message {
+			t.Fatalf("the batch judged not ready settled as %+v, want %s through %d", end, censusEndLeft, message)
+		}
+		left.await(t)
+		notReady.Store(false)
+		info := a.infoRead()
+		a.listDueNow(t, fake)
+		left.open()
+
+		if read := testwait.Receive(t, "the tail rule's read of the census durable", info); read.NumAckPending != 1 {
+			t.Fatalf("the tail rule read the durable with %d unacknowledged, want the 1 left", read.NumAckPending)
+		}
+		a.acknowledged(t, message)
+		read := rig.frontierRecord(t)
+		requireRecord(t, "after the left message came again", read, message, nil, 1)
+		if read.Revision != before.Revision+2 {
+			t.Fatalf("the record is at revision %d, want two commits past %d, the start rule's and the batch's, and no tail commit", read.Revision, before.Revision)
+		}
+		if got := a.observed(t); got != 2 {
+			t.Fatalf("the holder counted %d messages, want its first and the left one", got)
+		}
+	})
+}
+
+// S15. The tail rule reads the stream's last sequence L before the durable's info, so a message
+// stored between the two reads shows as pending and blocks it: no tail commit, though the stream
+// removed a message in (F, L], and the message's own batch counts it and the hole.
+func TestTheTailRuleReadsTheLastSequenceFirst(t *testing.T) {
+	t.Parallel()
+	rig := newFrontierRig(t)
+	fake := clocktest.New(time.Now())
+	a, fetch, _ := rig.tailAtAHolder(t, fake)
+	removed := rig.stored(t)
+	rig.deleted(t, removed)
+	before := rig.frontierRecord(t)
+	publish, stored := rig.publishing(t)
+	info := make(chan bus.CensusInfo, 1)
+	a.infoOnce(func(ctx context.Context, read func(context.Context) (bus.CensusInfo, error)) (bus.CensusInfo, error) {
+		publish(ctx)
+		answer, err := read(ctx)
+		if err == nil {
+			info <- answer
+		}
+		return answer, err
+	})
+	a.listDueNow(t, fake)
+	fetch.open()
+
+	between := storedBetween(t, stored)
+	if read := testwait.Receive(t, "the tail rule's read of the census durable", info); read.NumPending != 1 {
+		t.Fatalf("the tail rule read the durable with %d pending, want the message stored after its read of L", read.NumPending)
+	}
+	a.acknowledged(t, between)
+	read := rig.frontierRecord(t)
+	requireRecord(t, "after the batch of the message stored between the reads", read, between, nil, 1)
+	if read.Revision != before.Revision+1 {
+		t.Fatalf("the record is at revision %d, want the batch's one commit past %d and no tail commit", read.Revision, before.Revision)
+	}
+	if got := a.observed(t); got != 2 {
+		t.Fatalf("the holder counted %d messages, want its first and the one stored between the reads", got)
+	}
+}
+
+// S19. The consumer's counts are a hint: where the durable's info the tail rule reads is an older
+// snapshot that shows nothing pending while the stream holds a message in (F, L], the stream
+// leader's next-message get finds it, so F does not move and U does not grow, and the message
+// counts once when it is delivered. Where the next stored message is above L, only the removed
+// prefix through L is committed.
+func TestTheTailRuleDoesNotClassifyAStoredMessageFromStaleConsumerInfo(t *testing.T) {
+	t.Parallel()
+	t.Run("a stored message in (F, L]", func(t *testing.T) {
+		t.Parallel()
+		rig := newFrontierRig(t)
+		fake := clocktest.New(time.Now())
+		a, fetch, _ := rig.tailAtAHolder(t, fake)
+		stale := rig.info(t)
+		removed := rig.stored(t)
+		message := rig.stored(t)
+		rig.deleted(t, removed)
+		before := rig.frontierRecord(t)
+		served := make(chan struct{}, 1)
+		a.infoOnce(func(context.Context, func(context.Context) (bus.CensusInfo, error)) (bus.CensusInfo, error) {
+			served <- struct{}{}
+			return stale, nil
+		})
+		a.listDueNow(t, fake)
+		fetch.open()
+
+		testwait.Receive(t, "the tail rule to read the older snapshot of the census durable", served)
+		a.acknowledged(t, message)
+		read := rig.frontierRecord(t)
+		requireRecord(t, "after the stored message was delivered", read, message, nil, 1)
+		if read.Revision != before.Revision+1 {
+			t.Fatalf("the record is at revision %d, want the batch's one commit past %d and no tail commit", read.Revision, before.Revision)
+		}
+		if got := a.observed(t); got != 2 {
+			t.Fatalf("the holder counted %d messages, want its first and the stored one, once", got)
+		}
+	})
+
+	t.Run("the next stored message above L", func(t *testing.T) {
+		t.Parallel()
+		rig := newFrontierRig(t)
+		fake := clocktest.New(time.Now())
+		a, fetch, _ := rig.tailAtAHolder(t, fake)
+		stale := rig.info(t)
+		removed := rig.stored(t)
+		rig.deleted(t, removed)
+		before := rig.frontierRecord(t)
+		publish, stored := rig.publishing(t)
+		a.infoOnce(func(ctx context.Context, _ func(context.Context) (bus.CensusInfo, error)) (bus.CensusInfo, error) {
+			publish(ctx)
+			return stale, nil
+		})
+		a.listDueNow(t, fake)
+		fetch.open()
+
+		above := storedBetween(t, stored)
+		a.acknowledged(t, above)
+		read := rig.frontierRecord(t)
+		requireRecord(t, "after the message above L was counted", read, above, nil, 1)
+		if read.Revision != before.Revision+2 {
+			t.Fatalf("the record is at revision %d, want two commits past %d: the tail rule's through L = %d and the batch's", read.Revision, before.Revision, removed)
+		}
+		if got := a.observed(t); got != 2 {
+			t.Fatalf("the holder counted %d messages, want its first and the one above L, once", got)
+		}
+	})
 }
 
 // S12. A listener that held the pin, lost it and gains it again reads the record again, so it
@@ -1897,4 +2398,41 @@ func TestACleanStopCommitsItsBatch(t *testing.T) {
 	if got := b.counted(t); got != 1 {
 		t.Fatalf("the next holder counted %d team messages, want only the 1 stored after the stop", got)
 	}
+}
+
+// The census reads the stream's consumer list every five minutes where
+// ENVOY_STREAM_CENSUS_LIST_INTERVAL is unset. The row starts the observation build with no
+// override and moves only the controlled clock the census's list schedule runs on: the schedule
+// arms its next read five minutes after the last; at 299 s the census reads nothing, though it
+// passes census-before-fetch twice after the move, and at 300 s it reads the list once. Its
+// fetches, its pin and NATS keep the real clock.
+func TestTheCensusDefaultListCadenceIsFiveMinutes(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	listener := startCensusListener(t, uri, "census-cadence")
+	newCensusWire(t, uri, nil).caughtUp(t)
+	control := listener.Control
+	var reads float64
+	testwait.Until(t, "the census's next consumer-list read to be armed five minutes past the controlled clock's present", func() (listenertest.Clock, bool) {
+		clock := control.Clock(t)
+		reads, _ = listener.sample(t, streamCensusListReadsMetric)
+		return clock, slices.ContainsFunc(clock.Armed, clock.Now.Add(5*time.Minute).Equal)
+	})
+
+	control.Advance(t, 299*time.Second)
+	after := control.Seq(t)
+	for range 2 {
+		after = control.Await(t, after, "the census to pass census-before-fetch after the clock moved", func(event listenertest.Event) bool {
+			return event.Kind == listenertest.EventPassed && event.Barrier == listenertest.BarrierCensusBeforeFetch
+		}).Seq
+	}
+	if got, _ := listener.sample(t, streamCensusListReadsMetric); got != reads {
+		t.Fatalf("the census made %v consumer-list reads at 299 s, want the %v it had made before", got, reads)
+	}
+
+	control.Advance(t, time.Second)
+	testwait.Until(t, "the census to read the consumer list once at 300 s", func() (float64, bool) {
+		got, _ := listener.sample(t, streamCensusListReadsMetric)
+		return got, got == reads+1
+	})
 }

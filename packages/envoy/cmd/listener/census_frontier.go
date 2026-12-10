@@ -98,12 +98,16 @@ type censusFrontier struct {
 	// observe is where the engine reports each boundary of a batch: the observation build's
 	// barriers and reports (observeCensus), which every other build passes at once.
 	observe func(ctx context.Context, boundary string, census observedCensus)
-	// atListRead, when set, runs at each list tick right after a read of the stream's consumer
-	// list, in the batch loop's goroutine and between two batches, so no commit runs beside it.
-	// It is where the tail rule and the removal pass of awaited sequences run; nothing sets it
-	// yet.
+	// readInfo reads the census durable's info (bus.SessionConsumers.CensusInfo); every read of
+	// it goes through info.
+	readInfo func(ctx context.Context) (bus.CensusInfo, error)
+	// atListRead runs at each list tick right after a read of the stream's consumer list that
+	// answered, in the batch loop's goroutine and between two batches, so no commit of this
+	// engine runs beside it: the removal pass of the awaited sequences and the tail rule
+	// (classifyAtListRead).
 	atListRead func(ctx context.Context, list bus.ConsumerList)
-	// listClock is the clock of the list tick's schedule: the real one.
+	// listClock is the clock of the list tick's schedule (censusListClock): the real one, or the
+	// observation build's controlled clock.
 	listClock clock.Clock
 
 	// stop is closed once the listener stops (stopPulling): the loop sends no fetch after it.
@@ -133,17 +137,20 @@ type censusFrontier struct {
 	// no list until the start rule runs again and awaits them.
 	pin     string
 	started bool
-	// listed says the engine has read the consumer list once, and nextList is when the next
-	// read is due on listClock.
-	listed   bool
-	nextList time.Time
+	// listed says the engine has read the consumer list once; listTimer, on listClock, fires when
+	// the next read is due, a list interval after the last read that answered; and listOwed says
+	// it fired and no read has answered since, so the next list tick reads again.
+	listed    bool
+	listTimer clock.Timer
+	listOwed  bool
 	// outstanding is each commit of this engine that can still land, by its nonce
 	// (censusCandidate): a later read of the record carrying one of them is that commit, landed.
 	outstanding map[string]censusCandidate
 	// observed is each sequence the engine observed in its series in a batch it has not seen
 	// recorded: a batch whose commit could not be made is delivered again, and is then recorded
-	// with no second observation. A sequence leaves once a commit records it, or once the record
-	// shows it classified by another's (forgetRecorded).
+	// with no second observation. A sequence leaves once its batch's commit records it, or once
+	// the record shows it classified: by a start, a removal pass or the tail rule of this engine,
+	// or by another's commit (forgetRecorded).
 	observed map[uint64]struct{}
 	// warned is each step whose failure the engine has logged since it last settled a batch, so
 	// a failure that repeats at every fetch is logged once.
@@ -152,10 +159,10 @@ type censusFrontier struct {
 
 // newCensusFrontier is a census frontier engine over cfg that has sent nothing: run starts it.
 func newCensusFrontier(cfg censusFrontierConfig) *censusFrontier {
-	return &censusFrontier{
+	e := &censusFrontier{
 		cfg:         cfg,
 		observe:     observeCensus,
-		listClock:   clock.Real(),
+		listClock:   censusListClock(),
 		stop:        make(chan struct{}),
 		counted:     make(chan struct{}, 1),
 		done:        make(chan struct{}),
@@ -163,6 +170,9 @@ func newCensusFrontier(cfg censusFrontierConfig) *censusFrontier {
 		observed:    map[uint64]struct{}{},
 		warned:      map[string]bool{},
 	}
+	e.readInfo = cfg.consumers.CensusInfo
+	e.atListRead = e.classifyAtListRead
+	return e
 }
 
 // run is the census's batch loop, which returns once the listener stops (stopPulling) or ctx ends.
@@ -174,6 +184,11 @@ func newCensusFrontier(cfg censusFrontierConfig) *censusFrontier {
 // uncounted for the next holder.
 func (e *censusFrontier) run(ctx context.Context, series *streamCensusSeries) {
 	defer close(e.done)
+	defer func() {
+		if e.listTimer != nil {
+			e.listTimer.Stop()
+		}
+	}()
 	e.series = series
 	for !e.stopping(ctx) {
 		if !e.open(ctx) {
@@ -409,7 +424,7 @@ func (e *censusFrontier) readRecord(ctx context.Context) (censusstate.FrontierRe
 func (e *censusFrontier) info(ctx context.Context) (bus.CensusInfo, error) {
 	infoCtx, cancel := e.within(ctx)
 	defer cancel()
-	info, err := e.cfg.consumers.CensusInfo(infoCtx)
+	info, err := e.readInfo(infoCtx)
 	switch {
 	case err == nil:
 		e.series.setPending(info.NumPending)
@@ -419,9 +434,9 @@ func (e *censusFrontier) info(ctx context.Context) (bus.CensusInfo, error) {
 	return info, err
 }
 
-// pullBatches is the loop of fetches on the pull open gave: before each fetch the list tick where
-// one is due, then the fetch, then the batch's count. It returns when the loop must end or the
-// census must be opened again.
+// pullBatches is the loop of fetches on the pull open gave: census-before-fetch, then the list
+// tick where one is due (listDue), then the fetch, then the batch's count. It returns when the
+// loop must end or the census must be opened again.
 //
 // The server's 423 answer to a fetch (bus.ErrCensusHoldLost) is a loss of the hold and nothing
 // more: the loop goes on, and its next pin gain runs the start rule. Any other error of a fetch
@@ -434,11 +449,14 @@ func (e *censusFrontier) pullBatches(ctx context.Context) {
 		if e.stopping(ctx) {
 			return
 		}
-		if !e.listed || !e.listClock.Now().Before(e.nextList) {
-			e.listTick(ctx)
-		}
 		e.observe(ctx, barrierCensusBeforeFetch, observedCensus{Nonce: e.nonce()})
 		if e.stopping(ctx) {
+			return
+		}
+		if e.listDue() {
+			e.listTick(ctx)
+		}
+		if e.reopen || e.stopping(ctx) {
 			return
 		}
 		began := time.Now()
@@ -472,19 +490,33 @@ func (e *censusFrontier) lose(why string) {
 	e.pin, e.started = "", false
 }
 
+// listDue reports whether a list tick is owed before the next fetch: the engine has read the
+// consumer list never, or listTimer has fired since the last read that answered.
+func (e *censusFrontier) listDue() bool {
+	if e.listTimer != nil {
+		select {
+		case <-e.listTimer.C():
+			e.listOwed = true
+		default:
+		}
+	}
+	return !e.listed || e.listOwed
+}
+
 // listTick is one tick of the consumer list's schedule, in the batch loop's goroutine and
 // between two batches: one whole read of the stream's consumer list, counted in
 // envoy_stream_census_list_reads_total and taken as the service durables every batch is judged by
 // from here on (censusDurables.read), where a durable the read leaves out stays until its own
 // info answers that the server holds none. The read's entry of the census durable is that
-// durable's info, so it sets envoy_stream_census_pending too. A read that failed leaves the
-// durables as they were, counts no read, and is made again before the next fetch. atListRead runs
-// after a read that answered.
+// durable's info, so it sets envoy_stream_census_pending too. A read that answered arms the next
+// one a list interval later on listClock, and runs atListRead. A read that failed leaves the
+// durables as they were, counts no read, and is made again before the next fetch.
 func (e *censusFrontier) listTick(ctx context.Context) {
 	listCtx, cancel := e.within(ctx)
 	list, err := e.cfg.consumers.ListConsumers(listCtx)
 	cancel()
 	if err != nil {
+		e.listOwed = true
 		e.warn("read the stream's consumer list", err)
 		return
 	}
@@ -498,9 +530,122 @@ func (e *censusFrontier) listTick(ctx context.Context) {
 	if i := slices.IndexFunc(list.Consumers, func(info *jetstream.ConsumerInfo) bool { return info.Name == bus.CensusDurable }); i >= 0 {
 		e.series.setPending(list.Consumers[i].NumPending)
 	}
-	e.listed, e.nextList = true, e.listClock.Now().Add(e.cfg.listInterval)
-	if e.atListRead != nil {
-		e.atListRead(ctx, list)
+	if e.listTimer != nil {
+		e.listTimer.Stop()
+	}
+	e.listed, e.listOwed, e.listTimer = true, false, e.listClock.NewTimer(e.cfg.listInterval)
+	e.atListRead(ctx, list)
+}
+
+// classifyAtListRead is what a listener that holds a pin id runs at each read of the consumer
+// list (atListRead): the removal pass of the record's awaited sequences, then the tail rule. It
+// reads the census record from the bucket's leader and then the stream's identity and last
+// sequence L, and does nothing more where the bucket holds no record of this stream, which the
+// start rule settles. Each commit it makes is fenced on the read it was made from, so where a
+// batch's commit, a start or another listener classified the same sequences first, it is refused
+// and counts nothing: each sequence is classified once.
+func (e *censusFrontier) classifyAtListRead(ctx context.Context, _ bus.ConsumerList) {
+	if e.pin == "" {
+		return
+	}
+	read, err := e.readRecord(ctx)
+	if err != nil {
+		e.warn("read the census record at a read of the consumer list", err)
+		return
+	}
+	if read.Record == nil {
+		return
+	}
+	streamCtx, cancel := e.within(ctx)
+	stream, last, err := e.cfg.client.StreamIDAndLastSequence(streamCtx)
+	cancel()
+	switch {
+	case errors.Is(err, bus.ErrNoStreamID):
+		return
+	case err != nil:
+		e.warn("read the stream's identity and last sequence", err)
+		return
+	case stream != read.Record.Stream:
+		return
+	}
+	if read, ok := e.removalPass(ctx, read); ok {
+		e.tailRule(ctx, read, last)
+	}
+}
+
+// removalPass proves, for each awaited sequence of read's record, whether the stream still holds
+// it, with the start rule's proof (reconcile). Where one is proved removed, one commit takes the
+// removed sequences off the awaited list and grows the uncounted total by them, but those this
+// engine observed in a batch it could not record: they are in its histograms already, so the
+// commit records them as counted (uncountedOf), and they stay in observed until it lands
+// (forgetRecorded). A get that proves nothing keeps its sequence and every later one on the list.
+// It answers the record as it stands and true where every get answered and the commit, if one was
+// made, landed.
+func (e *censusFrontier) removalPass(ctx context.Context, read censusstate.FrontierRead) (censusstate.FrontierRead, bool) {
+	record := *read.Record
+	retained, removed, proveErr := e.reconcile(ctx, record.Awaited)
+	if proveErr != nil {
+		e.warn("prove the removal of an awaited message at a read of the consumer list", proveErr)
+		retained = append(retained, record.Awaited[len(retained)+len(removed):]...)
+	}
+	if len(removed) == 0 {
+		return read, proveErr == nil
+	}
+	update := censusstate.FrontierUpdate{Frontier: record.Frontier, Awaited: retained, Uncounted: record.Uncounted + e.uncountedOf(removed)}
+	landed, current, err := e.write(ctx, read, false, func(ctx context.Context) (censusstate.FrontierCommit, error) {
+		return e.cfg.store.CommitFrontier(ctx, read, update)
+	})
+	if err != nil {
+		e.warn("commit the removal of awaited messages", err)
+		return read, false
+	}
+	if !landed {
+		return read, false
+	}
+	e.forgetRecorded()
+	return current, proveErr == nil
+}
+
+// tailRule counts the messages the stream removed past the frontier F of read's record before
+// the census read them, which no later batch would show as holes where nothing is stored after
+// them. last is the stream's last sequence L, read before the durable's info, so a message stored
+// between the two reads shows as pending. Where L is above F, the durable still pins this
+// listener and has nothing pending and nothing unacknowledged, it asks the stream's leader for
+// the next stored message at or after F + 1 (nextStored): the consumer's counts are a hint only,
+// since its leader and the stream's can stand at different positions. A message at or below L
+// advances nothing. None, or one above L, proves (F, L] removed: one commit moves F to L and grows
+// the uncounted total by those sequences, but those this engine observed (holesIn). Any other
+// answer advances nothing.
+func (e *censusFrontier) tailRule(ctx context.Context, read censusstate.FrontierRead, last uint64) {
+	record := *read.Record
+	if last <= record.Frontier {
+		return
+	}
+	info, err := e.info(ctx)
+	switch {
+	case err != nil:
+		e.warn("read the census durable for the tail rule", err)
+		return
+	case info.PinnedClientID != e.pin, info.NumPending != 0, info.NumAckPending != 0:
+		return
+	}
+	switch next, err := e.nextStored(ctx, record.Frontier+1); {
+	case errors.Is(err, nats.ErrMsgNotFound):
+	case err != nil:
+		e.warn("ask the stream for the next stored message past the frontier", err)
+		return
+	case next <= last:
+		return
+	}
+	update := censusstate.FrontierUpdate{Frontier: last, Awaited: record.Awaited, Uncounted: record.Uncounted + e.holesIn(record.Frontier, last, nil)}
+	landed, _, err := e.write(ctx, read, false, func(ctx context.Context) (censusstate.FrontierCommit, error) {
+		return e.cfg.store.CommitFrontier(ctx, read, update)
+	})
+	switch {
+	case err != nil:
+		e.warn("commit the tail rule", err)
+	case landed:
+		e.forgetRecorded()
 	}
 }
 
@@ -911,8 +1056,9 @@ func (e *censusFrontier) countReset(record censusstate.Frontier) {
 // (nextStored): a get that answers the sequence itself proves it stored, and one that answers a
 // later sequence, or that the stream holds none at or after it, proves it removed, and every
 // awaited sequence the get passed with it. It answers the sequences still stored and those
-// removed, each ascending. Any other answer of a get proves nothing, and fails the whole
-// reconciliation.
+// removed, each ascending. Any other answer of a get proves nothing and fails the reconciliation:
+// it answers then, beside the error, what the gets before it proved, which is every awaited
+// sequence below the one that get was for.
 func (e *censusFrontier) reconcile(ctx context.Context, awaited []uint64) (retained, removed []uint64, err error) {
 	// next is the stored sequence the last get answered, and none says a get answered that the
 	// stream holds no message at or after its sequence.
@@ -925,7 +1071,7 @@ func (e *censusFrontier) reconcile(ctx context.Context, awaited []uint64) (retai
 			case errors.Is(err, nats.ErrMsgNotFound):
 				none = true
 			case err != nil:
-				return nil, nil, fmt.Errorf("prove whether the stream still holds the awaited sequence %d: %w", sequence, err)
+				return retained, removed, fmt.Errorf("prove whether the stream still holds the awaited sequence %d: %w", sequence, err)
 			}
 		}
 		if !none && next == sequence {
