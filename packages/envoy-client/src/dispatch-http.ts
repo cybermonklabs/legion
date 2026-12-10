@@ -124,6 +124,8 @@ import {
   DISPATCH_AS_OF_SEARCH_NOT_FILLED,
   DISPATCH_AS_OF_TOKEN_NOT_SERVED,
   DISPATCH_ASKS_HEADER,
+  DISPATCH_DOCUMENT_RETIRED_HEADER,
+  DISPATCH_DOCUMENT_RETIRED_VALUE,
   DISPATCH_INVALID_AS_OF,
   everyBuildReadsSearch,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
@@ -704,6 +706,19 @@ export interface AsOfRead {
   readonly asOf?: string | undefined;
   answeredAt?(cut: string): void;
   absent?(pointers: readonly string[]): void;
+}
+
+/**
+ * A read of one document (`getArtifact`, `getIssueArtifact`, `getProjectArtifact`) at `asOf`'s cut,
+ * which beside the answer's cut and absent fields is told what its answer's headers say of the
+ * document. `retired` is told that Dispatch's retirement record, read at the read's cut, holds
+ * the document: the answer carries `Dispatch-Document-Retired: ?1`
+ * (`DISPATCH_DOCUMENT_RETIRED_HEADER`). An answer of a document that is not retired, and every
+ * answer of a Dispatch older than the header, tells it nothing, so a reader that is not told says
+ * nothing of retirement. The getters still answer the artifact alone.
+ */
+export interface DocumentRead extends AsOfRead {
+  retired?(): void;
 }
 
 /** A read that learns any cut its answer names (`Dispatch-As-Of`) and any fields it left out, and
@@ -2228,7 +2243,11 @@ export class DispatchClient {
     );
   }
 
-  async getProjectArtifact(project: string, slug: string, read: AsOfRead = {}): Promise<Artifact> {
+  async getProjectArtifact(
+    project: string,
+    slug: string,
+    read: DocumentRead = {}
+  ): Promise<Artifact> {
     return this.#read(["api", "v1", "projects", project, "artifacts", slug], undefined, read);
   }
 
@@ -2250,7 +2269,7 @@ export class DispatchClient {
     return this.#read(["api", "v1", "agents", sessionId, "artifacts", slug], undefined, read);
   }
 
-  async getIssueArtifact(issue: string, slug: string, read: AsOfRead = {}): Promise<Artifact> {
+  async getIssueArtifact(issue: string, slug: string, read: DocumentRead = {}): Promise<Artifact> {
     return this.#read(
       ["api", "v1", "issues", await this.#resolveIssue(issue, read), "artifacts", slug],
       undefined,
@@ -3256,7 +3275,7 @@ export class DispatchClient {
     );
   }
 
-  async getArtifact(id: string, read: AsOfRead = {}): Promise<Artifact> {
+  async getArtifact(id: string, read: DocumentRead = {}): Promise<Artifact> {
     return this.#read(["api", "v1", "artifacts", id], undefined, read);
   }
 
@@ -3931,7 +3950,8 @@ export class DispatchClient {
    *  key: a keyed write goes through `#writeAnswer`. `signal` aborts it beside the client's own
    *  signal (`#send`). `read` is a read's cut, which a read of a route that answers `as_of` sends
    *  (`#read`): `as_of` goes where it names a cut, and the answer is read as the answer at that
-   *  cut (`#answerAtCut`). `headers` are a read's own request headers, which it sends beside the
+   *  cut (`#answerAtCut`), and a read of one document is told whether it is retired
+   *  (`DocumentRead`). `headers` are a read's own request headers, which it sends beside the
    *  credential's (`#liveText`'s `Dispatch-Asks`). */
   async #json<T>(
     method: ReadMethod,
@@ -3939,7 +3959,7 @@ export class DispatchClient {
     body?: unknown,
     query?: object,
     signal?: AbortSignal,
-    read: AsOfRead = {},
+    read: DocumentRead = {},
     headers?: Readonly<Record<string, string>>
   ): Promise<T> {
     const url = this.#url(path, query, read.asOf);
@@ -3970,7 +3990,7 @@ export class DispatchClient {
   async #read<T>(
     path: readonly string[],
     query: object | undefined,
-    read: AsOfRead,
+    read: DocumentRead,
     signal?: AbortSignal,
     headers?: Readonly<Record<string, string>>
   ): Promise<T> {
@@ -3981,18 +4001,26 @@ export class DispatchClient {
    * `payload()`, the answer `response` carries, as the answer to a read at `read`'s cut: a
    * refusal is put in words (`#refusedAtCut`), and a 2xx answer that does not name the cut is
    * refused (`#answeredAtCut`). A read at no cut is `payload()` as it is, and is told the cut a
-   * 2xx answer names, as an answer under a token that carries a cut names it (`AnswerCut`).
+   * 2xx answer names, as an answer under a token that carries a cut names it (`AnswerCut`). A read
+   * of one document whose answer is used is told, where the answer says so, that the document is
+   * retired (`DocumentRead.retired`); a refusal says nothing of it.
    */
   async #answerAtCut<T>(
     url: string,
     response: Response,
-    read: AsOfRead,
+    read: DocumentRead,
     payload: () => Promise<T>
   ): Promise<T> {
     const answer = await payload().catch((error: unknown) => {
       throw this.#refusedAtCut(error, url, response, read.asOf);
     });
     this.#answeredAtCut(url, response, read);
+    if (
+      response.headers.get(DISPATCH_DOCUMENT_RETIRED_HEADER)?.trim() ===
+      DISPATCH_DOCUMENT_RETIRED_VALUE
+    ) {
+      read.retired?.();
+    }
     return answer;
   }
 
