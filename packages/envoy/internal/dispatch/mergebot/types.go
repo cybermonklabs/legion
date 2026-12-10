@@ -308,13 +308,14 @@ func (h StagingHold) Holds(base string) bool {
 
 // StagingPush is a persisted intent, written before the worker pushes its ref.
 type StagingPush struct {
-	N          int
-	Ref        string // automation/merge-bot/<ID>/<N>
-	Reason     string
-	IntendedAt time.Time // database time
-	SentAt     time.Time // database time; zero before the worker answers
-	Run        int64     // zero until found
-	Retry      []RetryPair
+	N           int
+	Ref         string // automation/merge-bot/<ID>/<N>
+	Reason      string
+	IntendedAt  time.Time // database time
+	SentAt      time.Time // database time; zero before the worker answers
+	CompletedAt time.Time // database time of the first observed attempt-1 completion
+	Run         int64     // zero until found
+	Retry       []RetryPair
 }
 
 // RetryPair is a failed target confirmed flaky at its complete input key, with its members.
