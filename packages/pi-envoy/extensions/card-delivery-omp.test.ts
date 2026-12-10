@@ -2161,7 +2161,8 @@ test.skipIf(skip)(
     // The plugin reads the host's answer in the run that answers the input, before the host takes
     // the next RPC command, so a settled session has the command's take behind it.
     await session.settled();
-    await session.command({ type: "prompt", message: "After the `/silent` command." });
+    // The prompt's words hold no command line, so the request's new input names no message.
+    await session.command({ type: "prompt", message: "After the silent command." });
     const after = await session.nextTurn("the request after the `/silent` command ran");
     const newest =
       lists.record(after, gatedAt(after, rest.untaken), "the request after it ran").at(-1) ?? "";
