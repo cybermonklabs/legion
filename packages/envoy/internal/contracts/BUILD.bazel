@@ -117,6 +117,7 @@ go_test(
     embed = [":contracts"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",

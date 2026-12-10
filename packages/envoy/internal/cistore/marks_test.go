@@ -66,7 +66,7 @@ func TestAMarksTimeIsItsWebhooksWriteAndNoWriteOfDispatchsMovesIt(t *testing.T) 
 
 	shaA := "5e1d000000000000000000000000000000000061"
 	written := time.Now().Truncate(time.Millisecond)
-	if err := store.Record(ctx, run("61", shaA, "in_progress", "", "2026-12-01T03:01:00Z")); err != nil {
+	if _, err := store.Record(ctx, run("61", shaA, "in_progress", "", "2026-12-01T03:01:00Z")); err != nil {
 		t.Fatalf("the webhook's record of the run: %v", err)
 	}
 	webhook := marksPast("after the webhook's write", first.Cursor)
@@ -143,7 +143,7 @@ func TestAReadPastACursorThatBeganBeforeSinceReadsOnlyTheRecordsWrittenSince(t *
 	if err != nil {
 		t.Fatalf("open the writer: %v", err)
 	}
-	if err := store.Record(ctx, contracts.CIObservation{Owner: "example-org", Repo: "example-repo", Number: "63", SHA: "5e1d000000000000000000000000000000000063",
+	if _, err := store.Record(ctx, contracts.CIObservation{Owner: "example-org", Repo: "example-repo", Number: "63", SHA: "5e1d000000000000000000000000000000000063",
 		CheckName: "build", CheckRunID: 9, Status: "completed", Conclusion: "success", ObservedAt: "2026-12-01T03:01:00Z"}); err != nil {
 		t.Fatalf("the webhook's record of a first head: %v", err)
 	}
@@ -152,7 +152,7 @@ func TestAReadPastACursorThatBeganBeforeSinceReadsOnlyTheRecordsWrittenSince(t *
 		t.Fatalf("the first read is %+v (%v), want a cursor at a revision", first, err)
 	}
 	written := time.Now().Truncate(time.Millisecond)
-	if err := store.Record(ctx, contracts.CIObservation{Owner: "example-org", Repo: "example-repo", Number: "64", SHA: "5e1d000000000000000000000000000000000064",
+	if _, err := store.Record(ctx, contracts.CIObservation{Owner: "example-org", Repo: "example-repo", Number: "64", SHA: "5e1d000000000000000000000000000000000064",
 		CheckName: "build", CheckRunID: 10, Status: "in_progress", ObservedAt: "2026-12-01T03:02:00Z"}); err != nil {
 		t.Fatalf("the webhook's record of a second head: %v", err)
 	}

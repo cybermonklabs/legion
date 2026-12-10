@@ -119,7 +119,7 @@ func TestEachPairOfReleasesSettlesAHeadOnOneAnswer(t *testing.T) {
 					writer := dispatchWriter(t, conn, WithWriterClock(stampsOn(fake)))
 					listenerStep := func(run contracts.CIObservation) {
 						t.Helper()
-						if err := s.Record(t.Context(), run); err != nil {
+						if _, err := s.Record(t.Context(), run); err != nil {
 							t.Fatalf("record %s: %v", run.CheckName, err)
 						}
 						if pair.listenerOld {
@@ -371,7 +371,7 @@ func TestARunsMergeWindowMarkFollowsItsCheckRunID(t *testing.T) {
 			})
 			run := recordRunsCheck("merge-window", tc.id, "completed", "success", "2026-11-22T00:06:00Z")
 			run.AppID = "5341305"
-			if err := s.Record(t.Context(), run); err != nil {
+			if _, err := s.Record(t.Context(), run); err != nil {
 				t.Fatalf("record the later observation: %v", err)
 			}
 			st, _ := recordRunsStored(t, s)
@@ -389,7 +389,7 @@ func TestARunsAppAloneMovesNeitherSettlementNorQuietPeriod(t *testing.T) {
 	s := openVerifyingStore(t, conn, fake)
 	writer := dispatchWriter(t, conn, WithWriterClock(stampsOn(fake)))
 	run := recordRunsCheck("build", 1, "completed", "success", "2026-11-22T00:05:00Z")
-	if err := s.Record(t.Context(), run); err != nil {
+	if _, err := s.Record(t.Context(), run); err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
 	st, _ := recordRunsStored(t, s)
@@ -545,11 +545,11 @@ func TestACoalescedReturnToTheSameSnapshotClearsTheSettledHash(t *testing.T) {
 				case "a check conclusion":
 					observation := run
 					observation.Conclusion = conclusion
-					return s.Record(t.Context(), observation)
+					return errorOf(s.Record(t.Context(), observation))
 				case "a suite conclusion":
 					observation := suite
 					observation.Conclusion = conclusion
-					return s.RecordSuite(t.Context(), observation)
+					return errorOf(s.RecordSuite(t.Context(), observation))
 				case "a commit status":
 					at := []string{"2026-11-22T00:06:00Z", "2026-11-22T00:07:00Z"}[i-1]
 					_, err := s.recordStatus(t.Context(), h.status("ci/x", conclusion, at))

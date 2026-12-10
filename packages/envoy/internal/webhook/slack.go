@@ -44,29 +44,44 @@ const SlackRoomWait = time.Second
 // (https://docs.slack.dev/reference/events/url_verification). So an event that does not check is
 // a 401, whatever its body holds, and a handler built with an empty secret refuses every event
 // (verify.Slack).
+//
+// The handler counts in the series its options give it (WithSeries), as GitHubHandler does: each
+// event whose signature verifies once, by its kind (contracts.SlackKind), with the action and the
+// hook none, and each event whose signature does not check as refused.
 func SlackHandler(secret string, publisher Publisher, bodies *BodyBudget, opts ...HandlerOption) http.HandlerFunc {
-	waits := webhookWaits(opts)
+	options := webhookOptions(opts)
+	series := options.series
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusOK)
 			return
 		}
-		ctx, cancel := waits.slackAnswerClock.WithTimeout(r.Context(), waits.slackAnswer)
+		ctx, cancel := options.slackAnswerClock.WithTimeout(r.Context(), options.slackAnswer)
 		defer cancel()
-		body, release, err := bodies.readBody(ctx, w, r, r.Body, slackMaxBody, waits.slackRoom)
+		body, release, err := bodies.readBody(ctx, w, r, r.Body, slackMaxBody, options.slackRoom)
 		defer release()
 		if err != nil {
 			return
 		}
-		if !verify.Slack(secret, body, r.Header.Get("X-Slack-Request-Timestamp"), r.Header.Get("X-Slack-Signature"), waits.slackClock.Now()) {
+		if !verify.Slack(secret, body, r.Header.Get("X-Slack-Request-Timestamp"), r.Header.Get("X-Slack-Signature"), options.slackClock.Now()) {
+			series.refusal(routeSlack, reasonInvalidSignature)
 			http.Error(w, "invalid signature", http.StatusUnauthorized)
 			return
 		}
+		// An event whose signature verified counts once, as the handler returns, under its kind,
+		// read from the body by the function the normalizer reads it with: message for a body that
+		// is no JSON.
+		result := ""
 		var payload map[string]any
+		defer func() {
+			series.delivery(routeSlack, contracts.SlackKind(payload), labelNone, labelNone, result, len(body))
+		}()
 		if err := json.Unmarshal(body, &payload); err != nil {
+			result = resultRefused
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
+		result = resultIgnored
 		if typeName(payload["type"]) == "url_verification" {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{"challenge": payload["challenge"]})
@@ -79,9 +94,11 @@ func SlackHandler(secret string, publisher Publisher, bodies *BodyBudget, opts .
 					continue
 				}
 				if err := publisher.PublishEachWithin(ctx, item, nil); err != nil {
+					result = failedResult(err)
 					deliveryFailed(w, "slack publish", err)
 					return
 				}
+				result = resultPublished
 			}
 		}
 		w.WriteHeader(http.StatusOK)
