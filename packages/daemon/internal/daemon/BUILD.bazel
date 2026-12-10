@@ -768,6 +768,7 @@ go_test(
         "slots_reading_on_its_way_test.go",
         "specs_review_test.go",
         "specs_test.go",
+        "stale_plugin_no_install_kind_live_test.go",
         "stallbackstop_test.go",
         "stand_in_credential_test.go",
         "start_at_refused_notice_test.go",

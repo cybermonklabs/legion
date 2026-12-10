@@ -310,8 +310,8 @@ The job `.github/workflows/release.yaml#worker_image_attest` passes `needs.worke
 
 ## Why a kind proof dispatches the build of its own head first
 
-Four hosted proofs run the worker image of their checkout's own commit, ghcr.io/cybermonklabs/legion-worker:sha-<12 hex of HEAD>, which `scripts/e2e/lib/kind-sandbox.sh#kind_sandbox_worker_image` reads by digest.
-They are shared-clone-kind.sh, cache-remake-kind.sh, issue-pod-start-kind.sh, and issue-pod-start-small-kind.sh, which runs issue-pod-start-kind.sh with --small.
+Five hosted proofs run the worker image of their checkout's own commit, ghcr.io/cybermonklabs/legion-worker:sha-<12 hex of HEAD>, which `scripts/e2e/lib/kind-sandbox.sh#kind_sandbox_worker_image` reads by digest.
+They are shared-clone-kind.sh, cache-remake-kind.sh, issue-pod-start-kind.sh, issue-pod-start-small-kind.sh, which runs issue-pod-start-kind.sh with --small, and stale-plugin-no-install-kind.sh, whose daemon's second boot configures that image.
 Their rows in .github/e2e-scripts.json carry `"head_worker_image": true`.
 The last case of .github/scripts/select-e2e-proofs.test.sh holds that list to what scripts/e2e calls: it fails for a script that calls kind_sandbox_worker_image, or execs one that does, and is not on it.
 
