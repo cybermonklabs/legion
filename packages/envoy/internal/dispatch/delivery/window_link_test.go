@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -603,8 +604,9 @@ func TestAnOlderCommitReadCannotReplaceACompletedLinkRead(t *testing.T) {
 		mustEncode(t, w, []any{payload})
 	})
 
-	// The results route can finish its GitHub read before the newer link is written.
-	pulls, err := r.attributor.ReadCommitPulls(ctx, pool, r.github, repo, "head-20", time.Now())
+	// The results route can finish its GitHub read before the newer link is written. Its reads
+	// wait on the real clock (ReadThroughCommitPulls).
+	pulls, err := r.attributor.readCommitPulls(ctx, clock.Real(), pool, r.github, repo, "head-20", time.Now())
 	if err != nil || !pulls.AtHead || len(pulls.Heads) != 1 || !pulls.Heads[0].AttributionComplete ||
 		pulls.Heads[0].IssueKey == nil || *pulls.Heads[0].IssueKey != "LINK-3" {
 		t.Fatalf("the earlier read-through = %+v, %v; want #20 at its head attributed to LINK-3", pulls, err)
@@ -616,7 +618,7 @@ func TestAnOlderCommitReadCannotReplaceACompletedLinkRead(t *testing.T) {
 	if got := headIssue(readHead(t, ctx, pool, repo, 20)); got != "LINK-1, read" {
 		t.Fatalf("the completed link read left %s, want LINK-1, read", got)
 	}
-	if _, err := StoreCommitPulls(ctx, pool, nil, pulls); err != nil {
+	if _, err := storeCommitPulls(ctx, pool, nil, pulls); err != nil {
 		t.Fatalf("store the earlier results read: %v", err)
 	}
 	if head := readHead(t, ctx, pool, repo, 20); head.IssueKey == nil || *head.IssueKey != "LINK-1" {

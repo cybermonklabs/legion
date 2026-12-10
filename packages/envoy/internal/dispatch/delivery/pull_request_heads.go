@@ -1746,12 +1746,16 @@ func RepositoryUnreadable(err error) bool {
 // ReadThroughCommitPulls teaches Dispatch the pull requests GitHub names for one commit
 // (`GET /repos/{o}/{r}/commits/{sha}/pulls`) and writes each one's head row, so a result
 // recorded at the head of a pull request no event has reached Dispatch for stands at it at once.
-// It is its two halves in turn: ReadCommitPulls asks GitHub and answers the rows, and
-// StoreCommitPulls writes them. It answers how many rows it wrote and whether any pull request
+// It is its two halves in turn: readCommitPulls asks GitHub and answers the rows, and
+// storeCommitPulls writes them. It answers how many rows it wrote and whether any pull request
 // it saw has sha as its head (atHead). A repository the App cannot read writes nothing and comes
 // back as the App's own error, which the result write logs at Info and carries on from
 // (api/results.go's readThroughPullRequests) and the delivery reconcile reads as an answer
 // (readOwedCommitPulls): the answer about that result stands as its stored rows leave it.
+//
+// Its reads wait between their tries on the real clock (clock.Real): it is the result write's
+// read. The delivery reconcile's read of an owed commit waits on the reconcile's clock instead
+// (readThroughCommitPulls).
 //
 // atHead is the difference between the two answers GitHub gives about a commit no pull request
 // of Dispatch's heads. GitHub naming nothing leaves the question wide open — the pull request
@@ -1777,18 +1781,28 @@ func (a *Attributor) ReadThroughCommitPulls(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull, sha string, now time.Time,
 ) (written int, atHead bool, err error) {
-	pulls, readErr := a.ReadCommitPulls(ctx, pool, client, repoFull, sha, now)
-	written, err = StoreCommitPulls(ctx, pool, broker, pulls)
+	return a.readThroughCommitPulls(ctx, clock.Real(), pool, client, broker, repoFull, sha, now)
+}
+
+// readThroughCommitPulls is ReadThroughCommitPulls whose reads wait between their tries on waits,
+// the caller's clock: the reconcile's (Reconcile.clock) for the delivery reconcile's read of an
+// owed commit (readOwedCommitPulls), or the real clock ReadThroughCommitPulls passes.
+func (a *Attributor) readThroughCommitPulls(
+	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
+	repoFull, sha string, now time.Time,
+) (written int, atHead bool, err error) {
+	pulls, readErr := a.readCommitPulls(ctx, waits, pool, client, repoFull, sha, now)
+	written, err = storeCommitPulls(ctx, pool, broker, pulls)
 	if err == nil {
 		err = readErr
 	}
 	return written, pulls.AtHead, err
 }
 
-// CommitPulls is what one read of GitHub found for one commit (Attributor.ReadCommitPulls): the
+// commitPulls is what one read of GitHub found for one commit (Attributor.readCommitPulls): the
 // head row each pull request GitHub named would be written as, in the order GitHub named them,
-// and whether any of them has the commit as its head (AtHead). StoreCommitPulls writes it.
-type CommitPulls struct {
+// and whether any of them has the commit as its head (AtHead). storeCommitPulls writes it.
+type commitPulls struct {
 	Heads  []PullRequestHead
 	AtHead bool
 	// storedUnder is the name of the repository the read was asked under, which may be one the
@@ -1798,7 +1812,7 @@ type CommitPulls struct {
 	storedUnder string
 }
 
-// ReadCommitPulls is the read half of ReadThroughCommitPulls, and writes nothing: it asks GitHub
+// readCommitPulls is the read half of readThroughCommitPulls, and writes nothing: it asks GitHub
 // for the pull requests of one commit (`GET /repos/{o}/{r}/commits/{sha}/pulls`) and answers the
 // head row each one would be written as. An attribution that fails answers the rows attributed
 // before it with its error, so a writer's read still stores those.
@@ -1821,27 +1835,29 @@ type CommitPulls struct {
 // (api/issue_repo.go, server.checkIssueRepository); the rule reaches the canonical name in one
 // step, so this read changes nothing for either. It is here because this function's key is its
 // argument's, not its caller's, and a caller that hands over a name it has not canonicalised
-// must still have no row keyed under a name a repository was renamed away from. Its reads wait
-// between their tries on the real clock (readGitHubPage): its callers, the result write and the
-// delivery reconcile's read of an owed commit (ReadThroughCommitPulls), pass none.
-func (a *Attributor) ReadCommitPulls(
-	ctx context.Context, pool *store.Pool, client *githubapp.Client, repoFull, sha string, now time.Time,
-) (CommitPulls, error) {
+// must still have no row keyed under a name a repository was renamed away from.
+//
+// Its reads wait between their tries on waits, the caller's clock (readGitHubPage): the real clock
+// for the result write (ReadThroughCommitPulls), and the reconcile's (Reconcile.clock) for the
+// delivery reconcile's read of an owed commit (readOwedCommitPulls).
+func (a *Attributor) readCommitPulls(
+	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, repoFull, sha string, now time.Time,
+) (commitPulls, error) {
 	canonical := a.canonical(repoFull)
 	owner, repo, token, err := repositoryRead(ctx, client, canonical)
 	if err != nil {
-		return CommitPulls{}, err
+		return commitPulls{}, err
 	}
-	payloads, err := fetchCommitPullPayloads(ctx, clock.Real(), client, token, owner, repo, sha)
+	payloads, err := fetchCommitPullPayloads(ctx, waits, client, token, owner, repo, sha)
 	if err != nil {
-		return CommitPulls{}, err
+		return commitPulls{}, err
 	}
-	pulls := CommitPulls{storedUnder: repoFull}
+	pulls := commitPulls{storedUnder: repoFull}
 	for _, payload := range payloads {
 		if payload.Head.SHA == sha {
 			pulls.AtHead = true
 		}
-		attributed, err := a.attributePayload(ctx, clock.Real(), pool, client, token, canonical, payload)
+		attributed, err := a.attributePayload(ctx, waits, pool, client, token, canonical, payload)
 		if err != nil {
 			return pulls, err
 		}
@@ -1857,13 +1873,13 @@ func (a *Attributor) ReadCommitPulls(
 	return pulls, nil
 }
 
-// StoreCommitPulls is the store half of ReadThroughCommitPulls: it writes each head row pulls
+// storeCommitPulls is the store half of readThroughCommitPulls: it writes each head row pulls
 // holds, in order, under the canonical name its read keyed it by, dropping the row the same pull
 // request is kept under by the name the read was asked under where that is another
 // (upsertHeadUnderCanonicalName). Each write records its attribution move through broker and a
 // merge's branch answer with it (UpsertPullRequestHead). It answers how many rows it wrote, and
 // stops at the first write that fails.
-func StoreCommitPulls(ctx context.Context, pool *store.Pool, broker *events.Broker, pulls CommitPulls) (int, error) {
+func storeCommitPulls(ctx context.Context, pool *store.Pool, broker *events.Broker, pulls commitPulls) (int, error) {
 	written := 0
 	for _, head := range pulls.Heads {
 		if err := upsertHeadUnderCanonicalName(ctx, pool, broker, head, pulls.storedUnder); err != nil {

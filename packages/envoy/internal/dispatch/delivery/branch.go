@@ -70,11 +70,6 @@ func (a BranchAnswer) String() string {
 	}
 }
 
-type BranchCommit struct {
-	OnBranch  bool
-	CheckedAt time.Time
-}
-
 // BranchCommitStaleAfter is how long a "no" is believed: a commit a branch does not carry today
 // is one a merge may put on it in a minute. A "yes" is kept for good, on every branch and not
 // the default branch alone, because a rewrite of a branch does not undo that the work reached
@@ -96,8 +91,8 @@ func cannotSeeRepository(err error) bool {
 	return RepositoryUnreadable(err) || errors.Is(err, githubapp.ErrNoAppKey)
 }
 
-// readBranchCommit is what branch_commits holds for one commit of one branch, and whether it
-// holds anything at all.
+// readBranchCommit is whether branch_commits holds that branch of repoFull carries sha (onBranch),
+// and whether it holds an answer for that commit of that branch at all (found).
 //
 // The row is keyed by the lowercased repository, here, in writeBranchCommit and in
 // ReadStoredCommitOnBranch, which are the only statements over this table: a statement added
@@ -123,19 +118,18 @@ func cannotSeeRepository(err error) bool {
 //
 // The branch is not lowercased with it. Git's branch names are case-sensitive, so `Release`
 // and `release` are two branches and a compare read of one says nothing about the other.
-func readBranchCommit(ctx context.Context, q store.Queryer, repoFull, branch, sha string) (BranchCommit, bool, error) {
-	var answer BranchCommit
-	err := q.QueryRow(ctx, `
-		select on_branch, checked_at from branch_commits
+func readBranchCommit(ctx context.Context, q store.Queryer, repoFull, branch, sha string) (onBranch, found bool, err error) {
+	err = q.QueryRow(ctx, `
+		select on_branch from branch_commits
 		where repo = lower($1) and branch = $2 and sha = $3
-	`, repoFull, branch, sha).Scan(&answer.OnBranch, &answer.CheckedAt)
+	`, repoFull, branch, sha).Scan(&onBranch)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return BranchCommit{}, false, nil
+		return false, false, nil
 	}
 	if err != nil {
-		return BranchCommit{}, false, fmt.Errorf("read whether %s@%s is on %s: %w", repoFull, sha, branch, err)
+		return false, false, fmt.Errorf("read whether %s@%s is on %s: %w", repoFull, sha, branch, err)
 	}
-	return answer, true, nil
+	return onBranch, true, nil
 }
 
 // writeBranchCommit records GitHub's answer about one commit of one branch, under the

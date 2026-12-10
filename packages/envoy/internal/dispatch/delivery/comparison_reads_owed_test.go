@@ -396,6 +396,44 @@ func TestOneMissOwedByManyReadsIsReadFromGitHubOnce(t *testing.T) {
 	}
 }
 
+// An owe past the bound drops no issue key in silence: it logs each one it leaves out, with the
+// row's key. One owe of 1,001 issues leaves the last of them out of the row it writes (the fold),
+// and a later owe of that full row leaves out the issue it adds (the statement), while an issue
+// the row holds already takes no line.
+func TestAnOwePastTheBoundLogsEachIssueKeyItLeavesOut(t *testing.T) {
+	// Not parallel: it installs the process-wide default logger with logtest.SetDefault and reads that log.
+	rig := newOwedReadsRig(t)
+	var logs logtest.Buffer
+	logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
+	owe := func(issue string) OwedRead {
+		return OwedRead{Kind: OwedCommitOnBranch, Repo: "acme/widgets", Ref: "main", SHA: owedBranchCommit, IssueKey: issue}
+	}
+	owes := make([]OwedRead, 0, owedReadIssueKeys+1)
+	for number := range owedReadIssueKeys + 1 {
+		owes = append(owes, owe(fmt.Sprintf("BOUND-%d", number)))
+	}
+
+	rig.owe(owes...)
+	rig.owe(owe("BOUND-0"), owe("LATE-1"))
+
+	var leftOut []string
+	for _, line := range logtest.JSONLines(t, logs.String()) {
+		if line["msg"] == "dispatch: an owed comparison read holds its most issue keys and leaves an issue out" {
+			leftOut = append(leftOut, fmt.Sprintf("%v %v ref=%v sha=%v number=%v: %v",
+				line["kind"], line["repo"], line["ref"], line["sha"], line["number"], line["issue"]))
+		}
+	}
+	row := fmt.Sprintf("commit_on_branch acme/widgets ref=main sha=%s number=0", owedBranchCommit)
+	if want := []string{row + ": BOUND-1000", row + ": LATE-1"}; !slices.Equal(leftOut, want) {
+		t.Errorf("the owes past the bound logged the issue keys left out as %v, want each one once: %v\n%s", leftOut, want, logs.String())
+	}
+	owed := rig.owed()
+	if len(owed) != 1 || len(owed[0].issues) != owedReadIssueKeys || slices.Contains(owed[0].issues, "BOUND-1000") || slices.Contains(owed[0].issues, "LATE-1") {
+		t.Errorf("after the owes past the bound comparison_reads_owed holds %d rows, the first owed by %d issues, want one row owed by "+
+			"BOUND-0 through BOUND-999", len(owed), len(owed[0].issues))
+	}
+}
+
 // One pass reads at most 100 owed rows: the default branch rows first, then the rows read the
 // fewest times, then the rows owed longest. The pass's line says how many it read and how many it
 // left owed. 103 rows are owed: three default branch rows read seven times, and 100 rows of a
@@ -484,6 +522,10 @@ func TestTheDrainReadsAtMostOneHundredOwedReadsAPass(t *testing.T) {
 // default branch unreadable, keeping the branch name stored before it, and a refused compare read
 // of a branch, which a 403 is too, is stored as that branch's refusal, but for the repository's
 // stored default branch. Every other kind of a refused read is deleted, with nothing stored.
+// GitHub's 422 `No commit found` for a compared pair is a refusal too, and no failure of the pass:
+// a compare read of a branch stores the branch's refusal, but for the stored default branch, a
+// read of a hold stores nothing, every such row leaves the queue, and the pass's attempt at reading
+// GitHub is recorded succeeded.
 func TestAReadThatFailsStaysOwedAndARefusalIsStored(t *testing.T) {
 	t.Parallel()
 	t.Run("a 5xx", func(t *testing.T) {
@@ -627,6 +669,55 @@ func TestAReadThatFailsStaysOwedAndARefusalIsStored(t *testing.T) {
 		}
 		if !slices.Equal(got, want) {
 			t.Errorf("the completed refusals woke %s with %v, want %v", issue, got, want)
+		}
+	})
+
+	t.Run("a 422 for the pair", func(t *testing.T) {
+		t.Parallel()
+		rig := newOwedReadsRig(t)
+		issue := seedHeadIssue(t, rig.ctx, rig.pool, 1)
+		rig.answerCompare("acme/widgets", func(comparison string) (int, string) {
+			_, head, _ := strings.Cut(comparison, "...")
+			return http.StatusUnprocessableEntity, "No commit found for SHA: " + head
+		})
+		if _, err := rig.pool.Exec(rig.ctx, `insert into repository_default_branches (repo, branch, readable, read_at)
+			values ('acme/widgets', 'main', true, now())`); err != nil {
+			t.Fatalf("store acme/widgets's default branch: %v", err)
+		}
+		rig.owe(
+			OwedRead{Kind: OwedCommitOnBranch, Repo: "acme/widgets", Ref: "release", SHA: owedBranchCommit, IssueKey: issue},
+			// main is acme/widgets's stored default branch, which no refusal holds.
+			OwedRead{Kind: OwedCommitOnBranch, Repo: "acme/widgets", Ref: "main", SHA: owedBranchCommit, IssueKey: issue},
+			OwedRead{Kind: OwedCommitHolds, Repo: "acme/widgets", Ref: owedMergeCommit, SHA: owedHoldsCommit, IssueKey: issue},
+		)
+		pass, reads := leasedReconciles(t, rig.ctx, rig.pool, rig.reconcile())
+
+		pass()
+
+		for _, request := range []string{
+			compareRead("release", owedBranchCommit), compareRead("main", owedBranchCommit), compareRead(owedHoldsCommit, owedMergeCommit),
+		} {
+			if sent := rig.count(request); sent != 1 {
+				t.Errorf("the pass sent %s %d times, want once (every read: %v)", request, sent, rig.reads())
+			}
+		}
+		if left := rig.owed(); len(left) != 0 {
+			t.Errorf("the pairs GitHub answered 422 for left %+v owed, want none", left)
+		}
+		for query, want := range map[string]string{
+			`select string_agg(format('%s %s', repo, branch), '; ' order by repo, branch) from branch_compare_refusals`: "acme/widgets release",
+			`select count(*)::text from branch_commits`:                                                                 "0",
+			`select count(*)::text from commit_holds`:                                                                   "0",
+		} {
+			if got := rig.text(query); got != want {
+				t.Errorf("after the 422s %s\n= %s\nwant %s", query, got, want)
+			}
+		}
+		if got, want := rig.landed(issue), []string{"commit_on_branch acme/widgets"}; !slices.Equal(got, want) {
+			t.Errorf("the 422s woke %s with %v, want the one stored refusal's wake: %v", issue, got, want)
+		}
+		if got := reads.take(); len(got) != 1 || got[0].read != githubreads.DeliveryReconcile || !got[0].succeeded {
+			t.Errorf("the pass recorded %+v, want one succeeded %s attempt: GitHub's 422 for a pair is an answer", got, githubreads.DeliveryReconcile)
 		}
 	})
 }
@@ -892,7 +983,7 @@ func TestAnAnsweredEmptyCommitLookupWakesEveryOwingIssue(t *testing.T) {
 // A first lookup that names a pull request whose head is past the commit completes the commit's
 // unknown answer and wakes every issue that owed it, once. The answer stands for
 // CommitPullSettledFor, an hour. A repeated lookup with the same answer, owed by reads that found
-// it stale, writes the pull request's head again (StoreCommitPulls counts it among the rows
+// it stale, writes the pull request's head again (storeCommitPulls counts it among the rows
 // written) and wakes nobody.
 func TestABehindHeadCommitLookupWakesEveryOwingIssueOnce(t *testing.T) {
 	t.Parallel()

@@ -31,7 +31,7 @@ import (
 // row from GitHub once, under its lease, stores the answer where the results read reads it, and
 // appends GitHubReadLandedEventType to each owing issue that found it missing once an answer
 // stands stored, and to each that found it stale where the stored answer changed
-// (Reconcile.readOwedComparisonReads). This file owns the spans those rows are believed for.
+// (Reconcile.readOwedComparisonReads).
 
 // OwedReadKind is what one owed read reads from GitHub.
 type OwedReadKind string
@@ -98,7 +98,8 @@ func (o OwedRead) key() (owedReadKey, error) {
 
 // owedReadIssueKeys is the most issue keys one owed row holds. Ten times today's results reads in
 // one ReconcileInterval is about 520 reads, so no row reaches it; an issue past it gets no wake,
-// and its next read reads the answer.
+// and its next read reads the answer. OweComparisonReads logs each issue key it leaves out at it
+// (warnIssueKeyLeftOut).
 const owedReadIssueKeys = 1000
 
 // OweComparisonReads owes each of owes in one statement: one row of comparison_reads_owed for each
@@ -111,7 +112,11 @@ const owedReadIssueKeys = 1000
 // once an answer stands stored, even one equal to the answer stored before. Owes of one key are
 // folded here first, since one statement cannot write one row twice, and the rows are written in
 // key order, so two owes of the same keys lock them in one order. An empty owes writes nothing.
-func OweComparisonReads(ctx context.Context, db refs.Execer, owes []OwedRead) error {
+//
+// Each issue key left out at the bound is logged (warnIssueKeyLeftOut), whether the fold leaves it
+// out or the statement does: the statement answers each row it leaves holding owedReadIssueKeys
+// keys, and each issue key this call owed that row and the row does not hold is one it left out.
+func OweComparisonReads(ctx context.Context, db store.Queryer, owes []OwedRead) error {
 	if len(owes) == 0 {
 		return nil
 	}
@@ -145,6 +150,7 @@ func OweComparisonReads(ctx context.Context, db refs.Execer, owes []OwedRead) er
 		}
 		if !slices.Contains(row.IssueKeys, owe.IssueKey) {
 			if len(row.IssueKeys) >= owedReadIssueKeys {
+				warnIssueKeyLeftOut(key, owe.IssueKey)
 				continue
 			}
 			row.IssueKeys = append(row.IssueKeys, owe.IssueKey)
@@ -157,29 +163,57 @@ func OweComparisonReads(ctx context.Context, db refs.Execer, owes []OwedRead) er
 	if err != nil {
 		return fmt.Errorf("encode the owed GitHub reads: %w", err)
 	}
-	if _, err := db.Exec(ctx, `
-		insert into comparison_reads_owed as owed (kind, repo, ref, sha, number, issue_keys, missing_issue_keys)
-		select o.kind, o.repo, o.ref, o.sha, o.number,
-			array(select k.key from jsonb_array_elements_text(o.issue_keys) with ordinality as k(key, at) order by k.at),
-			array(select k.key from jsonb_array_elements_text(o.missing_issue_keys) with ordinality as k(key, at) order by k.at)
-		from jsonb_to_recordset($1::jsonb) as o(kind text, repo text, ref text, sha text, number integer, issue_keys jsonb, missing_issue_keys jsonb)
-		order by o.kind, o.repo, o.ref, o.sha, o.number
-		on conflict (kind, repo, ref, sha, number) do update set
-			(issue_keys, missing_issue_keys) = (
-				select kept.keys, array(
-					select k.key from unnest(kept.keys) with ordinality as k(key, at)
-					where k.key = any (owed.missing_issue_keys || excluded.missing_issue_keys)
-					order by k.at)
-				from (select owed.issue_keys || array(
-					select added.key from unnest(excluded.issue_keys) with ordinality as added(key, at)
-					where added.key <> all (owed.issue_keys)
-					order by added.at
-					limit greatest(0, $2::integer - cardinality(owed.issue_keys))) as keys) as kept),
-			revision = nextval(pg_get_serial_sequence('comparison_reads_owed', 'revision'))
-	`, string(encoded), owedReadIssueKeys); err != nil {
+	bounded, err := db.Query(ctx, `
+		with written as (
+			insert into comparison_reads_owed as owed (kind, repo, ref, sha, number, issue_keys, missing_issue_keys)
+			select o.kind, o.repo, o.ref, o.sha, o.number,
+				array(select k.key from jsonb_array_elements_text(o.issue_keys) with ordinality as k(key, at) order by k.at),
+				array(select k.key from jsonb_array_elements_text(o.missing_issue_keys) with ordinality as k(key, at) order by k.at)
+			from jsonb_to_recordset($1::jsonb) as o(kind text, repo text, ref text, sha text, number integer, issue_keys jsonb, missing_issue_keys jsonb)
+			order by o.kind, o.repo, o.ref, o.sha, o.number
+			on conflict (kind, repo, ref, sha, number) do update set
+				(issue_keys, missing_issue_keys) = (
+					select kept.keys, array(
+						select k.key from unnest(kept.keys) with ordinality as k(key, at)
+						where k.key = any (owed.missing_issue_keys || excluded.missing_issue_keys)
+						order by k.at)
+					from (select owed.issue_keys || array(
+						select added.key from unnest(excluded.issue_keys) with ordinality as added(key, at)
+						where added.key <> all (owed.issue_keys)
+						order by added.at
+						limit greatest(0, $2::integer - cardinality(owed.issue_keys))) as keys) as kept),
+				revision = nextval(pg_get_serial_sequence('comparison_reads_owed', 'revision'))
+			returning kind, repo, ref, sha, number, issue_keys)
+		select kind, repo, ref, sha, number, issue_keys from written where cardinality(issue_keys) >= $2::integer
+	`, string(encoded), owedReadIssueKeys)
+	if err != nil {
+		return fmt.Errorf("owe %d GitHub reads: %w", len(rows), err)
+	}
+	defer bounded.Close()
+	for bounded.Next() {
+		var key owedReadKey
+		var held []string
+		if err := bounded.Scan(&key.kind, &key.repo, &key.ref, &key.sha, &key.number, &held); err != nil {
+			return fmt.Errorf("read an owed GitHub read at its bound: %w", err)
+		}
+		for _, issueKey := range rows[index[key]].IssueKeys {
+			if !slices.Contains(held, issueKey) {
+				warnIssueKeyLeftOut(key, issueKey)
+			}
+		}
+	}
+	if err := bounded.Err(); err != nil {
 		return fmt.Errorf("owe %d GitHub reads: %w", len(rows), err)
 	}
 	return nil
+}
+
+// warnIssueKeyLeftOut logs that the owed row key holds owedReadIssueKeys issue keys and leaves
+// issueKey out: that issue gets no wake when the read lands, and its next read reads the answer.
+func warnIssueKeyLeftOut(key owedReadKey, issueKey string) {
+	slog.Warn("dispatch: an owed comparison read holds its most issue keys and leaves an issue out",
+		"kind", key.kind, "repo", key.repo, "ref", key.ref, "sha", key.sha, "number", key.number,
+		"issue", issueKey, "most", owedReadIssueKeys)
 }
 
 // Freshness is how a stored answer about GitHub stands for the results read: missing, where no row
@@ -345,28 +379,30 @@ func listOwedReads(ctx context.Context, q store.Queryer, limit int) ([]owedReadR
 }
 
 // readOwedComparisonReads is the pass's step over comparison_reads_owed. It reads at most
-// owedReadsPerPass rows (listOwedReads), one at a time, each from GitHub once with the read the
-// results read made on its own request before it owed them, with no transaction open, and then
-// settles the row in one transaction (settleOwedRead): it stores the answer where the results read
-// reads it, deletes the row where its revision is still the one listed, and wakes each issue the
-// row holds by then: one held as missing where an answer stands stored, changed or equal to the
-// one stored before, and one held as stale where the stored answer changed. A stop before that
-// transaction commits stores none of it: the row stays owed beside the answer stored before, and
-// the next pass reads, stores and wakes again. A row owed again while its read was under way has
-// another revision: the answer wakes the issues of both owes, the row stays, holding each issue it
-// woke as stale, and the next pass deletes it with no wake where the answer it stores is the same,
-// but for an issue a later owe holds as missing again. The head rows a read of pull requests
-// writes are committed by their own writers as the read makes them (readOwedCommitPulls,
+// owedReadsPerPass rows (listOwedReads), one at a time, each from GitHub once, with no transaction
+// open, and then settles the row in one transaction (settleOwedRead): it stores the answer where
+// the results read reads it, deletes the row where its revision is still the one listed, and wakes
+// each issue the row holds by then: one held as missing where an answer stands stored, changed or
+// equal to the one stored before, and one held as stale where the stored answer changed. A stop
+// before that transaction commits stores none of it: the row stays owed beside the answer stored
+// before, and the next pass reads, stores and wakes again. A row owed again while its read was
+// under way has another revision: the answer wakes the issues of both owes, the row stays, holding
+// each issue it woke as stale, and the next pass deletes it with no wake where the answer it stores
+// is the same, but for an issue a later owe holds as missing again. The head rows a read of pull
+// requests writes are committed by their own writers as the read makes them (readOwedCommitPulls,
 // readOwedMergedPullRequest), and the settlement reads what they left.
 //
-// A refusal (cannotSeeRepository) is an answer: a default branch read stores the repository
-// unreadable, and a compare read of a branch stores the branch's refusal, but for the repository's
-// stored default branch; a refused read of any other kind is deleted with nothing stored, and
-// wakes nobody, since the results read owes no other read of a repository its stored default
-// branch calls unreadable. Every other failure (a 5xx, a timeout, a rate limit, an attribution or
-// a store that failed) keeps the row, adds one to its reads and wakes nobody, and is noted on the
-// pass's attempt at reading GitHub; a rate limit also ends the step, since the client holds every
-// read of that installation until the limit ends, and is the step's error.
+// A refusal is an answer: the App cannot see the repository (cannotSeeRepository), or GitHub cannot
+// compare the pair a compare read asks about, and answers it with a 404 or a 422 `No commit found`
+// (compareRefused). A default branch read stores the repository unreadable, and a compare read of a
+// branch stores the branch's refusal, but for the repository's stored default branch; a refused
+// read of any other kind is deleted with nothing stored, and wakes nobody: the results read owes no
+// other read of a repository its stored default branch calls unreadable, and owes the hold of a
+// pair GitHub cannot compare again only when a later read finds it missing. Every other failure (a
+// 5xx, a timeout, a rate limit, an attribution or a store that failed) keeps the row, adds one to
+// its reads and wakes nobody, and is noted on the pass's attempt at reading GitHub; a rate limit
+// also ends the step, since the client holds every read of that installation until the limit ends,
+// and is the step's error.
 //
 // It logs one line for the pass, with the rows it read, the answers that landed, the reads that
 // failed and the rows still owed after it.
@@ -417,16 +453,33 @@ func (r *Reconcile) readOwedComparisonReads(ctx context.Context, now time.Time) 
 // writes the stored answer in tx, the settlement's transaction, once the owners of the row's issues
 // are locked (settleOwedRead), with the same readers (store.Queryer) and writers (refs.Execer) the
 // rest of the package uses on the pool, and answers what it left stored (storedAnswer). A nil
-// owedAnswer stores nothing: the refusal of a read whose refusal the results read keeps no row of.
+// owedAnswer stores nothing, and settles as answerNone: the refusal of a read whose refusal the
+// results read keeps no row of.
 type owedAnswer func(ctx context.Context, tx pgx.Tx) (storedAnswer, error)
 
-// storedAnswer is what an owedAnswer left where the results read reads it: stands, where an answer
-// to the owed read stands stored once it ran, whether or not the same answer stood before; and
-// changed, where that answer is another than the one the results read read before it ran. A
-// changed answer stands. The settlement wakes an issue held as missing where the answer stands, and
-// one held as stale where it changed (settleOwedRead).
-type storedAnswer struct {
-	stands, changed bool
+// storedAnswer is what an owedAnswer left where the results read reads it, once it ran. The
+// settlement wakes an issue held as missing where an answer stands, the same or changed, and one
+// held as stale where it changed (settleOwedRead).
+type storedAnswer int
+
+const (
+	// answerNone: no answer to the owed read stands stored.
+	answerNone storedAnswer = iota
+	// answerSame: an answer stands stored, and it is the one the results read read before the
+	// owedAnswer ran.
+	answerSame
+	// answerChanged: an answer stands stored, and it is another than the one the results read read
+	// before the owedAnswer ran, or none stood before.
+	answerChanged
+)
+
+// standingAnswer is the storedAnswer of an answer that stands stored: answerChanged where changed,
+// and answerSame otherwise.
+func standingAnswer(changed bool) storedAnswer {
+	if changed {
+		return answerChanged
+	}
+	return answerSame
 }
 
 // readOwed reads one owed row from GitHub and settles it with the answer (settleOwedRead), and
@@ -455,18 +508,19 @@ func (r *Reconcile) readOwed(ctx context.Context, row owedReadRow, now time.Time
 }
 
 // readOwedCommitPulls reads the pull requests GitHub names for the owed commit and writes each
-// one's head row (Attributor.ReadThroughCommitPulls), before the settlement and in the head
-// writer's own transactions. The settlement records the answered read in commit_pull_reads, which
-// the results read reads before it owes the commit again (ReadStoredCommitPulls): for
-// CommitPullSettledFor where GitHub named pull requests and none of them heads the commit, and for
-// CommitPullReadStaleAfter otherwise. That answered read stands once stored. It changed where a
-// pull request GitHub named heads the commit, which no stored head did when the read was owed (the
-// results read owes the read of a commit no stored head names), or where no answered read was
-// stored before: a first answer that names no pull request, or none headed at the commit, turns the
-// result's unknown into an answer. A head row written again counts among the rows written, so that
-// count says nothing of a change; a head write that moved an attribution appended its own event.
+// one's head row (Attributor.readThroughCommitPulls, on the reconcile's clock), before the
+// settlement and in the head writer's own transactions. The settlement records the answered read in
+// commit_pull_reads, which the results read reads before it owes the commit again
+// (ReadStoredCommitPulls): for CommitPullSettledFor where GitHub named pull requests and none of
+// them heads the commit, and for CommitPullReadStaleAfter otherwise. That answered read stands once
+// stored: answerChanged where a pull request GitHub named heads the commit, which no stored head did
+// when the read was owed (the results read owes the read of a commit no stored head names), or
+// where no answered read was stored before, since a first answer that names no pull request, or
+// none headed at the commit, turns the result's unknown into an answer; answerSame otherwise. A head
+// row written again counts among the rows written, so that count says nothing of a change; a head
+// write that moved an attribution appended its own event.
 func (r *Reconcile) readOwedCommitPulls(ctx context.Context, key owedReadKey, now time.Time) (owedAnswer, error) {
-	written, atHead, err := r.attributor.ReadThroughCommitPulls(ctx, r.pool, r.github, r.events, key.repo, key.sha, now)
+	written, atHead, err := r.attributor.readThroughCommitPulls(ctx, r.clock, r.pool, r.github, r.events, key.repo, key.sha, now)
 	if err != nil {
 		if cannotSeeRepository(err) {
 			return nil, nil
@@ -480,23 +534,23 @@ func (r *Reconcile) readOwedCommitPulls(ctx context.Context, key owedReadKey, no
 	return func(ctx context.Context, tx pgx.Tx) (storedAnswer, error) {
 		before, err := ReadStoredCommitPulls(ctx, tx, key.repo, key.sha, now)
 		if err != nil {
-			return storedAnswer{}, err
+			return answerNone, err
 		}
 		if _, err := tx.Exec(ctx, `
 			insert into commit_pull_reads (repo, sha, not_before, answered) values (lower($1), $2, $3, true)
 			on conflict (repo, sha) do update set not_before = excluded.not_before, answered = true
 		`, key.repo, key.sha, notBefore); err != nil {
-			return storedAnswer{}, fmt.Errorf("record the read of the pull requests of %s@%s: %w", key.repo, key.sha, err)
+			return answerNone, fmt.Errorf("record the read of the pull requests of %s@%s: %w", key.repo, key.sha, err)
 		}
-		return storedAnswer{stands: true, changed: atHead || before == AnswerMissing}, nil
+		return standingAnswer(atHead || before == AnswerMissing), nil
 	}, nil
 }
 
 // readOwedDefaultBranch reads the owed repository's default branch. The settlement stores it
 // readable, or, on a refusal, stores the repository unreadable with the branch it held before (""
-// where none). Either answer stands once stored. It changed where no row was stored, where the
+// where none). Either answer stands once stored: answerChanged where no row was stored, where the
 // readability stored before is another, or where a readable answer names another branch than the
-// one stored before.
+// one stored before; answerSame otherwise.
 func (r *Reconcile) readOwedDefaultBranch(ctx context.Context, key owedReadKey, now time.Time) (owedAnswer, error) {
 	branch, err := repositoryDefaultBranch(ctx, r.github, key.repo)
 	if err != nil && !cannotSeeRepository(err) {
@@ -506,7 +560,7 @@ func (r *Reconcile) readOwedDefaultBranch(ctx context.Context, key owedReadKey, 
 	return func(ctx context.Context, tx pgx.Tx) (storedAnswer, error) {
 		before, err := ReadStoredDefaultBranch(ctx, tx, key.repo, now)
 		if err != nil {
-			return storedAnswer{}, err
+			return answerNone, err
 		}
 		if _, err := tx.Exec(ctx, `
 			insert into repository_default_branches (repo, branch, readable, read_at) values (lower($1), $2, $3, $4)
@@ -515,26 +569,35 @@ func (r *Reconcile) readOwedDefaultBranch(ctx context.Context, key owedReadKey, 
 				readable = excluded.readable, read_at = excluded.read_at
 		`, key.repo, branch, readable, now); err != nil {
 			if readable {
-				return storedAnswer{}, fmt.Errorf("record the default branch of %s: %w", key.repo, err)
+				return answerNone, fmt.Errorf("record the default branch of %s: %w", key.repo, err)
 			}
-			return storedAnswer{}, fmt.Errorf("record that the App cannot read %s: %w", key.repo, err)
+			return answerNone, fmt.Errorf("record that the App cannot read %s: %w", key.repo, err)
 		}
-		return storedAnswer{stands: true, changed: before.Freshness == AnswerMissing || before.Readable != readable || readable && before.Branch != branch}, nil
+		return standingAnswer(before.Freshness == AnswerMissing || before.Readable != readable || readable && before.Branch != branch), nil
 	}, nil
+}
+
+// compareRefused is whether err, a compare read's failure, is a refusal an owed read takes as its
+// answer: the App cannot see the repository (cannotSeeRepository), or GitHub cannot compare the
+// pair, which it answers with a 404 or a 422 `No commit found` (githubapp.ErrCompareNotFound, the
+// tag githubapp.Client.CommitOnBranch puts on both, as pairFailure reads it).
+func compareRefused(err error) bool {
+	return cannotSeeRepository(err) || errors.Is(err, githubapp.ErrCompareNotFound)
 }
 
 // readOwedCommitOnBranch asks GitHub whether the owed branch carries the owed commit. The
 // settlement stores the answer in branch_commits (writeBranchCommit), which keeps a stored yes for
-// good, and drops the branch's refusal, as a compare read GitHub answered drops it; a refusal is
-// stored as the branch's refusal instead (storeBranchRefusal). The answer GitHub gave stands once
-// stored. It changed where no answer was stored for the commit, where the answer branch_commits
-// holds once written is another than the one it held before, or where a refusal was dropped. So a
-// no GitHub answers after a merge stored its yes (UpsertPullRequestHead) leaves the yes, and
-// changes nothing.
+// good, and drops the branch's refusal, as a compare read GitHub answered drops it; a refusal
+// (compareRefused: the App cannot see the repository, or GitHub answers the pair with a 404 or a 422
+// `No commit found`) is stored as the branch's refusal instead (storeBranchRefusal). The answer
+// GitHub gave stands once stored: answerChanged where no answer was stored for the commit, where
+// the answer branch_commits holds once written is another than the one it held before, or where a
+// refusal was dropped; answerSame otherwise. So a no GitHub answers after a merge stored its yes
+// (UpsertPullRequestHead) leaves the yes, and is answerSame.
 func (r *Reconcile) readOwedCommitOnBranch(ctx context.Context, key owedReadKey, now time.Time) (owedAnswer, error) {
 	onBranch, err := askGitHubCommitOnBranch(ctx, r.github, key.repo, key.ref, key.sha)
 	if err != nil {
-		if !cannotSeeRepository(err) {
+		if !compareRefused(err) {
 			return nil, err
 		}
 		return func(ctx context.Context, tx pgx.Tx) (storedAnswer, error) {
@@ -544,56 +607,59 @@ func (r *Reconcile) readOwedCommitOnBranch(ctx context.Context, key owedReadKey,
 	return func(ctx context.Context, tx pgx.Tx) (storedAnswer, error) {
 		before, found, err := readBranchCommit(ctx, tx, key.repo, key.ref, key.sha)
 		if err != nil {
-			return storedAnswer{}, err
+			return answerNone, err
 		}
 		if err := writeBranchCommit(ctx, tx, key.repo, key.ref, key.sha, onBranch, now); err != nil {
-			return storedAnswer{}, err
+			return answerNone, err
 		}
 		after, _, err := readBranchCommit(ctx, tx, key.repo, key.ref, key.sha)
 		if err != nil {
-			return storedAnswer{}, err
+			return answerNone, err
 		}
 		dropped, err := tx.Exec(ctx, `delete from branch_compare_refusals where repo = lower($1) and branch = $2`, key.repo, key.ref)
 		if err != nil {
-			return storedAnswer{}, fmt.Errorf("drop the refusal of %s of %s: %w", key.ref, key.repo, err)
+			return answerNone, fmt.Errorf("drop the refusal of %s of %s: %w", key.ref, key.repo, err)
 		}
-		return storedAnswer{stands: true, changed: !found || before.OnBranch != after.OnBranch || dropped.RowsAffected() > 0}, nil
+		return standingAnswer(!found || before != after || dropped.RowsAffected() > 0), nil
 	}, nil
 }
 
 // storeBranchRefusal records in tx that GitHub refused a compare read of the owed branch: the
-// refusal stands once stored, and changed where it is new. The repository's stored default branch
-// is held by no refusal: a refused read of it stores nothing, and no answer stands.
+// refusal stands once stored, answerChanged where it is new and answerSame where it was stored
+// before. The repository's stored default branch is held by no refusal: a refused read of it
+// stores nothing, answerNone.
 func storeBranchRefusal(ctx context.Context, tx pgx.Tx, key owedReadKey, now time.Time) (storedAnswer, error) {
 	defaultBranch, err := ReadStoredDefaultBranch(ctx, tx, key.repo, now)
 	if err != nil {
-		return storedAnswer{}, err
+		return answerNone, err
 	}
 	if defaultBranch.Freshness != AnswerMissing && defaultBranch.Branch == key.ref {
-		return storedAnswer{}, nil
+		return answerNone, nil
 	}
 	var refused bool
 	if err := tx.QueryRow(ctx, `
 		select exists (select 1 from branch_compare_refusals where repo = lower($1) and branch = $2)
 	`, key.repo, key.ref).Scan(&refused); err != nil {
-		return storedAnswer{}, fmt.Errorf("read the refusal of %s of %s: %w", key.ref, key.repo, err)
+		return answerNone, fmt.Errorf("read the refusal of %s of %s: %w", key.ref, key.repo, err)
 	}
 	if _, err := tx.Exec(ctx, `
 		insert into branch_compare_refusals (repo, branch, refused_at) values (lower($1), $2, $3)
 		on conflict (repo, branch) do update set refused_at = excluded.refused_at
 	`, key.repo, key.ref, now); err != nil {
-		return storedAnswer{}, fmt.Errorf("record the refusal of %s of %s: %w", key.ref, key.repo, err)
+		return answerNone, fmt.Errorf("record the refusal of %s of %s: %w", key.ref, key.repo, err)
 	}
-	return storedAnswer{stands: true, changed: !refused}, nil
+	return standingAnswer(!refused), nil
 }
 
 // readOwedCommitHolds asks GitHub whether the owed commit's history holds the owed merge commit.
 // The settlement stores the answer for good (storeCommitHold): an answer stands once it ran, the
-// one it stored or the one a pair that held an answer keeps, and it changed where it was stored.
+// one it stored (answerChanged) or the one a pair that held an answer keeps (answerSame). A
+// refusal (compareRefused: the App cannot see the repository, or GitHub answers the pair with a 404
+// or a 422 `No commit found`) is a nil owedAnswer, which stores nothing.
 func (r *Reconcile) readOwedCommitHolds(ctx context.Context, key owedReadKey, now time.Time) (owedAnswer, error) {
 	holds, err := askGitHubCommitHolds(ctx, r.github, key.repo, key.sha, key.ref)
 	if err != nil {
-		if cannotSeeRepository(err) {
+		if compareRefused(err) {
 			return nil, nil
 		}
 		return nil, err
@@ -601,24 +667,25 @@ func (r *Reconcile) readOwedCommitHolds(ctx context.Context, key owedReadKey, no
 	return func(ctx context.Context, tx pgx.Tx) (storedAnswer, error) {
 		stored, err := storeCommitHold(ctx, tx, key.repo, key.sha, key.ref, holds, now)
 		if err != nil {
-			return storedAnswer{}, err
+			return answerNone, err
 		}
-		return storedAnswer{stands: true, changed: stored}, nil
+		return standingAnswer(stored), nil
 	}, nil
 }
 
 // readOwedMergedPullRequest reads the owed pull request and writes its head row
-// (Attributor.RefreshPullRequestHead), before the settlement and in the head writer's own
-// transaction, under the spelling of the repository its stored row has. The results read owes the
-// read only of a merged row that lacks its merge time or its merge commit (api's mergeCommitOf and
-// mergesOrdered), so the answer stands where the merged row the settlement reads holds both
-// (mergeStored); a row the refresh leaves without one of them stores no answer. That holds as well
-// on the pass after one whose refresh wrote them and whose settlement then failed, so the owing
-// issues, held as missing, are woken still. A row that holds both when the read begins, which
-// another writer completed since the owe (the pass's head refresh, which runs first, or a
+// (Attributor.refreshPullRequestHead, on the reconcile's clock), before the settlement and in the
+// head writer's own transaction, under the spelling of the repository its stored row has. The
+// results read owes the read only of a merged row that lacks its merge time or its merge commit
+// (api's mergeCommitOf and mergesOrdered), so an answer stands where the merged row the settlement
+// reads holds both (mergeStored); a row the refresh leaves without one of them is answerNone. That
+// holds as well on the pass after one whose refresh wrote them and whose settlement then failed, so
+// the owing issues, held as missing, are woken still. A row that holds both when the read begins,
+// which another writer completed since the owe (the pass's head refresh, which runs first, or a
 // pull_request event), already answers it: GitHub is not asked again, and the settlement wakes the
-// issues held as missing. The answer changed only where the row lacked one of them when the read
-// began. The settlement reads the row with a plain read, and takes none of the head writer's locks.
+// issues held as missing. The answer is answerChanged only where the row lacked one of them when
+// the read began, and answerSame where it held both. The settlement reads the row with a plain
+// read, and takes none of the head writer's locks.
 func (r *Reconcile) readOwedMergedPullRequest(ctx context.Context, key owedReadKey, now time.Time) (owedAnswer, error) {
 	stored, found, err := MergedPullRequestOf(ctx, r.pool, key.repo, key.number)
 	if err != nil {
@@ -630,7 +697,7 @@ func (r *Reconcile) readOwedMergedPullRequest(ctx context.Context, key owedReadK
 		if found {
 			repo = stored.Repo
 		}
-		if err := r.attributor.RefreshPullRequestHead(ctx, r.pool, r.github, r.events, repo, key.number, now); err != nil {
+		if _, err := r.attributor.refreshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, repo, key.number, now, false); err != nil {
 			if cannotSeeRepository(err) {
 				return nil, nil
 			}
@@ -640,10 +707,12 @@ func (r *Reconcile) readOwedMergedPullRequest(ctx context.Context, key owedReadK
 	return func(ctx context.Context, tx pgx.Tx) (storedAnswer, error) {
 		merged, found, err := MergedPullRequestOf(ctx, tx, key.repo, key.number)
 		if err != nil {
-			return storedAnswer{}, err
+			return answerNone, err
 		}
-		stands := mergeStored(merged, found)
-		return storedAnswer{stands: stands, changed: stands && !storedBefore}, nil
+		if !mergeStored(merged, found) {
+			return answerNone, nil
+		}
+		return standingAnswer(!storedBefore), nil
 	}, nil
 }
 
@@ -664,11 +733,12 @@ func mergeStored(merged MergedPullRequest, found bool) bool {
 // that row first could wait on the owner lock such a head write holds while the head write waits
 // on the row. Once answer has stored the answer, GitHubReadLandedEventType is appended to each of
 // those issues that still exists and that the answer wakes: an issue held as missing where an
-// answer stands, changed or not, and one held as stale where the answer changed (storedAnswer).
-// The row is deleted where its revision is still the one the pass listed. Where an owe moved it
-// since, the row stays for the next pass and holds each issue this transaction woke as stale, so
-// an equal answer then wakes none of them again, while an owe that lands later holds its issue as
-// missing again (OweComparisonReads). The events are published once the transaction commits.
+// answer stands (answerSame or answerChanged), and one held as stale where it changed
+// (answerChanged). The row is deleted where its revision is still the one the pass listed. Where
+// an owe moved it since, the row stays for the next pass and holds each issue this transaction
+// woke as stale, so an equal answer then wakes none of them again, while an owe that lands later
+// holds its issue as missing again (OweComparisonReads). The events are published once the
+// transaction commits.
 func (r *Reconcile) settleOwedRead(ctx context.Context, row owedReadRow, answer owedAnswer) error {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -700,35 +770,36 @@ func (r *Reconcile) settleOwedRead(ctx context.Context, row owedReadRow, answer 
 			return fmt.Errorf("lock the issues that owe the %s of %s: %w", row.key.kind, row.key.repo, err)
 		}
 	}
-	var stored storedAnswer
+	stored := answerNone
 	if answer != nil {
 		if stored, err = answer(ctx, tx); err != nil {
 			return err
 		}
 	}
-	switch {
-	case stored.changed:
+	switch stored {
+	case answerChanged:
 		// Every issue the row holds wakes, missing or stale.
-	case stored.stands:
+	case answerSame:
 		// The same answer stood before: only the issues that found none wake.
 		missing := make(map[string]bool, len(missingKeys))
 		for _, key := range missingKeys {
 			missing[key] = true
 		}
 		wakes = slices.DeleteFunc(wakes, func(wake model.Event) bool { return !missing[*wake.IssueKey] })
-	default:
+	case answerNone:
 		wakes = nil
 	}
-	if len(wakes) > 0 {
-		wakeKeys := make([]string, len(wakes))
-		for index, wake := range wakes {
-			wakeKeys[index] = *wake.IssueKey
-		}
-		existing, err := existingIssues(ctx, tx, wakeKeys)
+	woken := make([]string, len(wakes))
+	for index, wake := range wakes {
+		woken[index] = *wake.IssueKey
+	}
+	if len(woken) > 0 {
+		existing, err := existingIssues(ctx, tx, woken)
 		if err != nil {
 			return err
 		}
 		wakes = slices.DeleteFunc(wakes, func(wake model.Event) bool { return !existing[*wake.IssueKey] })
+		woken = slices.DeleteFunc(woken, func(key string) bool { return !existing[key] })
 	}
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
 		switch {
@@ -737,11 +808,7 @@ func (r *Reconcile) settleOwedRead(ctx context.Context, row owedReadRow, answer 
 				delete from comparison_reads_owed
 				where kind = $1 and repo = $2 and ref = $3 and sha = $4 and number = $5 and revision = $6
 			`, row.key.kind, row.key.repo, row.key.ref, row.key.sha, row.key.number, row.revision)
-		case len(wakes) > 0:
-			woken := make([]string, len(wakes))
-			for index, wake := range wakes {
-				woken[index] = *wake.IssueKey
-			}
+		case len(woken) > 0:
 			batch.Queue("hold the issues the owed read woke as stale", `
 				update comparison_reads_owed
 				set missing_issue_keys = array(

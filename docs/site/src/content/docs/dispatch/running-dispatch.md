@@ -508,8 +508,11 @@ period. `github` holds one entry for each loop, in this order:
   failed, every 2 minutes.
 - `architecture_import`: the import of every enabled architecture source, every 5 minutes.
 - `delivery_reconcile`: the read of the pull requests and workflow runs that the
-  [Delivery](/legion/dispatch/delivery/) page shows, and of the pull request heads that results
-  are compared with, every 5 minutes.
+  [Delivery](/legion/dispatch/delivery/) page shows, of the pull request heads that results are
+  compared with, and of the GitHub answers that a read of results owes because it found them
+  missing or out of date (the owed reads: a repository's default branch, a commit's place on a
+  branch, whether a commit holds a merge, a commit's pull requests and a merged pull request), at
+  most 100 owed reads a pass, every 5 minutes.
 - `ci_reconcile`: the read of each open pull request's checks, and of its head's commit statuses
   where the App's token for the repository holds Commit statuses, every 5 minutes.
 
@@ -544,8 +547,9 @@ An attempt is one pass of a loop, on the server that holds the loop's lease. It 
 the pass ends, in place of the attempt before it. A pass records nothing when it sent GitHub
 nothing and met no failure: for example, the sweep before NATS connects, a CI reconcile with no
 repository to read, an architecture import with no enabled source, or a delivery reconcile with no
-delivery settings and no pull request to read again. A pass that the server's shutdown cut short
-records nothing either. The same reads made by a route or a command record nothing.
+delivery settings, no pull request to read again and no owed read. A pass that the server's
+shutdown cut short records nothing either. The same reads made by a route or a command record
+nothing.
 
 An attempt is `failed` when it meets a failure of one of two kinds. The first kind is an answer
 that the GitHub client counts on every request a pass sends:
@@ -571,11 +575,12 @@ The second kind is a part of its read that a loop gives up:
   not installed on the source's repository, a missing Contents permission, and a branch that
   GitHub does not have.
 - The delivery reconcile: the App's permission check of the deploy repository fails; a step that
-  reads GitHub fails (merged pull requests, partial pull requests, pull request heads, the deploy
-  and PR-checks workflow runs, or the attribution inputs of stored pull requests); or the pass
-  gives up one row of such a step: a pull request head it cannot read again, a head it attributes
-  without its commit messages, a partial pull request it cannot complete, or a stored pull request
-  whose attribution inputs it cannot read.
+  reads GitHub fails (merged pull requests, partial pull requests, pull request heads, the owed
+  reads, the deploy and PR-checks workflow runs, or the attribution inputs of stored pull
+  requests), as the owed reads do when a rate limit ends them; or the pass gives up one row of
+  such a step: a pull request head it cannot read again, a head it attributes without its commit
+  messages, a partial pull request it cannot complete, a stored pull request whose attribution
+  inputs it cannot read, or an owed read that fails other than with one of the answers below.
 
 At those points a failure counts whatever caused it, a database error inside the step included,
 because that error also ends that part of the read. The cause is the loop's own error, which
@@ -589,6 +594,14 @@ These answers are not failures. The loop takes each one as data and goes on, so 
   longer installed on (the delivery reconcile marks it as one it cannot fetch);
 - a pull request head that GitHub no longer has, or of a repository the App cannot read (the
   reconcile marks it as read);
+- an owed read of a repository the App cannot read (the delivery reconcile stores the repository
+  as unreadable for a read of its default branch, stores the branch's refusal for a read of a
+  commit's place on a branch other than the repository's default branch, and drops any other
+  read);
+- an owed read of a compare that GitHub refuses with `404 Not Found` or answers with `422` and
+  the message `No commit found` (the delivery reconcile stores the branch's refusal for a read of
+  a commit's place on a branch other than the repository's default branch, and drops any other
+  read);
 - a directory of an architecture source that GitHub answers `404 Not Found` for at the commit
   (the import reads it as an empty model);
 - a repository that only an issue names, which the App is not installed on (the CI reconcile

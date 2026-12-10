@@ -1823,12 +1823,12 @@ func TestAMergeRecordsItsMergeCommitOnItsBaseBranch(t *testing.T) {
 	if err := UpsertPullRequestHead(ctx, pool, nil, merged); err != nil {
 		t.Fatalf("store the head of a merged pull request: %v", err)
 	}
-	stored, found, err := readBranchCommit(ctx, pool, merged.Repo, base, mergeCommit)
+	onBranch, found, err := readBranchCommit(ctx, pool, merged.Repo, base, mergeCommit)
 	if err != nil {
 		t.Fatalf("read whether the merge commit is on %s: %v", base, err)
 	}
-	if !found || !stored.OnBranch {
-		t.Fatalf("the merge commit on %s = %v, stored %v; want true, true", base, stored.OnBranch, found)
+	if !found || !onBranch {
+		t.Fatalf("the merge commit on %s = %v, stored %v; want true, true", base, onBranch, found)
 	}
 
 	// GitHub answers a merge commit for an open pull request too — the test merge it keeps for
