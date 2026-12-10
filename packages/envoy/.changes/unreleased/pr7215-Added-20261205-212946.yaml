@@ -7,8 +7,9 @@ body: |-
   allocates nothing and sends no statement. `testdbcost` writes one JSON line for each create,
   drop, rename, migration and seed that a test helper makes, and for each reading of a Postgres
   server that a test starts itself, into a file of the test binary's own. It writes only where
-  `DATABASE_COST_DIR` or `RUNNER_TEMP` is set: with neither set it writes no file and sets no
-  observer. A line holds no URL, password or error text. Its command `pg-counters`
+  `DATABASE_COST_DIR` names a directory, which CI's bazel-test action sets beside `go-cpu-exec`
+  and `go-cpu-exec.py` sets from `RUNNER_TEMP` for each binary it runs: without it, it writes no
+  file and sets no observer. A line holds no URL, password or error text. Its command `pg-counters`
   (`testdbcost/pgcounters`) prints each named server's checkpoint counters and WAL insertion
   position. CI reads them around each test binary and around each job's test steps. The reader
   reports the whole server's WAL during each binary's window beside its overlap count, and each

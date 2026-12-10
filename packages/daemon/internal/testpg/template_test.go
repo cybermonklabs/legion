@@ -56,8 +56,7 @@ func TestTheCopyPolicyReachesThePool(t *testing.T) {
 				}
 				child := exec.CommandContext(testwait.Context(t), os.Args[0],
 					"-test.run=^"+regexp.QuoteMeta(name)+"$", "-test.count=1", "-test.timeout=0")
-				child.Env = append(os.Environ(), copyPolicyChildVariable+"="+row.name,
-					"DATABASE_COST_DIR="+dir, "RUNNER_TEMP=")
+				child.Env = append(os.Environ(), copyPolicyChildVariable+"="+row.name, "DATABASE_COST_DIR="+dir)
 				if output, err := child.CombinedOutput(); err != nil {
 					t.Fatalf("the %s policy copy failed: %v\n%s", row.name, err, output)
 				}
@@ -79,7 +78,7 @@ func TestTheCopyPolicyReachesThePool(t *testing.T) {
 	default:
 		t.Fatalf("unknown policy copy mode %q", mode)
 	}
-	if (os.Getenv("DATABASE_COST_DIR") != "") != recording || os.Getenv("RUNNER_TEMP") != "" {
+	if (os.Getenv("DATABASE_COST_DIR") != "") != recording {
 		t.Fatalf("the %s policy copy does not have its mode's recorder markers", mode)
 	}
 

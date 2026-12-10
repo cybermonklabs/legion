@@ -158,7 +158,7 @@ exit "$2"
 EOF
 }
 
-echo "case M4d: no argument pg-counters is given holds a URL, a DSN or a password, and its environment holds no DATABASE_COST_DIR or RUNNER_TEMP"
+echo "case M4d: no argument pg-counters is given holds a URL, a DSN or a password, and its environment holds no DATABASE_COST_DIR"
 d="$work/m4d"
 standin "$d/bin" read
 m4_binary "$d/x.test"
@@ -170,7 +170,7 @@ check "the wrapper exits 0, and pg-counters ran twice" "$(is "$status:$(called "
 check "each time its arguments were the five variables' names and nothing else" "$(called "$d/bin" 'all(c["argv"] == a for c in calls)' DISPATCH_TEST_DATABASE_URL BROKER_TEST_DATABASE_URL LEGION_TEST_PG_DSN DISPATCH_BENCH_DATABASE_URL DISPATCH_PG_STAT_DATABASE_URL)"
 check "none of which holds ://, an @ or the password" "$(called "$d/bin" 'len(calls) == 2 and not any("://" in x or "@" in x or a[0] in x for c in calls for x in c["argv"])' "$m4_password")"
 check "while each variable was set in its environment, for it to read" "$(called "$d/bin" 'len(calls) == 2 and all(all(c["set"]) for c in calls)')"
-check "which held neither DATABASE_COST_DIR nor RUNNER_TEMP, so a pg-counters that links testdbcost writes no span file" "$(called "$d/bin" 'len(calls) == 2 and not any(n in c["environ"] for c in calls for n in ("DATABASE_COST_DIR", "RUNNER_TEMP"))')"
+check "which held no DATABASE_COST_DIR, so a pg-counters that links testdbcost writes no span file" "$(called "$d/bin" 'len(calls) == 2 and not any("DATABASE_COST_DIR" in c["environ"] for c in calls)')"
 check "the row, under RUNNER_TEMP, holds both servers' readings and no ://, @ or password" "$(row "$d/runner/go-test-events/cpu" 'len(r["postgres"]) == 2 and not any(s in json.dumps(r) for s in ("://", "@", a[0]))' "$m4_password")"
 
 echo "case M4i: pg-service-readings.py prints each server it read by its first variable and instance id and no credential"

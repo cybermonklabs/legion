@@ -193,8 +193,9 @@ Every test helper that creates, drops, renames, migrates or seeds a Postgres dat
 It is a public package of the Envoy module, so the daemon module's tests import it as they import `testpool`.
 It imports the standard library, `packages/envoy/migrationtime` and pgx's `pgconn`.
 The typed `*pgconn.PgError` supplies a statement's SQLSTATE and the server's source location.
-The record is opt-in: a span records only where `DATABASE_COST_DIR` names a directory, or else where `RUNNER_TEMP` is set, under `$RUNNER_TEMP/go-test-events/database-cost`.
-With neither set, `testdbcost.Start` returns a nil span, its `End` does nothing, and no file is written.
+The record is opt-in: a span records only where `DATABASE_COST_DIR` names a directory.
+In CI the `.github/actions/bazel-test` action sets it beside `go-cpu-exec`, and `.github/scripts/go-cpu-exec.py` sets it to `$RUNNER_TEMP/go-test-events/database-cost` for each binary it runs whose environment names none.
+Without it, `testdbcost.Start` returns a nil span, its `End` does nothing, and no file is written.
 A span sends no statement to any server.
 Use constant helper labels and generated database names in spans, never a URL, DSN, host, password or error text.
 A key, an attribute's name or a text value that holds `://` or `@` is written as `refused`.
@@ -209,7 +210,8 @@ Their `Database` and `Execer` interfaces expose no database name, so these spans
 `SeedOneTree` calls it after the `legiontest.Write` span ends, so the two spans do not overlap.
 
 The seed spans in `deliverytest.Seed`, `openSmallCoverageCorpus`, `legionfacts.seedExec`, `legiontest.Write`, `legiontest.joinTrees`, `legiontest.WriteOneTreeCases` and `textversionstest`'s `SeedProject`, `SeedIssue`, `WriteIssue` and `WriteProductionShape` copy pool configuration for their `db` attribute only after `testdbcost.Start` returns a non-nil span.
-The same guard applies to `migrateThrough` in the daemon's and Dispatch's store tests and to `storetest.migrateWithThisTree`.
+The same guard applies to `migrateThrough` in the daemon's and Dispatch's store tests.
+`storetest.migrateWithThisTree` reads its build's name from the URL it is given, with the standard library alone, behind the same guard.
 The updated direct `testdbcost.Migration` callers read a database name from a pool's or connection's configuration only where `testdbcost.Recording()` is true.
 Otherwise they pass an empty name.
 `buildPrioritiesReadCorpus` reads its one database name the same way and gives it to both its migrate and seed spans.
@@ -223,7 +225,7 @@ The span's line also holds `attrs.statement`: `ran` where a statement ran and `n
 No entry's field is copied into a scalar attribute of the span.
 An entry whose statement never returned, through a panic or a `runtime.Goexit`, holds its start and no outcome, which reads as unknown, never as `not run`.
 
-`testdbcost.Recording()` is true only where one of the two variables names a directory.
+`testdbcost.Recording()` is true only where `DATABASE_COST_DIR` names a directory.
 Work done only for the record runs only where it is true: each module's `testdb.ServerReading` and the launcher rig's readings connect to a server only then, so with the recorder off a reading sends no statement and takes no connection.
 
 Dispatch's server-template build in `storetest/server_template.go` keeps one create span from before the create until the build is closed to connections, with `migrateWithThisTree`'s migrate span inside it.

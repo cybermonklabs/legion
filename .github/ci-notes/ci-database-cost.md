@@ -22,6 +22,7 @@ A partial capture is not advertised as a timeline.
 After a successful capture finishes, the Bazel row also records `capture_end`, the raw wall clock rounded up to a microsecond.
 It is null for no capture or a failed capture, and native rows gain no field.
 The testdbcost spans stay in `database-cost/<id>-<pid>.jsonl`, and counter before/after readings stay in the row's `postgres`.
+testdbcost records a span only where `DATABASE_COST_DIR` names a directory, and the action sets it to that `database-cost/` directory beside `go-cpu-exec`.
 The action makes `cpu/`, `live/` and `database-cost/` sandbox-writable and passes the read-only counter helper as `GO_CPU_PG_COUNTERS=$RUNNER_TEMP/pg-counters`.
 It passes `GITHUB_WORKSPACE` for nearest-`go.mod` import resolution, including nested modules, and `GO_CPU_UNIT` and `GO_CPU_LEG` for invocation identity.
 "Upload the go test events" carries the whole `go-test-events/` directory, including these files and `pg-service/before.json` and `pg-service/after.json`.
@@ -55,6 +56,7 @@ go applies a GOFLAGS entry only to a command that takes the flag: `go test` and 
 So that one line reaches every go test of a native job, including those the skip counter runs (`packages/envoy/scripts/database-skips.sh`), without changing their go test lines.
 The native path runs the binary unchanged, writes one JSON row for it into `$RUNNER_TEMP/go-test-events/cpu/`, then exits as the binary did.
 It gains no `live` or Bazel identity fields; its timed events still come from native `go test` or `label-texts.sh`'s converter.
+Where the binary's environment names no `DATABASE_COST_DIR`, the wrapper sets it to `$RUNNER_TEMP/go-test-events/database-cost` for that binary, so its spans go to `database-cost/` beside the rows, as a Bazel run's do.
 With neither `GO_CPU_DIR` nor `RUNNER_TEMP`, recording is off and the wrapper execs directly.
 The Bazel non-Go bypass, the tested program's arguments and semantic environment values, unrelated inherited descriptors, child ownership, signal forwarding and exit or signal status are unchanged.
 Its header says what it passes on and what a row holds.

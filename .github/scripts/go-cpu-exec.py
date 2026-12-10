@@ -21,7 +21,11 @@ and the wrapper's pid, so two wrappers never share one; the row names the binary
 own pid too, `pid`. A test binary (a basename ending `.test`) is given GO_CPU_PARENT=<id> in its
 environment, so a wrapper a test runs below it (a test that runs `go test` or `go run` itself)
 names this row as its parent, and the span file packages/envoy/testdbcost writes for it is
-<GO_CPU_PARENT>-<pid>.jsonl.
+<GO_CPU_PARENT>-<pid>.jsonl. testdbcost records only where DATABASE_COST_DIR names a directory, so
+each binary the wrapper records, whose environment names RUNNER_TEMP and no DATABASE_COST_DIR or
+an empty one, is given DATABASE_COST_DIR=$RUNNER_TEMP/go-test-events/database-cost, where its
+spans go beside the rows. A binary the wrapper execs without a record is given neither
+GO_CPU_PARENT nor DATABASE_COST_DIR.
 
 A test binary whose environment sets one or more of DISPATCH_TEST_DATABASE_URL,
 BROKER_TEST_DATABASE_URL, LEGION_TEST_PG_DSN, DISPATCH_BENCH_DATABASE_URL and
@@ -31,8 +35,8 @@ and runs none) gets the checkpoint counters of each server they name: the wrappe
 `pg-counters <VAR>...` (packages/envoy/testdbcost/pgcounters), the names of the variables set and
 never their values, once before it starts the binary and, when that run read a server, once after
 it reaps it. pg-counters is GO_CPU_PG_COUNTERS, else $RUNNER_TEMP/pg-counters, the first that is
-an executable file. It runs with the binary's environment less DATABASE_COST_DIR and RUNNER_TEMP,
-with which testdbcost, which it links, would write a span file of its own, its stderr dropped,
+an executable file. It runs with the binary's environment less DATABASE_COST_DIR, with which
+testdbcost, which it links, would write a span file of its own, its stderr dropped,
 and within 10 s: its own bound of 5 s for each server, and room for its start. A test binary that
 runs tests with none configured records `postgres: []`. A non-test binary or a run that only
 lists tests gets no reading and no `postgres` key.
@@ -127,9 +131,9 @@ PG_VARS = (
 # once, and room for its start on a loaded runner.
 PG_COUNTERS_BOUND_S = 10
 
-# What pg-counters' environment leaves out of the binary's: with either set, testdbcost, which it
+# What pg-counters' environment leaves out of the binary's: with it set, testdbcost, which it
 # links, writes a span file of its own beside the binary's.
-NOT_FOR_PG_COUNTERS = (b"DATABASE_COST_DIR", b"RUNNER_TEMP")
+NOT_FOR_PG_COUNTERS = (b"DATABASE_COST_DIR",)
 
 # The fields of a pg-counters line that are not the reading a row keeps as before and after.
 LINE_ONLY = ("var", "vars", "server", "read_s")
@@ -603,6 +607,11 @@ def run_and_record(argv: list[str], directory: str, cwd: str, binary: str, bazel
     go_pid = os.getppid()
     parent = os.environ.get("GO_CPU_PARENT") or None
     environment = exec_environment()
+    # testdbcost records only where DATABASE_COST_DIR names a directory: a binary on a runner whose
+    # environment names none records its spans beside the rows, as the bazel-test action's do.
+    runner_temp = environment.get(b"RUNNER_TEMP")
+    if runner_temp and not environment.get(b"DATABASE_COST_DIR"):
+        environment[b"DATABASE_COST_DIR"] = os.path.join(runner_temp, b"go-test-events", b"database-cost")
     try:
         prctl = ctypes.CDLL(None, use_errno=True).prctl
     except (OSError, AttributeError):

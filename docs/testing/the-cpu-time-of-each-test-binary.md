@@ -12,6 +12,7 @@ A non-Go Bazel executable bypasses recording, and without either `GO_CPU_DIR` or
 The job keeps the rows in its artifact `go-test-events-<job id>`, in `cpu/<id>.json`.
 Each Bazel Go binary's live events are `live/<id>.jsonl` beside `cpu/`.
 The same `<id>` is its `GO_CPU_PARENT`, and its spans are `database-cost/<id>-<pid>.jsonl`.
+A binary records spans only where `DATABASE_COST_DIR` names a directory (`packages/envoy/testdbcost`): the action sets it beside `go-cpu-exec`, and the wrapper sets it to `$RUNNER_TEMP/go-test-events/database-cost` for each binary it runs whose environment names none.
 The action makes `cpu/`, `live/` and `database-cost/` sandbox-writable and gives the wrapper the job's `GO_CPU_PG_COUNTERS=$RUNNER_TEMP/pg-counters`, its workspace path and its unit and leg.
 The counter helper is read-only test input; its before/after readings remain inside the CPU row.
 Job service readings remain `pg-service/before.json` and `pg-service/after.json`.

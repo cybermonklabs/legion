@@ -14,13 +14,14 @@
 //	err := span.Statement(func() error { return create(ctx, name) })
 //	span.End(err)
 //
-// The lines go to the directory DATABASE_COST_DIR names, else to go-test-events/database-cost
-// under RUNNER_TEMP, else nowhere: with neither set, Start returns a nil span, End does nothing,
-// and the package writes no file. It reads the two variables at each Start, ServerReading and
-// reported migration, so a test's t.Setenv moves its lines, and Divert moves them while a test runs
-// and copies them back into the record at its end. Each binary's lines go to
-// <dir>/<exec row>-<pid>.jsonl, where the exec row is GO_CPU_PARENT, the id of the wrapper's row
-// that go-cpu-exec.py gives a test binary, or "none".
+// The lines go to the directory DATABASE_COST_DIR names, else nowhere: without it, Start returns a
+// nil span, End does nothing, and the package writes no file. In CI the bazel-test action sets it
+// beside go-cpu-exec, and .github/scripts/go-cpu-exec.py sets it, to go-test-events/database-cost
+// under RUNNER_TEMP, for each binary it runs whose environment names none. The package reads the
+// variable at each Start, ServerReading and reported migration, so a test's t.Setenv moves its
+// lines, and Divert moves them while a test runs and copies them back into the record at its end.
+// Each binary's lines go to <dir>/<exec row>-<pid>.jsonl, where the exec row is GO_CPU_PARENT, the
+// id of the wrapper's row that go-cpu-exec.py gives a test binary, or "none".
 // Each line is appended with one write(2) of the whole line, so lines that processes append to one
 // file beside each other stay whole.
 //
@@ -244,22 +245,16 @@ func Divert(t testing.TB) (dir string) {
 	return dir
 }
 
-// directory is where the lines go: DATABASE_COST_DIR, else go-test-events/database-cost under
-// RUNNER_TEMP, else "", which records nothing.
+// directory is where the lines go: the directory DATABASE_COST_DIR names, or "", which records
+// nothing.
 func directory() string {
-	if dir := os.Getenv("DATABASE_COST_DIR"); dir != "" {
-		return dir
-	}
-	if runnerTemp := os.Getenv("RUNNER_TEMP"); runnerTemp != "" {
-		return filepath.Join(runnerTemp, "go-test-events", "database-cost")
-	}
-	return ""
+	return os.Getenv("DATABASE_COST_DIR")
 }
 
-// Recording is whether this process's lines go anywhere now: whether DATABASE_COST_DIR or
-// RUNNER_TEMP names a directory (directory). It reads the two variables at each call, as Start
-// does, so a test's t.Setenv turns it on and off. Work done only for the record, a reading of a
-// server's counters, runs only where it is true.
+// Recording is whether this process's lines go anywhere now: whether DATABASE_COST_DIR names a
+// directory (directory). It reads the variable at each call, as Start does, so a test's t.Setenv
+// turns it on and off. Work done only for the record, a reading of a server's counters, runs only
+// where it is true.
 func Recording() bool { return directory() != "" }
 
 // execRow is the id of the go-cpu-exec.py row of the binary's execution, or "none" outside it.

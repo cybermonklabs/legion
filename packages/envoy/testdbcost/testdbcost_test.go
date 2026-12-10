@@ -22,8 +22,8 @@ func row(wrapper int) string {
 
 // recordIn has this test's spans go to a directory of its own, with GO_CPU_PARENT naming a row of
 // a wrapper that is this binary's parent, as go-cpu-exec.py runs it, and returns the directory and
-// the file this process's lines go to. RUNNER_TEMP names another directory, which
-// DATABASE_COST_DIR wins over.
+// the file this process's lines go to. RUNNER_TEMP names another directory, which testdbcost does
+// not read.
 func recordIn(t *testing.T) (dir, file string) {
 	t.Helper()
 	dir = t.TempDir()
@@ -88,6 +88,30 @@ func TestASpanIsOneWholeLineWithEveryField(t *testing.T) {
 
 	if data, _ := os.ReadFile(file); strings.Contains(string(data), "server closed") {
 		t.Errorf("the file holds an error's text:\n%s", data)
+	}
+}
+
+// RUNNER_TEMP alone turns no recording on: with DATABASE_COST_DIR empty, Recording is false, Start
+// returns a nil span, and its End writes nothing under RUNNER_TEMP.
+func TestRunnerTempAloneRecordsNothing(t *testing.T) {
+	// Not parallel: t.Setenv.
+	runnerTemp := t.TempDir()
+	t.Setenv("RUNNER_TEMP", runnerTemp)
+	t.Setenv("DATABASE_COST_DIR", "")
+	if Recording() {
+		t.Error("Recording() is true with RUNNER_TEMP set and DATABASE_COST_DIR empty")
+	}
+	span := Start(t, "create", "storetest.Open", DB("dispatch_test_0f3a"))
+	if span != nil {
+		t.Error("Start returned a span with RUNNER_TEMP set and DATABASE_COST_DIR empty")
+	}
+	span.End(nil)
+	entries, err := os.ReadDir(runnerTemp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		t.Errorf("RUNNER_TEMP holds %s after a span ended", entry.Name())
 	}
 }
 
