@@ -277,9 +277,7 @@ func exportBacklogDelivery(t *testing.T, x *exportRun) {
 	// No held/steered source transaction is excluded from this timed run.
 	r.assertPremise("25000-and-ordinary", start, nil, "fill", "run", "discovery", "sampler")
 	for slot := range 2 {
-		seen := burstResult.seenIn(slot, burst.ActiveWanted)
-		observed := burstResult.observed(slot)
-		observed["broker"], observed["active_wanted"], observed["active_seen"] = slot, burst.ActiveWanted, seen
+		seen, observed := burstResult.judgedIn(slot, burst.ActiveWanted)
 		x.judge("two-minute-delivery", "observed-work-burst-"+strconv.Itoa(slot), seen, "100-ms samples show the bound's pages and the export fill active together in each broker, capped at the work pool's four", observed)
 	}
 	r.judgePageBound("25000-and-ordinary", pages, refs, burstResult, start, end)
@@ -325,8 +323,11 @@ func exportActive(conns []pgrelay.Connection, probes []backendProbe, samples []b
 	counted := map[int][]exportWorkBackend{}
 	for _, s := range samples {
 		p, in := window[s.Probe]
+		if !in || s.State != "active" {
+			continue
+		}
 		class := backendWorkClass(s.Query)
-		if in && s.State == "active" && class != "other" && relayBackendDuring(conns, s.PID, p) {
+		if class != "other" && relayBackendDuring(conns, s.PID, p) {
 			counted[s.Probe] = append(counted[s.Probe], exportWorkBackend{PID: s.PID, Class: class})
 		}
 	}

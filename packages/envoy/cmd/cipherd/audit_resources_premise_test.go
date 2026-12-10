@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -148,6 +149,17 @@ func (m *backendMonitor) Probes() []backendProbe {
 	defer m.mu.Unlock()
 	return append([]backendProbe(nil), m.probes...)
 }
+
+// Since copies the probes and samples sent at or after t under one lock. Both histories are
+// appended in send order, and each sample's At is its probe's Sent.
+func (m *backendMonitor) Since(t time.Time) ([]backendProbe, []backendSample) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	probe := sort.Search(len(m.probes), func(i int) bool { return !m.probes[i].Sent.Before(t) })
+	sample := sort.Search(len(m.samples), func(i int) bool { return !m.samples[i].At.Before(t) })
+	return append([]backendProbe(nil), m.probes[probe:]...), append([]backendSample(nil), m.samples[sample:]...)
+}
+
 func (m *backendMonitor) Err() error { m.mu.Lock(); defer m.mu.Unlock(); return m.err }
 func sourceSQL(sql string) string    { return strings.ToLower(strings.Join(strings.Fields(sql), " ")) }
 

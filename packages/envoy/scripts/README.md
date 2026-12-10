@@ -312,7 +312,7 @@ The in-flight probe's and burst's pages stay inside an account's burst of 20.
 Each ordinary burst offers three real pages and requires `min(effective bound + 1, 4)` active work backends per broker: two at bound 1.
 The independent 100-ms backend monitor must show them in one probe sent since the burst began, counted by probe and not by time.
 It counts a backend by the class of its own sampled query (a page read, a fill FETCH or a run FETCH), and only when a relay connection of that broker was open during the probe.
-The burst's held work is let go only after the monitor has shown every broker so, within the same three-minute bound as readiness.
+The burst's held work is let go once the monitor has shown every broker so, or when the three-minute bound it shares with readiness ends.
 A broker it never showed so fails, with the window, readiness, release and probe evidence: the PIDs and classes of the probe's backends, and no query text.
 The separate tagged reader-resource burst also offers three real pages and requires four active work backends at bound 3.
 Before the timed case starts, readiness waits for a full building-gauge sample from every broker whose scrape started after the paced readers started; probe samples and pre-run scrapes answered late cannot satisfy it.

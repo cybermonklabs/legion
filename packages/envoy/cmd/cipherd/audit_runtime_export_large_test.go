@@ -183,9 +183,7 @@ func exportLargeJudged(t *testing.T, x *exportRun) {
 	// runs for the per-row fill; no ordinary row is claimed here.
 	exportBatchOperations(t, x, r, "new-writer-produced-judged", 0, published.Identity.AuditID, burst.Fixture.Identity.AuditID)
 	for slot := range 2 {
-		seen := burstResult.seenIn(slot, burst.ActiveWanted)
-		burstObserved := burstResult.observed(slot)
-		burstObserved["broker"], burstObserved["active_wanted"], burstObserved["active_seen"] = slot, burst.ActiveWanted, seen
+		seen, burstObserved := burstResult.judgedIn(slot, burst.ActiveWanted)
 		x.judge("large-two-minute-delivery", "admitted-work-burst-"+strconv.Itoa(slot), seen, "each broker shows the bound's pages and the export fill active together in its 100-ms samples, capped at the work pool's four", burstObserved)
 	}
 	for slot := range 2 {

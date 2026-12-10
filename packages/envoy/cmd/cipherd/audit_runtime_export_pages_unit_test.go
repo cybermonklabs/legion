@@ -251,12 +251,12 @@ func TestTheAuditBurstIsReadyOnlyOnceEveryRelayArms(t *testing.T) {
 			var unrelated []int32
 			for slot := range brokers {
 				for range 2 {
-					unrelated = append(unrelated, fetch(slot, "audit_projection_run_v1"))
+					unrelated = append(unrelated, fetch(slot, auditRunCursor))
 				}
 			}
 			testwait.Eventually(t, "two unrelated active run FETCHes per relay", func() bool {
 				var active int
-				if err := db.QueryRow(ctx, "select count(*) from pg_stat_activity where pid=any($1) and state='active' and query like 'fetch %audit_projection_run_v1%'", unrelated).Scan(&active); err != nil {
+				if err := db.QueryRow(ctx, "select count(*) from pg_stat_activity where pid=any($1) and state='active' and query like 'fetch %"+auditRunCursor+"%'", unrelated).Scan(&active); err != nil {
 					t.Fatal(err)
 				}
 				return active == len(unrelated)
@@ -283,15 +283,15 @@ func TestTheAuditBurstIsReadyOnlyOnceEveryRelayArms(t *testing.T) {
 				if ready, err := burst.activeNow(); err != nil || ready {
 					t.Fatalf("readiness before relay %d launches = %v, %v; active %v", slot, ready, err, burst.Active)
 				}
-				fetch(slot, "audit_projection_v1")
+				fetch(slot, auditFillCursor)
 				for range burstPages {
 					if got := testwait.Receive(t, "burst read launched by the relay FETCH", launches); got != slot {
 						t.Fatalf("relay %d launched a read for slot %d", slot, got)
 					}
 				}
-				testwait.Eventually(t, "the complete relay launch group", func() bool {
-					return int(burst.launched.Load()) == (slot+1)*burstPages
-				})
+				if got := int(burst.launched.Load()); got != (slot+1)*burstPages {
+					t.Fatalf("the complete relay launch group has %d reads, want %d", got, (slot+1)*burstPages)
+				}
 				requireArmed(slot + 1)
 			}
 			if !burst.AwaitActive() {
@@ -342,7 +342,7 @@ func TestABurstHookCalledAfterReleaseLaunchesNoRead(t *testing.T) {
 	if launched, read := burst.launched.Load(), reads.Load(); launched != 0 || read != 0 {
 		t.Fatalf("a hook called after Release and StopLoad launched %d reads, and %d ran; want none", launched, read)
 	}
-	if steering.Hold != nil || steering.HoldAnswer != nil || steering.Fail != nil || steering.Rewrite != nil || steering.Lose != 0 {
+	if !steering.IsZero() {
 		t.Errorf("a hook called after Release and StopLoad steered %+v, want the zero Steering", steering)
 	}
 	if armed := burst.Armed(); armed[0] {
@@ -406,8 +406,8 @@ func TestStopLoadClosesTheReadinessConnectionOnlyAfterItsObserverReturns(t *test
 // The queries the monitor samples, cut as it cuts them (left(query,64)): a per-row fill's FETCH, a
 // run's FETCH, a grant-log page's read and the lag sampler's cursor read.
 var (
-	sampledFillSQL  = sampledQuery("fetch forward 16 from audit_projection_v1")
-	sampledRunSQL   = sampledQuery("fetch forward 64 from audit_projection_run_v1")
+	sampledFillSQL  = sampledQuery("fetch forward 16 from " + auditFillCursor)
+	sampledRunSQL   = sampledQuery("fetch forward 64 from " + auditRunCursor)
 	sampledPageSQL  = sampledQuery(pageReadSQL)
 	sampledOtherSQL = sampledQuery("select source_generation, phase, xact_id::text, last_id from audit_export_cursor")
 )
@@ -519,6 +519,33 @@ func TestTheBurstObservationWindowStartsAtItsStart(t *testing.T) {
 	}
 	if got := exportActive(conns, []backendProbe{before, atStart}, samples, since, 2); !got.Seen || got.Probe != atStart.Seq || !got.Sent.Equal(since) {
 		t.Errorf("a pair in a probe sent at the window's start = %+v, want probe %d seen", got, atStart.Seq)
+	}
+}
+
+// Since includes probes and samples sent at its boundary, excludes earlier ones, and returns
+// copies a caller can change without changing the monitor's history.
+func TestBackendMonitorSinceIncludesItsBoundaryAndReturnsCopies(t *testing.T) {
+	t.Parallel()
+	since := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	before, atStart, after := burstProbe(1, since.Add(-time.Millisecond)), burstProbe(2, since), burstProbe(3, since.Add(time.Millisecond))
+	monitor := &backendMonitor{
+		probes: []backendProbe{before, atStart, after},
+		samples: []backendSample{
+			burstSample(before, 11, "active", sampledPageSQL),
+			burstSample(atStart, 11, "active", sampledPageSQL), burstSample(atStart, 12, "active", sampledFillSQL),
+			burstSample(after, 11, "idle", sampledPageSQL),
+		},
+	}
+	probes, samples := monitor.Since(since)
+	if !slices.Equal(probes, []backendProbe{atStart, after}) {
+		t.Fatalf("probes since the boundary = %+v, want the boundary probe and the one after it", probes)
+	}
+	if !slices.Equal(samples, monitor.samples[1:]) {
+		t.Fatalf("samples since the boundary = %+v, want both boundary samples and the one after them", samples)
+	}
+	probes[0].Seq, samples[0].PID = 0, 0
+	if monitor.probes[1].Seq != atStart.Seq || monitor.samples[1].PID != 11 {
+		t.Fatal("changing the returned tails changed the monitor's history")
 	}
 }
 
