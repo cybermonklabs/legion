@@ -1167,9 +1167,9 @@ export const PROJECT_KEY_RULE =
 export const DISPATCH_PLANS_DEFAULT_COUNT = 20;
 
 /** The refusal of a `project` argument that is not a project key, for the tools that hold their
- *  key to the rule before it is sent: `dispatch_related`, `dispatch_project_update` and
- *  `dispatch_plans`, which send it in the request path, and `dispatch_search` past an empty one. A
- *  missing project is each schema's own refusal. */
+ *  key to the rule before it is sent: `dispatch_related`, `dispatch_delivery_rank`,
+ *  `dispatch_project_update` and `dispatch_plans`, which send it in the request path, and
+ *  `dispatch_search` past an empty one. A missing project is each schema's own refusal. */
 const projectKeyValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => {
     const { project } = value as { readonly project?: unknown };
@@ -3214,7 +3214,10 @@ export const dispatchToolSpecs = [
       "corpus holds still: content added, changed, or removed between two offsets can shift rows " +
       "across a page boundary, so one hit can come back twice and another never. " +
       `kind narrows the search to the kinds it names (${SEARCH_KINDS.join(", ")}), which are then ` +
-      "the only kinds ranked, counted and paged; with no kind named every kind is searched.",
+      "the only kinds ranked, counted and paged; with no kind named every kind is searched. " +
+      "Issues, asks and messages are also found by meaning; until comments and documents have " +
+      "vector indexes of their own, a live search finds them by keyword only, and a search at a " +
+      "past time (as_of) is unchanged.",
     arguments: (z) => ({
       query: z
         .string({
@@ -3264,8 +3267,9 @@ export const dispatchToolSpecs = [
       "each with its state, a link to the ask and its project, ranked by meaning alone " +
       "and claiming nothing about whether they answer your question. The GET form of that " +
       "route, which the dashboard's new-issue dialog calls, lists none of them. " +
-      "It searches by meaning and by the text's rarest words, and says how it searched; when " +
-      "meaning search cannot run it searches by keywords only and says why. When it could not " +
+      "It searches by meaning and by the text's rarest words, and says how it searched; until " +
+      "comments and documents have vector indexes of their own it finds them by their words only. " +
+      "When meaning search cannot run it searches by keywords only and says why. When it could not " +
       "search at all it says why and names the dispatch search to run instead. exclude_issues " +
       "leaves each named issue's own items out of the results, at most 50 of them, so a draft " +
       "under a parent can leave out that parent and its children without changing how rare the " +
@@ -3292,6 +3296,45 @@ export const dispatchToolSpecs = [
         .optional(),
     }),
     validation: projectKeyValidation,
+  },
+  {
+    name: "dispatch_delivery_rank",
+    example: {
+      project: "CORE",
+      body: { returned: ["CORE-1"], starting: ["CORE-2"], holding: [], waiting: ["CORE-2"] },
+    },
+    description:
+      "Read a project's delivery rank from one snapshot and print the complete answer as JSON. " +
+      "Send returned and starting as arrays of issue keys in body. holding and waiting are optional arrays. " +
+      "Dispatch checks the keys, duplicates, waiting membership and bounds. " +
+      "It answers a decision or unread with a reason, never a partial decision. " +
+      "This POST writes no row and appends no event. It needs no AskGate review or marker.",
+    arguments: (z) => ({
+      project: z.string().describe("Project key whose delivery rank to read, such as CORE."),
+      body: z
+        .object(
+          {
+            returned: z
+              .array(z.string())
+              .describe("Issue keys of work that returned, in line order."),
+            starting: z.array(z.string()).describe("Issue keys of new starts."),
+            holding: z
+              .array(z.string())
+              .optional()
+              .describe("Issue keys that already hold a slot."),
+            waiting: z
+              .array(z.string())
+              .optional()
+              .describe("Keys in returned or starting that wait for a slot."),
+          },
+          { strict: true }
+        )
+        .describe(
+          "The route's JSON request body. Use --body-json or --body-json-file (- reads stdin)."
+        ),
+    }),
+    validation: projectKeyValidation,
+    strict: true,
   },
   {
     name: "dispatch_issues",

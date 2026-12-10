@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // loneCRForms puts a lone CR inside, before and after value. The boundary forms exercise checks
@@ -257,7 +258,7 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 	live := true
 	sends := []map[string]any{}
 	listener := sessionListener(t, &live, &sends)
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	options := architectureAppOptions(t, &fakeGitHubApp{installations: map[string]string{"acme/widgets": "read"}})
 	options.envoyURL, options.files = listener.URL, filestest.NewMemory()
 	handler, database, _ := newTestServer(t, options)
@@ -343,7 +344,7 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 			for _, field := range []string{"name", "sessions"} {
 				t.Run("create group "+field, func(t *testing.T) {
 					// A failed warning assertion can precede reading the new group's id.
-					t.Cleanup(func() {
+					testcleanup.Add(t, func() {
 						if t.Failed() {
 							seedExec(t, database, "groups left by a failed write", `delete from delivery_session_groups`)
 						}
@@ -371,7 +372,7 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 			}
 			for _, field := range []string{"name", "add", "remove"} {
 				t.Run("update group "+field, func(t *testing.T) {
-					t.Cleanup(func() {
+					testcleanup.Add(t, func() {
 						if t.Failed() {
 							seedExec(t, database, "groups left by a failed write", `delete from delivery_session_groups`)
 						}

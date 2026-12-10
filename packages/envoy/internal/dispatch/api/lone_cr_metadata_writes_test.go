@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // A text a caller writes with a lone carriage return into a free-text field no reader reads as
@@ -28,7 +29,7 @@ func TestMetadataWritesStoreLineFeeds(t *testing.T) {
 	live := true
 	sends := []map[string]any{}
 	listener := sessionListener(t, &live, &sends)
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	options := architectureAppOptions(t, &fakeGitHubApp{installations: map[string]string{"acme/widgets": "read"}})
 	options.envoyURL = listener.URL
 	rig := newBrokerTokenRigOn(t, options)
