@@ -15,7 +15,8 @@ body: |-
   Deferred block dating, retained windows, decisions, task counts and spec extraction read each stored version in its own grammar.
   Live coverage, results, footnotes and display trees retain their rendering's grammar without enabling formula creation for fresh request input.
   Reference-graph text, search snippets, ambiguous block candidates and question maps retain their version's grammar; decision wording and rewrites retain their own rendering's grammar.
-  Document growth checks, generated find suggestions and renderer probes read formula source in the same grammar as the rendering they judge.
+  Document growth checks and renderer probes read formula source in the same grammar as the rendering they judge.
+  A refused edit names a find in its place only where the build reads that find back to the same text, so a build that only reads math names none across a formula.
   Document-version JSON answers renderer_version beside its markdown, null where unstamped; reads with blocks answer the stamp of this build's rendering, and dispatchblocks reads requirements and other typed blocks by that stamp.
   Formula source stays literal through CLI display-math edits and reference decoration; streaming prose retains unchanged previews.
   Both parsers avoid repeated scans after an unclosed inline-math opener, keeping failed lookahead linear in the source length.

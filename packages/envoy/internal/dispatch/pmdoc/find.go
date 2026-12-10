@@ -193,8 +193,6 @@ type QuoteFinder struct {
 	inOneTextblock bool
 	textblocks     []Range
 	textblocksDone bool
-	// quoteMath is the grammar of generated quotes; its zero value keeps request input's grammar.
-	quoteMath mathReading
 }
 
 // NewQuoteFinder returns a finder over doc. It reads nothing of doc until its first Find.
@@ -218,19 +216,6 @@ func (d ValidDocument) QuoteFinder() *QuoteFinder {
 // or an ask's anchor keeps QuoteFinder's count, spans included.
 func (d ValidDocument) EditQuoteFinder() *QuoteFinder {
 	return &QuoteFinder{doc: d.doc, valid: true, inOneTextblock: true}
-}
-
-// WithRenderedQuotes is a finder sharing f's prepared document, but reading generated quotes in
-// their render's grammar. It does not change f: request-authored quotes keep the input grammar.
-// The quote's parse keeps the same element guard and no-padding budget (quoteBudget).
-func (f *QuoteFinder) WithRenderedQuotes(math bool) QuoteFinder {
-	_ = f.prepare()
-	next := *f
-	next.quoteMath = mathOff
-	if math {
-		next.quoteMath = mathOn
-	}
-	return next
 }
 
 // Find is FindQuote(doc, quote, occurrence, near): the same range or the same error.
@@ -274,7 +259,7 @@ func (f *QuoteFinder) ListItemOccurrenceOf(quote string, r Range) (occurrence, m
 	if item.Text == "" || f.prepare() != nil {
 		return 0, 0, false
 	}
-	return occurrenceIn(listItemQuoteMatches(f.doc, f.text, item, f.quoteMath), r)
+	return occurrenceIn(listItemQuoteMatches(f.doc, f.text, item), r)
 }
 
 // occurrenceIn is the index of r among a quote's matches, all, and how many there are; found is
@@ -315,7 +300,7 @@ func (f *QuoteFinder) FindPlain(quote string, occurrence *int) (Range, error) {
 	if err := f.prepare(); err != nil {
 		return Range{}, err
 	}
-	match, err := f.choose(quote, exactQuoteMatches(f.text, quote, f.quoteMath), occurrence, nil)
+	match, err := f.choose(quote, exactQuoteMatches(f.text, quote), occurrence, nil)
 	if err != nil {
 		return Range{}, err
 	}
@@ -334,9 +319,9 @@ func (f *QuoteFinder) FindListItem(quote string, occurrence *int) (Range, Spelli
 	}
 	item := ParseListItemQuote(quote)
 	if item.Text == "" {
-		return Range{}, Spelling{}, quoteNotFound(f.doc, quote, f.quoteMath)
+		return Range{}, Spelling{}, quoteNotFound(f.doc, quote)
 	}
-	match, err := f.choose(quote, listItemQuoteMatches(f.doc, f.text, item, f.quoteMath), occurrence, nil)
+	match, err := f.choose(quote, listItemQuoteMatches(f.doc, f.text, item), occurrence, nil)
 	if err != nil {
 		return Range{}, Spelling{}, err
 	}
@@ -348,7 +333,7 @@ func (f *QuoteFinder) FindListItem(quote string, occurrence *int) (Range, Spelli
 func (f *QuoteFinder) choose(quote string, matches []quoteMatch, occurrence, near *int) (quoteMatch, error) {
 	doc, text := f.doc, f.text
 	if len(matches) == 0 {
-		return quoteMatch{}, quoteNotFound(doc, quote, f.quoteMath)
+		return quoteMatch{}, quoteNotFound(doc, quote)
 	}
 	// An edit's finder answers matches inside one textblock alone, or, where the quote has none
 	// there, the spans of its first matcher that had any (cascade). Those resolve to the first,
@@ -359,7 +344,7 @@ func (f *QuoteFinder) choose(quote string, matches []quoteMatch, occurrence, nea
 	}
 	if occurrence != nil {
 		if *occurrence < 0 || *occurrence >= len(matches) {
-			miss := quoteNotFound(doc, quote, f.quoteMath)
+			miss := quoteNotFound(doc, quote)
 			var missing *ErrQuoteNotFound
 			if errors.As(miss, &missing) {
 				missing.Matches = len(matches)
@@ -426,7 +411,7 @@ func (f *QuoteFinder) matches(quote string) ([]quoteMatch, error) {
 		return nil, err
 	}
 	if marker := atxHeadingMarker.FindString(quote); marker != "" && marker != quote {
-		return headingQuoteMatches(f.doc, f.text, quote[len(marker):], f.quoteMath), nil
+		return headingQuoteMatches(f.doc, f.text, quote[len(marker):]), nil
 	}
 	return f.cascade(quoteCascade[:], quote), nil
 }
@@ -438,10 +423,10 @@ func (f *QuoteFinder) matches(quote string) ([]quoteMatch, error) {
 // first of. So what an edit's finder answers is matches all inside one textblock, or all spans. A
 // heading quote's matches and a list item's selection lie inside one textblock by their own rule
 // (headingQuoteMatches, listItemQuoteMatches), so they need no reading here.
-func (f *QuoteFinder) cascade(matchers []func(flattenedText, string, mathReading) []quoteMatch, quote string) []quoteMatch {
+func (f *QuoteFinder) cascade(matchers []func(flattenedText, string) []quoteMatch, quote string) []quoteMatch {
 	var spans []quoteMatch
 	for _, matcher := range matchers {
-		matches := matcher(f.text, quote, f.quoteMath)
+		matches := matcher(f.text, quote)
 		if len(matches) == 0 {
 			continue
 		}
@@ -549,7 +534,7 @@ func ParseListItemQuote(quote string) ListItemQuote {
 // box is in that state. Each step of the matcher cascade is kept to those starts before the next
 // is tried, so an exact match elsewhere does not hide an item the text matches with its
 // whitespace normalized.
-func listItemQuoteMatches(doc *Node, text flattenedText, item ListItemQuote, math mathReading) []quoteMatch {
+func listItemQuoteMatches(doc *Node, text flattenedText, item ListItemQuote) []quoteMatch {
 	type start struct{ from, end int }
 	var starts []start
 	walk(doc, func(node *Node, path []int, pos, end int) bool {
@@ -571,7 +556,7 @@ func listItemQuoteMatches(doc *Node, text flattenedText, item ListItemQuote, mat
 	}
 	for _, matcher := range quoteCascade {
 		var matches []quoteMatch
-		for _, match := range matcher(text, item.Text, math) {
+		for _, match := range matcher(text, item.Text) {
 			for _, s := range starts {
 				if match.From == s.from && match.To <= s.end {
 					matches = append(matches, match)
@@ -995,11 +980,11 @@ func (s Spelling) writes(mark Mark, from, to int) (markup, own bool) {
 // quote's title the first that has any that are a heading's whole text (headingQuoteMatches).
 // writtenCascade is its first two, which read the quote as written (FindWritten).
 var (
-	quoteCascade   = [...]func(flattenedText, string, mathReading) []quoteMatch{exactQuoteMatches, normalizedQuoteMatches, markdownQuoteMatches}
+	quoteCascade   = [...]func(flattenedText, string) []quoteMatch{exactQuoteMatches, normalizedQuoteMatches, markdownQuoteMatches}
 	writtenCascade = quoteCascade[:2]
 )
 
-func exactQuoteMatches(text flattenedText, quote string, _ mathReading) []quoteMatch {
+func exactQuoteMatches(text flattenedText, quote string) []quoteMatch {
 	needle := utf16.Encode([]rune(quote))
 	var matches []quoteMatch
 	for _, offset := range findAllUnits(text.units16(), needle) {
@@ -1020,7 +1005,7 @@ type range16 struct {
 	to   int
 }
 
-func normalizedQuoteMatches(text flattenedText, quote string, _ mathReading) []quoteMatch {
+func normalizedQuoteMatches(text flattenedText, quote string) []quoteMatch {
 	normalizedText, textSpans := text.normalizedForm()
 	needle, quoteSpans := normalizedRanges(quote)
 	if len(needle) == 0 || len(textSpans) == 0 || len(quoteSpans) == 0 {
@@ -1043,8 +1028,8 @@ func normalizedQuoteMatches(text flattenedText, quote string, _ mathReading) []q
 	return matches
 }
 
-func markdownQuoteMatches(text flattenedText, quote string, math mathReading) []quoteMatch {
-	rendered, marked := renderedMarkdownQuote(quote, math)
+func markdownQuoteMatches(text flattenedText, quote string) []quoteMatch {
+	rendered, marked := renderedMarkdownQuote(quote)
 	if !marked {
 		return nil
 	}
@@ -1056,12 +1041,8 @@ func markdownQuoteMatches(text flattenedText, quote string, math mathReading) []
 // its tables are read only while they need no padding (quoteBudget), and a quote each
 // operation of an edit batch resolves costs no padded cell. A quote that makes more elements than
 // a write may is refused before goldmark builds the rest of it, and reads as no markdown.
-func renderedMarkdownQuote(quote string, math mathReading) (flattenedText, bool) {
-	reader := blockReader
-	if math != mathAsCreated {
-		reader = reader.withMath(math == mathOn, true)
-	}
-	parsed, err := parseMarkdown(reader, quote, fromStart, true, "", quoteBudget(), nil)
+func renderedMarkdownQuote(quote string) (flattenedText, bool) {
+	parsed, err := parseStamped(quote, quoteBudget())
 	if err != nil {
 		return flattenedText{}, false
 	}
@@ -1134,12 +1115,12 @@ func markupInRange(marks []inlineMarkup, span range16) inlineMarkup {
 	return markup
 }
 
-func quoteNotFound(doc *Node, quote string, math mathReading) error {
+func quoteNotFound(doc *Node, quote string) error {
 	if marker := atxHeadingMarker.FindString(quote); marker != "" {
 		quote = quote[len(marker):]
 	} else if item := ParseListItemQuote(quote); item.Text != "" {
 		quote = item.Text
-	} else if rendered, marked := renderedMarkdownQuote(quote, math); marked {
+	} else if rendered, marked := renderedMarkdownQuote(quote); marked {
 		quote = rendered.value
 	}
 	return &ErrQuoteNotFound{Nearest: nearestBlocks(doc, quote, nearestBlockCount)}
@@ -1176,7 +1157,7 @@ func nearestBlocks(doc *Node, quote string, limit int) []string {
 // (quoteCascade) that matched title made it. Each step is kept to whole headings before the next
 // is tried, so part of a longer heading that the title matches exactly does not hide a heading the
 // title matches with its whitespace normalized.
-func headingQuoteMatches(doc *Node, text flattenedText, title string, math mathReading) []quoteMatch {
+func headingQuoteMatches(doc *Node, text flattenedText, title string) []quoteMatch {
 	// A title of white space alone is no heading's text. Every match of any other title holds a
 	// character that is not white space, so wholeText's walks over the white space beside each
 	// match read each run of it at most twice in all.
@@ -1206,7 +1187,7 @@ func headingQuoteMatches(doc *Node, text flattenedText, title string, math mathR
 		return matches
 	}
 	for _, step := range quoteCascade {
-		if matches := wholeHeadings(step(text, title, math)); len(matches) > 0 {
+		if matches := wholeHeadings(step(text, title)); len(matches) > 0 {
 			return matches
 		}
 	}
