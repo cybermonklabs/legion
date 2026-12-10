@@ -283,6 +283,26 @@ function isStrictPrefix(
   );
 }
 
+/** A chord as text, so that two chords are one key sequence on the platform exactly when their
+ *  texts are equal, as `sameCombo` reads each press: a press is whether it holds Alt, Shift, Ctrl
+ *  and Cmd (`holdsControl`, `holdsMeta`), each as `1` or `0`, then its lower-cased key, and a
+ *  space joins the presses, since `register` splits a chord's keys on spaces. `beginnings` are
+ *  the texts of the chord's first presses short of the whole (`g` of `g i`). */
+function chordText(
+  chord: readonly KeyCombo[],
+  isMac: boolean
+): { beginnings: string[]; whole: string } {
+  const presses = chord.map((combo) => {
+    const held = [combo.alt, combo.shift, holdsControl(combo, isMac), holdsMeta(combo, isMac)];
+    return `${held.map((on) => (on ? "1" : "0")).join("")}${combo.key.toLowerCase()}`;
+  });
+  const beginnings: string[] = [];
+  for (let length = 1; length < presses.length; length += 1) {
+    beginnings.push(presses.slice(0, length).join(" "));
+  }
+  return { beginnings, whole: presses.join(" ") };
+}
+
 /** The attribute every open panel's element carries (`AnchoredPanel` writes it): what tells the
  *  registry a key was pressed inside one (`isEditableTarget`). */
 export const PANEL_ATTRIBUTE = "data-anchored-panel";
@@ -454,6 +474,15 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
   const strict = options.strict ?? false;
 
   const registrations: Registration[] = [];
+  // The registered bindings by `chordText`, which `checkPrefixConflicts` reads: `byChord` holds
+  // each registration under the text of each of its chords, and `byPrefix` under the text of each
+  // beginning of one short of the whole.
+  const byChord = new Map<string, Set<Registration>>();
+  const byPrefix = new Map<string, Set<Registration>>();
+  // Each registration's number in the order of `registrations`, which `push` appends to and
+  // `splice` keeps.
+  const sequenceOf = new Map<Registration, number>();
+  let nextSequence = 0;
   const scopes: KeymapScope[] = [];
   const listeners = new Set<() => void>();
   let pending: KeyPress[] = [];
@@ -485,25 +514,52 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
     console.error(message);
   };
 
+  /** Where the index holds `registration`: the text of each of its chords in `byChord`,
+   *  and of each beginning of one in `byPrefix`. */
+  const entriesOf = (registration: Registration) =>
+    registration.chords.flatMap((chord) => {
+      const { beginnings, whole } = chordText(chord, isMac);
+      const prefixes = beginnings.map((text) => ({ map: byPrefix, text }));
+      return [{ map: byChord, text: whole }, ...prefixes];
+    });
+
+  /** Reports each pair of chords where one is a strict prefix of the other: a chord of a binding
+   *  of `incoming`, and one of each other binding, registered or incoming, in the order a compare
+   *  of every pair meets them. It compares a candidate only with the registered bindings the
+   *  index finds for its chords: an ask card registers some 20 bindings with the same keys on
+   *  every card, and a compare with every registered binding grew as the square of the cards. */
   const checkPrefixConflicts = (incoming: readonly Registration[]) => {
-    const existing = [...registrations, ...incoming];
-    for (const candidate of incoming) {
-      for (const other of existing) {
-        if (other === candidate) {
-          continue;
-        }
-        for (const chord of candidate.chords) {
-          for (const otherChord of other.chords) {
-            if (
-              isStrictPrefix(chord, otherChord, isMac) ||
-              isStrictPrefix(otherChord, chord, isMac)
-            ) {
-              reportConflict(
-                `Keymap: "${candidate.binding.id}" (${candidate.scope}) and "${other.binding.id}" (${other.scope}) conflict — one key sequence is a prefix of the other`
-              );
-            }
+    const reportPrefixes = (candidate: Registration, other: Registration) => {
+      for (const chord of candidate.chords) {
+        for (const otherChord of other.chords) {
+          if (
+            isStrictPrefix(chord, otherChord, isMac) ||
+            isStrictPrefix(otherChord, chord, isMac)
+          ) {
+            reportConflict(
+              `Keymap: "${candidate.binding.id}" (${candidate.scope}) and "${other.binding.id}" (${other.scope}) conflict — one key sequence is a prefix of the other`
+            );
           }
         }
+      }
+    };
+    for (const candidate of incoming) {
+      // The registered bindings with a chord that begins one of the candidate's or extends it.
+      const near = new Set<Registration>();
+      for (const chord of candidate.chords) {
+        const { beginnings, whole } = chordText(chord, isMac);
+        for (const beginning of beginnings) {
+          for (const other of byChord.get(beginning) ?? []) near.add(other);
+        }
+        for (const other of byPrefix.get(whole) ?? []) near.add(other);
+      }
+      // As a compare of every pair meets them: the registered ones in their order, then incoming.
+      const registered = [...near].sort(
+        (left, right) => (sequenceOf.get(left) as number) - (sequenceOf.get(right) as number)
+      );
+      for (const other of registered) reportPrefixes(candidate, other);
+      for (const other of incoming) {
+        if (other !== candidate) reportPrefixes(candidate, other);
       }
     }
   };
@@ -735,11 +791,26 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       }));
       checkPrefixConflicts(incoming);
       registrations.push(...incoming);
+      for (const registration of incoming) {
+        sequenceOf.set(registration, nextSequence);
+        nextSequence += 1;
+        for (const { map, text } of entriesOf(registration)) {
+          const filed = map.get(text) ?? new Set<Registration>();
+          filed.add(registration);
+          map.set(text, filed);
+        }
+      }
       return () => {
         for (const registration of incoming) {
           const index = registrations.indexOf(registration);
           if (index !== -1) {
             registrations.splice(index, 1);
+            sequenceOf.delete(registration);
+            for (const { map, text } of entriesOf(registration)) {
+              const filed = map.get(text);
+              filed?.delete(registration);
+              if (filed?.size === 0) map.delete(text);
+            }
           }
         }
       };
