@@ -20,6 +20,18 @@ export default {
        *  checks". */
       check_many: "checks",
       check_one: "check",
+      /** The link from a statement's proof context to the same statement in the Spec view
+       *  (R5.4): Verification draws its words as context, and Spec is where it is read and
+       *  acted on. */
+      open_in_spec: "Open in Spec",
+      /** The control under a check's first 50 results, and each 50 after them, that draws the
+       *  next 50 in place, before the exact count of those still to draw and `results_left`:
+       *  "Show the next 50 · 13 left" (R5.6). Paging is no fold: what it draws stays drawn. */
+      next_results: "Show the next 50",
+      results_left: "left",
+      /** A legacy results read has no version selector, so its current results cannot prove
+       *  statements at a saved cut. The canonical versioned read supplies that evidence. */
+      historical_results: "Results are unavailable at this version.",
     },
     STATE_LINES: {
       /** What the Spec view says over its columns, on load as much as later, of a group of its

@@ -1,4 +1,4 @@
-import type { CheckBlock } from "../../../api/types";
+import type { CheckBlock, CheckResult } from "../../../api/types";
 import { isCheck, isStatement, type TreeNode } from "../issue-tree";
 import type { CheckState, StatementState } from "../page-words";
 import {
@@ -10,18 +10,19 @@ import {
   stateAtCommit,
   statementState,
 } from "../statement-rules";
+import type { VerificationCheckItem } from "./verification-items";
 
 /**
  * How each statement of the issue stands, and the one commit the page names for its results.
  *
- * The Verification filter draws each statement with the checks that serve it and their latest
- * results. R17 adds three readings over that, and all three are here, pure, so the body draws
+ * The Verification filter draws each statement with the checks that serve it and their results,
+ * in pages without initially folding any evidence. The readings are pure, so the body draws
  * them and reads nothing of its own:
  *
- * - **One commit for the issue's results.** The page names it once, where the results are read,
- *   rather than on every result (`VerificationFilterBody.tsx`). It is `statement-rules.ts`'s
- *   `namedCommit`: the commit of the newest result recorded against any check of the issue that
- *   still stands, against the words its check has now. Every statement is read at it (R6).
+ * - **One named commit for the issue.** D4 keeps main's eligible-result selector (`namedCommit`):
+ *   retracted and non-counting results name no commit, however new they are. The issue names
+ *   this context once; each result still shows the commit it actually ran at. Every statement
+ *   is read at the named context (R6), not at the newest record regardless of eligibility.
  * - **Met, Not met, Unknown.** A statement reads Met where every check of it passed at that
  *   commit, Not met where one failed there, and Unknown otherwise - no check at all, a result
  *   recorded at another commit than the one the page names, a result recorded against another
@@ -68,13 +69,17 @@ export interface CheckReading {
    *  check's own (decision 152), so a pass at its own basis older than the commit the page names
    *  reads Passed on its row and Out of date here. */
   readonly atCommit?: CheckState;
-  /** Every other result of the check, newest first, which the body folds into one line with
-   *  their count under the latest (a check with 431 results drew a page 149,936 px tall). */
+  /** All loaded results, newest first, including withdrawn and non-counting observations.
+   *  The body draws the first 50 and pages the rest; eligibility never hides a stored result. */
+  readonly results: readonly TreeNode[];
+  readonly records: ReadonlyMap<string, CheckResult>;
+  /** Metadata retained from the canonical source, including a child check's owning issue. */
+  readonly canonical?: VerificationCheckItem;
+  /** Results other than the newest eligible observation, used to keep query-matched results
+   *  with their check even when the query selected only the result. This is not a reader fold. */
   readonly earlier: readonly TreeNode[];
-  /** The result the body draws under the check: the newest that still stands, or, where every
-   *  result of it was withdrawn, the newest withdrawn one, since that is what the reader is
-   *  owed. Absent where the check has no result at all, and where the results read has not
-   *  answered for the check. */
+  /** The newest eligible observation, or the newest withdrawn/non-counting one when no result
+   *  is eligible. It identifies query context; every observation remains in `results`. */
   readonly latest?: TreeNode;
   /** The id of the result the check's state stands on (`CheckStanding.stands`), which the body
    *  marks wherever it draws it; absent where none stands. */
@@ -219,15 +224,15 @@ function checkReader(
  * reading of a check the tree's node holds too, which reads each result at the commit the server
  * names for the check, and which the check's row draws. How it stands at `commit`, the one the
  * page names, is `stateAtCommit`'s over that reading, which its statement's state reads. What
- * this adds is the body's own: whether that result stands at the check's basis, the latest result
- * the body draws under the check, and every other result, which the body folds under it.
+ * this adds is the body's own: whether that result stands at the check's basis and every loaded
+ * result, including ineligible ones, in chronological order for explicit paging.
  */
 function checkReading(
   node: TreeNode,
   block: CheckBlock | undefined,
   commit: string | undefined
 ): CheckReading {
-  if (block === undefined) return { atBasis: false, earlier: [], node };
+  if (block === undefined) return { atBasis: false, earlier: [], node, records: new Map(), results: [] };
   const standing = checkStanding(block);
   const { state, stands } = standing;
   const results = newestFirst(block.results ?? []);
@@ -248,6 +253,11 @@ function checkReading(
     }),
     ...(drawnResult === undefined ? {} : { latest: drawnResult }),
     node,
+    records: new Map(results.map((result) => [result.id, result])),
+    results: results.flatMap((result) => {
+      const held = resultNodes.get(result.id);
+      return held === undefined ? [] : [held];
+    }),
     ...(stands === undefined ? {} : { standsOn: stands.id }),
     state,
   };

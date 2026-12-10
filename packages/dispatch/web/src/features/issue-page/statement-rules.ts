@@ -254,13 +254,19 @@ export function newestFirst(results: readonly CheckResult[]): readonly CheckResu
 }
 
 /**
- * The one commit the page names for the issue's results (root R17): the commit of the newest
- * result recorded against any check of the issue that still stands, against the words its check
- * has now, and names one. A result that stands is the evidence the page reads, so a withdrawn
- * result, and one that counts for nothing, names no commit here; nor does one recorded against
+ * The one commit the page names for the issue's results: the commit of the newest result
+ * recorded against any check of the issue that is eligible to name it, which is `main`'s
+ * selector, kept as it is (D4). A result is eligible where it stands as evidence and was
+ * recorded against the words its check has now, at a commit: a withdrawn result, and one that
+ * counts for nothing, names no commit here, however new it is; nor does one recorded against
  * words its check no longer has (`check_words_moved`), which the server's `standingCommit`
  * (`results_pass_stands.go`) gives no standing; and a result recorded with no commit at all names
  * none either. It is `undefined` where no result names one.
+ *
+ * Root R17's words name the newest result's commit whatever it is. D4 leaves that reading out:
+ * where the newest result was withdrawn at one commit and an older eligible one ran at another,
+ * the page names the older one's commit, since a withdrawn or uncounted result is no evidence of
+ * the work at its commit.
  *
  * The Verification view's body names it, and every statement's state is read at it (R6): each
  * check of a statement is read there by `stateAtCommit`, which Dashboard's two tiles read too, so

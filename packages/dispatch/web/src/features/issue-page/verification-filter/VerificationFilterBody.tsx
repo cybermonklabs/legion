@@ -8,17 +8,15 @@ import {
   useRef,
   useState,
 } from "react";
+import { Link } from "react-router-dom";
 
-import type { Actor, CheckBlock } from "../../../api/types";
+import type { Actor, CheckBlock, CheckResult } from "../../../api/types";
 import { Chip } from "../../../components/Chip";
 import { shortCommit } from "../../../lib/commits";
 import {
   pageFailedText,
   pageGuideBg,
   pageHairBg,
-  pageKindBullet,
-  pageKindTag,
-  pagePaneBg,
   pagePaperBg,
   pageStateText,
   pageWordsText,
@@ -31,6 +29,7 @@ import {
   pageQuietText,
 } from "../../../theme/shell-classes";
 import { useAgentText } from "../../refs/AgentName";
+import { blockFragment } from "../../refs/block-reference";
 import { EditedMark } from "../../refs/PostMarks";
 import { postDeletion } from "../../refs/post-marks";
 import {
@@ -41,14 +40,17 @@ import {
 import { parseNodeReference } from "../../refs/routes";
 import { appKeymap } from "../../shell/keymap";
 import { agentRoleWord } from "../agent-role";
-import { CutWords } from "../CutWords";
 import { chipName } from "../first-line";
+import { presetPath } from "../issue-address";
 import type { NodeChip, TreeNode } from "../issue-tree";
 import { NodeFacts } from "../NodeFacts";
 import { NodeGlyph } from "../NodeGlyph";
-import { NODE_EDITED_MARKS } from "../NodeRow";
+import { NODE_EDITED_MARKS, NodeMarks } from "../NodeRow";
 import { DeletedLine, NodeParentLine } from "../node-line";
 import { shortDay } from "../node-time";
+import { isOutlineKind } from "../outline/node-kind-tables";
+import { neutralKindMark } from "../outline/node-marks";
+import type { OutlineSource } from "../outline/outline-source";
 import type { OutlineReads } from "../outline-reads";
 import { authorText, pageChrome } from "../page-structure";
 import {
@@ -60,9 +62,9 @@ import {
   GLYPH_TOKENS,
   NODE_STATE_WORDS,
   NODE_TYPE_NAMES,
+  RESULT_VERDICT_WORDS,
   STATE_LINES,
   type StatementState,
-  sentenceCase,
   VERIFICATION_WORDS,
 } from "../page-words";
 import { RowText } from "../RowText";
@@ -77,6 +79,7 @@ import {
   type VerificationReading,
   verificationReading,
 } from "./statement-state";
+import { projectVerificationItems, verificationItemsReading } from "./verification-items";
 
 /** The three reads in the one order the body says the failed ones in, whatever order it is given
  *  them in: the coverage read, then the results read, then the Verification document's blocks
@@ -117,74 +120,28 @@ export function queryTyped(query: string): boolean {
   return query.trim() !== "";
 }
 
-/**
- * The Verification filter's body, as the approved picture `page-v3-verification-1440.png` and the
- * prototype's `.ver` draw it.
+/** Verification is one nested reading flow at every width: whole statement words as proof
+ * context, serving checks inside the statement, and the first 50 immutable results inside each
+ * check. Paging reveals more results without folding earlier ones. Every placement keeps the
+ * stored node id, while its row key identifies that placement for focus and keyboard movement.
  *
- * It is the picture: a summary of how the issue stands, then each statement with the checks
- * that serve it beside it and each check's latest result beside that. From 761 px up the three
- * stand in three columns, as the prototype's table draws them; at 760 px and below each
- * statement is a card and its checks stand under its words, as the prototype's `.vcards` draw
- * them. 760 px is the prototype's own break, so every break here is written from 761 px up:
- * Tailwind's `max-[760px]:` leaves 760 px itself out.
- *
- * All of it is one tree, named as the outline is. Its first row is the issue's own, which holds
- * the summary and the chips, so the page's `t k`, which focuses the tree's tab stop, leaves the
- * view's top on screen and the next Tab on the chip All; a focused tree element would leave the
- * top of a view taller than the screen above it. Then come each statement, with its checks in
- * one group under it, each check that serves no statement, and each other row. One row holds
- * the tree's tab stop (WAI-ARIA's roving tabindex): the issue's, until the stop moves, and again
- * when the row that held it is no longer drawn. The tree answers the outline's keys (`j`, `k`,
- * the arrows, Home, End, Enter, `o`) by a handler of its own, and the page's `?` lists none of
- * them: a binding of the page's keymap is a row of that list.
- *
- * What it says of a statement and of a check is `statement-state.ts`, which is pure. What it
- * says of the issue - the summary, the chips' counts, how each statement stands and so the
- * state a chip narrows by - is read from the view with no words query. The view the query left
- * says which statements and checks are drawn, and each check drawn is read from the view with
- * no query too: its state, its latest result and its count of earlier results, with the earlier
- * results the query kept drawn under its latest. So a query narrows the rows and never changes
- * how a statement or a check reads, what the summary counts, or how much of a check it draws
- * for matching more of it. A query that matches nothing keeps the issue's row, and the table
- * says so under its headings. Four rules of the page are drawn here:
- *
- * - **One commit, drawn once.** The summary names the commit the issue's results are read
- *   against; no result draws a commit of its own, on its line or in its opened facts, and a
- *   result recorded against another commit says so in its check's word, "Out of date".
- * - **Seven states, each a word and a shape.** A check's state is the page's own
- *   (`NODE_STATE_WORDS.check`), drawn with the shape its token carries (`NodeGlyph`), so no
- *   state is told from another by colour alone.
- * - **Covered, never proven.** The summary counts the statements that carry a check as
- *   covered; no count, legend or heading of this body reads proven or met for it, because a
- *   statement that has a check is not a statement that is true.
- * - **Every value inside its card.** Each cell is a column of its own that may be zero wide
- *   and breaks inside a word where it has nothing else to break on, and a check's attributes
- *   and a result's are the two-column grid `NodeFacts.tsx` draws, which is what keeps a value
- *   from reaching past its card or over another at any width (the old tab's defect).
- *
- * A check's four attributes and what its result recorded are its node's facts
- * (`check-node-facts.ts`), drawn in the body that opens while the reader's focus is anywhere in the
- * check's row and while the reader has pressed it open, as the outline opens a focused node's
- * body: a `run` as a command with its own copy control, a screenshot as a picture, `when` as
- * words. A statement no check serves carries its gap in full, where the picture draws "No check
- * proves this".
- *
- * An address that names a row the tree draws puts the focus on that row, once per following of
- * the address and once every read the page's tree is built from has settled, as the Spec view's
- * address does (`SpecFilterBody`), and that row takes the tab stop as the focus does, from where
- * the reader may move it on. A reader who acted since they followed the address keeps the focus
- * where they put it, and the tab stop where it was.
+ * A canonical source replaces the legacy tree when supplied; it is never merged with legacy
+ * placements. Both inputs use the same renderer and standing rules. Only eligible results select
+ * the issue's named commit (D4); each observation still shows its actual commit and verdict.
+ * Failed reads retain their own Retry lines and never produce a Passed state.
  */
 export function VerificationFilterBody({
   addressActs,
   addressed,
   checks,
   context,
+  historical = false,
   namesLine,
   published,
   reads,
   readsSettled = false,
   reveal,
+  source,
   view,
   whole,
 }: {
@@ -237,6 +194,11 @@ export function VerificationFilterBody({
    *  per following of the address, unless the reader has acted since they followed it
    *  (`addressActs`). */
   reveal?: string;
+  /** The legacy results read is current-only. Never apply it to a pinned document version. */
+  historical?: boolean;
+  /** The canonical answer, when the shared outline reader holds it. Its child checks retain
+   *  their owning issue and results, unlike a count-only legacy coverage response. */
+  source?: OutlineSource;
   /** The tree as the Verification filter left it (`presetView`). */
   view: TreeNode;
   /** The Verification view with no words query, where a query is typed: what the issue holds,
@@ -250,14 +212,21 @@ export function VerificationFilterBody({
   // The query's reading, which says which rows the body draws, and the issue's, which every row
   // drawn is read from and which says how the issue stands. With no query typed `whole` is not
   // given, and the two are one reading.
-  const queried = whole !== undefined;
-  const read = useMemo(() => verificationReading({ checks, view }), [checks, view]);
+  const issueId = source?.pages[0]?.issue ?? view.id;
+  const queried = whole !== undefined && source === undefined;
+  const evidence = useMemo(() => historical ? [] : checks, [checks, historical]);
+  const read = useMemo(() => source === undefined ? verificationReading({ checks: evidence, view }) :
+    verificationItemsReading(projectVerificationItems(source)), [evidence, source, view]);
   const issue = useMemo(
-    () => (whole === undefined ? read : verificationReading({ checks, view: whole })),
-    [checks, read, whole]
+    () => (!queried || whole === undefined ? read : verificationReading({ checks: evidence, view: whole })),
+    [evidence, queried, read, whole]
   );
   const statements = useMemo(() => drawnStatements(read, issue, queried), [issue, queried, read]);
   const table = useMemo(() => drawnTable(read, issue, queried), [issue, queried, read]);
+  const matchedResults = useMemo(() => new Set([
+    ...statements.flatMap((statement) => [...statement.kept.values()].flatMap((ids) => [...ids])),
+    ...[...table.kept.values()].flatMap((ids) => [...ids]),
+  ]), [statements, table]);
   // Which state the reader narrowed the body to, as the picture's chips do; nothing is
   // narrowed until they press one.
   const [only, setOnly] = useState<StatementState | undefined>(undefined);
@@ -272,12 +241,27 @@ export function VerificationFilterBody({
   // statement and no check draws no row at all, only the page's line that it has no checks,
   // with a query typed or not. It is read from the issue's reading and not the query's: a query
   // that matches nothing keeps the summary, the legend and the chips of the whole issue, and the
-  // table says under its headings that the query left nothing.
+  // flow says that the query left nothing.
   const holds = issue.statements.length > 0 || issue.loose.length > 0 || issue.others.length > 0;
   const matched = read.statements.length > 0 || read.loose.length > 0 || read.others.length > 0;
+  // A stored check has one page extent across all its placements.
+  const [windows, setWindows] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const shownResults = (check: CheckReading): number => check.results.reduce(
+    (extent, result, index) => result.id === reveal || matchedResults.has(result.id)
+      ? Math.max(extent, index + 1) : extent, windows.get(check.node.id) ?? 50
+  );
+  const shownChecks = (statement: StatementReading): number => statement.checks.reduce(
+    (extent, check, index) => check.node.id === reveal || check.results.some((result) => result.id === reveal)
+      ? Math.max(extent, index + 1) : extent, windows.get(`checks ${statement.node.id}`) ?? 50
+  );
+  const moreResults = (id: string) => setWindows((held) => {
+    const next = new Map(held);
+    next.set(id, (held.get(id) ?? 50) + 50);
+    return next;
+  });
   // The rows are drawn once all three reads hold an answer, and not while one is out or failed.
   const answered = reads.state === "answered";
-  const rows = answered && holds ? treeRows(view.id, shown, loose, others) : [];
+  const rows = answered && holds ? treeRows(issueId, shown, loose, others, shownResults, shownChecks) : [];
   // The lines the body says over the tree: each read that failed before it first answered, by
   // its name with the press that asks it alone again and whether it runs again, in the body's
   // own order (`VERIFICATION_READS`) whatever order the reads are given in, then the names' line
@@ -304,8 +288,9 @@ export function VerificationFilterBody({
   // Whether a row of the address's node is drawn: a statement, a check, or another row.
   useLayoutEffect(() => {
     if (!answered || addressed === undefined) return;
-    const readings = [...shown, ...shown.flatMap((statement) => statement.checks), ...loose];
-    const nodes = [...readings.map(({ node }) => node), ...others];
+    const readings = [...shown.flatMap((statement) => statement.checks), ...loose];
+    const nodes = [...shown.map(({ node }) => node),
+      ...readings.flatMap(({ node, results }) => [node, ...results]), ...others];
     addressed.tell(nodes.some(({ id }) => addressed.named.has(id)));
   }, [addressed, answered, loose, others, shown]);
   // Each statement of the issue by its address, named as every chip of the page names a block
@@ -336,8 +321,8 @@ export function VerificationFilterBody({
   // (`SpecFilterBody`); a key the reader presses moves it on from there, Home to the issue's row
   // included, as from any row, and a narrowing that takes the row out hands it back to the
   // issue's row as above. With no address naming a row the stop is as it was.
-  const [rovingId, setRovingId] = useState(view.id);
-  if (rovingId !== view.id && !rows.includes(rovingId)) setRovingId(view.id);
+  const [rovingId, setRovingId] = useState(issueId);
+  if (rovingId !== issueId && !rows.includes(rovingId)) setRovingId(issueId);
   // The address's row is the stop from the render that lands on it: the stage gives a focus that
   // rests on nothing to the tab-stop row as that render is drawn (`slots/stage.tsx`), before the
   // landing's frame, and a landing whose row lost the focus to another row by then leaves the
@@ -355,8 +340,8 @@ export function VerificationFilterBody({
   // the focus, as the Spec view keeps the row the reader moved to first (`SpecFilterBody`'s
   // `stop`).
   const { acted, following } = useAddressActed(addressActs);
-  const addressRow =
-    readsSettled && reveal !== undefined && rows.includes(reveal) ? reveal : undefined;
+  const addressRow = readsSettled && reveal !== undefined
+    ? rows.find((row) => row === reveal || row.endsWith(` ${reveal}`)) : undefined;
   const [stopGiven, setStopGiven] = useState<string | undefined>(undefined);
   const [keyMovedIn, setKeyMovedIn] = useState<string | undefined>(undefined);
   if (addressRow !== undefined && stopGiven !== `${following}:${addressRow}`) {
@@ -367,7 +352,7 @@ export function VerificationFilterBody({
   // An address that names a row puts the focus on it once every read the page's tree is built
   // from has settled, as the Spec view's does (`useAddressLanding`).
   const tree = useRef<HTMLDivElement>(null);
-  useAddressLanding({ acts: addressActs, drawn: rows.join(" "), id: addressRow, tree });
+  useAddressLanding({ acts: addressActs, drawn: rows.join(" "), id: addressRow === undefined ? undefined : reveal, tree });
   // Each drawn check's press, by its row's id in `rows`: true where the reader pressed its facts
   // open, false where they pressed them shut while the focus held them open, and no entry where
   // the focus alone decides. It is held here rather than in each check so the tree's keys and a
@@ -387,7 +372,7 @@ export function VerificationFilterBody({
     });
   };
   /** Each check row a press on `row` reaches, by its id in `rows`, and whether its facts are
-   *  drawn, by the focus or by a press, as its row says (`aria-expanded`): a check's own row,
+   *  drawn, by the focus or by a press, as `data-facts-open` says: a check's own row,
    *  or each check of a statement. Each row element carries its own id
    *  (`data-verification-row`), so no id is read from where its row stands among the others. */
   const checksOf = (row: HTMLElement): { drawn: boolean; id: string }[] => {
@@ -400,7 +385,7 @@ export function VerificationFilterBody({
       const id = check.dataset.verificationRow;
       return id === undefined
         ? []
-        : [{ drawn: check.getAttribute("aria-expanded") === "true", id }];
+        : [{ drawn: check.dataset.factsOpen === "true", id }];
     });
   };
   /** Enter on a check's row or a statement's, and a pointer's press on a statement's words: each
@@ -485,6 +470,11 @@ export function VerificationFilterBody({
           />
         </div>
       ))}
+      {!historical || source !== undefined ? null : (
+        <p className={`mb-3 text-sm leading-5 ${pageQuietText}`} data-verification-historical="" {...pageChrome}>
+          {VERIFICATION_WORDS.historical_results}
+        </p>
+      )}
       {/* The page holds one tree on every address, and it holds everything the view draws: the
           issue's row and the table, or in their place the one line that says the issue holds
           nothing to draw. While a read is out or has failed it holds nothing, and is still the
@@ -507,12 +497,12 @@ export function VerificationFilterBody({
             <div
               aria-level={1}
               className="flex min-w-0 flex-col"
-              data-node-id={view.id}
+              data-node-id={issueId}
               data-node-row=""
               data-verification-issue=""
-              data-verification-row={view.id}
+              data-verification-row={issueId}
               role="treeitem"
-              tabIndex={tabIndexFor(view.id)}
+              tabIndex={tabIndexFor(issueId)}
             >
               <Summary counts={counts} reading={issue} />
               <Chips
@@ -522,11 +512,10 @@ export function VerificationFilterBody({
                 total={issue.statements.length}
               />
             </div>
-            <div className={TABLE} data-verification-table="">
-              <Headings />
+            <div className={TABLE} data-verification-flow="">
               {shown.map((statement) => (
                 <Statement
-                  context={context.has(statement.node.id)}
+                  context={source !== undefined || context.has(statement.node.id)}
                   key={statement.node.id}
                   onPress={press}
                   onPressChecks={pressChecks}
@@ -534,14 +523,13 @@ export function VerificationFilterBody({
                   statement={statement}
                   statementNames={statementNames}
                   tabIndexFor={tabIndexFor}
+                  shownResults={shownResults}
+                  moreResults={moreResults}
+                  shownChecks={shownChecks(statement)}
+                  moreChecks={() => moreResults(`checks ${statement.node.id}`)}
                 />
               ))}
-              {/* What the table says where it draws no row under its headings, rather than
-                  headings over nothing: the page's line for no match where the query matched
-                  nothing of the issue, whose row still says how the issue stands, and the page's
-                  line for a state where the one the reader narrowed to holds no statement: a chip
-                  whose count is 0 is a press too, as is a chip whose statements the query left
-                  out. */}
+              {/* A query or state chip with no matching statement keeps the issue summary. */}
               {!matched || (only !== undefined && shown.length === 0) ? (
                 <p
                   className={`${CELL} text-sm leading-5 ${pageQuietText}`}
@@ -555,7 +543,6 @@ export function VerificationFilterBody({
               {loose.map((check) => (
                 <Check
                   check={check}
-                  kept={table.kept.get(check.node.id) ?? NO_KEPT_RESULTS}
                   key={check.node.id}
                   loose={true}
                   onPress={press}
@@ -563,6 +550,9 @@ export function VerificationFilterBody({
                   row={check.node.id}
                   statementNames={statementNames}
                   tabIndex={tabIndexFor(check.node.id)}
+                  shown={shownResults(check)}
+                  moreResults={() => moreResults(check.node.id)}
+                  tabIndexFor={tabIndexFor}
                 />
               ))}
               {others.map((node) => (
@@ -584,10 +574,8 @@ interface DrawnChecks {
    *  holds them: the part's own checks and each check a result the query kept alone is drawn
    *  with. */
   readonly checks: readonly CheckReading[];
-  /** Each check among `checks` the query kept an earlier result of, by its node's id, with the
-   *  ids of those results: the check draws them under its latest result, and no other earlier
-   *  one, with its line of earlier results shut, so the view draws no result the reader neither
-   *  kept by the query nor opened. */
+  /** Query-matched results by check id. A match beyond the initial page exposes that result
+   *  and every result before it, without folding the other loaded observations. */
   readonly kept: ReadonlyMap<string, ReadonlySet<string>>;
   /** The ids of the results the query kept alone that are drawn with their check in `checks`,
    *  and so as no row of their own. */
@@ -671,37 +659,16 @@ function drawnTable(
   return { kept, loose: checks, others: read.others.filter((node) => !lifted.has(node.id)) };
 }
 
-/** The `kept` of a part of the body drawn with no query, which keeps no result, and the kept
- *  results of a check the query kept no earlier result of: such a check draws its latest result
- *  alone until the reader opens its line of earlier results. */
+/** No result was explicitly matched by a query. Ordinary 50-result paging still applies. */
 const NO_KEPT_CHECKS: ReadonlyMap<string, ReadonlySet<string>> = new Map();
-const NO_KEPT_RESULTS: ReadonlySet<string> = new Set();
 
 /** What a chip leaves of the loose checks and the other rows: one empty list for every render. */
 const NO_ROWS: readonly never[] = [];
 
-/**
- * The checks one part of the body draws under a query, a statement's or the table's own, in the
- * order the issue's reading holds them in that part (`held`), each that reading of it with the
- * results the query kept of it: the part's own checks in the query's reading (`own`), and each
- * check whose result the query kept where it did not keep the check (from `rows`, the rows the
- * query's reading holds in that part). So every check drawn reads as it does with no query, its
- * state, its latest result and its count of earlier results alike, and stands where it stands
- * with no query, and matching more of a check never draws less of it. A check of the query's own
- * that the issue's reading does not hold is drawn after those, as the query's reading has it.
- *
- * A query that matches a check's words keeps of its results those whose words it matches too,
- * and the query's reading takes the check's latest and earlier results from those alone
- * (`statement-state.ts`), so it can hold no latest and a short count; the results it does hold,
- * but the latest the issue's reading draws anyway, are the ones the query kept. A query that
- * matches a result's words and not its check's keeps the result and lifts it to where the check
- * stood, with the check as its parent line (`presets.ts`), where the query's reading draws no
- * check for it. That result is drawn with its check instead, read from the issue's reading, once
- * and as a row like any other (`lifted`). Where a result the query kept is not the check's
- * latest, the check draws it under its latest and leaves its other earlier results folded behind
- * their line (`kept`): a query that keeps one of a check's 26 results draws that one, not the 25
- * others.
- */
+/** Keep each matched check's full standing and results from the unfiltered reading. A query
+ * matching only a result lifts that result beside its check in the legacy filter; restore the
+ * check here and mark the result so paging reaches it. Neither a query nor a state chip changes
+ * what a check's evidence says. */
 function keptChecks(
   own: readonly CheckReading[],
   rows: readonly TreeNode[],
@@ -751,15 +718,21 @@ function treeRows(
   issue: string,
   statements: readonly StatementReading[],
   loose: readonly CheckReading[],
-  others: readonly TreeNode[]
+  others: readonly TreeNode[],
+  shownResults: (check: CheckReading) => number,
+  shownChecks: (statement: StatementReading) => number
 ): string[] {
   return [
     issue,
     ...statements.flatMap((statement) => [
       statement.node.id,
-      ...statement.checks.map((check) => checkRowId(statement.node.id, check.node.id)),
+      ...statement.checks.slice(0, shownChecks(statement)).flatMap((check) => {
+        const row = checkRowId(statement.node.id, check.node.id);
+        return [row, ...check.results.slice(0, shownResults(check)).map((result) => `${row} ${result.id}`)];
+      }),
     ]),
-    ...loose.map((check) => check.node.id),
+    ...loose.flatMap((check) => [check.node.id,
+      ...check.results.slice(0, shownResults(check)).map((result) => `${check.node.id} ${result.id}`)]),
     ...others.map((node) => node.id),
   ];
 }
@@ -782,8 +755,6 @@ const UNREADABLE_LINES: Readonly<Record<VerificationRead, string>> = {
 
 /** The seven states a check can be in, in the order the page declares them. */
 const CHECK_STATES = Object.keys(NODE_STATE_WORDS.check) as CheckState[];
-/** A column heading, in the prototype's `.cap`. */
-export const CAP = `text-xs leading-4 font-semibold tracking-[0.08em] uppercase ${pageQuietText}`;
 
 /** The body's measure (the prototype's `.ver`): at 760 px and below the width of the element
  *  around it less 20 px, 10 px under what stands above it; from 761 px up 1180 px wide, or that
@@ -792,37 +763,15 @@ export const CAP = `text-xs leading-4 font-semibold tracking-[0.08em] uppercase 
 const BODY =
   "mx-auto mt-2.5 mb-[120px] flex w-full min-w-0 max-w-[calc(100%-20px)] flex-col min-[761px]:mt-[22px] min-[761px]:w-[1180px] min-[761px]:max-w-[calc(100%-48px)]";
 
-/** The table (the prototype's `.vt`): from 761 px up one frame, 1 px round it with 10 px
- *  corners, its rows bands inside it; at 760 px and below no frame, and each row a card of its
- *  own 8 px from the next (`.vcards`). */
-const TABLE = `flex min-w-0 flex-col gap-2 ${pageLineBorder} min-[761px]:gap-0 min-[761px]:overflow-hidden min-[761px]:rounded-[10px] min-[761px]:border min-[761px]:bg-page-paper`;
-
-/** One row of the table: from 761 px up a band of the frame with a rule under it but the last;
- *  at 760 px and below a card of its own, 1 px round it with 8 px corners (`.vcard`). */
-const ROW = `rounded-[8px] border ${pageLineBorder} ${pagePaperBg} min-[761px]:rounded-none min-[761px]:border-x-0 min-[761px]:border-t-0 min-[761px]:last:border-b-0`;
-
-/** The statement column and the rest, as the prototype's table divides them from 761 px up
- *  (38% and the rest); at 760 px and below one column, where each statement is a card and its
- *  checks stand under its words. It leaves out `grid` itself, since the headings are drawn
- *  only from 761 px up. */
-const STATEMENT_COLUMNS =
-  "min-w-0 grid-cols-[minmax(0,1fr)] min-[761px]:grid-cols-[minmax(0,38%)_minmax(0,62%)]";
-
-/** The check column and its result, inside the rest (36% and 26% of the whole) from 761 px up;
- *  at 760 px and below the result stands under the check's words. */
-const CHECK_COLUMNS =
-  "grid min-w-0 grid-cols-[minmax(0,1fr)] min-[761px]:grid-cols-[minmax(0,58%)_minmax(0,42%)]";
-
-/** One cell of the table, in the prototype's `.vt td`. */
-const CELL = "min-w-0 px-3 py-[11px]";
-
-/** Where a result's facts are drawn: in its column, which from 761 px up is the table's
- *  narrowest, 26 per cent of it and some 130 px inside its cell at 761 px. There the facts'
- *  widest label ("negative control") took the room of a command's copy control and drew it past
- *  the card, so a label takes at most half the column and breaks there, still beside its value
- *  (`NodeFacts.tsx`'s two columns). */
+/** One flow at every width. Only child groups indent; no requirement/check/result columns. */
+const TABLE = "flex min-w-0 flex-col gap-4";
+const ROW = `min-w-0 rounded-lg border ${pageLineBorder} ${pagePaperBg}`;
+const CELL = "min-w-0 px-3 py-3";
+const CHILD_GROUP = `ml-4 flex min-w-0 flex-col gap-4 border-l pl-3 ${pageLineBorder}`;
 const RESULT_FACTS = "mt-1 min-w-0 [&_dl]:grid-cols-[fit-content(50%)_minmax(0,1fr)]";
 
+/** Shared small headings used by Contents, the issue summary and the Spec body. */
+export const CAP = `text-xs leading-4 font-semibold tracking-[0.08em] uppercase ${pageQuietText}`;
 /** What a pointer's press inside a check's words, its latest result's cell or a statement's
  *  words belongs to rather than to the row: a link or a button, whose press is its own (a link
  *  in the words, the link of a statement's parent line, a statement's "more" control, the copy
@@ -880,11 +829,9 @@ function moveTarget(
     case "End":
       return elements.at(-1);
     case "ArrowRight":
-      return row.matches(STATEMENT_ROW) ? row.querySelector<HTMLElement>(CHECK_ROW) : undefined;
+      return row.querySelector<HTMLElement>('[role="group"] > [role="treeitem"]');
     case "ArrowLeft":
-      return row.matches(CHECK_ROW)
-        ? row.parentElement?.closest<HTMLElement>(STATEMENT_ROW)
-        : undefined;
+      return row.parentElement?.closest<HTMLElement>(TREE_ROW);
     default:
       return undefined;
   }
@@ -914,12 +861,9 @@ function checkTone(state: CheckState): string {
 }
 
 /**
- * How the issue stands, in one card over the table (the prototype's `.vsum`): how many
- * statements carry a check, the bar of how they stand, the count in each state, the one commit
- * the page names for the issue's results, drawn here and nowhere else, and how many of the
- * issue's checks stand in each of the seven states a check can be in, each by its word and its
- * shape, so the shapes the table draws are named once over it. It is the issue's whatever a
- * words query left of it.
+ * The issue's covered count, statement states and unique-check states, independent of a words
+ * query. The named-commit context appears once here; each result separately names the commit
+ * it actually ran at. A shared check is counted once, not once per statement placement.
  */
 function Summary({
   counts,
@@ -983,6 +927,7 @@ function Summary({
             <span className={pageInkText} {...authorText}>
               {counts[state]}
             </span>
+            {" "}
             <span {...pageChrome}>{VERIFICATION_WORDS.states[state]}</span>
           </span>
         ))}
@@ -1004,6 +949,7 @@ function Summary({
             <span className={pageInkText} {...authorText}>
               {inState.get(state) ?? 0}
             </span>
+            {" "}
             <span {...pageChrome}>{NODE_STATE_WORDS.check[state]}</span>
           </span>
         ))}
@@ -1065,82 +1011,34 @@ function Chips({
   );
 }
 
-/** The three column headings, in the prototype's `.vt th`, drawn from 761 px up only: at 760 px
- *  and below the columns stack and each statement's card carries its own words. They name the
- *  columns and are no row of the tree. */
-function Headings(): ReactNode {
-  return (
-    <div
-      className={`hidden border-b ${STATEMENT_COLUMNS} ${pageLineBorder} ${pagePaneBg} min-[761px]:grid`}
-      data-verification-head=""
-      role="none"
-    >
-      <span className={`${CELL} ${CAP}`} {...pageChrome}>
-        {sentenceCase(NODE_TYPE_NAMES.requirement)}
-      </span>
-      <span className={CHECK_COLUMNS}>
-        <span className={`${CELL} ${CAP}`} {...pageChrome}>
-          {VERIFICATION_WORDS.checks}
-        </span>
-        <span className={`${CELL} ${CAP}`} {...pageChrome}>
-          {VERIFICATION_WORDS.latest_result}
-        </span>
-      </span>
-    </div>
-  );
-}
-
-/**
- * One statement with the checks that serve it (the prototype's `.vt tr`, and its `.vcard` at
- * 760 px and below): how it stands at the commit the page names, its words, the node its words
- * came from as one line, and its gap where no check serves it. Its words are cut as an agent's
- * are on every row: a twenty-line statement opened this view on a wall of text.
- *
- * It is a row of the tree, and its checks are one group of rows under it, drawn open; a
- * statement no check of this issue serves holds no group and so says nothing of being open. A
- * pointer's press on its words cell does what Enter on its row does: it opens the facts of each
- * of its checks, or shuts them where all of them are drawn; a press on its "more" control, on a
- * link in its words or on its parent line's link is that control's own. The control and the
- * links are tab stops, as every control of the view is. As a card its left edge is the
- * statement's teal, or the failed red where it reads Not met or no check serves it, so the card
- * says so before its words are read. How it stands is the issue's reading of it, whatever a
- * words query left of its checks.
- *
- * Where the coverage read counts more checks for it than the view with no query draws under it,
- * the rest serve it from issues under this one, and it says how many in one line after its
- * checks, inside its card. The line is no row of the tree, since the view draws none of those
- * checks, and it is drawn only once the reads have answered, as every row is.
- */
+/** Whole proof context, with no statement-edit or shaping-decision controls. */
 function Statement({
-  context,
-  onPress,
-  onPressChecks,
-  presses,
-  statement,
-  statementNames,
-  tabIndexFor,
+  context, onPress, onPressChecks, presses, statement, statementNames, tabIndexFor,
+  shownResults, moreResults, shownChecks, moreChecks,
 }: {
   context: boolean;
-  /** Sets the press of the check row with this id (the body's `press`). */
   onPress: (row: string, pressed: boolean | undefined) => void;
-  /** Presses the facts of the checks of this statement's row, as Enter on it does (the body's
-   *  `pressChecks`). */
   onPressChecks: (row: HTMLElement) => void;
-  /** Each drawn check's press, by its row's id. */
   presses: ReadonlyMap<string, boolean>;
   statement: DrawnStatement;
-  /** Each statement of the issue by its address, named by its first words (`AlsoUnder`). */
   statementNames: ReadonlyMap<string, string>;
-  /** The tab index of the row with this id, which is 0 for the tree's one tab stop. */
   tabIndexFor: (id: string) => 0 | -1;
+  shownResults: (check: CheckReading) => number;
+  moreResults: (id: string) => void;
+  shownChecks: number;
+  moreChecks: () => void;
 }): ReactNode {
   const node = statement.node;
-  const failing = statement.state === "not_met" || node.gaps.includes("no_check");
+  const count = node.counts?.checks ?? statement.checks.length;
+  const route = node.reference === undefined ? undefined : parseNodeReference(node.reference);
+  const block = route !== undefined && "block" in route ? route.block : undefined;
+  const spec = route !== undefined && "key" in route && block !== undefined
+    ? `${presetPath(route.key, "spec")}${blockFragment(block.id)}` : undefined;
   return (
     <div
       aria-expanded={statement.checks.length === 0 ? undefined : true}
       aria-level={1}
-      className={`grid ${STATEMENT_COLUMNS} ${ROW} border-l-4 ${failing ? "border-l-page-failed" : "border-l-page-statement"}`}
+      className={ROW}
       data-node-context={context ? "" : undefined}
       data-node-id={node.id}
       data-node-row=""
@@ -1151,285 +1049,92 @@ function Statement({
       role="treeitem"
       tabIndex={tabIndexFor(node.id)}
     >
-      {/* biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: a
-          pointer's way to what Enter on the statement's row does; the cell is no control of its
-          own. */}
-      <div
-        className={`flex min-w-0 flex-col ${CELL}`}
-        onClick={(event) => {
-          if (pressIsOwn(event)) return;
-          const row = event.currentTarget.closest<HTMLElement>(TREE_ROW);
-          if (row !== null) onPressChecks(row);
-        }}
-      >
-        <p
-          className={`mb-0.5 flex items-center gap-1.5 text-xs leading-5 font-semibold ${STATEMENT_TONES[statement.state]}`}
-        >
-          <NodeGlyph
-            className="size-3.5 shrink-0"
-            token={GLYPH_TOKENS.statements[statement.state]}
-          />
-          <span data-statement-state={statement.state} {...pageChrome}>
-            {VERIFICATION_WORDS.states[statement.state]}
-          </span>
-        </p>
-        <CutWords
-          className={`min-w-0 text-[15px] leading-6 ${pageWordsText}`}
-          tabStops
-          whole={false}
-        >
+      {/* biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: a pointer's way to the row's Enter action; links keep their own press. */}
+      <div className={CELL} onClick={(event) => {
+        if (!pressIsOwn(event)) onPressChecks(event.currentTarget.parentElement as HTMLElement);
+      }}>
+        <div className={`text-[15px] leading-6 break-words ${pageWordsText}`} data-node-words="">
           <RowText markdown={node.text} source={node.source} tabStops tree={node.tree} />
-        </CutWords>
-        {node.parentLine === undefined ? null : (
-          <NodeParentLine line={node.parentLine} spaced tabStops />
-        )}
+        </div>
+        <Attribution node={node} />
+        {node.parentLine === undefined ? null : <NodeParentLine line={node.parentLine} spaced tabStops />}
+        <p className={`mt-1 text-xs leading-5 ${pageQuietText}`} data-verification-coverage="">
+          <span {...authorText}>{count}</span>{" "}
+          <span {...pageChrome}>{count === 1 ? VERIFICATION_WORDS.check_one : VERIFICATION_WORDS.check_many}</span>
+          {spec === undefined ? null : <>{" · "}<Link className="dispatch-inline-link" to={spec} {...pageChrome}>{VERIFICATION_WORDS.open_in_spec}</Link></>}
+        </p>
+        <p className={`mt-1 flex items-center gap-1.5 text-xs leading-5 ${STATEMENT_TONES[statement.state]}`}>
+          <NodeGlyph className="size-3.5 shrink-0" token={GLYPH_TOKENS.statements[statement.state]} />
+          <span data-statement-state={statement.state} {...pageChrome}>{VERIFICATION_WORDS.states[statement.state]}</span>
+        </p>
         <Gaps node={node} />
       </div>
-      <div className="flex min-w-0 flex-col">
-        {statement.checks.length === 0 ? null : (
-          // biome-ignore lint/a11y/useSemanticElements: a treeitem owns its child rows through a group, and a fieldset groups form fields.
-          <div className="flex min-w-0 flex-col" role="group">
-            {statement.checks.map((check) => {
-              const row = checkRowId(node.id, check.node.id);
-              // Keyed by the check alone, as a check that serves no statement is: a new result
-              // recorded or withdrawn while the reader is in the view draws the same row again,
-              // so the focus on its words, a link in them or its facts stays where it is, and
-              // so do the earlier results the reader opened. The row's id tells this placement
-              // of the check from its others for presses.
-              return (
-                <Check
-                  check={check}
-                  kept={statement.kept.get(check.node.id) ?? NO_KEPT_RESULTS}
-                  key={check.node.id}
-                  loose={false}
-                  onPress={onPress}
-                  pressed={presses.get(row)}
-                  row={row}
-                  statementNames={statementNames}
-                  tabIndex={tabIndexFor(row)}
-                />
-              );
-            })}
-          </div>
-        )}
-        {statement.elsewhere > 0 ? (
-          <p
-            className={`${CELL} text-xs leading-5 break-words ${pageQuietText} ${
-              statement.checks.length === 0 ? "" : `border-t ${pageLineBorder}`
-            }`}
-            data-verification-elsewhere=""
-            {...pageChrome}
-          >
-            <span {...authorText}>{statement.elsewhere.toLocaleString()}</span>{" "}
-            {statement.elsewhere === 1
-              ? VERIFICATION_WORDS.elsewhere_one
-              : VERIFICATION_WORDS.elsewhere_many}
-          </p>
-        ) : null}
-      </div>
+      {statement.checks.length === 0 ? null : (
+        // biome-ignore lint/a11y/useSemanticElements: WAI-ARIA tree children belong to a group.
+        <div className={`${CHILD_GROUP} mr-3 mb-3`} role="group">
+          {statement.checks.slice(0, shownChecks).map((check) => {
+            const row = checkRowId(node.id, check.node.id);
+            return <Check
+              check={check}
+              key={row} loose={false} onPress={onPress} pressed={presses.get(row)}
+              row={row} statementNames={statementNames} tabIndex={tabIndexFor(row)}
+              moreResults={() => moreResults(check.node.id)} shown={shownResults(check)}
+              tabIndexFor={tabIndexFor}
+            />;
+          })}
+          {statement.checks.length <= shownChecks ? null : (
+            <button className={`dispatch-inline-link self-start text-xs leading-5 ${pageQuietText}`}
+              data-verification-more-checks="" onClick={moreChecks} type="button" {...pageChrome}>
+              <span>{VERIFICATION_WORDS.next_results}{" · "}<span {...authorText}>{statement.checks.length - shownChecks}</span>{" "}{VERIFICATION_WORDS.results_left}</span>
+            </button>
+          )}
+        </div>
+      )}
+      {statement.elsewhere <= 0 ? null : (
+        <p className={`${CELL} text-xs leading-5 ${pageQuietText}`} data-verification-elsewhere="" {...pageChrome}>
+          <span {...authorText}>{statement.elsewhere.toLocaleString()}</span>{" "}
+          {statement.elsewhere === 1 ? VERIFICATION_WORDS.elsewhere_one : VERIFICATION_WORDS.elsewhere_many}
+        </p>
+      )}
     </div>
   );
 }
 
-/**
- * One check beside its latest result (the prototype's `.vc` and `.vres`): how it stands, by a
- * word and a shape, its own words, and the four attributes its body draws. Its earlier results
- * are one line with their count, which opens them in place, since the approved picture draws one
- * result for each check, and the result the check's state stands on is marked wherever it is
- * drawn. It is the issue's reading of the check under a words query too (`keptChecks`), so its
- * state, its latest result and the count on its line are those the view with no query draws. An
- * earlier result the query kept is drawn under the latest with the line still shut, and no
- * other earlier result is, so the view draws no result the reader neither kept by the query nor
- * opened; the line opens them all, each drawn once.
- *
- * The facts of the check and of its results are drawn while the reader's focus is anywhere in
- * the row - its words, a link in them, its facts, its results, the line of earlier results or
- * the row itself - and while the reader has pressed them open, which is the rule the outline
- * draws a focused node's body by. A pointer's press on the words or on the latest result's cell,
- * or Enter or Space on the words, opens them where they are shut and shuts them where they are
- * open, the focus inside or not, so the row says what it does (`aria-expanded`) and does it; a
- * press on a link or a button of the row is that control's own. The words are a tab stop with
- * no role: their links are tab stops too, and no control holds another. So a reader reaches
- * every fact of a check and of its results by the keyboard alone, and the table stays the table
- * the picture draws.
- *
- * It is a row of the tree, across its words and its latest result: a row of the group under
- * its statement, or, for a check that serves no statement, a row of the table of its own
- * (`loose`). From 761 px up such a row stands in the statement grid with its first cell empty,
- * so its words stand under "Checks" and its result under "Latest result", as a statement's
- * checks do; at 760 px and below it is a card of its own. The row says whether its facts are
- * drawn, which is what the tree's keys read: Enter on the row itself presses it as its words do,
- * Enter on its statement's row opens or shuts it with the statement's other checks, and `o` keeps
- * it open or lets it go (the body's `pressChecks` and `keepChecks`).
- */
+/** One check placement, its actual standing, and its results as nested rows. A page extent is
+ * shared by stored check id; row keys remain distinct under each served statement. */
 function Check({
-  check,
-  kept,
-  loose,
-  onPress,
-  pressed,
-  row,
-  statementNames,
-  tabIndex,
+  check, loose, onPress, pressed, row, statementNames, tabIndex, shown, moreResults, tabIndexFor,
 }: {
   check: CheckReading;
-  /** The ids of its earlier results a words query kept, which it draws under its latest result
-   *  while its line of earlier results is shut (`keptChecks`); empty with no query, and for a
-   *  check the query kept no earlier result of. */
-  kept: ReadonlySet<string>;
-  /** Whether the check serves no statement, and so stands as a row of the table itself. */
   loose: boolean;
-  /** Sets this row's press (the body's `press`). */
   onPress: (row: string, pressed: boolean | undefined) => void;
-  /** The reader's own press: open, shut, or neither, in which case the focus decides. */
   pressed: boolean | undefined;
-  /** The row's id in the tree: a check drawn under two statements is two rows. */
   row: string;
-  /** Each statement of the issue by its address, named by its first words (`AlsoUnder`). */
   statementNames: ReadonlyMap<string, string>;
-  /** 0 where this row holds the tree's one tab stop, and -1 everywhere else. */
   tabIndex: 0 | -1;
+  shown: number;
+  moreResults: () => void;
+  tabIndexFor: (id: string) => 0 | -1;
 }): ReactNode {
   const [focusInside, setFocusInside] = useState(false);
-  const [earlierShown, setEarlierShown] = useState(false);
-  // Whether the facts were drawn when the pointer went down: the focus its press puts in the row
-  // draws them before the click, and the click must shut only what was drawn before it.
   const drawnAtPress = useRef<boolean | undefined>(undefined);
   const node = check.node;
-  const surface = node.facts.find((fact) => fact.name === "surface")?.value ?? "";
   const opened = pressed ?? focusInside;
+  const canonical = check.canonical;
+  const level = loose ? 1 : 2;
+  const results = check.results.slice(0, shown);
+  const remaining = check.results.length - results.length;
   const pointerPress = (event: MouseEvent<HTMLElement>) => {
     const drawn = drawnAtPress.current ?? opened;
     drawnAtPress.current = undefined;
-    if (pressIsOwn(event)) return;
-    onPress(row, !drawn);
+    if (!pressIsOwn(event)) onPress(row, !drawn);
   };
-  const markPress = () => {
-    drawnAtPress.current = opened;
-  };
-  // The earlier results it draws, in their order: all of them where the reader opened their
-  // line, else only those a words query kept (`kept`), with the line still shut, so a query that
-  // keeps one of 26 results draws that one and not the 25 others. Opened, the line draws each
-  // once, the kept ones among them, and shut again it leaves the kept ones drawn.
-  const earlierDrawn = earlierShown
-    ? check.earlier
-    : kept.size === 0
-      ? undefined
-      : check.earlier.filter((result) => kept.has(result.id));
-  // Its words' cell and its result's cell, side by side from 761 px up and one over the other at
-  // 760 px and below.
-  const cells = (
-    <>
-      <div className={CELL}>
-        {/* biome-ignore lint/a11y/noStaticElementInteractions: the words hold links that are tab
-            stops of their own, so no role may make them a control that holds controls; the row's
-            `aria-expanded` says what a press does. */}
-        <div
-          className={`flex min-w-0 items-baseline gap-2 text-sm leading-5 ${pageWordsText} ${focusVisibleRing}`}
-          data-verification-check-words=""
-          onClick={pointerPress}
-          onKeyDown={(event: KeyboardEvent<HTMLElement>) => {
-            // A key on a link in the words is the link's own.
-            if (event.target !== event.currentTarget) return;
-            if (event.key !== "Enter" && event.key !== " ") return;
-            if (event.altKey || event.ctrlKey || event.metaKey) return;
-            // Space presses the words and does not scroll the page.
-            event.preventDefault();
-            onPress(row, !opened);
-          }}
-          onMouseDown={markPress}
-          // biome-ignore lint/a11y/noNoninteractiveTabindex: a check's words are a tab stop of the view.
-          tabIndex={0}
-        >
-          <span
-            aria-hidden="true"
-            className={`mt-1.5 block size-[7px] shrink-0 rounded-full ${pageKindBullet.check}`}
-          />
-          <div className="min-w-0 break-words" data-node-words="">
-            <RowText markdown={node.text} source={node.source} tabStops tree={node.tree} />
-          </div>
-        </div>
-        {surface === "" ? null : (
-          <p
-            className={`mt-0.5 text-xs leading-[18px] font-semibold ${pageKindTag.check}`}
-            data-check-surface=""
-            {...authorText}
-          >
-            {surface}
-          </p>
-        )}
-        <AlsoUnder chips={node.alsoUnder} names={statementNames} />
-        <Gaps node={node} />
-        {opened ? (
-          <div className="mt-1 min-w-0" data-node-body="">
-            <NodeFacts facts={node.facts} tabStops />
-          </div>
-        ) : null}
-      </div>
-      {/* biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: a
-          pointer's way to the press the check's words take by Enter or Space; the cell is no
-          control of its own. */}
-      <div className={CELL} onClick={pointerPress} onMouseDown={markPress}>
-        {check.state === undefined ? null : (
-          <p
-            className={`flex items-center gap-1.5 text-xs leading-5 font-semibold ${checkTone(check.state)}`}
-          >
-            <NodeGlyph
-              className="size-3.5 shrink-0"
-              token={GLYPH_TOKENS.states.check[check.state]}
-            />
-            <span data-node-state={check.state} {...pageChrome}>
-              {NODE_STATE_WORDS.check[check.state]}
-            </span>
-          </p>
-        )}
-        {check.latest === undefined ? null : (
-          <LatestResult
-            opened={opened}
-            result={check.latest}
-            stands={check.standsOn === check.latest.id}
-          />
-        )}
-        {check.earlier.length === 0 ? null : (
-          // The press leaves the focus where it is, as the "more" control's does (`CutWords`):
-          // the focus a pointer's press puts in the row draws the latest result's facts above
-          // this line, which moves it from under the pointer before the press ends, and the
-          // click then opens the facts and not the earlier results this line opens in place.
-          <button
-            aria-expanded={earlierShown}
-            className={`dispatch-inline-link mt-1 text-xs leading-5 font-medium underline decoration-page-hair underline-offset-[3px] ${pageQuietText}`}
-            data-verification-earlier=""
-            onClick={() => setEarlierShown(!earlierShown)}
-            onMouseDown={(event) => event.preventDefault()}
-            type="button"
-            {...pageChrome}
-          >
-            <span {...authorText}>{check.earlier.length.toLocaleString()}</span>{" "}
-            {check.earlier.length === 1
-              ? VERIFICATION_WORDS.earlier_one
-              : VERIFICATION_WORDS.earlier_many}
-          </button>
-        )}
-        {earlierDrawn?.map((result) => (
-          <LatestResult
-            key={result.id}
-            opened={opened}
-            result={result}
-            stands={check.standsOn === result.id}
-          />
-        ))}
-      </div>
-    </>
-  );
   return (
     <div
-      aria-expanded={opened}
-      aria-level={loose ? 1 : 2}
-      className={
-        loose
-          ? `grid ${STATEMENT_COLUMNS} ${ROW}`
-          : `${CHECK_COLUMNS} border-t first:border-t-0 ${pageLineBorder}`
-      }
+      aria-expanded={results.length === 0 ? undefined : true}
+      aria-level={level}
+      className="flex min-w-0 flex-col"
+      data-facts-open={opened}
       data-node-id={node.id}
       data-node-row=""
       data-node-state={check.state}
@@ -1438,85 +1143,129 @@ function Check({
       data-verification-loose={loose ? "" : undefined}
       data-verification-row={row}
       onBlur={(event) => {
-        const to = event.relatedTarget;
-        if (to instanceof Node && event.currentTarget.contains(to)) return;
+        if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
         setFocusInside(false);
-        // A shut the reader pressed lasts while the focus stays; the next visit opens again.
         if (pressed === false) onPress(row, undefined);
       }}
-      onFocus={() => setFocusInside(true)}
+      onFocus={(event) => setFocusInside((event.target as Element).closest(TREE_ROW) === event.currentTarget)}
       role="treeitem"
       tabIndex={tabIndex}
     >
-      {loose ? (
-        // The statement column's cell is left empty, so the check's two cells stand in the
-        // columns the headings name.
-        <div className={`${CHECK_COLUMNS} min-[761px]:col-start-2`}>{cells}</div>
-      ) : (
-        cells
+      <div className="min-w-0 pb-4">
+        {/* biome-ignore lint/a11y/noStaticElementInteractions: whole words hold their own links, so cannot be a nested button. */}
+        <div
+          className={`min-w-0 text-sm leading-6 break-words ${pageWordsText} ${focusVisibleRing}`}
+          data-verification-check-words=""
+          onClick={pointerPress}
+          onKeyDown={(event: KeyboardEvent<HTMLElement>) => {
+            if (event.target !== event.currentTarget || event.altKey || event.ctrlKey || event.metaKey) return;
+            if (event.key !== "Enter" && event.key !== " ") return;
+            event.preventDefault();
+            onPress(row, !opened);
+          }}
+          onMouseDown={() => { drawnAtPress.current = opened; }}
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: the words retain their keyboard facts action.
+          tabIndex={0}
+        >
+          <div data-node-words=""><RowText markdown={node.text} source={node.source} tabStops tree={node.tree} /></div>
+        </div>
+        <Attribution node={node} />
+        {canonical?.childIssue === undefined ? null : (
+          <p className={`mt-1 text-xs leading-5 ${pageQuietText}`} data-verification-child-check="">
+            <Link className="dispatch-inline-link font-semibold" to={canonical.childIssue.href} {...authorText}>{canonical.childIssue.issueKey}</Link>
+          </p>
+        )}
+        {canonical === undefined ? <AlsoUnder chips={node.alsoUnder} names={statementNames} /> :
+          canonical.otherParents.length === 0 ? null : (
+            <p className={`mt-1 text-xs leading-5 ${pageQuietText}`} data-node-parent-line="">
+              <span {...pageChrome}>{CONTROL_LABELS.also_under} </span>
+              {canonical.otherParents.map((parent, index) => <span key={parent.nodeId} {...authorText}>
+                {index === 0 ? "" : ", "}{parent.name}
+              </span>)}
+            </p>
+          )}
+        {canonical === undefined ? null : <NodeMarks marks={canonical.marks} place="state-line" />}
+        <Gaps node={node} />
+        {check.state === undefined ? null : (
+          <p className={`mt-1 flex items-center gap-1.5 text-xs leading-5 ${checkTone(check.state)}`}>
+            <NodeGlyph className="size-3.5 shrink-0" token={GLYPH_TOKENS.states.check[check.state]} />
+            <span data-node-state={check.state} {...pageChrome}>{NODE_STATE_WORDS.check[check.state]}</span>
+          </p>
+        )}
+        {opened ? <div className="mt-1 min-w-0" data-node-body=""><NodeFacts facts={node.facts} tabStops /></div> : null}
+      </div>
+      {results.length === 0 ? null : (
+        // biome-ignore lint/a11y/useSemanticElements: results are the check treeitem's own child rows.
+        <div className={CHILD_GROUP} role="group">
+          {results.map((result) => <Result
+            key={`${row} ${result.id}`} level={level + 1} opened={opened}
+            record={check.records.get(result.id)} result={result}
+            row={`${row} ${result.id}`} stands={check.standsOn === result.id}
+            tabIndex={tabIndexFor(`${row} ${result.id}`)}
+          />)}
+        </div>
+      )}
+      {remaining <= 0 ? null : (
+        <button className={`dispatch-inline-link mt-2 self-start text-xs leading-5 ${pageQuietText}`}
+          data-verification-earlier="" onClick={moreResults} type="button" {...pageChrome}>
+          <span>{VERIFICATION_WORDS.next_results}{" · "}<span {...authorText}>{remaining}</span>{" "}{VERIFICATION_WORDS.results_left}</span>
+        </button>
       )}
     </div>
   );
 }
 
-/** One result of a check: who recorded it and when, what it observed, whether the check's state
- *  stands on it, and what it holds that no line has room for, in the body the check's row opens.
- *  What it observed is drawn as a node's own text is, through `RowText`, from the results read's
- *  reading of it (`observed_tree`) where the read sent one, so no stored text of the view is
- *  drawn as raw characters or parsed by the page. No commit is drawn for it, on its line or in
- *  its facts: the page names one commit for the issue's results, once, in the summary, and a
- *  result recorded against another says so in its check's word, "Out of date". So the facts it
- *  opens leave out the `commit` fact `check-node-facts.ts`'s `resultFacts` gives every result. */
-function LatestResult({
-  opened,
-  result,
-  stands,
-}: {
+/** Each immutable observation is its own third-level tree row, not a latest-result column. */
+function Result({ opened, record, result, stands, row, tabIndex, level }: {
   opened: boolean;
+  record: CheckResult | undefined;
   result: TreeNode;
   stands: boolean;
+  row: string;
+  tabIndex: 0 | -1;
+  level: number;
 }): ReactNode {
+  const [focused, setFocused] = useState(false);
   return (
-    <div
-      className="mt-1 min-w-0"
-      data-node-id={result.id}
-      data-node-type={result.type}
-      data-result-stands={stands ? "" : undefined}
-      data-verification-result=""
-    >
-      <p className={`min-w-0 text-xs leading-[18px] [overflow-wrap:anywhere] ${pageQuietText}`}>
-        {stands ? (
+    <div aria-level={level} className="min-w-0 pb-4" data-node-id={result.id} data-node-row=""
+      data-node-type={result.type} data-result-stands={stands ? "" : undefined}
+      data-verification-result="" data-verification-row={row} role="treeitem" tabIndex={tabIndex}
+      onFocus={() => setFocused(true)}
+      onBlur={(event) => {
+        if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+        setFocused(false);
+      }}>
+      <div className={`text-sm leading-6 break-words ${pageWordsText}`} data-node-words="">
+        <RowText markdown={result.text} tabStops tree={result.tree} />
+      </div>
+      <Attribution node={result} />
+      <div className={`mt-1 text-xs leading-5 break-words ${pageQuietText}`} data-verification-result-context="">
+        {record === undefined ? null : (
           <>
-            <span className={`font-semibold ${pageInkText}`} {...pageChrome}>
-              {VERIFICATION_WORDS.stands}
-            </span>
-            <span {...pageChrome}> · </span>
-          </>
-        ) : null}
-        <Author actor={result.author} />
-        {result.at === undefined ? null : (
-          <>
-            <span {...pageChrome}> · </span>
-            <span className="whitespace-nowrap" data-node-time="" {...authorText}>
-              {shortDay(result.at)}
-            </span>
+            <span {...pageChrome}>{record.retracted === undefined ? RESULT_VERDICT_WORDS[record.verdict as keyof typeof RESULT_VERDICT_WORDS] : NODE_STATE_WORDS.check.retracted}</span>
+            {record.commit_sha === "" ? null : <>{" · "}<code {...authorText}>{record.commit_sha}</code></>}
+            {(record.not_counted ?? "") === "" ? null : <p {...authorText}>{record.not_counted}</p>}
+            {record.retracted === undefined ? null : <p {...authorText}>{record.retracted.reason}</p>}
           </>
         )}
-      </p>
-      {result.text === "" ? null : (
-        <div
-          className={`mt-0.5 min-w-0 text-sm leading-5 break-words ${pageWordsText}`}
-          data-node-words=""
-        >
-          <RowText markdown={result.text} tabStops tree={result.tree} />
-        </div>
-      )}
-      {opened ? (
-        <div className={RESULT_FACTS} data-node-body="">
-          <NodeFacts facts={result.facts.filter((fact) => fact.name !== "commit")} tabStops />
-        </div>
-      ) : null}
+        {stands ? <p {...pageChrome}>{VERIFICATION_WORDS.stands}</p> : null}
+      </div>
+      {opened || focused ? <div className={RESULT_FACTS} data-node-body=""><NodeFacts facts={result.facts} tabStops /></div> : null}
     </div>
+  );
+}
+
+/** Kind is a neutral word and shape; the author and time stay directly with their own words. */
+function Attribution({ node }: { node: TreeNode }): ReactNode {
+  const kind = isOutlineKind(node.type) ? neutralKindMark(node.type) : neutralKindMark("block");
+  return (
+    <p className={`mt-0.5 flex flex-wrap items-center gap-x-2 text-xs leading-5 ${pageQuietText}`} data-node-attribution="">
+      <span className={`inline-flex items-center gap-1 ${kind.className}`} data-node-kind="" {...pageChrome}>
+        <NodeGlyph className="size-3 shrink-0" token={kind.glyph} />{kind.word}
+      </span>
+      <Author actor={node.author} />
+      {node.at === undefined ? null : <span data-node-time="" {...authorText}>{shortDay(node.at)}</span>}
+    </p>
   );
 }
 

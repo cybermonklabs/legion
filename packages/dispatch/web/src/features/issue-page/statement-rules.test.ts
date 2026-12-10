@@ -7,6 +7,7 @@ import {
   checkStanding,
   countsForSomething,
   namedCommit,
+  newestFirst,
   standsAsEvidence,
   stateAtCommit,
   statementState,
@@ -16,9 +17,9 @@ import { COMMIT, check, OTHER_COMMIT, result } from "./verification-filter/verif
 /**
  * R6's statement rule, which Dashboard's two tiles, the Verification view and the Spec view read:
  * a statement reads Met only where every check that serves it passed at the one commit the page
- * names (`namedCommit`), the commit of the newest result recorded against any check of the issue;
- * a result recorded at another commit reads Out of date there and makes its statement Unknown. A
- * check's own row keeps its own reading (`checkStanding`, decision 152).
+ * names (`namedCommit`), the commit of the newest eligible result recorded against any check of
+ * the issue (D4); a result recorded at another commit reads Out of date there and makes its
+ * statement Unknown. A check's own row keeps its own reading (`checkStanding`, decision 152).
  */
 
 /** How each of `checks` stands at the commit the page names for them all, as a statement reads
@@ -272,5 +273,52 @@ test("with nothing at its basis a check reads its newest standing result, whatev
   ] as const) {
     const read = check({ block_id: "c-one", pass_stands: { answer: "no" }, results: [...results] });
     expect(checkStanding(read), order).toEqual({ stands: newerPass, state: "older" });
+  }
+});
+
+// D4 keeps main's eligible-result selector for the named commit, not root R17's newest-result
+// reading. As VT-08 seeds it, a check's newest result ran at B and was withdrawn, or counts for
+// nothing, and an older eligible result ran at A: the page names A. Catches: a newest-result
+// selector (root R17, the side not taken), which names B; and B's withdrawn or uncounted pass
+// read as Passed, or as the named commit's evidence.
+test("D4: the named commit is the newest eligible result's, never a newer withdrawn or uncounted one's", () => {
+  const eligibleCommit = "a".repeat(40);
+  const withdrawnCommit = "b".repeat(40);
+  const eligible = result({
+    commit_sha: eligibleCommit,
+    created_at: "2026-11-14T09:00:00Z",
+    id: "eligible-at-a",
+  });
+  const newerAtB = {
+    commit_sha: withdrawnCommit,
+    created_at: "2026-11-15T09:00:00Z",
+    id: "newer-at-b",
+  } as const;
+  const withdrawn = result({
+    ...newerAtB,
+    retracted: {
+      actor: { id: "tester", kind: "session" },
+      created_at: "2026-11-15T10:00:00Z",
+      reason: "Synthetic retracted observation.",
+    },
+  });
+  const uncounted = result({ ...newerAtB, not_counted: BEFORE_THE_DEPLOY });
+  for (const [name, newer] of [
+    ["withdrawn", withdrawn],
+    ["uncounted", uncounted],
+  ] as const) {
+    const read = check({ block_id: "c-one", results: [newer, eligible] });
+    // The side not taken: the newest result's commit, whatever it is.
+    const newestOfAll = newestFirst(read.results ?? [])[0]?.commit_sha;
+    expect(newestOfAll, `${name}: the control's newest result`).toBe(withdrawnCommit);
+    expect(namedCommit([read]), `${name}: D4's named commit`).toBe(eligibleCommit);
+    expect(namedCommit([check({ block_id: "c-one", results: [newer] })]), name).toBeUndefined();
+    const standing = checkStanding(read);
+    expect(standing.stands?.id, `${name}: the result the check stands on`).toBe(eligible.id);
+    expect(stateAtCommit(standing, namedCommit([read])), name).toBe("passed");
+    expect(
+      stateAtCommit(checkStanding(check({ block_id: "c-one", pass_stands: { answer: "no" }, results: [newer] })), withdrawnCommit),
+      `${name}: a check whose only result is ${name} reads Passed at its commit`
+    ).not.toBe("passed");
   }
 });

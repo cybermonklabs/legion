@@ -797,6 +797,7 @@ test("a check's other results are handed apart from its latest, newest first", (
 
   expect(drawn?.latest?.id).toBe("newest");
   expect(drawn?.earlier.map((held) => held.id)).toEqual(["middle", "oldest"]);
+  expect(drawn?.results.map((held) => held.id)).toEqual(["newest", "middle", "oldest"]);
   expect(drawn?.standsOn).toBe("newest");
 });
 
@@ -876,4 +877,36 @@ test("a commit is drawn in the short form the picture draws", () => {
   expect(shortCommit(COMMIT)).toBe(COMMIT.slice(0, COMMIT_CHARACTERS));
   expect(shortCommit(COMMIT)).toHaveLength(10);
   expect(shortCommit("abc")).toBe("abc");
+});
+
+test("D4 names the older eligible commit while the result page retains the newest withdrawn or uncounted observation", () => {
+  const atA = result({
+    id: "eligible-at-a", commit_sha: "a".repeat(40), created_at: "2026-11-13T09:00:00Z",
+  });
+  for (const atB of [
+    result({
+      id: "withdrawn-at-b", commit_sha: "b".repeat(40), created_at: "2026-11-14T09:00:00Z",
+      retracted: { actor: { id: "tester", kind: "session" },
+        created_at: "2026-11-15T09:00:00Z", reason: "Synthetic withdrawn observation." },
+    }),
+    result({
+      id: "uncounted-at-b", commit_sha: "b".repeat(40), created_at: "2026-11-14T09:00:00Z",
+      not_counted: "It predates the current deployment.",
+    }),
+  ]) {
+    const block = check({ block_id: "c-one", results: [atB, atA] });
+    const read = reading([statementNode("r1", "The selector names eligible evidence.", [checkNode(block)])], [block]);
+    const drawn = read.statements[0]?.checks[0];
+    expect(read.commit).toBe(atA.commit_sha);
+    expect(read.commit).not.toBe(atB.commit_sha);
+    expect(drawn?.results.map((node) => node.id)).toEqual([atB.id, atA.id]);
+    expect(drawn?.records.get(atB.id)).toBe(atB);
+    expect(drawn?.standsOn).toBe(atA.id);
+    expect(read.statements[0]?.state).toBe("met");
+    const unusable = check({ block_id: "c-one", pass_stands: { answer: "no" }, results: [atB] });
+    const noEligible = reading([statementNode("r1", "No eligible evidence.", [checkNode(unusable)])], [unusable]);
+    expect(noEligible.commit).toBeUndefined();
+    expect(noEligible.statements[0]?.state).toBe("unknown");
+    expect(noEligible.statements[0]?.checks[0]?.state).not.toBe("passed");
+  }
 });

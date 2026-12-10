@@ -22,7 +22,7 @@ import {
 import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
 
-/** Filled by INFRA-1196 part V, "The Verification view". */
+/** Verification's nested proof flow, with the stored statement as read-only context. */
 export function ViewVerificationSlot({
   acts,
   issue,
@@ -30,7 +30,7 @@ export function ViewVerificationSlot({
   route,
 }: ViewSlotProps): ReactNode {
   // The Verification view: the issue's one tree as the Verification view leaves it, each statement
-  // with the checks that serve it and each check beside its newest result.
+  // with the checks that serve it and each check's results nested below that check.
   const { hash, search } = useLocation();
   const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
   // The tree, the line of each read it is built from that stands refused, and whether every one
@@ -90,6 +90,7 @@ export function ViewVerificationSlot({
           {...(acts === undefined ? {} : { addressActs: acts })}
           {...(tells ? { addressed } : {})}
           checks={checks}
+          historical={address.version !== undefined}
           context={view.context}
           namesLine={names}
           published={published}
