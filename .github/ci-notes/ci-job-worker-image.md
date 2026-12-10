@@ -116,7 +116,7 @@ This workflow has no `pull_request` or `merge_group` trigger of its own.
 No pull request calls it, and a merge group's run is `ci.yaml`'s call on `merge_group`, which gets this same token.
 The legion version tag and the release note run in `release.yaml`'s own `worker_image_release` job.
 The release note needs `contents: write`.
-The attestation's `id-token` and `attestations: write` belong to the `.github/workflows/worker-image.yaml#attest` job alone, which a merge group's run skips.
+The build job signs in to its Bazel cache with `id-token: write` (.github/ci-notes/ci-caches.md#the-remote-cache), and the `attest` job's attestation needs it too; `attestations: write` is the `.github/workflows/worker-image.yaml#attest` job's alone, which a merge group's run skips.
 
 A merge group whose change drops that `if:` gets those scopes too.
 Its attestation is still refused because its certificate names the queue's branch (`refs/heads/gh-readonly-queue/main/…`), never `refs/heads/main`.

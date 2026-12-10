@@ -45,6 +45,14 @@ name: CI job lint
 # `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
+    # why: .github/ci-notes/ci-caches.md#the-remote-cache
+    secrets:
+      LEGION_CACHE_BUCKET:
+        required: false
+      LEGION_CACHE_REGION:
+        required: false
+      LEGION_CACHE_WRITER_ROLE:
+        required: false
     inputs:
       ci-ok-changes:
         description: >-
@@ -444,7 +452,8 @@ jobs:
       # comes to link, or the workspace it builds in, is one a change to which releases a legion. A
       # run of it before the restore filled the module cache, and tar refused to unpack the entry
       # over each module file it had downloaded (Go makes them read-only), so the restore failed.
-      # Here, in a job that holds no credential, never in the release workflow.
+      # Here, in a job that holds no release credential (only the cache role's OIDC grant), never
+      # in the release workflow.
       #
       # It runs when `go_notices` is true (Bazel reached its targets), as the restore does, and
       # whenever `changes` did not succeed. Without the `if:` it would run on every change, and on
@@ -587,6 +596,9 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: lint
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
 
       - name: Check image triggers cover every image input
         run: .github/scripts/check-image-trigger-paths.sh
@@ -731,9 +743,10 @@ jobs:
           job-status: ${{ job.status }}
 
   # The repository's private-name check, in a job of its own, which runs that shell script alone:
-  # this file is a pull request's own, so the job holds no secret and runs the rules the script
-  # spells (PRIVATE_NAME_PUBLIC_ONLY). .github/workflows/private-names.yaml checks the head with the
-  # deployment's term list, from main's copy of the script.
+  # this file is a pull request's own, so the job holds no private-name terms and no release
+  # credential, and receives only the three cache secrets, which it does not read; it runs the rules
+  # the script spells (PRIVATE_NAME_PUBLIC_ONLY). .github/workflows/private-names.yaml checks the
+  # head with the deployment's term list, from main's copy of the script.
   private-names:
     runs-on: ubuntu-24.04
     timeout-minutes: 10

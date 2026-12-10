@@ -1023,8 +1023,8 @@ func (s *sim) storeBuild(ck cacheKey, b int32, at float64) {
 	s.record(ck, actionResultBytes, blobBytes, at)
 }
 
-// passTags are the tags the upload sets on each object of a pass (the bucket's lifecycle rules
-// expire an object only where it carries them).
+// passTags are the tags the upload sets on each object of a pass; the ac/ and cas/ rules, which
+// expire the replay's records, read no tag.
 var passTags = map[string]string{"legion-expire": "yes"}
 
 // record is one entry's write for the storage meter: the replay's simulated writes stand in for

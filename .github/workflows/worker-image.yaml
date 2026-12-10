@@ -3,6 +3,14 @@ name: Worker Image
 on:
   # why: .github/ci-notes/ci-job-worker-image.md#why-the-workflow-has-build-only-and-attest-only-calls
   workflow_call:
+    # why: .github/ci-notes/ci-caches.md#the-remote-cache
+    secrets:
+      LEGION_CACHE_BUCKET:
+        required: false
+      LEGION_CACHE_REGION:
+        required: false
+      LEGION_CACHE_WRITER_ROLE:
+        required: false
     inputs:
       legion_version:
         description: The legion version this run's release decided (legion_build's version), which becomes the image's org.opencontainers.image.version label on main; empty when legion releases nothing
@@ -69,6 +77,7 @@ permissions:
   packages: write # ghcr.io push
   actions: read
   checks: write
+  id-token: write # the build's Bazel cache
 
 jobs:
   build:
@@ -238,6 +247,9 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: worker-image
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
       - name: Build the image target with Bazel
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['worker-image']['worker-image'] != null
         uses: ./.github/actions/bazel-test

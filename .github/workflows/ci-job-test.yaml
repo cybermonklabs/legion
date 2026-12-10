@@ -42,6 +42,14 @@ name: CI job test
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
+    # why: .github/ci-notes/ci-caches.md#the-remote-cache
+    secrets:
+      LEGION_CACHE_BUCKET:
+        required: false
+      LEGION_CACHE_REGION:
+        required: false
+      LEGION_CACHE_WRITER_ROLE:
+        required: false
     inputs:
       job:
         description: >-
@@ -262,6 +270,8 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/check-go-work-sum.test.sh .github/scripts/check-go-work-sum.test.sh
       - name: Test the Go CPU record's wrapper and runner
         run: .github/scripts/harness-pool.sh start .github/scripts/go-cpu.test.sh .github/scripts/go-cpu.test.sh
+      - name: Test setup-bazel's remote cache with owned stand-in processes
+        run: .github/scripts/harness-pool.sh start .github/actions/setup-bazel/remote-cache.test.sh .github/actions/setup-bazel/remote-cache.test.sh
       - name: Test the legion release path check and the legion build it asks
         run: |
           .github/scripts/harness-pool.sh start .github/scripts/check-legion-release-paths.test.sh .github/scripts/check-legion-release-paths.test.sh
@@ -363,6 +373,9 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: tooling-checks
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
       # The Claude Code plugin's build, check and pack as release.yaml's claude_envoy_build runs
       # it (packages/claude-envoy/scripts/verify-build.sh), so a source that job would refuse fails
       # here and not every release; its build input list against what the build reads

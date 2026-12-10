@@ -16,6 +16,14 @@ name: CI job claude-envoy
 # `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
+    # why: .github/ci-notes/ci-caches.md#the-remote-cache
+    secrets:
+      LEGION_CACHE_BUCKET:
+        required: false
+      LEGION_CACHE_REGION:
+        required: false
+      LEGION_CACHE_WRITER_ROLE:
+        required: false
     inputs:
       ci-ok-changes:
         description: >-
@@ -63,6 +71,9 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: claude-envoy
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
       # The lint, the typecheck, the release's build and check (scripts/verify-build.sh: nothing
       # commits dist/ or legion/, and release.yaml's claude_envoy_build builds them), and the tests
       # (LEGION_E2E, the target's own env) and the release's two packs (tests/pack-check.sh: the
@@ -101,7 +112,9 @@ jobs:
       # a run that did not reach it changed none of the bytes the check reads.
       # .github/actions/private-names-packed-plugin lays the tarball out in a directory of its own
       # and runs the check there, so it reads the tarball, not this checkout's build tree. This
-      # file is a pull request's own, so the check holds no secret and runs public-only;
+      # file is a pull request's own, so the check holds no private-name terms and no release
+      # credential (the job receives only the three cache secrets, which setup-bazel alone reads),
+      # and runs public-only;
       # release.yaml's claude_envoy_names runs the same action, with the deployment's term list
       # from the release Environment, over the tarball the release publishes.
       - name: Check the packed plugin's dist/ and legion/ name nothing private

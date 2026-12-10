@@ -6,10 +6,11 @@ name: Docs site
 # held the two copies equal: a step changed in one copy alone made main build what no pull request
 # built.
 #
-# Three inputs carry the only difference between the callers. Two booleans add trailing steps that
-# only docs-pages.yaml needs, upload-pages-artifact the two uploads of the site and save-cache the
-# cache save, and `.github/workflows/ci.yaml#ci-ok-changes` adds the ci-ok report its own jobs end
-# with. Every other step is the same for both.
+# Three inputs and the cache secrets carry the only difference between the callers. Two booleans
+# add trailing steps that only docs-pages.yaml needs, upload-pages-artifact the two uploads of the
+# site and save-cache the cache save, and `.github/workflows/ci.yaml#ci-ok-changes` adds the ci-ok
+# report its own jobs end with. Only ci.yaml's call passes the three cache secrets, so
+# docs-pages.yaml's build uses no remote cache. Every other step is the same for both.
 #
 # A reusable workflow, not a composite action, for two reasons. A composite action's step keys do
 # not include timeout-minutes, which the screenshots step sets. `services:` is a job-level key,
@@ -24,15 +25,25 @@ name: Docs site
 # runs under the calling job's `permissions:`, and a caller that declares none hands it the default
 # GITHUB_TOKEN permissions rather than its own workflow's block (GitHub's reusable-workflow
 # reference, "Supported keywords for jobs that call a reusable workflow"). So what this job gets is
-# the calling job's to declare: ci.yaml's docs job declares `contents: read` for the checkout and
-# the `actions: read` and `checks: write` its ci-ok report needs. docs-pages.yaml's build job
-# declares `contents: read` alone; that call passes no `ci-ok-changes`, so the report step skips
-# and the checkout is the whole of what it asks the token for.
+# the calling job's to declare: ci.yaml's docs job declares `contents: read` for the checkout, the
+# `actions: read` and `checks: write` its ci-ok report needs, and `id-token: write` for the
+# remote cache's sign-in (.github/ci-notes/ci-caches.md#the-remote-cache).
+# docs-pages.yaml's build job declares `contents: read` alone; that call passes no
+# `ci-ok-changes` and no secret, so the report step skips, no cache sign-in runs, and the
+# checkout is the whole of what it asks the token for.
 #
 # On a pull request a change here runs the docs job whole (bazel/bazel-select.sh's plan runs whole
 # each job whose own workflow changed); a merge group that changes it runs every job whole.
 on:
   workflow_call:
+    # why: .github/ci-notes/ci-caches.md#the-remote-cache
+    secrets:
+      LEGION_CACHE_BUCKET:
+        required: false
+      LEGION_CACHE_REGION:
+        required: false
+      LEGION_CACHE_WRITER_ROLE:
+        required: false
     inputs:
       upload-pages-artifact:
         description: >-
@@ -176,6 +187,9 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: docs
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           # The generator's builds of six Go commands are the host go's, outside the sandbox: they
           # read the go-docs entry restored above (only needed when the site unit runs).
           export-go-env: ${{ fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == '' }}
@@ -242,7 +256,8 @@ jobs:
       # The built site, generated reference pages and copied media captions include no private
       # deployment repository, company, internal host or Tailscale MagicDNS host. ci-job-lint.yaml
       # checks the sources, on a pull request and on a merge group alike. A pull request's own
-      # workflow files run this file, so the job holds no secret and the check runs public-only;
+      # workflow files run this file, so the job holds no secret but the three cache secrets
+      # ci.yaml's call passes, which only setup-bazel reads, and the check runs public-only;
       # docs-pages.yaml's site_names job checks the site it deploys for the deployment's own term
       # list too, in a job of its own. The check runs where the site unit ran, or for a caller that
       # lists no unit: a run that did not build the site changed none of the bytes it checks. It

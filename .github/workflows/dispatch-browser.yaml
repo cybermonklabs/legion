@@ -4,6 +4,14 @@ name: Dispatch browser suite
 # why: .github/ci-notes/dispatch-browser.md#the-third-lane-references
 on:
   workflow_call:
+    # why: .github/ci-notes/ci-caches.md#the-remote-cache
+    secrets:
+      LEGION_CACHE_BUCKET:
+        required: false
+      LEGION_CACHE_REGION:
+        required: false
+      LEGION_CACHE_WRITER_ROLE:
+        required: false
     inputs:
       lane:
         description: >-
@@ -229,10 +237,14 @@ jobs:
           fi
           mv "$from" packages/dispatch/web/dist
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - name: Set up Bazel
+      - &setup_bazel
+        name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: ${{ inputs.job }}
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_data
@@ -463,10 +475,7 @@ jobs:
           fi
           mv "$from" packages/dispatch/web/dist
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: ${{ inputs.job }}
+      - *setup_bazel
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_data
@@ -643,10 +652,7 @@ jobs:
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: ${{ inputs.job }}
+      - *setup_bazel
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_data
@@ -776,10 +782,7 @@ jobs:
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: ${{ inputs.job }}
+      - *setup_bazel
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_data
@@ -985,10 +988,7 @@ jobs:
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: ${{ inputs.job }}
+      - *setup_bazel
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_data
