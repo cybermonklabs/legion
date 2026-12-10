@@ -362,6 +362,97 @@ func TestTheServiceSealWithRandKeepsNkeysWireAndErrorBehavior(t *testing.T) {
 	require.Equal(t, wantIssuerSeed, gotIssuerSeed)
 }
 
+// The service's keys answer as nkeys' own do once wiped. nkeys' Wipe leaves an account key no
+// seed, so the wiped issuer's PublicKey and Sign, and a claim it signs, answer the errors the
+// account's wiped nkeys key answers. It leaves a curve key a new key of a random seed, so the
+// wiped service's key seals to and opens from a server key it met before Wipe and one it had not
+// met as the key its PublicKey reports after Wipe, as nkeys' own wiped key does, and no longer as
+// the key it was.
+func TestTheServiceKeysKeepNkeysWipeBehavior(t *testing.T) {
+	t.Parallel()
+	t.Run("the issuer", func(t *testing.T) {
+		account, err := nkeys.CreateAccount()
+		require.NoError(t, err)
+		issuer, err := newIssuerKey(account)
+		require.NoError(t, err)
+		user, err := nkeys.CreateUser()
+		require.NoError(t, err)
+		userPublic, err := user.PublicKey()
+		require.NoError(t, err)
+		_, err = jwt.NewUserClaims(userPublic).Encode(issuer)
+		require.NoError(t, err)
+
+		issuer.Wipe()
+		wantPublic, wantErr := account.PublicKey()
+		require.Error(t, wantErr, "the account's nkeys key reported a public key once wiped")
+		gotPublic, err := issuer.PublicKey()
+		require.ErrorIs(t, err, wantErr, "the wiped issuer reported a public key the wiped account key does not")
+		require.Equal(t, wantPublic, gotPublic)
+		wantSigned, wantErr := account.Sign([]byte("a claim"))
+		require.Error(t, wantErr, "the account's nkeys key signed once wiped")
+		gotSigned, err := issuer.Sign([]byte("a claim"))
+		require.ErrorIs(t, err, wantErr, "the wiped issuer signed where the wiped account key does not")
+		require.Equal(t, wantSigned, gotSigned)
+		_, wantErr = jwt.NewUserClaims(userPublic).Encode(account)
+		require.Error(t, wantErr, "the account's wiped nkeys key signed a claim")
+		_, err = jwt.NewUserClaims(userPublic).Encode(issuer)
+		require.ErrorIs(t, err, wantErr, "the wiped issuer signed a claim the wiped account key does not")
+	})
+	t.Run("the curve key", func(t *testing.T) {
+		curve, err := nkeys.CreateCurveKeys()
+		require.NoError(t, err)
+		service, err := newCurveKey(curve)
+		require.NoError(t, err)
+		before, err := service.PublicKey()
+		require.NoError(t, err)
+		met, err := nkeys.CreateCurveKeys()
+		require.NoError(t, err)
+		metPublic, err := met.PublicKey()
+		require.NoError(t, err)
+		earlier, err := met.Seal([]byte("a request"), before)
+		require.NoError(t, err)
+		_, err = service.Open(earlier, metPublic)
+		require.NoError(t, err, "the service's key did not open what a server key sealed to it")
+		unmet, err := nkeys.CreateCurveKeys()
+		require.NoError(t, err)
+
+		service.Wipe()
+		after, err := service.PublicKey()
+		require.NoError(t, err)
+		require.NotEqual(t, before, after, "nkeys' Wipe left the curve key the key it was")
+		nonce := bytes.Repeat([]byte{0x42}, curveNonceBytes)
+		for _, server := range []struct {
+			name string
+			key  nkeys.KeyPair
+		}{{"a server key met before Wipe", met}, {"a server key not met before Wipe", unmet}} {
+			serverPublic, err := server.key.PublicKey()
+			require.NoError(t, err)
+			sealed, err := service.Seal([]byte("an answer"), serverPublic)
+			require.NoError(t, err)
+			opened, err := server.key.Open(sealed, after)
+			require.NoError(t, err, "%s did not open what the wiped service's key sealed to it", server.name)
+			require.Equal(t, "an answer", string(opened))
+			_, err = server.key.Open(sealed, before)
+			require.ErrorIs(t, err, nkeys.ErrCouldNotDecrypt, "the wiped service's key sealed to %s as the key it was",
+				server.name)
+			request, err := server.key.Seal([]byte("a request"), after)
+			require.NoError(t, err)
+			opened, err = service.Open(request, serverPublic)
+			require.NoError(t, err, "the wiped service's key did not open what %s sealed to it", server.name)
+			require.Equal(t, "a request", string(opened))
+			want, err := curve.SealWithRand([]byte("an answer"), serverPublic, bytes.NewReader(nonce))
+			require.NoError(t, err)
+			got, err := service.SealWithRand([]byte("an answer"), serverPublic, bytes.NewReader(nonce))
+			require.NoError(t, err)
+			require.Equal(t, want, got, "the wiped service's key sealed to %s otherwise than its wiped nkeys key",
+				server.name)
+		}
+		_, err = service.Open(earlier, metPublic)
+		require.ErrorIs(t, err, nkeys.ErrCouldNotDecrypt,
+			"the wiped service's key opened a box sealed to the key it was")
+	})
+}
+
 // crc16XModem is the CRC-16 nkeys writes after a key's bytes (nkeys' crc16): XMODEM's, polynomial
 // 0x1021 from zero.
 func crc16XModem(data []byte) uint16 {
