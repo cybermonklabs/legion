@@ -411,7 +411,7 @@ func runResourceAdmittedBurst(t *testing.T, in auditInputs, e *auditEvidence, se
 	refill := time.NewTimer(accountRefill())
 	<-refill.C
 	errorsBefore := r.failedRounds(0)
-	burst := startAuditBurst(t, r.ctx, r.admin, r.in.broker, r.dsn, r.relays, r.pageBound, func(ctx context.Context, slot int, since, until time.Time) pageAnswer {
+	burst := startFrozenAuditBurst(t, r.ctx, r.admin, r.in.broker, r.dsn, r.relays, r.pageBound, func(ctx context.Context, slot int, since, until time.Time) pageAnswer {
 		return resourceHTTPPage(ctx, r, slot, since, until, 1)
 	})
 	observed := burst.AwaitActive()

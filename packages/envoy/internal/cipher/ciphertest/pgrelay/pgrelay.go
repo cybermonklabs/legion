@@ -271,7 +271,8 @@ type Steering struct {
 	Lose Loss
 }
 
-func (s Steering) zero() bool {
+// IsZero reports whether s asks for no steering.
+func (s Steering) IsZero() bool {
 	return s.Hold == nil && s.HoldAnswer == nil && s.Fail == nil && s.Rewrite == nil && !s.ReverseRows && s.Lose == 0
 }
 
@@ -949,7 +950,7 @@ func (r *Relay) clientMessage(c *relayConn, kind byte, payload []byte) Steering 
 	r.mu.Unlock()
 	var steer Steering
 	for _, h := range hooks {
-		if s := h.fn(start); !s.zero() {
+		if s := h.fn(start); !s.IsZero() {
 			steer = s
 			break
 		}

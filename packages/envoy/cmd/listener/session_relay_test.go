@@ -1571,9 +1571,9 @@ func TestARelayWhosePullEndedThenRestartedHandsOverOnlyWhatTheNewPullHeld(t *tes
 // follows waits for the main connection to read the session's stored topics, so it starts no pull.
 // The row lets the session-consumer connection back only once that restart holds its turn, which it
 // takes only after the run has dealt with the ended pull, and takes the session away once that
-// connection answers again. A run that detached the kept pull while its connection was down waited
-// out the drain's 1 s (bus.SessionPull.Detach) and kept that failure, so its hand-over after the
-// reconnect wrote the failed line, naming a drain that never finished, although it gave the frame
+// connection answers again. A run that detached the kept pull while its connection was down kept
+// that detach's failure across the reconnect (bus.SessionPull.Connected), so its hand-over after
+// the reconnect wrote the failed line, naming a drain that failed, although it gave the frame
 // back.
 func TestARelayWhosePullEndedWhileItsConnectionWasDownHandsOverWholeAfterTheReconnect(t *testing.T) {
 	t.Parallel()
@@ -1648,11 +1648,7 @@ func TestARelayWhosePullEndedWhileItsConnectionWasDownHandsOverWholeAfterTheReco
 	if frames[0].seq != heldSeq {
 		t.Fatalf("the first frame of session %s carries seq %d, want %d, the message the stand-in leaves unanswered", sessionID, frames[0].seq, heldSeq)
 	}
-	select {
-	case <-reached:
-	case <-time.After(time.Minute):
-		t.Fatalf("the relay of session %s did not reach the role message, the last of the %d messages its pull request asks for, within 1m", sessionID, bus.SessionConsumerMaxAckPending)
-	}
+	testwait.Receive(t, fmt.Sprintf("the relay of session %s to reach the role message, the last of the %d messages its pull request asks for", sessionID, bus.SessionConsumerMaxAckPending), reached)
 	// The relay has forgotten every answered frame once its acks reached the server: what awaits
 	// an ack is the unanswered frame's message and the role message it holds in the claim read.
 	awaitAckState(t, rig.consumers, sessionID, 2, 0)

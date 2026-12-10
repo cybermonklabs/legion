@@ -794,20 +794,95 @@ type exportBurstResult struct {
 	answers         []pageAnswer
 	// err is why an observation is missing; the test goroutine that receives the result fails on it.
 	err error
+	// window is when the burst began (auditBurst.Started), the start of the window its monitor
+	// observation is judged from; ready when every broker was ready (awaitActive), zero when they
+	// never all were; watched when the wait for the monitor ended; released when the held work was
+	// let go.
+	window, ready, watched, released time.Time
+	// monitorFailed is whether the 100-ms monitor had failed by the end of the wait for it.
+	monitorFailed bool
+	// activity is what the monitor had shown of each broker of the burst, in its relays' order, when
+	// the wait for it ended (exportActive).
+	activity []exportActivity
+}
+
+// seenIn reports whether the monitor showed, in one probe of the burst's window before the held
+// work was let go, want work backends of broker slot active at once.
+func (b exportBurstResult) seenIn(slot, want int) bool {
+	return slot < len(b.activity) && b.activity[slot].Seen && b.activity[slot].Want >= want
+}
+
+// seenEvery reports whether the monitor showed ActiveWanted work backends of every broker active
+// at once; ActiveWanted is min(bound+1, 4). An empty observation shows no broker.
+func (b exportBurstResult) seenEvery() bool {
+	for _, activity := range b.activity {
+		if !activity.Seen {
+			return false
+		}
+	}
+	return len(b.activity) > 0
+}
+
+// judgedIn is whether the monitor showed want work backends of broker slot active at once, and the
+// observation its judgment records.
+func (b exportBurstResult) judgedIn(slot, want int) (bool, map[string]any) {
+	seen := b.seenIn(slot, want)
+	observed := b.observed(slot)
+	observed["broker"], observed["active_wanted"], observed["active_seen"] = slot, want, seen
+	return seen, observed
+}
+
+// observed is what a judgment of the burst's monitor observation of broker slot records: the
+// window's start, whether and when every broker was ready, when the wait for the monitor ended
+// and whether it then showed ActiveWanted work backends of every broker active at once
+// (ActiveWanted is min(bound+1, 4)), whether the monitor had failed, when the held work was let go,
+// and the broker's probe (exportActivity), with no query's text.
+func (b exportBurstResult) observed(slot int) map[string]any {
+	observed := map[string]any{"window_start": b.window, "ready": b.active, "ready_at": b.ready, "monitor_wait_ended": b.watched, "monitor_saw_every_broker": b.seenEvery(), "monitor_failed": b.monitorFailed, "released_at": b.released}
+	if slot < len(b.activity) {
+		observed["probe"] = b.activity[slot]
+	}
+	return observed
 }
 
 // observeBurst observes the burst on a goroutine of its own, so nothing it calls fails r.t: each
-// missing observation is carried in err, for the receiving test goroutine to fail on.
+// missing observation is carried in err, for the receiving test goroutine to fail on. Once every
+// broker is ready (awaitActive), it waits until the 100-ms monitor, which reads apart from that
+// readiness sample, has shown ActiveWanted work backends of every broker of the burst active at
+// once in one probe sent since the burst began (exportActive). It then releases the held work
+// through a CLI release and Release. It also releases the work when the shared readiness and
+// monitor deadline ends (observeDeadline), the monitor fails or the burst stops. A broker the
+// monitor never showed so is a failed observation of it, carried in activity, which its judgments
+// fail on with that evidence, never a pass; the held work is still let go and every read still
+// answers.
 func (r *exportRig) observeBurst(burst *auditBurst) <-chan exportBurstResult {
 	session := r.cliSession()
 	done := make(chan exportBurstResult, 1)
 	go func() {
-		result := exportBurstResult{}
+		result := exportBurstResult{window: burst.Started, activity: make([]exportActivity, len(burst.relays))}
 		defer func() { burst.Release(); done <- result; close(done) }()
+		deadline := burst.observeDeadline()
 		var activeErr, releaseErr, answerErr error
-		result.active, activeErr = burst.awaitActive()
+		result.active, activeErr = burst.awaitActive(deadline)
+		if result.active {
+			result.ready = time.Now()
+		}
+		watch := func() bool {
+			probes, samples := r.monitor.Since(burst.Started)
+			for slot, relay := range burst.relays {
+				result.activity[slot] = exportActive(relay.Connections(), probes, samples, burst.Started, burst.ActiveWanted)
+			}
+			return result.seenEvery() || r.monitor.Err() != nil || burst.ctx.Err() != nil
+		}
+		if result.active {
+			testwait.Holds(time.Until(deadline), 100*time.Millisecond, watch)
+		} else {
+			watch()
+		}
+		result.watched, result.monitorFailed = time.Now(), r.monitor.Err() != nil
 		result.release, releaseErr = r.releaseIn(session)
 		burst.Release()
+		result.released = time.Now()
 		result.answers, answerErr = burst.answersReceived()
 		result.err = errors.Join(activeErr, releaseErr, answerErr)
 	}()

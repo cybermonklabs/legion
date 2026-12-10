@@ -140,7 +140,7 @@ func exportLargeJudged(t *testing.T, x *exportRun) {
 	pages := r.newPageLoad()
 	pages.probe()
 	token := r.readerToken()
-	burst := startAuditBurst(t, r.ctx, r.db, r.x.in.broker, r.dsn, []*pgrelay.Relay{r.relays[0], r.relays[1]}, r.pageBound, func(ctx context.Context, slot int, since, until time.Time) pageAnswer {
+	burst := startFrozenAuditBurst(t, r.ctx, r.db, r.x.in.broker, r.dsn, []*pgrelay.Relay{r.relays[0], r.relays[1]}, r.pageBound, func(ctx context.Context, slot int, since, until time.Time) pageAnswer {
 		return r.readPage(ctx, slot, token, since, until)
 	})
 	pages.run(burst.Since, burst.Until)
@@ -183,15 +183,15 @@ func exportLargeJudged(t *testing.T, x *exportRun) {
 	// runs for the per-row fill; no ordinary row is claimed here.
 	exportBatchOperations(t, x, r, "new-writer-produced-judged", 0, published.Identity.AuditID, burst.Fixture.Identity.AuditID)
 	for slot := range 2 {
-		active := exportActive(r.relays[slot], r.monitor.Samples(), began, burst.ActiveWanted)
-		x.judge("large-two-minute-delivery", "admitted-work-burst-"+strconv.Itoa(slot), active, "each broker shows the bound's pages and the export fill active together in its 100-ms samples, capped at the work pool's four", map[string]any{"broker": slot, "active_wanted": burst.ActiveWanted, "active_seen": active})
+		seen, burstObserved := burstResult.judgedIn(slot, burst.ActiveWanted)
+		x.judge("large-two-minute-delivery", "admitted-work-burst-"+strconv.Itoa(slot), seen, "each broker shows the bound's pages and the export fill active together in its 100-ms samples, capped at the work pool's four", burstObserved)
 	}
 	for slot := range 2 {
 		isolation := r.brokers[slot].container.Isolation(t)
 		x.judge("large-two-minute-delivery", "effective-container-isolation-"+strconv.Itoa(slot), isolation.Valid, "both timed brokers retain 500m/1GiB limits and readonly non-root mounts", isolation)
 	}
 	r.assertPremise("new-writer-produced-judged", began, nil, "fill", "run", "discovery", "sampler")
-	r.judgePageBound("new-writer-produced-judged", pages, refs, burstAnswers, began, end)
+	r.judgePageBound("new-writer-produced-judged", pages, refs, burstResult, began, end)
 	// This synthetic direct insert is explicitly outside the delivery claim.
 	// Its encoded body is at least twice the writer-produced fixture's actual size.
 	f := auditFixture{Name: "twice-judged-fixture-informational", Kind: "audit.resource.fixture", Detail: fixtureObject(fixtureMember("note", fixtureString(auditFixturePart{Text: "i", Count: int(reference.Bytes * 2)})))}
