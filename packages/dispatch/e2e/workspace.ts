@@ -70,8 +70,6 @@ export const workspaceSessions: FakeSession[] = [
     session_id: sessionIds.observer,
     title: "Observer",
   },
-  // Twenty minutes stale: the Agents page lists it under `Quiet` (`agent-groups.ts`'s
-  // `QUIET_AFTER_MS`, ten minutes).
   {
     capabilities: ["aside", "btw"],
     dir: "/workspaces/archivist",
@@ -115,13 +113,8 @@ const claimHolderSessions: FakeSession[] = [
  *  workspace's sessions and the claim holders beside them. */
 export const reviewSessions: FakeSession[] = [...workspaceSessions, ...claimHolderSessions];
 
-/** `reviewSessions` with every heartbeat fixed against one instant, `at` in epoch milliseconds:
- *  every session but the Archivist, the two claim holders included, seen at `at` itself, and the
- *  Archivist `ARCHIVIST_SILENT_MS` before it. The visual review passes its seed's `seededAt`, and
- *  each row pins its page clock `CLOCK_AFTER_SEED_MS` after that instant (`e2e/visual-day.ts`)
- *  and lets it run. A heartbeat read from the real clock - stamped on every read for a session
- *  that carries none, or taken when this module was evaluated - would sit a run's own pace away
- *  from that clock, and a relative label would read a gap that changed with that pace. */
+/** `reviewSessions` with every heartbeat fixed against `at` (epoch ms): the Archivist
+ *  `ARCHIVIST_SILENT_MS` before it, every other session, the two claim holders included, at it. */
 export function reviewSessionsSeenAt(at: number): FakeSession[] {
   return reviewSessions.map((session) => ({
     ...session,

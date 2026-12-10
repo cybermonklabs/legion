@@ -1165,7 +1165,6 @@ as a failure rather than as a flake.
 Each row pins its page clock `CLOCK_AFTER_SEED_MS` after `seededAt` and lets it run (`e2e/visual.e2e.ts`); the rows' reach, `ROW_CLOCK_REACH_MS` past `seededAt`, is that minute and a row's 60 s `testTimeout`.
 `e2e/visual-seed.ts` keeps its corpus and the rows' reach on one UTC day (`e2e/visual-day.ts`).
 Before it seeds, it waits for a midnight that a seed begun then would cross; a seed whose span from its first write to the rows' reach crosses a midnight is written again once after that midnight, and a second seed that crosses one too throws.
-The live registry's heartbeats are fixed against `seededAt` (`reviewSessionsSeenAt`, `e2e/workspace.ts`) rather than read from the real clock, which would put them a run's own pace away from the page's clock.
 `e2e/__tests__/visual-day.test.ts` holds the arithmetic.
 
 `snapshotPathTemplate`:
