@@ -6,7 +6,9 @@ description: >-
   targets ci.yaml's first job wrote for this leg,
   bazel-reached/<job>/<unit>.<leg>.txt of the artifact bazel-reached, and runs
   `bazel <startup-flags> <command> --config=ci <flags>` on them, with the Build Event Protocol
-  file kept. A file that reads `whole` and then the unit's patterns is a unit the first job runs
+  file kept. The `invocation` verb of bazel/bazel-select.sh supplies every argument after `bazel`,
+  including the test-output and optional CPU-wrapper flags. A file that reads `whole` and then
+  the unit's patterns is a unit the first job runs
   whole: this leg expands the patterns with bazel query (`tests(...)` for a test unit, the
   patterns themselves for a build) and takes its share, the same contiguous run of the sorted
   labels the first job gives a leg (the `leg` verb of bazel/bazel-select.sh is that one split).
@@ -19,7 +21,9 @@ description: >-
   (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken). A leg
   handed a `changes` that succeeded, whose download of bazel-reached failed, fails instead: the
   other legs run their files, and its share of the unit whole could leave out a target its own
-  file named. Then,
+  file named. The `resolve-leg` verb of bazel/bazel-select.sh is that whole rule, from these
+  reasons to the leg's targets, and its `effective` verb reads each leg's targets through it too.
+  Then,
   pass or fail, it uploads `bazel-bep-<job>-<unit>-<leg>`: the BEP file and each target's
   testlogs directory, test.xml, test.log and the test's own outputs, unzipped
   (--nozip_undeclared_test_outputs). test-results.jsonl records each BEP test result as executed,
@@ -136,15 +140,16 @@ runs:
           echo "::error::bazel-test: workflow must name a non-empty file: $WORKFLOW_FILE" >&2
           exit 1
         fi
+        select="$GITHUB_ACTION_PATH/../../../bazel/bazel-select.sh"
         # The calling workflow and central image/tool pins identify its service runtime.
-        # Another workflow's setup must not invalidate this job's cached test results.
-        LEGION_TEST_RUNTIME_ID=$(sha256sum -- "$WORKFLOW_FILE" .github/ci-images.yaml .github/ci-tools.yaml | sha256sum)
-        LEGION_TEST_RUNTIME_ID=${LEGION_TEST_RUNTIME_ID%% *}
+        # Another workflow's setup must not invalidate this job's cached test results. The
+        # runtime-id verb is the one place that identity is computed, so a run outside CI that
+        # takes it from the effective verb gives its tests the same.
+        LEGION_TEST_RUNTIME_ID=$("$select" runtime-id "$WORKFLOW_FILE")
         case "$COMMAND" in
           test | build) ;;
           *) echo "::error::bazel-test: command is $COMMAND, and a unit is run with test or build" >&2; exit 1 ;;
         esac
-        select="$GITHUB_ACTION_PATH/../../../bazel/bazel-select.sh"
         out="$RUNNER_TEMP/bazel-test/$JOB-$UNIT-$LEG"
         mkdir -p "$out"
         result=
@@ -153,48 +158,23 @@ runs:
           exit 1
         fi
         listed="$out/listed.txt"
-        # extglob before the block below: bash parses a whole if before it runs any of it.
-        shopt -s extglob
         if [ "$LIST_ONLY" != true ] && [ -f "$listed" ]; then
           # A list-only step of this leg read its targets, and the job decided from them: run those.
           cp "$listed" "$out/targets.txt"
           legs=$(cat "$out/listed-legs.txt")
           echo "bazel-test: $JOB/$UNIT leg $LEG runs the targets its list-only step read"
         else
-          reached="$RUNNER_TEMP/bazel-reached/$JOB"
-          file="$reached/$UNIT.$LEG.txt"
-          whole=
-          if [ -n "$result" ] && [ "$result" != success ]; then
-            whole="ci.yaml's first job (changes) ended $result"
-          elif [ "$DOWNLOAD" != success ] && [ -n "$result" ]; then
-            echo "::error::bazel-test: the download of the artifact bazel-reached ended ${DOWNLOAD:-unknown} while ci.yaml's first job succeeded, so this leg cannot read its targets, and its share of $JOB/$UNIT whole could leave out a target another leg does not run" >&2
-            exit 1
-          elif [ "$DOWNLOAD" != success ]; then
-            whole="no changes was handed in and the artifact bazel-reached did not download"
-          elif [ ! -f "$file" ]; then
-            whole="the artifact bazel-reached holds no $JOB/$UNIT.$LEG.txt"
-          fi
-          # Every leg of the unit has a file, so the files say how many legs the unit spreads over.
-          # The leg is a number, so the files of a unit named this one's name, a dot and more
-          # (foo.bar beside foo) are not counted.
-          shopt -s nullglob
-          leg_files=("$reached/$UNIT".+([0-9]).txt)
-          shopt -u nullglob
-          legs=${#leg_files[@]}
+          # The leg's targets: its file in bazel-reached, or its share of the unit whole where
+          # changes did not succeed, where no changes was handed in and the download failed, or
+          # where the artifact holds no file for the leg. resolve-leg is that one rule, and it
+          # refuses a leg whose download failed while changes succeeded.
+          resolved=$("$select" resolve-leg "$RUNNER_TEMP/bazel-reached" "$JOB" "$UNIT" "$LEG" "$COMMAND" "$result" "$DOWNLOAD")
+          legs=$(jq -r .legs <<<"$resolved")
+          whole=$(jq -r '.why // empty' <<<"$resolved")
           if [ -n "$whole" ]; then
-            # Fail-open: the unit whole, as the first job writes a whole unit's file (the line
-            # `whole` and the unit's patterns) over the unit's legs, both as the workflows write them.
-            unit=$("$select" units | jq -c --arg job "$JOB" --arg unit "$UNIT" '.[$job][$unit] // empty')
-            if [ -z "$unit" ]; then
-              echo "::error::bazel-test: $whole, and no BAZEL_UNIT of the workflows names $JOB/$UNIT, so this leg has no patterns to run whole" >&2
-              exit 1
-            fi
-            legs=$(jq -r .legs <<<"$unit")
-            file="$out/whole.txt"
-            { echo whole; jq -r '.patterns[]' <<<"$unit"; } > "$file"
             echo "::warning::bazel-test: $whole, so $JOB/$UNIT runs whole: leg $LEG takes its share of the unit's $legs leg(s)"
           fi
-          "$select" leg "$file" "$legs" "$LEG" "$COMMAND" > "$out/targets.txt"
+          jq -r '.labels[]' <<<"$resolved" > "$out/targets.txt"
           if [ "$LIST_ONLY" = true ]; then
             cp "$out/targets.txt" "$listed"
             echo "$legs" > "$out/listed-legs.txt"
@@ -204,17 +184,21 @@ runs:
             exit 0
           fi
         fi
-        shopt -u extglob
         if [ ! -s "$out/targets.txt" ]; then
           echo "bazel-test: the unit's patterns expand to fewer targets than its $legs legs, and leg $LEG of $JOB/$UNIT takes none of them"
           exit 0
         fi
         echo "bazel-test: $JOB/$UNIT leg $LEG of $legs runs $(wc -l < "$out/targets.txt") target(s):"
         cat "$out/targets.txt"
-        read -r -a startup <<<"$STARTUP_FLAGS"
-        read -r -a flags <<<"$FLAGS"
-        extra=()
-        [ "$COMMAND" != test ] || extra+=(--nozip_undeclared_test_outputs)
+        cpu=
+        if [ -n "$GO_CPU_EXEC" ]; then
+          cpu="$RUNNER_TEMP/go-test-events/cpu"
+        fi
+        # Every argument after `bazel`, NUL-delimited: a refused invocation stops the step here,
+        # before any evidence is written or Bazel runs.
+        "$select" invocation --workspace "$GITHUB_WORKSPACE" --go-cpu-dir "$cpu" \
+          --bep-file "$out/bep.json" --target-pattern-file "$out/targets.txt" > "$out/argv"
+        mapfile -d '' -t argv < "$out/argv"
         export LEGION_TEST_RUNTIME_ID
         if [ "$COMMAND" = test ]; then
           evidence="$RUNNER_TEMP/go-test-events/bazel/$JOB-$UNIT-$LEG"
@@ -223,14 +207,8 @@ runs:
           : > "$evidence/executed.jsonl"
           jq -nc --arg name "$JOB-$UNIT-$LEG" '{name: $name}' >> "$RUNNER_TEMP/go-test-events/bazel/invocations.jsonl"
         fi
-        if [ -n "$GO_CPU_EXEC" ]; then
-          cpu="$RUNNER_TEMP/go-test-events/cpu"
-          mkdir -p "$cpu"
-          extra+=("--run_under=$GITHUB_WORKSPACE/$GO_CPU_EXEC --bazel" "--test_env=GO_CPU_DIR=$cpu" --test_env=GITHUB_JOB --test_env=GITHUB_ACTION "--sandbox_writable_path=$cpu")
-        fi
-        bazel "${startup[@]}" "$COMMAND" --config=ci "${flags[@]}" "${extra[@]}" \
-          --build_event_json_file="$out/bep.json" \
-          --target_pattern_file="$out/targets.txt"
+        [ -z "$cpu" ] || mkdir -p "$cpu"
+        bazel "${argv[@]}"
 
     # Each target's testlogs directory, found by the test.log the BEP file names for it, so the
     # path holds whatever configuration the unit's flags chose.
