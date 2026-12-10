@@ -1099,8 +1099,8 @@ func TestDocumentVersionReadsTheMarkdownOfOneVersion(t *testing.T) {
 func TestDocumentVersionReadsTheStampAndTreatsAMissingFieldAsUnstamped(t *testing.T) {
 	const markdown = ":::requirement{#r1}\nThe requirement.\n:::\n\n" +
 		"$$\n:::requirement{#r9}\nFormula source.\n:::\n$$\n"
-	// pmdoc.MathRendererVersion is the fixed first stamp of the math grammar.
-	const mathStamp = 100
+	// mathStamp is the fixed first stamp of the math grammar.
+	const mathStamp = dispatchblocks.MathRendererVersion
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
 		answer := map[string]any{"markdown": markdown, "number": 1}

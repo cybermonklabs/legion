@@ -16,6 +16,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchblocks"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
@@ -165,9 +167,9 @@ func (r *statusRecorder) withVersion(document string, version int, markdown stri
 	r.versions[document][version] = markdown
 }
 
-// basisMathStamp is pmdoc.MathRendererVersion, the first stamp of the math grammar, which never
-// moves: a version stamped with it reads a display formula's source as the formula's.
-const basisMathStamp = 100
+// basisMathStamp is the first stamp of the math grammar (dispatchblocks.MathRendererVersion), which
+// never moves: a version stamped with it reads a display formula's source as the formula's.
+const basisMathStamp = dispatchblocks.MathRendererVersion
 
 // formulaRequirement is a display formula whose source holds a requirement directive of id: the
 // formula's own text in the math grammar, and a requirement block between two paragraphs of

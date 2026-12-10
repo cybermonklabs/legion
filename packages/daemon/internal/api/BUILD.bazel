@@ -382,6 +382,7 @@ go_test(
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wakepace",
         "//packages/daemon/internal/workflow",
+        "//packages/envoy/dispatchblocks",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/steprecord",
         "//packages/envoy/testcheckout",

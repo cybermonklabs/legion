@@ -78,6 +78,16 @@ export const IDEMPOTENCY_KEY_REUSED = "KEY_REUSED";
 export const IDEMPOTENCY_KEY_INVALID = "KEY_INVALID";
 
 /**
+ * The first `renderer_version` of a stored document version written in the math grammar: a
+ * version stamped at or above it is read with its formulas as math, where a `$$` fence opens a
+ * display formula whose lines open no block (`BlockReading.math`), and one stamped below it, or
+ * with no stamp, in the base grammar, where every dollar is text. The number never moves: a
+ * deployed reader holds every later stamp to it. Generated into Go as
+ * `contracts.MathRendererVersion`, which is the server's `pmdoc.MathRendererVersion`.
+ */
+export const MATH_RENDERER_VERSION = 100;
+
+/**
  * The request header a reader of the text routes (`GET /api/v1/artifacts/{id}/text` and its issue
  * and project slug forms) sends, as `Dispatch-Asks: 1`, to say that it reads their `asks` member.
  * Dispatch then serves markdown with none of an ask block's eight server-owned attributes, which

@@ -8,6 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchblocks"
+
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -58,8 +60,8 @@ func TestTheReparentSeedNamesR1sPathOnlyWhereTheParentOpensIt(t *testing.T) {
 	// formulaSource holds a requirement directive only as a display formula's source, which the
 	// math grammar reads as the formula and the base grammar as a requirement block.
 	const formulaSource = "$$\n:::requirement{#r1}\nFormula source.\n:::\n$$\n"
-	// mathStamp is pmdoc.MathRendererVersion, the first stamp of the math grammar, which never moves.
-	mathStamp := 100
+	// mathStamp is the first stamp of the math grammar, which never moves.
+	mathStamp := dispatchblocks.MathRendererVersion
 	approved := func(version, latest int, by dispatch.Actor) dispatch.Approval {
 		return dispatch.Approval{IssueKey: reparentParent, State: "approved", Version: &version, LatestVersion: latest, By: by, At: approvedAt, Primary: true}
 	}

@@ -3,3 +3,4 @@ body: |-
   Document-version responses in both Dispatch OpenAPI versions include renderer_version, null where unstamped.
   The stamp describes the markdown the response carries: the stored version's stamp, or the stamp of this build's rendering when the response includes blocks.
   `readAskBlocks` and `askOpenerLines` take the grammar of the text they read: where it is the math grammar, a `$$` display formula's lines are its source and open no block, as Dispatch's own reader reads them.
+  `MATH_RENDERER_VERSION` (100) is the first renderer_version of the math grammar, generated into Go for the server as `contracts.MathRendererVersion`.

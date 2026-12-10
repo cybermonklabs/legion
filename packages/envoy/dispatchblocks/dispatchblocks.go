@@ -21,6 +21,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
+// MathRendererVersion is the first renderer_version of the math grammar (pmdoc.MathRendererVersion,
+// the contract's boundary): Read reads a version stamped at or above it in the math grammar.
+const MathRendererVersion = pmdoc.MathRendererVersion
+
 // Block is one typed block of a document version: its id as the markdown writes it ("" for a
 // block whose markdown names none), its type as the block schema names it (`requirement`,
 // `check`, `plan_task`, …) and every reference its `block[]` attributes hold, a block's
@@ -65,10 +69,10 @@ func (r Ref) PinnedTo(version int) string {
 
 // Read answers the typed blocks of markdown, one version's text of a Dispatch document, in
 // document order, read in the grammar of stamp: that version's renderer_version, as the version
-// route answers it, nil where no renderer stamped it. A stamp at or above
-// pmdoc.MathRendererVersion reads the math grammar, where a display formula's source belongs to
-// the formula and opens no block, whatever lines it holds; every other stamp, nil among them,
-// reads the base grammar, where every dollar is text.
+// route answers it, nil where no renderer stamped it. A stamp at or above MathRendererVersion
+// reads the math grammar, where a display formula's source belongs to the formula and opens no
+// block, whatever lines it holds; every other stamp, nil among them, reads the base grammar,
+// where every dollar is text.
 //
 // It never refuses: a block the server's reader does not draw as a typed block reads as the
 // literal text it is, and is no typed block here either. That is a directive of a name the block

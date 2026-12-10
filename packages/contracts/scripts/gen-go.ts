@@ -77,6 +77,7 @@ import {
   LIVE_SOCKET_WEB_BUILD_PARAM,
   MARKDOWN_DOCUMENT_MAX_BYTES,
   MARKDOWN_DOCUMENT_TOO_LARGE,
+  MATH_RENDERER_VERSION,
   MAX_BROADCAST_RECIPIENTS,
   MAX_ISSUE_ADVANCES,
   MAX_ISSUE_BLOCKERS,
@@ -762,6 +763,13 @@ const MarkdownDocumentTooLarge = ${JSON.stringify(MARKDOWN_DOCUMENT_TOO_LARGE)}
 // Generated from TEXT_REFUSAL_HEADER in packages/contracts so the routes and \`dispatch artifact\`,
 // which reads an answer carrying it as the call's own refusal, name it once.
 const TextRefusalHeader = ${JSON.stringify(TEXT_REFUSAL_HEADER)}
+
+// MathRendererVersion is the first renderer_version of a stored document version written in the
+// math grammar: one stamped at or above it reads its formulas as math, and one stamped below it,
+// or with no stamp, reads every dollar as text. Generated from MATH_RENDERER_VERSION in
+// packages/contracts so the server's reading of a stored version and a client's reading of the
+// same text hold one boundary.
+const MathRendererVersion = ${MATH_RENDERER_VERSION}
 
 // PlanRatingLeast and PlanRatingMost are the scale of a retro's rating of the plan its issue ran,
 // from the plan cost the work to the plan fit the work, and PlanReasonMax the most characters,

@@ -514,6 +514,13 @@ const MarkdownDocumentTooLarge = "a markdown document is at most 1 MiB; a larger
 // which reads an answer carrying it as the call's own refusal, name it once.
 const TextRefusalHeader = "Dispatch-Text-Refusal"
 
+// MathRendererVersion is the first renderer_version of a stored document version written in the
+// math grammar: one stamped at or above it reads its formulas as math, and one stamped below it,
+// or with no stamp, reads every dollar as text. Generated from MATH_RENDERER_VERSION in
+// packages/contracts so the server's reading of a stored version and a client's reading of the
+// same text hold one boundary.
+const MathRendererVersion = 100
+
 // PlanRatingLeast and PlanRatingMost are the scale of a retro's rating of the plan its issue ran,
 // from the plan cost the work to the plan fit the work, and PlanReasonMax the most characters,
 // counted as Unicode code points, the rating's reason holds. Generated from

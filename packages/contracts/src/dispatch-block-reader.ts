@@ -13,14 +13,6 @@
 /** A line that opens or closes a document's front matter. */
 const FRONT_MATTER_FENCE = /^---[ \t]*$/;
 
-/**
- * The first renderer_version of a stored document version written in the math grammar: a version
- * stamped at or above it is read with `$$` fences as display formulas (BlockReading.math), and one
- * stamped below it, or with no stamp, in the base grammar. It mirrors pmdoc's MathRendererVersion
- * (packages/envoy/internal/dispatch/pmdoc/render.go), whose number never moves.
- */
-export const MATH_RENDERER_VERSION = 100;
-
 /** The frame of a typed block's opening line: how many colons its fence holds, and the block's name. */
 export interface TypedOpenerFrame {
   readonly colons: number;

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -52,7 +53,9 @@ const RendererVersion = 5
 // math grammar, including when a read-only build renders existing math. The number never moves:
 // deployed builds read later stamps against their embedded boundary. An actual build that creates
 // both math nodes raises RendererVersion above 100; staged test hooks do not change that constant.
-const MathRendererVersion = 100
+// It is the contract's boundary (contracts.MathRendererVersion), which a client reads a version's
+// text by too.
+const MathRendererVersion = contracts.MathRendererVersion
 
 type renderer struct {
 	b                bytes.Buffer
