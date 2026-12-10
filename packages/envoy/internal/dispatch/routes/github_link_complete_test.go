@@ -194,8 +194,8 @@ func (r linkCompletionRig) complete(origin string, cookies []*http.Cookie, code,
 // The one callback exchanges nothing: it relays the code and the signed state, in the fragment and
 // never the query, to the relay document at the origin the start wrote into the state - the
 // canonical origin or a served address - with no Referer and no cache. A state altered by a byte,
-// a lapsed one, one naming an origin the server does not serve and a value signed for another
-// purpose relay nothing, and neither does GitHub's error.
+// the same state with its MAC in uppercase, a lapsed one, one naming an origin the server does not
+// serve and a value signed for another purpose relay nothing, and neither does GitHub's error.
 func TestTheGitHubLinkCallbackRelaysOnlyASignedStateToAServedOrigin(t *testing.T) {
 	t.Parallel()
 	rig := newLinkCompletionRig(t, &linkGitHub{})
@@ -228,19 +228,23 @@ func TestTheGitHubLinkCallbackRelaysOnlyASignedStateToAServedOrigin(t *testing.T
 		t.Fatal(err)
 	}
 	good := rig.startAt(t, linkOrigin, rig.cookies).state
-	// A byte of the MAC changed, short of its last character, whose low bits carry no data.
+	// One hex digit of the MAC changed to another digit, so the MAC's bytes change.
 	altered := []byte(good)
-	if at := len(altered) - 5; altered[at] == 'A' {
-		altered[at] = 'B'
+	if at := len(altered) - 5; altered[at] == '0' {
+		altered[at] = '1'
 	} else {
-		altered[at] = 'A'
+		altered[at] = '0'
 	}
+	// The MAC, the state's third dot-separated part, spelled in uppercase: the same bytes in a
+	// spelling no signer writes.
+	macAt := strings.LastIndexByte(good, '.') + 1
 	for name, state := range map[string]string{
-		"a state altered by one byte":          string(altered),
-		"a lapsed state":                       sign(githubLinkState{Nonce: "n", Origin: linkOrigin, Exp: time.Now().Add(-time.Second).Unix()}),
-		"a state naming an origin not served":  sign(githubLinkState{Nonce: "n", Origin: "https://elsewhere.example", Exp: time.Now().Add(time.Minute).Unix()}),
-		"a sign-in state, signed for another":  signIn,
-		"a state of no format the link writes": "gs1.e30." + strings.Repeat("A", 43),
+		"a state altered by one byte":              string(altered),
+		"the same state with its MAC in uppercase": good[:macAt] + strings.ToUpper(good[macAt:]),
+		"a lapsed state":                           sign(githubLinkState{Nonce: "n", Origin: linkOrigin, Exp: time.Now().Add(-time.Second).Unix()}),
+		"a state naming an origin not served":      sign(githubLinkState{Nonce: "n", Origin: "https://elsewhere.example", Exp: time.Now().Add(time.Minute).Unix()}),
+		"a sign-in state, signed for another":      signIn,
+		"a state of no format the link writes":     "gs1.e30." + strings.Repeat("A", 43),
 	} {
 		response := rig.callback(url.Values{"code": {"the-code"}, "state": {state}})
 		if response.Code != http.StatusBadRequest || errorCodeOf(t, response) != codeGitHubLinkStateInvalid || response.Header().Get("Location") != "" {

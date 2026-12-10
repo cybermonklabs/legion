@@ -153,8 +153,13 @@ func (k SigningKeys) VerifyFor(purpose, payload, signature string) bool {
 }
 
 // anyKeySigned reports whether signature is the lowercase hex of macOf(key) for any key of the
-// set; a signature that is not hex is no key's.
+// set. Any other spelling is no key's: a signature that is not hex, and one in uppercase or mixed
+// case although it decodes to a key's MAC (hex.DecodeString reads either case). One signed value
+// thus has one accepted spelling, the lowercase every signer writes (hex.EncodeToString).
 func (k SigningKeys) anyKeySigned(signature string, macOf func(key string) []byte) bool {
+	if strings.ContainsFunc(signature, isNotLowercaseHex) {
+		return false
+	}
 	sigBytes, err := hex.DecodeString(signature)
 	if err != nil {
 		return false
@@ -166,6 +171,11 @@ func (k SigningKeys) anyKeySigned(signature string, macOf func(key string) []byt
 		matched = hmac.Equal(sigBytes, macOf(key)) || matched
 	}
 	return matched
+}
+
+// isNotLowercaseHex reports whether r is outside the digits hex.EncodeToString writes: 0-9 and a-f.
+func isNotLowercaseHex(r rune) bool {
+	return (r < '0' || r > '9') && (r < 'a' || r > 'f')
 }
 
 // purposeMAC is payload's HMAC-SHA256 under the key deriveKey derives from the signing key key
