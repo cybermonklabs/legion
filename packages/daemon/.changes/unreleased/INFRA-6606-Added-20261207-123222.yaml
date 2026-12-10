@@ -21,6 +21,9 @@ body: |-
   tree holds no `bazel/prepush.sh` is incomplete. After it kills the work's session, the step
   reads each commit's native failure records before it removes anything, so a check that failed
   before a kill still refuses the push.
+  The bounded Git and rm wrappers retain their executable paths when a helper clears its
+  environment. The caller's Git context is cleared before checking starts, while the committed-input
+  collector's own repository, worktree and index settings reach its Git commands.
   Cleanup removes only this push's worktrees and leftover registrations, matching both the given
   and physical paths. Its directory removal uses only the time left in the 240-second bound,
   leaving one second for the kill. When no time remains, it starts no directory removal and

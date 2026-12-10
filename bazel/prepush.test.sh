@@ -82,8 +82,8 @@ if [[ " $* " == *' worktree add '* ]]; then
     signal-checkout) echo 'fixture: checkout waiting' >&2 && exec sleep 60 ;;
   esac
 fi
-exec "$TEST_REAL_GIT" "$@"
 SH
+printf 'exec %q "$@"\n' "$real_git" >> "$work/bin/git"
 chmod +x "$work/bin/git"
 
 # The stand-in reads only the committed fixture in the worktree Bazel actually uses.
@@ -160,6 +160,13 @@ if command == 'tool' and READER in flags:
 if command == 'tool' and PRODUCER in flags:
     assert flags[:3] == ['--config=ci', PRODUCER, '--']
     assert value('--event') == 'local' and value('--head') == subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+    # The committed-input producer runs Git with its own context under env -i.
+    git_dir = subprocess.check_output(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'], text=True).strip()
+    isolated_git_dir = subprocess.check_output(
+        ['env', '-i', 'PATH=' + os.environ['PATH'], 'GIT_DIR=' + git_dir,
+         'git', 'rev-parse', '--absolute-git-dir'], text=True).strip()
+    if isolated_git_dir != git_dir:
+        sys.exit('fixture: isolated Git did not retain the producer Git directory')
     if mode in ('failed-collector', 'missing-producer'):
         sys.exit('fixture: committed-input collection refused')
     out = Path(value('--out'))

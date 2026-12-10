@@ -125,17 +125,14 @@ if [ "$checkout_status" -ne 0 ]; then
   echo "prepush: INCOMPLETE: private H worktree preparation exited $checkout_status"
   exit 3
 fi
-# H's helpers also call Git and rm. Bound those commands without changing Git's retained
-# runtime configuration or the helpers themselves. These wrappers remain in the work session.
-cat > "$scratch/bounded/git" <<SH
-#!/usr/bin/env bash
-unset ${git_context[*]}
-exec timeout -k 1 3 "\$PREPUSH_GIT_COMMAND" "\$@"
-SH
-cat > "$scratch/bounded/rm" <<'SH'
-#!/usr/bin/env bash
-exec timeout -k 1 3 "$PREPUSH_RM_COMMAND" "$@"
-SH
+# H's helpers run Git under env -i, so these bounded Git/rm wrappers embed command paths.
+# The caller's Git context was cleared at the top; preserve each helper's own context and
+# Git's retained runtime configuration. These wrappers remain in the work session.
+bounded_timeout=$(command -v timeout) || exit 3
+printf '#!/usr/bin/env bash\nexec %q -k 1 3 %q "$@"\n' \
+  "$bounded_timeout" "$PREPUSH_GIT_COMMAND" > "$scratch/bounded/git"
+printf '#!/usr/bin/env bash\nexec %q -k 1 3 %q "$@"\n' \
+  "$bounded_timeout" "$PREPUSH_RM_COMMAND" > "$scratch/bounded/rm"
 chmod +x "$scratch/bounded/git" "$scratch/bounded/rm" || exit 3
 export PATH="$scratch/bounded:$PATH"
 consumer_started=true
