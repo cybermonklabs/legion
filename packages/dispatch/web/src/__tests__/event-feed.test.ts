@@ -1999,8 +1999,10 @@ test("a recorded deploy refreshes the receiving issue's verification results", (
   ]);
 });
 
-// Dispatch appends a landed GitHub read to each issue whose results read owed it, once the answer
-// it stored changed those results: the issue reads its results again, as on an attribution move.
+// Dispatch appends a landed GitHub read to each issue whose results read owed it and that it
+// wakes: one whose read found the answer missing, once an answer stands stored, and one whose read
+// found it stale, only where the stored answer changed. The issue reads its results again, as on
+// an attribution move.
 test("a landed GitHub read refreshes the receiving issue's verification results", () => {
   expect(
     eventRefreshTargets(eventsByType["issue.github_read_landed"], "alice").map(

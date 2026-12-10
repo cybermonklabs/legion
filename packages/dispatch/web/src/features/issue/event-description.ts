@@ -15,6 +15,7 @@ import {
   type SentencePart,
 } from "../activity/SentenceParts";
 import { capabilityLabel } from "../conversation/delivery";
+import { ownEntry } from "../delivery/lib/facets";
 import type { AgentPart } from "../refs/AgentName";
 import { type DeletablePost, postDeletion } from "../refs/post-marks";
 import { textSourceOf } from "../refs/text-references";
@@ -108,8 +109,7 @@ export function githubReadLine(
   { kind, repo }: IssueGitHubReadLandedEventPayload,
   verb: "Read" | "read"
 ): string {
-  // `Object.hasOwn`, not a bare index: the record inherits `Object.prototype`.
-  const words = Object.hasOwn(GITHUB_READ_WORDS, kind) ? (GITHUB_READ_WORDS[kind] ?? kind) : kind;
+  const words = ownEntry(GITHUB_READ_WORDS, kind) ?? kind;
   return `${verb} ${words} in ${repo} from GitHub`;
 }
 

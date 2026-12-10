@@ -1347,10 +1347,7 @@ func (rig *resultsReadsRig) landed(t *testing.T, issue string) []string {
 		if err := rows.Scan(&payload); err != nil {
 			t.Fatalf("read a %s event of %s: %v", delivery.GitHubReadLandedEventType, issue, err)
 		}
-		var read struct {
-			Kind string `json:"kind"`
-			Repo string `json:"repo"`
-		}
+		var read delivery.IssueGitHubReadLandedEventPayload
 		if err := json.Unmarshal(payload, &read); err != nil {
 			t.Fatalf("decode the %s payload %s: %v", delivery.GitHubReadLandedEventType, payload, err)
 		}
@@ -1468,7 +1465,7 @@ func (rig *resultsReadsRig) onePass(t *testing.T, states []resultsReadsState, se
 			len(owedLines), len(ranLines), strings.Join(lines, "\n"))
 	}
 	if len(owedLines) > 0 {
-		attributes := resultsReadsAttributes(owedLines[0])
+		attributes := logAttributes(owedLines[0])
 		count := strconv.Itoa(len(owed))
 		for name, want := range map[string]string{"read": count, "landed": count, "failed": "0", "left": "0"} {
 			if attributes[name] != want {
@@ -1539,17 +1536,4 @@ func resultsReadsPullRead(path string) bool {
 	}
 	_, err := strconv.Atoi(parts[3])
 	return err == nil
-}
-
-// resultsReadsAttributes is each key=value of a slog text line, its quoted values unquoted.
-func resultsReadsAttributes(line string) map[string]string {
-	attributes := map[string]string{}
-	for _, match := range logAttribute.FindAllStringSubmatch(line, -1) {
-		value := match[2]
-		if unquoted, err := strconv.Unquote(value); err == nil {
-			value = unquoted
-		}
-		attributes[match[1]] = value
-	}
-	return attributes
 }

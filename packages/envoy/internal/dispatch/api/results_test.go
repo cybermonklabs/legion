@@ -380,9 +380,9 @@ func writeKnownBranchLanding(t *testing.T, database *store.Store, number int, fr
 
 // writeBranchAnswer stores what Dispatch holds about one commit of one branch, as a compare
 // read records it (delivery's writeBranchCommit): a yes is kept for good and a no for
-// delivery.BranchCommitStaleAfter, and either is read before any call to GitHub. The row is
-// keyed by the lowercased repository, as both of delivery's own statements over the table
-// are.
+// delivery.BranchCommitStaleAfter, and the results read answers from either with no call to
+// GitHub. The row is keyed by the lowercased repository, as each of delivery's three statements
+// over the table is.
 func writeBranchAnswer(t *testing.T, database *store.Store, repo, branch, sha string, onBranch bool) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -857,11 +857,12 @@ const noDeletedBranch = ""
 //
 // The deleted branch is named here rather than answered by `compare`, whose answer is
 // GitHub's compare `status`, because a 404 is a different shape of answer: it says nothing at
-// all about the commit, and the client reads it as a repository it cannot see
-// (delivery.Branches.CommitOnBranch, which holds the pair off for five minutes and answers
-// unknown meanwhile). It is a variant rather than a widening of the signature above for the
-// reason that one is a variant of resultsGitHubHolding: every call site of that one is about
-// a GitHub holding every branch it is asked about.
+// all about the commit, and the client reads it as a repository it cannot see, which the
+// delivery reconcile stores as the branch's refusal (storeBranchRefusal, in
+// branch_compare_refusals) and the results read answers as delivery.BranchUnseen for five
+// minutes. It is a variant rather than a widening of the signature above for the reason that
+// one is a variant of resultsGitHubHolding: every call site of that one is about a GitHub
+// holding every branch it is asked about.
 func resultsGitHubWithDeletedBranch(
 	t *testing.T,
 	repos, held map[string]bool,
@@ -894,11 +895,9 @@ func resultsGitHubAnswering(
 	return handler, database
 }
 
-// resultsGitHubServed is resultsGitHubAnswering answering also the server its handler mounts,
-// for the test that must move what that server holds of its own: the default branch each
-// repository was last resolved to, which delivery.Branches keeps for
-// delivery.BranchCommitStaleAfter and which a test can reach no other way, since it cannot
-// wait five minutes out. readThroughGitHub answers the same for the read-through's cache.
+// resultsGitHubServed is resultsGitHubAnswering answering also the server its handler mounts, so
+// a test can run the delivery reconcile's pass over what its reads owed against that server
+// (drainResultsComparisonPass). readThroughGitHub answers its server for the same reason.
 // checkRuns, where it is not nil, answers `GET /repos/{owner}/{repo}/commits/{sha}/check-runs`
 // (resultsGitHubCheckRuns); a nil one leaves that read to the mux's 404. routes are further
 // routes the stand-in answers (gitHubRoute), such as a pull request's own read.
@@ -984,8 +983,8 @@ func resultsGitHubOptions(
 		w.WriteHeader(http.StatusCreated)
 		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(pastTheRun).Format(time.RFC3339))
 	})
-	// The read that says whether Dispatch can see the repository at all
-	// (delivery.Branches.DefaultBranchOf) is refused for a repository repos does not hold, as
+	// The read that says whether Dispatch can see the repository at all (the delivery
+	// reconcile's readOwedDefaultBranch) is refused for a repository repos does not hold, as
 	// the installation lookup above is. A test takes a repository out of the map to lose it
 	// after Dispatch has read it, which this route is what answers: the client caches the
 	// installation it resolved and the token it minted, so the lookup alone would go on
@@ -1264,7 +1263,8 @@ type linkedMerge struct {
 }
 
 // linkedReadUpdatedAt is GitHub's updated_at of the stand-in's merged read, later than every row a
-// test seeds at the database's now(), so the refresh's write applies (refreshMerge).
+// test seeds at the database's now(), so the refresh's write applies (the delivery reconcile's
+// readOwedMergedPullRequest, through Attributor.RefreshPullRequestHead).
 const linkedReadUpdatedAt = "2126-11-01T00:00:00Z"
 
 // serve answers the read of pull request number of repo with merge, updated at
@@ -3066,23 +3066,20 @@ func TestASupersededResultsCommitIsAskedOfGitHubOnceAndNotAgainWithinTheSpan(t *
 			issue.Key+" the work", repo, newHeadCommit, repo)
 	})
 	standsAt(t, readResults(t, handler, issue.Key), "k1", superseded.Result.ID, "before the owed read", model.CommitUnknown, false)
+	spent := fake.asks("acme/widgets")
 	drainResultsComparisonPass(t, served)
+	if asked := fake.asks("acme/widgets") - spent; asked != 1 {
+		t.Fatalf("the delivery reconcile asked GitHub for the superseded commit's pull requests %d times, want once", asked)
+	}
 
-	for _, read := range []struct {
-		name  string
-		asked int
-	}{{"first after the drain", 0}, {"second", 0}} {
-		spent := fake.asks("acme/widgets")
-		answered := readResults(t, handler, issue.Key)
-		standsAt(t, answered, "k1", superseded.Result.ID,
-			"the "+read.name+" read of the result a later push left behind", model.CommitOtherCommit, false)
-		standsAt(t, answered, "k1", newest.Result.ID,
-			"the "+read.name+" read of the newest result, at the head Dispatch holds",
-			model.CommitAtBasis, false)
-		if asked := fake.asks("acme/widgets") - spent; asked != read.asked {
-			t.Fatalf("the %s read asked GitHub for the superseded commit's pull requests %d times, want %d",
-				read.name, asked, read.asked)
-		}
+	spent = fake.asks("acme/widgets")
+	answered := readResults(t, handler, issue.Key)
+	standsAt(t, answered, "k1", superseded.Result.ID,
+		"the read after the drain of the result a later push left behind", model.CommitOtherCommit, false)
+	standsAt(t, answered, "k1", newest.Result.ID,
+		"the read after the drain of the newest result, at the head Dispatch holds", model.CommitAtBasis, false)
+	if asked := fake.asks("acme/widgets") - spent; asked != 0 {
+		t.Fatalf("the read after the drain asked GitHub for the superseded commit's pull requests %d times, want none", asked)
 	}
 	if answer, err := delivery.ReadStoredCommitPulls(t.Context(), database.Pool, "acme/widgets", headCommit, stamps.Now().Add(delivery.CommitPullReadStaleAfter)); err != nil || answer != delivery.AnswerFresh {
 		t.Fatalf("the settled read past the short span = %v, %v; want fresh for the longer span", answer, err)

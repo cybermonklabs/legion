@@ -31,8 +31,8 @@
 --   revision    moves at each owe, so the reconcile deletes a row only at the revision it read:
 --               a row owed again while its read was under way stays for the next pass.
 --
---   comparison_reads_owed_order  the reconcile's order: the rows read the fewest times, then the
---                                rows owed longest.
+--   comparison_reads_owed_order  the reconcile's order: the default-branch rows first, then the
+--                                rows read the fewest times, then the rows owed longest.
 --
 -- The boot's repository-rename pass (store.RewriteRenamedRepositories, its line
 -- comparison_reads_owed.repo) names the table: in one transaction it deletes each row under a
@@ -57,4 +57,4 @@ create table comparison_reads_owed (
     primary key (kind, repo, ref, sha, number)
 );
 
-create index comparison_reads_owed_order on comparison_reads_owed (reads, owed_at);
+create index comparison_reads_owed_order on comparison_reads_owed ((kind <> 'default_branch'), reads, owed_at);

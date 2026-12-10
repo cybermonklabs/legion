@@ -17,7 +17,7 @@ import (
 // (checkBlocksAtTheCut). Where a result's commit stands, what a check compared its results with
 // and what CI's run said are GitHub reads now. So the read at a cut makes no read of GitHub and
 // reads no pull request head and no branch commit. It also writes none of what the present read
-// writes (pull_request_heads, branch_commits and the event issue.pull_request_attribution_changed).
+// writes (comparison_reads_owed, the GitHub reads it owes).
 // It leaves those fields out (checksAtTheCut).
 
 // refuseResultsCommitAtCut refuses a read of the results at a cut that names a commit (?at=,

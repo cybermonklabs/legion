@@ -832,7 +832,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 	var reader *comparisonReader
 	if !atCut {
 		reader = newComparisonReader(s, issueKey, at)
-		reader.learn(ctx, checks)
+		reader.oweUnplacedPulls(ctx, checks)
 		headCI, err := s.deriveCIResults(ctx, reader, issueKey, checks)
 		if err != nil {
 			return issueCheckResults{}, nil, err

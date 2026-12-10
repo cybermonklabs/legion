@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -22,8 +23,8 @@ import (
 // the issue once an answer stands for a missing one, and only where the answer changed for a stale
 // one. The reader folds those owes by the delivery queue's key and writes them once after the
 // handler has built its answer (oweReads). A writer and a read-only caller read and owe the same
-// things. Only the check-run read, outside this comparison (deriveCIResults), still reads GitHub on
-// the request.
+// things. The check-run read, outside this comparison (deriveCIResults), is the one read of GitHub
+// the request makes.
 
 // resultsNow is the moment a results read takes each of its moments from: server.resultsClock's,
 // or time.Now's where that is nil, as it is on every server the deployment builds.
@@ -103,6 +104,7 @@ type comparisonReader struct {
 	issueKey     string
 	at           string
 	repos        map[string]repositoryAnswer
+	attributed   map[string][]delivery.AttributedHead
 	defaults     map[string]defaultBranchAnswer
 	bases        map[[3]string]comparison
 	linkedBases  map[[3]string]comparison
@@ -213,10 +215,19 @@ type repositoryAnswer struct {
 type defaultBranchAnswer struct {
 	branch    string
 	readable  bool
-	known     bool
 	freshness delivery.Freshness
 	failed    bool
 }
+
+// known is whether an answer is stored: a missing row is unknown, not a repository refusal.
+func (a defaultBranchAnswer) known() bool { return a.freshness != delivery.AnswerMissing }
+
+// unreadable is whether the stored answer says the App cannot read the repository.
+func (a defaultBranchAnswer) unreadable() bool { return a.known() && !a.readable }
+
+// permitsOwe is whether the answer lets a read of the repository be owed: the database read
+// answered, and the stored answer does not say unreadable.
+func (a defaultBranchAnswer) permitsOwe() bool { return !a.failed && !a.unreadable() }
 
 func newComparisonReader(s *server, issueKey, at string) *comparisonReader {
 	return &comparisonReader{
@@ -226,7 +237,7 @@ func newComparisonReader(s *server, issueKey, at string) *comparisonReader {
 		mergeSets: map[[2]string]mergeSet{}, merges: map[[3]string]mergeAnswer{},
 		holdAnswers: map[[3]string]delivery.HoldAnswer{}, pulls: map[[2]string]delivery.Freshness{},
 		storedHeads: map[[2]string]bool{}, commits: map[[3]string]delivery.BranchAnswer{},
-		owes: map[delivery.OwedRead]struct{}{},
+		owes: map[delivery.OwedRead]struct{}{}, attributed: map[string][]delivery.AttributedHead{},
 	}
 }
 
@@ -247,10 +258,7 @@ func (c *comparisonReader) oweReads(ctx context.Context) {
 	if c == nil || len(c.owes) == 0 {
 		return
 	}
-	reads := make([]delivery.OwedRead, 0, len(c.owes))
-	for read := range c.owes {
-		reads = append(reads, read)
-	}
+	reads := slices.Collect(maps.Keys(c.owes))
 	if err := delivery.OweComparisonReads(ctx, c.server.deps.Store.Pool, reads); err != nil {
 		slog.Warn("dispatch: owe comparison reads", "issue", c.issueKey, "error", err)
 	}
@@ -308,10 +316,10 @@ func checkWordsMoved(check *model.CheckBlock, result *model.CheckResult) bool {
 // repository's heads alone (headBases), so two checks naming one repository share one list, and
 // neither shares the list of a check that names none. The read sets check.CI for exactly the
 // checks CI proves (deriveCIResults) before it answers any check (answer), so the scope is the
-// scope of the check it answers. learn reads the bases before that, unscoped for every
-// `before_merge` check; a check CI proves holds no recorded result for learn to place, so that
-// read places nothing of it, and the memo it leaves under the unscoped key is the one an ordinary
-// check reads.
+// scope of the check it answers. oweUnplacedPulls reads the bases before that, unscoped for every
+// `before_merge` check; a check CI proves holds no recorded result for oweUnplacedPulls to place,
+// so that read places nothing of it, and the memo it leaves under the unscoped key is the one an
+// ordinary check reads.
 //
 // A reader that named a commit is answered that commit and nothing else, for every check of
 // the issue and whatever its `when`, and no read of GitHub is made for it.
@@ -421,7 +429,7 @@ func (c *comparisonReader) nothingReason(ctx context.Context, issueKey string) s
 		return model.ReasonNoPullRequestOrBranch
 	}
 	branch := c.defaultBranchIn(ctx, *repo)
-	if !branch.known {
+	if !branch.known() {
 		return model.ReasonReadFailed
 	}
 	if !branch.readable {
@@ -430,10 +438,10 @@ func (c *comparisonReader) nothingReason(ctx context.Context, issueKey string) s
 	return model.ReasonNoPullRequestOrBranch
 }
 
-// learn reads each before-merge check's bases once and owes the pull requests of each result
-// commit they do not name (owePulls). No head is learned on this request; a later read sees what
-// the delivery reconcile stored. A named-commit comparison needs none of these reads.
-func (c *comparisonReader) learn(ctx context.Context, checks []model.CheckBlock) {
+// oweUnplacedPulls reads each before-merge check's bases once and owes the pull requests of each
+// result commit they do not name (owePulls); a later read places that commit at what the delivery
+// reconcile stored. A named-commit comparison needs none of these reads.
+func (c *comparisonReader) oweUnplacedPulls(ctx context.Context, checks []model.CheckBlock) {
 	if c.at != noCommitNamed {
 		return
 	}
@@ -475,9 +483,9 @@ func (c *comparisonReader) commitStands(
 		if owner.linked != "" {
 			reason = model.ReasonNoPullRequestOrBranch
 			switch {
-			case !owner.known:
+			case !owner.repository.known():
 				reason = model.ReasonReadFailed
-			case !owner.readable:
+			case !owner.repository.readable:
 				reason = model.ReasonRepositoryUnreadable
 			}
 		} else if reason == "" {
@@ -607,7 +615,7 @@ func (c *comparisonReader) onNamedBranch(
 	}
 	if asked && (unknown || answer == delivery.BranchUnseen || defaultBranch.branch == noDefaultBranchNamed) {
 		reason := model.ReasonReadFailed
-		if defaultBranch.known && !defaultBranch.readable && !unknown {
+		if defaultBranch.unreadable() && !unknown {
 			reason = model.ReasonRepositoryUnreadable
 		}
 		return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: reason, Repo: named}
@@ -648,18 +656,19 @@ func (c *comparisonReader) owePulls(ctx context.Context, result model.CheckResul
 func (c *comparisonReader) pullsRepository(ctx context.Context, result model.CheckResult) (string, bool) {
 	if linked := c.commitRepositoryName(ctx, result.CheckIssueKey, result.CommitRepo); linked != "" {
 		answer := c.defaultBranchIn(ctx, linked)
-		return linked, !answer.failed && (!answer.known || answer.readable)
+		return linked, answer.permitsOwe()
 	}
 	repo, answered := c.repositoryOf(ctx, result.CheckIssueKey)
 	if !answered || repo == nil {
 		return "", false
 	}
 	answer := c.defaultBranchIn(ctx, *repo)
-	return *repo, !answer.failed && (!answer.known || answer.readable)
+	return *repo, answer.permitsOwe()
 }
 
-// pullsUnread is true only where learn needed a commit's pull requests and no answered read of
-// that commit has ever been stored. A stale answered read still answers as its stored rows stand.
+// pullsUnread is true only where oweUnplacedPulls needed a commit's pull requests and no answered
+// read of that commit has ever been stored. A stale answered read still answers as its stored rows
+// stand.
 func (c *comparisonReader) pullsUnread(ctx context.Context, result model.CheckResult) bool {
 	repo, permitted := c.pullsRepository(ctx, result)
 	if !permitted {
@@ -707,13 +716,10 @@ func (c *comparisonReader) storedDefaultBranch(ctx context.Context, repo string)
 	if answer, held := c.defaults[key]; held {
 		return answer
 	}
-	answer := defaultBranchAnswer{known: true, freshness: delivery.AnswerFresh}
+	answer := defaultBranchAnswer{freshness: delivery.AnswerFresh}
 	if c.server.deps.GitHub != nil {
 		stored, err := delivery.ReadStoredDefaultBranch(ctx, c.server.deps.Store.Pool, repo, c.server.resultsNow())
-		answer = defaultBranchAnswer{
-			branch: stored.Branch, readable: stored.Readable, known: stored.Freshness != delivery.AnswerMissing,
-			freshness: stored.Freshness, failed: err != nil,
-		}
+		answer = defaultBranchAnswer{branch: stored.Branch, readable: stored.Readable, freshness: stored.Freshness, failed: err != nil}
 		if err != nil {
 			slog.Warn("dispatch: read the stored default branch", "repo", repo, "error", err)
 		}
@@ -724,7 +730,7 @@ func (c *comparisonReader) storedDefaultBranch(ctx context.Context, repo string)
 
 // defaultBranchIn answers the stored row, including a stale one, and owes a missing or stale
 // read, as the owe says. A missing row is unknown, not a repository refusal. With no App key it is
-// unreadable with no name and owes nothing, as before.
+// unreadable with no name and owes nothing.
 func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) defaultBranchAnswer {
 	answer := c.storedDefaultBranch(ctx, repo)
 	if !answer.failed && answer.freshness != delivery.AnswerFresh {
@@ -746,14 +752,13 @@ func (c *comparisonReader) onBranch(ctx context.Context, repo, branch, sha strin
 		slog.Warn("dispatch: read a commit's stored branch answer", "repo", repo, "branch", branch, "commit", sha, "error", err)
 	}
 	repository := c.storedDefaultBranch(ctx, repo)
-	unreadable := repository.known && !repository.readable
-	if freshness == delivery.AnswerMissing && (unreadable || c.server.deps.GitHub == nil) {
+	if freshness == delivery.AnswerMissing && (repository.unreadable() || c.server.deps.GitHub == nil) {
 		answer = delivery.BranchUnseen
 		if c.server.deps.GitHub != nil && branch == repository.branch {
 			answer = delivery.BranchUnknown
 		}
 	}
-	if err == nil && !repository.failed && !unreadable && freshness != delivery.AnswerFresh {
+	if err == nil && repository.permitsOwe() && freshness != delivery.AnswerFresh {
 		c.owe(delivery.OwedRead{Kind: delivery.OwedCommitOnBranch, Repo: repo, Ref: branch, SHA: sha, Freshness: freshness})
 	}
 	c.commits[memo] = answer

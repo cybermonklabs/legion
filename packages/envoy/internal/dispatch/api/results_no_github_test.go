@@ -333,7 +333,7 @@ func TestAMissWakesTheIssueOnceTheBackgroundReadLands(t *testing.T) {
 			}
 			want := []string{fmt.Sprintf("kind %s, repo %s", miss.kind, parityRepo)}
 			if got := landedEvents(t, database, issue); !slices.Equal(got, want) {
-				t.Errorf("%s: once the read landed the issue holds the %s events %v, want %v", miss.kind, githubReadLanded, got, want)
+				t.Errorf("%s: once the read landed the issue holds the %s events %v, want %v", miss.kind, delivery.GitHubReadLandedEventType, got, want)
 			}
 
 			for _, route := range []string{resultsRouteV1, resultsRouteV2} {
@@ -479,10 +479,6 @@ func TestAResultRecordedAtAnOpenHeadStandsAtItWithNoMiss(t *testing.T) {
 		requireOwed(t, fmt.Sprintf("the %s caller's reads after the record", reader.caller), reader.stack.rig.database, issue)
 	}
 }
-
-// githubReadLanded is the event the delivery reconcile appends to each issue that owed a read once
-// the read landed.
-const githubReadLanded = "issue.github_read_landed"
 
 // The two routes of the results read, as a row names them.
 const (
@@ -821,28 +817,25 @@ func drainOwedReads(t *testing.T, stack *parityStack, kind string) map[string]in
 func landedEvents(t *testing.T, database *store.Store, issue string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
-		`select payload from events where issue_key = $1 and type = $2 order by id`, issue, githubReadLanded)
+		`select payload from events where issue_key = $1 and type = $2 order by id`, issue, delivery.GitHubReadLandedEventType)
 	if err != nil {
-		t.Fatalf("read the %s events of %s: %v", githubReadLanded, issue, err)
+		t.Fatalf("read the %s events of %s: %v", delivery.GitHubReadLandedEventType, issue, err)
 	}
 	defer rows.Close()
 	landed := []string{}
 	for rows.Next() {
 		var payload []byte
 		if err := rows.Scan(&payload); err != nil {
-			t.Fatalf("read a %s event of %s: %v", githubReadLanded, issue, err)
+			t.Fatalf("read a %s event of %s: %v", delivery.GitHubReadLandedEventType, issue, err)
 		}
-		var read struct {
-			Kind string `json:"kind"`
-			Repo string `json:"repo"`
-		}
+		var read delivery.IssueGitHubReadLandedEventPayload
 		if err := json.Unmarshal(payload, &read); err != nil {
-			t.Fatalf("decode the %s payload %s: %v", githubReadLanded, payload, err)
+			t.Fatalf("decode the %s payload %s: %v", delivery.GitHubReadLandedEventType, payload, err)
 		}
 		landed = append(landed, fmt.Sprintf("kind %s, repo %s", read.Kind, read.Repo))
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("read the %s events of %s: %v", githubReadLanded, issue, err)
+		t.Fatalf("read the %s events of %s: %v", delivery.GitHubReadLandedEventType, issue, err)
 	}
 	return landed
 }

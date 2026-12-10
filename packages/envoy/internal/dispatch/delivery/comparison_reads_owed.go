@@ -274,13 +274,13 @@ func ReadStoredCommitOnBranch(ctx context.Context, q store.Queryer, repoFull, br
 
 // ReadStoredCommitHolds is what commit_holds holds of whether commit's history holds merge in
 // repoFull: Holds or DoesNotHold, each fresh for good, since two commits never change, or
-// HoldUnknown, missing.
-func ReadStoredCommitHolds(ctx context.Context, q store.Queryer, repoFull, commit, merge string) (HoldAnswer, Freshness, error) {
+// HoldUnknown, where none is stored: an answer that is missing, and never one that is stale.
+func ReadStoredCommitHolds(ctx context.Context, q store.Queryer, repoFull, commit, merge string) (HoldAnswer, error) {
 	holds, found, err := readCommitHold(ctx, q, repoFull, commit, merge)
 	if err != nil || !found {
-		return HoldUnknown, AnswerMissing, err
+		return HoldUnknown, err
 	}
-	return holdAnswerOf(holds), AnswerFresh, nil
+	return holdAnswerOf(holds), nil
 }
 
 // GitHubReadLandedEventType wakes issues whose owed read landed: an issue whose read found the
@@ -302,8 +302,11 @@ type IssueGitHubReadLandedEventPayload struct {
 	Repo string       `json:"repo"`
 }
 
-// owedReadsPerPass is the most owed rows one pass reads. Each costs one call: 100 a pass is 1,200
-// calls an hour, 8% of a 15,000-call hour. The rows past it wait for the next pass, in order.
+// owedReadsPerPass is the most owed rows one pass reads: it bounds rows, not GitHub calls. Each
+// row's read makes at least one call. A commit-pulls read also pages the commit messages of each
+// pull request it names whose own text names nobody (CommitPullReadStaleAfter), a merged pull
+// request's refresh can page its commits, and an installation lookup or a token mint adds calls to
+// any read. The rows past it wait for the next pass, in order.
 const owedReadsPerPass = 100
 
 // owedReadRow is one row of comparison_reads_owed as the pass listed it: its key, and the revision
@@ -491,40 +494,32 @@ func (r *Reconcile) readOwedCommitPulls(ctx context.Context, key owedReadKey, no
 
 // readOwedDefaultBranch reads the owed repository's default branch. The settlement stores it
 // readable, or, on a refusal, stores the repository unreadable with the branch it held before (""
-// where none). Either answer stands once stored. It changed where no row was stored, or where the
-// branch or the readability stored before is another.
+// where none). Either answer stands once stored. It changed where no row was stored, where the
+// readability stored before is another, or where a readable answer names another branch than the
+// one stored before.
 func (r *Reconcile) readOwedDefaultBranch(ctx context.Context, key owedReadKey, now time.Time) (owedAnswer, error) {
 	branch, err := repositoryDefaultBranch(ctx, r.github, key.repo)
-	if err != nil {
-		if !cannotSeeRepository(err) {
-			return nil, err
-		}
-		return func(ctx context.Context, tx pgx.Tx) (storedAnswer, error) {
-			before, err := ReadStoredDefaultBranch(ctx, tx, key.repo, now)
-			if err != nil {
-				return storedAnswer{}, err
-			}
-			if _, err := tx.Exec(ctx, `
-				insert into repository_default_branches (repo, branch, readable, read_at) values (lower($1), '', false, $2)
-				on conflict (repo) do update set readable = false, read_at = excluded.read_at
-			`, key.repo, now); err != nil {
-				return storedAnswer{}, fmt.Errorf("record that the App cannot read %s: %w", key.repo, err)
-			}
-			return storedAnswer{stands: true, changed: before.Freshness == AnswerMissing || before.Readable}, nil
-		}, nil
+	if err != nil && !cannotSeeRepository(err) {
+		return nil, err
 	}
+	readable := err == nil
 	return func(ctx context.Context, tx pgx.Tx) (storedAnswer, error) {
 		before, err := ReadStoredDefaultBranch(ctx, tx, key.repo, now)
 		if err != nil {
 			return storedAnswer{}, err
 		}
 		if _, err := tx.Exec(ctx, `
-			insert into repository_default_branches (repo, branch, readable, read_at) values (lower($1), $2, true, $3)
-			on conflict (repo) do update set branch = excluded.branch, readable = true, read_at = excluded.read_at
-		`, key.repo, branch, now); err != nil {
-			return storedAnswer{}, fmt.Errorf("record the default branch of %s: %w", key.repo, err)
+			insert into repository_default_branches (repo, branch, readable, read_at) values (lower($1), $2, $3, $4)
+			on conflict (repo) do update set
+				branch = case when excluded.readable then excluded.branch else repository_default_branches.branch end,
+				readable = excluded.readable, read_at = excluded.read_at
+		`, key.repo, branch, readable, now); err != nil {
+			if readable {
+				return storedAnswer{}, fmt.Errorf("record the default branch of %s: %w", key.repo, err)
+			}
+			return storedAnswer{}, fmt.Errorf("record that the App cannot read %s: %w", key.repo, err)
 		}
-		return storedAnswer{stands: true, changed: before.Freshness == AnswerMissing || !before.Readable || before.Branch != branch}, nil
+		return storedAnswer{stands: true, changed: before.Freshness == AnswerMissing || before.Readable != readable || readable && before.Branch != branch}, nil
 	}, nil
 }
 
@@ -725,7 +720,11 @@ func (r *Reconcile) settleOwedRead(ctx context.Context, row owedReadRow, answer 
 		wakes = nil
 	}
 	if len(wakes) > 0 {
-		existing, err := existingIssues(ctx, tx, issueKeys)
+		wakeKeys := make([]string, len(wakes))
+		for index, wake := range wakes {
+			wakeKeys[index] = *wake.IssueKey
+		}
+		existing, err := existingIssues(ctx, tx, wakeKeys)
 		if err != nil {
 			return err
 		}

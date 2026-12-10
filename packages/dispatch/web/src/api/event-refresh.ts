@@ -1788,8 +1788,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return targets;
   }
   // Attribution changes arrive at both issues. Deploy events name each affected result owner. A
-  // landed GitHub read arrives at each issue that owed it, whose results it changed. Each receiver
-  // refetches only its own verification results.
+  // landed GitHub read arrives at each issue that owed it and that it wakes: one whose read found
+  // the answer missing, once an answer stands stored, and one whose read found it stale, only
+  // where the stored answer changed. Each receiver refetches only its own verification results.
   if (
     event.type === "issue.pull_request_attribution_changed" ||
     event.type === "issue.github_read_landed" ||

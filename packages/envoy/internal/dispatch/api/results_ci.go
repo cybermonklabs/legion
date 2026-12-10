@@ -327,7 +327,7 @@ func (s *server) ciHeadSetsOf(ctx context.Context, issueKey string, reader *comp
 // head is read while its place in that order is unknown. A named commit adds its stored heads
 // from the same scope (withNamedCommitHeads), but makes no comparison owe.
 func (s *server) ciHeadsOf(ctx context.Context, issueKey, scope string, reader *comparisonReader) ([]delivery.NewestHead, bool, error) {
-	attributed, err := s.deps.Attributor.HeadsAttributedTo(ctx, s.deps.Store.Pool, issueKey)
+	attributed, err := reader.headsAttributedTo(ctx, issueKey)
 	if err != nil {
 		return nil, false, err
 	}
@@ -344,11 +344,7 @@ func (s *server) ciHeadsOf(ctx context.Context, issueKey, scope string, reader *
 		slices.SortStableFunc(heads, func(a, b delivery.NewestHead) int { return b.Number - a.Number })
 		return withNamedCommitHeads(heads, attributed, reader.at), true, nil
 	}
-	merged := make([]delivery.MergeTime, len(attributed))
-	for index, head := range attributed {
-		merged[index] = head.MergeTime()
-	}
-	if !reader.mergesOrdered(ctx, merged) {
+	if !reader.mergedInOrder(ctx, attributed) {
 		return nil, false, nil
 	}
 	if scope != "" {

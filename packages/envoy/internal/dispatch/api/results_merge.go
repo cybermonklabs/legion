@@ -37,9 +37,8 @@ type mergeAnswer struct {
 }
 
 // mergesOrdered reports whether the stored merge times can order rows. A single row needs no
-// order. The first missing time stops the read and owes its lookup, regardless of the attribution
-// rule: judging attribution does not supply a missing merge time. No request changes the rows or
-// their ordering.
+// order. The first row that holds no merge time stops the read and owes a read of that pull
+// request (oweMerge).
 func (c *comparisonReader) mergesOrdered(ctx context.Context, rows []delivery.MergeTime) bool {
 	if len(rows) < 2 {
 		return true
@@ -53,16 +52,15 @@ func (c *comparisonReader) mergesOrdered(ctx context.Context, rows []delivery.Me
 	return true
 }
 
-// oweMerge replaces a refresh of a merged row, which lacks its merge time or its merge commit: the
-// owe says the read found the answer missing. It owes no read without an App key or where the
-// repository's stored answer says unreadable. Checking that row does not owe a default-branch
-// read: a refresh did not read a default branch of its own.
+// oweMerge owes a read, as missing, of a merged row that lacks its merge time or its merge commit.
+// It owes nothing on a read at a named commit, without an App key, or where the repository's
+// stored default branch says unreadable, and it owes no read of that default branch
+// (storedDefaultBranch).
 func (c *comparisonReader) oweMerge(ctx context.Context, repo string, number int) {
-	if c.server.deps.GitHub == nil {
+	if c.at != noCommitNamed || c.server.deps.GitHub == nil {
 		return
 	}
-	answer := c.storedDefaultBranch(ctx, repo)
-	if answer.failed || answer.known && !answer.readable {
+	if !c.storedDefaultBranch(ctx, repo).permitsOwe() {
 		return
 	}
 	c.owe(delivery.OwedRead{Kind: delivery.OwedMergedPullRequest, Repo: repo, Number: number, Freshness: delivery.AnswerMissing})
@@ -196,11 +194,11 @@ func (c *comparisonReader) holds(ctx context.Context, repo, commit, merge string
 	if answer, held := c.holdAnswers[key]; held {
 		return answer
 	}
-	answer, freshness, err := delivery.ReadStoredCommitHolds(ctx, c.server.deps.Store.Pool, repo, commit, merge)
+	answer, err := delivery.ReadStoredCommitHolds(ctx, c.server.deps.Store.Pool, repo, commit, merge)
 	if err != nil {
 		slog.Warn("dispatch: read whether a commit holds a merge", "repo", repo, "commit", commit, "merge", merge, "error", err)
-	} else if repository := c.storedDefaultBranch(ctx, repo); !repository.failed && (!repository.known || repository.readable) && freshness == delivery.AnswerMissing {
-		c.owe(delivery.OwedRead{Kind: delivery.OwedCommitHolds, Repo: repo, Ref: merge, SHA: commit, Freshness: freshness})
+	} else if repository := c.storedDefaultBranch(ctx, repo); repository.permitsOwe() && answer == delivery.HoldUnknown {
+		c.owe(delivery.OwedRead{Kind: delivery.OwedCommitHolds, Repo: repo, Ref: merge, SHA: commit, Freshness: delivery.AnswerMissing})
 	}
 	c.holdAnswers[key] = answer
 	return answer

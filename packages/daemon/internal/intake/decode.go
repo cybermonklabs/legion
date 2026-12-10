@@ -817,9 +817,10 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		return changed, nil
 	case "issue.pull_request_attribution_changed", "issue.github_read_landed":
 		// A pull request reached the issue or left it, or a read of GitHub the issue's results owed
-		// landed and changed what they answer: either can change the commits Dispatch compares each
-		// check's results with. Dispatch appends the event on each issue the change concerns, so
-		// this one is the event's issue.
+		// landed: an issue that found the answer missing wakes once one is stored, and one that
+		// found it stale wakes where the stored answer changed. Either can change the commits
+		// Dispatch compares each check's results with. Dispatch appends the event on each issue
+		// it wakes, so this one is the event's issue.
 		return DispatchResultChanged{Key: event.IssueKey, Seq: event.Seq}, nil
 	case "deploy.recorded":
 		// A new deploy of a program: Dispatch appends it on each open issue that holds a result,

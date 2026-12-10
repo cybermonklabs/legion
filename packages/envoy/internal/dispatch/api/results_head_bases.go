@@ -39,7 +39,7 @@ import (
 // stands at it, and only a result at no head of the list needs the repository read at all
 // (commitStands).
 func (c *comparisonReader) headBases(ctx context.Context, issueKey, scope string) comparison {
-	heads, err := c.server.deps.Attributor.HeadsAttributedTo(ctx, c.server.deps.Store.Pool, issueKey)
+	heads, err := c.headsAttributedTo(ctx, issueKey)
 	if err != nil {
 		slog.Warn("dispatch: read the pull request heads of a check's issue", "issue", issueKey, "error", err)
 		return noBases(model.ReasonReadFailed)
@@ -64,8 +64,24 @@ func (c *comparisonReader) headBases(ctx context.Context, issueKey, scope string
 	return noBases(c.nothingReason(ctx, issueKey))
 }
 
-// mergedInOrder checks the stored merge times without changing the heads or reading them again.
-// A missing time owes a background read where a refresh could learn it (mergesOrdered).
+// headsAttributedTo is delivery.Attributor.HeadsAttributedTo of issueKey, kept once it answers,
+// since the request writes no head row: headBases and ciHeadsOf share the rows. A failed read is
+// kept by neither, so the next caller reads again and handles its own failure. No reader writes
+// into the rows it is given.
+func (c *comparisonReader) headsAttributedTo(ctx context.Context, issueKey string) ([]delivery.AttributedHead, error) {
+	if heads, held := c.attributed[issueKey]; held {
+		return heads, nil
+	}
+	heads, err := c.server.deps.Attributor.HeadsAttributedTo(ctx, c.server.deps.Store.Pool, issueKey)
+	if err != nil {
+		return nil, err
+	}
+	c.attributed[issueKey] = heads
+	return heads, nil
+}
+
+// mergedInOrder reports whether heads' stored merge times can order them. A missing time owes a
+// background read where a refresh could learn it (mergesOrdered).
 func (c *comparisonReader) mergedInOrder(ctx context.Context, heads []delivery.AttributedHead) bool {
 	rows := make([]delivery.MergeTime, len(heads))
 	for index, head := range heads {

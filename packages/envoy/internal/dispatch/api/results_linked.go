@@ -430,10 +430,10 @@ type commitRepository struct {
 	// where the commit is of the repository the check's issue resolves to, which no answer about
 	// it names.
 	linked string
-	// readable and known carry the stored default branch's three states: readable, unreadable
-	// and missing. A missing row leaves a before-merge result unknown for read_failed.
-	readable bool
-	known    bool
+	// repository is the linked repository's stored default branch, which keeps its three states
+	// apart: readable, unreadable and missing (defaultBranchAnswer.known). A missing row leaves a
+	// before-merge result unknown for read_failed. It is the zero answer where linked is "".
+	repository defaultBranchAnswer
 }
 
 // commitRepositoryOf is whose the commit of a result of the check of issueKey is taken to be,
@@ -460,8 +460,7 @@ type commitRepository struct {
 func (c *comparisonReader) commitRepositoryOf(ctx context.Context, issueKey string, commitRepo *string) commitRepository {
 	owner := commitRepository{linked: c.commitRepositoryName(ctx, issueKey, commitRepo)}
 	if owner.linked != "" {
-		answer := c.defaultBranchIn(ctx, owner.linked)
-		owner.readable, owner.known = answer.readable, answer.known
+		owner.repository = c.defaultBranchIn(ctx, owner.linked)
 	}
 	return owner
 }
@@ -500,7 +499,7 @@ func (c *comparisonReader) linkedBranchBases(ctx context.Context, check model.Ch
 	compared := c.branchesIn(ctx, check, repo, true, len(own.pulls) > 0 || len(linked.repos) > 0)
 	if len(compared.bases) == 0 && compared.reason == "" {
 		reason := model.ReasonReadFailed
-		if answer := c.defaultBranchIn(ctx, repo); answer.known && !answer.readable {
+		if c.defaultBranchIn(ctx, repo).unreadable() {
 			reason = model.ReasonRepositoryUnreadable
 		}
 		compared = noBases(reason)

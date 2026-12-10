@@ -5091,7 +5091,7 @@ Rule 12 makes a cited GitHub issue whose linking issue resolves to another repos
 Each pass offers at most `delivery.RejudgedHeadsPerPass` rows, whose refresh reads both columns from GitHub.
 `pull_request_heads_merged_head_ref` indexes `(lower(repo), head_ref)` for merged rows.
 It finds merged pull requests whose head was an integration branch, so the reader can follow its recorded landing.
-`commit_holds` records whether a commit holds a merge, keyed by lowercased `(repo, commit_sha, merge_sha)` (`delivery.CommitHolds`, `ReadStoredCommitHolds`).
+`commit_holds` records whether a commit holds a merge, keyed by lowercased `(repo, commit_sha, merge_sha)`: the results read reads it (`delivery.ReadStoredCommitHolds`), and the delivery reconcile writes it (`storeCommitHold`).
 Commits cannot change, so both yes and no persist.
 A failed read is never stored.
 `deploys` records each program's build and deploy time.
@@ -5409,7 +5409,7 @@ Its primary key is `(kind, repo, ref, sha, number)`; `kind` selects a commit's p
 `issue_keys` holds at most 1,000 owing issues, and `missing_issue_keys` the subset whose reads found no answer; the others found a stale answer.
 An upsert adds keys within that bound, keeps missing over stale, and advances `revision`, while retaining `owed_at` and failed `reads`.
 The delivery reconcile settles only its selected revision; a newer revision remains, with the issues it woke marked stale.
-`comparison_reads_owed_order` indexes `(reads, owed_at)`.
+`comparison_reads_owed_order` indexes `((kind <> 'default_branch'), reads, owed_at)`, the reconcile's order: the default-branch rows first, then the rows read the fewest times, then the rows owed longest.
 
 Migration `20261205172054_repository_default_branches` stores each repository's default branch, its `readable` flag and `read_at`, keyed by its canonical lowercased name.
 A refusal preserves the previous branch name and sets `readable` false.

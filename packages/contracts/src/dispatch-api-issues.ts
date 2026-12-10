@@ -452,12 +452,13 @@ export type IssuePullRequestAttributionEventPayload = z.output<
   typeof IssuePullRequestAttributionEventPayloadSchema
 >;
 
-/** `issue.github_read_landed`: a read of GitHub the issue's results read owed, because no
- *  stored answer stood, has landed, and the answer it stored changed what the issue's results
- *  read answers, so a reader of the issue's results reads them again. Dispatch's delivery
- *  reconcile appends it to each issue that owed the read. `kind` is what was read
- *  (`commit_pulls`, `default_branch`, `commit_on_branch`, `commit_holds` or
- *  `merged_pull_request`) and `repo` the repository, in lower case. */
+/** `issue.github_read_landed`: a read of GitHub the issue's results read owed has landed, so a
+ *  reader of the issue's results reads them again. Dispatch's delivery reconcile appends it to
+ *  each issue that owed the read and that the read wakes: an issue whose read found the answer
+ *  missing, once an answer stands stored, and one whose read found it stale, only where the
+ *  stored answer changed; no other issue gets it. `kind` is what was read (`commit_pulls`,
+ *  `default_branch`, `commit_on_branch`, `commit_holds` or `merged_pull_request`) and `repo` the
+ *  repository, in lower case. */
 export const IssueGitHubReadLandedEventPayloadSchema = z
   .strictObject({
     kind: z.string(),

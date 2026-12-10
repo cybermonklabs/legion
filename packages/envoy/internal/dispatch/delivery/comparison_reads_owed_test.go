@@ -875,6 +875,12 @@ func TestAnAnsweredEmptyCommitLookupWakesEveryOwingIssue(t *testing.T) {
 		rig.owe(OwedRead{Kind: OwedCommitPulls, Repo: "acme/widgets", SHA: owedPullsCommit, IssueKey: issue, Freshness: AnswerStale})
 	}
 	rig.reconcile().runOnce(rig.ctx)
+	if sent := rig.count("GET /repos/acme/widgets/commits/" + owedPullsCommit + "/pulls"); sent != 2 {
+		t.Errorf("the two passes read the commit's pull requests %d times, want twice", sent)
+	}
+	if left := rig.owed(); len(left) != 0 {
+		t.Errorf("the repeated empty answer left %v owed, want none", left)
+	}
 	for _, issue := range issues {
 		if got, want := rig.landed(issue), []string{"commit_pulls acme/widgets"}; !slices.Equal(got, want) {
 			t.Errorf("a repeated equal empty answer changed %s's wakes to %v, want %v", issue, got, want)
@@ -1030,8 +1036,9 @@ func TestTheSettlementLocksTheOwingIssuesBeforeItWritesTheAnswer(t *testing.T) {
 // An owed read of a merged pull request whose row another writer completed since the owe asks
 // GitHub nothing more: the row holds the merge time and the merge commit the read was owed for.
 // Here that writer is the pass's own head refresh, which runs before the owed reads and reads the
-// unread merged row of #51 once. The settlement then deletes the owed row and wakes the issue
-// that owed it.
+// unread merged row of #51 once. The test runs the pass's two steps one after the other, in the
+// pass's order (runOnce), so it counts the reads of each. The settlement then deletes the owed row
+// and wakes the issue that owed it.
 func TestAnOwedMergeTheHeadRefreshCompletedIsSettledWithNoSecondRead(t *testing.T) {
 	t.Parallel()
 	rig := newOwedReadsRig(t)
@@ -1057,10 +1064,18 @@ func TestAnOwedMergeTheHeadRefreshCompletedIsSettledWithNoSecondRead(t *testing.
 	})
 	rig.owe(OwedRead{Kind: OwedMergedPullRequest, Repo: "acme/widgets", Number: 51, IssueKey: issue})
 
-	rig.reconcile().runOnce(rig.ctx)
-
+	reconcile, now := rig.reconcile(), time.Now()
+	if err := reconcile.reconcilePullRequestHeads(rig.ctx, now); err != nil {
+		t.Fatalf("refresh the pull request heads: %v", err)
+	}
 	if sent := rig.count("GET /repos/acme/widgets/pulls/51"); sent != 1 {
-		t.Errorf("the pass read #51 %d times, want once, by the head refresh (every read: %v)", sent, rig.reads())
+		t.Errorf("the head refresh read #51 %d times, want once (every read: %v)", sent, rig.reads())
+	}
+	if err := reconcile.readOwedComparisonReads(rig.ctx, now); err != nil {
+		t.Fatalf("read the owed reads: %v", err)
+	}
+	if sent := rig.count("GET /repos/acme/widgets/pulls/51"); sent != 1 {
+		t.Errorf("after the owed reads #51 was read %d times, want the head refresh's one alone (every read: %v)", sent, rig.reads())
 	}
 	if got := rig.text(`select format('%s merged %s', merge_commit_sha, (merged_at is not null)::text) from pull_request_heads where number = 51`); got != owedMergeCommit+" merged true" {
 		t.Errorf("#51 is stored as %s, want %s merged true", got, owedMergeCommit)
