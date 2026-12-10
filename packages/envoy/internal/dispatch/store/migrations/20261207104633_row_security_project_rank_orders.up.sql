@@ -1,5 +1,5 @@
 -- 20261207104633_row_security_project_rank_orders.up.sql — row security on the project's
--- delivery-rank setting (class P of plan D4, INFRA-6168).
+-- delivery-rank setting (class P, store.RowSecurityProject).
 --
 -- project_rank_orders has its own project_key, so each row passes the same project rule as
 -- project_access: the key is one the viewer sees, read once per statement, or dispatch_sees_project
@@ -14,7 +14,7 @@
 -- The table gets row security, not forced, and one viewer policy, for all commands and to public.
 -- USING and WITH CHECK have the same arms: not the request role, the all-public open-viewer fast
 -- path, or the project rule. The owner bypasses row security and other roles pass the first arm.
--- The policy names no role and sorts before 20261208180235_dispatch_app_role, which stays last.
+-- The policy names no role and sorts before 20261209203104_dispatch_app_role, which stays last.
 --
 -- This migration locks only this table at SHARE or stronger (plan rd-merge condition 10).
 -- The table is new in this deploy on the production database, so no reader of the release before

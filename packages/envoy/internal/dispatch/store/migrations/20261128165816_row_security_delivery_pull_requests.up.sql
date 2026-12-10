@@ -1,4 +1,4 @@
--- 20261128165816_row_security_delivery_pull_requests.up.sql — row security on delivery_pull_requests (class R-repo of plan D4, INFRA-6168).
+-- 20261128165816_row_security_delivery_pull_requests.up.sql — row security on delivery_pull_requests (class R-repo, store.RowSecurityRepositories).
 --
 -- Class R-repo: a row of a repository passes the repository rule, dispatch_repo_visible(repo), the
 -- rule the GitHub proxy asks too; a pull request with an issue goes through the issue instead
@@ -12,7 +12,7 @@
 -- migrations, the system pool and the release before this one, which run as the owner, read and
 -- write every row as before, and every other role (the read login) passes the first arm. The first
 -- two arms each read only the settings and are read once per statement. A policy names no role, so
--- it is made before dispatch_app exists (20261208180235_dispatch_app_role, the last migration of
+-- it is made before dispatch_app exists (20261209203104_dispatch_app_role, the last migration of
 -- this release, makes it). store.RowSecurityClasses names the table's class and reason, and
 -- store.TestEveryTableIsClassedForRowSecurity holds it to the catalog.
 --

@@ -1,4 +1,4 @@
--- 20261128165758_row_security_priority_nodes.up.sql — row security on priority_nodes (class PR of plan D4, INFRA-6168).
+-- 20261128165758_row_security_priority_nodes.up.sql — row security on priority_nodes (class PR, store.RowSecurityPriorities).
 --
 -- Class PR: a priority node passes an open viewer, since a priority belongs to no project.
 --

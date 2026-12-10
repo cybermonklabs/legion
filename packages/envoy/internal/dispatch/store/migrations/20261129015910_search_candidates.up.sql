@@ -1,4 +1,4 @@
--- 20261129015910_search_candidates.up.sql — the owner-run candidate functions of the reads whose index row security takes away (form F3 of plan D6, INFRA-6168), and the one owner lookup by visible keys (form F2) the session answers read takes beside them.
+-- 20261129015910_search_candidates.up.sql — the owner-run candidate functions of the reads whose index row security takes away (form F3 of api's indexForm), and the one owner lookup by visible keys (form F2) the session answers read takes beside them.
 --
 -- Under row security PostgreSQL uses no index for a condition that calls a function that is not
 -- leakproof on a table with a policy: ts_match_vq (@@), jsonb_exists_any (?|), arraycontains (@>)

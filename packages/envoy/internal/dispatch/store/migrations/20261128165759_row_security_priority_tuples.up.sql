@@ -1,4 +1,4 @@
--- 20261128165759_row_security_priority_tuples.up.sql — row security on priority_tuples (class PR of plan D4, INFRA-6168).
+-- 20261128165759_row_security_priority_tuples.up.sql — row security on priority_tuples (class PR, store.RowSecurityPriorities).
 --
 -- Class PR: a priority tuple goes through each of its ends (dispatch_priority_tuple_visible): a
 -- priority passes an open viewer, an issue through dispatch_issue_visible, and an attribute's

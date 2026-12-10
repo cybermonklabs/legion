@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A reader reads a session it does not see as a session id that does not exist (INFRA-6168 R3):
+// A reader reads a session it does not see as a session id that does not exist:
 // a stored actor of such a session reads as its kind and its id alone, {"kind":"session","id":...},
 // with no origin (its title, host, machine, directory, tmux and pane), owner, service, project,
 // act or proven mark; an act that names such a session names it and nothing more,

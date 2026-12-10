@@ -1,4 +1,4 @@
--- 20261128165726_row_security_doc_closed_edit_sources.up.sql — row security on doc_closed_edit_sources (class D of plan D4, INFRA-6168).
+-- 20261128165726_row_security_doc_closed_edit_sources.up.sql — row security on doc_closed_edit_sources (class D, store.RowSecurityThroughDocument).
 --
 -- Class D: every row of a document goes through the document it names (dispatch_artifact_visible).
 --

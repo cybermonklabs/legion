@@ -1,4 +1,4 @@
--- 20261128165805_row_security_session_projects.up.sql — row security on session_projects (class S of plan D4, INFRA-6168).
+-- 20261128165805_row_security_session_projects.up.sql — row security on session_projects (class S, store.RowSecuritySessions).
 --
 -- Class S: a row of a session passes dispatch_session_visible over its session_id
 -- (access.SessionClause over dispatch_viewer()).
@@ -11,7 +11,7 @@
 -- system pool and the release before this one, which run as the owner, read and write every row as
 -- before, and every other role (the read login) passes the first arm. The first two arms each read
 -- only the settings and are read once per statement. A policy names no role, so it is made before
--- dispatch_app exists (20261208180235_dispatch_app_role, the last migration of this release, makes
+-- dispatch_app exists (20261209203104_dispatch_app_role, the last migration of this release, makes
 -- it). store.RowSecurityClasses names the table's class and reason, and
 -- store.TestEveryTableIsClassedForRowSecurity holds it to the catalog.
 --

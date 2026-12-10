@@ -1,12 +1,11 @@
 -- 20261128230939_search_coverage_project_counts.up.sql — the search coverage counts by project,
--- which GET /api/v1/search/coverage sums under the request's viewer (plan departure 16, INFRA-6168).
+-- which GET /api/v1/search/coverage sums under the request's viewer.
 --
 -- Why it exists. The counts 20261124011834_search_coverage_counts keeps are deployment-wide: one
 -- row per class, with the items of every project in it, private ones included. Under row security
 -- the route runs as dispatch_app under its caller's viewer and answers the items of the projects
 -- that viewer sees, so each count must carry the project of the items it counts, and row security
--- must pass a count only to a viewer of its project. The architect accepted these as new tables
--- (dispatch://INFRA-6168/comment/13cf7988-37c2-4a4b-8e81-b56aaf9f6284): main's three tables stay
+-- must pass a count only to a viewer of its project. They are new tables: main's three tables stay
 -- as they are, for the release before this one, whose fold writes them on conflict of their own
 -- key (kind, model, matched, dead), which a project in that key would break.
 --

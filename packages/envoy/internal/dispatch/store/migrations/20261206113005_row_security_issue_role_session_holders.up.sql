@@ -1,6 +1,6 @@
 -- 20261206113005_row_security_issue_role_session_holders.up.sql
 -- issue_role_session_holders (20261203183106), a table main's migrations since 1b5ea0a0 add, in its
--- class of plan D4 (INFRA-6168, store.RowSecurityClasses): it follows the issue it names (class I),
+-- class (store.RowSecurityClasses): it follows the issue it names (class I),
 -- as issue_role_holders does: the role-holder routes read and write it in the request's
 -- transaction (api's readIssueRoleHolderSet, putIssueRoleHoldersFrom), the collaborators and
 -- results reads and the spec writer's check join it beside the issue they read, and

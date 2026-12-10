@@ -1,4 +1,4 @@
--- 20261128165755_row_security_refs.up.sql — row security on refs (class R of plan D4, INFRA-6168).
+-- 20261128165755_row_security_refs.up.sql — row security on refs (class R, store.RowSecurityReferences).
 --
 -- Class R: a reference goes through its from item and its to item, judged by dispatch_ref_visible
 -- (an issue by key, a document by id on the from side and by ref_key on the to side, an ask, a

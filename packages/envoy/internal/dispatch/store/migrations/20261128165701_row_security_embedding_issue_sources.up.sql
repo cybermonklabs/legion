@@ -1,4 +1,4 @@
--- 20261128165701_row_security_embedding_issue_sources.up.sql — row security on embedding_issue_sources (class I of plan D4, INFRA-6168).
+-- 20261128165701_row_security_embedding_issue_sources.up.sql — row security on embedding_issue_sources (class I, store.RowSecurityIssue).
 --
 -- Class I: a row belongs to the issue it names, and passes where the issue passes the project rule
 -- (dispatch_issue_visible).

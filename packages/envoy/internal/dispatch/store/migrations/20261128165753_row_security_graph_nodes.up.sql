@@ -1,4 +1,4 @@
--- 20261128165753_row_security_graph_nodes.up.sql — row security on graph_nodes (class G of plan D4, INFRA-6168).
+-- 20261128165753_row_security_graph_nodes.up.sql — row security on graph_nodes (class G, store.RowSecurityGraphNodes).
 --
 -- Class G: a graph node passes dispatch_node_visible over its own row, the rule of its kind (the
 -- owner-run function names each kind's rule), so the policy reads no other table under row

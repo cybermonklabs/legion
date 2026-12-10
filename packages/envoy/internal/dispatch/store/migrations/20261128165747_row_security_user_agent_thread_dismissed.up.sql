@@ -1,4 +1,4 @@
--- 20261128165747_row_security_user_agent_thread_dismissed.up.sql — row security on user_agent_thread_dismissed (class MC of plan D4, INFRA-6168).
+-- 20261128165747_row_security_user_agent_thread_dismissed.up.sql — row security on user_agent_thread_dismissed (class MC, store.RowSecurityThroughMessage).
 --
 -- Class MC: a row goes through the message it names (dispatch_message_id_visible).
 --

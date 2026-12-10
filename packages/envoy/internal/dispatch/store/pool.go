@@ -312,7 +312,7 @@ func (p *Pool) Sizes() PoolSizes { return p.sizes }
 // once took six statements, two more when the issue had documents, two more when it had open
 // asks, and one per artifact; it now takes two batches),
 // so under ~240 agent requests a minute the API held all sixteen and every other request waited
-// seconds for one. Since row security (INFRA-6168) those 64 are split: the request pool, which
+// seconds for one. Since row security those 64 are split: the request pool, which
 // every request's own statements run on, takes 48, and the system pool keeps 16 for the
 // migrations, the background loops, settlements, the document service and the writers that hold a
 // room's lock on a connection of their own, the API's own work under the system-work mark, and

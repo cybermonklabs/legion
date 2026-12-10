@@ -358,8 +358,7 @@ func TestAssigningAnIssueNobodyHeldNamesTheProjectDefault(t *testing.T) {
 	}
 }
 
-// A summary carries the issue's assignee: the person who filed it, and null for an issue nobody
-// holds, which only a PATCH clearing its assignee leaves (a create always lands on a person).
+// A summary carries the assignee, including null for an issue nobody holds.
 func TestListIssuesSummariesCarryAssignee(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

@@ -1,4 +1,4 @@
--- 20261205112600_row_security_reference_excerpt_owed.up.sql — row security on reference_excerpt_owed (class D of plan D4, INFRA-6168).
+-- 20261205112600_row_security_reference_excerpt_owed.up.sql — row security on reference_excerpt_owed (class D, store.RowSecurityThroughDocument).
 --
 -- Class D: reference_excerpt_owed (20261205112557), the version at which a document owes every
 -- mention it writes an excerpt, in one row, through the document it names (artifact_id), via
@@ -34,7 +34,7 @@
 -- refused, and the census answers 0. Rollback is an image rollback: the release before this one
 -- runs as the owner and meets no policy.
 --
--- It names no role, so it comes before 20261208180235_dispatch_app_role.
+-- It names no role, so it comes before 20261209203104_dispatch_app_role.
 
 alter table public.reference_excerpt_owed enable row level security;
 create policy viewer on public.reference_excerpt_owed for all to public

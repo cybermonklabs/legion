@@ -109,7 +109,7 @@ func (s *server) sightPool() (*store.Pool, error) {
 // projectOf is the project of an issue, else of a document (graphstore.ScopeOf), read through q,
 // and "" for neither, for a row q does not read, and for a file of an agent's conversation, which
 // belongs to no project.
-func projectOf(ctx context.Context, q graphstore.Queryer, issueKey, artifactID *string) (string, error) {
+func projectOf(ctx context.Context, q store.Queryer, issueKey, artifactID *string) (string, error) {
 	if issueKey == nil && artifactID == nil {
 		return "", nil
 	}
@@ -180,7 +180,7 @@ func (s *server) readSight(ctx context.Context, sessions []string, project strin
 // (access.ReadSessionSight), as every judgement of the api reads it (readSight,
 // refuseSessionOutsideProjectIn). With no listener configured, which lists nothing and so has no
 // list to read again, the record is judged as it stands: no verdict reads as list unread.
-func (s *server) readSightOn(ctx context.Context, q access.Querier, sessions []string, project string) (access.SessionSight, error) {
+func (s *server) readSightOn(ctx context.Context, q store.Queryer, sessions []string, project string) (access.SessionSight, error) {
 	sight, err := access.ReadSessionSight(ctx, q, sessions, []string{project})
 	if err == nil && s.deps.Envoy == nil {
 		sight.ListExpired = nil

@@ -207,7 +207,7 @@ func TestAHandedOverMessageKeepsOneIdentityAcrossHops(t *testing.T) {
 		}
 		var got published
 		cfg := listenerDeliveryHandlerConfig{
-			keepPublish: func(_ context.Context, subject string, item contracts.Envelope, msgID string) (contracts.StoredAck, error) {
+			keepPublish: func(_ context.Context, subject string, item contracts.Envelope, msgID string, _ bus.Keep) (contracts.StoredAck, error) {
 				got = published{item: item, msgID: msgID}
 				return contracts.StoredAck{Sequence: seq + 100}, nil
 			},

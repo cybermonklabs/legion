@@ -241,7 +241,7 @@ func TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCaller(t *testing.
 						sweep.stand = who
 					}
 					request := row.write.setup(t, sweep, who)
-					sent := tourRequest{Path: request.path, Query: request.query, As: tourPerson(caller.login)}
+					sent := tourRequest{Path: request.path, Query: request.query, Header: request.header, As: tourPerson(caller.login)}
 					switch {
 					case caller.login != "":
 						sent.Body = request.withoutActor(t)

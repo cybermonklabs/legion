@@ -145,7 +145,7 @@ func MentionExcerpts(markdown string, blocks []model.ArtifactBlock, located []te
 // moves nowhere. A version write names the targets on its event; one that writes in a write phase
 // works them out first (ExcerptsMoved), which reads the owed state, and queues the statement alone
 // (QueueRecordExcerpts).
-func RecordExcerpts(ctx context.Context, q Queryer, fromID string, version int, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
+func RecordExcerpts(ctx context.Context, q store.Queryer, fromID string, version int, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
 	kinds, ids, blockIDs, texts := ExcerptColumns(excerpts)
 	moved, err := scanTargets(q.Query(ctx, recordExcerptsStatement, fromID, version, kinds, ids, blockIDs, texts))
 	if err != nil {
@@ -304,7 +304,7 @@ const queueRecordExcerptsStatement = `
 // served answers: the record then writes excerpts' cut over that row, or finds it holding that cut
 // already. The previous build alone has the same window between its own version write's phases
 // and its own reconciliation.
-func ExcerptsMoved(ctx context.Context, q Queryer, fromID string, version int, held []Target, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
+func ExcerptsMoved(ctx context.Context, q store.Queryer, fromID string, version int, held []Target, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
 	type storedExcerpt struct {
 		version     *int
 		block, text *string
@@ -441,7 +441,7 @@ func ExcerptColumns(excerpts map[Target]model.GraphExcerpt) (kinds, ids, blockID
 // is the average over every node, so the read of such a node was planned again on every
 // execution: 0.9 to 1.6 ms of planning against 0.3 ms to run, over the read-cost corpus, for a node
 // that missed that list by the luck of the sample (check c-read-cost).
-func StoredExcerpts(ctx context.Context, q Queryer, who model.Actor, toKind, toID string) (map[string]model.GraphExcerpt, error) {
+func StoredExcerpts(ctx context.Context, q store.Queryer, who model.Actor, toKind, toID string) (map[string]model.GraphExcerpt, error) {
 	rows, err := q.Query(ctx, `
 		select r.from_id, coalesce(r.excerpt_block_id, ''), r.excerpt_text from refs r
 		cross join lateral (select r.from_id::uuid as id offset 0) document
@@ -539,7 +539,7 @@ var driftedExcerptsAtQuery = `
 // is given no moment, so every next_attempt_at is written and judged on one clock and no process's
 // clock, however far it is off the database's, moves a retry. A test passes a fake's reading,
 // which it also defers with, so a row written base ahead of a moment is due exactly base later.
-func DriftedExcerptsAt(ctx context.Context, q Queryer, limit int, at *time.Time) ([]ExcerptDrift, error) {
+func DriftedExcerptsAt(ctx context.Context, q store.Queryer, limit int, at *time.Time) ([]ExcerptDrift, error) {
 	rows, err := q.Query(ctx, driftedExcerptsAtQuery, limit, at)
 	if err != nil {
 		return nil, fmt.Errorf("list drifted reference excerpts: %w", err)
@@ -641,7 +641,7 @@ var (
 // where it stamps and judges every retry on the database's now(), as in production; where it
 // judges by a moment of its own, a test's fake's, it reads NextExcerptRetryAt, which answers the
 // wait from that moment rather than a time.
-func NextExcerptRetry(ctx context.Context, q Queryer) (time.Time, error) {
+func NextExcerptRetry(ctx context.Context, q store.Queryer) (time.Time, error) {
 	var next *time.Time
 	if err := q.QueryRow(ctx, nextExcerptRetryQuery).Scan(&next); err != nil {
 		return time.Time{}, fmt.Errorf("read the next reference excerpt retry: %w", err)
@@ -663,7 +663,7 @@ func NextExcerptRetry(ctx context.Context, q Queryer) (time.Time, error) {
 // excerpts, or the document is gone - which no success of the reconciliation's own would reach,
 // and keeps the row of a document owed whole; the table holds only documents that failed, so both
 // statements read a few rows.
-func NextExcerptRetryAt(ctx context.Context, q Queryer, at *time.Time) (wait time.Duration, owed bool, err error) {
+func NextExcerptRetryAt(ctx context.Context, q store.Queryer, at *time.Time) (wait time.Duration, owed bool, err error) {
 	var micros *int64
 	if err := q.QueryRow(ctx, nextExcerptRetryAtQuery, at).Scan(&micros); err != nil {
 		return 0, false, fmt.Errorf("read the next reference excerpt retry: %w", err)

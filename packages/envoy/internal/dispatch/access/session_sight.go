@@ -171,7 +171,7 @@ func (s SessionSight) Verdict(session, project string) SightVerdict {
 // projects, and which of those verdicts depended on a list of a listener record that had expired.
 // A session or a project it names no pair for sees, or is seen by, nothing. With no session or no
 // project it reads nothing, and no verdict depends on a list.
-func ReadSessionSight(ctx context.Context, q Querier, sessions, projects []string) (SessionSight, error) {
+func ReadSessionSight(ctx context.Context, q store.Queryer, sessions, projects []string) (SessionSight, error) {
 	sight := SessionSight{Sees: map[string]map[string]bool{}, ListExpired: map[string]map[string]bool{}}
 	if len(sessions) == 0 || len(projects) == 0 {
 		return sight, nil

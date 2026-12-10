@@ -665,7 +665,7 @@ var sessionTitleCensus = map[string]titleCensusReview{
 	},
 }
 
-// TestEverySessionTitleReadIsOnTheCensus (INFRA-6168 rd-session-sight (d), proof 3) lists, from the
+// TestEverySessionTitleReadIsOnTheCensus lists, from the
 // source at run time, every production read of a session's title, of four kinds, and requires
 // each to be an entry of sessionTitleCensus, and each entry to be a read it finds:
 //

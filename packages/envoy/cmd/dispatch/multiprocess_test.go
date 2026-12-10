@@ -1,21 +1,22 @@
 //go:build multiprocess
 
-// Two envoy-dispatch processes serving one Postgres and one NATS, which is what production runs
-// and what INFRA-66 made correct. Every row here starts real binaries and drives the real surface
-// - HTTP, the processes' own logs, NATS's own ConsumerInfo and stream reads - because each
-// mechanism the issue added is a property of two processes together and of nothing one process
-// can show on its own.
+// Two envoy-dispatch processes serving one Postgres and one NATS, which is what production runs.
+// Every row here starts real binaries and drives the real surface
+// - HTTP, the processes' own logs, NATS's own ConsumerInfo and stream reads - because these
+// mechanisms must work across processes, which one process cannot show on its own.
 //
 // Its own build tag, and its own CI job (dispatch-multiprocess), for the reason the memory tests
 // have theirs: a row here waits for a durable hand-over or for a maintenance loop's tick, tens of
 // seconds each, and go test's default ten-minute deadline is one package's whole run.
 //
-// Every row runs beside the others: it calls t.Parallel first and reserves the Dispatch processes
-// it runs at once (dispatchSlots.reserve) before its first start. Each row already has a database
+// Rows normally run beside the others: they call t.Parallel first and reserve the Dispatch processes
+// they run at once (dispatchSlots.reserve) before their first start. Each row already has a database
 // cloned for it (storetest.Open) and a NATS server of its own (multiprocessNATS), and spends its
 // run waiting rather than computing: run one after another, the rows kept 0.13 of one core of CI's
-// four busy over 13 minutes (2026-11-27). A row that runs one process at a time reserves nothing,
-// since its next start waits for a slot only once its last process has exited.
+// four busy over 13 minutes. A row that runs one process at a time reserves nothing,
+// since its next start waits for a slot only once its last process has exited. A row with a
+// documented wall-clock bound may instead run alone (no t.Parallel in it or above it).
+// It can take free slots directly without a reservation.
 
 package main
 
@@ -361,7 +362,7 @@ const (
 	// holderMachineID is the machine every session a row registers is on.
 	holderMachineID = "multiprocess-sessions"
 	// sessionHeartbeat is how often a registered session's entry is written again, as a session
-	// plugin's heartbeat writes it: well inside session.ClaimStaleAfter and the session bucket's
+	// plugin's heartbeat writes it: well inside session.LiveWindow and the session bucket's
 	// TTL, so a role's holder stays fresh however long its row runs.
 	sessionHeartbeat = 30 * time.Second
 )

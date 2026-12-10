@@ -1,4 +1,4 @@
--- 20261128165746_row_security_message_block_refs.up.sql — row security on message_block_refs (class MC of plan D4, INFRA-6168).
+-- 20261128165746_row_security_message_block_refs.up.sql — row security on message_block_refs (class MC, store.RowSecurityThroughMessage).
 --
 -- Class MC: a row goes through the message it names (dispatch_message_id_visible).
 --

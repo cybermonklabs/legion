@@ -1,4 +1,4 @@
--- 20261128165815_row_security_route_roster_session_projects.up.sql — row security on route_roster_session_projects (class RR of plan D4, INFRA-6168).
+-- 20261128165815_row_security_route_roster_session_projects.up.sql — row security on route_roster_session_projects (class RR, store.RowSecurityListenerAnswer).
 --
 -- Class RR: the listener's answer (route_roster, and its projection of every session's projects,
 -- route_roster_session_projects) passes an open viewer; the rule functions read it as its owner.
@@ -11,7 +11,7 @@
 -- forced, so the migrations, the system pool and the release before this one, which run as the
 -- owner, read and write every row as before, and every other role (the read login) passes the
 -- first arm. Each arm reads only the settings and is read once per statement. A policy names no
--- role, so it is made before dispatch_app exists (20261208180235_dispatch_app_role, the last
+-- role, so it is made before dispatch_app exists (20261209203104_dispatch_app_role, the last
 -- migration of this release, makes it). store.RowSecurityClasses names the table's class and
 -- reason, and store.TestEveryTableIsClassedForRowSecurity holds it to the catalog.
 --

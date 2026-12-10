@@ -55,7 +55,7 @@ var deploymentWideCoverageSequences = []string{"search_coverage_deltas_id_seq", 
 // recomputes are given no issue, or an issue and a session no row holds;
 // search_coverage_issue_refresh is given a key no issue holds, so it deletes the state row it
 // made; and the question map's four bumps are given no key, so each returns before it reads a row.
-// 20261208180235_dispatch_app_role takes PUBLIC's EXECUTE from each.
+// 20261209203104_dispatch_app_role takes PUBLIC's EXECUTE from each.
 var ownerRunWriters = []string{
 	"select 1 from public.user_threads_record(null::uuid, null::text, null::text, null::text, null::timestamptz, null::uuid, false, null::text, null::uuid)",
 	"select 1 from public.delivery_change_log('settings', null::text, null::text, null::text, null::timestamptz, null::timestamptz)",
@@ -438,9 +438,8 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		}
 	})
 
-	// The architect's condition on plan departure 16
-	// (dispatch://INFRA-6168/comment/13cf7988-37c2-4a4b-8e81-b56aaf9f6284): dispatch_app holds no
-	// privilege on main's three search coverage tables, nor on the other tables of class X, which
+	// dispatch_app holds no privilege on main's three search coverage tables, nor on the other
+	// tables of class X, which
 	// hold rows of every project: a read and a write of each, and a use of the delta table's
 	// identity sequence, under a viewer that sees every project are refused (42501), so no request
 	// reads a total or a row of every project.
@@ -1130,6 +1129,49 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		}
 		if !slices.Equal(first, []string{"PUB-1"}) || !slices.Equal(second, []string{"PUB-1"}) {
 			t.Errorf("reads side by side under a viewer who sees PUB alone read %v and %v, want PUB-1 each", first, second)
+		}
+	})
+
+	// The enqueue function stays invoker after 20261209083726 adds its issue-row lock.
+	// A request that reads the private issue must still queue its primary version's full text.
+	t.Run("a_primary_document_version_queues_its_private_issues_embedding", func(t *testing.T) {
+		viewed := WithViewer(ctx, seesBoth)
+		tx, err := f.requestPool(t).Begin(viewed)
+		if err != nil {
+			t.Fatalf("begin the member's version write: %v", err)
+		}
+		defer tx.Rollback(ctx)
+		var role string
+		if err := tx.QueryRow(viewed, `select current_user::text`).Scan(&role); err != nil || role != requestRole {
+			t.Fatalf("the version writer runs as %q (%v), want %s", role, err, requestRole)
+		}
+		const spec = "## Summary\n\nThe primary version the private project's member writes."
+		if _, err := tx.Exec(viewed, `
+			insert into artifact_versions (artifact_id, number, markdown, authors)
+			values ($1::uuid, 2, $2, '[]')`, f.documents["PRIV"], spec); err != nil {
+			t.Fatalf("write a primary version under the request role: %v", err)
+		}
+		// Read the same source without a lock, as the enqueue did before the lock-order fix.
+		var plain string
+		if err := tx.QueryRow(viewed, `
+			select issue_embedding_text(i.title, issue_embedding_spec(i.key))
+			from artifacts a join issues i on i.key = a.issue_key
+			where a.id = $1::uuid and a.is_primary`, f.documents["PRIV"]).Scan(&plain); err != nil {
+			t.Fatalf("read the primary version's embedding text without a row lock: %v", err)
+		}
+		want := "The issue of PRIV\n\n" + spec
+		if plain != want {
+			t.Fatalf("the plain select reads %q, want %q", plain, want)
+		}
+		var queued string
+		var pending bool
+		if err := tx.QueryRow(viewed, `
+			select text_snapshot, embedded_hash is distinct from content_hash from embeddings
+			where kind = 'issue' and id = 'PRIV-1'`).Scan(&queued, &pending); err != nil {
+			t.Fatalf("read the issue's queued embedding: %v", err)
+		}
+		if queued != plain || !pending {
+			t.Fatalf("the request queued %q (pending %t), want the plain select's %q pending", queued, pending, plain)
 		}
 	})
 

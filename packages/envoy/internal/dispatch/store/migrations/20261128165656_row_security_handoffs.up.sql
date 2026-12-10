@@ -1,4 +1,4 @@
--- 20261128165656_row_security_handoffs.up.sql — row security on handoffs (class I of plan D4, INFRA-6168).
+-- 20261128165656_row_security_handoffs.up.sql — row security on handoffs (class I, store.RowSecurityIssue).
 --
 -- Class I: a row belongs to the issue it names, and passes where the issue passes the project rule
 -- (dispatch_issue_visible).

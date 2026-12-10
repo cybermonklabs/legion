@@ -99,14 +99,14 @@ const documentNewerContentCloseCode = contracts.DocumentNewerContentCloseCode
 // anything of the document is sent: a browser reads a close code, never the status of a refused
 // upgrade. The refusal is logged to the service's logger (s.log).
 func (s *Service) refuseOutsideSchema(w http.ResponseWriter, r *http.Request, room string, cause error) {
-	s.log().Warn("dispatch: refuse a document socket outside Proof schema; a replacement from markdown repairs it", "room", room, "error", cause)
+	s.log().Warn("dispatch: refuse a document socket outside Proof schema; a replacement from markdown repairs it", "room", room, "error", LoggedError(cause))
 	closeRefusedSocket(w, r, documentSchemaCloseCode, contracts.DocumentSchemaCloseReason, s.srv.CloseFrameTimeout)
 }
 
 // refuseNewerContent completes the upgrade only to close it with documentNewerContentCloseCode
 // before anything of the document is sent, and logs the refusal to the service's logger (s.log).
 func (s *Service) refuseNewerContent(w http.ResponseWriter, r *http.Request, room string, cause error) {
-	s.log().Warn("dispatch: refuse a document socket holding an element this build cannot read; the provider reconnects", "room", room, "error", cause)
+	s.log().Warn("dispatch: refuse a document socket holding an element this build cannot read; the provider reconnects", "room", room, "error", LoggedError(cause))
 	closeRefusedSocket(w, r, documentNewerContentCloseCode, contracts.DocumentNewerContentCloseReason, s.srv.CloseFrameTimeout)
 }
 

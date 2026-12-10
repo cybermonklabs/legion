@@ -11,8 +11,7 @@ import (
 )
 
 // TestNoRestrictedDevboxTokenListsAPrivateProject: a restricted member's machine login is a
-// developer box's machine login too (dispatch://INFRA-6182/spec#b-r1, "a machine login's trade
-// naming it" in check c-t5-devbox-refusal), and its token is of the project scope person, with
+// developer box's machine login too, and its token is of the project scope person, with
 // exchange.RestrictedLifetime (exchange.Set.Machine). While PRIV is public, its trade naming PRIV
 // is answered and the broker's count of PRIV's live developer-box tokens counts that token, so a
 // switch to private waits for it. A restricted member's Dispatch sign-in is a developer box's

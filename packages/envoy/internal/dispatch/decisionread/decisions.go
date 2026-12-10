@@ -111,7 +111,7 @@ func TextSum(text string) string {
 // A node whose stored value does not parse - an uncertainty or a replaced outside its type, or
 // words that do not read back - is left out and logged, and the read goes on with the others. A
 // failure of the store fails the read. TextTree is left for the caller's own reader.
-func Decisions(ctx context.Context, q graphstore.Queryer, who model.Actor, nodes []Node) ([]model.Decision, error) {
+func Decisions(ctx context.Context, q store.Queryer, who model.Actor, nodes []Node) ([]model.Decision, error) {
 	decisions := []model.Decision{}
 	if len(nodes) == 0 {
 		return decisions, nil
@@ -189,7 +189,7 @@ type staleBasis struct {
 // each leave the link as it is: the read marks nothing it cannot read. A version that holds no
 // such block gives no words, which differ from those the block holds now. stood[i] is
 // decisions[i]'s basis.
-func markStale(ctx context.Context, q graphstore.Queryer, versions *walker, decisions []model.Decision, stood []staleBasis) error {
+func markStale(ctx context.Context, q store.Queryer, versions *walker, decisions []model.Decision, stood []staleBasis) error {
 	type waiting struct{ decision, link int }
 	var asked []waiting
 	var documents []string
@@ -331,7 +331,7 @@ type storedText struct {
 }
 
 // readNodes reads each node of the two arrays (nodesRead), keyed by its index among them, for who.
-func readNodes(ctx context.Context, q graphstore.Queryer, who model.Actor, kinds, ids []string) (map[int]heldNode, error) {
+func readNodes(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids []string) (map[int]heldNode, error) {
 	rows, err := q.Query(ctx, nodesRead(), kinds, ids, refs.VisibilityArg(who), pmdoc.WaitingTypes())
 	if err != nil {
 		return nil, fmt.Errorf("read the decision nodes: %w", err)
@@ -374,7 +374,7 @@ var factKinds = []string{graphstore.TupleDecidedBy, refs.TupleFromAsk, refs.Tupl
 // readFacts reads, for each node, the relations and values of factKinds it holds now, in one
 // statement: the newest tuple of each relation (kind and far end) and of each value (kind alone),
 // answered while it asserts (graphstore.CurrentTupleRead's rule, CurrentOut's and CurrentValue's).
-func readFacts(ctx context.Context, q graphstore.Queryer, kinds, ids []string) (map[int][]fact, error) {
+func readFacts(ctx context.Context, q store.Queryer, kinds, ids []string) (map[int][]fact, error) {
 	rows, err := q.Query(ctx, `
 		select w.n, f.kind, f.to_kind, f.to_id, f.at, f.seq
 		from unnest($1::text[], $2::text[]) with ordinality as w (kind, id, n)
@@ -421,7 +421,7 @@ func readFacts(ctx context.Context, q graphstore.Queryer, kinds, ids []string) (
 // last changed in (versionEventRead). A target whose document holds no row for it - one that still
 // owes its block index - has no such version. It sets each link's ChangedSinceTie; its Stale waits
 // on the decision's own change, which the walk answers (markStale).
-func readLinks(ctx context.Context, q graphstore.Queryer, who model.Actor, kinds, ids []string) (map[int][]model.DecisionLink, error) {
+func readLinks(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids []string) (map[int][]model.DecisionLink, error) {
 	rows, err := q.Query(ctx, `
 		select w.n, s.to_id, s.at, s.source_event,
 		       coalesce(target.block_id, ''), coalesce(target.excerpt, ''), target.changed_version, target_version.created_at,
@@ -655,7 +655,7 @@ var errUnreadable = errors.New("the text does not read back")
 // caller holding one transaction reads one snapshot. err is the first failure of the store,
 // which ends the call.
 type walker struct {
-	q        graphstore.Queryer
+	q        store.Queryer
 	versions map[versionKey]versionRead
 	err      error
 }

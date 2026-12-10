@@ -1,4 +1,4 @@
--- 20261128165731_row_security_comment_block_texts.up.sql — row security on comment_block_texts (class C of plan D4, INFRA-6168).
+-- 20261128165731_row_security_comment_block_texts.up.sql — row security on comment_block_texts (class C, store.RowSecurityThroughComment).
 --
 -- Class C: a row goes through the comment it names (dispatch_comment_visible).
 --

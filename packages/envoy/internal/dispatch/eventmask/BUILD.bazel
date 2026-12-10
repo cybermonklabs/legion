@@ -20,7 +20,10 @@ go_library(
 
 go_test(
     name = "eventmask_test",
-    srcs = ["advances_test.go"],
+    srcs = [
+        "advances_test.go",
+        "issues_test.go",
+    ],
     embed = [":eventmask"],
     deps = ["//packages/envoy/internal/dispatch/model"],
 )

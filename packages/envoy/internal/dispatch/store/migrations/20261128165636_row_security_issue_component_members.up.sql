@@ -1,4 +1,4 @@
--- 20261128165636_row_security_issue_component_members.up.sql — row security on issue_component_members (class P of plan D4, INFRA-6168).
+-- 20261128165636_row_security_issue_component_members.up.sql — row security on issue_component_members (class P, store.RowSecurityProject).
 --
 -- Class P: a row of a table with a project column of its own belongs to that project, and passes
 -- the project rule of its column: the key is one the viewer sees (read once per statement), else

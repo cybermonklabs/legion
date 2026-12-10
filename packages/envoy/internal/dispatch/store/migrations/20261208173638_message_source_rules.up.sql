@@ -1,4 +1,4 @@
--- 20261208173638_message_source_rules.up.sql — a conversation message that carries a project's text passes a viewer only while that viewer sees the project too (INFRA-6168).
+-- 20261208173638_message_source_rules.up.sql — a conversation message that carries a project's text passes a viewer only while that viewer sees the project too.
 --
 -- 20261208164633_message_source_project gives a message on no issue the project whose text it
 -- carries (messages.source_project): a Rewrite's side question names the ask it rewrites, and every
@@ -46,7 +46,7 @@
 -- Rollback is an image rollback: the release before this one runs as the owner and meets no policy.
 --
 -- It comes after 20261208164633, whose column these bodies read, and it names no role, so it comes
--- before 20261208180235_dispatch_app_role.
+-- before 20261209203104_dispatch_app_role.
 
 create function public.dispatch_message_source_visible(message_id uuid) returns boolean
 language sql stable cost 0.0001 security definer set search_path = pg_catalog, public

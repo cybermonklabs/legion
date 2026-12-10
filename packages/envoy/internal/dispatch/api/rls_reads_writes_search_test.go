@@ -36,8 +36,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestDispatchRLSReadsWritesAndSearch holds plan.md's trace rows of R1 and R3 for the API
-// (INFRA-6168): one world (newRLSWorld) whose server runs every request on the request store, as
+// TestDispatchRLSReadsWritesAndSearch holds the API's reads, writes and search under row
+// security: one world (newRLSWorld) whose server runs every request on the request store, as
 // dispatch_app under the caller's viewer, and the work before the viewer on the system store.
 // In it HUSH and VEIL are private and owned by alice; HUSH lists the group crew, whose limited
 // member is lena; VEIL and the public LIST list the limited member liam; una is a limited member
@@ -446,8 +446,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			t.Errorf("%s counts %d comments for bob, want its %d", open.issue, bobs.CommentCount, comments)
 		}
 	})
-	// Plan D4's search coverage counters (class PC; departure 16,
-	// dispatch://INFRA-6168/comment/13cf7988-37c2-4a4b-8e81-b56aaf9f6284): the counts are kept by
+	// The search coverage counters (class PC, store.RowSecurityProjectCounters): the counts are kept by
 	// project, and the route sums the rows its caller's row security passes. Each reader's totals,
 	// its issues' items and its document versions are held to those of the projects it sees,
 	// counted from their rows as the owner: alice, who sees every project, reads HUSH's and VEIL's;
@@ -2430,7 +2429,6 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		}
 	})
 	t.Run("a_going_run_is_read_back_only_as_SameCredential_decides", func(t *testing.T) {
-		// The architect's row (dispatch://INFRA-6168/comment/2dca33f1-dfc0-46f4-8fd2-9714d18b5017):
 		// bob at a browser and bob's personal token do not read each other's run; two broker
 		// sessions of bob's with different ids do not read each other's run; two personal tokens of
 		// bob's each read the other's run, as on main. Each reader's credential is the author its

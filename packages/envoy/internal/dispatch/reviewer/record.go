@@ -195,12 +195,6 @@ func Author(actor model.Actor, writer string) string {
 	return actor.Kind
 }
 
-// queryer is what BuildRecord reads through: the store's pool, or a transaction.
-type queryer interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
-
 // BuildRecord reads the record of subject's text from database: the text's thread, the document
 // it stands in (or the issue's primary document), the issue's title, its decisions document, the
 // comments and messages the writer session wrote on the issue, the project's name for a project
@@ -296,7 +290,7 @@ func AskSubject(ctx context.Context, database *store.Store, id string) (Subject,
 	if err := json.Unmarshal(author, &actor); err != nil {
 		return Subject{}, fmt.Errorf("reviewer: read the author of ask %s: %w", id, err)
 	}
-	subject.Writer = writerOf(actor)
+	subject.Writer = WriterOf(actor)
 	subject.IssueKey = issueKey
 	subject.Text.Kind = KindAsk
 	switch {
@@ -310,9 +304,12 @@ func AskSubject(ctx context.Context, database *store.Store, id string) (Subject,
 	return subject, nil
 }
 
-// writerOf is the session that wrote as actor: the session itself, or the one a person's
-// credential acted for; "" for a person's own write and for the system.
-func writerOf(actor model.Actor) string {
+// WriterOf is the session that wrote as actor: the session a credential acted for (Act.Session)
+// where it names one, else actor itself where it is a session; "" for a person's own write, for the
+// system and for the zero actor, which an author recorded as null decodes to. It is the one rule
+// for an ask's writer: AskSubject's Writer, whom Define sends its side question, and the server's
+// keyed replay of that side question's reply, which decodes the ask's recorded author alone.
+func WriterOf(actor model.Actor) string {
 	if actor.Act != nil && actor.Act.Session != "" {
 		return actor.Act.Session
 	}
@@ -332,7 +329,7 @@ func timeBound(at time.Time) *time.Time {
 
 // askThread is the ask subject.AskID with the comments on it, oldest first, before at: the ask
 // itself where the text is not that ask, and never the text's own row.
-func askThread(ctx context.Context, q queryer, subject Subject, at *time.Time) ([]Entry, error) {
+func askThread(ctx context.Context, q store.Queryer, subject Subject, at *time.Time) ([]Entry, error) {
 	rows, err := q.Query(ctx, `
 		select * from (
 			select 'ask' as kind, author, question as text, options, created_at from asks
@@ -370,7 +367,7 @@ type commentAnchor struct{ documentID, quote string }
 // commentThread is the comment thread subject.ReplyTo is in, oldest first, before at: every
 // comment from the thread's first down through the replies, and where that first comment stands
 // in a document.
-func commentThread(ctx context.Context, q queryer, subject Subject, at *time.Time) ([]Entry, commentAnchor, error) {
+func commentThread(ctx context.Context, q store.Queryer, subject Subject, at *time.Time) ([]Entry, commentAnchor, error) {
 	var anchor commentAnchor
 	rows, err := q.Query(ctx, `
 		with recursive up as (
@@ -415,7 +412,7 @@ func commentThread(ctx context.Context, q queryer, subject Subject, at *time.Tim
 }
 
 // messageThread is the message thread subject.InReplyTo is in, oldest first, before at.
-func messageThread(ctx context.Context, q queryer, subject Subject, at *time.Time) ([]Entry, error) {
+func messageThread(ctx context.Context, q store.Queryer, subject Subject, at *time.Time) ([]Entry, error) {
 	rows, err := q.Query(ctx, `
 		with recursive up as (
 			select id, in_reply_to, 0 as depth from messages where id = $1::uuid
@@ -501,7 +498,7 @@ func blockQuestion(text *Text, markdown, blockID string) {
 }
 
 // readDocument is the document id at at, and its owner.
-func readDocument(ctx context.Context, q queryer, id string, at *time.Time) (Document, documentOwner, error) {
+func readDocument(ctx context.Context, q store.Queryer, id string, at *time.Time) (Document, documentOwner, error) {
 	var (
 		document Document
 		owner    documentOwner
@@ -516,7 +513,7 @@ func readDocument(ctx context.Context, q queryer, id string, at *time.Time) (Doc
 
 // readIssue reads into record the issue's title, its primary document where the record has no
 // document, and its decisions document.
-func readIssue(ctx context.Context, q queryer, key string, at *time.Time, record *Record) error {
+func readIssue(ctx context.Context, q store.Queryer, key string, at *time.Time, record *Record) error {
 	if err := q.QueryRow(ctx, `select title from issues where key = $1`, key).Scan(&record.IssueTitle); err != nil {
 		return fmt.Errorf("reviewer: read issue %s: %w", key, err)
 	}
@@ -548,7 +545,7 @@ func readIssue(ctx context.Context, q queryer, key string, at *time.Time, record
 
 // writerTexts are the comments and messages subject.Writer wrote on the issue key, and on its
 // documents, before at, oldest first: its newest writerTextsLimit.
-func writerTexts(ctx context.Context, q queryer, key string, subject Subject, at *time.Time) ([]Entry, error) {
+func writerTexts(ctx context.Context, q store.Queryer, key string, subject Subject, at *time.Time) ([]Entry, error) {
 	if subject.Writer == "" {
 		return nil, nil
 	}

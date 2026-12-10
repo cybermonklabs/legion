@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -12,6 +13,93 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// TestKeepTimeRoleSubjects checks the two lane formats and the parser a sweep uses to tell
+// stored copies apart from cursors, expiry notices and malformed subjects.
+func TestKeepTimeRoleSubjects(t *testing.T) {
+	t.Parallel()
+	const prefix = "notifications.envoy.kept."
+	for _, row := range []struct {
+		role, minutes string
+		keepFor       time.Duration
+	}{
+		{"legion-priv-controller", "1", time.Minute},
+		{"PRIV.lead-reviewer", "180", 3 * time.Hour},
+		{"_.lead-reviewer", "90", 90 * time.Minute},
+	} {
+		lane := prefix + "for." + row.minutes + ".role." + row.role
+		cursor := prefix + "for." + row.minutes + ".cursor." + row.role
+		if got := bus.KeptRoleForSubject(row.keepFor, row.role); got != lane {
+			t.Errorf("keep-time lane = %q, want %q", got, lane)
+		}
+		if got := bus.KeptRoleForCursorSubject(row.keepFor, row.role); got != cursor {
+			t.Errorf("keep-time cursor = %q, want %q", got, cursor)
+		}
+		if role, keepFor, ok := bus.ParseKeptRoleSubject(lane); !ok || role != row.role || keepFor != row.keepFor {
+			t.Errorf("parse %q = %q, %v, %t; want %q, %v, true", lane, role, keepFor, ok, row.role, row.keepFor)
+		}
+		legacy := prefix + "role." + row.role
+		if role, keepFor, ok := bus.ParseKeptRoleSubject(legacy); !ok || role != row.role || keepFor != 0 {
+			t.Errorf("parse %q = %q, %v, %t; want %q, 0, true", legacy, role, keepFor, ok, row.role)
+		}
+	}
+	for _, subject := range []string{
+		prefix + "cursor.lead-reviewer",
+		prefix + "for.180.cursor.PRIV.lead-reviewer",
+		prefix + "expired.PRIV.lead-reviewer",
+		prefix + "for.NaN.role.lead-reviewer",
+		prefix + "for.0.role.lead-reviewer",
+		prefix + "for.181.role.lead-reviewer",
+		prefix + "for.01.role.lead-reviewer",
+		prefix + "for.1.role.",
+		prefix + "for.1.role.PRIV.lead.reviewer",
+		prefix + "role.>",
+		"notifications.role.lead-reviewer",
+	} {
+		if role, keepFor, ok := bus.ParseKeptRoleSubject(subject); ok {
+			t.Errorf("parse %q = %q, %v, true; want no role lane", subject, role, keepFor)
+		}
+	}
+}
+
+// TestKeepTimeRoleWildcards checks the filters for one role and for all roles, which a claim
+// drain and a sweep use to find keep-time lanes without also reading cursors.
+func TestKeepTimeRoleWildcards(t *testing.T) {
+	t.Parallel()
+	const prefix = "notifications.envoy.kept.for.*.role."
+	for _, role := range []string{"lead-reviewer", "PRIV.lead-reviewer", ">"} {
+		if got, want := bus.KeptRoleForSubjects(role), prefix+role; got != want {
+			t.Errorf("keep-time lane filter for %q = %q, want %q", role, got, want)
+		}
+	}
+}
+
+// TestKeepForTakesOnlyWholeMinutes checks the inclusive bounds and that different Go duration
+// spellings of a whole minute choose the same keep time.
+func TestKeepForTakesOnlyWholeMinutes(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		raw  string
+		want time.Duration
+	}{
+		{"1m", time.Minute},
+		{"60s", time.Minute},
+		{"1.5h", 90 * time.Minute},
+		{"3h", 3 * time.Hour},
+		{"", 0},
+		{"invalid", 0},
+		{"0", 0},
+		{"-1h", 0},
+		{"59s", 0},
+		{"90s", 0},
+		{"3h1m", 0},
+	} {
+		got, ok := bus.ParseKeepFor(row.raw)
+		if got != row.want || ok != (row.want != 0) {
+			t.Errorf("parse keep_for %q = %v, %t; want %v, %t", row.raw, got, ok, row.want, row.want != 0)
+		}
+	}
+}
 
 // keptClient is a client of the package's shared NATS server that owns the notification stream,
 // as every test of the kept lanes needs: the kept subjects are captured by that stream alone.

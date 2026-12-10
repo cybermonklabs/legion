@@ -17,7 +17,7 @@ import (
 )
 
 // A reader reads a session it does not see (access.SessionClause) as a session id that does not
-// exist, in every answer (INFRA-6168 R3): each stored actor of such a session that an answer
+// exist, in every answer: each stored actor of such a session that an answer
 // carries reads as its kind and its id alone, and each act that names one as its session alone
 // (deliverymask.ReduceActor, deliverymask.ReduceAct). The object, the event or the claim stays
 // readable. A reader who sees the session reads every field, and a viewer that sees every project

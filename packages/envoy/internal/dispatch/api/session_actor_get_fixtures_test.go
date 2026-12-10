@@ -24,6 +24,14 @@ func (w *actorAnswerWorld) seedGETActors(t *testing.T) {
 		}
 	}
 
+	// A map's lane head and its cards each declare their own claim occurrence. actorWriteNewIssue
+	// makes and claims each issue as session T, so the head, its grandchild, a second head and the
+	// second card under it each carry T's claim, each witnessed by a real claim write.
+	head := actorWriteNewIssue(t, w, w.issue)
+	actorWriteNewIssue(t, w, head.Key)
+	secondHead := actorWriteNewIssue(t, w, w.issue)
+	actorWriteNewIssue(t, w, secondHead.Key)
+
 	// A document block reference uses the block-address grammar, not a heading anchor.
 	spec := w.document(t, owner, "spec.md", driveSpec+"\n"+waveAsk+"\nThe lantern guide is dispatch://"+rlsOpen+"/artifact/"+w.values["guideSlug"]+".\n")
 	w.document(t, owner, "choices.md", ":::decision{#covered-choice shaped=\"dispatch://"+w.issue+"/spec#b-r1\"}\nThe covered choice.\n:::\n")
@@ -60,6 +68,12 @@ func (w *actorAnswerWorld) seedGETActors(t *testing.T) {
 	guideApproval := decodeBody[approvalRequestResponse](t, w.writeT(t, http.MethodPost, guideOwner+"/approval-requests", nil, http.StatusCreated)).Ask.ID
 	w.seedGETAskThread(t, guideOwner, guideApproval)
 	both("/asks/{id}", "/asks/"+guideApproval+"?include=thread")
+	// GET /api/v1/me/reviews lists a person's own reviews given with no approval ask: alice's
+	// reviews of the guide and the spec through T are hers, and bob's of the review ledger, through
+	// T too, is his, so each person's list holds a review whose act names T.
+	ledger := w.document(t, owner, "review-ledger.md", "# Review ledger\n\nA document bob reviews through T.\n")
+	awaitSettled(t, w.database, ledger.Artifact.ID)
+	w.personT(t, rlsMember, http.MethodPost, "/api/v1/artifacts/"+ledger.Artifact.ID+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated)
 
 	for _, askOwner := range []string{owner, guideOwner} {
 		for _, state := range []string{"open", "answered", "resolved"} {

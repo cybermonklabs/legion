@@ -1,4 +1,4 @@
--- 20261128230940_row_security_comment_thread_follows.up.sql — row security on comment_thread_follows (class C of plan D4, INFRA-6168).
+-- 20261128230940_row_security_comment_thread_follows.up.sql — row security on comment_thread_follows (class C, store.RowSecurityThroughComment).
 --
 -- Class C: comment_thread_follows (20261128175523), a session's choice to follow or leave a comment
 -- thread, through the thread's root comment it names (dispatch_comment_visible).
@@ -11,7 +11,7 @@
 -- the release before this one, which run as the owner, read and write every row as before, and
 -- every other role (the read login) passes the first arm. The first two arms each read only the
 -- settings and are read once per statement. A policy names no role, so it is made before
--- dispatch_app exists (20261208180235_dispatch_app_role, the last migration of this release, makes
+-- dispatch_app exists (20261209203104_dispatch_app_role, the last migration of this release, makes
 -- it). store.RowSecurityClasses names the table's class and reason, and
 -- store.TestEveryTableIsClassedForRowSecurity holds it to the catalog.
 --

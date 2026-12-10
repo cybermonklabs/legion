@@ -1,4 +1,4 @@
--- 20261128165801_row_security_embedding_window_states.up.sql — row security on embedding_window_states (class EM of plan D4, INFRA-6168).
+-- 20261128165801_row_security_embedding_window_states.up.sql — row security on embedding_window_states (class EM, store.RowSecurityEmbeddings).
 --
 -- Class EM: an embedding window state goes through the row its owner_key names
 -- (dispatch_embedding_window_visible).

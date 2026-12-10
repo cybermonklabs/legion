@@ -932,11 +932,11 @@ func (r *renderedReplica) updateChangesMarkdown(room string) (bool, func() map[s
 		r.rendering = nil
 		switch {
 		case errors.Is(err, ErrDocOutsideSchema):
-			logTo(r.logger).Warn("dispatch: updated document outside Proof schema", "room", room, "error", err)
+			logTo(r.logger).Warn("dispatch: updated document outside Proof schema", "room", room, "error", LoggedError(err))
 		case errors.Is(err, ErrDocNewerContent):
-			logTo(r.logger).Warn("dispatch: updated document holds an element this build cannot read", "room", room, "error", err)
+			logTo(r.logger).Warn("dispatch: updated document holds an element this build cannot read", "room", room, "error", LoggedError(err))
 		default:
-			logTo(r.logger).Error("dispatch: read updated document", "room", room, "error", err)
+			logTo(r.logger).Error("dispatch: read updated document", "room", room, "error", LoggedError(err))
 		}
 		return true, nil
 	}
@@ -990,7 +990,7 @@ func (r *renderedReplica) spliceTouched(room string) (changed bool, asks func() 
 		for _, index := range layout.CreditedBlocks() {
 			block, err := read(index)
 			if err != nil {
-				logTo(r.logger).Error("dispatch: read a block of the updated document to list its ask blocks", "room", room, "error", err)
+				logTo(r.logger).Error("dispatch: read a block of the updated document to list its ask blocks", "room", room, "error", LoggedError(err))
 				return nil
 			}
 			addAskBlockIDs(ids, block)

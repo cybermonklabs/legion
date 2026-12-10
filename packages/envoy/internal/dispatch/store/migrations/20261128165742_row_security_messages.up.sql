@@ -1,4 +1,4 @@
--- 20261128165742_row_security_messages.up.sql — row security on messages (class M of plan D4, INFRA-6168).
+-- 20261128165742_row_security_messages.up.sql — row security on messages (class M, store.RowSecurityMessages).
 --
 -- Class M: a message on an issue passes where its issue passes the project rule
 -- (dispatch_issue_visible), and one on no issue through dispatch_message_visible:

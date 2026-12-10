@@ -269,12 +269,15 @@ func TestACopyReadInOneFormWaitsForTheViewToTellItsProject(t *testing.T) {
 		release := rig.failClosed(t)
 		before := rig.lastSeq(t)
 		ctx := testwait.Context(t)
-		raiseKeptRoleWake(ctx, rig.harness.config, role, 1)
+		// The route kept the message with no keep time, on the role's default lane, which the wake
+		// reads from the stream's first message on.
+		waiting := []keptLaneWait{{lane: keptLane{role: role}, from: 1}}
+		raiseKeptRoleWake(ctx, rig.harness.config, role, waiting)
 		if subjects := rig.subjectsOf(t, before, func(item contracts.Envelope) bool { return strings.Contains(item.Payload, payload) }); len(subjects) != 0 {
 			t.Fatalf("the sweep's wake of %s is stored on %v while the view cannot tell %s, want none raised", role, subjects, unsureProject)
 		}
 		answerAgain(t, rig, release, projectPublic)
-		raiseKeptRoleWake(ctx, rig.harness.config, role, 1)
+		raiseKeptRoleWake(ctx, rig.harness.config, role, waiting)
 		requireWakeStoredOnce(t, rig, before, "the sweep's wake of a role of "+unsureProject+" once the view answers", payload, bus.LegionWakeTopic)
 	})
 

@@ -1,4 +1,4 @@
--- 20261206023403_row_security_question_version_revisions.up.sql — row security on question_version_revisions, a kept revision of the question map (20261203165018), and the thirteen bump and trigger functions of the four revision tables run as their owner (class D of plan D4, INFRA-6168).
+-- 20261206023403_row_security_question_version_revisions.up.sql — row security on question_version_revisions, a kept revision of the question map (20261203165018), and the thirteen bump and trigger functions of the four revision tables run as their owner (class D, store.RowSecurityThroughDocument).
 --
 -- Class D: question_version_revisions (artifact_id, number) follows the document each row names,
 -- via dispatch_artifact_visible, as every other row of a document (its table's own class D
@@ -26,7 +26,7 @@
 -- migrations, the system pool, the functions below and the release before this one, which run as
 -- the owner, read and write every row as before, and every other role (the read login) passes the
 -- first arm. A policy names no role, so it is made before dispatch_app exists
--- (20261208180235_dispatch_app_role, the last migration of this release, makes it, and its grant
+-- (20261209203104_dispatch_app_role, the last migration of this release, makes it, and its grant
 -- covers this table). store.RowSecurityClasses names the table's class and reason,
 -- store.TestEveryTableIsClassedForRowSecurity holds it to the catalog, and store's
 -- TestARestrictedViewerReadsNoQuestionMapRevisionItDoesNotSee reads it as a viewer who does not
@@ -74,7 +74,7 @@
 -- policy, and its writes fire the triggers, for which the functions write the rows they wrote
 -- before.
 --
--- It names no role, so it comes before 20261208180235_dispatch_app_role.
+-- It names no role, so it comes before 20261209203104_dispatch_app_role.
 
 alter table public.question_version_revisions enable row level security;
 create policy viewer on public.question_version_revisions for all to public

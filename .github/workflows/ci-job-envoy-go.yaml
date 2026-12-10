@@ -313,6 +313,7 @@ jobs:
       - name: Test the timing-sensitive and xid-window rows, alone
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: alone
@@ -442,14 +443,15 @@ jobs:
           for _ in $(seq 1 60); do docker exec pg-stat-statements pg_isready -q -U postgres -h 127.0.0.1 && break; sleep 2; done
           docker exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc 'show shared_preload_libraries' | grep -qx pg_stat_statements,pg_textsearch
       # The probe names the second Postgres, and api_pg_stat_test's invocation on it (the events
-      # file bazel-test writes for that target of the unit, go_cpu_record.py's PG_STAT_INVOCATIONS).
+      # file bazel-test writes for that target's first run, shard and attempt in the unit,
+      # go_cpu_record.py's PG_STAT_INVOCATIONS).
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Time round trips to the idle service and start the round-trip probe
         timeout-minutes: 5
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
         run: >-
           .github/scripts/postgres-roundtrips.sh start
-          --invocation bazel-race-impossible-1-packages-envoy-internal-dispatch-api-api_pg_stat_test=pg-stat-statements
+          --invocation bazel-race-impossible-1-packages-envoy-internal-dispatch-api-api_pg_stat_test-1-0-1=pg-stat-statements
           "postgres=${{ job.services.postgres.id }}:5432" pg-stat-statements=pg-stat-statements:5433
       # Plain tests the race build cannot run (internal/bus allocation count, internal/dispatch/api's
       # two counts of the work of the walks of the list of terms, its 1 MB bound on the read route's
@@ -467,6 +469,7 @@ jobs:
         timeout-minutes: 12
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: race-impossible
@@ -606,30 +609,43 @@ jobs:
       - name: Run the reached skips, route-adopter and live-vet targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: skips
           go-cpu-exec: .github/scripts/go-cpu-exec.py
           flags: --test_timeout=900
       # Count each reached backend-count test's passes on every store in the registry via
-      # backend-count.sh --report over Bazel's GO_TEST_WRAP_TESTV=1 test.log.
+      # backend-count.sh --report over Bazel's GO_TEST_WRAP_TESTV=1 test.log. A result Bazel reused
+      # keeps an earlier run's test.log, so only a result this run executed is counted (its
+      # `execution` in the leg's test-results.jsonl), and a reused one is reported as reused.
       - name: Count the store-form rows on each backend
         run: |
           set -euo pipefail
-          base="$RUNNER_TEMP/bazel-test/envoy-go-skips-1/testlogs/packages/envoy"
+          out="$RUNNER_TEMP/bazel-test/envoy-go-skips-1"
           events="$RUNNER_TEMP/backend-count-events.jsonl"
           : > "$events"
           tests=()
-          if [ -f "$base/cmd/cipher/cipher_backend_count_test/test.log" ]; then
-            go tool test2json -p github.com/sjawhar/envoy/cmd/cipher < "$base/cmd/cipher/cipher_backend_count_test/test.log" >> "$events"
-            tests+=(TestEverySecretFormNamesTheSourceItUses TestNoSecretFormAsksTheBrokerForACredential TestUseCommandOutsideASessionReachesTheMachineSource TestTheChainSkipsAbsenceAndStopsOnABrokenSource)
-          fi
-          if [ -f "$base/internal/cipher/api/api_backend_count_test/test.log" ]; then
-            go tool test2json -p github.com/sjawhar/envoy/internal/cipher/api < "$base/internal/cipher/api/api_backend_count_test/test.log" >> "$events"
-            tests+=(TestSettingsNameTheGoogleExchangeAudienceOnEitherStore)
-          fi
+          for target in cmd/cipher:cipher_backend_count_test internal/cipher/api:api_backend_count_test; do
+            log="$out/testlogs/packages/envoy/${target%%:*}/${target#*:}/test.log"
+            [ -f "$log" ] || continue
+            label="//packages/envoy/$target"
+            execution=$(jq -rs --arg label "$label" '[.[] | select((.id.label | ltrimstr("@@")) == $label) | .execution] | if index("executed") then "executed" else unique | join(", ") end' "$out/test-results.jsonl")
+            if [ -z "$execution" ]; then
+              echo "::error::backend-count: $label has a test.log and no result in $out/test-results.jsonl" >&2
+              exit 1
+            elif [ "$execution" != executed ]; then
+              echo "backend-count: $label passed from Bazel's cache ($execution) and ran in no step of this run, so its kept test.log, an earlier run's, is not counted"
+              continue
+            fi
+            go tool test2json -p "github.com/sjawhar/envoy/${target%%:*}" < "$log" >> "$events"
+            case $target in
+              cmd/*) tests+=(TestEverySecretFormNamesTheSourceItUses TestNoSecretFormAsksTheBrokerForACredential TestUseCommandOutsideASessionReachesTheMachineSource TestTheChainSkipsAbsenceAndStopsOnABrokenSource) ;;
+              *) tests+=(TestSettingsNameTheGoogleExchangeAudienceOnEitherStore) ;;
+            esac
+          done
           if [ "${#tests[@]}" -eq 0 ]; then
-            echo "backend-count: neither backend-count target ran on this change"
+            echo "backend-count: no backend-count target ran in this run"
             exit 0
           fi
           packages/envoy/scripts/backend-count.sh --report "$events" -- "${tests[@]}"
@@ -793,6 +809,7 @@ jobs:
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['natslive'] != null
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: natslive
@@ -804,6 +821,7 @@ jobs:
           LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: natslive-plain

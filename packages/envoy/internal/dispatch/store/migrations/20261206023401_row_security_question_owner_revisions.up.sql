@@ -1,4 +1,4 @@
--- 20261206023401_row_security_question_owner_revisions.up.sql — row security on question_owner_revisions, a kept revision of the question map (20261203165018) (class O of plan D4, INFRA-6168).
+-- 20261206023401_row_security_question_owner_revisions.up.sql — row security on question_owner_revisions, a kept revision of the question map (20261203165018) (class O, store.RowSecurityIssueOrDocument).
 --
 -- Class O: question_owner_revisions (issue_key, else artifact_id, exactly one of them) follows the
 -- issue when issue_key is set, else the document no issue owns, via
@@ -28,7 +28,7 @@
 -- meets the predicate. The table's owner bypasses row security, which is not forced, so the
 -- migrations, the system pool, the bump and the release before this one, which run as the owner,
 -- read and write every row as before, and every other role (the read login) passes the first arm.
--- A policy names no role, so it is made before dispatch_app exists (20261208180235_dispatch_app_role,
+-- A policy names no role, so it is made before dispatch_app exists (20261209203104_dispatch_app_role,
 -- the last migration of this release, makes it, and its grant covers this table).
 -- store.RowSecurityClasses names the table's class and reason,
 -- store.TestEveryTableIsClassedForRowSecurity holds it to the catalog, and store's

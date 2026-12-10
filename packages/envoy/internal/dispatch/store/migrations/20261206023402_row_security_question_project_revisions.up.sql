@@ -1,4 +1,4 @@
--- 20261206023402_row_security_question_project_revisions.up.sql — row security on question_project_revisions, a kept revision of the question map (20261203165018) (class P of plan D4, INFRA-6168).
+-- 20261206023402_row_security_question_project_revisions.up.sql — row security on question_project_revisions, a kept revision of the question map (20261203165018) (class P, store.RowSecurityProject).
 --
 -- Class P: question_project_revisions (project_key) follows its own project column, through
 -- dispatch_sees_project, as project_access (20261128165643_row_security_project_access): the key
@@ -25,7 +25,7 @@
 -- owner bypasses row security, which is not forced, so the migrations, the system pool, the bump
 -- and the release before this one, which run as the owner, read and write every row as before,
 -- and every other role (the read login) passes the first arm. A policy names no role, so it is
--- made before dispatch_app exists (20261208180235_dispatch_app_role, the last migration of this
+-- made before dispatch_app exists (20261209203104_dispatch_app_role, the last migration of this
 -- release, makes it, and its grant covers this table). store.RowSecurityClasses names the table's
 -- class and reason, store.TestEveryTableIsClassedForRowSecurity holds it to the catalog, and
 -- store's TestARestrictedViewerReadsNoQuestionMapRevisionItDoesNotSee reads it as a viewer who

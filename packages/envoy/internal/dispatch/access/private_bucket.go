@@ -290,7 +290,7 @@ func limitedMembersStand(ctx context.Context, kv privatebucket.Handle) (held []b
 
 // closedProjectKeys is the key of each project of keys that is closing or private as q reads it
 // (ClosedToDeveloperBoxesSQL), sorted; with keys nil, of every such project.
-func closedProjectKeys(ctx context.Context, q Querier, keys []string) ([]string, error) {
+func closedProjectKeys(ctx context.Context, q store.Queryer, keys []string) ([]string, error) {
 	var closed []string
 	if err := q.QueryRow(ctx, `
 		select array(select p.key from projects p
@@ -309,7 +309,7 @@ func closedProjectKeys(ctx context.Context, q Querier, keys []string) ([]string,
 // a transaction adds or takes out: the closing key StartClosing writes before closing_since, and
 // each key the transaction took out of the closing or private state, which the list names until
 // the commit. q runs as the owner, as readProjects' does.
-func heldKeyList(ctx context.Context, q Querier, extra []string, limitedHeld bool) (privatebucket.KeyList, error) {
+func heldKeyList(ctx context.Context, q store.Queryer, extra []string, limitedHeld bool) (privatebucket.KeyList, error) {
 	closed, err := closedProjectKeys(ctx, q, nil)
 	if err != nil {
 		return privatebucket.KeyList{}, err
@@ -369,7 +369,7 @@ func projectPeopleSQL(p string) string {
 // project with no private_since is an error. Each value carries the project's stored
 // private_since, so every put of a key writes the time of its first put. q must read every project
 // and person: the caller runs it as the owner (store.AsOwner).
-func readProjects(ctx context.Context, q Querier, keys []string) ([]privatebucket.Project, error) {
+func readProjects(ctx context.Context, q store.Queryer, keys []string) ([]privatebucket.Project, error) {
 	if len(keys) == 0 {
 		return nil, nil
 	}
@@ -401,7 +401,7 @@ func readProjects(ctx context.Context, q Querier, keys []string) ([]privatebucke
 // readLimitedMembers is each limited member with the key of every project the one visibility rule
 // admits for that person (store.PersonSeesProjectSQL), public or private, as q reads it; empty when
 // no person is a limited member. q runs as the owner, as readProjects' does.
-func readLimitedMembers(ctx context.Context, q Querier) (map[string][]string, error) {
+func readLimitedMembers(ctx context.Context, q store.Queryer) (map[string][]string, error) {
 	rows, err := q.Query(ctx, `
 		select person.email, array(select p.key from projects p
 			where coalesce(`+store.PersonSeesProjectSQL("person.email", "person.member_kind", "p")+`, false)

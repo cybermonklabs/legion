@@ -1,4 +1,4 @@
--- 20261128165705_row_security_asks.up.sql — row security on asks (class O of plan D4, INFRA-6168).
+-- 20261128165705_row_security_asks.up.sql — row security on asks (class O, store.RowSecurityIssueOrDocument).
 --
 -- Class O: a row goes through the issue it names, else through the document it names.
 --

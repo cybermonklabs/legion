@@ -1,11 +1,9 @@
 package api
 
-// rls_hidden_parent_test.go holds the rows of plan.md v86's rd-hidden-parent
-// (dispatch://INFRA-6168/artifact/plan-md@v86): no field that names an issue the server checked or
-// derived names one its reader does not see, in any answer, and a write of such a reader keeps
-// the parent and the blockers it does not see. The world is the tester's prioprobe.sh's
-// (dispatch://INFRA-6168/comment/88e232f5-96eb-4de7-8b1a-bda18be20378), filed by alice while every
-// project is public:
+// rls_hidden_parent_test.go holds the rows in which no field that names an issue the server
+// checked or derived names one its reader does not see, in any answer, and a write of such a
+// reader keeps the parent and the blockers it does not see. The world is the tester's
+// prioprobe.sh's, filed by alice while every project is public:
 //
 //   - PRIV-1 has priority 1 and the repository acme/secret;
 //   - PUBA-1 has priority 2 and an attachment that touches no component;

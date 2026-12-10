@@ -1,6 +1,6 @@
 -- 20261206113006_row_security_pull_request_deploys.up.sql
 -- pull_request_deploys (20261203080541), a table main's migrations since 1b5ea0a0 add, in its class
--- of plan D4 (INFRA-6168, store.RowSecurityClasses): it follows its repository (class R-repo), as
+-- (store.RowSecurityClasses): it follows its repository (class R-repo), as
 -- the deploy it names does: it holds the repository in lower case (delivery's
 -- attributePullRequest), which dispatch_repo_visible lower-cases too, so the rule of its row is the
 -- rule of every deploy of that repository. The delivery reads join it beside a pull request they

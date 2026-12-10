@@ -46,6 +46,9 @@ const (
 	PrincipalGroup  = "group"
 )
 
+// PrincipalKinds are the kinds a project access row grants.
+var PrincipalKinds = []string{PrincipalPerson, PrincipalGroup}
+
 // groupName is the form of a group's name, which access_groups' own check repeats.
 var groupName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
 
@@ -310,7 +313,7 @@ func LockForAccessWrite(ctx context.Context, tx pgx.Tx, key, group, removed stri
 // A preliminary read needs no locks. The write repeats the read with lockPeople after taking
 // the project locks. Materialize the locked rows before filtering by kind, so a full member
 // who could be downgraded is locked too.
-func removalPeople(ctx context.Context, q Querier, project, kind, name string, kept []string, lockPeople bool) ([]string, error) {
+func removalPeople(ctx context.Context, q store.Queryer, project, kind, name string, kept []string, lockPeople bool) ([]string, error) {
 	lock := ""
 	if lockPeople {
 		lock = ` for share of people`
@@ -405,7 +408,7 @@ func recordRemovalRevocations(ctx context.Context, tx pgx.Tx, people []string) e
 // ReadOwner answers project key's owner as q reads it, nil for a project with none, and
 // ErrProjectNotFound for an unknown key, taking no lock. LockForAccessWrite reads it again under
 // the project's owner lock. Write routes read it first to refuse non-owners without taking a lock.
-func ReadOwner(ctx context.Context, q Querier, key string) (*string, error) {
+func ReadOwner(ctx context.Context, q store.Queryer, key string) (*string, error) {
 	var owner *string
 	err := q.QueryRow(ctx, `select owner from projects where key = $1`, key).Scan(&owner)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -418,7 +421,7 @@ func ReadOwner(ctx context.Context, q Querier, key string) (*string, error) {
 }
 
 // ReadGroupOwner reads a group's owner without taking a lock. A missing group is ErrGroupNotFound.
-func ReadGroupOwner(ctx context.Context, q Querier, name string) (string, error) {
+func ReadGroupOwner(ctx context.Context, q store.Queryer, name string) (string, error) {
 	var owner string
 	err := q.QueryRow(ctx, `select owner from access_groups where name = $1`, name).Scan(&owner)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -440,7 +443,7 @@ func lockProject(ctx context.Context, tx pgx.Tx, key string) error {
 // ReadProject answers who may see project key and who changes that, as viewer reads it: viewer is
 // the visibility argument every read binds (refs.VisibilityArg), and a project it does not see
 // answers ErrProjectNotFound, exactly as a key no project holds.
-func ReadProject(ctx context.Context, q Querier, key string, viewer any) (model.ProjectAccess, error) {
+func ReadProject(ctx context.Context, q store.Queryer, key string, viewer any) (model.ProjectAccess, error) {
 	return readProject(ctx, q, key, `p.key = $1 and `+ProjectClause("p.key", "$2"), key, viewer)
 }
 
@@ -456,12 +459,12 @@ func ReadVisibleProject(ctx context.Context, pool *store.Pool, key string) (mode
 // readProjectWritten is ReadProject for an access write's own answer: it runs inside the write,
 // after the owner's check under the project's lock, and answers what the write left whoever may
 // see the project now, so a writer who gave the project away is still told what they wrote.
-func readProjectWritten(ctx context.Context, q Querier, key string) (model.ProjectAccess, error) {
+func readProjectWritten(ctx context.Context, q store.Queryer, key string) (model.ProjectAccess, error) {
 	return readProject(ctx, q, key, `p.key = $1`, key)
 }
 
 // readProject reads the access of the one project where names, with args, or ErrProjectNotFound.
-func readProject(ctx context.Context, q Querier, key, where string, args ...any) (model.ProjectAccess, error) {
+func readProject(ctx context.Context, q store.Queryer, key, where string, args ...any) (model.ProjectAccess, error) {
 	var access model.ProjectAccess
 	err := q.QueryRow(ctx, `
 		select p.key, coalesce(p.owner, ''), p.visibility,
@@ -488,7 +491,7 @@ func readProject(ctx context.Context, q Querier, key, where string, args ...any)
 // OwnerAllowed returns the canonical login of a signed-in full member and holds a share lock
 // on their people row until the caller's transaction ends. A grant must keep this lock until
 // it commits so it cannot give ownership to a person who has become limited.
-func OwnerAllowed(ctx context.Context, q Querier, owner string) (string, error) {
+func OwnerAllowed(ctx context.Context, q store.Queryer, owner string) (string, error) {
 	login := model.CanonicalLogin(owner)
 	allowed, err := store.SignedInFullMember(ctx, q, login)
 	if err != nil {
@@ -586,7 +589,7 @@ func OwnerNotAllowed(login string) error {
 // and on a switch to public of a project that was closing or private records the key, which the
 // settle of the transaction deletes once it commits (WriteWithBucket).
 func SetVisibility(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, ev *events.Broker, key, visibility string, by model.Actor) (model.ProjectAccess, model.Event, error) {
-	if visibility != model.ProjectPublic && visibility != model.ProjectPrivate {
+	if !slices.Contains(model.ProjectVisibilities, visibility) {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w, not %q", ErrVisibilityInput, visibility)
 	}
 	// Whether the project was closing or private is read under its owner lock, which every write
@@ -753,7 +756,7 @@ func (slackChannelShared) Unwrap() error { return ErrSlackChannelShared }
 // "" for both when none does. A closing project counts as private, since its key is in the bucket
 // envoy_private_projects, whose values name each channel once. It reads the projects q reads, so
 // q must read every project: refuseSharedSlackChannel runs it as the owner.
-func SharedSlackChannel(ctx context.Context, q Querier, key string, channels []string) (channel, other string, err error) {
+func SharedSlackChannel(ctx context.Context, q store.Queryer, key string, channels []string) (channel, other string, err error) {
 	err = q.QueryRow(ctx, `
 		select p.key, c from projects p, unnest(p.slack_channels) c
 		where `+ClosedToDeveloperBoxesSQL("p")+` and p.key <> $1 and c = any($2)
@@ -772,7 +775,7 @@ func SharedSlackChannel(ctx context.Context, q Querier, key string, channels []s
 // of SessionSeesProjectClause can depend on a listener list anywhere, since a list decides only
 // which private projects a session is shown, which the API asks before a write whose session it
 // judges in its transaction (api's refreshBeforeSightInTransaction).
-func AnyProjectPrivate(ctx context.Context, q Querier) (bool, error) {
+func AnyProjectPrivate(ctx context.Context, q store.Queryer) (bool, error) {
 	var private bool
 	if err := q.QueryRow(ctx, `select exists (select 1 from projects where visibility = 'private')`).Scan(&private); err != nil {
 		return false, fmt.Errorf("read whether any project is private: %w", err)
@@ -783,7 +786,7 @@ func AnyProjectPrivate(ctx context.Context, q Querier) (bool, error) {
 // PrivateProjects answers every private project's Slack channels and when they last changed, by
 // key, read live: the list a later slice serves to the secrets broker. It is [] when no project is
 // private, never nil, since a reader takes anything but an array for the answer being down.
-func PrivateProjects(ctx context.Context, q Querier) ([]model.PrivateProjectChannels, error) {
+func PrivateProjects(ctx context.Context, q store.Queryer) ([]model.PrivateProjectChannels, error) {
 	rows, err := q.Query(ctx, `
 		select key, slack_channels, slack_channels_changed_at from projects where visibility = 'private' order by key
 	`)
@@ -978,7 +981,7 @@ func groupMembersAdmittedSQL(nameExpr string) string {
 // private project a listener record lists, and nothing removes it. A public project, and a key no
 // project holds, record nothing; a pair a row holds already is not written again. A statement that
 // writes a pair announces it on events.SessionAccessChannel.
-func RecordListedReach(ctx context.Context, q Querier, session string, projects []string) error {
+func RecordListedReach(ctx context.Context, q store.Queryer, session string, projects []string) error {
 	if session == "" || len(projects) == 0 {
 		return nil
 	}
@@ -1055,7 +1058,7 @@ end
 // not written again; a statement that writes one announces it on events.SessionAccessChannel. It
 // takes login's store.SessionOwnerLock shared for the transaction, so it is ordered with a change
 // that takes a project from that person (store.RecordReachedProjects).
-func TieSession(ctx context.Context, q Querier, session, login string) error {
+func TieSession(ctx context.Context, q store.Queryer, session, login string) error {
 	return store.AsOwnerIn(ctx, q, func(q store.Queryer) error {
 		var written int
 		if err := q.QueryRow(ctx, `
@@ -1085,7 +1088,7 @@ func TieSession(ctx context.Context, q Querier, session, login string) error {
 // or empty list is recorded as one that names nothing, never as no list. Which tokens record a
 // list is the API's (recordSessionToken), and how it is read is SessionSeesProjectClause's. The
 // statement runs as q runs it: the API writes it on the system store, which no viewer narrows.
-func RecordTokenProjects(ctx context.Context, q Querier, session string, projects []string, expires time.Time) error {
+func RecordTokenProjects(ctx context.Context, q store.Queryer, session string, projects []string, expires time.Time) error {
 	if err := q.QueryRow(ctx, `
 		with written as (
 			insert into session_token_projects (session_id, projects, token_expires_at) values ($1, coalesce($2::text[], '{}'), $3)
@@ -1175,7 +1178,7 @@ var groupMembersSQL = `array(select person from access_group_members where group
 				order by member.person collate "C")`
 
 // ReadGroup answers one group, ErrGroupNotFound when no row holds its name.
-func ReadGroup(ctx context.Context, q Querier, name string) (model.AccessGroup, error) {
+func ReadGroup(ctx context.Context, q store.Queryer, name string) (model.AccessGroup, error) {
 	var group model.AccessGroup
 	err := q.QueryRow(ctx, `
 		select g.name, g.owner, `+groupMembersSQL+`
@@ -1192,7 +1195,7 @@ func ReadGroup(ctx context.Context, q Querier, name string) (model.AccessGroup, 
 }
 
 // ListGroups reads one page by name and counts all groups in the same snapshot.
-func ListGroups(ctx context.Context, q Querier, limit, offset int) ([]model.AccessGroup, int, error) {
+func ListGroups(ctx context.Context, q store.Queryer, limit, offset int) ([]model.AccessGroup, int, error) {
 	rows, err := q.Query(ctx, `
 		select g.name, coalesce(g.owner, ''), `+groupMembersSQL+`, tally.total
 		from (select count(*) as total from access_groups) tally

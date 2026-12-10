@@ -116,9 +116,14 @@ type hourListener struct {
 
 func newHourRig(t *testing.T) *hourRig {
 	t.Helper()
-	rig := &hourRig{t: t, uri: testnats.URL(t), ctx: testwait.Context(t), sessionClock: clocktest.New(time.Now())}
+	return newHourRigOn(t, testnats.URL(t))
+}
+
+func newHourRigOn(t *testing.T, uri string) *hourRig {
+	t.Helper()
+	rig := &hourRig{t: t, uri: uri, ctx: testwait.Context(t), sessionClock: clocktest.New(time.Now())}
 	for i := range rig.listeners {
-		harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t), session.WithSessionClock(rig.sessionClock.Now))
+		harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, uri), session.WithSessionClock(rig.sessionClock.Now))
 		l := &hourListener{harness: harness, cfg: harness.config, sweep: newKeptRoleSweep()}
 		l.cfg.now = rig.now
 		l.route = harness.publishDeps(t)
@@ -287,6 +292,7 @@ type hourAnswer struct {
 	Kept           bool   `json:"kept"`
 	KeptReason     string `json:"kept_reason"`
 	KeptUntil      int64  `json:"kept_until"`
+	Duplicate      bool   `json:"duplicate"`
 }
 
 // roleMessage is the body of a publish of message to role's topic from sender, which names no
@@ -1300,8 +1306,10 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		)
 		// A copy of a publish under source dispatch that names a source session, as a listener
 		// before the publish route refused that source stored one: the route answers such a
-		// publish 400 naming source now (publisherSourceRefusal). It is the listener's copy, under
-		// a key the route minted, and no copy of Dispatch's delivery of a post.
+		// publish 400 naming source now (publisherSourceRefusal), unless it is Dispatch's role
+		// publish with a keep time (keep_for); Dispatch's delivery of a post names no source
+		// session (refuseDispatchPost). It is the listener's copy, under a key the route minted,
+		// and no copy of Dispatch's delivery of a post.
 		item := listenerCopy(role, sender, "a publish that names source dispatch")
 		item.Source = "dispatch"
 		held := rig.keep(role, item)

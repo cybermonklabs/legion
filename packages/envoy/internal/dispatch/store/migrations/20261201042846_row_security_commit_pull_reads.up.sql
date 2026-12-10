@@ -1,4 +1,4 @@
--- 20261201042846_row_security_commit_pull_reads.up.sql — row security on commit_pull_reads, and dispatch_pull_request_visible (class R-repo of plan D4, INFRA-6168).
+-- 20261201042846_row_security_commit_pull_reads.up.sql — row security on commit_pull_reads, and dispatch_pull_request_visible (class R-repo, store.RowSecurityRepositories).
 --
 -- Class R-repo: commit_pull_reads (20261130131132) holds a commit of a repository and the moment
 -- before which GitHub is not asked again for its pull requests. It names no pull request and no
@@ -23,7 +23,7 @@
 -- predicate. The table's owner bypasses row security, which is not forced, so the migrations, the
 -- system pool and the release before this one, which run as the owner, read and write every row as
 -- before, and every other role (the read login) passes the first arm. A policy names no role, so it
--- is made before dispatch_app exists (20261208180235_dispatch_app_role, the last migration of this
+-- is made before dispatch_app exists (20261209203104_dispatch_app_role, the last migration of this
 -- release, makes it). store.RowSecurityClasses names the table's class and reason, and
 -- store.TestEveryTableIsClassedForRowSecurity holds it to the catalog.
 --

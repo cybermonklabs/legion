@@ -72,7 +72,7 @@ go_test(
         "//packages/contracts:fixtures/daemon-api/state-narrowed-repositories.json",  # keep
     ],
     embed = [":legion"],
-    # forced-order.sh compiles this package's tests through //packages/envoy/scripts:forced_order_go_srcs.
+    # forced-order.sh compiles this package's tests through //packages/envoy/scripts:forced_order_linked_go_srcs.
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/internal/bus",

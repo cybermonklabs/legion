@@ -163,7 +163,7 @@ func (f *roleForwarder) publish(sessionID string) {
 			continue
 		}
 		subject := answer.form(contracts.LegacyAgentSubject(forward.sessionID))
-		wait, err := f.cfg.forwardRole(subject, forward.forwarded(), forward.msgID(subject), listenerLaneForwardTimeout)
+		wait, err := f.cfg.forwardRole(subject, forward.forwarded(), forward.msgID(subject), listenerLaneForwardTimeout, bus.Keep{})
 		if err != nil {
 			f.finish(forward, err)
 			continue
@@ -267,6 +267,7 @@ func (f *roleForwarder) wait(ctx context.Context) bool {
 // consumer, with acknowledgement and redelivery (roleForwardCopyDelivery). msgID is the forward's
 // Nats-Msg-Id when it is not empty, which is what keeps the stream to one copy per message and
 // holder however many attempts a send makes (roleForward.msgID).
+// A positive keep time writes the frame's keep headers, which a takeover copies.
 //
 // Each forward's window, timeout from the call, is armed on clk, and the publish, its
 // confirmation and the read of the stream's acknowledgement all end with it: the real clock in
@@ -281,10 +282,10 @@ func (f *roleForwarder) wait(ctx context.Context) bool {
 // is waited on the real clock (clock.Real), whatever clk is: it delays a send and decides nothing,
 // and a forward whose window a test holds on a fake clock is still sent again between the stream's
 // refusals until the test ends it.
-func startRoleForward(client *bus.Client, clk clock.Timeouts) func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (contracts.StoredAck, error), error) {
-	return func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (contracts.StoredAck, error), error) {
+func startRoleForward(client *bus.Client, clk clock.Timeouts) roleForwardStart {
+	return func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (contracts.StoredAck, error), error) {
 		ctx, cancel := clock.WithShownTimeout(clk, context.Background(), timeout)
-		forward, err := client.StartRequestStoredWithin(ctx, subject, item, msgID)
+		forward, err := client.StartRequestStoredWithin(ctx, subject, item, msgID, keep)
 		if err != nil {
 			cancel()
 			return nil, err
@@ -294,7 +295,7 @@ func startRoleForward(client *bus.Client, clk clock.Timeouts) func(subject strin
 			return publishPastInProcess(ctx, clock.Real(), func() (contracts.StoredAck, error) {
 				if forward == nil {
 					var err error
-					if forward, err = client.StartRequestStoredWithin(ctx, subject, item, msgID); err != nil {
+					if forward, err = client.StartRequestStoredWithin(ctx, subject, item, msgID, keep); err != nil {
 						return contracts.StoredAck{}, err
 					}
 				}
@@ -307,6 +308,9 @@ func startRoleForward(client *bus.Client, clk clock.Timeouts) func(subject strin
 		}, nil
 	}
 }
+
+// roleForwardStart publishes a frame and returns its acknowledgement wait.
+type roleForwardStart func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (contracts.StoredAck, error), error)
 
 // roleLane is the listener's role lane at shutdown: its own client (bus.ConnectRoleLane), the
 // forwards its handler hands over, and stopWatch, which ends watchRoleLaneSlowConsumers. An edge

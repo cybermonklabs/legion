@@ -1,4 +1,4 @@
--- 20261128165716_row_security_document_blocks.up.sql — row security on document_blocks (class D of plan D4, INFRA-6168).
+-- 20261128165716_row_security_document_blocks.up.sql — row security on document_blocks (class D, store.RowSecurityThroughDocument).
 --
 -- Class D: every row of a document goes through the document it names (dispatch_artifact_visible).
 --

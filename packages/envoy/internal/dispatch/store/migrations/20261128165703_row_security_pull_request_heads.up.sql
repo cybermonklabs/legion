@@ -1,4 +1,4 @@
--- 20261128165703_row_security_pull_request_heads.up.sql — row security on pull_request_heads (class I of plan D4, INFRA-6168).
+-- 20261128165703_row_security_pull_request_heads.up.sql — row security on pull_request_heads (class I, store.RowSecurityIssue).
 --
 -- Class I: a pull request head goes through its issue, else the repository rule
 -- (dispatch_repo_visible), the two by dispatch_issue_or_repo_visible.

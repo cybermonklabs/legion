@@ -58,8 +58,9 @@ const (
 
 // apiOwnWork is the reviewed list of every site TestTheAPIsSystemCallsAreTheListedOnes finds in the
 // api package's non-test files, keyed "<file> <enclosing function> <kind>#<ordinal>": the kind is
-// System (a reference to the system store, s.deps.System or NewDeps' input.System), go, a call of
-// goReadWorker, ForConcurrentWorker, ForConcurrentRead, readContext or store.WithSystemWork,
+// System (a reference to the system store, s.deps.System or NewDeps' input.System), go, Go
+// (a WaitGroup or errgroup start), a call of goReadWorker, ForConcurrentWorker,
+// ForConcurrentRead, readContext or store.WithSystemWork,
 // lifetime (a context taken from a lifetime field), context.Background or context.WithoutCancel;
 // the ordinal counts the sites of that kind in that function in source order. The walker, not
 // this list, is the authority: a site it finds that the list does not hold fails, and so does an
@@ -81,7 +82,9 @@ var apiOwnWork = map[string]apiWorkSite{
 	"access_answer.go server.accessAnswerQuery System#1": {apiSystemWork, "the access answer's refusal while the system store is absent; it reads no row"},
 	"access_answer.go server.accessAnswerQuery System#2": {apiSystemWork, "the same refusal while the system store's pool is absent"},
 	"access_answer.go server.accessAnswerQuery System#3": {apiSystemWork, "the access answer of a verified service account (DISPATCH_ACCESS_ACCOUNTS), read on the system store for the person it names, not for its caller"},
-	// The block schema route's read (plan rd-merge condition 8, dispatch://INFRA-6168/comment/f3615f5b-160d-4268-a89e-b7e55a75e619).
+	// The handler error log's record (handler_errors.go).
+	"handler_errors.go logHandlerError context.Background#1": {apiSystemWork, "the context of the log record logHandlerError writes for a handler's refusal (slog.Log); no statement runs on it, and it reads no row"},
+	// The block schema route's read.
 	"schema.go server.getBlockSchema System#1":                        {apiSystemWork, "the block schema route's choice of the system store, while the server has one; it reads no row"},
 	"schema.go server.getBlockSchema System#2":                        {apiSystemWork, "the same choice, while the system store has a pool; it reads no row"},
 	"schema.go server.getBlockSchema System#3":                        {apiSystemWork, "the block schema's store types, lens kinds and catalogue, read on the system store: R5 requires that, with every project public, a caller with no credential reads them as main answers them; these nodes belong to no project (migrations write the supertag and attribute nodes, and graphstore.AddLensKind writes its lens kind and constraint with no project and is the only Go writer of a constrained_by tuple out of a lens kind), so no project's content reaches them; and the catalogue reads only nodes of no project (refs.LensCatalogue)"},
@@ -121,7 +124,7 @@ var apiOwnWork = map[string]apiWorkSite{
 	"agent_interrupts.go server.waitForAgentStop lifetime#3":                        {apiSystemWork, whyLifetimeEnded},
 	"agents.go server.agentRows lifetime#1":                                         {apiSystemWork, whyLifetimeEnded},
 	"artifact_removal.go server.removeArtifact context.WithoutCancel#1":             {apiRequestWork, "the document service's eviction of the removed document's room, on " + whyRequestCopy},
-	"ask_rewrite.go server.postContext lifetime#1":                                  {apiSystemWork, "the Rewrite run and its writing-check record, and a definition's side-question send-failure record, on the server's lifetime, which register marks as system work; postContext adds transaction tracking without request values"},
+	"ask_rewrite.go server.postContext lifetime#1":                                  {apiSystemWork, "the Rewrite run, its writing-check record, and both successful and failed definition side-question finalizers, on the server's lifetime, which register marks as system work; postContext adds transaction tracking without request values"},
 	"ask_rewrite.go server.postContext context.Background#1":                        {apiSystemWork, "the same server-owned work's unmarked fallback for a directly constructed server with no lifetime; unreachable on a registered server because register rejects nil lifetimes; WithTransactionTracking adds no system-work mark"},
 	"broadcasts.go server.deliverBroadcast ForConcurrentRead#1":                     {apiRequestWork, "each delivery worker's mark, over the context the broadcast's send runs on: the request's copy (createBroadcast, replayBroadcast)"},
 	"broadcasts.go server.deliverBroadcast ForConcurrentWorker#1":                   {apiRequestWork, "the delivery's own hold mark, over the request's copy it runs on"},
@@ -153,6 +156,12 @@ var apiOwnWork = map[string]apiWorkSite{
 	"delivery_live_hub_intake.go deliveryHub.seedEvents readContext#2":              {apiSystemWork, whyHubLoop},
 	"delivery_sweep.go server.resumeOwedDeliveries ForConcurrentRead#1":             {apiSystemWork, "the maintenance sweep's resumed sends, on the sweep's context, which cmd/dispatch marks as system work"},
 	"delivery_sweep.go server.resumeOwedDeliveries context.WithoutCancel#1":         {apiSystemWork, "the maintenance sweep's resumed sends, on the sweep's context, which cmd/dispatch marks as system work"},
+	"delivery_sweep.go server.resumeOwedDeliveries Go#1":                            {apiSystemWork, "the maintenance sweep's WaitGroup workers, on the detached system-work context; each takes its own ForConcurrentRead mark before resuming a message, mention or definition side question"},
+	"broadcasts.go server.resolveBroadcastSessions Go#1":                            {apiRequestWork, "the errgroup's listener reads on a bounded copy of the broadcast request's context; no database connection is taken"},
+	"comment_create.go server.resolveCommentDeliveries Go#1":                        {apiRequestWork, "the WaitGroup's mention lookups on the request's context; they call only the listener and take no database connection"},
+	"comment_create.go server.resolveCommentDeliveries Go#2":                        {apiRequestWork, "the WaitGroup's route lookup on the same request context; it calls only the listener and takes no database connection"},
+	"results_ci.go server.readCIHeads Go#1":                                         {apiRequestWork, "the errgroup's GitHub check-run reads on the results request's bounded context"},
+	"suggestions.go server.decisionBlockChecks Go#1":                                {apiRequestWork, "each WaitGroup worker's related-item check on its own ForConcurrentRead mark over the request's bounded context and viewer"},
 	"display_trees.go buildDisplayTrees go#1":                                       {apiRequestWork, whyRequestWorker},
 	"duplicates.go server.readDuplicateCandidates context.WithoutCancel#1":          {apiRequestWork, whyRollbackCopy},
 	"event_stream_relay.go eventStreamRelay.startLocked go#1":                       {apiSystemWork, whyRelayLoop},
@@ -255,7 +264,7 @@ func (site apiSite) key() string {
 // TestTheAPIsSystemCallsAreTheListedOnes (plan D3, R3): a go/ast walk of the api package's
 // non-test files, as go/build's default context selects them, lists every reference to the
 // system store (s.deps.System, and NewDeps' input.System), every goroutine start (a go statement,
-// goReadWorker, store.ForConcurrentWorker, store.ForConcurrentRead), every readContext(), every
+// a WaitGroup or errgroup Go, goReadWorker, store.ForConcurrentWorker, store.ForConcurrentRead), every readContext(), every
 // system-work mark (store.WithSystemWork) and every context taken from a lifetime field,
 // context.Background() or context.WithoutCancel. Each must be in apiOwnWork with its class; an
 // unlisted site fails, and so does a listed one the walk does not find. Each site classed as a
@@ -331,6 +340,8 @@ func apiWorkSites(t *testing.T, dir string) ([]apiSite, map[string]bool) {
 						break
 					}
 					switch fun.Sel.Name {
+					case "Go":
+						add("Go", node)
 					case "goReadWorker", "ForConcurrentWorker", "ForConcurrentRead", "readContext":
 						add(fun.Sel.Name, node)
 					case "Background", "WithoutCancel":

@@ -1,4 +1,4 @@
--- 20261128165712_row_security_doc_snapshots.up.sql — row security on doc_snapshots (class D of plan D4, INFRA-6168).
+-- 20261128165712_row_security_doc_snapshots.up.sql — row security on doc_snapshots (class D, store.RowSecurityThroughDocument).
 --
 -- Class D: every row of a document goes through the document it names (dispatch_artifact_visible).
 --

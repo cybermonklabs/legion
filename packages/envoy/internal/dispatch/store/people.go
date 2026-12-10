@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 
@@ -79,19 +80,44 @@ func (s *PgPeopleStore) retirePlainBeforeSignIn(ctx context.Context, email strin
 	return nil
 }
 
+// MaxPersonNameRunes is the most Unicode code points a stored person name keeps.
+const MaxPersonNameRunes = 256
+
+// safePersonName is the name a sign-in stores, which every token reads from the directory. It
+// drops control characters (Cc) and invisible format characters (Cf, which include the bidi
+// controls and the tag characters that can carry hidden text), keeping the zero-width
+// non-joiner and joiner that names and emoji use, and then keeps at most MaxPersonNameRunes
+// code points.
+func safePersonName(name string) string {
+	name = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || (unicode.Is(unicode.Cf, r) && r != '\u200c' && r != '\u200d') {
+			return -1
+		}
+		return r
+	}, name)
+	count := 0
+	for i := range name {
+		if count == MaxPersonNameRunes {
+			return name[:i]
+		}
+		count++
+	}
+	return name
+}
+
 // SignIn records a sign-in through a Cognito sign-in pool, replacing any membership email held
 // before (auth.PeopleStore.SignIn), confirmed at the database's now(); the stored subject is
 // neither read nor written. A refresh token the row holds in plain text is retired first
 // (retirePlainBeforeSignIn), so the replacement never forgets one the pool still accepts.
-func (s *PgPeopleStore) SignIn(ctx context.Context, email, refreshToken string) error {
+func (s *PgPeopleStore) SignIn(ctx context.Context, email, refreshToken, name string) error {
 	if err := s.retirePlainBeforeSignIn(ctx, email); err != nil {
 		return err
 	}
 	if _, err := s.pool.Exec(ctx, `
-		insert into people (email, refresh_token, confirmed_at) values ($1, $2, now())
+		insert into people (email, refresh_token, confirmed_at, name) values ($1, $2, now(), nullif($3, ''))
 		on conflict (email) do update
-		set signed_in_at = now(), refresh_token = excluded.refresh_token, confirmed_at = excluded.confirmed_at
-	`, email, s.seal.seal(email, refreshToken)); err != nil {
+		set signed_in_at = now(), refresh_token = excluded.refresh_token, confirmed_at = excluded.confirmed_at, name = coalesce(excluded.name, people.name)
+	`, email, s.seal.seal(email, refreshToken), safePersonName(name)); err != nil {
 		return fmt.Errorf("record sign-in of %q: %w", email, err)
 	}
 	return nil
@@ -107,7 +133,7 @@ func (s *PgPeopleStore) SignIn(ctx context.Context, email, refreshToken string) 
 // (revokeSessionsSQL) before it records subject with the refresh token. This covers an address
 // Google reassigned and a row that recorded no Google account. A revoke that fails rolls the sign-in back,
 // leaving the old subject for the next sign-in to revoke again. One that commits is logged at WARN.
-func (s *PgPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken string) error {
+func (s *PgPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken, name string) error {
 	if err := s.retirePlainBeforeSignIn(ctx, email); err != nil {
 		return err
 	}
@@ -133,9 +159,10 @@ func (s *PgPeopleStore) SignInSubject(ctx context.Context, email, subject, refre
 	}
 	if _, err := tx.Exec(ctx, `
 		update people
-		set signed_in_at = now(), refresh_token = $2, confirmed_at = now(), sub = $3
+		set signed_in_at = now(), refresh_token = $2, confirmed_at = now(), sub = $3,
+		    name = case when $5 then coalesce(nullif($4, ''), name) else nullif($4, '') end
 		where email = $1
-	`, email, s.seal.seal(email, refreshToken), subject); err != nil {
+	`, email, s.seal.seal(email, refreshToken), subject, safePersonName(name), stored == subject); err != nil {
 		return fmt.Errorf("record sign-in of %q: %w", email, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

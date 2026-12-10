@@ -1,4 +1,4 @@
--- 20261201042847_row_security_pull_request_texts.up.sql — row security on pull_request_texts (class R-repo of plan D4, INFRA-6168).
+-- 20261201042847_row_security_pull_request_texts.up.sql — row security on pull_request_texts (class R-repo, store.RowSecurityRepositories).
 --
 -- Class R-repo: pull_request_texts (20261130131125) holds the title, body and commit messages of
 -- one pull request, a child of its pull_request_heads row by its foreign key: the rule of that pull
@@ -16,7 +16,7 @@
 -- before, and every other role (the read login) passes the first arm. No other statement of this
 -- release reads or writes it under the request role: the boot's repository-rename pass writes it on
 -- the system pool, as the owner. A policy names no role, so it is made before dispatch_app exists
--- (20261208180235_dispatch_app_role, the last migration of this release, makes it).
+-- (20261209203104_dispatch_app_role, the last migration of this release, makes it).
 -- store.RowSecurityClasses names the table's class and reason, and
 -- store.TestEveryTableIsClassedForRowSecurity holds it to the catalog.
 --

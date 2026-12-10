@@ -1,4 +1,4 @@
--- 20261207104631_graph_edge_links_store_class_under_row_security.up.sql — graph_edge_links with main's store class in this release's leakproof form (INFRA-6168).
+-- 20261207104631_graph_edge_links_store_class_under_row_security.up.sql — graph_edge_links with main's store class in this release's leakproof form.
 --
 -- A database runs each version once, in version order. main's 20261126050002 and 20261126050007
 -- gave graph_edges' tuple arm the class `store` (the relations the store holds with no projection
@@ -34,7 +34,7 @@
 -- read's lock. Nothing here reads, refuses or rewrites a row, and the census answers 0. Rollback is
 -- an image rollback: the release before this one does not read graph_edge_links.
 --
--- It names no role, so it comes before 20261208180235_dispatch_app_role.
+-- It names no role, so it comes before 20261209203104_dispatch_app_role.
 
 create or replace view graph_edge_links (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq)
 with (security_invoker = on) as

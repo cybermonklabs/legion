@@ -1,4 +1,4 @@
--- 20261128165727_row_security_user_document_reads.up.sql — row security on user_document_reads (class D of plan D4, INFRA-6168).
+-- 20261128165727_row_security_user_document_reads.up.sql — row security on user_document_reads (class D, store.RowSecurityThroughDocument).
 --
 -- Class D: every row of a document goes through the document it names (dispatch_artifact_visible).
 --

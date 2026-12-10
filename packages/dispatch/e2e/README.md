@@ -59,7 +59,8 @@ The Members test starts a separate stack and sets `DISPATCH_E2E_ADMINS` on that 
 
 `DATABASE_URL` is a one-stack run's input unless it names a Postgres of its own
 (stacks, below), and must name an isolated
-loopback database: `e2e/seed.ts` empties it before every row and never selects a shared
+loopback database: `e2e/seed.ts` empties it before every row by default (the paragraph of the
+reset, below, names the one file that empties it once for its rows) and never selects a shared
 default, and the dev sign-in flag refuses a non-loopback host. psql runs without
 `PGHOSTADDR` (`e2e/psql.ts`), which would otherwise send it somewhere the server
 never checked. The harness ports `DISPATCH_E2E_PORT`, `FAKE_ENVOY_PORT`,
@@ -113,6 +114,12 @@ scenario's rows from; the rows it writes back; and the tables it keeps, each wit
 beside its name (`kept`). A migration that adds a table puts it in one of them: the row of
 `e2e/reset.e2e.ts` reads the schema the server migrated and fails naming each table in none, an
 empty table included.
+
+The reset runs before every row by default, as the automatic fixture `freshDatabase`
+(`e2e/test.ts`). One file runs it once instead: `e2e/conversation-large.e2e.ts`, whose three
+rows read one issue whose seed takes about a minute. Its rows are one serial group that
+overrides `freshDatabase` with no reset, and the group's `beforeAll` resets the database once
+and then seeds, before the first row; each row opens a browser context of its own.
 
 Run the local harness with its isolated database available:
 
@@ -199,7 +206,7 @@ default is 1. `e2e/global-setup.ts` starts one stack
 per worker before the first row. A stack is a whole harness of its own — a
 Dispatch server, the three fakes, the plain-HTTP proxy, a file-store bucket and
 ports the OS chose — and a Postgres of its own, because `e2e/seed.ts` empties
-its stack's database before every row. A worker finds its stack by
+its stack's database before every row by default. A worker finds its stack by
 `TEST_PARALLEL_INDEX`, which Playwright gives it and a restarted worker keeps;
 `e2e/harness-ports.ts` resolves it against the `DISPATCH_E2E_STACKS` manifest
 the hook wrote, for the ports and for psql's database alike.
@@ -207,10 +214,10 @@ the hook wrote, for the ports and for psql's database alike.
 A stack's Postgres comes from one of two variables, and a run of more than one
 stack that sets neither is refused. On a machine with Docker and no Postgres
 binaries, `DISPATCH_E2E_PG_IMAGE` is a `docker run` of the image digest you
-name; CI's visual, multiprocess and embedder jobs and the two-build job's
-browser half use it too, since they run on the runner. On a machine with a
-Postgres installation and no Docker, such as an issue pod or CI's shard and
-alone jobs, which run in a container carrying PostgreSQL 18 with `vector`,
+name. CI's visual, multiprocess, embedder and ask-card jobs and the two-build
+job's browser half also use it because they run on the runner. On a machine
+with a Postgres installation and no Docker, such as an issue pod or CI's shard
+and alone jobs, which run in a container carrying PostgreSQL 18 with `vector`,
 `DISPATCH_E2E_PG_BIN` is a directory holding `initdb` and `pg_ctl`.
 Each stack's data lives in its own `worker-<i>` directory under the run's own
 temporary directory and goes with the run. Either way the server runs with
@@ -396,24 +403,17 @@ DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password
 It needs `DISPATCH_E2E_PROCESSES=2`, which `e2e:multiprocess:run` sets and `e2e:multiprocess`
 reaches through it; any value other than `oidc` or unset is refused.
 
-`e2e/tools/forced-bounded-diagnostic.sh` forces the timeout diagnostics of two bounded rows: the generic bounded child and the public leg's T5 relay hold.
-Each row then names its own forced timeout, so its result does not rely on machine load.
-Run it from the repository root: `bash packages/dispatch/e2e/tools/forced-bounded-diagnostic.sh`.
-At the head, it runs the checked-in tests of the two diagnostics, in `e2e/__tests__/bounded-subprocess.test.ts` and `e2e/__tests__/outside-agent-public.test.ts`, with `bun run test:harness`.
-At the merge base, set `BASE_DIR` to the directory you run it from, and set `FORCED_HEAD_DIR` to the root of a checkout of the head.
-Before it runs the tests, the script copies three files from the head into the base: the two test files and `e2e/__tests__/outside-agent-fixture.ts`.
-The public test imports that fixture.
-The script copies no `e2e/__tests__/bounded-subprocess.ts`.
-The fixture runs no leg and imports no `bounded-subprocess.ts`.
-So both tests run their children through the base's own `bounded-subprocess.ts`, unchanged.
-It exits 0 when both tests pass with their forced timeout fired, 1 when both fail with it fired, and 2 otherwise.
-
 ## Projects
 
 `e2e/playwright.config.ts` declares the projects. `chromium` runs every spec except the two plain-HTTP specs,
 the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the one `chromium-bus`
 takes (below) and the stubbed layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer"), which the
 last two projects of the list run.
+
+`e2e/conversation-refresh-retention.e2e.ts` holds comment responses to check that older ask and handoff controls keep their original elements and local state when a refresh adds another page.
+It also moves a thread above an already-read cursor and checks its original Reply field through the complete walk that omits it and the owed refetch.
+The two rows in `e2e/conversation-page-boundary.e2e.ts` cover an arriving root during the first read and an open Reply displaced to the next page.
+
 `iphone` runs, from those same specs, only the tests tagged `@phone` (written at the end of the
 test's or its `test.describe`'s title). A phone width is one under 768 px. A test takes the tag
 only where the phone can change what it asserts: its layout, touch (`e2e/touch.ts`), a surface
@@ -480,6 +480,9 @@ thread under 150 ms, the first load inside both of those bounds of up to twenty 
 subscription budget and times a sleeping conversation's wake.
 `e2e/inbox-dismissed-timing.e2e.ts` measures the median time to the first drawn row with 5,000 dismissed
 threads: at most 1.25 times the median with 250, from eleven loads of each.
+`chromium-alone` also runs `e2e/conversation-large.e2e.ts`, which holds the Conversation of an
+issue larger than the largest in production to every card drawn within 10 s of the press, with no
+long task over 500 ms, at 1440 px and at 390 px, and to a failed comments read that the tab says.
 `firefox-alone` and `webkit-alone` run `e2e/heavy-bodies.e2e.ts` in the other two engines.
 Each sets `default: false`, so a run that names no project runs none of their rows. Each caps
 its own workers at one.

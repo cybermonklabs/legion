@@ -44,7 +44,7 @@ var issueDepthCapSQL = strconv.Itoa(IssueDepthCap)
 // answer list them. It leaves out an ancestor that the caller does not see, and each ancestor
 // above it, which the plan reaches only through it: it does not move those ancestors and names
 // them nowhere, and the parent status rule still judges the hidden one.
-func IssueAncestors(ctx context.Context, q Queryer, key string) ([]string, error) {
+func IssueAncestors(ctx context.Context, q store.Queryer, key string) ([]string, error) {
 	ancestors := []string{}
 	if key == "" {
 		return ancestors, nil
@@ -79,7 +79,7 @@ func IssueAncestors(ctx context.Context, q Queryer, key string) ([]string, error
 //
 // It answers for who: an issue who may not see is not in the answer, and the walk does not pass
 // below it, so neither it nor the issues it holds are reached through it (VisibleKind).
-func IssueDescendants(ctx context.Context, q Queryer, who model.Actor, key string) ([]string, error) {
+func IssueDescendants(ctx context.Context, q store.Queryer, who model.Actor, key string) ([]string, error) {
 	descendants := []string{}
 	if key == "" {
 		return descendants, nil
@@ -136,7 +136,7 @@ type IssueDescendant struct {
 // CTE's size, so such a join hashes the whole table (api's issueChildrenStatement says what it
 // cost there). The two columns follow from the key, so `union` removes the rows it removes
 // without them.
-func IssueDescendantRows(ctx context.Context, q Queryer, key string) ([]IssueDescendant, error) {
+func IssueDescendantRows(ctx context.Context, q store.Queryer, key string) ([]IssueDescendant, error) {
 	return readIssueDescendantRows(ctx, q, key, issueDescendantRowsStatement, "")
 }
 
@@ -165,7 +165,7 @@ func IssueDescendantRows(ctx context.Context, q Queryer, key string) ([]IssueDes
 // one from the issue's events, as it was before the write. It names none of them to the writer:
 // the write appends the event of an issue its writer does not see as the owner and neither answers
 // nor publishes it (api's queueInheritedPriorityEvents).
-func IssueInheritingDescendantRows(ctx context.Context, q Queryer, key string) ([]IssueDescendant, error) {
+func IssueInheritingDescendantRows(ctx context.Context, q store.Queryer, key string) ([]IssueDescendant, error) {
 	return readIssueDescendantRows(ctx, q, key, issueInheritingDescendantRowsStatement, " that take its priority")
 }
 
@@ -246,7 +246,7 @@ var (
 // IssueInheritingDescendantRows, from the issue key through q as the owner (store.AsOwnerIn), and
 // answers its rows; the empty key answers [] and reads nothing. A failure names the descendants of
 // key, followed by what, which says which of them the walk keeps ("" for every one).
-func readIssueDescendantRows(ctx context.Context, q Queryer, key, statement, what string) ([]IssueDescendant, error) {
+func readIssueDescendantRows(ctx context.Context, q store.Queryer, key, statement, what string) ([]IssueDescendant, error) {
 	if key == "" {
 		return []IssueDescendant{}, nil
 	}
@@ -492,7 +492,7 @@ var issueRepositoryQuery = `
 // exactly what the issue page shows; a chain the walk could not finish is an error rather than
 // the project's default, which would be a wrong answer. The results route makes this read for
 // the issue of a check.
-func IssueRepository(ctx context.Context, q Queryer, key string) (*string, error) {
+func IssueRepository(ctx context.Context, q store.Queryer, key string) (*string, error) {
 	if key == "" {
 		return nil, nil
 	}

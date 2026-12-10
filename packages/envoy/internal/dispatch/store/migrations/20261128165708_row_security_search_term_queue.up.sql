@@ -1,4 +1,4 @@
--- 20261128165708_row_security_search_term_queue.up.sql — row security on search_term_queue (class O of plan D4, INFRA-6168).
+-- 20261128165708_row_security_search_term_queue.up.sql — row security on search_term_queue (class O, store.RowSecurityIssueOrDocument).
 --
 -- Class O: a queue row goes through the issue it names, else through the document it names; a
 -- queue row of a message on no issue, which names neither, through the message.

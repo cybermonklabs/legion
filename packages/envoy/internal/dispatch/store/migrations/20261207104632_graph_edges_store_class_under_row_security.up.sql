@@ -1,4 +1,4 @@
--- 20261207104632_graph_edges_store_class_under_row_security.up.sql — graph_edges with main's store class and lens_block arm in this release's leakproof form, and dispatch_node_visible over main's reasoning kinds (INFRA-6168).
+-- 20261207104632_graph_edges_store_class_under_row_security.up.sql — graph_edges with main's store class and lens_block arm in this release's leakproof form, and dispatch_node_visible over main's reasoning kinds.
 --
 -- A database runs each version once, in version order. main's 20261126050002 and 20261126050007
 -- gave graph_edges' tuple arm the class `store` (the relations the store holds with no projection
@@ -59,7 +59,7 @@
 -- rollback: the release before this one reads graph_edges as its owner, which answers what
 -- 20261126050007 answered, and calls neither graph_edge_links nor dispatch_node_visible.
 --
--- It names no role, so it comes before 20261208180235_dispatch_app_role.
+-- It names no role, so it comes before 20261209203104_dispatch_app_role.
 
 create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq)
 with (security_invoker = on) as

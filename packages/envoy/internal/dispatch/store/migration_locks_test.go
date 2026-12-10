@@ -265,7 +265,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261202191856_projects_private_since": {
 			"projects": {"AccessExclusiveLock", "RowExclusiveLock", "ShareRowExclusiveLock"},
 		},
-		"20261202234015_limited_member_own_writes": {"projects": {"AccessExclusiveLock"}},
+		"20261202192055_check_results_role_grammar": {"check_results": {"AccessExclusiveLock"}},
+		"20261202234015_limited_member_own_writes":  {"projects": {"AccessExclusiveLock"}},
+		"20261204094500_people_name":                {"people": {"AccessExclusiveLock"}},
 		// main's 20261203165018_question_map_revisions, which creates the four revision tables, is
 		// one of this change's migrations (its digest differs from testdata/older_migrations.txt's),
 		// so none of the four existed before this change's migrations, and the check of those
@@ -304,18 +306,23 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261207104632_graph_edges_store_class_under_row_security": {
 			"graph_edges": {"AccessExclusiveLock"},
 		},
+		// definitions is created by a pending migration, so its owed-column migration names no
+		// relation of existingRelations. The all-table inventory still counts its ALTER's
+		// AccessExclusiveLock and its index build's ShareLock on that newly committed table.
+		"20261208152428_definition_question_owed": {},
 		// Their creation migrations (20261119050006, 20261119050003 and 20261207134734)
 		// are absent from older_migrations.txt, so these four tables are absent from
 		// existingRelations. Each exists in relationsBefore its policy migration runs; the
 		// inventory below therefore counts its one AccessExclusiveLock mode on that table.
 		// ENABLE RLS and CREATE POLICY acquire that same mode on the same relation, not two
 		// distinct relation/mode pairs. No policy migration creates its table.
-		"20261208164629_row_security_ask_rewrites":    {},
-		"20261208164630_row_security_definitions":     {},
-		"20261208164631_row_security_word_questions":  {},
-		"20261208164632_row_security_event_write_ids": {},
-		"20261208164633_message_source_project":       {"messages": {"AccessExclusiveLock"}},
-		"20261208173638_message_source_rules":         {},
+		"20261208164629_row_security_ask_rewrites":        {},
+		"20261208164630_row_security_definitions":         {},
+		"20261208164631_row_security_word_questions":      {},
+		"20261208164632_row_security_event_write_ids":     {},
+		"20261208164633_message_source_project":           {"messages": {"AccessExclusiveLock"}},
+		"20261208173638_message_source_rules":             {},
+		"20261209083726_primary_version_issue_lock_order": {},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

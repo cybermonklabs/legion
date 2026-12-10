@@ -14,8 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestTheBlockSchemaRouteAnswersEveryCallerTheCatalogueOfNoProject is the block schema route's
-// row of plan rd-merge condition 8 (R5, dispatch://INFRA-6168/comment/f3615f5b-160d-4268-a89e-b7e55a75e619):
+// TestTheBlockSchemaRouteAnswersEveryCallerTheCatalogueOfNoProject holds the block schema route:
 // GET /api/v1/schema/blocks reads the store's types and the lens catalogue on the system store,
 // and the catalogue reads only nodes of no project (refs.LensCatalogue).
 //

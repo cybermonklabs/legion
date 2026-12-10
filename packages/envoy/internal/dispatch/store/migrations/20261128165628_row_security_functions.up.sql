@@ -1,4 +1,4 @@
--- 20261128165628_row_security_functions.up.sql — the readers of the viewer settings, the owner-run project and repository rules, and the owner-run rule and trigger functions (INFRA-6168).
+-- 20261128165628_row_security_functions.up.sql — the readers of the viewer settings, the owner-run project and repository rules, and the owner-run rule and trigger functions.
 --
 -- Row security (the migrations after this one) decides each row a request reads or writes by the
 -- viewer the request pool's settings statement sends at the start of every viewer transaction:

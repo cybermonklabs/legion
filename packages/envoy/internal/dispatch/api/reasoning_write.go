@@ -37,7 +37,7 @@ type reasoningNode struct {
 	kind, id             string
 	visibility           string
 	parentKind, parentID string
-	attributes           map[string]any
+	attributes           graphstore.Attributes
 	tuples               []graphstore.Tuple
 }
 
@@ -237,7 +237,11 @@ func writeReasoningNodes(ctx context.Context, tx pgx.Tx, write reasoningWrite) (
 			ToKind: write.nodes[index].parentKind, ToID: write.nodes[index].parentID,
 			At: write.at, Who: node.MadeBy, SourceEvent: graphstore.NoEvent, Asserted: true,
 		})
-		tuples = append(tuples, graphstore.AttributeTuples(*node, slices.Sorted(maps.Keys(node.Attributes))...)...)
+		attributeTuples, err := graphstore.AttributeTuples(*node)
+		if err != nil {
+			return nil, err
+		}
+		tuples = append(tuples, attributeTuples...)
 		for _, stated := range write.nodes[index].tuples {
 			stated.Seq, stated.LegacySourceSeq = 0, nil
 			stated.At, stated.Who, stated.SourceEvent, stated.Asserted = write.at, node.MadeBy, graphstore.NoEvent, true
@@ -532,7 +536,7 @@ func writeNodeState(ctx context.Context, tx pgx.Tx, write nodeStateWrite) (graph
 	if _, err := lockIssueOwner(ctx, tx, write.issue); err != nil {
 		return graphstore.Node{}, "", err
 	}
-	node, held, err := graphstore.ReadNode(ctx, tx, write.target.end.kind, write.target.end.id)
+	node, held, err := graphstore.ReadAnyNode(ctx, tx, write.target.end.kind, write.target.end.id)
 	switch {
 	case err != nil:
 		return graphstore.Node{}, "", err

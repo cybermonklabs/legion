@@ -98,6 +98,7 @@ jobs:
       - name: Run the reached session message-wait script targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: sessions-script
           changes: ${{ inputs.ci-ok-changes }}
           unit: sessions-script

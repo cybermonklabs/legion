@@ -1,4 +1,4 @@
--- 20261128165749_row_security_events.up.sql — row security on events (class E of plan D4, INFRA-6168).
+-- 20261128165749_row_security_events.up.sql — row security on events (class E, store.RowSecurityEvents).
 --
 -- Class E: an event of a project passes by the project rule, one of an issue or a document where
 -- that issue or document passes its visibility rule. An event of no owner is one of three kinds

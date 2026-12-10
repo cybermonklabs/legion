@@ -2,9 +2,9 @@ package graphstore
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -970,21 +970,27 @@ func valueTupleOf(node Node, attribute, value string) Tuple {
 	}
 }
 
-// AttributeTuples is one value tuple of each of attributes that node's row carries, in the order
-// named, as the write that makes the node states it (valueTupleOf). A row is the projection of its
-// own tuples (Node), so every writer that carries an attribute on a node's row states its value as
-// a tuple of the node in the same write, which the history and the as-of reads answer: the going
-// POST's run (InteractionFacts), the catalogue's kinds (AddLensKind) and the reasoning nodes a
-// request writes (api's writeReasoningNodes). An attribute the row does not carry states nothing.
-// Every such attribute is a string attribute of its type, so its value is the text itself.
-func AttributeTuples(node Node, attributes ...string) []Tuple {
-	tuples := make([]Tuple, 0, len(attributes))
-	for _, attribute := range attributes {
-		if value, carried := node.Attributes[attribute]; carried {
-			tuples = append(tuples, valueTupleOf(node, attribute, fmt.Sprint(value)))
-		}
+// AttributeTuples is one value tuple of each attribute that node's row carries, in the attributes'
+// name order, as the write that makes the node states it (valueTupleOf). A row is the projection
+// of its own tuples (Node), so every writer that carries an attribute on a node's row states its
+// value as a tuple of the node in the same write, which the history and the as-of reads answer:
+// the going POST's run (InteractionFacts, which states its own in the order its type declares
+// them), the catalogue's kinds (AddLensKind) and the reasoning nodes a request writes (api's
+// writeReasoningNodes). What the row carries is the object its typed attributes encode to
+// (encodeAttributes), so an attribute its struct leaves out of that object states nothing, and
+// attributes that do not declare the node's supertag are refused. Every such attribute is a string
+// attribute of its type, and a value that is no string is refused (carriedValues), so its value is
+// the text itself.
+func AttributeTuples(node Node) ([]Tuple, error) {
+	carried, err := carriedValues(node.Supertag, node.Attributes)
+	if err != nil {
+		return nil, fmt.Errorf("state the attributes of node %s/%s: %w", node.Kind, node.ID, err)
 	}
-	return tuples
+	tuples := make([]Tuple, 0, len(carried))
+	for _, attribute := range slices.Sorted(maps.Keys(carried)) {
+		tuples = append(tuples, valueTupleOf(node, attribute, carried[attribute]))
+	}
+	return tuples, nil
 }
 
 // tupleArrays is the parameter list of the tupleArrayCount arrays a tuple append binds, numbered
@@ -995,15 +1001,6 @@ func tupleArrays(first int) string {
 
 // tupleArrayCount is how many arrays tupleArrays lists and tupleParams binds.
 const tupleArrayCount = 10
-
-// encodeAttributes writes an empty object for a node that carries no attribute, since the column
-// is `not null` and a nil map encodes as the JSON null, which is a value rather than no value.
-func encodeAttributes(attributes map[string]any) ([]byte, error) {
-	if attributes == nil {
-		return []byte("{}"), nil
-	}
-	return json.Marshal(attributes)
-}
 
 // tupleSelect is the select list of an unnest of tuples as tupleWriteColumns names them, each
 // cause column read through causeOf, so a tuple whose cause is the latest event is written with

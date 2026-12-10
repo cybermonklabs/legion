@@ -196,7 +196,7 @@ func (l *lookups) answeredSessions() map[string]struct{} {
 // and whether that verdict rested on a list of an expired listener record, and records what it
 // read, which settleSight then judges. readLookups runs it right after loadLookups, under the same
 // gate. A batch whose events name no project, or no session, reads nothing.
-func (l *lookups) loadSight(ctx context.Context, db access.Querier, want *wanted) error {
+func (l *lookups) loadSight(ctx context.Context, db store.Queryer, want *wanted) error {
 	sessions := l.answeredSessions()
 	maps.Copy(sessions, want.sessions)
 	read, err := access.ReadSessionSight(ctx, db, slices.Sorted(maps.Keys(sessions)), slices.Sorted(maps.Keys(want.projects)))

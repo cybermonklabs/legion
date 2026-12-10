@@ -1,4 +1,4 @@
--- 20261128165736_row_security_ask_blocks.up.sql — row security on ask_blocks (class K of plan D4, INFRA-6168).
+-- 20261128165736_row_security_ask_blocks.up.sql — row security on ask_blocks (class K, store.RowSecurityThroughAsk).
 --
 -- Class K: a row goes through the ask it names (dispatch_ask_visible).
 --

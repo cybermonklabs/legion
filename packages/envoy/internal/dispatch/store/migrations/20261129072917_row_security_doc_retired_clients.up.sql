@@ -1,4 +1,4 @@
--- 20261129072917_row_security_doc_retired_clients.up.sql — row security on doc_retired_clients (class D of plan D4, INFRA-6168).
+-- 20261129072917_row_security_doc_retired_clients.up.sql — row security on doc_retired_clients (class D, store.RowSecurityThroughDocument).
 --
 -- Class D: doc_retired_clients (20261128234500), the clients of a document's history that a
 -- rebuild replaced, through the document it names (artifact_id), via dispatch_artifact_visible,

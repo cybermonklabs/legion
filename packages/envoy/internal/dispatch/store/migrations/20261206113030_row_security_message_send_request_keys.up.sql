@@ -1,4 +1,4 @@
--- 20261206113030_row_security_message_send_request_keys.up.sql — row security on message_send_request_keys (class MC of plan D4, INFRA-6168).
+-- 20261206113030_row_security_message_send_request_keys.up.sql — row security on message_send_request_keys (class MC, store.RowSecurityThroughMessage).
 --
 -- Class MC: message_send_request_keys (20261204090404, or 20261206082611 on a database that ran
 -- that version's first text), the request key of a direct Send, one row for each message that has
@@ -36,7 +36,7 @@
 --
 -- It sorts after 20261206082611, which makes the table on a database that ran the first text of
 -- 20261204090404, and after main's newest migration, 20261206113015; it names no role, so it comes
--- before 20261208180235_dispatch_app_role.
+-- before 20261209203104_dispatch_app_role.
 
 alter table public.message_send_request_keys enable row level security;
 create policy viewer on public.message_send_request_keys for all to public

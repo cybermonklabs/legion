@@ -785,7 +785,7 @@ type edgesRead struct {
 // edgesStatement is query's in statement: the statement readEdgeRows sends, the first refs.Edges
 // sends, as somebody who proves no author reads it, for whom no node of the fixture is reserved,
 // under planViewer where q is a request store's.
-func edgesStatement(t *testing.T, q Queryer, query Query) recordedStatement {
+func edgesStatement(t *testing.T, q store.Queryer, query Query) recordedStatement {
 	t.Helper()
 	recorder := &statementRecorder{Queryer: q}
 	if _, err := readEdgeRows(planContext(), recorder, model.Actor{}, query); err != nil {
@@ -799,7 +799,7 @@ func edgesStatement(t *testing.T, q Queryer, query Query) recordedStatement {
 
 // edgeStatementRows runs an in statement and answers its rows, in the order it gave them, under
 // planViewer where q is a request store's.
-func edgeStatementRows(t *testing.T, q Queryer, statement recordedStatement) []edgeKey {
+func edgeStatementRows(t *testing.T, q store.Queryer, statement recordedStatement) []edgeKey {
 	t.Helper()
 	rows, err := q.Query(planContext(), statement.sql, statement.args...)
 	if err != nil {
@@ -829,7 +829,7 @@ func edgeStatementRows(t *testing.T, q Queryer, statement recordedStatement) []e
 
 // requireMainsRows holds read's statement to main's: main's rows list every key of read.listed
 // and none of read.hidden, and the head's rows are main's, in order.
-func requireMainsRows(t *testing.T, q Queryer, read edgesRead) {
+func requireMainsRows(t *testing.T, q store.Queryer, read edgesRead) {
 	t.Helper()
 	want := edgeStatementRows(t, q, recordedStatement{sql: read.main, args: read.mainArgs})
 	answered := map[edgeKey]bool{}
@@ -1145,7 +1145,7 @@ func requireCountedReads(t *testing.T, plan json.RawMessage, counts map[string]i
 // the in read must read of it. A document's current blocks are its document_blocks rows; an
 // item's are its blocks that hold a position. Each count must be above 0, since the fixture
 // writes a link of each table into each read node's blocks, and a count of 0 would judge nothing.
-func edgesTargetCounts(t *testing.T, q Queryer, query Query) map[string]int {
+func edgesTargetCounts(t *testing.T, q store.Queryer, query Query) map[string]int {
 	t.Helper()
 	blockKind, blocks := "block", `select d.node_id from document_blocks d join artifacts a on a.id = d.artifact_id where a.ref_key = $4`
 	if query.Kind != "artifact" {
@@ -1178,7 +1178,7 @@ func edgesTargetCounts(t *testing.T, q Queryer, query Query) map[string]int {
 // column or one of blockNodeKinds, with its FROM clause. parseGraphViewArms splits the view's text
 // at each top-level UNION ALL; the same split gives each arm's text, whose FROM clause runs from
 // its FROM line to its end.
-func graphViewBlockArms(t *testing.T, q Queryer) []string {
+func graphViewBlockArms(t *testing.T, q store.Queryer) []string {
 	t.Helper()
 	var definition string
 	if err := q.QueryRow(context.Background(), `select pg_get_viewdef('graph_edges'::regclass, true)`).Scan(&definition); err != nil {
@@ -1360,7 +1360,7 @@ func requireLookupRule(t *testing.T, lookup json.RawMessage) {
 // of dispatch_block_refs_by_source, read from pg_proc, bound to the target a block link of the
 // first document whose own mention of read's node a block of it hides stores (its to_kind and
 // to_id, as the edge's row carries them) and that document's uuid as an edge writes it.
-func edgesLookupOf(t *testing.T, q Queryer, read edgesRead) recordedStatement {
+func edgesLookupOf(t *testing.T, q store.Queryer, read edgesRead) recordedStatement {
 	t.Helper()
 	index := slices.IndexFunc(read.hidden, func(key edgeKey) bool { return key.otherKind == "artifact" })
 	if index < 0 {
@@ -1405,7 +1405,7 @@ func planScans(t *testing.T, plan json.RawMessage) string {
 // requireBlockRefsTargetIndex holds block_refs' indexes to the index case: block_refs_to_source is
 // the B-tree on (to_kind, to_id, ((artifact_id)::text)), and no other index of block_refs starts
 // with to_kind, so block_refs keeps one index of targets.
-func requireBlockRefsTargetIndex(t *testing.T, q Queryer) {
+func requireBlockRefsTargetIndex(t *testing.T, q store.Queryer) {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select indexname, indexdef from pg_indexes
@@ -1445,7 +1445,7 @@ func requireBlockRefsTargetIndex(t *testing.T, q Queryer) {
 // and comments and messages, whose replies_to_block names a block), how many links of it the
 // fixture holds into the blocks of subject, current or not, and how many into other blocks of the
 // same kind.
-func blockLinkCounts(t *testing.T, q Queryer, subject edgesSubject) map[string][2]int {
+func blockLinkCounts(t *testing.T, q store.Queryer, subject edgesSubject) map[string][2]int {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select link, count(*) filter (where to_id = any($2)), count(*) filter (where not to_id = any($2))

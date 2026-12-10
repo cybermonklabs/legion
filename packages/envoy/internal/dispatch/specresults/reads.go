@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The outcomes of a read of a run, as spec_check_run_reads keeps them: the read wrote the run's
@@ -26,6 +27,10 @@ const (
 	ReadRecorded = "recorded"
 	ReadRefused  = "refused"
 )
+
+// ReadOutcomes is every outcome a read of a run records. spec_check_run_reads_outcome_check admits
+// the same set, which store's TestEveryEnumerationCheckMatchesItsGoSet holds to this list.
+var ReadOutcomes = []string{ReadRecorded, ReadRefused}
 
 // ReadSession is the session of every result Dispatch writes from its own read of a CI-results
 // run (model.SpecCheckRecorder). A results token's session is ci-results:<repository>/<path>
@@ -83,7 +88,7 @@ func scanStoredRead(row pgx.Row) (StoredRead, error) {
 // that run and attempt. A reader asks it before it reads GitHub, so a run already read costs no
 // request; the write that follows (RecordRead, RefuseRead) is what decides, since another reader
 // can record the run in between.
-func ReadOf(ctx context.Context, q RowQueryer, key RunKey) (StoredRead, bool, error) {
+func ReadOf(ctx context.Context, q store.Queryer, key RunKey) (StoredRead, bool, error) {
 	read, err := scanStoredRead(q.QueryRow(ctx,
 		`select `+storedReadColumns+` from spec_check_run_reads where repository = $1 and run_id = $2 and attempt = $3`,
 		strings.ToLower(key.Repository), key.RunID, key.Attempt,
@@ -106,7 +111,7 @@ func ReadOf(ctx context.Context, q RowQueryer, key RunKey) (StoredRead, bool, er
 // that can name a project from data that viewer reads, unless the viewer reads every row
 // (api's readSpecCheckRunReadReasons). The index spec_check_run_reads_project_commit
 // (20261203134531) serves the read.
-func ReadsAt(ctx context.Context, q Queryer, project, commit string) ([]model.SpecCheckRunRead, error) {
+func ReadsAt(ctx context.Context, q store.Queryer, project, commit string) ([]model.SpecCheckRunRead, error) {
 	rows, err := q.Query(ctx,
 		`select `+storedReadColumns+`
 		from spec_check_run_reads where project_key = $1 and head_sha = $2
@@ -152,7 +157,7 @@ func ReadsAt(ctx context.Context, q Queryer, project, commit string) ([]model.Sp
 // attempt at once, under read committed, the second's insert waits on the first's uncommitted row
 // and inserts nothing once the first commits, or inserts its own if the first rolls back, so the
 // run's results are written once. An error leaves q's transaction to be rolled back.
-func RecordRead(ctx context.Context, q RowQueryer, read RunRead, rows []Row) (results []model.SpecCheckResult, alreadyRead bool, err error) {
+func RecordRead(ctx context.Context, q store.Queryer, read RunRead, rows []Row) (results []model.SpecCheckResult, alreadyRead bool, err error) {
 	for _, row := range rows {
 		run := row.Run
 		if run.ID != read.RunID || run.Attempt != read.Attempt || !strings.EqualFold(run.Repository, read.Repository) ||
@@ -184,7 +189,7 @@ func RecordRead(ctx context.Context, q RowQueryer, read RunRead, rows []Row) (re
 // codes are, and words, the reason, and no result: one row of spec_check_run_reads, inserted
 // through q as RecordRead inserts it, so alreadyRead is true, and nothing is written, where a
 // read of the run and attempt is recorded already.
-func RefuseRead(ctx context.Context, q RowQueryer, read RunRead, code, words string) (alreadyRead bool, err error) {
+func RefuseRead(ctx context.Context, q store.Queryer, read RunRead, code, words string) (alreadyRead bool, err error) {
 	claimed, err := claimRead(ctx, q, read, ReadRefused, code, words, 0)
 	if err != nil {
 		return false, err
@@ -195,7 +200,7 @@ func RefuseRead(ctx context.Context, q RowQueryer, read RunRead, code, words str
 // claimRead inserts read's row of spec_check_run_reads with its outcome, and answers false where
 // the key holds a row already. The table's checks refuse a refusal with no code or no words, and a
 // recorded read with either.
-func claimRead(ctx context.Context, q RowQueryer, read RunRead, outcome, code, words string, results int) (bool, error) {
+func claimRead(ctx context.Context, q store.Queryer, read RunRead, outcome, code, words string, results int) (bool, error) {
 	var claimed bool
 	err := q.QueryRow(ctx, `
 		insert into spec_check_run_reads (repository, run_id, attempt, project_key, workflow_path, event, head_sha,

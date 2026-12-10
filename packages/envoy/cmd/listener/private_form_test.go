@@ -384,15 +384,17 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 		}
 
 		cfg := rig.harness.config
-		head, err := readKeptLaneHead(ctx, rig.harness.client, privateFormKeptRole)
+		// The default lane, the one a keep with no keep time stores on.
+		keptDefault := keptLane{role: privateFormKeptRole}
+		head, err := readKeptLaneHead(ctx, rig.harness.client, keptDefault)
 		if err != nil {
 			t.Fatalf("read %s's lane head: %v", privateFormKeptRole, err)
 		}
-		first, err := openLaneCursor(ctx, cfg, privateFormKeptRole, "", head)
+		first, err := openLaneCursor(ctx, cfg, keptDefault, "", head)
 		if err != nil {
 			t.Fatalf("open a hold of %s's cursor: %v", privateFormKeptRole, err)
 		}
-		second, err := openLaneCursor(ctx, cfg, privateFormKeptRole, "", head)
+		second, err := openLaneCursor(ctx, cfg, keptDefault, "", head)
 		if err != nil {
 			t.Fatalf("open a second hold of %s's cursor: %v", privateFormKeptRole, err)
 		}
@@ -406,7 +408,7 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 		if err := second.write(ctx, head.cursor); !errors.Is(err, bus.ErrCursorMoved) {
 			t.Fatalf("a concurrent hold's write of the cursor answered %v, want bus.ErrCursorMoved", err)
 		}
-		stale, err := openLaneCursor(ctx, cfg, privateFormKeptRole, "", head)
+		stale, err := openLaneCursor(ctx, cfg, keptDefault, "", head)
 		if err != nil {
 			t.Fatalf("open a hold of %s's cursor on the head read before the write: %v", privateFormKeptRole, err)
 		}
@@ -437,11 +439,12 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 			t.Fatalf("keep an outbox copy on %s: %v", expiredLane, err)
 		}
 		planted := rig.awaitStored(t, before, "the outbox copy", func(message privateRigStored) bool { return message.item.EventID == outbox.EventID })
-		head, err = readKeptLaneHead(ctx, rig.harness.client, privateFormExpiredRole)
+		expiredDefault := keptLane{role: privateFormExpiredRole}
+		head, err = readKeptLaneHead(ctx, rig.harness.client, expiredDefault)
 		if err != nil || !head.left {
 			t.Fatalf("read %s's lane head: %+v (%v); want copies left", privateFormExpiredRole, head, err)
 		}
-		if _, err := walkKeptRole(ctx, cfg, privateFormExpiredRole, "", liveRoleActEntry, head, func() time.Time { return time.Now().Add(roleKeepWindow + time.Minute) }); err != nil {
+		if _, err := walkKeptRole(ctx, cfg, expiredDefault, "", liveRoleActEntry, head, func() time.Time { return time.Now().Add(roleKeepWindow + time.Minute) }); err != nil {
 			t.Fatalf("walk %s's lane past the copy's hour: %v", privateFormExpiredRole, err)
 		}
 		noticeSubject := contracts.PrivateSubject(privateFormPrivate, bus.KeptExpiredSubject(privateFormExpiredRole))

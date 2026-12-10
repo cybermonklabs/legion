@@ -1,4 +1,4 @@
--- 20261201042849_row_security_pull_request_attribution_moves.up.sql — row security on pull_request_attribution_moves (class R-repo of plan D4, INFRA-6168).
+-- 20261201042849_row_security_pull_request_attribution_moves.up.sql — row security on pull_request_attribution_moves (class R-repo, store.RowSecurityRepositories).
 --
 -- Class R-repo: pull_request_attribution_moves (20261130131129) holds one pull request with the
 -- issue it left and the issue it reached (from_key, to_key): each issue it names, through
@@ -14,7 +14,7 @@
 -- meets them. The table's owner bypasses row security, which is not forced, so the migrations, the
 -- system pool and the release before this one, which run as the owner, read and write every row as
 -- before, and every other role (the read login) passes the first arm. A policy names no role, so it
--- is made before dispatch_app exists (20261208180235_dispatch_app_role, the last migration of this
+-- is made before dispatch_app exists (20261209203104_dispatch_app_role, the last migration of this
 -- release, makes it). store.RowSecurityClasses names the table's class and reason, and
 -- store.TestEveryTableIsClassedForRowSecurity holds it to the catalog.
 --

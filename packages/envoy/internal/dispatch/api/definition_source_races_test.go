@@ -163,6 +163,7 @@ func TestDefinitionKeyedErrorReplayKeepsItsAnswerAfterTheSideQuestionWasNotSent(
 	ask := rig.ask(rewriteQuestion + " The store holds it.")
 	rig.private(t, true)
 	defined := rig.define("alice", map[string]any{"ask_id": ask, "words": []string{"store"}})
+	rig.oweSideQuestion(defined.ID)
 	path := "/api/v1/messages/" + defined.ID + "/reply"
 	errorReport := map[string]any{"attempt": 1, "error": "the host could not deliver the frame"}
 	first := rig.writer(t, http.MethodPost, path, errorReport, "definition-not-sent-error")
@@ -171,6 +172,9 @@ func TestDefinitionKeyedErrorReplayKeepsItsAnswerAfterTheSideQuestionWasNotSent(
 	}
 	if err := rig.served.recordSideQuestionNotSent(defined.ID); err != nil {
 		t.Fatal(err)
+	}
+	if stored := rig.storedSideQuestion(defined.ID); stored.writer != nil {
+		t.Fatalf("the not-sent record kept the internal writer: %s", stored)
 	}
 	read := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/definitions/"+defined.ID, nil, "alice")
 	if read.Code != http.StatusOK {

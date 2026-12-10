@@ -1,10 +1,9 @@
 package api
 
-// rls_sockets_test.go holds the rows of the state table of the sockets of plan.md (INFRA-6168,
-// "The state table of the sockets") that run with no private project and no limited member: the
-// live socket's events, agent and delivery views and the document socket each send what main
-// sends (spec R5). The rows with a private project or a limited member are INFRA-6668's. Each row
-// builds a world of its own (newSocketWorld) on the fixture of rls_world_test.go.
+// rls_sockets_test.go holds the socket rows that run with no private project and no limited
+// member: the live socket's events, agent and delivery views and the document socket each send
+// what main sends. Each row builds a world of its own (newSocketWorld) on the fixture of
+// rls_world_test.go.
 
 import (
 	"cmp"

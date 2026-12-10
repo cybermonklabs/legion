@@ -800,7 +800,7 @@ func viewCopies(t *testing.T, rig *privateRig, priv projectState, privEvents map
 		holder: viewLateHolder,
 		form:   projectAnswer{project: viewPriv, state: projectPrivate},
 	}
-	if _, withdrawn, answered := standingSend.standing(ctx, ack.Sequence); answered || !withdrawn {
+	if _, _, withdrawn, answered := standingSend.standing(ctx, ack.Sequence); answered || !withdrawn {
 		t.Fatalf("roleSend.standing returned withdrawn=%t answered=%t, want withdrawn=true answered=false", withdrawn, answered)
 	}
 

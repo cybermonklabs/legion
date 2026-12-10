@@ -1,6 +1,6 @@
 package store
 
-// RowSecurityClass is one class of plan D4 (INFRA-6168): how a table's policy decides whether the
+// RowSecurityClass is one class of row security: how a table's policy decides whether the
 // request role (dispatch_app) sees a row. Every class but RowSecurityNone has row security
 // enabled, not forced, and one policy named viewer, for all commands and to public, which passes
 // every role but dispatch_app (`not dispatch_request_role() or <predicate>`), so the owner, the

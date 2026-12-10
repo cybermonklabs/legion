@@ -1,6 +1,6 @@
 -- 20261206113007_row_security_search_text_versions_spec.up.sql
 -- search_text_versions_spec (20261202072449), a table main's migrations since 1b5ea0a0 add, in its
--- class of plan D4 (INFRA-6168, store.RowSecurityClasses), and the owner lookup main's new read of
+-- class (store.RowSecurityClasses), and the owner lookup main's new read of
 -- deploys by lower(repo) needs:
 --
 -- - search_text_versions_spec follows the issue its id names (class I): each mark is of an issue

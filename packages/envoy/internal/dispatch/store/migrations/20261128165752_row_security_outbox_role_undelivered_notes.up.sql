@@ -1,4 +1,4 @@
--- 20261128165752_row_security_outbox_role_undelivered_notes.up.sql — row security on outbox_role_undelivered_notes (class EC of plan D4, INFRA-6168).
+-- 20261128165752_row_security_outbox_role_undelivered_notes.up.sql — row security on outbox_role_undelivered_notes (class EC, store.RowSecurityThroughEvent).
 --
 -- Class EC: a row goes through the event it names (dispatch_event_visible).
 --

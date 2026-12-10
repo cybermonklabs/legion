@@ -1,4 +1,4 @@
--- 20261128165706_row_security_comments.up.sql — row security on comments (class O of plan D4, INFRA-6168).
+-- 20261128165706_row_security_comments.up.sql — row security on comments (class O, store.RowSecurityIssueOrDocument).
 --
 -- Class O: a row goes through the issue it names, else through the document it names.
 --

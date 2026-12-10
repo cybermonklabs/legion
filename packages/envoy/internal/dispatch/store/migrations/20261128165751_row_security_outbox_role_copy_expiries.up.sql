@@ -1,4 +1,4 @@
--- 20261128165751_row_security_outbox_role_copy_expiries.up.sql — row security on outbox_role_copy_expiries (class EC of plan D4, INFRA-6168).
+-- 20261128165751_row_security_outbox_role_copy_expiries.up.sql — row security on outbox_role_copy_expiries (class EC, store.RowSecurityThroughEvent).
 --
 -- Class EC: a row goes through the event it names (dispatch_event_visible).
 --
