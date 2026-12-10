@@ -348,22 +348,8 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 	} else if state == RunGreen {
 		return b.Store.EndStaging(ctx, s.Repo, s.ID, push.N, push.Run, StagingPassed, nil, nil)
 	}
-	verdict, named := cause.Verdict()
-	record := RunCause{Repo: s.Repo, Run: push.Run, Attempt: 1, GroupSHA: s.SHA, At: dbNow, Verdict: string(verdict), Named: named, Cancelled: cause.Cancelled}
-	if cause.Unknown != "" {
-		record.Verdict = "unknown"
-		record.Named = nil
-	}
-	for _, target := range cause.Targets {
-		record.Tests = append(record.Tests, target.Label)
-		if cause.Unknown == "" && verdict == CauseSplits {
-			record.Named = append(record.Named, target.Members...)
-		}
-	}
-	slices.Sort(record.Tests)
-	record.Tests = slices.Compact(record.Tests)
-	slices.Sort(record.Named)
-	record.Named = slices.Compact(record.Named)
+	record := runCauseOf(RunCause{Repo: s.Repo, Run: push.Run, Attempt: 1, GroupSHA: s.SHA, At: dbNow}, cause)
+	verdict, named := CauseVerdict(record.Verdict), record.Named
 	if _, err := b.Store.RecordRunCause(ctx, record); err != nil {
 		return false, err
 	}
