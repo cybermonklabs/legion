@@ -301,4 +301,56 @@ func TestWithdrawalIndexBootstrapPreservesLegacyOutcomes(t *testing.T) {
 			t.Fatalf("a resumed bootstrap over the stored fact of the withdrawal on %s did not complete its audits: %+v %v %s", lane.subject(), resumed, err, output)
 		}
 	})
+	// A record that a copy-lane filter (bus.KeptRoleSubject(">"), bus.KeptRoleForSubjects(">"))
+	// selects and whose subject bus.ParseKeptRoleSubject refuses names no lane, so the audit cannot
+	// tell whether it is a legacy mark: the audit is incomplete and holds the record as unknown with
+	// its error, and the bootstrap writes nothing, not even the valid withdrawal of the supplied set
+	// beside it. Each record is an ordinary kept copy, which decodes, so only its subject leaves it
+	// unread.
+	for _, malformed := range []struct {
+		lane    string
+		keepFor time.Duration
+		subject string
+	}{
+		// A role of three tokens, which ParseKeptRoleSubject refuses on either lane.
+		{"default", 0, bus.KeptRoleSubject("bootstrap.malformed.default")},
+		// A keep time past bus.KeptRoleWindowMax, which ParseKeptRoleSubject refuses.
+		{"timed", 2 * time.Hour, bus.KeptRoleForSubject(bus.KeptRoleWindowMax+time.Minute, "bootstrap-malformed-timed")},
+	} {
+		t.Run("a copy on a malformed "+malformed.lane+" lane leaves the audit incomplete and the bootstrap writes nothing", func(t *testing.T) {
+			client := setupPublishTestClient(t)
+			lane := keptLane{role: "bootstrap-malformed-" + malformed.lane, keepFor: malformed.keepFor}
+			original, _ := legacyIndexFixtureOn(t, client, "ses_bootstrap_malformed_"+malformed.lane, lane)
+			item := newEnvelope("agent", contracts.RoleTopicPrefix+lane.role, "a kept copy on a malformed lane")
+			copied, err := client.PublishStoredAck(testwait.Context(t), malformed.subject, item, bus.ForwardMsgID(item.DedupeKey, malformed.subject))
+			if err != nil {
+				t.Fatal(err)
+			}
+			audit, output, err := runIndexBinary(t, client.Connection().ConnectedUrl(), "audit")
+			var unread []withdrawalEvidence
+			for _, entry := range audit.Evidence {
+				if entry.LegacySequence == copied.Sequence {
+					unread = append(unread, entry)
+				}
+			}
+			if err == nil || audit.Complete || len(unread) != 1 || unread[0].State != withdrawalUnknown || unread[0].Reason == "" || !strings.Contains(output, unread[0].Reason) {
+				t.Errorf("the audit over the copy on %s at %d: exit %v, complete %t, its entries %+v; want a non-zero exit, complete false and one unknown entry whose reason the operator's error names; stderr: %s",
+					malformed.subject, copied.Sequence, err, audit.Complete, unread, output)
+			}
+			selected := withdrawalSelection{Role: lane.role, FrameSequence: original.Sequence}
+			before, err := client.JS().StreamInfo(bus.Stream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, output, err := runIndexBinary(t, client.Connection().ConnectedUrl(), "bootstrap", "--write-set", indexWriteSetFile(t, selected))
+			after, infoErr := client.JS().StreamInfo(bus.Stream)
+			if infoErr != nil {
+				t.Fatal(infoErr)
+			}
+			if err == nil || result.Complete || len(result.Written) != 0 || after.State.LastSeq != before.State.LastSeq {
+				t.Fatalf("the bootstrap beside the copy on %s at %d: exit %v, complete %t, written %+v, last sequence %d then %d; want a non-zero exit, complete false and nothing written; stderr: %s",
+					malformed.subject, copied.Sequence, err, result.Complete, result.Written, before.State.LastSeq, after.State.LastSeq, output)
+			}
+		})
+	}
 }

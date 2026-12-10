@@ -677,8 +677,11 @@ func holdRouteBounds(d *listenerDeps) *listenerDeps {
 // consumer call (sessionConsumerCallTimeout) and of each gap-mark write
 // (repositoryGapWriteTimeout) - read the relays' clock (sessionRelays.clock), which the crash,
 // copies, deliverer and lost-lane rigs and the relay bench set to a newRelayBounds. A delivery
-// configuration takes newHeldBounds, so every moment its work stamps or judges from Now is the
-// machine's.
+// configuration takes newHeldBounds (holdDeliveryBounds), so every moment its work stamps or
+// judges from Now is the machine's. The one exception is a crash rig given crashDeliveryClock:
+// its configuration takes a heldBounds over the row's own clocktest.New fake
+// (holdDeliveryBoundsOn), so there its work stamps and judges on the row's clock, which moves
+// only when the row moves it.
 //
 // Its pauses (Sleep) and its timers (After, NewTimer, AfterFunc) are clock.Real's. A pause of
 // the configuration's work delays a row and never decides it: a publish's wait while the stream

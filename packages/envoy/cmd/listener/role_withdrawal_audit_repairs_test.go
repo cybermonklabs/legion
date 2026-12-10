@@ -104,7 +104,7 @@ func runWithdrawalAuditRepairs(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer reader.Close()
-			relay.PassThenDrop(2, 1) // Kept and index scans answer; the original's exact read is withheld.
+			relay.PassThenDrop(3, 1) // Both kept scans and the index scan answer; the original's exact read is withheld.
 			ctx, cancel := context.WithCancel(testwait.Context(t))
 			defer cancel()
 			type result struct {
@@ -113,7 +113,7 @@ func runWithdrawalAuditRepairs(t *testing.T) {
 			}
 			done := make(chan result, 1)
 			go func() { a, e := auditWithdrawalIndex(ctx, reader); done <- result{a, e} }()
-			testwait.Eventually(t, "the indexed original read to be withheld", func() bool { return relay.Sent() == 3 })
+			testwait.Eventually(t, "the indexed original read to be withheld", func() bool { return relay.Sent() == 4 })
 			cancel()
 			got := testwait.Receive(t, "the incomplete audit to return", done)
 			if got.err == nil || got.audit.Complete {
