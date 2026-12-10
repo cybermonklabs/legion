@@ -1,0 +1,612 @@
+{
+  "arm": "B",
+  "counts": {
+    "cases": 11,
+    "control_observations_of_the_surface": 90,
+    "control_observations_of_this_arm": 45,
+    "ordinary_roots_of_the_surface": 6,
+    "ordinary_roots_of_this_arm": 0,
+    "overlays": 15,
+    "source_files": 27,
+    "variants": 15
+  },
+  "files": {
+    "d-w-derivation.json": {
+      "bytes": 1987,
+      "sha256": "9d9d18fb53051b09ebd4575f6828c71bb9ff8105309424b6ae048c21e9512014"
+    },
+    "manifest.json": {
+      "bytes": 243609,
+      "sha256": "210e78702e8caa3243aa28cc3ca44963b3d5374f8d5c293ad3dd7774e2b70305"
+    },
+    "overlays/B/deleter-own-wait.json": {
+      "bytes": 840,
+      "sha256": "f2094b391f20650ac87fe7c43285dd55d70696d588a18367c43c5740f347363d"
+    },
+    "overlays/B/drain193-left-around-a-held-child.json": {
+      "bytes": 836,
+      "sha256": "06c70ecaed98e8936853290392cd79039420d624dfebd85c75cd3ba1f6249a25"
+    },
+    "overlays/B/drain206-left-around-a-held-child.json": {
+      "bytes": 836,
+      "sha256": "c31ff515056c79d6f84f5f295aa9986b9d4490cdceed53b4875c99a2c7e0b509"
+    },
+    "overlays/B/orphan287-drains-pass.json": {
+      "bytes": 836,
+      "sha256": "127aab26f23f3c33348f217670217561abd032ff41720c41e5718bda870ad096"
+    },
+    "overlays/B/orphan287-orphan-reapers-pass.json": {
+      "bytes": 836,
+      "sha256": "9421f0acf1a670b62537c6230768a9943f20f238a3efaac3cb3b6ea623bf05c9"
+    },
+    "overlays/B/orphan299-drains-pass.json": {
+      "bytes": 836,
+      "sha256": "d03fcc50e8a25230d3eb71e9e0a18ae66ff5a05f08bb1b593286e4b4d734cdb3"
+    },
+    "overlays/B/orphan299-orphan-reapers-pass.json": {
+      "bytes": 836,
+      "sha256": "171643b3cf2c88a8ea8bdbcbc8c5b458d0cd1d29eab255af6e39add1774e7ed2"
+    },
+    "overlays/B/reaper1317-spares-every-managers-generation.json": {
+      "bytes": 816,
+      "sha256": "35f86fcdf140729b2c0c4ecaf0887d3e83456e0224078426d32b5f1e144d7ed4"
+    },
+    "overlays/B/zombie1308-first-of-the-loop.json": {
+      "bytes": 816,
+      "sha256": "57c6a27df8f3a2b8514a12a298f967c173ed121b6c35cf30e47921da7731b84c"
+    },
+    "overlays/B/zombie1372-drains-pass.json": {
+      "bytes": 816,
+      "sha256": "b4d90f1c0976f7a9bbc054b7551e6a105007fd4339fd79189486b2fa585af127"
+    },
+    "overlays/B/zombie1372-orphan-reapers-pass.json": {
+      "bytes": 816,
+      "sha256": "5799c765797970622f97ec622cd0b9005e67a803ef0bb011d8c5e4397e450f6a"
+    },
+    "overlays/B/zombie1373-drains-pass.json": {
+      "bytes": 816,
+      "sha256": "e47916e03239bad69ee566fd468fc572761d9f308061c50d603c2923242b25df"
+    },
+    "overlays/B/zombie1373-orphan-reapers-pass.json": {
+      "bytes": 816,
+      "sha256": "afa4d288ea924fd3d61ef04769876451117d35738276f4a35e99a9cf97ba87d0"
+    },
+    "overlays/B/zombie1418-controller-drain.json": {
+      "bytes": 816,
+      "sha256": "0bcd19f64c4bfe000db634fc929f96f2e19b0498087a3f0b0493be0e41a3abb4"
+    },
+    "overlays/B/zombie1419-controller-drain.json": {
+      "bytes": 816,
+      "sha256": "0bda332c6140d7fad92918c897636ccd585ff860567270cb95e141863d1a9b04"
+    },
+    "sources/05544569869a4a84f9620ac86a020155da06479d9ccacba500ea23aeab071224/launcher_test.go": {
+      "bytes": 100717,
+      "sha256": "05544569869a4a84f9620ac86a020155da06479d9ccacba500ea23aeab071224"
+    },
+    "sources/2244a5b7e13510f8a66283430a503fcf2f3952e88d8893043baa6061cb193301/m1_selected_test.go": {
+      "bytes": 1111,
+      "sha256": "2244a5b7e13510f8a66283430a503fcf2f3952e88d8893043baa6061cb193301"
+    },
+    "sources/24b482818e87a4f10459ec9711a17982d7ac8c939c6d453fb74646220db824f9/testwait.go": {
+      "bytes": 18089,
+      "sha256": "24b482818e87a4f10459ec9711a17982d7ac8c939c6d453fb74646220db824f9"
+    },
+    "sources/28dc427fbcbb919b1caab59dd3121c54ca13ce80d079c90470d95a237680f210/m1_selected_test.go": {
+      "bytes": 1111,
+      "sha256": "28dc427fbcbb919b1caab59dd3121c54ca13ce80d079c90470d95a237680f210"
+    },
+    "sources/2cbdba3d54647aa02533e58a4b888b335e2bc5662bd1533cf63a4c46bc78301a/m1_selected_test.go": {
+      "bytes": 1067,
+      "sha256": "2cbdba3d54647aa02533e58a4b888b335e2bc5662bd1533cf63a4c46bc78301a"
+    },
+    "sources/2f46bfe158ff6a9c8152abdcb0652dd415401ece59d215be46a78c0d11aac5f2/launcher_test.go": {
+      "bytes": 100655,
+      "sha256": "2f46bfe158ff6a9c8152abdcb0652dd415401ece59d215be46a78c0d11aac5f2"
+    },
+    "sources/33fa170e11643eeedf4b2f2e01e66b5d6bfa9d01df4f90e460d5d385bd7caf7f/launcher_test.go": {
+      "bytes": 100628,
+      "sha256": "33fa170e11643eeedf4b2f2e01e66b5d6bfa9d01df4f90e460d5d385bd7caf7f"
+    },
+    "sources/3694c6d8e8437311bda6c191874b561be17537513a3326171246056b99fd244e/launcher_test.go": {
+      "bytes": 100655,
+      "sha256": "3694c6d8e8437311bda6c191874b561be17537513a3326171246056b99fd244e"
+    },
+    "sources/39cc18a3ee9a9c6d7b55f29bbb25a97af55501c0199d231f7a3c008332f0b090/m1_selected_test.go": {
+      "bytes": 1051,
+      "sha256": "39cc18a3ee9a9c6d7b55f29bbb25a97af55501c0199d231f7a3c008332f0b090"
+    },
+    "sources/3bc4021347b28ade1ea1f2018774581911c28ced0d83e1f7e14f9a9f6c6af3b3/m1_selected_test.go": {
+      "bytes": 1030,
+      "sha256": "3bc4021347b28ade1ea1f2018774581911c28ced0d83e1f7e14f9a9f6c6af3b3"
+    },
+    "sources/403ff70b6896262861e02d954a8f53b97ec1f617bb7fe6d4f80cbabef4958d76/m1_selected_test.go": {
+      "bytes": 1067,
+      "sha256": "403ff70b6896262861e02d954a8f53b97ec1f617bb7fe6d4f80cbabef4958d76"
+    },
+    "sources/422256fe06ff64d1c635a5a714de23c515c2e3cc7c1eccaed5a2f2cc240c8cd2/drain_running_held_test.go": {
+      "bytes": 16254,
+      "sha256": "422256fe06ff64d1c635a5a714de23c515c2e3cc7c1eccaed5a2f2cc240c8cd2"
+    },
+    "sources/59c21486013f18759797d9ec12c876f2e84329f0c3fa1d4e8eafd0ccbafeb822/m1_selected_test.go": {
+      "bytes": 1051,
+      "sha256": "59c21486013f18759797d9ec12c876f2e84329f0c3fa1d4e8eafd0ccbafeb822"
+    },
+    "sources/5b363756604a548a651a97de7e220ce85dd715bc3bb2f9945640176364ce8cf9/m1_control_test.go": {
+      "bytes": 34970,
+      "sha256": "5b363756604a548a651a97de7e220ce85dd715bc3bb2f9945640176364ce8cf9"
+    },
+    "sources/763971146359ec7836f0526e810f6e8eb5cf4ea73e194dd2b5a4459b2e51fea4/drain_running_held_test.go": {
+      "bytes": 16307,
+      "sha256": "763971146359ec7836f0526e810f6e8eb5cf4ea73e194dd2b5a4459b2e51fea4"
+    },
+    "sources/8790a77d32db3279fc343caff93f28681c36dd37183d450d52d3f8e5e080bed5/m1_selected_test.go": {
+      "bytes": 1030,
+      "sha256": "8790a77d32db3279fc343caff93f28681c36dd37183d450d52d3f8e5e080bed5"
+    },
+    "sources/8c693663b820874dc432640d9399aa1dc21266a97521206df082cf085cb09dd4/m1_selected_test.go": {
+      "bytes": 1125,
+      "sha256": "8c693663b820874dc432640d9399aa1dc21266a97521206df082cf085cb09dd4"
+    },
+    "sources/8f16c03560f8a4e8a47533a311634812a2382f8f27fee4ccd83197d38c4fc7d9/m1_selected_test.go": {
+      "bytes": 1109,
+      "sha256": "8f16c03560f8a4e8a47533a311634812a2382f8f27fee4ccd83197d38c4fc7d9"
+    },
+    "sources/95a203519c80984ffd3aeae6659d0b961df7c443dfa4f7e27db750499376919f/m1_selected_test.go": {
+      "bytes": 1127,
+      "sha256": "95a203519c80984ffd3aeae6659d0b961df7c443dfa4f7e27db750499376919f"
+    },
+    "sources/95fb239efa0b5f43ee0f5c0f62bf43a83c8790f0d87973f05b7a39466d055db1/teardown.go": {
+      "bytes": 2456,
+      "sha256": "95fb239efa0b5f43ee0f5c0f62bf43a83c8790f0d87973f05b7a39466d055db1"
+    },
+    "sources/c477c2465e0717b31020c3e1808e68f5ff31371de9ef4620736f5ae9f4cbb596/m1_selected_test.go": {
+      "bytes": 1030,
+      "sha256": "c477c2465e0717b31020c3e1808e68f5ff31371de9ef4620736f5ae9f4cbb596"
+    },
+    "sources/d9bfa20ba3d0ea92bfa3618b5a195f64043ba4e43b3b519ec283a331d7a58c62/m1_control.go": {
+      "bytes": 38498,
+      "sha256": "d9bfa20ba3d0ea92bfa3618b5a195f64043ba4e43b3b519ec283a331d7a58c62"
+    },
+    "sources/de68f574c7209342487d4c4e22641c84759165fecbc64b4d028dd2409184f430/drain_running_held_test.go": {
+      "bytes": 16234,
+      "sha256": "de68f574c7209342487d4c4e22641c84759165fecbc64b4d028dd2409184f430"
+    },
+    "sources/e329104e9342ca8d3092053a7ee817963edf4451b128324b58aed9287d8625f3/m1_selected_test.go": {
+      "bytes": 1120,
+      "sha256": "e329104e9342ca8d3092053a7ee817963edf4451b128324b58aed9287d8625f3"
+    },
+    "sources/f301f8dcd024d8d1d2bc37e9a79d2b0e09ab57910ab31259a2c974b2627bd8bc/m1_selected_test.go": {
+      "bytes": 1127,
+      "sha256": "f301f8dcd024d8d1d2bc37e9a79d2b0e09ab57910ab31259a2c974b2627bd8bc"
+    },
+    "sources/fa33dfd4b1536d04fe86665faaf700a072f104fd6cad332bee4d83d18faf3c49/m1_selected_test.go": {
+      "bytes": 1051,
+      "sha256": "fa33dfd4b1536d04fe86665faaf700a072f104fd6cad332bee4d83d18faf3c49"
+    },
+    "sources/fdc5ddbcd70c2465801a0b3f3afe3e1430218bb5bd5e670300f2f5ed32b67604/volumedelete_deleter_test.go": {
+      "bytes": 52847,
+      "sha256": "fdc5ddbcd70c2465801a0b3f3afe3e1430218bb5bd5e670300f2f5ed32b67604"
+    }
+  },
+  "kept_top_level_keys": [
+    "base_registers_the_consumers_stop",
+    "base_registration_proof",
+    "commands",
+    "counts",
+    "d_w_derivation",
+    "events",
+    "expected_rule",
+    "layout",
+    "order",
+    "order_rule",
+    "ordinary_roots",
+    "packages",
+    "pins",
+    "runs",
+    "tree_order",
+    "trees",
+    "variants"
+  ],
+  "not_shipped": {
+    "expected-verdicts.json": "each of its 45 rows for this arm's grade observations equals the manifest's own expected block with the observation's run, surface, tree and variant; that was held when this directory was made",
+    "transform/": "the transform and its inventory, which made the overlays; the hosted run makes none"
+  },
+  "omitted": [
+    {
+      "path": "/candidate",
+      "reason": "a label of the private tracker; no observation reads it"
+    },
+    {
+      "path": "/task",
+      "reason": "a label of the private tracker; no observation reads it"
+    },
+    {
+      "path": "/issue",
+      "reason": "a key of the private tracker; no observation reads it"
+    },
+    {
+      "path": "/cannot_bind",
+      "reason": "a note about the private control archive"
+    },
+    {
+      "path": "/fixture_shapes",
+      "reason": "pins of output-format fixtures in a private archive the hosted run does not fetch"
+    },
+    {
+      "path": "/registered",
+      "reason": "pins of private documents the hosted run does not fetch"
+    },
+    {
+      "path": "/result_prefix",
+      "reason": "a private storage layout"
+    },
+    {
+      "path": "/runner_modules",
+      "reason": "hashes of the private producer's modules; frozen-provenance.json keeps the hashes of the ones reused"
+    },
+    {
+      "path": "/transform_inputs",
+      "reason": "hashes and archive paths of the transform's inputs; the two Go parents among them are shipped under sources/ at the same SHA-256"
+    },
+    {
+      "path": "/wait_entered_decision",
+      "reason": "a decision about two variants of the other surface"
+    },
+    {
+      "path": "/schema",
+      "reason": "the original's schema name, which holds a key of the private tracker; projected_from carries the original's SHA-256 and size instead"
+    },
+    {
+      "path": "/pins/analysis",
+      "reason": "a pin of a private document"
+    },
+    {
+      "path": "/pins/bundle",
+      "reason": "a pin of a private document"
+    },
+    {
+      "path": "/pins/fixtures",
+      "reason": "a pin of a private archive"
+    },
+    {
+      "path": "/pins/plan",
+      "reason": "a pin of a private document"
+    },
+    {
+      "path": "/pins/producer",
+      "reason": "a pin of the private producer; frozen-provenance.json keeps its SHA-256"
+    },
+    {
+      "path": "/pins/runner_modules",
+      "reason": "hashes of the private producer's modules; frozen-provenance.json keeps the hashes of the ones reused"
+    },
+    {
+      "path": "/pins/nats",
+      "reason": "a service version; the grade population starts no such service"
+    },
+    {
+      "path": "/pins/postgres",
+      "reason": "a service version; the grade population starts no such service"
+    },
+    {
+      "path": "/pins/surfaces",
+      "reason": "container images of the private surfaces"
+    },
+    {
+      "path": "/pins/b/archive",
+      "reason": "the hash of a privately staged source archive; the hosted run binds its own checkout"
+    },
+    {
+      "path": "/pins/f/archive",
+      "reason": "the hash of a privately staged source archive; the hosted run binds its own checkout"
+    },
+    {
+      "path": "/pins/f/prepared_head",
+      "reason": "a commit the hosted run does not read"
+    },
+    {
+      "path": "/pins/forced_go/object",
+      "reason": "a private storage location; the bytes and the SHA-256 stay"
+    },
+    {
+      "path": "/pins/forced_go/generation",
+      "reason": "a private storage generation; the bytes and the SHA-256 stay"
+    },
+    {
+      "path": "/trees/F",
+      "reason": "the other arm's source anchors; its own run binds them"
+    },
+    {
+      "path": "/variants/deleter-own-wait/trees/F",
+      "reason": "the other arm's binding; its own run holds it"
+    },
+    {
+      "path": "/variants/deleter-own-wait/trees/B/forced_go/pin/object",
+      "reason": "a private storage location; the bytes and the SHA-256 stay"
+    },
+    {
+      "path": "/variants/deleter-own-wait/trees/B/forced_go/pin/generation",
+      "reason": "a private storage generation; the bytes and the SHA-256 stay"
+    },
+    {
+      "path": "/variants/drain193-left-around-a-held-child/trees/F",
+      "reason": "the other arm's binding; its own run holds it"
+    },
+    {
+      "path": "/variants/drain193-left-around-a-held-child/trees/B/forced_go/pin/object",
+      "reason": "a private storage location; the bytes and the SHA-256 stay"
+    },
+    {
+      "path": "/variants/drain193-left-around-a-held-child/trees/B/forced_go/pin/generation",
+      "reason": "a private storage generation; the bytes and the SHA-256 stay"
+    },
+    {
+      "path": "/variants/drain206-left-around-a-held-child/trees/F",
+      "reason": "the other arm's binding; its own run holds it"
+    },
+    {
+      "path": "/variants/drain206-left-around-a-held-child/trees/B/forced_go/pin/object",
+      "reason": "a private storage location; the bytes and the SHA-256 stay"
+    },
+    {
+      "path": "/variants/drain206-left-around-a-held-child/trees/B/forced_go/pin/generation",
+      "reason": "a private storage generation; the bytes and the SHA-256 stay"
+    },
+    {
+      "path": "/variants/orphan287-drains-pass/trees/F",
+      "reason": "the other arm's binding; its own run holds it"
+    },
+    {
+      "path": "/variants/orphan287-drains-pass/trees/B/forced_go/pin/object",
+      "reason": "a private storage location; the bytes and the SHA-256 stay"
+    },
+    {
+      "path": "/variants/orphan287-drains-pass/trees/B/forced_go/pin/generation",
+      "reason": "a private storage generation; the bytes and the SHA-256 stay"
+    },
+    {
+      "path": "/variants/orphan287-orphan-reapers-pass/trees/F",
+      "reason": "the other arm's binding; its own run holds it"
+    },
+    {
+      "path": "/variants/orphan287-orphan-reapers-pass/trees/B/forced_go/pin/object",
+      "reason": "a private storage location; the bytes and the SHA-256 stay"
+    },
+    {
+      "path": "/variants/orphan287-orphan-reapers-pass/trees/B/forced_go/pin/generation",
+      "reason": "a private storage generation; the bytes and the SHA-256 stay"
+    },
+    {
+      "path": "/variants/orphan299-drains-pass/trees/F",
+      "reason": "the other arm's binding; its own run holds it"
+    },
+    {
+      "path": "/variants/orphan299-drains-pass/trees/B/forced_go/pin/object",
+      "reason": "a private storage location; the bytes and the SHA-256 stay"
+    },
+    {
+      "path": "/variants/orphan299-drains-pass/trees/B/forced_go/pin/generation",
+      "reason": "a private storage generation; the bytes and the SHA-256 stay"
+    },
+    {
+      "path": "/variants/orphan299-orphan-reapers-pass/trees/F",
+      "reason": "the other arm's binding; its own run holds it"
+    },
+    {
+      "path": "/variants/orphan299-orphan-reapers-pass/trees/B/forced_go/pin/object",
+      "reason": "a private storage location; the bytes and the SHA-256 stay"
+    },
+    {
+      "path": "/variants/orphan299-orphan-reapers-pass/trees/B/forced_go/pin/generation",
+      "reason": "a private storage generation; the bytes and the SHA-256 stay"
+    },
+    {
+      "path": "/variants/reaper1317-spares-every-managers-generation/trees/F",
+      "reason": "the other arm's binding; its own run holds it"
+    },
+    {
+      "path": "/variants/reaper1317-spares-every-managers-generation/trees/B/forced_go/pin/object",
+      "reason": "a private storage location; the bytes and the SHA-256 stay"
+    },
+    {
+      "path": "/variants/reaper1317-spares-every-managers-generation/trees/B/forced_go/pin/generation",
+      "reason": "a private storage generation; the bytes and the SHA-256 stay"
+    },
+    {
+      "path": "/variants/zombie1308-first-of-the-loop/trees/F",
+      "reason": "the other arm's binding; its own run holds it"
+    },
+    {
+      "path": "/variants/zombie1308-first-of-the-loop/trees/B/forced_go/pin/object",
+      "reason": "a private storage location; the bytes and the SHA-256 stay"
+    },
+    {
+      "path": "/variants/zombie1308-first-of-the-loop/trees/B/forced_go/pin/generation",
+      "reason": "a private storage generation; the bytes and the SHA-256 stay"
+    },
+    {
+      "path": "/variants/zombie1372-orphan-reapers-pass/trees/F",
+      "reason": "the other arm's binding; its own run holds it"
+    },
+    {
+      "path": "/variants/zombie1372-orphan-reapers-pass/trees/B/forced_go/pin/object",
+      "reason": "a private storage location; the bytes and the SHA-256 stay"
+    },
+    {
+      "path": "/variants/zombie1372-orphan-reapers-pass/trees/B/forced_go/pin/generation",
+      "reason": "a private storage generation; the bytes and the SHA-256 stay"
+    },
+    {
+      "path": "/variants/zombie1372-drains-pass/trees/F",
+      "reason": "the other arm's binding; its own run holds it"
+    },
+    {
+      "path": "/variants/zombie1372-drains-pass/trees/B/forced_go/pin/object",
+      "reason": "a private storage location; the bytes and the SHA-256 stay"
+    },
+    {
+      "path": "/variants/zombie1372-drains-pass/trees/B/forced_go/pin/generation",
+      "reason": "a private storage generation; the bytes and the SHA-256 stay"
+    },
+    {
+      "path": "/variants/zombie1373-orphan-reapers-pass/trees/F",
+      "reason": "the other arm's binding; its own run holds it"
+    },
+    {
+      "path": "/variants/zombie1373-orphan-reapers-pass/trees/B/forced_go/pin/object",
+      "reason": "a private storage location; the bytes and the SHA-256 stay"
+    },
+    {
+      "path": "/variants/zombie1373-orphan-reapers-pass/trees/B/forced_go/pin/generation",
+      "reason": "a private storage generation; the bytes and the SHA-256 stay"
+    },
+    {
+      "path": "/variants/zombie1373-drains-pass/trees/F",
+      "reason": "the other arm's binding; its own run holds it"
+    },
+    {
+      "path": "/variants/zombie1373-drains-pass/trees/B/forced_go/pin/object",
+      "reason": "a private storage location; the bytes and the SHA-256 stay"
+    },
+    {
+      "path": "/variants/zombie1373-drains-pass/trees/B/forced_go/pin/generation",
+      "reason": "a private storage generation; the bytes and the SHA-256 stay"
+    },
+    {
+      "path": "/variants/zombie1418-controller-drain/trees/F",
+      "reason": "the other arm's binding; its own run holds it"
+    },
+    {
+      "path": "/variants/zombie1418-controller-drain/trees/B/forced_go/pin/object",
+      "reason": "a private storage location; the bytes and the SHA-256 stay"
+    },
+    {
+      "path": "/variants/zombie1418-controller-drain/trees/B/forced_go/pin/generation",
+      "reason": "a private storage generation; the bytes and the SHA-256 stay"
+    },
+    {
+      "path": "/variants/zombie1419-controller-drain/trees/F",
+      "reason": "the other arm's binding; its own run holds it"
+    },
+    {
+      "path": "/variants/zombie1419-controller-drain/trees/B/forced_go/pin/object",
+      "reason": "a private storage location; the bytes and the SHA-256 stay"
+    },
+    {
+      "path": "/variants/zombie1419-controller-drain/trees/B/forced_go/pin/generation",
+      "reason": "a private storage generation; the bytes and the SHA-256 stay"
+    },
+    {
+      "left_out": [
+        "sweep-first-read",
+        "removal-ends-try-1",
+        "removal-names-the-error-it-met",
+        "removal-sibling-filling-listed-first",
+        "removal-sibling-filling-listed-last",
+        "trimmer-interval-zero",
+        "trimmer-interval-negative",
+        "trimmer-interval-beyond-the-hour",
+        "trimmer-high-mark-zero",
+        "trimmer-high-mark-hundred",
+        "trimmer-low-mark-at-high",
+        "trimmer-low-mark-above-high",
+        "trimmer-minimum-age-zero",
+        "trimmer-minimum-age-past-maximum",
+        "walk-budget",
+        "report-oldest-being-written",
+        "stop-later-of-two-overlapping-stops",
+        "resume-waits-for-a-stop-transaction",
+        "never-ending-handler-give-up-commits",
+        "never-ending-handler-give-ups-commit-fails",
+        "restart-failure-count-between-two-deliveries",
+        "restart-failure-count-delivery-the-stop-takes",
+        "sweep-recreated-at-the-next-message",
+        "sweep-recreated-by-open-consumers",
+        "sweep-stream-deleted",
+        "consume-restart-initial",
+        "position-last-applied-publish-open-consumers",
+        "position-last-applied-publish-set-repositories",
+        "position-last-applied-delivered-open-consumers",
+        "position-last-applied-delivered-set-repositories",
+        "position-next-message-publish",
+        "position-next-message-delivered",
+        "replay-live"
+      ],
+      "path": "/variants",
+      "reason": "the variants of the other surface, which its own run observed"
+    },
+    {
+      "left_out": [
+        "ordinary.TestAClockPassKeepsALockAProcessHoldsOpen",
+        "ordinary.TestARemovalOfADirectoryStillBeingWrittenInEnds",
+        "ordinary.TestARemovalOfADirectoryStillBeingWrittenInNamesTheErrorItMet",
+        "ordinary.TestARemovalNamesASiblingsErrorBeforeASubdirectoryStillFilling",
+        "ordinary.TestTheTrimmerRefusesSettingsOutsideItsRangesAndStaysOff",
+        "ordinary.TestTheWalkEndsOnItsBudgetAgainstAWalkerThatBlocks",
+        "ordinary.TestMemoryGuardDropsTheNextOldestWhileTheOldestIsBeingWritten",
+        "ordinary.TestTheLaterOfTwoOverlappingStopsHoldsThePodTheEarlierLeftIt",
+        "ordinary.TestAResumeWaitsForAStopTransactionUnderWay",
+        "ordinary.TestAMessageWhoseHandlingNeverEndsIsGivenUpWithoutRunningItAgain",
+        "ordinary.TestTheCountAndTheFirstFailureSurviveARestartOfTheConsumers",
+        "ordinary.TestASweepGivesUpAFailingMessageItsConsumerWasMadeAgainPast",
+        "ordinary.TestASweepGivesUpAFailingMessageTheStreamDeleted",
+        "ordinary.TestConsumeRestartResumesAfterAcknowledgedMessage",
+        "ordinary.TestAMissingGitHubConsumerStartsAtItsLastAppliedPosition",
+        "ordinary.TestAMissingConsumerWithNoStoredPositionStartsAtTheNextMessage",
+        "ordinary.TestAReplayAppliesTheStoredMessageOnceThroughTheLiveHandling"
+      ],
+      "path": "/ordinary_roots",
+      "reason": "the ordinary roots of the other surface, which its own run observed"
+    },
+    {
+      "left_out": 215,
+      "path": "/order",
+      "reason": "the other surface's observations"
+    }
+  ],
+  "original": {
+    "archive_members_sha256": {
+      "d-w-derivation.json": "9d9d18fb53051b09ebd4575f6828c71bb9ff8105309424b6ae048c21e9512014",
+      "expected-verdicts.json": "02b1e2de68520785653c2e144c0dfcecf0f9199467a0948cc3b349a2fbc4f185",
+      "manifest.json": "4e9f6ff910729d60442bd7feb7b0191190908136db4b69d1609c37637a7d5ae1",
+      "transform/m1_inventory.py": "57197dd2399ed9ef44e025f6dba0a0dc86c2dcb751095de0563a12ec1aaae726",
+      "transform/m1_transform.py": "843e7a733810cbc6f84b84ef82d3f8fee6f69982c34c8c2d0c57b8e95f0b67bd"
+    },
+    "control_archive_bytes": 1022930,
+    "control_archive_sha256": "5a6f3fdee913a7a0b5dba5e80cac99e2203cf6a88cc22b06f94bf0d3ac3dce1e",
+    "manifest_bytes": 1528703,
+    "manifest_sha256": "4e9f6ff910729d60442bd7feb7b0191190908136db4b69d1609c37637a7d5ae1",
+    "top_level_keys": [
+      "base_registers_the_consumers_stop",
+      "base_registration_proof",
+      "candidate",
+      "cannot_bind",
+      "commands",
+      "counts",
+      "d_w_derivation",
+      "events",
+      "expected_rule",
+      "fixture_shapes",
+      "issue",
+      "layout",
+      "order",
+      "order_rule",
+      "ordinary_roots",
+      "packages",
+      "pins",
+      "registered",
+      "result_prefix",
+      "runner_modules",
+      "runs",
+      "schema",
+      "task",
+      "transform_inputs",
+      "tree_order",
+      "trees",
+      "variants",
+      "wait_entered_decision"
+    ]
+  },
+  "rule": "manifest.json here is the original manifest with exactly the paths under \"omitted\" removed, its lists of variants, ordinary roots and order cut to the grade surface, and schema, arm and projected_from added. Every other value is the original's. Each overlay and each source file is the control archive's member at the SHA-256 the manifest pins, unchanged.",
+  "schema": "m1-grade-ci-projection-inventory/1"
+}
