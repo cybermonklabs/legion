@@ -713,12 +713,8 @@ async function scriptedModel(): Promise<never> {
  *  answers them) whose body holds `wanted`: its id, and its author as Dispatch records a write
  *  made with a broker-issued token (api/broker_token.go): kind `session`, the session as `id`,
  *  `proven` true, the person as `owner`, and `project` only for a token mapped to one project.
- *  Each field absent reads null. Exported for the Codex leg's tests, which give it Dispatch's
- *  shape. */
-export function commentAuthor(
-  comments: unknown,
-  wanted: string
-): Record<string, string | boolean | null> {
+ *  Each field absent reads null. */
+function commentAuthor(comments: unknown, wanted: string): Record<string, string | boolean | null> {
   const read = (value: unknown, name: string): unknown =>
     typeof value === "object" && value !== null ? Reflect.get(value, name) : undefined;
   const text = (value: unknown): string | null => (typeof value === "string" ? value : null);

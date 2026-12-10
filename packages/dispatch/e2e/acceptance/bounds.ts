@@ -1,7 +1,7 @@
 /** A bound stops a stuck child, measured from its start, so the runner can report which child
  *  failed before the test or job ends. Each bound is at least three times the largest reading of
- *  its kind. A run that stops at an input it refuses, before any edge probe or Codex start,
- *  stays under `short`. A hung child fails at its own bound; the row's guard only fires if the
+ *  its kind. A run that stops at an input it refuses, before any edge probe, stays under
+ *  `short`. A hung child fails at its own bound; the row's guard only fires if the
  *  row itself stalls outside its children.
  */
 import {
@@ -25,12 +25,6 @@ const bounds = Object.freeze({
    *  most 86.3 s; under `short`, rows of these runs were killed at 60 s in four whole-file runs.
    *  Three times 175.0 s, rounded up to the minute, is 540 s. */
   edgeRun: 540_000,
-  /** Against 55.52 s: the slowest of 29 runs of `outside-agent-codex.sh` against the stand-ins of
-   *  `outside-agent-codex.test.ts`, its rows started one, two, three and five at once, on a dev
-   *  box of 288 CPUs at a 1-minute load of about 1,100. Under `short` those runs read 1.94 s to
-   *  55.52 s, slowed by the start of the 20 or so Bun processes each run starts and by the leg's
-   *  polls. Three times 55.52 s, rounded up to the minute, is 180 s. */
-  codexRun: 180_000,
 });
 
 export type BoundName = keyof typeof bounds;

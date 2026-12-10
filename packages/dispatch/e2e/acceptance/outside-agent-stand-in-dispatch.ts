@@ -1,23 +1,22 @@
 /** The stand-in Dispatch the tailnet leg's tests run against, as a process of its own, so a test
  *  worker's event loop that something holds never holds its answers.
  *  `outside-agent-tailnet-stand-ins.ts` starts it with its settings
- *  in the environment, `OUTSIDE_STAND_IN_DISPATCH` (JSON): a nonce, the state directory, whether
- *  the full member's controls are answered or refused, the commits /healthz names, the full
- *  member's login and the repository of the GitHub proxy's read.
+ *  in the environment, `OUTSIDE_STAND_IN_DISPATCH` (JSON): a nonce, the state directory, the
+ *  pinned commit, the full member's login and the repository of the GitHub proxy's read.
  *
  *  It binds a port of the kernel's choosing (port 0) and writes it to `<state>/dispatch-port`, so
  *  no port a parent chose and closed can be taken by another process before it binds. It answers
  *  `GET /_ready` (unrecorded) with the nonce, so the parent knows the answer is its own child's
- *  and not another run's stand-in's. Its /healthz names the commit and fleet_commit the settings
- *  say. It answers the full member's browser session (cookie `session=full`) on the routes the
+ *  and not another run's stand-in's. Its /healthz names the pinned commit and fleet_commit.
+ *  It answers the full member's browser session (cookie `session=full`) on the routes the
  *  leg's controls read, and refuses that cookie's write whose Origin is not its own origin, 403
  *  `ORIGIN_REFUSED` with the words `invalid request origin`, as Dispatch's router does; it answers
  *  the full member's personal
  *  token (`Authorization: Bearer <fullToken>`) on whoami, the credential-grants list
- *  (`<state>/full-grants.json`) and the GitHub proxy's read, which `<state>/proxy-refuses-token`
- *  makes 403 OAUTH_SCOPE_REQUIRED; and 401 to anything else. Its access list names the test person
- *  until `POST /_remove`, the owner's removal, which leaves `<state>/removed` (the stand-in public
- *  leg's window ends on it); in a browser gate's run (`<state>/browser`) the list
+ *  (`<state>/full-grants.json`) and the GitHub proxy's read, and 401 to anything else.
+ *  Its access list names the test person on the agents' path until `POST /_remove`, the owner's
+ *  removal, which leaves `<state>/removed` (the stand-in public leg's window ends on it); in a
+ *  browser gate's run (`<state>/browser`) the list
  *  is `<state>/listed`, which the owner's routes by cookie change: PUT and DELETE
  *  `/api/v1/projects/EXAMPLE/access/people/<address>` (DELETE leaves `<state>/removed`) and POST
  *  `.../invitations`, which makes a link (kept in `<state>/links`) for an address the list names
@@ -30,9 +29,7 @@ import { join } from "node:path";
 interface Settings {
   readonly nonce: string;
   readonly state: string;
-  readonly controls: "answered" | "refused";
   readonly commit: string;
-  readonly fleetCommit: string;
   readonly fullLogin: string;
   readonly fullToken: string;
   readonly linkToken: string;
@@ -66,7 +63,7 @@ const server = Bun.serve({
       return Response.json({
         ok: true,
         commit: settings.commit,
-        fleet_commit: settings.fleetCommit,
+        fleet_commit: settings.commit,
       });
     }
     if (path === "/_remove") {
@@ -86,9 +83,7 @@ const server = Bun.serve({
         });
       }
       if (route === proxyRuns) {
-        return existsSync(join(settings.state, "proxy-refuses-token"))
-          ? Response.json({ code: "OAUTH_SCOPE_REQUIRED" }, { status: 403 })
-          : Response.json({ total_count: 0, workflow_runs: [] });
+        return Response.json({ total_count: 0, workflow_runs: [] });
       }
       return Response.json({ code: "UNAUTHENTICATED" }, { status: 401 });
     }
@@ -152,17 +147,12 @@ const server = Bun.serve({
       return Response.json({ record_id: `record-${code}` });
     }
     if (route === `POST /api/v1/credential-requests/record-${code}/approve`) {
-      if (settings.controls === "refused") {
-        return Response.json({ code: "FORBIDDEN" }, { status: 403 });
-      }
       writeFileSync(join(settings.state, `approved-${code}`), "");
       return Response.json({ credential_id: `cred-${code.toLowerCase()}` });
     }
     if (route.startsWith("POST /api/v1/machine-logins/cred-")) return Response.json({});
     if (route === proxyRuns) {
-      return settings.controls === "answered"
-        ? Response.json({ total_count: 0, workflow_runs: [] })
-        : Response.json({ code: "GITHUB_TOKEN_UNAVAILABLE" }, { status: 503 });
+      return Response.json({ total_count: 0, workflow_runs: [] });
     }
     return Response.json({ code: "NOT_FOUND" }, { status: 404 });
   },

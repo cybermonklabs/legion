@@ -71,7 +71,7 @@
 # OUTSIDE_CODEX_START_SECONDS (default 90), how long an interactive start, its screens answered,
 # may take before its turn begins; each is whole seconds from 1 to 999999, read in base 10, and any
 # other value reads as its default; OUTSIDE_ALLOW_HTTP=1, which lets http://127.0.0.1 origins
-# through for a local stack and this file's tests. C0 reads npm's own registry,
+# through for a local stack. C0 reads npm's own registry,
 # https://registry.npmjs.org, and the leg names no other registry to any npm call.
 #
 # Output: on stdout a TSV, the header `row want got verdict` and rows C0 to C7. Progress goes to

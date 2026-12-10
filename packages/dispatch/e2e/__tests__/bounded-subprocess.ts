@@ -36,7 +36,7 @@
  * a691dbe5, each run `bun test --parallel --timeout 60000 e2e/__tests__` under nine busy loops,
  * three per CPU, on a pod of 3 CPUs. Two listing readings come from other runs, and each names its
  * run. Later runs can be slower: a bound holds while it is at least three times the largest reading
- * of its kind. The reading behind `twoStackBuild` was taken from cold, on a pod with four cores.
+ * of its kind.
  *
  * - `short`, against 11.95 s: what the one `playwright test --help` of `playwright-argv.test.ts`
  *   cost. The other short commands, the two compare-recordings runs, the two `bun --eval`
@@ -50,8 +50,6 @@
  *   of its own, so the inner bound fires first and the inner message is what the reader sees. The
  *   30 s is the tool's own start and the work it does outside its two listings. The generation
  *   that `row-map.test.ts` waits for cost 45.23 s at most.
- * - `twoStackBuild`, against about nine minutes, measured from cold on that four-core pod. That
- *   child builds two stacks, and each stack is a Go build and an initdb.
  * - `stoppedLeg`, against 28.24 s: the slowest of 35 drivers of the stop rows of
  *   `unit-repeat.test.ts`, each a copy of the repeat tool over a package of one or two files with
  *   its Bun, the stop, the kill or the cancel the row sends, its names runs and its count of what
@@ -65,8 +63,7 @@
  *
  * Where a stuck child fails. A stuck child fails at its own bound, counted from its start, on a
  * laptop as in CI: a `short` child after 60 s, a stop row's driver (`stoppedLeg`) after 90 s, a
- * listing after 6 minutes, the generation after 6.5 minutes, and the two-stack build after
- * 30 minutes.
+ * listing after 6 minutes, and the generation after 6.5 minutes.
  * A row's limit is what `rowLimit` reads from the bounds of what the row waits for, plus 30 s for
  * its own work, so the child's bound fires before the row's limit and the failure names the child.
  * The lane runs in the `dispatch-ui-harness` job of `.github/workflows/ci-job-dispatch-ui.yaml`,
@@ -77,9 +74,7 @@
  * from outside. The two rows that start seven `short` children one after another state 450 000 ms
  * (the first rows of `harness-signin.test.ts` and of the `DISPATCH_E2E_PROCESSES` block of
  * `round-robin-proxy.test.ts`, each read from its lists through a spread): a hung child of either
- * fails at its own 60 s bound. The two-stack row's 1 830 000 ms is
- * longer than the job and never fires there: that row skips unless `DISPATCH_E2E_PG_BIN` or
- * `DISPATCH_E2E_PG_IMAGE` names a Postgres, and no job of `ci.yaml` names either.
+ * fails at its own 60 s bound.
  */
 
 import { fileURLToPath } from "node:url";
@@ -104,8 +99,6 @@ export const bounds = Object.freeze({
   listing: 360_000,
   /** `bun e2e/tools/row-map.ts`, which starts two listings of its own. */
   generation: 390_000,
-  /** The `bun --eval` of `second-global-setup.test.ts`, which builds two stacks. */
-  twoStackBuild: 1_800_000,
   /** One driver of a stop row of `unit-repeat.test.ts`: a copy of the repeat tool, its Bun, the
    *  stop or kill the row sends, and its names runs. */
   stoppedLeg: 90_000,

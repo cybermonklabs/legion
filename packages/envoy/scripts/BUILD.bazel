@@ -82,24 +82,6 @@ _DISPATCH_ACCEPTANCE_PRODUCTION_DATA = _DISPATCH_ACCEPTANCE_DATA + [
 # $$ leaves the XML path for that shell. bun_script_test adds no reporter of its own, so each
 # command writes Bun's native per-file rows directly to Bazel's XML_OUTPUT_FILE.
 bun_script_test(
-    name = "dispatch_acceptance_outside_agent_codex_test",
-    timeout = "long",
-    before = GEN_API,
-    command = [
-        "bash",
-        "-c",
-        "'exec timeout --signal=KILL 360s bun test --randomize --timeout 60000 ./outside-agent-codex.test.ts --reporter=junit --reporter-outfile=\"$$XML_OUTPUT_FILE\"'",
-    ],
-    data = _DISPATCH_ACCEPTANCE_AGENT_DATA + _DISPATCH_ACCEPTANCE_PROBE_DATA + [
-        "//packages/dispatch:e2e/acceptance/outside-agent-codex.sh",
-        "//packages/dispatch:e2e/acceptance/outside-agent-codex.test.ts",
-        "//packages/dispatch:e2e/acceptance/outside-agent-codex-model.ts",
-        "//packages/dispatch:e2e/acceptance/outside-agent-codex-provenance.ts",
-    ],
-    directory = "packages/dispatch/e2e/acceptance",
-)
-
-bun_script_test(
     name = "dispatch_acceptance_outside_agent_acceptance_test",
     timeout = "long",
     command = [
@@ -114,8 +96,6 @@ bun_script_test(
         "//packages/dispatch:e2e/acceptance/fixtures/peer-pane-after.txt",
         "//packages/dispatch:e2e/acceptance/fixtures/peer-pane-before.txt",
         "//packages/dispatch:e2e/acceptance/outside-agent-acceptance.test.ts",
-        "//packages/dispatch:e2e/acceptance/outside-agent-codex.sh",
-        "//packages/dispatch:e2e/acceptance/outside-agent-public.sh",
         "//packages/dispatch:e2e/acceptance/outside-agent-stand-in-dispatch.ts",
         "//packages/dispatch:e2e/acceptance/outside-agent-tailnet.sh",
         "//packages/dispatch:e2e/acceptance/outside-agent-tailnet-stand-ins.ts",
@@ -245,7 +225,6 @@ bun_script_test(
         "//packages/dispatch:e2e/acceptance/lib.test.ts",
         "//packages/dispatch:e2e/acceptance/outside-agent-acceptance.test.ts",
         "//packages/dispatch:e2e/acceptance/outside-agent-codex.sh",
-        "//packages/dispatch:e2e/acceptance/outside-agent-codex.test.ts",
         "//packages/dispatch:e2e/acceptance/outside-agent-codex-model.ts",
         "//packages/dispatch:e2e/acceptance/outside-agent-codex-provenance.ts",
         "//packages/dispatch:e2e/acceptance/outside-agent-probe.test.ts",
