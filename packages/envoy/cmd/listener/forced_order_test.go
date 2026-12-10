@@ -36,9 +36,14 @@ const (
 	durableMessages = 30
 	durableAcked    = 20
 	// durableWindow is how long, at most, a row reads what the durable delivers: inside the
-	// listener's 60 s ack wait (consumerAckWait), so a message the late state marked pending is not
+	// control's ack wait (controlAckWait), so a message the late state marked pending is not
 	// delivered again within it.
 	durableWindow = 8 * time.Second
+	// controlAckWait is the ack wait of sameNameControl's raw durable, well above durableWindow:
+	// the listener's own (consumerAckWait, 6 s) is shorter than the window, so the server could
+	// deliver the pending messages again inside it and the control would fail for that, not for
+	// the collision it holds.
+	controlAckWait = time.Minute
 	// durableSubject is a subject of the stream every listener durable filters on.
 	durableSubject = "notifications.team.forced-durable"
 	// durableSelectionStream is the selection bucket's stream.
@@ -152,7 +157,7 @@ func (r *durableForcedRig) sameNameControl(t *testing.T) {
 	name := "listener-forced-control-" + id.New()
 	seqs := r.publish(t, durableMessages)
 	config := &natsgo.ConsumerConfig{Durable: name, DeliverSubject: natsgo.NewInbox(), FilterSubject: durableSubject,
-		AckPolicy: natsgo.AckExplicitPolicy, AckWait: consumerAckWait, DeliverPolicy: natsgo.DeliverByStartSequencePolicy, OptStartSeq: seqs[0]}
+		AckPolicy: natsgo.AckExplicitPolicy, AckWait: controlAckWait, DeliverPolicy: natsgo.DeliverByStartSequencePolicy, OptStartSeq: seqs[0]}
 	if _, err := js.AddConsumer(bus.Stream, config); err != nil {
 		t.Fatalf("control: create %s: %v", name, err)
 	}

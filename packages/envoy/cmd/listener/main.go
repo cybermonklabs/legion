@@ -786,8 +786,9 @@ type healthAnswer struct {
 // (internal/bus/recovery.go, recoverUntilHealthy), so a rebuild under the bound is being repaired,
 // and a listener would otherwise read as degraded over every reconnect. The stall is one
 // bus.Client's, naming no cache, so a listener that keeps no CI cache needs no branch of its own.
-// In the fixed naming mode the client's last hook reads the cutover marker on the new connection
-// (bus.Client.GateOnMarker, registered after the cache rewatch), so a stall whose last failure is
+// In the fixed naming mode the last of the client's hooks that can fail reads the cutover marker
+// on the new connection (bus.Client.GateOnMarker, registered after the cache rewatch and before the
+// receive loop's durableReceiver.reconnected, which never fails), so a stall whose last failure is
 // that read (bus.ErrMarkerRead) has rebuilt the watches: it is reported as the dependency "cutover
 // marker read", with the selection bucket and the sentinel's key beside the error, so neither the
 // answer nor the paging alarm sends an operator to watchers that are fine (hookStallHealth).

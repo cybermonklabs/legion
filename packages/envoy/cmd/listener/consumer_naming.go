@@ -63,16 +63,16 @@ type gatedConnection struct {
 
 // guardFixedNaming is the fixed mode's guard against running today's names over a selection
 // bucket the cutover converted. It shuts each connection's marker gate (bus.Client.GateOnMarker),
-// so no consumer call, durable create or bind runs on it until a read of the marker on that very
-// connection answers that the cutover did not convert the store, then reads the marker on each
-// before the start goes on (awaitFixedNaming). From then on every reconnect shuts the gate and reads
-// again, calling converted when the marker says done. A host's listener (ENVOY_LISTENER_ROLE=host)
-// skips both and reads nothing: it runs fixed names for good. Its NATS user, the one its host's
-// sessions share (natsgrant.Host), holds no read of the bucket, so each read would only have the
-// server log a permissions violation at every start and connect; natsgrant.Host is retiring (plan
-// E's t-e-59 deletes it), no production connection holds it, and the cutover's window has the
-// precondition that no host listener runs at or after it, so a host listener never meets a
-// converted bucket and its durable is never converted.
+// so no consumer call, durable create, correction or new subscribe runs on it until a read of the
+// marker on that very connection answers that the cutover did not convert the store, then reads
+// the marker on each before the start goes on (awaitFixedNaming). From then on every reconnect
+// shuts the gate and reads again, calling converted when the marker says done. A host's listener
+// (ENVOY_LISTENER_ROLE=host) skips both and reads nothing: it runs fixed names for good. Its NATS
+// user, the one its host's sessions share (natsgrant.Host), holds no read of the bucket, so each
+// read would only have the server log a permissions violation at every start and connect;
+// natsgrant.Host is retiring (plan E's t-e-59 deletes it), no production connection holds it, and
+// the cutover's window has the precondition that no host listener runs at or after it, so a host
+// listener never meets a converted bucket and its durable is never converted.
 func guardFixedNaming(ctx context.Context, host bool, connections []gatedConnection, logger *logging.Logger, interval time.Duration, converted func(error)) error {
 	if host {
 		logger.Info("a host's listener runs fixed consumer names for good and reads no cutover marker",
@@ -148,14 +148,15 @@ func sentinelRefusal(err error) (reason string, ok bool) {
 	return "malformed", true
 }
 
-// startingSelectionHealth is /healthz's answer while the listener has not bound its durable
-// (healthzHandler, before main publishes its deps): in the fresh mode, a start whose selection
-// state refuses every call binds nothing however long it retries, so the answer is 503 not_ready
-// naming the bucket and why, read within ctx: the bucket missing ("missing"), its sentinel absent,
-// of another family or malformed (sentinelRefusal), or the cutover not run or rolled back ("cutover
-// not done", consumernames.Admit), the last two naming the sentinel's key too. nil with no client
-// yet, in the fixed mode, for a read that tells nothing (no answer, a timeout: the bind retries
-// it), and over an admitted sentinel.
+// startingSelectionHealth is /healthz's answer for a pod that would answer "starting"
+// (startingHealth: before main publishes its deps, or while the interest copy has not completed
+// its first read): in the fresh mode, a selection state that refuses every call serves no
+// registration and lets the lease holder create and receive no durable however long its prepare
+// retries, so the answer is 503 not_ready naming the bucket and why, read within ctx: the bucket
+// missing ("missing"), its sentinel absent, of another family or malformed (sentinelRefusal), or
+// the cutover not run or rolled back ("cutover not done", consumernames.Admit), the last two naming
+// the sentinel's key too. nil with no client yet, in the fixed mode, for a read that tells nothing
+// (no answer, a timeout: the next answer reads again), and over an admitted sentinel.
 func startingSelectionHealth(ctx context.Context, client *bus.Client) *listenerwire.Health {
 	if client == nil || client.ConsumerNames() != consumernames.ModeFresh {
 		return nil
@@ -184,13 +185,13 @@ func startingSelectionHealth(ctx context.Context, client *bus.Client) *listenerw
 	return body
 }
 
-// hookStallHealth is /healthz's answer for the bus's reconnect hooks stalled for stall, past
-// bus.RepairGrace (healthzHandler, below every 503 check), whose last failure was hookErr: the
-// dependency it names, its error and the fields beside it. The stall is the KV watch rebuild's,
-// unless its last failure is the fixed mode's read of the cutover marker (bus.ErrMarkerRead),
-// which runs after the rebuild: then the caches are current, and the answer names the "cutover
-// marker read" with the selection bucket and the sentinel's key, so neither the answer nor the
-// paging alarm sends an operator to watchers that are fine.
+// hookStallHealth is the report /healthz carries for the bus's reconnect hooks stalled for stall,
+// past bus.RepairGrace (okAnswer, below every 503 check, through carryReport), whose last failure
+// was hookErr: the dependency it names, its error and the fields beside it. The stall is the KV
+// watch rebuild's, unless its last failure is the fixed mode's read of the cutover marker
+// (bus.ErrMarkerRead), which runs after the rebuild: then the caches are current, and the answer
+// names the "cutover marker read" with the selection bucket and the sentinel's key, so neither the
+// answer nor the paging alarm sends an operator to watchers that are fine.
 func hookStallHealth(stall time.Duration, hookErr error) (dependency string, err error, extra listenerwire.Health) {
 	dependency, step := "KV watch rebuild", "rebuild"
 	if errors.Is(hookErr, bus.ErrMarkerRead) {
@@ -200,7 +201,7 @@ func hookStallHealth(stall time.Duration, hookErr error) (dependency string, err
 	err = fmt.Errorf("no %s has succeeded for %s", step, stall.Round(time.Second))
 	if hookErr != nil {
 		// The last failure says what is broken; the stall, for how long. A run still in flight
-		// past the grace has no error of its own, and dependencyHealth needs one, so then the
+		// past the grace has no error of its own, and a dependency report needs one, so then the
 		// stall is the whole report.
 		err = fmt.Errorf("%w (%w)", hookErr, err)
 	}

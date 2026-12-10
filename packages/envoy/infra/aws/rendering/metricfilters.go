@@ -171,11 +171,12 @@ var ListenerLogSignals = []LogSignal{
 			"receiving from its durable consumer (`lease holder cannot deliver from the durable`), so " +
 			"nothing on the machine's durable reaches its sessions; read the line's `consumer`, `reason` " +
 			"and `waited_ms` in %s. Reason `another subscriber holds the durable's push binding`: usually " +
-			"a listener build from before the delivery lease, still running; find it with `nats consumer " +
-			"info ENVOY_NOTIFICATIONS listener-<machine id>` (push_bound) and stop it. Any other reason is " +
-			"a failed read, create, update or subscribe of the durable: the holder gives the lease up to " +
-			"another task, unless the NATS grant refuses it (`durable consumer refused by the NATS grant; " +
-			"retrying`); the line repeats every 5 min while either lasts.",
+			"a listener build from before the delivery lease still running; find it with `nats consumer " +
+			"info ENVOY_NOTIFICATIONS listener-<machine id>` (push_bound; with ENVOY_CONSUMER_NAMES=fresh, " +
+			"the consumer that key `durable.listener-<machine id>` of `envoy_session_consumers` names) and " +
+			"stop it. Any other reason is a failed read, create, update or subscribe of the durable: the " +
+			"holder gives the lease up to another task, unless the NATS grant refuses it (`durable consumer " +
+			"refused by the NATS grant; retrying`); the line repeats every 5 min while it lasts.",
 	},
 }
 

@@ -203,9 +203,9 @@ func ensureListenerDurable(ctx context.Context, client *bus.Client, consumer str
 // bus.ErrMarkerUnread until a read of the cutover marker on its connection says the store is not
 // converted, so no reconnect creates again a durable the cutover replaced.
 //
-// In the fresh naming mode the create goes through the durable's selection record
-// (ensureFreshDurable), and the drift is from the whole configuration the durable's create gives
-// (durableCreateConfig, bus.CorrectedConfig), as ensureFreshDurable corrects a current it selected.
+// In the fresh naming mode (correctFreshDurable) the create goes through the durable's selection
+// record (ensureFreshDurable), and the drift is from the whole configuration the durable's create
+// gives, judged as ensureFreshDurable judges a current it selected (correctFreshCurrent).
 //
 // The consumer is always created server-side, never by js.Subscribe: the client library deletes
 // a consumer it created itself on Unsubscribe()/Drain(), which would silently reset the cursor.
@@ -244,42 +244,6 @@ func correctListenerDurable(ctx context.Context, client *bus.Client, consumer st
 		return nil, err
 	}
 	return client.JS().UpdateConsumer(bus.Stream, &corrected, nats.Context(ctx))
-}
-
-// correctFreshDurable is correctListenerDurable in the fresh naming mode: with no current (info
-// nil) a create through the record (ensureFreshDurable), read back by the physical name it answers;
-// with one, the in-place update bus.CorrectedConfig gives against the durable's create
-// (durableCreateConfig), made only when something drifted. info is the current as durableInfo read
-// it, whose metadata names the durable (ownedDurable). The drift is judged on the current as the
-// server answers it (bus.Client.ConsumerInfo), every setting nats.go's jetstream package reads
-// among them, as ensureFreshDurable judges it, since info's nats package type carries fewer of them.
-func correctFreshDurable(ctx context.Context, client *bus.Client, consumer string, info *nats.ConsumerInfo) (*nats.ConsumerInfo, error) {
-	name := ""
-	if info == nil {
-		physical, err := ensureFreshDurable(ctx, client, consumer)
-		if err != nil {
-			return nil, err
-		}
-		name = physical
-	} else {
-		current, err := client.ConsumerInfo(ctx, info.Name)
-		if err != nil {
-			return nil, err
-		}
-		create, err := jetstreamConfig(durableCreateConfig(client, info.Name, consumer))
-		if err != nil {
-			return nil, err
-		}
-		corrected, changed := bus.CorrectedConfig(current.Config, create)
-		if !changed {
-			return info, nil
-		}
-		if err := client.UpdateConsumer(ctx, corrected); err != nil {
-			return nil, err
-		}
-		name = info.Name
-	}
-	return client.JS().ConsumerInfo(bus.Stream, name, nats.Context(ctx))
 }
 
 // listenerDurableConfig is the configuration the listener creates its durable named name with, in

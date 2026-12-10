@@ -404,11 +404,13 @@ type termSubscription struct {
 // The term's connection is compared with the bus client's own installed, connected one
 // (bus.Client.ConnectedConn), never with what the receive loop last heard: a run of the
 // reconnect hooks stops at the first hook that fails (bus.Client.AddReconnectHook) and main
-// registers the KV rewatch hook ahead of this loop's (durableReceiver.reconnected), so a rewatch
-// that keeps failing leaves this loop's own copy of the connection naming the one the client
-// replaced - the same closed connection the term is subscribed on, which compared with each
-// other read as a pod that receives and delivered nothing. A reconnect in place keeps the
-// connection, and nats.go re-sends its subscriptions, so it reads up throughout, hooks and all.
+// registers the KV rewatch hook and, in the fixed naming mode, the cutover marker's read
+// (startConsumerNaming, bus.Client.GateOnMarker) ahead of this loop's (durableReceiver.reconnected),
+// so a rewatch or a marker read that keeps failing leaves this loop's own copy of the connection
+// naming the one the client replaced - the same closed connection the term is subscribed on, which
+// compared with each other read as a pod that receives and delivered nothing. A reconnect in place
+// keeps the connection, and nats.go re-sends its subscriptions, so it reads up throughout, hooks
+// and all.
 //
 // The receive loop's own copy of the connection (clientConn) must name that installed one too,
 // with or without a term: the loop subscribes on its copy (begin), so a pod whose copy still
