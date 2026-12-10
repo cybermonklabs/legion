@@ -202,19 +202,6 @@ work=$(cd "$work" && pwd)
 mkdir -p "$work/bin" "$work/tmp"
 echo "Evidence: $evidence"
 
-# fetch_base_commit leaves a checkout that already has the commit untouched, and fetches the one
-# commit into a shallow one.
-fetch_base_commit() {
-  local sha=$1
-  git -C "$root" cat-file -e "$sha^{commit}" 2>/dev/null || {
-    if [ "$(git -C "$root" rev-parse --is-shallow-repository)" = true ]; then
-      git -C "$root" fetch --depth=1 origin "$sha"
-    else
-      git -C "$root" fetch origin "$sha"
-    fi
-  }
-}
-
 base_sha=''
 if [ -z "$case_name" ]; then
   check='merge base'
@@ -227,7 +214,7 @@ if [ -z "$case_name" ]; then
     echo "No base differs: $head is its own merge base with main, so the candidate's cases run alone"
     base_sha=''
   else
-    fetch_base_commit "$base_sha" || refuse "could not fetch $base_sha from origin"
+    fetch_base_commit "$root" "$base_sha" || refuse "could not fetch $base_sha from origin"
     echo "Base commit: $base_sha"
   fi
 fi

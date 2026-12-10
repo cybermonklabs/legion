@@ -78,18 +78,6 @@ require_loopback_dsn db_host LEGION_TEST_PG_DSN "$dsn" 'the tests make and drop 
 # absolute_bin resolves a validated override before go -C changes the tests' directory.
 absolute_bin() { printf '%s/%s\n' "$(cd -- "$(dirname -- "$1")" && pwd)" "$(basename -- "$1")"; }
 
-# fetch_base_commit leaves a checkout that already has the commit untouched and preserves full history.
-fetch_base_commit() {
-  local sha=$1
-  git -C "$root" cat-file -e "$sha^{commit}" 2>/dev/null || {
-    if [ "$(git -C "$root" rev-parse --is-shallow-repository)" = true ]; then
-      git -C "$root" fetch --depth=1 origin "$sha"
-    else
-      git -C "$root" fetch origin "$sha"
-    fi
-  }
-}
-
 work=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-openapi-document.XXXXXXXX")
 work=$(cd "$work" && pwd)
 mkdir -p "$work/bin" "$work/tmp"
@@ -102,11 +90,11 @@ if [ -z "$base_bin" ]; then
       fail "could not read GitHub's compare of main...$head"
     base_sha=$(merge_base_sha "$status" "$work/compare.json") || fail "GitHub's compare of main...$head gave no usable merge base"
     [ "$base_sha" != "$head" ] || fail "$head is its own merge base with main; use a branch head or set BASE_COMMIT or BASE_BIN"
-    fetch_base_commit "$base_sha" || fail "could not fetch $base_sha from origin"
+    fetch_base_commit "$root" "$base_sha" || fail "could not fetch $base_sha from origin"
   else
     if ! base_sha=$(git -C "$root" rev-parse --verify --end-of-options "$base_commit^{commit}" 2>/dev/null); then
       [[ $base_commit =~ ^[0-9a-f]{40}$ ]] || fail "BASE_COMMIT '$base_commit' does not name a local commit or a full SHA"
-      fetch_base_commit "$base_commit" || fail "could not fetch BASE_COMMIT $base_commit from origin"
+      fetch_base_commit "$root" "$base_commit" || fail "could not fetch BASE_COMMIT $base_commit from origin"
       base_sha=$base_commit
     fi
   fi
