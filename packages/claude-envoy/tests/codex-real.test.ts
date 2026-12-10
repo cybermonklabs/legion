@@ -9,12 +9,13 @@
 // `LEGION_TEST_CODEX` names the binary (`~/.local/bin/codex` on a dev box); without it the file
 // skips, and nothing in CI installs Codex. Measured on Codex CLI 0.154.0.
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "bun:test"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { until } from "@legion/test-fixtures/wait"
 import type { Server } from "bun"
 import { askSideQuestion } from "../src/codex/codex-cli"
 import { codexInboxDirectory, putInbox, takenBy } from "../src/codex/codex-inbox"
@@ -24,9 +25,33 @@ const codex = process.env["LEGION_TEST_CODEX"]
 const packageRoot = resolve(import.meta.dir, "..")
 const root = temporaryDirectory("codex-real")
 const WAIT_MS = 60_000
+/** What the plugin's MCP server answers an Envoy tool call while Envoy is off for the session. It
+ *  gives that answer only once its start has removed the lines waiting in the session's inbox
+ *  (`startCodexThreadRuntime` in `src/codex/codex-server.ts`), and before then answers that the
+ *  session is starting. */
+const ENVOY_OFF = "Envoy is off for this session"
+/** The call id of the stand-in's one call of a turn's command. */
+const RUN_CALL = "call_run"
 
 interface ModelRequest {
   readonly input: readonly Record<string, unknown>[]
+  readonly tools?: readonly Record<string, unknown>[]
+}
+
+/** Whether `input` holds the plugin's answer that Envoy is off to one of the stand-in's
+ *  `envoy_whoami` calls. */
+function envoyOffAnswered(input: readonly Record<string, unknown>[]): boolean {
+  return input.some((item) => {
+    const probe = String(item["call_id"]).startsWith("probe_")
+    return probe && JSON.stringify(item).includes(ENVOY_OFF)
+  })
+}
+
+/** Whether `tools` lists the plugin's `envoy_whoami` where Codex 0.154.0 and 0.171.0 list it: in
+ *  `mcp__envoy`, the namespace of the plugin's MCP server. */
+function whoamiListed(tools: readonly Record<string, unknown>[] | undefined): boolean {
+  const listed = tools?.find((tool) => tool["name"] === "mcp__envoy")?.["tools"]
+  return Array.isArray(listed) && listed.some((tool) => tool?.["name"] === "envoy_whoami")
 }
 
 describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary", () => {
@@ -35,17 +60,35 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
   let codexHome = ""
   let work = ""
   let pluginData = ""
-  /** Answers each request: a tool call for a prompt holding `RUN: <command>`, else an echo. */
-  const answer = (input: readonly Record<string, unknown>[]): Record<string, unknown>[] => {
-    const last = input.at(-1)
+  /** Settles once the running row has put its line in the inbox: the stand-in holds its call of
+   *  the row's command until then. */
+  let published: Promise<void> | undefined
+  /** Answers each request. For a prompt holding `RUN: <command>` it calls the plugin's
+   *  `envoy_whoami` until the plugin answers that Envoy is off, then calls the command once; it
+   *  answers every other request with an echo. */
+  const answer = (body: ModelRequest): Record<string, unknown>[] => {
+    const input = body.input ?? []
     const user = [...input].reverse().find((item) => item["role"] === "user")
     const text = JSON.stringify(user?.["content"] ?? "")
     const run = /RUN: ([^"\\]*)/.exec(text)
-    if (run !== null && last?.["type"] !== "function_call_output") {
+    const off = envoyOffAnswered(input)
+    if (run !== null && !off && whoamiListed(body.tools)) {
+      return [
+        {
+          arguments: "{}",
+          call_id: `probe_${requests.length}`,
+          id: `fc_${requests.length}`,
+          name: "envoy_whoami",
+          namespace: "mcp__envoy",
+          type: "function_call",
+        },
+      ]
+    }
+    if (run !== null && off && !input.some((item) => item["call_id"] === RUN_CALL)) {
       return [
         {
           arguments: JSON.stringify({ cmd: run[1] }),
-          call_id: `call_${requests.length}`,
+          call_id: RUN_CALL,
           id: `fc_${requests.length}`,
           name: "exec_command",
           type: "function_call",
@@ -69,9 +112,11 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
         const body = (await request.json()) as ModelRequest
         requests.push(body)
         const id = `resp_${requests.length}`
+        const items = answer(body)
+        // The call of the row's command waits for the row's line in the inbox.
+        if (items.some((item) => item["call_id"] === RUN_CALL)) await published
         const events: Record<string, unknown>[] = [{ response: { id }, type: "response.created" }]
-        for (const item of answer(body.input ?? []))
-          events.push({ item, type: "response.output_item.done" })
+        for (const item of items) events.push({ item, type: "response.output_item.done" })
         events.push({
           response: {
             id,
@@ -169,6 +214,8 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
     "SessionStart records the session; a waiting message reaches the running turn at its next tool call",
     async () => {
       const before = requests.length
+      const publication = Promise.withResolvers<void>()
+      published = publication.promise
       const exec = Bun.spawn(
         [
           codex as string,
@@ -179,6 +226,12 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
         ],
         { cwd: work, env: environment(), stderr: "pipe", stdout: "pipe" },
       )
+      // A row that ends before its line is in lets the held call go and leaves no codex running.
+      onTestFinished(() => {
+        published = undefined
+        publication.resolve()
+        exec.kill()
+      })
       // The record lands under the codex process, the hook's parent.
       const recordFile = codexSessionRecordFile(pluginData, exec.pid)
       const deadline = Date.now() + WAIT_MS
@@ -190,8 +243,21 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
       expect(record).toMatchObject({ codex_home: codexHome, cwd: work, source: "startup" })
       if (record === undefined) return
       expect(record.transcript_path).toContain(record.session_id)
+      // Once it has read that record, the plugin's MCP server removes every line waiting in the
+      // session's inbox, as left by an earlier server of the session, so a line put there before
+      // then never reaches the hook. It answers that Envoy is off only once that removal has ended.
+      await until(
+        "the plugin's answer that Envoy is off, which it gives once it has emptied the inbox",
+        () => {
+          const ended = exec.exitCode ?? exec.signalCode
+          if (ended !== null)
+            throw new Error(`codex exec ended (${ended}) before the plugin said Envoy is off`)
+          return requests.slice(before).some((request) => envoyOffAnswered(request.input ?? []))
+        },
+      )
       const inbox = codexInboxDirectory(pluginData, record.session_id)
       const name = await putInbox(inbox, { content: "INBOX LINE FOR THE RUNNING TURN" })
+      publication.resolve()
       expect(await exec.exited).toBe(0)
       expect(await takenBy(inbox, name)).toBe("hook")
       const turn = requests.slice(before)
