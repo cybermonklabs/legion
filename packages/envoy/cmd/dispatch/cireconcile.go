@@ -167,6 +167,15 @@ func connectCIEvidence(urls []string, options ...bus.ConnectOption) (*bus.Client
 	return bus.Connect(urls, append(options, bus.WithInboxPrefix(natsgrant.DispatchCIEvidenceInbox))...)
 }
 
+// ciEvidenceClient connects the CI writer's evidence client (connectCIEvidence) with the main
+// client's URLs and options when the process has NATS and the GitHub App, and is nil otherwise.
+func (startup *startupState) ciEvidenceClient() (*bus.Client, error) {
+	if startup.natsClient == nil || startup.appCfg == nil {
+		return nil, nil
+	}
+	return connectCIEvidence(startup.envoyConfig.Envoy.NatsURLs, serverClient(dispatchStreamOptions(startup.boot, startup.env)...)...)
+}
+
 // ciEvidenceBucket is the CI evidence bucket as Dispatch's CI writer binds it (ciReconciler):
 // opened by name, never made or updated, and compared with its row (cistore.OpenEvidenceBucket),
 // once for each connection the client holds while it is ready. One that is not ready is looked up
