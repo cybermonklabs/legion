@@ -367,7 +367,7 @@ The pinned commit, `03f954138111f057bddf7dec881eeadbc4a57966`, opens `/ws/live` 
 Set `DISPATCH_E2E_LEGACY_WEB_DIST=<dir>/web` (with sibling `COMMIT` holding that commit SHA) to reuse a prebuilt web dist built with `packages/envoy/scripts/build-dispatch-build.sh --web-only --commit 03f954138111f057bddf7dec881eeadbc4a57966 --out <dir>`.
 For a manual prebuild on a shallow checkout, first fetch that SHA into a scratch bare repository with `git -C <git-dir> fetch --depth=1 --no-tags https://github.com/cybermonklabs/legion.git 03f954138111f057bddf7dec881eeadbc4a57966`, then add `--repo <git-dir>` to the build command.
 `--repo` requires `--web-only` and bypasses the ancestor-of-`HEAD` check.
-`COMMIT` marks a complete build in the requested mode; a full build can supply web-only output, but a full request refuses a web-only directory.
+`COMMIT` marks a complete build for the requested kind of build (full or web-only); a full build can supply web-only output, but a full request refuses a web-only directory.
 When unset, `e2e/legacy-web-dist.ts` reuses or builds it under `$TMPDIR` with `--web-only` (fetching that commit from the public repository into a private scratch repository under `$TMPDIR` on a shallow checkout).
 
 To run one build's page against another build's server, give B the whole build, as CI's `dispatch-two-builds` job does:

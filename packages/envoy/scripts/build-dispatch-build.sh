@@ -36,10 +36,11 @@
 # installed checkout runs other work in it while it builds (dispatch-two-builds), or reads
 # packages/dispatch/web/dist after it (dispatch-browser.yaml's multiprocess job), which a build in
 # the checkout writes, so it builds in a directory of its own. Put <dir> under $TMPDIR. <dir> must
-# be absent or empty, or hold a complete build of the same commit in the requested mode, which the
-# script leaves as it is. A full build can supply --web-only, but web-only output cannot supply a
-# full build. For a full build, it prints ORIGIN, or notes when an earlier version wrote a
-# complete directory without ORIGIN: remove <dir>, or give an empty one, to record its origin.
+# be absent or empty, or hold a complete build of the same commit in the requested kind of build
+# (full or web-only), which the script leaves as it is. A full build can supply --web-only, but
+# web-only output cannot supply a full build. For a full build, it prints ORIGIN, or notes when an
+# earlier version wrote a complete directory without ORIGIN: remove <dir>, or give an empty one, to
+# record its origin.
 # --resolve builds nothing: it makes the same full-build refusals, prints the mode note to
 # standard error (the one thing --checkout changes then), and prints only the full sha on
 # standard output, so a caller can key a cache of <dir> by it before the build
@@ -104,7 +105,8 @@
 #                                     and the test data come from the commit's tree either way.
 #                                     Written before COMMIT, and printed when a run builds <dir>
 #                                     and when it reuses it
-#   COMMIT                            the full sha, written last for the requested build mode
+#   COMMIT                            the full sha, written last for the requested kind of
+#                                     build (full or web-only)
 #
 # Without --repo, builds refuse a commit that is not an ancestor of HEAD. Full builds also refuse
 # a commit older than legion-envoy-v30.11.0, the oldest build the two-build harness can boot beside

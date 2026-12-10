@@ -3388,7 +3388,7 @@ an envoy-dispatch of an earlier build and one of this tree against one Postgres 
 which is what a rolling release runs, and drives each build's CLI, stored documents, document
 socket and bus traffic against the other (cmd/dispatch/README.md, "Two builds at once"). They
 build only under the `twobuild` tag and are a job of their own for the reason
-dispatch-multiprocess is: a row waits out durable hand-overs and settings polls, tens of seconds
+dispatch-multiprocess is: a row waits out durable hand-overs, tens of seconds
 each, and the earlier builds are built here first.
 The parallel rows that start Dispatch processes call `t.Parallel()` first and reserve `dispatchSlots` as their second statement, before any helper that can start a process.
 Each reserves the most Dispatch processes it can run at once; a row that starts none reserves none.

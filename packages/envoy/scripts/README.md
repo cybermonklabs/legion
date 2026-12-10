@@ -1920,7 +1920,7 @@ that run gives both of its servers. A row that asserts a newer feature holds onl
 previous build that has it: the default previous build (`--previous-release`) and
 `release_publish`'s dispatch (the release before each tag) do, and an older build named by hand
 can fail such rows on a version gap.
-`<dir>` must be absent or empty, or already hold a complete build of the same commit in the requested mode, which the script leaves as it is.
+`<dir>` must be absent or empty, or already hold a complete build of the same commit in the requested kind of build (full or web-only), which the script leaves as it is.
 A full build holds `envoy-dispatch`, `web/` (the web app), `dispatch.js` (the `dispatch` command, run as
 `bun dispatch.js`), `pmdoc/testdata/corpus/`, `pmdoc/schema/blocks.json` and `text/testdata/` from
 the commit, then `ORIGIN`, and `COMMIT`, the full sha, written last. `ORIGIN` says where the
@@ -1936,7 +1936,7 @@ Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to run the two-build test.
 It always builds from archive source in its own directory, even if `--checkout` is also given.
 `--repo <git-dir>` requires `--web-only` and archives `--commit` from that repository instead of the checkout, bypassing the ancestor-of-`HEAD` check.
 For a shallow scratch repository, fetch the requested SHA into it before running the script.
-`COMMIT` marks completion only for the requested mode: web-only also requires `web/index.html` and `web/assets/`; a full build additionally requires the executable server, CLI bundle and test fixtures listed above.
+`COMMIT` marks completion only for the requested kind of build (full or web-only): web-only also requires `web/index.html` and `web/assets/`; a full build additionally requires the executable server, CLI bundle and test fixtures listed above.
 A web-only request can reuse a full build's web output, but a full request refuses web-only output as nonempty and incomplete.
 
 `--resolve` in place of `--out <dir>` builds nothing: it makes the same refusals, prints the same

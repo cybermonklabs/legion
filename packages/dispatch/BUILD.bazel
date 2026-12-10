@@ -238,6 +238,7 @@ filegroup(
         ":all_files",
         ":build_inputs",
         "//:bun_install_inputs",
+        "//.github/scripts:repo-paths.sh",
         "//:go_work",
         "//packages/contracts:api_documents",
         "//packages/contracts:reads_dispatch_harness",

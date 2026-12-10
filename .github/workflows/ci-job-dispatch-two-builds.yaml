@@ -4,7 +4,8 @@ name: CI job dispatch-two-builds
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # `if:` that decides whether this file runs at all. Inside it, the same-build job below and each
 # step that runs a unit read that unit's presence in the `changes` job's `bazel_units`, except the
-# Go step, which reads the input below; the same-build job also reads the caller's event.
+# Go step, which reads the input below; the same-build job also reads the caller's event and the
+# optional `ref_is_main` input.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
 # request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
