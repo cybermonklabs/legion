@@ -452,7 +452,8 @@ jobs:
       # comes to link, or the workspace it builds in, is one a change to which releases a legion. A
       # run of it before the restore filled the module cache, and tar refused to unpack the entry
       # over each module file it had downloaded (Go makes them read-only), so the restore failed.
-      # Here, in a job that holds no credential, never in the release workflow.
+      # Here, in a job that holds no release credential (only the cache role's OIDC grant), never
+      # in the release workflow.
       #
       # It runs when `go_notices` is true (Bazel reached its targets), as the restore does, and
       # whenever `changes` did not succeed. Without the `if:` it would run on every change, and on
