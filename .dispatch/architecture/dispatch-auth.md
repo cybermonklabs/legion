@@ -1,6 +1,6 @@
 ---
 title: Dispatch sign-in
 parent: dispatch-identity
-depends_on: [envoy-listener]
+depends_on: []
 paths: [packages/envoy/internal/dispatch/auth]
 ---
