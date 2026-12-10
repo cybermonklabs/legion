@@ -30,6 +30,10 @@ import { sessionIds } from "./session-ids";
 // folds), a direct message, a broadcast and an issue's Conversation. `e2e/workspace.e2e.ts`
 // proves each surface renders non-empty.
 
+/** How long the Archivist has been silent when the workspace is seeded: past the Agents page's
+ *  ten minutes (`QUIET_AFTER_MS`, `web/src/features/agents/agent-groups.ts`), so it is `Quiet`. */
+const ARCHIVIST_SILENT_MS = 20 * 60_000;
+
 // Four sessions carry no `last_seen`, which the fake Envoy answers as "live now" on every read,
 // so they never fall under `Quiet` however long an instance runs. The Archivist is the one that
 // must: twenty minutes stale already, it only grows staler after this module is evaluated.
@@ -71,7 +75,7 @@ export const workspaceSessions: FakeSession[] = [
   {
     capabilities: ["aside", "btw"],
     dir: "/workspaces/archivist",
-    last_seen: Date.now() - 20 * 60_000,
+    last_seen: Date.now() - ARCHIVIST_SILENT_MS,
     machine_id: "review-host",
     roles: ["archivist"],
     session_id: sessionIds.archivist,
@@ -107,9 +111,23 @@ const claimHolderSessions: FakeSession[] = [
 ];
 
 /** The registry the review corpus writes, which the visual review puts back after Playwright's
- *  own setup cleared it (`e2e/visual.e2e.ts`): the workspace's sessions and the claim holders
- *  beside them. */
+ *  own setup cleared it, its heartbeats fixed (`reviewSessionsSeenAt`, `e2e/visual.e2e.ts`): the
+ *  workspace's sessions and the claim holders beside them. */
 export const reviewSessions: FakeSession[] = [...workspaceSessions, ...claimHolderSessions];
+
+/** `reviewSessions` with every heartbeat fixed against one instant, `at` in epoch milliseconds:
+ *  every session but the Archivist, the two claim holders included, seen at `at` itself, and the
+ *  Archivist `ARCHIVIST_SILENT_MS` before it. The visual review passes its seed's `seededAt`, and
+ *  each row pins its page clock `CLOCK_AFTER_SEED_MS` after that instant (`e2e/visual-day.ts`)
+ *  and lets it run. A heartbeat read from the real clock - stamped on every read for a session
+ *  that carries none, or taken when this module was evaluated - would sit a run's own pace away
+ *  from that clock, and a relative label would read a gap that changed with that pace. */
+export function reviewSessionsSeenAt(at: number): FakeSession[] {
+  return reviewSessions.map((session) => ({
+    ...session,
+    last_seen: session.session_id === sessionIds.archivist ? at - ARCHIVIST_SILENT_MS : at,
+  }));
+}
 
 /** `id`'s session of `reviewSessions` as a write names it, its title stamped in `origin`
  *  beside whatever else `origin` says (`seedWorkspace`). */

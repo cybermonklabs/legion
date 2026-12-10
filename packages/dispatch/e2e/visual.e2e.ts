@@ -44,6 +44,8 @@
  *    by rows that drive time themselves. Here each row installs it a minute after the moment
  *    `e2e/visual-seed.ts` wrote the corpus (`seededAt`), so every relative label reads the same
  *    gap on every run - a fixed literal would drift against a corpus written at wall-clock time.
+ *    The day headings ("Today", "Yesterday") read that same clock, so the seed is written on one
+ *    UTC day with the rows' reach after it (`e2e/visual-day.ts`) and the rows draw in UTC.
  *    The `<time>` elements (`web/src/features/refs/Timestamp.tsx`, `web/src/features/inbox/
  *    Inbox.tsx`, `web/src/features/ask-body/EarlierApproval.tsx`) are painted over as well, by the
  *    page itself (`e2e/visual-time.css`; the mask list below says why that is not a mask). The
@@ -97,6 +99,7 @@ import {
   waitForRouteSettled,
 } from "./review-routes";
 import { withAlice } from "./users";
+import { CLOCK_AFTER_SEED_MS } from "./visual-day";
 import {
   CORPUS_WRITE_MESSAGE,
   guardSharedCorpus,
@@ -104,7 +107,7 @@ import {
   unlistedShotReads,
   unlistedShotViews,
 } from "./visual-guard";
-import { reviewSessions } from "./workspace";
+import { reviewSessionsSeenAt } from "./workspace";
 
 /** Both schemes in one row, as `e2e/accessibility.e2e.ts` reads them: a sign-in and a navigation
  *  paid once rather than twice, and each shot names its scheme. */
@@ -137,11 +140,13 @@ const SKIP_REASON =
 // the time the first row opens a page: the Agents page then draws "No agents are connected."
 // and every shot of it would be a baseline of an empty registry, and every claim the corpus's
 // two claim holders hold would read as free. The database half of the corpus is untouched by
-// that reset, which is why only this half is written again here. `./agents` and `./workspace`
-// reach no module that spawns `psql`.
+// that reset, which is why only this half is written again here. Its heartbeats are fixed
+// against `seededAt`, which each row pins its page clock `CLOCK_AFTER_SEED_MS` after and lets
+// run, since a heartbeat read from the real clock sits a run's own pace away from that clock
+// (`reviewSessionsSeenAt`). `./agents` and `./workspace` reach no module that spawns `psql`.
 test.beforeAll(async () => {
   if (seedPath === undefined) return;
-  await setLiveSessions(reviewSessions);
+  await setLiveSessions(reviewSessionsSeenAt(Date.parse(readVisualSeed(seedPath).seededAt)));
 });
 
 /** The host's seed, with the moment it was written. A file without `seededAt` fails the row
@@ -199,7 +204,7 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
     //
     // Pinned from the corpus rather than from a fixed literal, because what the label reads
     // is the gap between the two: a literal would drift against a corpus written now.
-    await page.clock.install({ time: new Date(Date.parse(seed.seededAt) + 60_000) });
+    await page.clock.install({ time: new Date(Date.parse(seed.seededAt) + CLOCK_AFTER_SEED_MS) });
     await page.goto(route.path(seed));
     // Read the live context's pointer rather than the row's name. The layout uses this query.
     const touchViewport = (await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches))
