@@ -39,6 +39,38 @@ export function insertTextCommand(owner: Document, text: string): boolean {
   }
 }
 
+/** The edits each box's host has noted it makes of the box's text by a write of its own that
+ *  comes with no `input`, in the order it made them (`markHostEdit`). */
+const hostEdits = new WeakMap<HTMLTextAreaElement, ((text: string) => string)[]>();
+
+/**
+ * Notes that the host of `field` is making `edit` of the box's text by a write of its own, with no
+ * `input`: an edit the box makes where the browser makes no native edit of it, such as an
+ * attachment's reference that lands while the box does not hold the focus (`appendUploadText`), a
+ * pick, or a Quote reply. The box's undo history takes such a write as one undo step of the box's
+ * own where the box then holds what the noted edits make of its text, and every other write of the
+ * host's as one that replaces the whole draft, which starts the history afresh
+ * (`textarea-history.ts`). A box the host does not draw (`null`) keeps no history.
+ */
+export function markHostEdit(
+  field: HTMLTextAreaElement | null,
+  edit: (text: string) => string
+): void {
+  if (field === null) return;
+  const edits = hostEdits.get(field);
+  if (edits === undefined) hostEdits.set(field, [edit]);
+  else edits.push(edit);
+}
+
+/** What the edits noted for `field` (`markHostEdit`) make of `text`, in the order they were
+ *  made, and the notes go; undefined where none is noted. */
+export function takeHostEdits(field: HTMLTextAreaElement, text: string): string | undefined {
+  const edits = hostEdits.get(field);
+  if (edits === undefined) return undefined;
+  hostEdits.delete(field);
+  return edits.reduce((edited, edit) => edit(edited), text);
+}
+
 /**
  * Replaces `[start, end)` of `field`'s text with `text` as an edit of the browser's own
  * (`insertText`), so the browser's undo takes it back in one step, as it takes back a paste: a
@@ -177,10 +209,10 @@ export function appendInFocusedTextarea(
  * Adds an uploaded file's `text` to the end of an owner's draft (`appendToDraft`): as one native
  * edit of `field` where the box holds the focus and still holds `draft`, the owner's text as the
  * owner last drew it (`appendInFocusedTextarea`), committing through `write`; otherwise through
- * `write` alone, which appends `text` to the draft as it stands then. Several uploads can settle
- * before the owner draws their writes: the first one's edit leaves the box ahead of `draft`, so
- * each after it is the owner's write alone, and no text is lost. A host whose box shows another
- * draft than the upload's hands no `field`.
+ * `write` alone, which appends `text` to the draft as it stands then, noted as an edit of the
+ * box's own (`markHostEdit`). Several uploads can settle before the owner draws their writes: the
+ * first one's edit leaves the box ahead of `draft`, so each after it is the owner's write alone,
+ * and no text is lost. A host whose box shows another draft than the upload's hands no `field`.
  */
 export function appendUploadText(
   field: HTMLTextAreaElement | null,
@@ -188,7 +220,9 @@ export function appendUploadText(
   text: string,
   write: () => void
 ): void {
-  if (!appendInFocusedTextarea(field, draft, appendToDraft(draft, text), write)) write();
+  if (appendInFocusedTextarea(field, draft, appendToDraft(draft, text), write)) return;
+  markHostEdit(field, (current) => appendToDraft(current, text));
+  write();
 }
 
 /**

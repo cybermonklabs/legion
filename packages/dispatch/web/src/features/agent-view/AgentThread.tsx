@@ -77,10 +77,12 @@ import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
 import { PendingSendLabel, PendingSendStatus } from "../conversation/PendingSendTurn";
 import {
   appendAsTypedInFocusedTextarea,
+  markHostEdit,
   refusesTyping,
   replaceInTextarea,
   type TextareaEdit,
 } from "../conversation/textarea-edit";
+import { useTextareaHistory } from "../conversation/textarea-history";
 import { textareaListKey } from "../conversation/textarea-list-tab";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { placeInView } from "../doc/readers-place";
@@ -677,13 +679,15 @@ function slashEdit(
  *
  * A command row writes what the directive's formatter writes over the whole token, with a space
  * after it unless one follows already, and leaves the caret after that space, as assistant-ui's
- * own pick does. Where the browser makes no edit, that pick writes the command.
+ * own pick does. Where the browser makes no edit, that pick writes the command, noted as an edit
+ * of the box's own (`writeTriggerPick`).
  *
  * A mode row writes nothing into the message: it is the "Send as" pick made from the list. The
  * popover takes one behaviour child, and that is the directive the session's own commands need,
  * so a mode row is this override's alone: it drops the `/name` the person typed and one space
  * after it, exactly as an action's `removeOnExecute` would, and leaves whatever they had written
- * around it. Where the browser makes no edit, the composer's text is written instead.
+ * around it. Where the browser makes no edit, the composer's text is written instead, noted as an
+ * edit of the box's own (`markHostEdit`), which one undo takes back.
  */
 function SlashPicks({
   formatter,
@@ -723,6 +727,7 @@ function SlashPicks({
         const edit = slashEdit(box, offset, resume, "");
         if (edit === "refused") return true;
         if (edit === "unavailable") {
+          markHostEdit(box, (current) => current.slice(0, offset) + current.slice(resume));
           aui.composer.setText(text.slice(0, offset) + text.slice(resume));
           setCursorPosition(offset);
         }
@@ -946,14 +951,28 @@ function fitMessageBox(box: HTMLTextAreaElement, mirror: HTMLElement): void {
  * after every change of its draft or its placeholder and whenever its width or the page's fonts
  * change (`fitMessageBox`), by a mirror that holds no text node: it draws its text from an
  * attribute. The input's value, keys, composition, focus and ref are assistant-ui's, as before.
+ * Its undo is the box's own (`useTextareaHistory`): written back through the input as typing is,
+ * or through the composer's `setText` where the browser makes no native edit.
  */
 function LiveMessageBox({
   placeholder,
   ...input
 }: ComponentProps<typeof ComposerPrimitive.Input>): ReactNode {
+  const aui = useAui();
   const text = useAuiState((state) => state.composer.text);
   const box = useRef<HTMLTextAreaElement>(null);
   const mirror = useRef<HTMLDivElement>(null);
+  const attachHistory = useTextareaHistory({
+    value: text,
+    write: (next) => aui.composer.setText(next),
+  });
+  const boxRef = useCallback(
+    (node: HTMLTextAreaElement | null) => {
+      box.current = node;
+      attachHistory(node);
+    },
+    [attachHistory]
+  );
   useLayoutEffect(() => {
     if (box.current !== null && mirror.current !== null) fitMessageBox(box.current, mirror.current);
   }, [placeholder, text]);
@@ -982,7 +1001,7 @@ function LiveMessageBox({
   return (
     <>
       <ComposerPrimitive.Input asChild placeholder={placeholder} {...input}>
-        <textarea ref={box} />
+        <textarea ref={boxRef} />
       </ComposerPrimitive.Input>
       {/* At the composer's foot, so its height reaches up over the transcript, never under the
           page's end, where it would lengthen what scrolls. */}
@@ -1172,6 +1191,11 @@ export function AgentThread({
           views.finishAttachment(sessionId, target, () => next);
           return;
         }
+      }
+      if (reference !== undefined) {
+        // The box is written by the view's draft, not by a native edit: noted as an edit of the
+        // box's own, which one undo takes back.
+        markHostEdit(inputRef.current, (current) => appendToDraft(current, reference));
       }
       views.finishAttachment(
         sessionId,

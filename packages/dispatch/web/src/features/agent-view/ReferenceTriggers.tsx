@@ -24,7 +24,7 @@ import { PositionalSlots, TextLeaf, useKept, whileShown } from "../../components
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { cardHoverBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
 import { card } from "../../theme/shell-classes";
-import { replaceInTextarea, type TextareaEdit } from "../conversation/textarea-edit";
+import { markHostEdit, replaceInTextarea, type TextareaEdit } from "../conversation/textarea-edit";
 import { RefKindIcon } from "../refs/kind-icons";
 import { RefPartsControl, RefPickerNotes, RefRowDetail, RefRowLabel } from "../refs/RefPickerList";
 import {
@@ -87,7 +87,8 @@ export const SPARE_TRIGGER_ITEM = {
  * and a space after it unless one follows already (`spaced`) - as an edit of the browser's own
  * (`edit`), which one undo takes back apart from what was typed before it, and leaves the caret
  * after that space, as assistant-ui does. Answers false where the browser makes no such edit, so
- * assistant-ui writes the pick, and true where the edit was made or the box refused it. Each list
+ * assistant-ui writes the pick, which is noted as an edit of the box's own (`markHostEdit`) that
+ * one undo takes back too; and true where the edit was made or the box refused it. Each list
  * hands its own `edit`, which decides whether a pick may move the focus into the box.
  */
 export function writeTriggerPick(
@@ -98,8 +99,12 @@ export function writeTriggerPick(
   spaced: boolean,
   edit: (box: HTMLTextAreaElement, start: number, end: number, text: string) => TextareaEdit
 ): boolean {
-  const made = edit(box, start, end, spaced ? written : `${written} `);
-  if (made === "unavailable") return false;
+  const text = spaced ? written : `${written} `;
+  const made = edit(box, start, end, text);
+  if (made === "unavailable") {
+    markHostEdit(box, (current) => current.slice(0, start) + text + current.slice(end));
+    return false;
+  }
   if (made === "made" && spaced) {
     const after = start + written.length + 1;
     box.setSelectionRange(after, after);

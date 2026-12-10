@@ -1,7 +1,7 @@
 import type { CreateMessageInput } from "@legion/contracts";
 import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { MutationKey } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, useCallback, useEffect, useRef } from "react";
 
 import { ApiError, api } from "../../../api/client";
 import type { Agent, DeliveryCapability, Message } from "../../../api/types";
@@ -13,6 +13,7 @@ import { pageInkText, pageMutedText } from "../../../theme/shell-classes";
 import { composerNameOf } from "../../conversation/composer-names";
 import { deliveryModesOf } from "../../conversation/delivery";
 import { deliveryPlan } from "../../conversation/send-request";
+import { useTextareaHistory } from "../../conversation/textarea-history";
 import { textareaListKey } from "../../conversation/textarea-list-tab";
 import { useUnsentDrafts } from "../../conversation/unsent-drafts";
 import { useAgents } from "../../conversation/useAgents";
@@ -119,6 +120,18 @@ export function MessageBox({
     const node = field.current;
     return () => cancelListTabExit(node);
   }, []);
+  // The box's own undo history, which writes an undo back through the store as the box's own
+  // change does where the browser makes no native edit.
+  const writeBody = (next: string) =>
+    unsent.write(name, next === "" ? undefined : { body: next, replacement: "" });
+  const attachHistory = useTextareaHistory({ value: body, write: writeBody });
+  const fieldRef = useCallback(
+    (node: HTMLTextAreaElement | null) => {
+      field.current = node;
+      attachHistory(node);
+    },
+    [attachHistory]
+  );
   const { sending } = useSending(sendKey);
   // R10 and R15: the registry as the cache holds it, never read here, and only a current list.
   const { agents, current } = useAgents(false);
@@ -176,10 +189,7 @@ export function MessageBox({
           aria-label={label}
           className={`block max-h-[150px] min-h-[26px] min-w-0 flex-1 resize-none border-0 py-px text-[15px] leading-6 outline-none ${bgTransparent} ${pageInkText}`}
           disabled={sending}
-          onChange={(event) => {
-            const next = event.target.value;
-            unsent.write(name, next === "" ? undefined : { body: next, replacement: "" });
-          }}
+          onChange={(event) => writeBody(event.target.value)}
           onKeyDown={(event) => {
             if (textareaListKey(event, event.currentTarget)) return;
             if (submitOnModifiedEnter(event)) return;
@@ -189,7 +199,7 @@ export function MessageBox({
               onLeave();
             }
           }}
-          ref={field}
+          ref={fieldRef}
           rows={1}
           value={body}
         />

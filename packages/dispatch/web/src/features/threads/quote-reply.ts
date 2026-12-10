@@ -15,7 +15,7 @@ import {
   useState,
 } from "react";
 
-import { replaceInTextareaByOwner } from "../conversation/textarea-edit";
+import { markHostEdit, replaceInTextareaByOwner } from "../conversation/textarea-edit";
 import { placeInView } from "../doc/readers-place";
 import { type KeyBinding, type KeymapScope, takesText, useKeymap } from "../shell/keymap";
 import { selectionMarkdown } from "./selection-markdown";
@@ -95,7 +95,8 @@ interface HandedQuote {
  * owner's writer records the text, not the box's own change handler (`replaceInTextareaByOwner`),
  * as when the owner wrote the quote itself. A box that takes no such edit - not drawn, holding
  * other text than its owner's, refusing typing, unable to take the focus, or in a browser that
- * makes no such edit - takes the owner's write alone, and no other element is edited.
+ * makes no such edit - takes the owner's write alone, noted as an edit of the box's own, which
+ * its undo takes back in one step as well (`markHostEdit`), and no other element is edited.
  *
  * Once a render has committed the quoted text - `text` is the box's state as rendered - the box
  * grows to show it, takes the focus with the cursor on the empty line under the quote, and comes
@@ -132,6 +133,7 @@ export function useQuotePlacement(
           element.value !== current ||
           replaceInTextareaByOwner(element, edit.start, edit.end, edit.text, write) !== "made"
         ) {
+          markHostEdit(element, () => edit.quoted.text);
           write();
         }
         pending.current = edit.quoted;
