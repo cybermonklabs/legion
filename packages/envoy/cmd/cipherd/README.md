@@ -300,6 +300,40 @@ for 7 full days, read as the sum over every broker replica, for example
 which must read no series or zero for each kind. A count that does not reach zero names the kinds
 whose clients still run an older build: those clients are upgraded, or the cutoff waits.
 
+### The writer cutoff of `envoy_session_consumers`
+
+`packages/envoy/scripts/selection-ttl-cutoff.sh` reads whether every connection of the clustered hub
+whose grant writes a key of `envoy_session_consumers` runs the build that writes each record with a
+`Nats-TTL` (`--ttl-commit`, or a later commit). Through `kubectl port-forward` to each pod's
+monitoring port it reads every pod of the hub's StatefulSet twice: `/connz?auth=true&state=open` to
+its last page, `/routez` and `/leafz`. It classes each connection by its `authorized_user`: the auth
+service's `<kind>/<id>`, by `scripts/lib/selection-ttl-cutoff-writer-kinds.json`, or a static user's
+nkey, by its user in the hub's `auth.conf` (`--auth-conf`). It has two reads:
+
+- `pre-switch`, before the setting is on. It passes when every server answered, every route is to a
+  pod of the StatefulSet, no server has a leaf node, the two reads agree, and every writer
+  connection names `selection-ttl` and a `legion@<commit>` at or after the TTL commit. It names
+  each static `auth.conf` user whose allow list can write the bucket's keys, and what is connected
+  as it (`STATIC WRITER:`).
+- `final`, at least an hour after the setting went on (`--switched-at`). It holds the same
+  conditions, and also requires every writer connection to have opened after the switch and no
+  static `auth.conf` user to be able to write the bucket's keys.
+
+The cutoff goes in this order:
+
+1. Deploy the TTL build to every writer.
+2. Make the pre-switch read; it must pass.
+3. Send the static writers it names to INFRA-6725's architect, and apply the removal, narrowing or
+   move onto the auth service approved for each.
+4. Count with the setting off until 7 full days read zero (above).
+5. Turn `BROKER_NATS_REQUIRE_SELECTION_TTL` on.
+6. Wait at least an hour.
+7. Make the final read; it must pass.
+8. Only then audit the bucket's records.
+
+Each read prints one line per finding and last `selection-ttl-cutoff: PASS` (exit 0), `FAIL` (exit
+1) or `UNKNOWN` (exit 2); `packages/envoy/scripts/README.md` says what it needs.
+
 ## Test
 
 ```sh

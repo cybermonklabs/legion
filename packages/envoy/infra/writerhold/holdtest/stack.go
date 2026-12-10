@@ -185,6 +185,13 @@ type Options struct {
 	// made, so the topology service's grant (natsgrant.Topology) can change a protected bucket's
 	// stream before a hold. No serving grant, a listener's among them, holds such a change.
 	StreamsNotOperatorMade bool
+	// RequireSelectionTTL starts the auth service as a broker whose
+	// BROKER_NATS_REQUIRE_SELECTION_TTL is true: a connection whose grant writes a key of the session
+	// consumers' selection bucket, the operator's while the row holds held among them, is refused
+	// unless its client name holds the word selection-ttl after its first word. The stack's own
+	// ConnectOperator names no such word, so a test that sets it connects its held operator as
+	// `envoy-infra hold` does (writerhold.ConnectOperator).
+	RequireSelectionTTL bool
 }
 
 // Start runs the stack, stopped when t ends.
@@ -238,7 +245,8 @@ func StartWith[B any, I any](t testing.TB, deps StackDeps[B, I], opts Options) *
 	if !opts.NoHoldRead {
 		hold = deps.HoldView(false)
 	}
-	s.Auth = s.startAuth(t, "the auth service", natscallout.Deps{ServiceToken: tokens.verify, Hold: hold, StreamsOperatorMade: !opts.StreamsNotOperatorMade})
+	s.Auth = s.startAuth(t, "the auth service", natscallout.Deps{ServiceToken: tokens.verify, Hold: hold, StreamsOperatorMade: !opts.StreamsNotOperatorMade,
+		RequireSelectionTTL: opts.RequireSelectionTTL})
 
 	s.Records = deps.Client(t)
 	if err := s.Records.Bootstrap(context.Background()); err != nil {

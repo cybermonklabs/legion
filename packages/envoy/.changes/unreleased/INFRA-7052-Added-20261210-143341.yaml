@@ -1,0 +1,22 @@
+kind: Added
+body: |-
+  `scripts/selection-ttl-cutoff.sh` reads the writer cutoff of the session consumers' selection
+  bucket, `envoy_session_consumers`: whether every hub connection whose grant writes a key of the
+  bucket runs the build that writes each record with a `Nats-TTL`. It reads every pod of the hub's
+  StatefulSet twice through `kubectl port-forward` to its monitoring port (`/connz?auth=true` to its
+  last page, `/routez` and `/leafz`), classes each connection by its `authorized_user` (the auth
+  service's `<kind>/<id>` through `scripts/lib/selection-ttl-cutoff-writer-kinds.json`, or a static
+  user's nkey through the hub's `auth.conf`), and judges each writer's `legion@<commit>` with
+  GitHub's compare against `--ttl-commit`. `pre-switch`, before `BROKER_NATS_REQUIRE_SELECTION_TTL`
+  is on, passes when every server answered, every route is to a pod of the StatefulSet, no server
+  has a leaf node, the two reads agree and every writer names `selection-ttl` and a build at or
+  after the TTL commit, and it names each static `auth.conf` user that can write the bucket's keys.
+  `final`, at least an hour after the switch (`--switched-at`), also requires every writer
+  connection to have opened after the switch and no static `auth.conf` user to be able to write the
+  bucket's keys. It prints one line per finding and last `selection-ttl-cutoff: PASS`, `FAIL` or
+  `UNKNOWN` (exit 0, 1 or 2). `envoy-infra hold` now connects to the hub as
+  `envoy-infra hold legion@<commit> selection-ttl`, so the auth service admits the held operator
+  once that setting is on.
+time: 2026-12-10T14:33:41Z
+custom:
+    Issue: INFRA-7052

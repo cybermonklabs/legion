@@ -219,6 +219,14 @@ harness_test(
     data = [":files"],
 )
 
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the verdict test for
+# selection-ttl-cutoff.sh (fakes kubectl, curl and gh; no cluster or hub).
+harness_test(
+    name = "selection_ttl_cutoff_test",
+    src = "selection-ttl-cutoff.test.sh",
+    data = [":files"],
+)
+
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the isolation test for
 # store-forms-check.sh (stand-ins for dev-broker.sh and agent-secrets; no stack).
 harness_test(
@@ -463,6 +471,7 @@ exports_files(
         "fixtures/pg-url.json",
         "lib/ca-policy.jq",
         "lib/legacy-subjects-gate-callout-publishers.json",
+        "lib/selection-ttl-cutoff-writer-kinds.json",
     ],
     visibility = [
         "//packages/envoy/cmd/cipherd:__pkg__",
