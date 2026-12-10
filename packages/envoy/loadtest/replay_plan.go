@@ -984,7 +984,7 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 			} else {
 				act.Kind = rkEditUnnamed
 			}
-			act.EditDiff, act.EditSub, act.text = fromDiff, !fromDiff, next
+			act.EditDiff, act.EditSub, act.text = fromDiff, !fromDiff, next + "\n"
 			act.Stages = [][]*replayReq{{getIssue(key)}, {{Method: "POST", Path: "/api/v1/artifacts/{id}/edits",
 				Params: map[string]replayArg{"id": refArg(replayRef{idArtifact, v.ArtifactID})}, Person: person, Body: body}}}
 		}
