@@ -1144,6 +1144,66 @@ test("in one tab, a targeted refresh whose test accepts the answer held by a que
   });
 });
 
+// A targeted background read that waits for its start has composed nothing of its answer yet,
+// like a recovery read that waits: an event that names its query while it waits is answered by
+// that read, whose whole answer is composed after the event, so no second request of that query
+// follows it once the second since its fetch began has passed.
+test("a targeted background read waiting for admission pays an event's refresh debt without a second request", async () => {
+  await onFakeClock(async () => {
+    const held = heldAdmission();
+    const sent: string[] = [];
+    const api = createApiClient(
+      async (input) => {
+        sent.push(String(input));
+        return Response.json({ key: "CORE-1" });
+      },
+      undefined,
+      sleep,
+      "initial",
+      held.admission
+    );
+    const queryClient = new DispatchQueryClient({
+      api,
+      defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+    });
+    trackQueryFetches(queryClient);
+    const queryKey = ["issue", "CORE-1"];
+    // The query holds an answer and is drawn, so a refresh that names it fetches it again.
+    queryClient.setQueryData(queryKey, { key: "CORE-1" });
+    const unsubscribe = new QueryObserver(queryClient, {
+      queryFn: (context: QueryFunctionContext) => readerOf(context).getIssue("CORE-1"),
+      queryKey,
+    }).subscribe(() => {});
+    try {
+      const target: RefreshTarget = { exact: true, queryKey };
+      refreshQueries(queryClient, [target]);
+      await turnsUntil(() => held.waiting() === 1, "the targeted read waiting for its start");
+      expect(sent).toEqual([]);
+      jest.advanceTimersByTime(100);
+      refreshQueries(queryClient, [target]);
+      held.grant();
+      await turnsUntil(
+        () => sent.length === 1 && queryClient.getQueryState(queryKey)?.fetchStatus === "idle",
+        "the targeted read answered"
+      );
+      // Long past the second after its fetch began, when a fetch the query still owed would
+      // start, with each claim such a fetch makes let through, so it would reach transport.
+      jest.advanceTimersByTime(2 * MIN_REFETCH_INTERVAL_MS);
+      for (let round = 0; round < 20; round += 1) {
+        await turn();
+        held.grant();
+      }
+      expect({ sent, waiting: held.waiting() }).toEqual({
+        sent: ["/api/v1/issues/CORE-1"],
+        waiting: 0,
+      });
+    } finally {
+      unsubscribe();
+      queryClient.clear();
+    }
+  });
+});
+
 // A no-route attempt has already handed the recovery fetch to transport. Its retry waits behind
 // an older unrelated recovery read, and a comment edit must move that retry ahead immediately,
 // without waiting for its answer.

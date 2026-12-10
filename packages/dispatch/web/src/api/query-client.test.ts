@@ -2125,12 +2125,14 @@ async function advance(ms: number): Promise<void> {
   }
 }
 
-// An event that reaches a query while its read waits for its start, and one that reaches it while
-// its request is out, are each owed by the refresh scheduler (`query-refresh.ts`), which the wait
-// changes nothing of: the read in hand goes out as it was asked, and the read each event asked for
-// follows it - once the read in hand has settled and the second since it began has passed - and
-// waits for its own start in turn. No event is lost, and no read is left owed.
-test("an event while a background read waits for its start, and one while its request is out, are each read after them", async () => {
+// An event that reaches a query while its background read waits for its start is answered by
+// that read, since all of its answer is composed after the event (`retargetFetchOut`): no read
+// follows it. One that reaches the query once its read was handed to transport, while the request
+// is out, is owed by the refresh scheduler (`query-refresh.ts`): the read in hand goes out as it
+// was asked, and one read follows it - once the read in hand has settled and the second since it
+// began has passed - and waits for its own start in turn. No event is lost, and no read is left
+// owed.
+test("an event while a background read waits for its start is paid by that read, and one while its request is out is read after it", async () => {
   jest.useFakeTimers();
   const server = admittedServer(200);
   const queryClient = new DispatchQueryClient({
@@ -2146,17 +2148,27 @@ test("an event while a background read waits for its start, and one while its re
     expect(server.held.waiting()).toBe(1);
     jest.advanceTimersByTime(100);
     refreshQueries(queryClient, target);
-    const whileWaiting = Date.now();
     jest.advanceTimersByTime(100);
     server.held.grant();
     await settle();
     expect(server.sent.map(({ at }) => at - mountedAt)).toEqual([200]);
 
-    // Answered at 400 ms; the event's read begins at 1 000 ms and waits for its start.
+    // Answered at 400 ms, with an answer composed after the event: past the second since its
+    // fetch began, no read of the query waits for its start, and none went out.
     await advance(MIN_REFETCH_INTERVAL_MS);
+    expect({ sent: server.sent.length, waiting: server.held.waiting() }).toEqual({
+      sent: 1,
+      waiting: 0,
+    });
+
+    // The next event's read begins at once and waits for its start. Once that read is handed to
+    // transport, an event while its request is out is owed.
+    refreshQueries(queryClient, target);
+    await settle();
     expect(server.held.waiting()).toBe(1);
     server.held.grant();
     await settle();
+    expect(server.sent).toHaveLength(2);
     jest.advanceTimersByTime(100);
     refreshQueries(queryClient, target);
     const whileOut = Date.now();
@@ -2165,9 +2177,8 @@ test("an event while a background read waits for its start, and one while its re
     server.held.grant();
     await advance(300);
 
-    const [, afterWaiting, afterOut] = server.sent.map(({ at }) => at);
+    const [, , afterOut] = server.sent.map(({ at }) => at);
     expect(server.sent).toHaveLength(3);
-    expect(afterWaiting).toBeGreaterThan(whileWaiting);
     expect(afterOut).toBeGreaterThan(whileOut);
     expect(server.sent.map(({ read }) => read)).toEqual(["background", "background", "background"]);
     expect(queryClient.getQueryData(["issue", "CORE-1"])).toMatchObject({ login: "alice-3" });

@@ -3,7 +3,6 @@ import { focusManager, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, within } from "@testing-library/react";
 
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
-import { api } from "../../__tests__/shared-api";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, createApiClient, type ReadAdmission } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
@@ -48,16 +47,27 @@ const released: DispatchEvent = {
 };
 
 /** The Steps tab of CORE-1, shown or not, reading through `read`, which may hold its answer;
- *  `fetchedAt` holds the fake clock's time at each read. The client is the page's own, with its
- *  retry policy: a failed read is asked again twice, 500 ms apart, where nothing stops it
- *  (`main.tsx`). */
+ *  `fetchedAt` holds the fake clock's time at each read, and `listSteps` counts the tab's calls of
+ *  its read. The client is the page's own, with its retry policy: a failed read is asked again
+ *  twice, 500 ms apart, where nothing stops it (`main.tsx`). Its reads take the page's request
+ *  path to a transport of the row's own, where `read` answers each: so a read is out, its answer
+ *  being composed (`ReadOwner.composing`), from the moment it is handed to transport until `read`
+ *  gives its answer, and a refusal `read` throws (`ApiError`) is Dispatch's answer of its status
+ *  and code. */
 function renderLiveTab(read: () => IssueSteps | Promise<IssueSteps>, shown = true) {
   const fetchedAt: number[] = [];
-  const listSteps = spyOn(api, "listSteps").mockImplementation(async () => {
+  const api = createApiClient(async () => {
     fetchedAt.push(Date.now());
-    return read();
+    try {
+      return Response.json(await read());
+    } catch (error) {
+      if (!(error instanceof ApiError)) throw error;
+      return Response.json({ code: error.code, error: error.message }, { status: error.status });
+    }
   });
+  const listSteps = spyOn(api, "listSteps");
   const client = new DispatchQueryClient({
+    api,
     defaultOptions: { queries: { retry: queryRetry, retryDelay: queryRetryDelay } },
   });
   const tab = (active: boolean) => (
@@ -75,7 +85,6 @@ function renderLiveTab(read: () => IssueSteps | Promise<IssueSteps>, shown = tru
     restore: () => {
       view.unmount();
       client.clear();
-      listSteps.mockRestore();
     },
     show: (active: boolean) => view.rerender(tab(active)),
   };

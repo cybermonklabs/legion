@@ -54,7 +54,9 @@ export type ReadOrigin = AdmissionOrigin;
  * - `composing` says that part of the fetch's answer may be composed from now on. The client
  *   calls it as it hands an attempt of the fetch to transport. `readingAs` calls it as the
  *   fetch's read is given to fetches of other queries, whose answers the fetch may build on. A
- *   recovery read answers a targeted refresh that reaches it only while this has not been called.
+ *   background read no person's read has met, `targeted` or `recovery` alike, answers a targeted
+ *   refresh that reaches it only while this has not been called (`retargetFetchOut` in
+ *   `api/read-purpose.ts`).
  * - `held`, where the owner gives it, says that an attempt of a background read waits for the
  *   background budget to let it start (`admitted` in `api/client.ts`): nothing of that attempt
  *   is on the network until the client calls `composing` as it hands the attempt to transport.

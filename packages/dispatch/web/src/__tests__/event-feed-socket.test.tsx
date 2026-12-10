@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider, QueryObserver, useQuery } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  type QueryFunctionContext,
+  QueryObserver,
+  useQuery,
+} from "@tanstack/react-query";
 import {
   act,
   type RenderResult,
@@ -10,11 +16,13 @@ import {
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 
+import { createApiClient, type WriteOnlyApiClient } from "../api/client";
 import { useEventFeed, WHOLE_CACHE_REFRESH_MS } from "../api/event-feed";
 import { liveSocketFor } from "../api/live-socket";
 import { GITHUB } from "../api/queries";
 import * as queryClientModule from "../api/query-client";
-import { DispatchQueryClient } from "../api/query-client";
+import { DispatchQueryClient, type DispatchQueryClientConfig } from "../api/query-client";
+import { readerOf } from "../api/read-purpose";
 import type { AuthenticatedUser, DispatchEvent, LiveServerFrame } from "../api/types";
 import { credentialPendingQuery } from "../features/credentials/pending";
 import { DeploymentResilience } from "../features/shell/DeploymentResilience";
@@ -45,12 +53,18 @@ afterEach(() => {
 
 /** A query client whose live socket this file's teardown closes: TanStack's, or the production
  *  `DispatchQueryClient` where a test reads the never-cancel refetch it adds, or runs a query
- *  function of the page's, which reads through the client that client hands it (`readerOf`). */
+ *  function of the page's, which reads through the client that client hands it (`readerOf`):
+ *  one over `reads` where the row gives it a transport of its own (`deferredListQuery`), and over
+ *  the page's shared client otherwise. */
 function newClient(
   queries: { staleTime?: number } = {},
-  Client: typeof QueryClient = QueryClient
+  Client: new (config: DispatchQueryClientConfig) => QueryClient = QueryClient,
+  reads?: WriteOnlyApiClient
 ): QueryClient {
-  const client = new Client({ defaultOptions: { queries: { retry: false, ...queries } } });
+  const client = new Client({
+    api: reads,
+    defaultOptions: { queries: { retry: false, ...queries } },
+  });
   clients.push(client);
   return client;
 }
@@ -684,8 +698,9 @@ test("an empty log's head is resumed from like any other", () => {
 });
 
 interface DeferredListQuery {
+  api: WriteOnlyApiClient;
   key: readonly unknown[];
-  queryFn: () => Promise<string>;
+  queryFn: (context: QueryFunctionContext) => Promise<string>;
   release: (load: number) => void;
   releaseAll: () => void;
   starts: () => number;
@@ -693,23 +708,34 @@ interface DeferredListQuery {
 
 /**
  * A list query whose every load is released by the test, so a scenario can say exactly which
- * load is in flight when an event arrives. `starts` counts loads; `release(n)` answers load n.
+ * load is in flight when an event arrives. Each load is the page's own request: the query function
+ * reads through the client its fetch is bound to (`readerOf`), which a client made over `api`
+ * hands it (`newClient`), and `api`'s transport holds the response. So a load is out from the
+ * moment it is handed to transport, from where its answer may be composed
+ * (`ReadOwner.composing`). `starts` counts loads; `release(n)` answers load n with a list whose
+ * one row is titled `list-n`.
  */
 function deferredListQuery(): DeferredListQuery {
-  const pending = new Map<number, (body: string) => void>();
+  const pending = new Map<number, (response: Response) => void>();
   let starts = 0;
+  const answer = (load: number) => Response.json([{ key: "CORE-1", title: `list-${load}` }]);
   return {
+    api: createApiClient(() => {
+      const { promise, resolve } = Promise.withResolvers<Response>();
+      pending.set(++starts, resolve);
+      return promise;
+    }),
     key: ["issues", "project", "CORE"],
-    queryFn: () => {
-      const load = ++starts;
-      return new Promise<string>((resolve) => pending.set(load, resolve));
+    queryFn: async (context) => {
+      const [row] = await readerOf(context).listIssues({ project: "CORE" });
+      return row.title;
     },
-    release: (load: number) => pending.get(load)?.(`list-${load}`),
+    release: (load: number) => pending.get(load)?.(answer(load)),
     // No load may outlive its test: a promise still pending at teardown keeps the runner's
     // event loop holding a query function from a torn-down render.
     releaseAll: () => {
       for (const [load, resolve] of pending) {
-        resolve(`list-${load}`);
+        resolve(answer(load));
       }
       pending.clear();
     },
@@ -729,10 +755,10 @@ test("an event during a list's first load keeps that load and fetches the list o
   // load in flight, and the interval no second refresh may start inside - is moved past rather
   // than waited out.
   jest.useFakeTimers();
+  const list = deferredListQuery();
   // The production client's staleTime: a body that lands marked fresh would stay on screen for
   // half a minute, which is what makes skipping the second load a stale screen.
-  const queryClient = newClient({ staleTime: 30_000 }, DispatchQueryClient);
-  const list = deferredListQuery();
+  const queryClient = newClient({ staleTime: 30_000 }, DispatchQueryClient, list.api);
   const view = render(
     <QueryClientProvider client={queryClient}>
       <ListProbe list={list} />
@@ -813,8 +839,8 @@ test("a child's status move refreshes its parent's detail and no other issue's",
 
 test("a steady event trickle on a slow first load gives that load and one more after it settles", async () => {
   jest.useFakeTimers();
-  const queryClient = newClient({ staleTime: 30_000 }, DispatchQueryClient);
   const list = deferredListQuery();
+  const queryClient = newClient({ staleTime: 30_000 }, DispatchQueryClient, list.api);
   const view = render(
     <QueryClientProvider client={queryClient}>
       <ListProbe list={list} />
@@ -852,8 +878,8 @@ test("a steady event trickle on a slow first load gives that load and one more a
 
 test("a refresh owed to a list removed mid-load is not paid by its replacement, whose own events still refresh it", async () => {
   jest.useFakeTimers();
-  const queryClient = newClient({ staleTime: 30_000 });
   const list = deferredListQuery();
+  const queryClient = newClient({ staleTime: 30_000 }, DispatchQueryClient, list.api);
   const renderProbe = () =>
     render(
       <QueryClientProvider client={queryClient}>

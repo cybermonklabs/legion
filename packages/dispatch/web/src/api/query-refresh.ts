@@ -49,8 +49,9 @@ export function answeredNotFound(query: Pick<Query, "state">): boolean {
  *   the reader asks for it again;
  * - a query already fetching is fetched again once that fetch settles, so the answer composed
  *   after the event is the one shown, and the response already on its way is never discarded;
- *   but a recovery read out that has composed nothing of its answer yet answers a targeted
- *   refresh itself (below);
+ *   but a background read out that no person's read has met and that has composed nothing of
+ *   its answer yet - one that still waits for its start, say - answers a targeted refresh itself
+ *   (below);
  * - a query whose last fetch began less than `MIN_REFETCH_INTERVAL_MS` ago is fetched at that
  *   start plus the interval;
  * - while the page is hidden (TanStack's `focusManager`, which reads `visibilitychange`), no
@@ -76,17 +77,20 @@ export function answeredNotFound(query: Pick<Query, "state">): boolean {
  * who opened the view waits on it, so it takes the read of the call that opened the view
  * (`callerRead`), and a background read of the query out is promoted (`promoteFetchOut`). The
  * owner's later reads, made while the query holds data, are background reads. A targeted refresh
- * that finds a recovery read of the query out moves that read to `targeted` (`retargetFetchOut`),
- * so what is left of it waits for the background budget before the replay's backlog. Where that
- * read has composed nothing of its answer yet - it still waits for its start, say - its answer is
- * composed after the refresh was asked, so it pays the refresh and no fetch follows it. A recovery
- * fetch the network paused as it started has no read yet. The refresh marks it, so it waits as a
- * targeted read once the network returns. It pays nothing, since it may be given up before it
- * runs, so a fetch follows it. A target that tests the answer (`RefreshTarget.when`) of a query
- * whose fetch out composes its whole answer after the refresh was asked
- * (`fetchOutComposesAfterNow`) tests the query's data at the refresh, as for an idle query.
- * Accepted, the query is refreshed as any target's is, which moves that fetch. Rejected, it is
- * left alone and owes nothing, since that fetch's answer is composed after the refresh anyway.
+ * that finds a background read of the query out, `targeted` or `recovery`, which no person's read
+ * has met and which has composed nothing of its answer yet - it still waits for its start, say -
+ * has that read pay it (`retargetFetchOut`): its answer is composed after the refresh was asked,
+ * so no fetch follows it. A read that has begun to compose pays nothing, and a fetch follows it.
+ * The refresh also moves a recovery read out to `targeted`, whether or not that read pays, so what
+ * is left of it waits for the background budget before the replay's backlog. A recovery fetch the
+ * network paused as it started has no read yet. The refresh marks it, so it waits as a targeted
+ * read once the network returns. It pays nothing, since it may be given up before it runs, so a
+ * fetch follows it, as one follows any fetch the network paused before its read was decided. A
+ * target that tests the answer (`RefreshTarget.when`) of a query whose fetch out composes its
+ * whole answer after the refresh was asked (`fetchOutComposesAfterNow`) tests the query's data at
+ * the refresh, as for an idle query. Accepted, the query is refreshed as any target's is, so that
+ * fetch pays the refresh, and a recovery one is moved. Rejected, it is left alone and owes
+ * nothing, since that fetch's answer is composed after the refresh anyway.
  */
 
 /** The shortest gap between the starts of two fetches of one query that this scheduler starts. */
@@ -324,12 +328,13 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
   // (`QueryOwner.open`).
   const opened = query.state.data === undefined ? state.opened.get(hash) : undefined;
   if (query.state.fetchStatus !== "idle") {
-    // In flight: the cache subscription drives it again when it settles. A targeted refresh moves
-    // a recovery read out to `targeted`, so what is left of it waits for the budget before the
-    // replay's backlog. Where that read has composed nothing of its answer yet, its answer is
-    // composed after the request and pays it (`retargetFetchOut`). A recovery fetch the network
-    // paused before its read was decided is marked to be decided as moved, and pays nothing. A
-    // person who waits on the fetch out has it promoted, so it waits for no budget.
+    // In flight: the cache subscription drives it again when it settles. A background read out
+    // that no person's read has met and that has composed nothing of its answer yet composes all
+    // of it after the request, so it pays the request where that is a targeted one
+    // (`retargetFetchOut`). A targeted request also moves a recovery read out to `targeted`, so
+    // what is left of it waits for the budget before the replay's backlog. A recovery fetch the
+    // network paused before its read was decided is marked to be decided as moved, and pays
+    // nothing. A person who waits on the fetch out has it promoted, so it waits for no budget.
     if (state.origins.get(hash) === "targeted" && retargetFetchOut(queryClient, query)) {
       forgive(state, hash);
     }
@@ -480,8 +485,8 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
       // A fetch is out: its response replaces the data here, so the test waits for it. A fetch
       // that composes its whole answer after now (`fetchOutComposesAfterNow`) brings an answer
       // composed after this refresh whatever the test says, so the test is judged on the data
-      // here, as for an idle query: accepted, the query is driven below, which moves that fetch
-      // ahead (`drive`); rejected, it owes nothing.
+      // here, as for an idle query: accepted, the query is driven below, where that fetch pays
+      // this refresh (`drive`); rejected, it owes nothing.
       if (query.state.fetchStatus !== "idle" && !fetchOutComposesAfterNow(queryClient, query)) {
         const pending = state.deferred.get(query.queryHash);
         state.deferred.set(query.queryHash, {

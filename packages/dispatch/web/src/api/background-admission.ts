@@ -32,12 +32,14 @@ import { focusManager } from "@tanstack/react-query";
  *
  * Each tab keeps its own waiting requests and has at most one claim out at a time - one lock
  * request, waiting or held, and one transaction at once - however many requests wait: when that
- * claim is granted it starts the next waiting request, a `targeted` one (a read an event named)
- * before any `recovery` one (the whole-cache refresh after an incomplete replay), oldest first
- * within each. The claim reads each request's origin as it picks, so a `recovery` request whose
- * read a targeted refresh reached while it waited (`AdmissionRequest.targeted`) is picked as a
- * `targeted` one, in the place its age gives it. Then it claims again for the next. It never
- * wakes every waiting request to poll storage.
+ * claim is granted it starts the next waiting request, a `targeted` one before any `recovery` one,
+ * oldest first within each. A `recovery` request is a read of the whole-cache refresh after an
+ * incomplete replay; a `targeted` one is any other background read - an event's read, a timed
+ * poll, a timer's or an owner's read - and all of them take one oldest-first order. The claim
+ * reads each request's origin as it picks, so a `recovery` request whose read a targeted refresh
+ * reached while it waited (`AdmissionRequest.targeted`) is picked as a `targeted` one, in the
+ * place its age gives it. Then it claims again for the next. It never wakes every waiting request
+ * to poll storage.
  *
  * A hidden page (TanStack's `focusManager`, the refresh scheduler's own test of visibility,
  * `api/query-refresh.ts`) claims nothing: its claim out is called off, its requests keep waiting,
@@ -132,9 +134,10 @@ function recordOf(value: unknown): AdmissionRecord | undefined {
     : undefined;
 }
 
-/** Why a background request waits: a read an event named (`targeted`), or the whole-cache refresh
- *  after an incomplete replay (`recovery`). A `targeted` request starts before any `recovery`
- *  one. */
+/** Why a background request waits: a read of the whole-cache refresh after an incomplete replay
+ *  (`recovery`), or any other background read (`targeted`) - an event's read, a timed poll, a
+ *  timer's or an owner's read. A `targeted` request starts before any `recovery` one, and the
+ *  requests of one origin start oldest first. */
 export type AdmissionOrigin = "targeted" | "recovery";
 
 export interface AdmissionRequest {
