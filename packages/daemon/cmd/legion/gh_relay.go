@@ -349,13 +349,26 @@ func ghRelayReplayable(request *http.Request) error {
 		request.Body = struct {
 			io.Reader
 			io.Closer
-		}{io.MultiReader(bytes.NewReader(read), request.Body), request.Body}
+		}{io.MultiReader(bytes.NewReader(read), ghRelayStreamedBody{request.Body}), request.Body}
 		return nil
 	}
 	request.ContentLength = int64(len(read))
 	request.Body = io.NopCloser(bytes.NewReader(read))
 	request.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(read)), nil }
 	return nil
+}
+
+// ghRelayStreamedBody is the rest of gh's body past ghRelayReplayBound, which the transport reads
+// as it sends it and whose read error it returns from RoundTrip. That error can quote a trailer
+// line gh sent, so any read error but io.EOF is errGhRelayBodyUnread.
+type ghRelayStreamedBody struct{ body io.Reader }
+
+func (b ghRelayStreamedBody) Read(p []byte) (int, error) {
+	n, err := b.body.Read(p)
+	if err != nil && err != io.EOF {
+		err = errGhRelayBodyUnread
+	}
+	return n, err
 }
 
 func ghRelayStripHopHeaders(header http.Header) {

@@ -776,6 +776,19 @@ func TestTheRelayStreamsABodyPastItsReplayBoundWhole(t *testing.T) {
 	}
 }
 
+// Past the replay bound, the transport reads the rest of gh's body itself as it sends it upstream,
+// its trailer too. gh stays connected while a chunked body past the bound fails to read at a
+// trailer line with no colon, which Go's reader refuses by quoting the whole line: the relay
+// records one failure, errGhRelayBodyUnread, holding no part of that line (ghroutetest.Canary),
+// and neither does stderr once gh has failed nor the call's log line (ghRelayCheckNoTrailerLine).
+// gh's connection closes with no answer, and the upstream reads no request to its end.
+func TestTheRelayRecordsNoTrailerLineOfABodyPastItsReplayBound(t *testing.T) {
+	t.Parallel()
+	body := ghRelayPatternBody(2*ghRelayReplayBound + 7)
+	relays := ghRelaySendUnreadable(t, strconv.FormatInt(int64(len(body)), 16)+"\r\n"+string(body)+"\r\n0\r\nX-Canary "+ghroutetest.Canary+"\r\n\r\n")
+	ghRelayCheckNoTrailerLine(t, relays)
+}
+
 // One byte past ghRelayReplayBound, the relay sets no GetBody even if the detection read holds the
 // whole body, so Go's HTTP/2 transport cannot resend the refused stream: gh gets no
 // answer, and the relay records the transport's "cannot retry" error. The upstream read the whole
@@ -816,14 +829,10 @@ func TestTheRelayCannotResendARefusedBodyPastItsReplayBound(t *testing.T) {
 	}
 }
 
-// ghRelayBodyUnread is the one text the relay records of a body of gh's it could not read, whatever
-// the read's own error said: that error can quote a line gh sent, such as a malformed trailer line.
-const ghRelayBodyUnread = "read gh's request body: it could not be read: its chunked framing or trailer is malformed, or the connection failed"
-
 // ghRelaySendUnreadable writes a POST of gh's whose body is sent chunked, chunked being the body's
 // bytes as they go on the wire, to a relay over a connection gh keeps open, and fails t unless the
-// relay closes it with no answer and sends nothing upstream. It answers the relays, for what they
-// recorded and wrote.
+// relay closes it with no answer and the upstream reads no request to its end. It answers the
+// relays, for what they recorded and wrote.
 func ghRelaySendUnreadable(t *testing.T, chunked string) *ghRelays {
 	t.Helper()
 	upstream, roots, streams := ghRelayH2Upstream(t, 0, `{}`)
@@ -852,28 +861,35 @@ func ghRelaySendUnreadable(t *testing.T, chunked string) *ghRelays {
 }
 
 // gh stays connected while its chunked body fails to read (a chunk length that is not hex): the
-// relay records one failure, ghRelayBodyUnread, and sends nothing upstream. It is gh staying
+// relay records one failure, errGhRelayBodyUnread, and sends nothing upstream. It is gh staying
 // connected that makes this a failure: the relay records nothing for a gh that went away.
 func TestTheRelayRecordsABodyThatFailsToReadAndSendsNothingUpstream(t *testing.T) {
 	t.Parallel()
 	relays := ghRelaySendUnreadable(t, "5\r\nhello\r\nzz\r\n")
-	if failures := ghRelayFailures(relays); len(failures) != 1 || !strings.Contains(failures[0], ghRelayBodyUnread) {
-		t.Errorf("the relay recorded %q, want one failure holding %q", failures, ghRelayBodyUnread)
+	if failures := ghRelayFailures(relays); len(failures) != 1 || !strings.Contains(failures[0], errGhRelayBodyUnread.Error()) {
+		t.Errorf("the relay recorded %q, want one failure holding %q", failures, errGhRelayBodyUnread.Error())
 	}
 }
 
 // gh stays connected while its chunked body, far under the replay bound, fails to read at its
 // trailer: the last chunk is followed by a trailer line with no colon, which Go's reader refuses
-// by quoting the whole line. The relay records one failure, ghRelayBodyUnread, holding no part of
-// that line (ghroutetest.Canary), and neither does what it prints on stderr once gh has failed
-// (reportFailures) nor the call's log line. gh's connection closes with no answer, and nothing
-// goes upstream.
+// by quoting the whole line. The relay records one failure, errGhRelayBodyUnread, holding no part
+// of that line (ghroutetest.Canary), and neither does what it prints on stderr once gh has failed
+// (reportFailures) nor the call's log line (ghRelayCheckNoTrailerLine). gh's connection closes
+// with no answer, and nothing goes upstream.
 func TestTheRelayRecordsNoTrailerLineOfABodyThatFailsToRead(t *testing.T) {
 	t.Parallel()
-	relays := ghRelaySendUnreadable(t, "5\r\nhello\r\n0\r\nX-Canary "+ghroutetest.Canary+"\r\n\r\n")
+	ghRelayCheckNoTrailerLine(t, ghRelaySendUnreadable(t, "5\r\nhello\r\n0\r\nX-Canary "+ghroutetest.Canary+"\r\n\r\n"))
+}
+
+// ghRelayCheckNoTrailerLine fails t unless the relays recorded one failure, errGhRelayBodyUnread,
+// holding no part of the trailer line gh sent (ghroutetest.Canary), and neither what they print on
+// stderr once gh has failed (reportFailures) nor the call's log line quotes it.
+func ghRelayCheckNoTrailerLine(t *testing.T, relays *ghRelays) {
+	t.Helper()
 	failures := ghRelayFailures(relays)
-	if len(failures) != 1 || !strings.Contains(failures[0], ghRelayBodyUnread) {
-		t.Errorf("the relay recorded %q, want one failure holding %q", failures, ghRelayBodyUnread)
+	if len(failures) != 1 || !strings.Contains(failures[0], errGhRelayBodyUnread.Error()) {
+		t.Errorf("the relay recorded %q, want one failure holding %q", failures, errGhRelayBodyUnread.Error())
 	}
 	if slices.ContainsFunc(failures, func(failure string) bool { return strings.Contains(failure, ghroutetest.Canary) }) {
 		t.Errorf("the relay recorded %q, which quotes the trailer line gh sent (%q)", failures, ghroutetest.Canary)
