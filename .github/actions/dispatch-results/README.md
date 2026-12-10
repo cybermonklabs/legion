@@ -27,10 +27,8 @@ The same action and `ci-report` reporter take `bazel-results` for one captured B
 Target/selection mode admits `ci.yaml` on `pull_request`, `merge_group` and `schedule`, and `large-pr-lanes.yaml` on `pull_request_review`.
 An unadmitted producer prints its event and workflow and sends nothing.
 The reporter calls `POST /api/v1/projects/{key}/ci-targets` or `POST /api/v1/projects/{key}/ci-selections` through the authenticated result transport.
-Only that POST's own router refusal, `404 NOT_FOUND` with `no route for …`, continues as a compatibility skip.
-Its notice names the method, actual route with the real project key and status, but not the server's private URL.
-It marks the outcome `not_reported`, counts no stored report and sends no route-index probe.
-Resource 404s, authentication refusals, proxy refusals and lost answers still fail the step.
+A report call fails the step when its answer names no stored write.
+This includes a server that does not serve the report route (`404 NOT_FOUND` with `no route for …`), a resource 404, an authentication or proxy refusal, and a write whose outcome is unknown.
 
 It writes nothing, and succeeds, in these cases:
 

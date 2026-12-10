@@ -77,18 +77,13 @@ func runBazelReports(report bazelReport, stdout, stderr io.Writer) int {
 	}
 	calls := caller{cli: cli, project: project, commit: commit, env: callEnv(os.Environ()), bound: callBound, waitDelay: callWaitDelay}
 	token := os.Getenv(resultsToken)
-	failed, written, skipped := 0, 0, 0
+	failed, written := 0, 0
 	for _, payload := range payloads {
 		reply := calls.invoke([]string{flag, "-"}, string(payload.bytes))
 		outcome := "reported"
-		switch {
-		case reply.skipped:
-			skipped++
-			outcome = "not_reported"
-			say(stderr, "notice: %s", reply.why)
-		case reply.stored:
+		if reply.stored {
 			written++
-		default:
+		} else {
 			failed++
 			outcome = "failed"
 		}
@@ -101,7 +96,7 @@ func runBazelReports(report bazelReport, stdout, stderr io.Writer) int {
 	if len(payloads) == 0 {
 		say(stderr, "the readable Bazel invocation explicitly contains no target results; no report was written")
 	}
-	say(stderr, "%d Bazel reports stored, %d missing-route skips, %d calls failed", written, skipped, failed)
+	say(stderr, "%d Bazel reports stored, %d calls failed", written, failed)
 	if failed > 0 {
 		return 1
 	}

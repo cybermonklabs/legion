@@ -6586,10 +6586,8 @@ Migration `20261209215100` creates the append-only tables `ci_target_reports`, `
 No retention deletion is installed; a binary rollback leaves these tables and their rows in place.
 The three target selectors remain reader-only at schema 16, so this release creates no document content that requires schema 17.
 CI jobs use the existing `dispatch-results` action and `ci-report` reporter for both report modes.
-Only an authenticated report POST's own router refusal, `404 NOT_FOUND` with `no route for …`, is a temporary compatibility skip.
-The notice names the method, full route with the actual project key and `404 NOT_FOUND`, but not the server's private URL.
-The reporter marks it `not_reported`, counts no stored report and continues; it sends no route-index probe.
-Resource 404s, authentication refusals, proxy refusals and lost answers remain errors.
+A report call fails when its answer names no stored write, as when a server does not serve the report route (`404 NOT_FOUND` with `no route for …`).
+Resource 404s, authentication refusals, proxy refusals and writes whose outcome is unknown fail too.
 The outcome helper folds final Bazel retries separately from CI attempts, gives effective failures precedence, refuses external reuse, and follows only explicit nonselection links, bounded at 4,096.
 The results read fetches that chain in one database statement and names the immediate base and terminal source commit.
 Past-time reads remain stored-result-only and derive no target result from observations written later.

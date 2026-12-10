@@ -471,10 +471,10 @@ func TestBazelReportHTTPOutcomes(t *testing.T) {
 		for _, answer := range []struct {
 			name, prefix, body string
 			status, exit       int
-			skip               bool
+			captured           bool
 		}{
-			{name: "captured router refusal", status: capture.Status, body: capture.Body, skip: true},
-			{name: "wrong base prefix", prefix: "/wrong-base", status: capture.Status, body: capture.Body, skip: true},
+			{name: "captured router refusal", status: capture.Status, body: capture.Body, captured: true, exit: 1},
+			{name: "wrong base prefix", prefix: "/wrong-base", status: capture.Status, body: capture.Body, captured: true, exit: 1},
 			{name: "resource refusal", status: 404, body: `{"code":"NOT_FOUND","error":"not found"}`, exit: 1},
 			{name: "unacknowledged successful answer", status: 201, body: `{"id":"not-an-acknowledged-report"}`, exit: 1},
 		} {
@@ -493,7 +493,7 @@ func TestBazelReportHTTPOutcomes(t *testing.T) {
 					if r.Header.Get("Authorization") != "DPoP "+token {
 						t.Error("report POST did not carry its job credential")
 					}
-					if answer.skip {
+					if answer.captured {
 						for name, value := range capture.Headers {
 							w.Header().Set(name, value)
 						}
@@ -538,27 +538,8 @@ func TestBazelReportHTTPOutcomes(t *testing.T) {
 					if line.ResultID != "" || line.Exit == nil || *line.Exit != answer.exit {
 						t.Errorf("report was counted as stored or lost its exit: %+v", line)
 					}
-					if answer.skip {
-						if line.Outcome != "not_reported" || !strings.Contains(line.Why, route) || !strings.Contains(line.Why, "404 NOT_FOUND") {
-							t.Errorf("missing-route outcome must be not_reported and explain %q and 404 NOT_FOUND: %+v", route, line)
-						}
-						if strings.Contains(stdout.String()+stderr.String(), server.URL) {
-							t.Error("missing-route notice leaked the server URL")
-						}
-					} else if line.Outcome != "failed" {
-						t.Errorf("refused or unacknowledged report did not fail: %+v", line)
-					}
-				}
-				if answer.skip {
-					noticeFound := false
-					for _, notice := range strings.Split(stderr.String(), "\n") {
-						if strings.Contains(notice, "notice: ") && strings.Contains(notice, route) && strings.Contains(notice, "404 NOT_FOUND") {
-							noticeFound = true
-							break
-						}
-					}
-					if !noticeFound {
-						t.Errorf("missing-route notice must name %q and 404 NOT_FOUND: %s", route, stderr.String())
+					if line.Outcome != "failed" {
+						t.Errorf("refused, unrouted or unacknowledged report did not fail: %+v", line)
 					}
 				}
 				mu.Lock()

@@ -662,13 +662,6 @@ export class DispatchNoRouteError extends DispatchServiceError {
   }
 }
 
-/** A report POST's own router refusal, with its actual request path and no server origin. */
-export class DispatchCIReportNoRouteError extends DispatchServiceError {
-  constructor(readonly route: string) {
-    super("NOT_FOUND", 404, `Dispatch answered no route for ${route}; no report was written`);
-  }
-}
-
 /**
  * A request that got no answer from Dispatch at the transport, named by the Dispatch URL as
  * `urlForText` names it and the failure's class (`DispatchClient`'s `#fetch`), with the advice for
@@ -3900,23 +3893,20 @@ export class DispatchClient {
     );
   }
 
+  /** Records one CI job's Bazel target or selection report for `project` through the `kind` route
+   *  and answers the stored report. A refusal throws as for every write, an answer that the server
+   *  does not serve the route among them. */
   async recordCIReport(
     project: string,
     kind: "ci-targets" | "ci-selections",
     input: TargetReportInput | SelectionReportInput
   ): Promise<CiReportStored> {
-    const path = ["api", "v1", "projects", project, kind];
-    try {
-      return await this.#write("POST", path, WRITE_ROWS.recordCIReport, input);
-    } catch (error) {
-      if (error instanceof DispatchServiceError && !error.fromDispatch) throw error;
-      throw this.#refusalOfNoRoute(error, path, () => {
-        const route = isCleanUrl(this.#baseUrl)
-          ? new URL(this.#url(path)).pathname
-          : `/${path.map(encodeURIComponent).join("/")}`;
-        return new DispatchCIReportNoRouteError(`POST ${route}`);
-      });
-    }
+    return this.#write(
+      "POST",
+      ["api", "v1", "projects", project, kind],
+      WRITE_ROWS.recordCIReport,
+      input
+    );
   }
 
   /** The key `issueReference` names: itself for a native key, and for an external reference the

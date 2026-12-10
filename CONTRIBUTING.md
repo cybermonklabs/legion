@@ -22,7 +22,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Use the `lane:<output>` label for that job when the target needs a slow lane on a pull request, and state the reason in the pull request body.
   This mapping changes neither target selection nor cache reuse.
 
-- `.github/actions/dispatch-results/README.md` describes target reports, selection snapshots and the report POST's missing-route compatibility rule.
+- `.github/actions/dispatch-results/README.md` describes target reports, selection snapshots and when a report call fails the step.
   A Verification check can instead name a CI job with `ci_check`; `.github/ci-notes/ci.md` says how both work.
 
 - Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`: the `lint` job refuses a path with no class, and a ShellCheck error in a shell file the change adds or edits.

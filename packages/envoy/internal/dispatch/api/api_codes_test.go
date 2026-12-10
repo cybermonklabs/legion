@@ -38,8 +38,8 @@ var v1CodeExceptions = map[string]string{
 	// The marked status write's refusal of a write_id an event already carries (POST
 	// /api/v2/issues/{key}/status-writes).
 	"WRITE_ID_TAKEN 409": bothVersionRowCode,
-	// The reader-first v1 report routes distinguish an unknown project from the
-	// router's own missing-route refusal, which alone permits a rollout skip.
+	// The v1 CI target and selection report routes answer an unknown project with this code,
+	// apart from the router's own NOT_FOUND for a route it does not serve.
 	"CI_REPORT_PROJECT_NOT_FOUND 404": "new v1-only CI target/selection report resource refusal",
 }
 

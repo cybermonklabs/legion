@@ -1,10 +1,14 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { fakeDispatchFetch, startFakeDispatch } from "../../test/fake-dispatch";
+import { startFakeDispatch } from "../../test/fake-dispatch";
 import { bearerCredential } from "../bearer";
 import { specCheckResultCommand } from "../dispatch-commands/spec-check-results";
-import { DispatchClient, DispatchWriteUnsettledError } from "../dispatch-http";
+import {
+  DispatchClient,
+  DispatchServiceError,
+  DispatchWriteUnsettledError,
+} from "../dispatch-http";
 
 const capture = JSON.parse(
   readFileSync(
@@ -40,24 +44,18 @@ function reportServer(response: () => Response, prefix = "") {
 
 for (const kind of ["ci-targets", "ci-selections"] as const) {
   for (const prefix of ["", "/wrong-base"]) {
-    test(`the captured old-main router answer skips ${kind} at base ${prefix || "/"} only after its authenticated POST`, async () => {
+    test(`the captured old-main router answer fails ${kind} at base ${prefix || "/"} after its authenticated POST`, async () => {
       const { server, client, requests } = reportServer(
         () => new Response(capture.body, { status: capture.status, headers: capture.headers }),
         prefix
       );
       try {
-        const answer = await specCheckResultCommand(client, {
+        const error = await specCheckResultCommand(client, {
           project: "ACME",
           [kind === "ci-targets" ? "bazel_targets" : "bazel_selection"]: payload,
-        });
-        const skipped = {
-          skipped_missing_route: `POST ${prefix}/api/v1/projects/ACME/${kind}`,
-          status: 404,
-          code: "NOT_FOUND",
-        };
-        expect(JSON.parse(answer.text)).toEqual(skipped);
-        expect(answer.details).toEqual({ project: "ACME", ...skipped });
-        expect(answer.text).not.toContain(server.url);
+        }).catch((thrown: unknown) => thrown);
+        expect(error).toBeInstanceOf(DispatchServiceError);
+        expect(error).toMatchObject({ status: 404, code: "NOT_FOUND" });
         expect(requests).toEqual([
           { method: "POST", path: `${prefix}/api/v1/projects/ACME/${kind}`, authenticated: true },
         ]);
@@ -102,14 +100,8 @@ for (const row of [
     error: "no route for POST /api/v1/projects/ACME/ci-targets",
     proxy: true,
   },
-  {
-    name: "router-shaped error with another status",
-    status: 400,
-    code: "NOT_FOUND",
-    error: "no route for POST /api/v1/projects/ACME/ci-targets",
-  },
 ]) {
-  test(`a ${row.name} is an error, never a missing-route skip`, async () => {
+  test(`a ${row.name} is an error`, async () => {
     const { server, client, requests } = reportServer(() =>
       Response.json(
         { code: row.code, error: row.error },
@@ -144,24 +136,4 @@ test("a report whose successful answer names no write key remains an unknown-out
   } finally {
     server.stop();
   }
-});
-
-test("a missing-route answer at an unclean base names the safe project route", async () => {
-  const fake = fakeDispatchFetch({
-    handler: () => new Response(capture.body, { status: capture.status, headers: capture.headers }),
-  });
-  const client = new DispatchClient(
-    "https://dispatch.example/#private-fragment",
-    bearerCredential(fixtureSecret("cireport")),
-    fake.fetchImpl,
-    { retryNoRoute: false }
-  );
-  const answer = await specCheckResultCommand(client, { project: "ACME", bazel_targets: payload });
-  expect(JSON.parse(answer.text)).toEqual({
-    skipped_missing_route: "POST /api/v1/projects/ACME/ci-targets",
-    status: 404,
-    code: "NOT_FOUND",
-  });
-  expect(answer.text).not.toContain("private-");
-  expect(answer.text).not.toContain("dispatch.example");
 });
