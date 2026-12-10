@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -36,6 +37,11 @@ type observingSource struct {
 func (s *observingSource) State(context.Context, pgx.Tx) (State, []supervise.Claim, error) {
 	s.fullReads++
 	return State{}, nil, nil
+}
+
+// Record is the state's record of one issue, answered as State answers the whole state.
+func (s *observingSource) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (State, []supervise.Claim, error) {
+	return s.State(ctx, tx)
 }
 
 func (s *observingSource) ObservedState(_ context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
