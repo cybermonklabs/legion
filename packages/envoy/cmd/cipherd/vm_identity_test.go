@@ -1,8 +1,3 @@
-// vm_identity_test.go pins how the broker boots with Google identity tokens: the machine services
-// reach the identity registry's policy and the policy loader; and a Google audience with no
-// Google caller, or a person's device sign-in with no machine service, refuses the boot. Which
-// issuers' key sets the boot reads, and its "google machine identity" line, are identity/boot's
-// (open_test.go).
 package main
 
 import (
@@ -31,17 +26,18 @@ import (
 // project or instance name appears in a test.
 const exampleVMAccount = "example-fleet@example-project.iam.gserviceaccount.com"
 
-// vmConfig loads the broker's configuration with the cluster's issuer and, when audience is set,
-// one VM service: example-fleet, run by exampleVMAccount in example-project as example-vm-*.
-func vmConfig(t *testing.T, audience string) config.Config {
+// vmConfig loads the broker's configuration with cluster as its one cluster issuer, a bare URL,
+// and, when audience is set, one VM service: example-fleet, run by exampleVMAccount in
+// example-project as example-vm-*.
+func vmConfig(t *testing.T, cluster, audience string) config.Config {
 	t.Helper()
-	return vmConfigWith(t, audience, nil)
+	return vmConfigWith(t, cluster, audience, nil)
 }
 
 // vmConfigWith is vmConfig with each entry of extra set over the environment above: a test that
 // lists other machines sets the settings, as a deployment does, rather than the fields they parse
 // to, which the providers hold.
-func vmConfigWith(t *testing.T, audience string, extra map[string]string) config.Config {
+func vmConfigWith(t *testing.T, cluster, audience string, extra map[string]string) config.Config {
 	t.Helper()
 	env := map[string]string{
 		"BROKER_DATABASE_URL":        "postgres://unused",
@@ -49,7 +45,7 @@ func vmConfigWith(t *testing.T, audience string, extra map[string]string) config
 		"BROKER_MACHINE_LOGIN_URL":   "https://dispatch.example/credentials/machine",
 		"BROKER_SECRETS_PREFIX":      testSecretsPrefix,
 		"BROKER_SECRETS_KMS_KEY_ARN": testSecretsKMSKeyARN,
-		"BROKER_K8S_OIDC_ISSUER":     "https://cluster.example",
+		"BROKER_K8S_OIDC_ISSUER":     cluster,
 		"BROKER_K8S_OIDC_AUDIENCE":   "example-broker-pod",
 		"BROKER_SERVICES":            "example-service=system:serviceaccount:example:example-sa",
 		// The four the approval page's sign-in needs, which every broker refuses to start
@@ -82,7 +78,7 @@ func vmConfigWith(t *testing.T, audience string, extra map[string]string) config
 // decisions, without which a machine's session is never its fleet's.
 func TestTheEnrollmentServiceReadsTheMachineServicesFromThePolicy(t *testing.T) {
 	t.Parallel()
-	cfg := vmConfig(t, "example-vm-audience")
+	cfg := vmConfig(t, localCluster(t).URL(), "example-vm-audience")
 	if listing, listed := openIdentities(t, cfg).Policy().Listed("google:" + exampleVMAccount); !listed || listing.Service != "example-fleet" {
 		t.Fatalf("the policy's listing of %s = %+v, %t; want it listed for example-fleet", exampleVMAccount, listing, listed)
 	}
@@ -92,17 +88,27 @@ func TestTheEnrollmentServiceReadsTheMachineServicesFromThePolicy(t *testing.T) 
 	}
 }
 
-// openIdentities is the identity registry cmd/cipherd opens for cfg, its issuers' key sets
-// named and never read.
+// openIdentities is the identity registry cmd/cipherd opens for cfg until t ends, its Google
+// and GitHub issuers' key sets named and never read.
 func openIdentities(t *testing.T, cfg config.Config) *identity.Registry {
 	t.Helper()
-	identities, err := identityboot.Open(context.Background(), cfg.Identity, func(_ context.Context, issuer string) (*idtoken.Keys, error) {
+	identities, err := identityboot.Open(t.Context(), cfg.Identity, func(_ context.Context, issuer string) (*idtoken.Keys, error) {
 		return idtoken.NewKeysAt(issuer + "/keys"), nil
 	})
 	if err != nil {
 		t.Fatalf("identityboot.Open: %v", err)
 	}
 	return identities.Registry
+}
+
+// localCluster is a cluster issuer this process serves, for a row that opens the identity
+// registry, whose boot reads each cluster issuer over HTTP: a placeholder host would leave that
+// read waiting on a name no resolver holds.
+func localCluster(t *testing.T) *oidctest.Issuer {
+	t.Helper()
+	cluster := oidctest.New(t)
+	cluster.PublishKey(t, "cluster-key")
+	return cluster
 }
 
 // TestTheRequestMachineCarriesWhoIsResponsible pins the two things the broker hands the request
@@ -114,7 +120,7 @@ func openIdentities(t *testing.T, cfg config.Config) *identity.Registry {
 func TestTheRequestMachineCarriesWhoIsResponsible(t *testing.T) {
 	t.Parallel()
 	const otherAccount = "example-other@example-project.iam.gserviceaccount.com"
-	cfg := vmConfigWith(t, "example-vm-audience", map[string]string{
+	cfg := vmConfigWith(t, localCluster(t).URL(), "example-vm-audience", map[string]string{
 		"BROKER_VM_SERVICES":          "example-fleet=" + exampleVMAccount + " example-fleet=" + otherAccount,
 		"BROKER_VM_EXCHANGE_ACCOUNTS": exampleVMAccount + "=ACME=ada@example.com",
 	})
@@ -149,10 +155,10 @@ func TestTheRequestMachineCarriesWhoIsResponsible(t *testing.T) {
 // service's and not refused as owner-tag-malformed.
 func TestThePolicyServesTheVMServicesSecrets(t *testing.T) {
 	t.Parallel()
-	if got, want := serviceNames(vmConfig(t, "example-vm-audience")), []string{"example-fleet", "example-service"}; !slices.Equal(got, want) {
+	if got, want := serviceNames(vmConfig(t, "https://cluster.example", "example-vm-audience")), []string{"example-fleet", "example-service"}; !slices.Equal(got, want) {
 		t.Fatalf("serviceNames = %v, want %v", got, want)
 	}
-	if got, want := serviceNames(vmConfig(t, "")), []string{"example-service"}; !slices.Equal(got, want) {
+	if got, want := serviceNames(vmConfig(t, "https://cluster.example", "")), []string{"example-service"}; !slices.Equal(got, want) {
 		t.Fatalf("serviceNames with no VM service = %v, want %v", got, want)
 	}
 }

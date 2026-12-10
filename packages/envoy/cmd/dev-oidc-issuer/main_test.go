@@ -87,13 +87,9 @@ func TestTheTokenFileVerifiesAgainstTheIssuerAndIsRewrittenBeforeItLapses(t *tes
 	})
 
 	issuerURL := awaitListening(t, &stderr)
-	keys, err := idtoken.NewKeys(context.Background(), issuerURL)
-	if err != nil {
-		t.Fatalf("idtoken.NewKeys(%s): %v", issuerURL, err)
-	}
 	// The broker's own verifier of a projected token, the kubernetes identity provider's, judging
 	// exp on the row's fake, the clock the issuer stamps its tokens on.
-	pods, err := kubernetes.New(kubernetes.Config{Issuer: issuerURL, Keys: keys, Clock: fake})
+	pods, err := kubernetes.New(kubernetes.Config{Issuers: []idtoken.NamedIssuer{{URL: issuerURL}}, Clock: fake})
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)
 	}

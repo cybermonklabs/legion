@@ -174,8 +174,8 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 			variable: "BROKER_K8S_OIDC_ISSUER",
 			good:     cluster(map[string]string{}),
 			read: func(t *testing.T, cfg config.Config) {
-				if pods, _ := boot.ConfigOf[kubernetes.Config](cfg.Identity, kubernetes.Kind); pods.Issuer != varIssuer {
-					t.Errorf("the pod provider's issuer = %q, want %q", pods.Issuer, varIssuer)
+				if pods, _ := boot.ConfigOf[kubernetes.Config](cfg.Identity, kubernetes.Kind); !reflect.DeepEqual(pods.Issuers, []idtoken.NamedIssuer{{URL: varIssuer}}) {
+					t.Errorf("the pod provider's issuers = %+v, want the one bare URL %q", pods.Issuers, varIssuer)
 				}
 			},
 			bad:     map[string]string{"BROKER_K8S_OIDC_ISSUER": varIssuer},

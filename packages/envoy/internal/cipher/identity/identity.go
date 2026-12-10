@@ -11,12 +11,12 @@ package identity
 
 import (
 	"context"
-	"crypto"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // Kind names one identity provider: "kubernetes", "google", "github".
@@ -31,11 +31,14 @@ type Account struct {
 	Address string
 }
 
-// Caller is a verified caller token: the account it names, its own `sub`, and the times its
-// registered claims give it (IssuedAt zero for a token with no iat).
+// Caller is a verified caller token: the account it names, its own `sub`, the issuer that signed
+// it, and the times its registered claims give it (IssuedAt zero for a token with no iat).
 type Caller struct {
-	Account  Account
-	Subject  string
+	Account Account
+	Subject string
+	// Issuer is the name the provider's settings give the issuer that signed the token: empty
+	// from a provider of one issuer, and for an issuer its settings name by its URL alone.
+	Issuer   string
 	IssuedAt time.Time
 	Expiry   time.Time
 }
@@ -44,9 +47,9 @@ type Caller struct {
 // API or of the NATS auth service.
 type CallerVerifier interface {
 	Kind() Kind
-	// Issuer is the `iss` this verifier's tokens carry, which the NATS auth service picks a
-	// verifier by.
-	Issuer() string
+	// TakesIssuer reports whether iss, a token's iss read without trusting it, is the URL of an
+	// issuer whose tokens this verifier checks, which the NATS auth service picks a verifier by.
+	TakesIssuer(iss string) bool
 	// VerifyCaller verifies raw for this verifier's audience. An error matching idtoken.ErrIssuer
 	// is another issuer's token; *NoAccountError is a sound token that names no account.
 	VerifyCaller(ctx context.Context, raw string) (Caller, error)
@@ -62,10 +65,7 @@ func (e *NoAccountError) Error() string { return e.Reason }
 
 // KeySource answers the public key a token's header names: *idtoken.Keys is one, reading the
 // issuer's published set.
-type KeySource interface {
-	// Key is the public key a token naming kid and signed with alg is checked against.
-	Key(ctx context.Context, kid, alg string) (crypto.PublicKey, error)
-}
+type KeySource = idtoken.KeySource
 
 // Launcher says what launcher credential a trade of a token type mints beside its access token.
 type Launcher int
@@ -84,10 +84,16 @@ const (
 // by. Issuer, Audience and Keys are the issuer its tokens come from, the audience they must
 // carry, and the issuer's published keys: all three set is a configured type the exchange
 // registers, none set a type the broker was not told about, whose tokens the library refuses
-// before any handler runs.
+// before any handler runs. A type whose tokens come from two or more issuers names them in
+// Issuers, each with its own keys, in place of Issuer and Keys: a token of it is checked against
+// the keys of the issuer its iss names, and one whose iss names none of them is refused before
+// any key is read.
 type TokenType struct {
 	Name, Issuer, Audience string
 	Keys                   KeySource
+	// Issuers is the type's issuers where it has two or more, in the order the provider's
+	// settings name them; nil for a type of one issuer or of none.
+	Issuers []TypeIssuer
 	// SingleUse refuses a token presented twice (its jti), for a token minted per request.
 	SingleUse bool
 	// Tolerance is the lifetime window the library holds a token's iat and exp to.
@@ -102,15 +108,35 @@ type TokenType struct {
 	Launcher Launcher
 }
 
+// TypeIssuer is one issuer of a token type of several (TokenType.Issuers): the URL its tokens
+// name as their iss, and its published keys.
+type TypeIssuer struct {
+	URL  string
+	Keys KeySource
+}
+
 // Configured reports whether the broker was told about this type's issuer at all.
 func (t TokenType) Configured() bool {
-	return t.Issuer != "" || t.Audience != "" || t.Keys != nil
+	return t.Issuer != "" || len(t.Issuers) > 0 || t.Audience != "" || t.Keys != nil
 }
 
 // Validate refuses a type that is configured in part: half a configuration would register a type
-// whose tokens could not be checked, which is worse than not accepting that kind of caller.
+// whose tokens could not be checked, which is worse than not accepting that kind of caller. A type
+// of several issuers needs two or more, each with its URL and its keys, beside the audience, and
+// names no Issuer or Keys of its own, which would check a token against one issuer's keys alone.
 func (t TokenType) Validate() error {
 	if !t.Configured() {
+		return nil
+	}
+	if len(t.Issuers) > 0 {
+		if len(t.Issuers) < 2 || t.Issuer != "" || t.Keys != nil || t.Audience == "" {
+			return fmt.Errorf("identity: the token type %s names %d issuers beside the issuer %q, keys %t and the audience %q; a type of several issuers names two or more of them and an audience, and no issuer or keys of its own", t.Name, len(t.Issuers), t.Issuer, t.Keys != nil, t.Audience)
+		}
+		for i, issuer := range t.Issuers {
+			if issuer.URL == "" || issuer.Keys == nil {
+				return fmt.Errorf("identity: the token type %s's issuer %d is configured in part (URL %q, keys %t); it needs both", t.Name, i+1, issuer.URL, issuer.Keys != nil)
+			}
+		}
 		return nil
 	}
 	if t.Issuer == "" || t.Audience == "" || t.Keys == nil {
@@ -162,20 +188,22 @@ type Subjects interface {
 }
 
 // AccountClaims are a verified service-account token's subject, the pod it is bound to ("" for
-// none), its expiry, and when it was issued (zero for a token with no iat).
+// none), the name of the issuer that signed it (Caller.Issuer), its expiry, and when it was issued
+// (zero for a token with no iat).
 type AccountClaims struct {
-	Subject, PodUID  string
-	Expiry, IssuedAt time.Time
+	Subject, PodUID, Issuer string
+	Expiry, IssuedAt        time.Time
 }
 
-// PodClaims are a verified pod token's subject and the pod it is bound to.
+// PodClaims are a verified pod token's subject, the pod it is bound to, and the name of the issuer
+// that signed it (Caller.Issuer).
 type PodClaims struct {
-	Subject, PodUID string
+	Subject, PodUID, Issuer string
 }
 
-// PodVerifier verifies the cluster's projected service-account tokens: Verify a pod's own token,
-// bound to its pod, for enrollment and renewal; VerifyAccount a service's token, bound to a pod or
-// to none, for its token login.
+// PodVerifier verifies projected service-account tokens, each against the issuer its iss names:
+// Verify a pod's own token, bound to its pod, for enrollment and renewal; VerifyAccount a
+// service's token, bound to a pod or to none, for its token login.
 type PodVerifier interface {
 	Verify(ctx context.Context, raw string) (PodClaims, error)
 	VerifyAccount(ctx context.Context, raw string) (AccountClaims, error)
