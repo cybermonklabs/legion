@@ -43,6 +43,9 @@ type Result struct {
 	Buckets      Buckets        `json:"buckets"`
 	BlockCache   Peak           `json:"block_cache"`
 	Backup       Peak           `json:"backup"`
+	NullWindow   Peak           `json:"null_window"`
+	Preflight    CommandRun     `json:"backup_preflight"`
+	Controls     Controls       `json:"controls"`
 }
 
 // Reading is one server's memory at one moment. The heap fields are 0 in a run that reads no heap
@@ -52,6 +55,11 @@ type Reading struct {
 	VarzMem int64 `json:"varz_mem"`
 	// Heap is the heap profile's inuse_space: the live Go heap.
 	Heap int64 `json:"heap"`
+	// MemStats are from the text heap profile's runtime.MemStats trailer, not sampled estimates.
+	NumGC      uint64 `json:"num_gc"`
+	TotalAlloc uint64 `json:"total_alloc"`
+	HeapAlloc  uint64 `json:"heap_alloc"`
+	NextGC     uint64 `json:"next_gc"`
 	// Raft is the heap under the Raft frames (holderFrames[raftHolder]).
 	Raft int64 `json:"raft"`
 	// DuplicateMap is the heap under the duplicate map's frames (holderFrames[duplicateMapHolder]).
@@ -87,6 +95,8 @@ type Cost struct {
 	BytesPerUnit      float64       `json:"bytes_per_unit"`
 	FrameBytes        int64         `json:"frame_bytes"`
 	FrameBytesPerUnit float64       `json:"frame_bytes_per_unit"`
+	// Baseline records both the before-read and the post-delete negative control against idle.
+	Baseline Baseline `json:"baseline"`
 }
 
 // Idle is each server's memory before the rig made any store, on a cluster that held none.
@@ -106,8 +116,8 @@ type Idle struct {
 // is the part under the duplicate map's own frames, which leaves out the id's string, allocated
 // where the server reads the header.
 type PerID struct {
-	Stream       string `json:"stream"`
-	Subject      string `json:"subject"`
+	Stream       string `json:"-"`
+	Subject      string `json:"-"`
 	MessageBytes int    `json:"message_bytes"`
 	IDBytes      int    `json:"id_bytes"`
 	Window       string `json:"window"`
@@ -194,7 +204,7 @@ type SubjectIndex struct {
 // Consumers is the cost of one durable consumer of Replicas copies at Count consumers, all on one
 // stream. Each one's Raft group is inside it (FrameBytes is that part).
 type Consumers struct {
-	Stream   string `json:"stream"`
+	Stream   string `json:"-"`
 	Replicas int    `json:"replicas"`
 	Cost
 }
@@ -205,32 +215,97 @@ type Buckets struct {
 	Cost
 }
 
-// Peak is a server's highest memory while a step reads a whole stream: the block cache's peak in a
-// read of every message, or the leader's during a backup's snapshot. Bytes is the largest server's
-// rise from before the step to its highest heap (to its highest /varz mem in a run that reads no
-// heap profile), VarzMemBytes the largest rise of /varz mem, and FrameBytes the largest rise of the
-// heap under Frames. The formula scales it for each declared stream by its byte limit against
+// Peak records a whole-stream read or a real backup command. Bytes uses the largest server's
+// live-heap rise for a read, and the notification leader's for a backup (RSS when profiling is off).
+// PrimaryBasis identifies the run used for Bytes; stale unforced profiles require a forced-GC run.
+// VarzMemBytes and HeapAllocBytes always keep the unforced run's high-water rises. Runs retains
+// both passes and their endpoint readings. The formula scales the peak by each store's limit against
 // StreamBytes.
 type Peak struct {
-	Stream      string `json:"stream"`
+	Stream      string `json:"-"`
 	Messages    uint64 `json:"messages"`
 	StreamBytes uint64 `json:"stream_bytes"`
 	// Leader is the stream's leader when the step began.
 	Leader string `json:"leader"`
 	// Samples is how many times every server was read during the step, its end among them.
-	Samples      int          `json:"samples"`
-	Seconds      float64      `json:"seconds"`
-	Frames       string       `json:"frames,omitempty"`
-	Servers      []PeakServer `json:"servers"`
-	Bytes        int64        `json:"bytes"`
-	VarzMemBytes int64        `json:"varz_mem_bytes"`
-	FrameBytes   int64        `json:"frame_bytes"`
+	Samples        int          `json:"samples"`
+	Seconds        float64      `json:"seconds"`
+	Frames         string       `json:"frames,omitempty"`
+	Servers        []PeakServer `json:"servers"`
+	Bytes          int64        `json:"bytes"`
+	VarzMemBytes   int64        `json:"varz_mem_bytes"`
+	FrameBytes     int64        `json:"frame_bytes"`
+	HeapAllocBytes int64        `json:"heap_alloc_bytes"`
+	ProfileStale   bool         `json:"profile_stale"`
+	ForcedGCUsed   bool         `json:"forced_gc_used"`
+	PrimaryBasis   string       `json:"primary_basis"`
+	Runs           []PeakRun    `json:"runs"`
 }
 
-// PeakServer is one server's memory before a step and its highest during it, each field its own
-// highest of every sample.
+// PeakServer keeps one server's before, final and per-field highest readings. The maxima need not
+// have occurred together.
 type PeakServer struct {
 	Server string  `json:"server"`
 	Before Reading `json:"before"`
 	Peak   Reading `json:"peak"`
+	After  Reading `json:"after"`
+}
+
+// Controls are the bounds applied on every server, retained with the measurement.
+type Controls struct {
+	Settle             string `json:"settle"`
+	QuiesceTimeout     string `json:"quiesce_timeout"`
+	EpsilonBytes       int64  `json:"epsilon_bytes"`
+	ResidualBytes      int64  `json:"residual_bytes"`
+	RaftToleranceBytes int64  `json:"raft_tolerance_bytes"`
+	SampleEvery        string `json:"sample_every"`
+	ForcedSampleEvery  string `json:"forced_sample_every"`
+	NullFor            string `json:"null_for"`
+}
+
+// Baseline keeps signed residuals against idle for every server. Before may include one new,
+// empty stream's own Raft group; AfterDelete must have no stream or consumer group left.
+type Baseline struct {
+	Before      []ServerResidual `json:"before"`
+	AfterDelete []ServerResidual `json:"after_delete"`
+}
+
+type ServerResidual struct {
+	Server    string  `json:"server"`
+	Reading   Reading `json:"reading"`
+	Bytes     int64   `json:"bytes"`
+	RaftBytes int64   `json:"raft_bytes"`
+}
+
+// StreamState deliberately contains no configuration, store name or destination.
+type StreamState struct {
+	Streams   int    `json:"streams"`
+	Messages  uint64 `json:"messages"`
+	Bytes     uint64 `json:"bytes"`
+	Subjects  uint64 `json:"subjects"`
+	Consumers int    `json:"consumers"`
+}
+
+// CommandRun is all that is public about the backup command: never its argv, output or destination.
+type CommandRun struct {
+	ExitCode int         `json:"exit_code"`
+	Seconds  float64     `json:"seconds"`
+	Before   StreamState `json:"before"`
+	After    StreamState `json:"after"`
+}
+
+// PeakRun is one sampling pass. NumGC and TotalAlloc in Before/After let a reader check freshness;
+// Peak keeps each field's high-water, rather than claiming those maxima occurred together.
+type PeakRun struct {
+	Phase        string       `json:"phase"`
+	StartedAt    time.Time    `json:"started_at"`
+	EndedAt      time.Time    `json:"ended_at"`
+	ForcedGC     bool         `json:"forced_gc"`
+	SampleEvery  string       `json:"sample_every"`
+	Samples      int          `json:"samples"`
+	ProfileStale bool         `json:"profile_stale"`
+	Servers      []PeakServer `json:"servers"`
+	StateBefore  StreamState  `json:"state_before"`
+	StateAfter   StreamState  `json:"state_after"`
+	Command      *CommandRun  `json:"command,omitempty"`
 }

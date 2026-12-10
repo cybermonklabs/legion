@@ -23,8 +23,8 @@ type Config struct {
 	NATSURL string
 	// Servers are the cluster's servers, each read before and after every step.
 	Servers []ServerConfig
-	// Prefix starts the name of every stream and bucket the rig makes, and the subjects of every
-	// stream but the subject-index fills', which write Envoy's own forms.
+	// Prefix starts synthetic store names and subjects. Backup stores use the declared topology,
+	// and subject-index fills use Envoy's own forms.
 	Prefix string
 	// Replicas is the copies of every stream, bucket and consumer the rig makes: 3, as the hub
 	// keeps them.
@@ -55,6 +55,23 @@ type Config struct {
 	Concurrency int
 	// PublishWindow is how many publishes of one writer wait for their acknowledgement at once.
 	PublishWindow int
+	// BackupCmd is the real envoy-infra store backup argv. It is never part of Result.
+	BackupCmd []string
+	// ForcedSampleEvery is the cadence of the second, forced-GC peak run.
+	ForcedSampleEvery time.Duration
+	// QuiesceTimeout bounds each baseline and negative control.
+	QuiesceTimeout time.Duration
+	// EpsilonBytes bounds consecutive readings; ResidualBytes bounds post-delete live heap.
+	EpsilonBytes  int64
+	ResidualBytes int64
+	// RaftToleranceBytes bounds Raft-frame noise above idle plus expected stream groups.
+	RaftToleranceBytes int64
+	// NullFor is the idle sampler-noise window.
+	NullFor time.Duration
+	// PhaseFile is an optional append-and-sync phase log, never serialized.
+	PhaseFile string
+	// WriteBackupUser selects credential generation instead of a measurement.
+	WriteBackupUser string
 }
 
 // ServerConfig is where one server of the cluster is read.
@@ -140,7 +157,11 @@ type rig struct {
 
 	mu sync.Mutex
 	// made holds each stream the rig made and has not deleted, a bucket's by its stream's name.
-	made map[string]bool
+	made     map[string]bool
+	idleRead []Reading
+	// groupBytes is each server's per-group Raft heap measured on the idle buckets.
+	groupBytes []int64
+	idleGroups int
 }
 
 // Run measures every holder on the cluster cfg names, in this order: the idle servers and the
@@ -151,6 +172,7 @@ type rig struct {
 // made before it returns. A run whose measurement finished but whose deletes failed returns its
 // result with an error that wraps errCleanup; any other error returns no result.
 func Run(ctx context.Context, cfg Config) (result Result, err error) {
+	cfg.defaults()
 	if err := cfg.validate(); err != nil {
 		return Result{}, err
 	}
@@ -183,6 +205,15 @@ func Run(ctx context.Context, cfg Config) (result Result, err error) {
 func (c Config) validate() error {
 	var problems []string
 	add := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
+	if len(c.BackupCmd) == 0 {
+		add("no backup command: pass envoy-infra store backup and its arguments after --")
+	}
+	if c.ForcedSampleEvery <= 0 || c.QuiesceTimeout <= 0 || c.NullFor <= 0 {
+		add("forced sampling, quiescence timeout and null window must be positive")
+	}
+	if c.EpsilonBytes < 0 || c.ResidualBytes < 0 || c.RaftToleranceBytes < 0 {
+		add("quiescence tolerances must not be negative")
+	}
 	if c.NATSURL == "" {
 		add("no NATS URL")
 	}
@@ -286,7 +317,7 @@ func (r *rig) run(ctx context.Context) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	res := Result{ServerVersion: version, MeasuredAt: time.Now().UTC(), Servers: r.names, Basis: basisVarzMem}
+	res := Result{ServerVersion: version, MeasuredAt: time.Now().UTC(), Servers: r.names, Basis: basisVarzMem, Controls: r.controls()}
 	if r.heap {
 		res.Basis = basisHeap
 	}
@@ -295,14 +326,22 @@ func (r *rig) run(ctx context.Context) (Result, error) {
 		run  func(context.Context, *Result) error
 	}{
 		{"idle", r.idle},
+		{"backup-preflight", r.preflight},
+		{"null-window", r.nullWindow},
 		{"buckets", r.buckets},
-		{"Raft under write", r.raftUnderWrite},
+		{"raft", r.raftUnderWrite},
 		{"consumers", r.consumers},
-		{"per id", r.perID},
-		{"subject index", r.subjectIndex},
+		{"per-id", r.perID},
+		{"subject-index", r.subjectIndex},
 	} {
+		if err := r.phase(step.name + "-start"); err != nil {
+			return Result{}, err
+		}
 		if err := step.run(ctx, &res); err != nil {
 			return Result{}, fmt.Errorf("%s: %w", step.name, err)
+		}
+		if err := r.phase(step.name + "-end"); err != nil {
+			return Result{}, err
 		}
 	}
 	return res, nil
@@ -341,10 +380,12 @@ func (r *rig) idle(ctx context.Context, res *Result) error {
 	if c.streams > 0 {
 		return fmt.Errorf("the cluster holds %d streams before the rig makes any: the idle memory and the meta group are read on an empty cluster", c.streams)
 	}
-	readings, err := r.read(ctx, true)
+	readings, err := r.quiesce(ctx, nil, nil)
 	if err != nil {
 		return err
 	}
+	r.idleRead = readings
+	r.idleGroups = c.groups
 	res.Idle = Idle{Servers: make([]ServerReading, len(readings)), GroupCount: c.groups}
 	res.Raft.Meta = MetaGroup{GroupCount: c.groups, Frames: holderFrames[raftHolder], Servers: make([]ServerFrames, len(readings))}
 	for i, reading := range readings {
@@ -366,7 +407,7 @@ func (r *rig) buckets(ctx context.Context, res *Result) error {
 	if err != nil {
 		return err
 	}
-	before, err := r.read(ctx, true)
+	before, err := r.quiesce(ctx, nil, nil)
 	if err != nil {
 		return err
 	}
@@ -398,11 +439,18 @@ func (r *rig) buckets(ctx context.Context, res *Result) error {
 	if err != nil {
 		return err
 	}
+	r.groupBytes = make([]int64, len(before))
+	for i := range before {
+		r.groupBytes[i] = max(0, after[i].Raft-before[i].Raft) / int64(len(streams))
+	}
 	cost := r.cost(len(streams), before, after, raftHolder)
+	if err := r.deleteAndQuiesce(ctx, streams, &cost); err != nil {
+		return err
+	}
 	res.Buckets = Buckets{Replicas: r.cfg.Replicas, Cost: cost}
 	res.Raft.IdleBucket = RaftGroups{GroupCountBefore: groupsBefore.groups, GroupCountAfter: groupsAfter.groups, Cost: cost}
 	res.Raft.GroupCount = max(res.Raft.GroupCount, groupsAfter.groups)
-	return r.deleteStreams(ctx, streams)
+	return nil
 }
 
 // raftUnderWrite makes Raft.Streams streams, writes each at Raft.Rate, and reads what one stream
@@ -412,7 +460,7 @@ func (r *rig) raftUnderWrite(ctx context.Context, res *Result) error {
 	if err != nil {
 		return err
 	}
-	before, err := r.read(ctx, true)
+	before, err := r.quiesce(ctx, nil, nil)
 	if err != nil {
 		return err
 	}
@@ -425,12 +473,12 @@ func (r *rig) raftUnderWrite(ctx context.Context, res *Result) error {
 			return err
 		}
 	}
-	payload := make([]byte, r.cfg.PerID.MessageBytes)
+	payloadSize := r.cfg.PerID.MessageBytes
 	writing, stop := context.WithCancel(ctx)
 	defer stop()
 	writers, wctx := errgroup.WithContext(writing)
 	for _, subject := range subjects {
-		writers.Go(func() error { return r.pace(wctx, subject, payload) })
+		writers.Go(func() error { return r.pace(wctx, subject, payloadSize) })
 	}
 	var groupsAfter census
 	var after []Reading
@@ -461,12 +509,12 @@ func (r *rig) raftUnderWrite(ctx context.Context, res *Result) error {
 		Cost:             r.cost(len(streams), before, after, raftHolder),
 	}
 	res.Raft.GroupCount = max(res.Raft.GroupCount, groupsAfter.groups)
-	return r.deleteStreams(ctx, streams)
+	return r.deleteAndQuiesce(ctx, streams, &res.Raft.StreamUnderWrite.Cost)
 }
 
 // pace publishes payload on subject at Raft.Rate until ctx ends, and returns the first publish its
 // stream refused or did not acknowledge; the end of ctx is no error.
-func (r *rig) pace(ctx context.Context, subject string, payload []byte) (err error) {
+func (r *rig) pace(ctx context.Context, subject string, payloadSize int) (err error) {
 	p, err := r.newPublisher()
 	if err != nil {
 		return err
@@ -483,7 +531,7 @@ func (r *rig) pace(ctx context.Context, subject string, payload []byte) (err err
 		case now := <-tick.C:
 			due := int(r.cfg.Raft.Rate*now.Sub(start).Seconds()) - sent
 			for range due {
-				if err := p.publish(ctx, &nats.Msg{Subject: subject, Data: payload}); err != nil {
+				if err := p.publish(ctx, &nats.Msg{Subject: subject, Data: payloadBytes(payloadSize, sent)}); err != nil {
 					if ctx.Err() != nil {
 						return nil
 					}
@@ -512,10 +560,13 @@ func (r *rig) consumers(ctx context.Context, res *Result) error {
 func (r *rig) consumerFill(ctx context.Context, count int) (Consumers, error) {
 	stream := fmt.Sprintf("%s_CONSUMERS_%d", r.cfg.Prefix, count)
 	subject := fmt.Sprintf("%s.consumers.%d", r.cfg.Prefix, count)
+	if _, err := r.quiesce(ctx, nil, nil); err != nil {
+		return Consumers{}, err
+	}
 	if err := r.createStream(ctx, jetstream.StreamConfig{Name: stream, Subjects: []string{subject}}); err != nil {
 		return Consumers{}, err
 	}
-	before, err := r.read(ctx, true)
+	before, err := r.quiesce(ctx, []string{stream}, nil)
 	if err != nil {
 		return Consumers{}, err
 	}
@@ -542,7 +593,7 @@ func (r *rig) consumerFill(ctx context.Context, count int) (Consumers, error) {
 		return Consumers{}, err
 	}
 	entry := Consumers{Stream: stream, Replicas: r.cfg.Replicas, Cost: r.cost(count, before, after, raftHolder)}
-	if err := r.deleteStreams(ctx, []string{stream}); err != nil {
+	if err := r.deleteAndQuiesce(ctx, []string{stream}, &entry.Cost); err != nil {
 		return Consumers{}, err
 	}
 	return entry, nil
@@ -557,22 +608,25 @@ func (r *rig) perID(ctx context.Context, res *Result) error {
 		if err != nil {
 			return err
 		}
-		res.PerID = append(res.PerID, entry)
 		if i < len(sizes)-1 {
-			if err := r.deleteStreams(ctx, []string{entry.Stream}); err != nil {
+			if err := r.deleteAndQuiesce(ctx, []string{entry.Stream}, &entry.Cost); err != nil {
 				return err
 			}
 		}
+		res.PerID = append(res.PerID, entry)
 	}
 	scaled := res.PerID[len(res.PerID)-1].Stream
 	var err error
 	if res.BlockCache, err = r.wholeRead(ctx, scaled); err != nil {
 		return fmt.Errorf("block cache: %w", err)
 	}
+	if err := r.makeBackupStores(ctx, scaled); err != nil {
+		return err
+	}
 	if res.Backup, err = r.backup(ctx, scaled); err != nil {
 		return fmt.Errorf("backup: %w", err)
 	}
-	return r.deleteStreams(ctx, []string{scaled})
+	return r.deleteAndQuiesce(ctx, r.madeStreams(), &res.PerID[len(res.PerID)-1].Cost)
 }
 
 // perIDFill writes count messages, each with a Nats-Msg-Id of its own and all under one subject,
@@ -580,17 +634,28 @@ func (r *rig) perID(ctx context.Context, res *Result) error {
 func (r *rig) perIDFill(ctx context.Context, n, count int) (PerID, error) {
 	stream := fmt.Sprintf("%s_PER_ID_%d", r.cfg.Prefix, n)
 	subject := fmt.Sprintf("%s.per-id.%d", r.cfg.Prefix, n)
-	window := r.cfg.PerID.Window
-	if err := r.createStream(ctx, jetstream.StreamConfig{Name: stream, Subjects: []string{subject}, MaxAge: window, Duplicates: window}); err != nil {
+	if _, err := r.quiesce(ctx, nil, nil); err != nil {
 		return PerID{}, err
 	}
-	before, err := r.read(ctx, true)
+	window := r.cfg.PerID.Window
+	if n == 2 {
+		declared, err := notificationConfig(r.cfg)
+		if err != nil {
+			return PerID{}, err
+		}
+		stream, subject = declared.Name, notificationAgentPrefix+"natsmem"
+		if err := r.createDeclared(ctx, declared); err != nil {
+			return PerID{}, err
+		}
+	} else if err := r.createStream(ctx, jetstream.StreamConfig{Name: stream, Subjects: []string{subject}, MaxAge: window, Duplicates: window}); err != nil {
+		return PerID{}, err
+	}
+	before, err := r.quiesce(ctx, []string{stream}, nil)
 	if err != nil {
 		return PerID{}, err
 	}
-	payload := make([]byte, r.cfg.PerID.MessageBytes)
 	err = r.publishAll(ctx, count, func(i int) (*nats.Msg, []jetstream.PublishOpt) {
-		return &nats.Msg{Subject: subject, Data: payload}, []jetstream.PublishOpt{jetstream.WithMsgID(messageID(i, r.cfg.PerID.IDBytes))}
+		return &nats.Msg{Subject: subject, Data: payloadBytes(r.cfg.PerID.MessageBytes, i)}, []jetstream.PublishOpt{jetstream.WithMsgID(messageID(i, r.cfg.PerID.IDBytes))}
 	})
 	if err != nil {
 		return PerID{}, fmt.Errorf("fill %s: %w", stream, err)
@@ -619,7 +684,7 @@ func (r *rig) perIDFill(ctx context.Context, n, count int) (PerID, error) {
 // stream that once cost a hub's leader 3,535 MiB did (INFRA-5508), and reads each server's peak
 // during it.
 func (r *rig) wholeRead(ctx context.Context, stream string) (Peak, error) {
-	return r.peakDuring(ctx, stream, func(info *jetstream.StreamInfo) error {
+	return r.peakDuring(ctx, stream, "block-cache", func(info *jetstream.StreamInfo) (err error) {
 		consumer, err := r.js.OrderedConsumer(ctx, stream, jetstream.OrderedConsumerConfig{})
 		if err != nil {
 			return fmt.Errorf("read %s: %w", stream, err)
@@ -628,7 +693,15 @@ func (r *rig) wholeRead(ctx context.Context, stream string) (Peak, error) {
 		if err != nil {
 			return fmt.Errorf("read %s: %w", stream, err)
 		}
-		defer messages.Stop()
+		defer func() {
+			messages.Stop()
+			if current := consumer.CachedInfo(); current != nil {
+				deleteErr := r.js.DeleteConsumer(ctx, stream, current.Name)
+				if !errors.Is(deleteErr, jetstream.ErrConsumerNotFound) {
+					err = errors.Join(err, deleteErr)
+				}
+			}
+		}()
 		for read := uint64(0); read < info.State.Msgs; read++ {
 			if _, err := messages.Next(jetstream.NextContext(ctx)); err != nil {
 				return fmt.Errorf("read %s: message %d of %d: %w", stream, read+1, info.State.Msgs, err)
@@ -638,62 +711,10 @@ func (r *rig) wholeRead(ctx context.Context, stream string) (Peak, error) {
 	})
 }
 
-// backup reads stream's snapshot, as a backup of it does, and reads each server's peak during it,
-// the leader's among them.
-func (r *rig) backup(ctx context.Context, stream string) (Peak, error) {
-	return r.peakDuring(ctx, stream, func(*jetstream.StreamInfo) error {
-		_, err := snapshot(ctx, r.nc, stream)
-		return err
-	})
-}
-
-// peakDuring waits Settle, reads every server, then runs step on stream while sampling every
-// server, and returns each server's peak against its reading before.
-func (r *rig) peakDuring(ctx context.Context, stream string, step func(*jetstream.StreamInfo) error) (Peak, error) {
-	if err := r.settle(ctx); err != nil {
-		return Peak{}, err
-	}
-	info, err := r.streamInfo(ctx, stream)
-	if err != nil {
-		return Peak{}, err
-	}
-	before, err := r.read(ctx, true)
-	if err != nil {
-		return Peak{}, err
-	}
-	started := time.Now()
-	s := r.startSampler(ctx)
-	stepErr := step(info)
-	peaks, samples, sampleErr := s.end()
-	if err := errors.Join(stepErr, sampleErr); err != nil {
-		return Peak{}, err
-	}
-	p := Peak{
-		Stream:      stream,
-		Messages:    info.State.Msgs,
-		StreamBytes: info.State.Bytes,
-		Samples:     samples,
-		Seconds:     time.Since(started).Seconds(),
-		Frames:      holderFrames[msgBlockHolder],
-		Servers:     make([]PeakServer, len(before)),
-	}
-	if info.Cluster != nil {
-		p.Leader = info.Cluster.Leader
-	}
-	for i := range before {
-		p.Servers[i] = PeakServer{Server: r.names[i], Before: before[i], Peak: peaks[i]}
-		p.Bytes = largest(i, p.Bytes, r.rise(before[i], peaks[i]))
-		p.VarzMemBytes = largest(i, p.VarzMemBytes, peaks[i].VarzMem-before[i].VarzMem)
-		p.FrameBytes = largest(i, p.FrameBytes, peaks[i].frames(msgBlockHolder)-before[i].frames(msgBlockHolder))
-	}
-	return p, nil
-}
-
 // subjectIndex reads the cost of one subject-index entry at each of Config.SubjectIndex's fills.
 func (r *rig) subjectIndex(ctx context.Context, res *Result) error {
-	payload := make([]byte, r.cfg.SubjectPayloadBytes)
 	for i, fill := range r.cfg.SubjectIndex {
-		entry, err := r.subjectFill(ctx, i+1, fill, payload)
+		entry, err := r.subjectFill(ctx, i+1, fill)
 		if err != nil {
 			return fmt.Errorf("%s: %w", fill.Name, err)
 		}
@@ -705,12 +726,12 @@ func (r *rig) subjectIndex(ctx context.Context, res *Result) error {
 // subjectFill writes fill.Count messages each under a subject of its own to one stream, then as
 // many under one subject to another, and reads the cost of one entry as the difference of the two
 // rises ÷ the count, on the server where it is largest.
-func (r *rig) subjectFill(ctx context.Context, n int, fill SubjectIndexConfig, payload []byte) (SubjectIndex, error) {
-	distinct, total, err := r.subjectStream(ctx, fmt.Sprintf("%s_SUBJECTS_%d_DISTINCT", r.cfg.Prefix, n), fill, payload, true)
+func (r *rig) subjectFill(ctx context.Context, n int, fill SubjectIndexConfig) (SubjectIndex, error) {
+	distinct, total, err := r.subjectStream(ctx, fmt.Sprintf("%s_SUBJECTS_%d_DISTINCT", r.cfg.Prefix, n), fill, true)
 	if err != nil {
 		return SubjectIndex{}, err
 	}
-	one, _, err := r.subjectStream(ctx, fmt.Sprintf("%s_SUBJECTS_%d_ONE", r.cfg.Prefix, n), fill, payload, false)
+	one, _, err := r.subjectStream(ctx, fmt.Sprintf("%s_SUBJECTS_%d_ONE", r.cfg.Prefix, n), fill, false)
 	if err != nil {
 		return SubjectIndex{}, err
 	}
@@ -721,7 +742,7 @@ func (r *rig) subjectFill(ctx context.Context, n int, fill SubjectIndexConfig, p
 		Count:             fill.Count,
 		MeanSubjectLength: float64(total) / float64(fill.Count),
 		LengthFrom:        fill.LengthFrom,
-		PayloadBytes:      len(payload),
+		PayloadBytes:      r.cfg.SubjectPayloadBytes,
 		Distinct:          distinct,
 		One:               one,
 	}
@@ -736,21 +757,24 @@ func (r *rig) subjectFill(ctx context.Context, n int, fill SubjectIndexConfig, p
 	return entry, nil
 }
 
-// subjectStream writes fill.Count messages of payload to a stream of limits retention, each under
+// subjectStream writes fill.Count messages with deterministic payloads to a limits stream, each under
 // a subject of fill's shape of its own where distinct, else all under its first, with no
 // Nats-Msg-Id, so the duplicate map holds none (nats-server gives a stream that sets no window a
 // 2-minute one, so the rig leaves out the ids rather than the window). It returns the fill's cost
 // and its subjects' total length, and deletes the stream.
-func (r *rig) subjectStream(ctx context.Context, stream string, fill SubjectIndexConfig, payload []byte, distinct bool) (Cost, int64, error) {
+func (r *rig) subjectStream(ctx context.Context, stream string, fill SubjectIndexConfig, distinct bool) (Cost, int64, error) {
 	first := fill.Shape.subject(0, fill.Length)
 	subjects, held := []string{first}, 1
 	if distinct {
 		subjects, held = []string{fill.Shape.filter()}, fill.Count
 	}
+	if _, err := r.quiesce(ctx, nil, nil); err != nil {
+		return Cost{}, 0, err
+	}
 	if err := r.createStream(ctx, jetstream.StreamConfig{Name: stream, Subjects: subjects, Retention: jetstream.LimitsPolicy}); err != nil {
 		return Cost{}, 0, err
 	}
-	before, err := r.read(ctx, true)
+	before, err := r.quiesce(ctx, []string{stream}, nil)
 	if err != nil {
 		return Cost{}, 0, err
 	}
@@ -761,7 +785,7 @@ func (r *rig) subjectStream(ctx context.Context, stream string, fill SubjectInde
 			subject = fill.Shape.subject(i, fill.Length)
 		}
 		total += int64(len(subject))
-		return &nats.Msg{Subject: subject, Data: payload}, nil
+		return &nats.Msg{Subject: subject, Data: payloadBytes(r.cfg.SubjectPayloadBytes, i)}, nil
 	})
 	if err != nil {
 		return Cost{}, 0, fmt.Errorf("fill %s: %w", stream, err)
@@ -777,7 +801,7 @@ func (r *rig) subjectStream(ctx context.Context, stream string, fill SubjectInde
 		return Cost{}, 0, err
 	}
 	cost := r.cost(fill.Count, before, after, subjectTreeHolder)
-	if err := r.deleteStreams(ctx, []string{stream}); err != nil {
+	if err := r.deleteAndQuiesce(ctx, []string{stream}, &cost); err != nil {
 		return Cost{}, 0, err
 	}
 	return cost, total, nil
@@ -899,6 +923,7 @@ func wait(ctx context.Context, d time.Duration) error {
 // each server's readings before and after it, with the part under h's frames.
 func (r *rig) cost(count int, before, after []Reading, h holder) Cost {
 	c := Cost{Count: count, Frames: holderFrames[h], Servers: make([]ServerDelta, len(before))}
+	c.Baseline.Before = r.residual(before)
 	for i := range before {
 		c.Servers[i] = ServerDelta{Server: r.names[i], Before: before[i], After: after[i]}
 		c.Bytes = largest(i, c.Bytes, r.rise(before[i], after[i]))

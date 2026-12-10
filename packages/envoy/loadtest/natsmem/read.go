@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -82,6 +85,10 @@ func (r Reading) highest(o Reading) Reading {
 		DuplicateMap: max(r.DuplicateMap, o.DuplicateMap),
 		SubjectTree:  max(r.SubjectTree, o.SubjectTree),
 		MsgBlock:     max(r.MsgBlock, o.MsgBlock),
+		NumGC:        max(r.NumGC, o.NumGC),
+		TotalAlloc:   max(r.TotalAlloc, o.TotalAlloc),
+		HeapAlloc:    max(r.HeapAlloc, o.HeapAlloc),
+		NextGC:       max(r.NextGC, o.NextGC),
 	}
 }
 
@@ -175,6 +182,41 @@ func (r *rig) readHeap(ctx context.Context, base string, gc bool, reading *Readi
 			}
 		}
 	}
+	text, err := r.get(ctx, strings.TrimRight(base, "/")+"/debug/pprof/heap?debug=1")
+	if err != nil {
+		return err
+	}
+	return parseMemStats(text, reading)
+}
+
+// parseMemStats refuses a missing or incomplete trailer: zero is a valid counter, not a fallback
+// for a failed observation.
+func parseMemStats(text []byte, reading *Reading) error {
+	_, trailer, ok := strings.Cut(string(text), "# runtime.MemStats\n")
+	if !ok {
+		return fmt.Errorf("the text heap profile has no runtime.MemStats trailer")
+	}
+	fields := map[string]*uint64{
+		"NumGC": &reading.NumGC, "TotalAlloc": &reading.TotalAlloc,
+		"HeapAlloc": &reading.HeapAlloc, "NextGC": &reading.NextGC,
+	}
+	for line := range strings.SplitSeq(trailer, "\n") {
+		key, value, ok := strings.Cut(strings.TrimPrefix(line, "# "), " = ")
+		if !ok {
+			continue
+		}
+		if dest, wanted := fields[key]; wanted {
+			n, err := strconv.ParseUint(strings.TrimSpace(value), 10, 64)
+			if err != nil {
+				return fmt.Errorf("runtime.MemStats %s: %w", key, err)
+			}
+			*dest = n
+			delete(fields, key)
+		}
+	}
+	if len(fields) != 0 {
+		return fmt.Errorf("runtime.MemStats trailer is missing %v", slices.Sorted(maps.Keys(fields)))
+	}
 	return nil
 }
 
@@ -184,7 +226,10 @@ type census struct {
 	streams int
 	// groups is the cluster's Raft groups: the meta group where the cluster runs one, and each
 	// stream's and consumer's group that any server lists, each once.
-	groups int
+	groups         int
+	names          []string
+	consumerGroups int
+	consumers      int
 }
 
 // jsz is the part of a server's /jsz?accounts=true&streams=true&consumers=true&raft=true the rig
@@ -194,7 +239,12 @@ type jsz struct {
 	Meta     *struct{} `json:"meta_cluster"`
 	Accounts []struct {
 		Streams []struct {
-			RaftGroup          string `json:"stream_raft_group"`
+			Name  string `json:"name"`
+			State struct {
+				Consumers int `json:"consumer_count"`
+			} `json:"state"`
+			ConsumerDetail     []json.RawMessage `json:"consumer_detail"`
+			RaftGroup          string            `json:"stream_raft_group"`
 			ConsumerRaftGroups []struct {
 				RaftGroup string `json:"raft_group"`
 			} `json:"consumer_raft_groups"`
@@ -208,6 +258,8 @@ type jsz struct {
 func (r *rig) readCensus(ctx context.Context) (census, error) {
 	var c census
 	groups := map[string]bool{}
+	names := map[string]bool{}
+	consumerGroups := map[string]bool{}
 	meta := false
 	for _, server := range r.cfg.Servers {
 		address := strings.TrimRight(server.MonitorURL, "/") + "/jsz?accounts=true&streams=true&consumers=true&raft=true"
@@ -223,12 +275,15 @@ func (r *rig) readCensus(ctx context.Context) (census, error) {
 		meta = meta || listed.Meta != nil
 		for _, account := range listed.Accounts {
 			for _, stream := range account.Streams {
+				names[stream.Name] = true
+				c.consumers = max(c.consumers, max(stream.State.Consumers, len(stream.ConsumerDetail)))
 				if stream.RaftGroup != "" {
 					groups[stream.RaftGroup] = true
 				}
 				for _, consumer := range stream.ConsumerRaftGroups {
 					if consumer.RaftGroup != "" {
 						groups[consumer.RaftGroup] = true
+						consumerGroups[consumer.RaftGroup] = true
 					}
 				}
 			}
@@ -238,6 +293,8 @@ func (r *rig) readCensus(ctx context.Context) (census, error) {
 	if meta {
 		c.groups++
 	}
+	c.names = slices.Sorted(maps.Keys(names))
+	c.consumerGroups = len(consumerGroups)
 	return c, nil
 }
 
@@ -274,16 +331,28 @@ type sampler struct {
 	peaks   []Reading
 	samples int
 	err     error
+	last    []Reading
+	before  []Reading
+	gc      bool
+	stale   bool
 }
 
-// startSampler reads every server at once and then every SampleEvery, until end.
-func (r *rig) startSampler(ctx context.Context) *sampler {
-	s := &sampler{stop: make(chan struct{}), done: make(chan struct{}), peaks: make([]Reading, len(r.cfg.Servers))}
+// startSampler samples unforced or at the separate forced-GC cadence. The initial read finishes
+// before the caller starts its operation, so even a short command has an observed start.
+func (r *rig) startSampler(ctx context.Context, before []Reading, gc bool) (*sampler, error) {
+	s := &sampler{stop: make(chan struct{}), done: make(chan struct{}), before: slices.Clone(before), gc: gc, peaks: slices.Clone(before)}
+	s.take(ctx, r)
+	if s.err != nil {
+		return nil, s.err
+	}
+	every := r.cfg.SampleEvery
+	if gc {
+		every = r.cfg.ForcedSampleEvery
+	}
 	go func() {
 		defer close(s.done)
-		tick := time.NewTicker(r.cfg.SampleEvery)
+		tick := time.NewTicker(every)
 		defer tick.Stop()
-		s.take(ctx, r)
 		for s.err == nil {
 			select {
 			case <-ctx.Done():
@@ -296,18 +365,23 @@ func (r *rig) startSampler(ctx context.Context) *sampler {
 			}
 		}
 	}()
-	return s
+	return s, nil
 }
 
 // take reads every server once and raises each server's peak to it.
 func (s *sampler) take(ctx context.Context, r *rig) {
-	readings, err := r.read(ctx, false)
+	readings, err := r.read(ctx, s.gc)
 	if err != nil {
 		s.err = err
 		return
 	}
 	s.samples++
+	s.last = readings
 	for i, reading := range readings {
+		if reading.NumGC != s.before[i].NumGC {
+			s.before[i] = reading
+		}
+		s.stale = s.stale || staleProfile(s.before[i], reading)
 		s.peaks[i] = s.peaks[i].highest(reading)
 	}
 }
@@ -318,4 +392,11 @@ func (s *sampler) end() ([]Reading, int, error) {
 	close(s.stop)
 	<-s.done
 	return s.peaks, s.samples, s.err
+}
+
+// staleProfile detects substantial allocation without a collection that could refresh inuse_space.
+func staleProfile(before, after Reading) bool {
+	return before.Heap > 0 && after.NumGC == before.NumGC &&
+		after.TotalAlloc >= before.TotalAlloc &&
+		after.TotalAlloc-before.TotalAlloc >= uint64((before.Heap+3)/4)
 }
