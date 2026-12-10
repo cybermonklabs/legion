@@ -6,16 +6,22 @@
 #
 # usage: admission-pass-load.sh <mode>
 #   smoke             both arms at a small seed: every part of the rig once
-#   calibration       the base arm at the c-keeps-up load for 5 minutes at delays 0, 1, 2 and 4 ms,
-#                     then 8 and 16 where none reached a median handler stage of 2.0 s
+#   calibration       the base arm at the c-keeps-up load for 5 minutes at each sleep of 0.5, 1, 1.5,
+#                     2 and 3 s inside the live records read, up to the first whose median handler
+#                     stage reached 2.0 s
 #   c-coalesce | c-same-decisions | c-keeps-up
 #                     one check, both arms
 #   measure           the three checks, both arms
 #
 # It prints one `RESULT <check> <arm> pass|fail|not-run <reason>` line per check and arm and a
-# closing `VERDICT` line, and exits 0 once it has printed the verdict, whatever the verdict; it
-# exits 1, with a FAIL line and no verdict, when it could not reach one (a build, a database or a
-# driver that failed), and 2 for an input it refuses.
+# closing `VERDICT` line, and exits 0 once it has printed the verdict, whatever the verdict (two
+# arms whose migrations differ print `VERDICT not-run` before any build); it exits 1, with a FAIL
+# line and no verdict, when it could not reach one (a build, a database, a patch or a driver that
+# failed), and 2 for an input it refuses.
+#
+# It needs what scripts/e2e/admission-pass-load.yaml's Job gives it, one pod of 8 CPUs and 32 GiB in
+# the build farm's builds namespace: PostgreSQL 18's server programs with pg_stat_statements, psql,
+# tmux, jj, git, Go, tar and jq, and gcloud where LOAD_OUT_URL is set.
 #
 # Environment:
 #   LOAD_WORK          scratch for everything the run writes (required); out/ holds each run's
@@ -27,8 +33,15 @@
 #                      its build; its sha256 is printed on the base's ARM line
 #   LOAD_BASE_REPORTS  a directory of an earlier run's base reports: the head arm runs alone and is
 #                      judged against them (a rerun of the final head)
-#   LOAD_DELAY_MS      the round-trip delay between each daemon and its PostgreSQL (0 for a smoke;
-#                      required for a measured check, which runs at the calibration's choice)
+#   LOAD_DELAY_MS      the round-trip delay between each daemon and its PostgreSQL (1, the rig's
+#                      model, for every run)
+#   LOAD_SLEEP         the sleep each live records read of each arm's daemon takes after its query,
+#                      a Go duration (0s, which sleeps nothing; a measured check runs at the
+#                      calibration's choice; a calibration runs its own)
+#   LOAD_SLEEP_PATCH   the rig-only patch that adds that sleep to both arms' trees (`git apply`;
+#                      scripts/e2e/admission-pass-load-live-issues-sleep.patch of this checkout by
+#                      default); its sha256 is printed on each ARM line, and an arm it does not
+#                      apply to is refused
 #   LOAD_SCALE         the seed's share of INFRA's size (1; 0.05 for a smoke)
 #   LOAD_WINDOW        a Go duration replacing each mode's own load window
 #   LOAD_OUT_URL       a gs:// prefix each run's output is copied to as it ends
@@ -59,13 +72,15 @@ if [ -z "$base_reports" ]; then
   : "${LOAD_BASE:?LOAD_BASE must name the base commit, or LOAD_BASE_REPORTS a directory of the base reports of an earlier run}"
 fi
 scale=${LOAD_SCALE:-1}
-delay=${LOAD_DELAY_MS:-0}
+delay=${LOAD_DELAY_MS:-1}
+sleep_x=${LOAD_SLEEP:-0s}
+sleep_patch=${LOAD_SLEEP_PATCH:-$here/admission-pass-load-live-issues-sleep.patch}
 if [ "$mode" = smoke ] && [ -z "${LOAD_SCALE:-}" ]; then
   scale=0.05
 fi
 case "$mode" in
   c-coalesce | c-same-decisions | c-keeps-up | measure)
-    : "${LOAD_DELAY_MS:?a measured check runs at the delay the calibration chose: set LOAD_DELAY_MS}"
+    : "${LOAD_SLEEP:?a measured check runs at the sleep the calibration chose: set LOAD_SLEEP}"
     ;;
 esac
 if [ -z "${PGBIN:-}" ]; then
@@ -105,7 +120,7 @@ done
 [ -x "$PGBIN/initdb" ] || fail "prerequisites: no initdb under PGBIN ($PGBIN)"
 
 head=$(git -C "$source_dir" rev-parse "$LOAD_HEAD^{commit}")
-mark "admission-pass-load $mode: head $head, scale $scale, delay ${delay}ms, source $source_dir"
+mark "admission-pass-load $mode: head $head, scale $scale, delay ${delay}ms, sleep $sleep_x, source $source_dir"
 
 # Each arm's tree is its commit's archive, so neither arm reads the other's files.
 tree_of() {
@@ -115,32 +130,44 @@ tree_of() {
   git -C "$source_dir" archive "$commit" | tar -x -C "$dir"
 }
 
-instrumented() {
-  if grep -rqF 'daemon: live records refresh timing (temporary)' "$1/packages/daemon/internal/daemon"; then echo yes; else echo no; fi
+# patch_tree applies the patch FILE to the arm's tree DIR, or refuses the arm; git apply works
+# outside a repository, and the ceiling keeps it from taking a repository that holds LOAD_WORK for
+# the tree's own.
+patch_tree() {
+  local file=$1 dir=$2 what=$3
+  (cd "$dir" && GIT_CEILING_DIRECTORIES=$work git apply --verbose "$file") ||
+    fail "prerequisites: $what does not apply to the $(basename "$dir") tree"
 }
 
+# The temporary refresh timing line, in the non-test Go sources alone: the readers' tests and the
+# fixtures hold its text too.
+instrumented() {
+  if grep -rqF --include='*.go' --exclude='*_test.go' 'daemon: live records refresh timing (temporary)' "$1/packages/daemon/internal/daemon"; then echo yes; else echo no; fi
+}
+
+[ -f "$sleep_patch" ] || fail "prerequisites: LOAD_SLEEP_PATCH names no file: $sleep_patch"
+sleep_patch=$(cd "$(dirname "$sleep_patch")" && pwd)/$(basename "$sleep_patch")
+sleep_hash=$(sha256sum "$sleep_patch" | awk '{print $1}')
 tree_of "$head" "$work/head"
-echo "ARM head commit=$head instrumented=$(instrumented "$work/head")"
+patch_tree "$sleep_patch" "$work/head" "the live records sleep patch"
+echo "ARM head commit=$head sleep-patch=$sleep_hash instrumented=$(instrumented "$work/head")"
 if [ -z "$base_reports" ]; then
   base=$(git -C "$source_dir" rev-parse "$LOAD_BASE^{commit}")
   tree_of "$base" "$work/base"
+  patch_tree "$sleep_patch" "$work/base" "the live records sleep patch"
   patch_hash=none
   if [ -n "${LOAD_BASE_PATCH:-}" ]; then
     [ -f "$LOAD_BASE_PATCH" ] || fail "prerequisites: LOAD_BASE_PATCH names no file: $LOAD_BASE_PATCH"
     patch_hash=$(sha256sum "$LOAD_BASE_PATCH" | awk '{print $1}')
-    # git apply works outside a repository; the ceiling keeps it from taking a repository that
-    # holds LOAD_WORK for the tree's own.
-    (cd "$work/base" && GIT_CEILING_DIRECTORIES=$work git apply --verbose "$LOAD_BASE_PATCH") ||
-      fail "prerequisites: the instrumentation patch does not apply to the base tree"
+    patch_tree "$(cd "$(dirname "$LOAD_BASE_PATCH")" && pwd)/$(basename "$LOAD_BASE_PATCH")" "$work/base" "the instrumentation patch"
   fi
-  echo "ARM base commit=$base patch=$patch_hash instrumented=$(instrumented "$work/base")"
+  echo "ARM base commit=$base sleep-patch=$sleep_hash patch=$patch_hash instrumented=$(instrumented "$work/base")"
   # Both arms run on one schema: the seed is written with the head's writers into a database the
   # head's migrations made, and the base daemon migrates it at its boot.
   migrations=packages/daemon/internal/store/migrations
   if ! diff -r -q "$work/base/$migrations" "$work/head/$migrations" >/dev/null; then
-    echo "FAIL prerequisites: the two arms' migrations differ ($migrations); one seed cannot serve both" >&2
-    echo "VERDICT not-run the two arms' migrations differ"
-    exit 2
+    echo "VERDICT not-run the two arms' migrations differ ($migrations), so one seed cannot serve both"
+    exit 0
   fi
 fi
 
@@ -168,7 +195,8 @@ mark "nats-server $("$nats_bin" --version)"
 # run_arm ARM TEST DIR runs the driver's TEST for ARM into DIR, on a PostgreSQL 18 and a
 # nats-server of the run's own, both started fresh and stopped after it.
 run_arm() {
-  local arm=$1 test_name=$2 dir=$3 port=55433 status=0 nats_port
+  local arm=$1 test_name=$2 dir=$3 port=55433 status=0 nats_port commit=$head
+  [ "$arm" = head ] || commit=$base
   rm -rf "$dir" "$work/pg" "$work/nats-store"
   mkdir -p "$dir" "$work/sock" "$work/nats-store"
   pg_data=$work/pg
@@ -195,9 +223,13 @@ run_arm() {
   local upload_pid=''
   if [ -n "${LOAD_OUT_URL:-}" ]; then
     # Keep raw evidence while the processes run, not only after the arm ends: a Spot reclaim
-    # otherwise loses the arm's measurements together with its pod.
+    # otherwise loses the arm's measurements together with its pod. bash runs the TERM trap once
+    # the upload under way ends, so the arm's own last upload never races one cut short.
     (
-      while sleep 60; do
+      trap 'exit 0' TERM
+      while :; do
+        sleep 60 &
+        wait $!
         upload "$dir" "$(basename "$(dirname "$dir")")-$(basename "$dir")"
       done
     ) &
@@ -210,6 +242,7 @@ run_arm() {
     LEGION_E2E_NATS_URL="nats://127.0.0.1:$nats_port" LEGION_TEST_PG_DSN="$admin" \
       ADMISSION_LOAD_LEGION="$work/bin/legion-$arm" ADMISSION_LOAD_ARM="$arm" ADMISSION_LOAD_STANDIN="$work/bin/omp-standin" \
       ADMISSION_LOAD_CONTRACT="$(cat "$work/bin/contract-$arm")" ADMISSION_LOAD_OUT="$dir" ADMISSION_LOAD_DELAY_MS="$delay" \
+      ADMISSION_LOAD_SLEEP="$sleep_x" ADMISSION_LOAD_SLEEP_PATCH="$sleep_hash" ADMISSION_LOAD_COMMIT="$commit" \
       ADMISSION_LOAD_SCALE="$scale" ADMISSION_LOAD_WINDOW="${LOAD_WINDOW:-}" ADMISSION_LOAD_NATS_PID="$nats_pid" TMPDIR="$work/tmp-$arm" \
       bash -c 'mkdir -p "$TMPDIR" && exec "$0" -test.count=1 -test.timeout=3h -test.v -test.run "^$1\$"' "$work/bin/driver.test" "$test_name") \
     2>&1 | tee "$dir/proof.log" || status=$?
@@ -246,14 +279,14 @@ test_of() {
 
 if [ "$mode" = calibration ]; then
   [ -z "$base_reports" ] || fail "prerequisites: a calibration runs the base arm, so LOAD_BASE_REPORTS names nothing for it"
-  for d in 0 1 2 4 8 16; do
-    if [ "$d" = 8 ] && ! grep -q '^CALIBRATION none' "$out/judge.log"; then
+  # Each sleep runs until one reaches the target or one is not run: the judge then chooses the
+  # smallest that reached it, and no larger sleep can change its verdict.
+  for x in 0.5s 1s 1.5s 2s 3s; do
+    sleep_x=$x run_arm base TestAdmissionPassLoadCalibration "$out/calibration/$x/base"
+    : >"$out/judge.log"
+    judge "$out/calibration"
+    if grep -qE '^(CALIBRATION sleep=|RESULT calibration base not-run)' "$out/judge.log"; then
       break
-    fi
-    delay=$d run_arm base TestAdmissionPassLoadCalibration "$out/calibration/${d}ms/base"
-    if [ "$d" = 4 ] || [ "$d" = 16 ]; then
-      : >"$out/judge.log"
-      judge "$out/calibration"
     fi
   done
 else
@@ -273,6 +306,10 @@ else
   if [ -n "$base_reports" ]; then
     mkdir -p "$out/reports/base"
     cp -R "$base_reports/." "$out/reports/base/"
+  else
+    # The base's reports alone, each <check>.json at the tar's root, for a later run of the head
+    # arm alone (LOAD_BASE_REPORTS, the Job's BASE_REPORTS=<RUN>/base-reports.tgz).
+    upload "$out/reports/base" base-reports
   fi
   : >"$out/judge.log"
   judge "$out/reports"

@@ -177,14 +177,14 @@ func (b *liveDispatch) show(key, status string) {
 }
 
 // place puts key on the board at status under parent ("" for none), labelled for Legion when
-// handed. A priority, a rank and a sequence given to key before stay with it; the caller moves
-// the sequence with the event that moves the issue (sequence).
+// handed. Everything else given to key before (a priority, a rank and a sequence, its links) stays
+// with it; the caller moves the sequence with the event that moves the issue (sequence).
 func (b *liveDispatch) place(key, status, parent string, handed bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	held := b.issues[key]
-	b.issues[key] = liveDispatchIssue{status: status, parent: parent, handed: handed, priority: held.priority, rank: held.rank, seq: held.seq,
-		blockedBy: held.blockedBy}
+	held.status, held.parent, held.handed = status, parent, handed
+	b.issues[key] = held
 }
 
 // sequence gives key, which the board holds, the board rank and the sequence of its newest event

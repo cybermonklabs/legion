@@ -174,12 +174,7 @@ github_apps:
   implement: {app_id: "1", token_command: %q}
   review: {app_id: "2", token_command: %q}
 `, r.cfg.Project, host, port, base, r.cfg.PostgresDSN, r.cfg.StateDir, r.cfg.OperatorTokenFile, r.cfg.DispatchURL, r.cfg.DispatchTokenFile, r.cfg.EnvoyURL, p.broker, r.cfg.AdmissionCap, r.cfg.Project, wrapper, app("implement"), app("review")))
-	path := filepath.Dir(p.baseLegion) + string(os.PathListSeparator) + os.Getenv("PATH")
-	gh := os.Getenv("LEGION_GH_PATH")
-	env := append(fixtureenv.Isolated(home), "PATH="+path, "LEGION_GH_PATH="+gh, "LEGION_OMP_PATH="+wrapper,
-		"LEGION_LISTEN_FD=3", "TMUX_TMPDIR="+home, "TMUX=", "OMP_PROFILE=", "PI_PROFILE=",
-		"HTTPS_PROXY="+proxy, "HTTP_PROXY="+proxy, "ALL_PROXY=", "https_proxy="+proxy, "http_proxy=", "all_proxy=", "NO_PROXY=127.0.0.0/8,localhost,::1", "no_proxy=",
-		"SSL_CERT_FILE="+ca, "GIT_SSL_CAINFO="+ca)
+	env := archivedDaemonEnv(home, p.baseLegion, wrapper, proxy, ca)
 	cmd := exec.Command(p.baseLegion, "start", "--config", cfg)
 	cmd.Dir = home
 	cmd.Env = env
@@ -199,13 +194,7 @@ github_apps:
 	var once sync.Once
 	stop := func() {
 		once.Do(func() {
-			_ = cmd.Process.Signal(syscall.SIGTERM)
-			select {
-			case <-exited:
-			case <-time.After(25 * time.Second):
-				_ = cmd.Process.Kill()
-				<-exited
-			}
+			stopLegion(cmd, exited)
 			cleanup := exec.Command("tmux", "-L", "legion-"+strings.ToLower(r.cfg.Project), "kill-server")
 			cleanup.Env = env
 			_ = cleanup.Run()
@@ -238,6 +227,30 @@ github_apps:
 		}
 	})
 	return stop
+}
+
+// archivedDaemonEnv is the environment an archived `legion` runs in under home: its own directory
+// first on PATH, the OMP stand-in's wrapper, the held listen socket as fd 3, a tmux server of
+// home's own, every HTTPS request through the loopback GitHub's CONNECT proxy, and the proxy's
+// certificate authority trusted.
+func archivedDaemonEnv(home, legion, wrapper, proxy, ca string) []string {
+	path := filepath.Dir(legion) + string(os.PathListSeparator) + os.Getenv("PATH")
+	return append(fixtureenv.Isolated(home), "PATH="+path, "LEGION_GH_PATH="+os.Getenv("LEGION_GH_PATH"), "LEGION_OMP_PATH="+wrapper,
+		"LEGION_LISTEN_FD=3", "TMUX_TMPDIR="+home, "TMUX=", "OMP_PROFILE=", "PI_PROFILE=",
+		"HTTPS_PROXY="+proxy, "HTTP_PROXY="+proxy, "ALL_PROXY=", "https_proxy="+proxy, "http_proxy=", "all_proxy=", "NO_PROXY=127.0.0.0/8,localhost,::1", "no_proxy=",
+		"SSL_CERT_FILE="+ca, "GIT_SSL_CAINFO="+ca)
+}
+
+// stopLegion ends a started `legion` with SIGTERM, as a deployment's restart does, kills it after
+// 25 s, and returns once it has exited (exited closes when its Wait returns).
+func stopLegion(cmd *exec.Cmd, exited <-chan struct{}) {
+	_ = cmd.Process.Signal(syscall.SIGTERM)
+	select {
+	case <-exited:
+	case <-time.After(25 * time.Second):
+		_ = cmd.Process.Kill()
+		<-exited
+	}
 }
 
 // standinOMP is the `omp` an archived executable's tmux runtime launches under home: the

@@ -9,6 +9,7 @@ package daemon
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -50,6 +51,15 @@ const (
 	// loadRankFallbackMsg opens the line a daemon writes when Dispatch serves no delivery-rank
 	// route (delivery_rank.go): a run whose daemon writes it never read a rank, so it is not run.
 	loadRankFallbackMsg = "delivery rank fallback: Dispatch serves no delivery-rank route"
+	// loadOpenedRunsMsg is the boot's line for the runs it opened that no start of this release
+	// counted (internal/daemon's openUncountedRuns), with their count.
+	loadOpenedRunsMsg = "opened the runs a start of an earlier release began"
+	// loadCutoverRepairMsg opens the boot's line of the cutover merger repair (workflow's
+	// cutoverMergerRepair), which goes on with the count of mergers it owed a start;
+	// loadCutoverDuplicate ends the line of a boot that took the repair as a duplicate, since an
+	// earlier boot ran it (internal/daemon's repairCutoverMergers).
+	loadCutoverRepairMsg = "cutover merger repair: owed a start to "
+	loadCutoverDuplicate = "; the repair ran at an earlier boot"
 )
 
 // loadLine is one line of the daemon's JSON log: its time, level and message, and each attribute
@@ -289,6 +299,32 @@ func (l loadLine) waits() (loadWaits, error) {
 	return w, err
 }
 
+// loadOpenedRuns is one boot's line of the runs it opened that no start of this release counted.
+type loadOpenedRuns struct {
+	At    time.Time
+	Count int
+}
+
+func (l loadLine) openedRuns() (loadOpenedRuns, error) {
+	o := loadOpenedRuns{At: l.Time}
+	err := l.field("count", &o.Count)
+	return o, err
+}
+
+// loadCutoverRepair is one boot's line of the cutover merger repair: the count of mergers it owed
+// a start, and whether the boot took the repair as a duplicate.
+type loadCutoverRepair struct {
+	At        time.Time
+	Count     int
+	Duplicate bool
+}
+
+func (l loadLine) cutoverRepair() (loadCutoverRepair, error) {
+	c := loadCutoverRepair{At: l.Time, Duplicate: strings.HasSuffix(l.Msg, loadCutoverDuplicate)}
+	err := l.field("count", &c.Count)
+	return c, err
+}
+
 // loadLog is what the rig reads of a daemon's log: each line of a kind it reads, in the log's order,
 // and whether the daemon wrote the rank fallback.
 type loadLog struct {
@@ -300,6 +336,8 @@ type loadLog struct {
 	Stages        []loadStage
 	Refreshes     []loadRefresh
 	Waits         []loadWaits
+	OpenedRuns    []loadOpenedRuns
+	Repairs       []loadCutoverRepair
 	RankFallbacks int
 	// Other counts the lines of every other message, which the rig reads nothing of.
 	Other int
@@ -350,37 +388,54 @@ func (g *loadLog) add(line loadLine) error {
 		if w, err = line.waits(); err == nil {
 			g.Waits = append(g.Waits, w)
 		}
+	case loadOpenedRunsMsg:
+		var o loadOpenedRuns
+		if o, err = line.openedRuns(); err == nil {
+			g.OpenedRuns = append(g.OpenedRuns, o)
+		}
 	default:
-		if strings.HasPrefix(line.Msg, loadRankFallbackMsg) {
+		switch {
+		case strings.HasPrefix(line.Msg, loadCutoverRepairMsg):
+			var c loadCutoverRepair
+			if c, err = line.cutoverRepair(); err == nil {
+				g.Repairs = append(g.Repairs, c)
+			}
+		case strings.HasPrefix(line.Msg, loadRankFallbackMsg):
 			g.RankFallbacks++
-		} else {
+		default:
 			g.Other++
 		}
 	}
 	return err
 }
 
-// readLoadLog reads a daemon's JSON log whole. A line that is not JSON is one the daemon did not
-// write through its handler (a panic's trace, a child's stderr), and is counted as Other.
-func readLoadLog(r io.Reader) (loadLog, error) {
-	var log loadLog
+// read adds each line r holds to the log. A line that is not JSON is one the daemon did not write
+// through its handler (a panic's trace, a child's stderr), and is counted as Other.
+func (g *loadLog) read(r io.Reader) error {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 1<<20), 64<<20)
 	for scanner.Scan() {
 		text := bytes.TrimSpace(scanner.Bytes())
 		if len(text) == 0 || text[0] != '{' {
-			log.Other++
+			g.Other++
 			continue
 		}
 		line, err := readLoadLine(text)
 		if err != nil {
-			return log, err
+			return err
 		}
-		if err := log.add(line); err != nil {
-			return log, err
+		if err := g.add(line); err != nil {
+			return err
 		}
 	}
-	return log, scanner.Err()
+	return scanner.Err()
+}
+
+// readLoadLog reads a daemon's JSON log whole.
+func readLoadLog(r io.Reader) (loadLog, error) {
+	var log loadLog
+	err := log.read(r)
+	return log, err
 }
 
 // readLoadConsumers reads the consumers member of GET /legion/v1/state, alone (`jq .consumers`) or
@@ -471,6 +526,37 @@ func liveIssuesStatement(rows []loadStatement) (loadStatement, error) {
 	return found[0], nil
 }
 
+// loadCalibrationTarget is the median handler stage, in seconds, of the record-writing Dispatch
+// facts a calibrated sleep must give the base: at least 2.0 s, production's 2.3 s pass (the
+// spec's Problem) less the rest of a fact's handler.
+const loadCalibrationTarget = 2.0
+
+// loadSleepReading is the base's calibration run at one sleep inside the live records read: the
+// sleep, why the run cannot be judged ("" where it can: the base booted, the run wrote its report,
+// at the full seed, the 5-minute window and every publisher's rate), and its median handler stage
+// in seconds.
+type loadSleepReading struct {
+	Sleep         time.Duration
+	NotRun        string
+	MedianHandler float64
+}
+
+// chooseSleep is the calibration's choice over readings, in any order: the smallest sleep whose
+// median handler stage is at least loadCalibrationTarget, where every smaller sleep was judged.
+// Where no sleep reached it, or a sleep below the first that did was not run, it chooses none and
+// says why, naming that sleep.
+func chooseSleep(readings []loadSleepReading) (time.Duration, bool, string) {
+	for _, r := range slices.SortedFunc(slices.Values(readings), func(a, b loadSleepReading) int { return cmp.Compare(a.Sleep, b.Sleep) }) {
+		if r.NotRun != "" {
+			return 0, false, fmt.Sprintf("the base was not run at a sleep of %s: %s", r.Sleep, r.NotRun)
+		}
+		if r.MedianHandler >= loadCalibrationTarget {
+			return r.Sleep, true, ""
+		}
+	}
+	return 0, false, fmt.Sprintf("no sleep reached a median handler stage of %.1f s", loadCalibrationTarget)
+}
+
 // loadMix is event-mix.json's reading of one hour of a project's Dispatch events: the share of the
 // events on each class of issue, which the rig's Dispatch publisher draws each event's issue by,
 // and the hour's rate.
@@ -526,7 +612,7 @@ func readEveryLine(t *testing.T, name string) loadLog {
 		}
 	}
 	read := len(log.Passes) + len(log.OwedFailures) + len(log.Completions) + len(log.Behind) + len(log.ListenerOld) +
-		len(log.Stages) + len(log.Refreshes) + len(log.Waits)
+		len(log.Stages) + len(log.Refreshes) + len(log.Waits) + len(log.OpenedRuns) + len(log.Repairs)
 	if log.Other != 0 || log.RankFallbacks != 0 || read != lines {
 		t.Fatalf("%s: read %d of its %d lines (%d of another kind, %d rank fallbacks)", name, read, lines, log.Other, log.RankFallbacks)
 	}
@@ -605,6 +691,16 @@ func TestTheLoadRigReadsEveryLineItsFixturesHold(t *testing.T) {
 			t.Errorf("refresh lines = %+v, want one read held under the lock", log.Refreshes)
 		}
 	})
+	t.Run("boot-lines.jsonl", func(t *testing.T) {
+		t.Parallel()
+		log := readEveryLine(t, "boot-lines.jsonl")
+		if len(log.OpenedRuns) != 1 || log.OpenedRuns[0].Count != 3090 {
+			t.Errorf("opened runs = %+v, want the one boot's 3090", log.OpenedRuns)
+		}
+		if len(log.Repairs) != 2 || log.Repairs[0].Duplicate || !log.Repairs[1].Duplicate || log.Repairs[0].Count != 0 || log.Repairs[1].Count != 0 {
+			t.Errorf("cutover repairs = %+v, want one that ran and one taken as a duplicate, each owing no merger", log.Repairs)
+		}
+	})
 	t.Run("state-consumers.json", func(t *testing.T) {
 		t.Parallel()
 		consumers, err := readLoadConsumers(loadFixture(t, "state-consumers.json"))
@@ -668,6 +764,40 @@ func TestTheLoadRigFindsTheLiveIssuesStatement(t *testing.T) {
 			}
 			if _, err := liveIssuesStatement(append(slices.Clone(rows), found)); err == nil {
 				t.Error("a reading with the live records read twice found one")
+			}
+		})
+	}
+}
+
+// The calibration chooses the smallest sleep inside the live records read at which the base's
+// median handler stage reaches 2.0 s, reads its runs in any order, and chooses none where no sleep
+// reached it or a sleep below the first that did was not run, naming that sleep.
+func TestTheLoadRigChoosesTheSmallestSleepThatReachesTheTarget(t *testing.T) {
+	t.Parallel()
+	reading := func(sleep time.Duration, median float64) loadSleepReading {
+		return loadSleepReading{Sleep: sleep, MedianHandler: median}
+	}
+	notRun := loadSleepReading{Sleep: 500 * time.Millisecond, NotRun: "legion start: timeout"}
+	for _, row := range []struct {
+		name     string
+		readings []loadSleepReading
+		chosen   time.Duration
+		ok       bool
+		why      string
+	}{
+		{"the smallest that reached it", []loadSleepReading{reading(500*time.Millisecond, 1.2), reading(time.Second, 1.9), reading(1500*time.Millisecond, 2.1), reading(2*time.Second, 2.6)}, 1500 * time.Millisecond, true, ""},
+		{"read in any order", []loadSleepReading{reading(3*time.Second, 3.4), reading(time.Second, 2.2), reading(500*time.Millisecond, 1.5)}, time.Second, true, ""},
+		{"exactly the target", []loadSleepReading{reading(500*time.Millisecond, 1.0), reading(time.Second, 2.0)}, time.Second, true, ""},
+		{"none reached it", []loadSleepReading{reading(500*time.Millisecond, 0.6), reading(3*time.Second, 1.99)}, 0, false, "no sleep reached a median handler stage of 2.0 s"},
+		{"a smaller sleep not run", []loadSleepReading{notRun, reading(time.Second, 2.5)}, 0, false, "the base was not run at a sleep of 500ms: legion start: timeout"},
+		{"a larger sleep not run", []loadSleepReading{reading(250*time.Millisecond, 2.1), notRun}, 250 * time.Millisecond, true, ""},
+		{"no run", nil, 0, false, "no sleep reached a median handler stage of 2.0 s"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			chosen, ok, why := chooseSleep(row.readings)
+			if chosen != row.chosen || ok != row.ok || why != row.why {
+				t.Errorf("chooseSleep = %s, %t, %q; want %s, %t, %q", chosen, ok, why, row.chosen, row.ok, row.why)
 			}
 		})
 	}

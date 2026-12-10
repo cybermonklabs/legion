@@ -1,0 +1,49 @@
+diff --git a/packages/daemon/internal/record/live_issues_sleep.go b/packages/daemon/internal/record/live_issues_sleep.go
+new file mode 100644
+index 0000000..760df6d
+--- /dev/null
++++ b/packages/daemon/internal/record/live_issues_sleep.go
+@@ -0,0 +1,25 @@
++package record
++
++import (
++	"fmt"
++	"os"
++	"time"
++)
++
++// liveIssuesSleep is the admission-pass load rig's model of the cost of a whole read of the live
++// records at INFRA's size: how long LiveIssues sleeps after its query, before it returns and inside
++// the caller's transaction. It is read once from LEGION_RIG_LIVE_ISSUES_SLEEP, a Go duration, where
++// unset or 0 sleeps nothing. Only the rig's builds hold it: the rig applies
++// scripts/e2e/admission-pass-load-live-issues-sleep.patch to each arm's tree, and the daemon's own
++// sources never do.
++var liveIssuesSleep = func() time.Duration {
++	raw := os.Getenv("LEGION_RIG_LIVE_ISSUES_SLEEP")
++	if raw == "" {
++		return 0
++	}
++	sleep, err := time.ParseDuration(raw)
++	if err != nil || sleep < 0 {
++		panic(fmt.Sprintf("LEGION_RIG_LIVE_ISSUES_SLEEP is %q, want a Go duration of 0 or more", raw))
++	}
++	return sleep
++}()
+diff --git a/packages/daemon/internal/record/store.go b/packages/daemon/internal/record/store.go
+index a92f6bb..b7a4371 100644
+--- a/packages/daemon/internal/record/store.go
++++ b/packages/daemon/internal/record/store.go
+@@ -215,6 +215,13 @@ func (s *Postgres) LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([
+ 	if err != nil {
+ 		return nil, fmt.Errorf("list the live issues of project %s: %w", project, err)
+ 	}
++	if liveIssuesSleep > 0 {
++		select {
++		case <-ctx.Done():
++			return nil, fmt.Errorf("list the live issues of project %s: %w", project, ctx.Err())
++		case <-time.After(liveIssuesSleep):
++		}
++	}
+ 	return issues, nil
+ }
+ 

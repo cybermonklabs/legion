@@ -7,16 +7,17 @@
   No model, GitHub App, deployed Dispatch or Docker.
 
 ```sh
-LOAD_WORK=<scratch> LOAD_BASE=<base commit> LOAD_HEAD=<head commit> LOAD_DELAY_MS=<calibrated ms> bash scripts/e2e/admission-pass-load.sh <mode>
+LOAD_WORK=<scratch> LOAD_BASE=<base commit> LOAD_HEAD=<head commit> LOAD_SLEEP=<calibrated sleep> bash scripts/e2e/admission-pass-load.sh <mode>
 ```
 
 It runs as a Job on the build farm, never on a shared host: a check's run takes 8 CPUs and 32 GiB for up to two hours.
 
 ## What it runs
 
-For each arm the script archives the arm's commit (`git archive <commit> | tar -x`), builds its `legion` (`go build ./cmd/legion`) and reads its daemon API contract (`scripts/daemon-contract.sh`).
+For each arm the script archives the arm's commit (`git archive <commit> | tar -x`), applies the rig's sleep patch to it (below), builds its `legion` (`go build ./cmd/legion`) and reads its daemon API contract (`scripts/daemon-contract.sh`).
 It builds the driver, the daemon package's `-tags e2e` test binary, and the OMP stand-in (`internal/runtime/tmux/testdata/omp-standin.go`) from the head once, so both arms are seeded and driven by the same code.
-It refuses a run whose two trees' migrations differ, since one seed serves both arms.
+It refuses an arm whose tree the sleep patch, or the base's instrumentation patch, does not apply to, with a `FAIL` line.
+A run whose two trees' migrations differ prints `VERDICT not-run` before any build and exits 0, since one seed serves both arms.
 
 Each run of an arm starts its own PostgreSQL 18 with `initdb`, loaded with `shared_preload_libraries=pg_stat_statements`, and its own `nats-server -js` at `scripts/e2e/lib/live-daemon-proof.sh`'s pin.
 It sets `track_activity_query_size=65536` so `pg_stat_activity` retains the full live-records query, including the slot subquery that identifies the backend for the planted failure.
@@ -33,18 +34,40 @@ The driver (`packages/daemon/internal/daemon/admission_load_live_test.go` and `a
   Each of the 300 seeded roots of the line has a `blocked_by` link to a running issue that no step finishes, and every event of such a root keeps that link, so only the roots a step mints compete for the free slots; the first boot's settle fails the run unless the state route's free count (`cap - inUse + p0`) equals the seed's.
   The blocked roots stay in the line, so every pass still reads and judges all 300, and the `c-same-decisions` dump holds them, identical on both arms.
   Every seeded slot holder is in a phase that keeps its slot without a review binding, so the boot gives none back.
+  After the records, the seed writer writes the `step_starts` row of each run in progress with the engine's own boot pass (`workflow.Engine.OpenUncountedRuns`), in one transaction on the direct connection, as a production daemon holds those rows; each boot of each arm then fails the run, naming the count, when it logs `opened the runs a start of an earlier release began` with a count above 0.
+  It then applies the cutover merger repair once, the real fact under its one event id `cutover-merger-repair:ACME`, as a production daemon's `processed_events` already holds it; each boot fails the run when its repair line shows the repair ran rather than being taken as a duplicate (`… the repair ran at an earlier boot`).
+  Every other boot step up to the consumers' start runs at every boot, as in production, so a delay at which one of them overruns its bound is `not-run`, with that step's error as the reason.
 
-- starts the arm's `legion start` on a held socket with runtime tmux and the OMP stand-in, a loopback HTTPS GitHub through a CONNECT proxy, Envoy's listener stand-in, the controller's wake every 30 seconds, and its database reached through a TCP proxy that delays each round trip by `LOAD_DELAY_MS`;
+- starts the arm's `legion start` on a held socket with runtime tmux and the OMP stand-in, a loopback HTTPS GitHub through a CONNECT proxy, Envoy's listener stand-in, the controller's wake every 30 seconds, `LEGION_RIG_LIVE_ISSUES_SLEEP` set to `LOAD_SLEEP`, and its database reached through a TCP proxy that delays each round trip by `LOAD_DELAY_MS`, with `pool_max_conns=32` in its `postgres_dsn`;
+  The first boot settles before anything is measured: within 15 minutes both of its boot facts, `DaemonBooted` and the repair of the owners' acceptances, which the daemon applies beside its serving API under the fact lock, are in `processed_events`, and every consumer is caught up, or the run fails.
+  At INFRA's size that boot fact holds the fact lock for tens of seconds, and longer with each millisecond of delay, so a reading taken before it ends reads a daemon whose every fact waits behind its boot.
 
 - publishes Dispatch issue events, GitHub check settlements and review approvals, and listener wakes straight onto JetStream in the shapes of `packages/daemon/internal/intake/testdata`, drawing each Dispatch event's issue by the class shares of `packages/daemon/internal/daemon/testdata/admission-load/event-mix.json`, and moving the board with each event;
 
 - completes a phase as a planner does, with a grant and `POST /legion/v1/handoff/complete`, as the session and secret the stand-in wrote into its `standin-<pid>.json` report;
 
-- reads the daemon's JSON log (`admission: pass`, the owed pass's failure line, `api: handoff completion answered`, the intake stage sample's `intake: fact stage timing`, the temporary `daemon: live records refresh timing (temporary)`), `GET /legion/v1/state`, each consumer's pending count and next message from JetStream, `pg_stat_statements`, and the database's `processed_events`, outbox and slots, and writes each arm's report and raw series as it goes.
+- reads the daemon's JSON log (`admission: pass`, the owed pass's failure line, `api: handoff completion answered`, the intake stage sample's `intake: fact stage timing`, the temporary `daemon: live records refresh timing (temporary)`, and each boot's `opened the runs a start of an earlier release began` and cutover merger repair line), `GET /legion/v1/state`, each consumer's pending count and next message from JetStream, `pg_stat_statements`, and the database's `processed_events`, outbox and slots, and writes each arm's report and raw series as it goes.
+  It reads the log from where its last read ended, and the live records read's counter by its `queryid`, found once, so its own reads add little to the database it measures.
 
 The readers of those lines and reads carry no build tag (`admission_load_readers_test.go`), and their unit tests hold them to the lines under `packages/daemon/internal/daemon/testdata/admission-load/`, each captured from a real run.
 
 A run whose daemon logs `delivery rank fallback: Dispatch serves no delivery-rank route`, and a run whose publisher reached less than 95% of a stated rate, is `not-run`.
+
+## The model of production's pass
+
+The rig models the cost of a whole read of the live records at INFRA's size, not the network's: a round-trip delay alone could not reach production's pass time, since the first calibration's base reached a median `handler` of 0.439 s at 4 ms and did not boot at 8 ms.
+
+- Each arm's `legion` is built from its tree with `scripts/e2e/admission-pass-load-live-issues-sleep.patch` applied, the same patch the same way on both arms.
+  It adds one sleep inside `record.Store.LiveIssues`, the call behind `liveIssuesSQL`, after the query and before it returns, inside the caller's transaction.
+  The daemon reads the sleep once from `LEGION_RIG_LIVE_ISSUES_SLEEP`, a Go duration, which the driver sets to `LOAD_SLEEP` for both arms; `0s` sleeps nothing, so one build per arm serves every sleep.
+  The patch is in no default build and in none of the daemon's own sources.
+
+- PostgreSQL sits behind a 1 ms round-trip delay (`LOAD_DELAY_MS`) for every run.
+
+- The daemon's pool holds 32 connections on both arms, as INFRA's deployment builds its DSN with `pool_max_conns=32`, where pgxpool's default is the machine's CPU count.
+
+The sleep and the delay are a departure from the Verification document, which names neither; it changes no check's pass rule.
+Each arm's `ARM` line names the patch's sha256, and every `RESULT` line and report names the model it was read under: the delay, the sleep, the patch and the base's median `handler` for the record-writing Dispatch facts.
 
 ## The modes
 
@@ -52,8 +75,10 @@ A run whose daemon logs `delivery rank fallback: Dispatch serves no delivery-ran
   A burst of ten Dispatch events, the listed facts of `c-coalesce`, a planted failure of a pass, every completion, two minutes of load, and, last, the arm's nats-server stopped while the daemon serves, so its state route names the consumer it could not read.
   Its `RESULT smoke <arm>` line names each part a pass needs that the arm did not show.
 
-- `calibration`: the base arm at the `c-keeps-up` load for 5 minutes at each round-trip delay of 0, 1, 2 and 4 ms, and 8 and 16 ms where none of those reached a median `handler` stage of 2.0 s for the record-writing Dispatch facts.
-  It prints `CALIBRATION delay=<n>ms`, the smallest delay that reached it, or `CALIBRATION none medians=...`, every delay's median, and its verdict is `pass` or `not-run`.
+- `calibration`: the base arm at the `c-keeps-up` load for 5 minutes at each sleep of 0.5, 1, 1.5, 2 and 3 s, in that order, up to the first whose median `handler` stage for the record-writing Dispatch facts reached 2.0 s (production's 2.3 s pass) or whose base did not run.
+  Its `RESULT calibration base` line for each sleep names the sleep, the delay, the median `handler`, the facts sampled, the median lock wait, the boot's outcome and the patch; a sleep whose base did not boot or wrote no report is `not-run`, with the boot's last error line as the reason.
+  It prints `CALIBRATION sleep=<x>`, the smallest sleep that reached the median with every smaller sleep run, or `CALIBRATION none`, with every sleep's median, and its verdict is `pass`, or `not-run` with the reason: no sleep reached the median, or the base was not run at a sleep below the first that did.
+  The rule is the judge's `chooseSleep`, whose unit rows are in `admission_load_readers_test.go`.
 
 - `c-coalesce`: 50 Dispatch issue events in 2 s across every branch of the Dispatch path, then the listed facts in their order (the operator's P0 bound, a controller tick, a root of the line moved under a running tree, `project.updated`, a restart whose boot holds a root its listing shows ahead of its record, the rank read, and the consumer position that releases the hold), then 10 minutes of Dispatch events at 1/s.
 
@@ -68,20 +93,24 @@ With `LOAD_HEAD`, `LOAD_BASE` and a new `LOAD_WORK` set for each run:
 ```sh
 bash scripts/e2e/admission-pass-load.sh smoke
 bash scripts/e2e/admission-pass-load.sh calibration
-LOAD_DELAY_MS=<chosen ms> bash scripts/e2e/admission-pass-load.sh c-coalesce
-LOAD_DELAY_MS=<chosen ms> bash scripts/e2e/admission-pass-load.sh c-same-decisions
-LOAD_DELAY_MS=<chosen ms> bash scripts/e2e/admission-pass-load.sh c-keeps-up
-LOAD_DELAY_MS=<chosen ms> bash scripts/e2e/admission-pass-load.sh measure
+LOAD_SLEEP=<chosen sleep> bash scripts/e2e/admission-pass-load.sh c-coalesce
+LOAD_SLEEP=<chosen sleep> bash scripts/e2e/admission-pass-load.sh c-same-decisions
+LOAD_SLEEP=<chosen sleep> bash scripts/e2e/admission-pass-load.sh c-keeps-up
+LOAD_SLEEP=<chosen sleep> bash scripts/e2e/admission-pass-load.sh measure
 ```
 
-For the final head after the temporary samples are removed, set `LOAD_BASE_REPORTS` to the kept `reports/base` directory and run the same measured mode with a new `LOAD_HEAD` and `LOAD_WORK`.
+A two-arm run uploads the base's reports alone as `<RUN>/base-reports.tgz`, each `<check>.json` at the tar's root.
+For the final head after the temporary samples are removed, give that object as the Job's `BASE_REPORTS` (the script's `LOAD_BASE_REPORTS` is the directory it unpacks to) and run the same measured mode with a new `LOAD_HEAD` and `LOAD_WORK`.
 It runs only the head and judges it against those base reports.
-The arms must have the same schema, seed and delay.
+The arms must have the same schema, seed, delay, sleep and patch.
 Shortened load windows cannot produce an accepted measured result.
 
 `c-coalesce` uses the base's SQL-call counter for its negative control, never the waits log as a pass count.
 The head uses pass lines for the burst and rest rule, and checks each measured burst handler against a tenth of the base median while the stage sample is present.
-`c-same-decisions` compares each settled dump, holds the planted retry to the rest, and permits only a boot or rank-read pass to admit the root after the restart.
+`c-same-decisions` compares each settled dump, holds the planted failure to R2's retry, and permits only a boot or rank-read pass to admit the root after the restart.
+The retry is the timer's own owed pass, which pays the owe the failure left and begins at least `max(2 s, the failed pass's read)` after the failure; both it and the failure line are required, in `c-same-decisions` and in the smoke.
+The head plants the failure only once its launches have settled (no claim mid-launch, each completion root's planner's task confirmation applied since the boot, none in the last 5 s) and publishes nothing else until the retry is read.
+A listed fact's own pass that pays the owe first, such as a task confirmation or a controller tick, is right but exercises no retry: the step plants again, up to 3 times, naming that fact for each attempt, and fails where no attempt shows the timer's retry.
 `c-keeps-up` reads lag and pending over the last 20 minutes and the 19th of the 20 next-start latencies.
 Its report keeps the stage medians and the refresher's read, lock-wait and lock-held medians; the base's refresher source is the instrumentation patch named on its `ARM` line.
 
@@ -96,9 +125,13 @@ Its report keeps the stage medians and the refresher's read, lock-wait and lock-
 - `LOAD_SOURCE`: the git repository holding both commits, this checkout when unset.
 
 - `LOAD_BASE_PATCH`: an instrumentation-only patch the base tree takes before its build.
-  The base's `ARM` line prints its sha256 and whether each arm's tree writes the refresh timing line.
+  The base's `ARM` line prints its sha256 and whether each arm's tree writes the refresh timing line, read from its non-test Go sources.
 
-- `LOAD_DELAY_MS`: the calibrated round-trip delay, required for a measured check; a smoke defaults to 0.
+- `LOAD_SLEEP`: the sleep inside each live records read of both arms, a Go duration, `0s` when unset; required for a measured check, which runs at the calibration's choice, and set by the calibration itself for each of its runs.
+
+- `LOAD_SLEEP_PATCH`: the patch that adds that sleep, `scripts/e2e/admission-pass-load-live-issues-sleep.patch` of the checkout when unset.
+
+- `LOAD_DELAY_MS`: the round-trip delay, 1 when unset, as every run of the model has it.
 
 - `LOAD_SCALE`: the seed's share of INFRA's size, 1 when unset, 0.05 for a smoke.
 
@@ -129,17 +162,18 @@ A suspended Job waits for a worker; it is queued, not stuck.
 
 The log is the evidence, never the Job's phase.
 
-- `ARM <arm> commit=<sha> [patch=<sha256|none>] instrumented=yes|no`: each arm's tree.
+- `ARM <arm> commit=<sha> sleep-patch=<sha256> [patch=<sha256|none>] instrumented=yes|no`: each arm's tree.
 
 - `MARK <time> <what>`: each build, each run's PostgreSQL and JetStream, and each run's exit.
 
 - `== <step>` and `ok <step> (<s>s)`: each step of a driver's run, with what it drove or read on the lines between.
 
-- `RESULT <check> <arm> pass|fail|not-run <reason>`: the check's rule at that arm.
-  For `c-coalesce` and `c-keeps-up` the base arm is the negative control, which must fail; a base that passes makes the check `not-run`.
+- `RESULT <check> <arm> pass|fail|not-run <reason>; model: delay <n>ms, sleep <x>s (patch <sha256 prefix>), base <commit prefix> median handler <s>s`: the check's rule at that arm, and the base commit it was compared with.
+  For `c-coalesce` and `c-keeps-up` the base arm is the negative control, which must fail; a base that passes makes the check `not-run`, as a base that keeps up at the chosen sleep does `c-keeps-up`.
   `c-same-decisions` compares the head's dump after each step with the base's.
 
 - `VERDICT pass|fail|not-run`: every result read together.
   A run that printed no verdict printed a `FAIL` line naming the step it could not take, and exited 1.
 
-Each run's output, under `out/<check>/<arm>/` and copied to `LOAD_OUT_URL`, holds the daemon's log, the driver's output (`proof.log`), the report the judge reads, the raw series (`consumers.jsonl`, `state-consumers.jsonl`, `statements.jsonl`, `completions.jsonl`), `pg-stat-statements.csv`, and the PostgreSQL and nats-server logs.
+Each run's output, under `out/<check>/<arm>/` and copied to `LOAD_OUT_URL`, holds the daemon's log, the driver's output (`proof.log`), the report the judge reads, the raw series (`consumers.jsonl`, `state-consumers.jsonl`, `statement-reads.jsonl`, `completions.jsonl`, and a burst's `statements.jsonl`), `pg-stat-statements.csv`, the OMP stand-in's log, and the PostgreSQL, `initdb` and nats-server logs.
+A reading of `state-consumers.jsonl` whose state route answered other than 200 holds `refused`, its status and body, in place of `consumers`: the route answers `500 state unavailable` once its read waits out its own 60 s bound.

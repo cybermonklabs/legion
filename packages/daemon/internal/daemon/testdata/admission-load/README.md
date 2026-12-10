@@ -80,6 +80,19 @@ jq -c 'select(.msg == "daemon: live records refresh timing (temporary)" and .fai
 The capture helper selected the original lines returned by those predicates, not jq's re-encoded output.
 The file retains the rig's `ACME` project and seed keys.
 
+## boot-lines.jsonl
+
+Three lines of a base daemon's boot, from two calibration runs of the rig at no delay, each the base arm's `calibration/0ms/base/daemon.log`.
+The first two are from the Job `admission-pass-load-zd4sv` (run `infra-8673/rig-calibration-9b39481d`, object `0ms-base.tgz`), whose seed held no `step_starts` row and no record of the cutover merger repair: its boot opened 3,090 runs at 2026-12-10T00:00:34.147564132Z and ran the repair at 00:00:53.351630488Z.
+The third is from the Job `admission-pass-load-zqjdf` (run `infra-8673/rig-fix-fad72403/calibration`, object `0ms-base.tgz`), whose seed applied the repair once: its boot took the repair as a duplicate at 01:18:27.678706612Z.
+No line was synthesized.
+
+```sh
+grep -m1 -F '"msg":"opened the runs a start of an earlier release began"' "$CAPTURE_A/daemon.log"
+grep -m1 -F '"msg":"cutover merger repair: owed a start to 0 mergers","count"' "$CAPTURE_A/daemon.log"
+grep -m1 -F '"msg":"cutover merger repair: owed a start to 0 mergers; the repair ran at an earlier boot"' "$CAPTURE_B/daemon.log"
+```
+
 ## pg-stat-statements.csv and pg-stat-statements-base.csv
 
 The head CSV was captured at 2026-12-09T22:14:04Z; the base CSV at 22:09:53Z.

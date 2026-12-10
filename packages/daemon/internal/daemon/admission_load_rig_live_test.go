@@ -15,6 +15,8 @@
 package daemon
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -46,8 +48,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -56,6 +59,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // The driver's inputs, which scripts/e2e/admission-pass-load.sh sets for each arm's run.
@@ -73,8 +77,16 @@ const (
 	// loadOutEnv names the directory the arm's report, its raw series and the daemon's log go to.
 	loadOutEnv = "ADMISSION_LOAD_OUT"
 	// loadDelayEnv is the round-trip delay, in whole milliseconds, between the daemon and
-	// PostgreSQL (0 for none).
+	// PostgreSQL (0 for none; 1 in the rig's model).
 	loadDelayEnv = "ADMISSION_LOAD_DELAY_MS"
+	// loadSleepEnv is the sleep, a Go duration, that each live records read of the arm's daemon
+	// takes after its query (scripts/e2e/admission-pass-load-live-issues-sleep.patch), which the
+	// driver hands the daemon as loadSleepDaemonEnv; 0 sleeps nothing.
+	loadSleepEnv = "ADMISSION_LOAD_SLEEP"
+	// loadSleepPatchEnv is the sha256 of that patch as the script applied it to both arms' trees.
+	loadSleepPatchEnv = "ADMISSION_LOAD_SLEEP_PATCH"
+	// loadCommitEnv is the commit the arm's tree was archived from, which every result names.
+	loadCommitEnv = "ADMISSION_LOAD_COMMIT"
 	// loadScaleEnv is the seed's size as a share of INFRA's (1 for 3,600 live issues).
 	loadScaleEnv = "ADMISSION_LOAD_SCALE"
 	// loadWindowEnv, a Go duration, replaces the mode's own load window where it is set.
@@ -90,6 +102,14 @@ const (
 // loadProject is the seeded project, the placeholder the fixtures captured from the rig name.
 const loadProject = "ACME"
 
+// loadSleepDaemonEnv is the variable the rig's builds of `legion` read the sleep inside each live
+// records read from (the patch's record.liveIssuesSleep).
+const loadSleepDaemonEnv = "LEGION_RIG_LIVE_ISSUES_SLEEP"
+
+// loadPoolConns is the daemon's pool size, INFRA's: its deployment builds its DSN with
+// pool_max_conns=32, where pgxpool's default is the machine's CPU count.
+const loadPoolConns = 32
+
 // The stated rates of R3: Dispatch issue events, GitHub check settlements and listener wakes a
 // second, and the share of a stated rate a run must reach to count.
 const (
@@ -102,7 +122,8 @@ const (
 // loadInputs is one run's inputs (loadInputsOf).
 type loadInputs struct {
 	legion, arm, standin, contract, out string
-	delay                               time.Duration
+	delay, sleep                        time.Duration
+	sleepPatch, commit                  string
 	scale                               float64
 	window                              time.Duration
 	natsURL                             string
@@ -123,7 +144,7 @@ func loadInputsOf(t *testing.T) loadInputs {
 		name string
 		into *string
 	}{{loadLegionEnv, &in.legion}, {loadArmEnv, &in.arm}, {loadStandinEnv, &in.standin}, {loadContractEnv, &in.contract},
-		{loadOutEnv, &in.out}, {"LEGION_TEST_PG_DSN", &in.adminDSN}} {
+		{loadOutEnv, &in.out}, {loadSleepPatchEnv, &in.sleepPatch}, {loadCommitEnv, &in.commit}, {"LEGION_TEST_PG_DSN", &in.adminDSN}} {
 		if *required.into = os.Getenv(required.name); *required.into == "" {
 			t.Fatalf("%s is required", required.name)
 		}
@@ -131,12 +152,15 @@ func loadInputsOf(t *testing.T) loadInputs {
 	if in.arm != "base" && in.arm != "head" {
 		t.Fatalf("%s is %q, want base or head", loadArmEnv, in.arm)
 	}
-	delay, err := strconv.Atoi(cmpOr(os.Getenv(loadDelayEnv), "0"))
+	delay, err := strconv.Atoi(cmp.Or(os.Getenv(loadDelayEnv), "0"))
 	if err != nil || delay < 0 {
 		t.Fatalf("%s is %q, want whole milliseconds", loadDelayEnv, os.Getenv(loadDelayEnv))
 	}
 	in.delay = time.Duration(delay) * time.Millisecond
-	if in.scale, err = strconv.ParseFloat(cmpOr(os.Getenv(loadScaleEnv), "1"), 64); err != nil || in.scale <= 0 || in.scale > 1 {
+	if in.sleep, err = time.ParseDuration(cmp.Or(os.Getenv(loadSleepEnv), "0s")); err != nil || in.sleep < 0 {
+		t.Fatalf("%s is %q, want a Go duration of 0 or more", loadSleepEnv, os.Getenv(loadSleepEnv))
+	}
+	if in.scale, err = strconv.ParseFloat(cmp.Or(os.Getenv(loadScaleEnv), "1"), 64); err != nil || in.scale <= 0 || in.scale > 1 {
 		t.Fatalf("%s is %q, want a share of INFRA's size in (0, 1]", loadScaleEnv, os.Getenv(loadScaleEnv))
 	}
 	if raw := os.Getenv(loadWindowEnv); raw != "" {
@@ -153,22 +177,6 @@ func loadInputsOf(t *testing.T) loadInputs {
 		t.Fatal(err)
 	}
 	return in
-}
-
-// cmpOr is value, or fallback where value is empty.
-func cmpOr(value, fallback string) string {
-	if value == "" {
-		return fallback
-	}
-	return value
-}
-
-// windowOr is the run's load window: the input where the script set one, else the mode's own.
-func (in loadInputs) windowOr(own time.Duration) time.Duration {
-	if in.window > 0 {
-		return in.window
-	}
-	return own
 }
 
 // ---- the seed -----------------------------------------------------------------------------------
@@ -342,9 +350,6 @@ func (s *loadSeed) newRoot(p0 bool) *loadIssue {
 	return i
 }
 
-// pullHead is the head commit of issue's pull request, which its check settlements name.
-func pullHead(key string) string { return idleRigHead(key) }
-
 // ---- the round-trip delay -----------------------------------------------------------------------
 
 // delayProxy is a TCP proxy between the daemon and PostgreSQL that holds every chunk the daemon
@@ -365,8 +370,7 @@ func startDelayProxy(t *testing.T, target string, delay time.Duration) *delayPro
 		t.Fatal(err)
 	}
 	p := &delayProxy{ln: ln, target: target, delay: delay}
-	p.wg.Add(1)
-	go p.serve()
+	p.wg.Go(p.serve)
 	t.Cleanup(func() { _ = ln.Close(); p.wg.Wait() })
 	return p
 }
@@ -374,7 +378,6 @@ func startDelayProxy(t *testing.T, target string, delay time.Duration) *delayPro
 func (p *delayProxy) addr() string { return p.ln.Addr().String() }
 
 func (p *delayProxy) serve() {
-	defer p.wg.Done()
 	for {
 		client, err := p.ln.Accept()
 		if err != nil {
@@ -464,24 +467,41 @@ type loadRig struct {
 	proxy    *delayProxy
 
 	home, stateDir, config, logPath, envoyURL string
-	env                                       []string
-	ln                                        *net.TCPListener
-	base                                      string
-	client                                    *http.Client
-	projectToken                              string
-	cap                                       int
-	p0Bound                                   *int
+	// standinLog is the stand-ins' stderr, which the run's output keeps (standinOMP).
+	standinLog   string
+	env          []string
+	ln           *net.TCPListener
+	base         string
+	client       *http.Client
+	projectToken string
+	cap          int
+	// tail is the daemon's log as read so far (readLog).
+	tail loadLogTail
+	// liveQuery is pg_stat_statements' queryid of the live records read, found once
+	// (liveIssuesSample).
+	liveQuery int64
 
 	mu     sync.Mutex
 	proc   *exec.Cmd
 	exited chan struct{}
 	boots  int
-	// published counts each kind's envelopes and the times of each kind's first and last.
-	published map[string]*loadRate
+	// booted is when the last boot's `legion start` was started.
+	booted time.Time
+	// published counts each kind's envelopes.
+	published map[string]int
 	// series is the raw readings the run writes as it goes, by file name.
 	series map[string]*os.File
 	// reports is each stand-in's report, by its claim token.
 	reports map[string]standinReport
+}
+
+// loadLogTail is the daemon's log read up to offset: every whole line before it, read once, and
+// the line the daemon was still writing there.
+type loadLogTail struct {
+	mu      sync.Mutex
+	offset  int64
+	partial []byte
+	log     loadLog
 }
 
 // standinReport is what the OMP stand-in wrote of its launch (omp-standin.go's Report): the
@@ -493,31 +513,105 @@ type standinReport struct {
 	Secret     string `json:"secret"`
 }
 
-// loadRate is one publisher's count and the times of its first and last publish.
-type loadRate struct {
-	Sent        int `json:"sent"`
-	First, Last time.Time
-}
-
 // startLoadRig seeds the arm's database and the board from shape, starts every stand-in and the
 // delay, and writes the daemon's configuration; boot starts the daemon.
 func startLoadRig(t *testing.T, in loadInputs, shape loadShape) *loadRig {
 	t.Helper()
 	r := &loadRig{t: t, in: in, seed: newLoadSeed(shape), rng: rand.New(rand.NewPCG(8673, 1)), cap: shape.cap,
-		published: map[string]*loadRate{}, series: map[string]*os.File{}, reports: map[string]standinReport{},
+		published: map[string]int{}, series: map[string]*os.File{}, reports: map[string]standinReport{},
 		client: &http.Client{Timeout: 2 * time.Minute}}
 	var err error
 	if r.projectToken, err = claim.ProjectToken(loadProject); err != nil {
 		t.Fatal(err)
 	}
-	r.note("arm %s: %s, seed of %d live issues (%d waiting, %d holding slots, %d of them P0), cap %d, delay %s",
-		in.arm, in.legion, shape.live, shape.line, shape.holders, shape.p0Holders, shape.cap, in.delay)
+	r.note("arm %s: %s, seed of %d live issues (%d waiting, %d holding slots, %d of them P0), cap %d, delay %s, sleep %s in each live records read",
+		in.arm, in.legion, shape.live, shape.line, shape.holders, shape.p0Holders, shape.cap, in.delay, in.sleep)
 	r.openDatabase()
 	r.openStream()
 	r.startBoard()
 	r.seedRecords()
 	r.writeConfig()
+	r.seedBootWork()
 	return r
+}
+
+// seedBootWork writes what a production daemon's records hold of the boot's own work, with the
+// engine the arm's configuration builds (engineConfig), on the direct connection, never through
+// the delay proxy. The step_starts row of every run the seed stands in, as a production daemon
+// holds one for each run in progress: the engine's own boot pass over the runs no start counted
+// (workflow.Engine.OpenUncountedRuns), in one transaction. And the once-only record of the cutover
+// merger repair (event id cutover-merger-repair:<project>, which a production daemon's
+// processed_events holds since its first boot of that release): the real fact, applied once
+// through the engine, as the daemon's repairCutoverMergers applies it. This engine holds no pod
+// records (Config.Pods), so its repair owes no merger; the daemon's would owe none either, since
+// the repair owes only a merger the idle release suspended and every seeded claim is
+// operator-suspended. Without these records every boot opens a run for each running issue and
+// repairs the whole project, work no production boot does; with them each boot opens none and
+// takes the repair as a duplicate, as a production boot does.
+// The boot's other steps up to the consumers' start keep no once-only record: they run at every
+// boot, as production's do.
+func (r *loadRig) seedBootWork() {
+	t := r.t
+	ctx := t.Context()
+	cfg, err := config.LoadForValidation(r.config, nil)
+	if err != nil {
+		t.Fatalf("load the arm's configuration %s: %v", r.config, err)
+	}
+	engine := workflow.New(record.NewStore(), engineConfig(cfg, "", nil), quietLogger())
+	st, err := store.Open(ctx, r.dsnFor(r.in.adminDSN, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	started := time.Now()
+	opened := 0
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		opened, err = engine.OpenUncountedRuns(ctx, tx)
+		return err
+	}); err != nil {
+		t.Fatalf("open the seeded runs: %v", err)
+	}
+	r.note("the seed's runs: the engine's own pass opened %d in %s", opened, time.Since(started).Round(time.Millisecond))
+	started = time.Now()
+	result, err := intake.ApplyFact(ctx, st.Pool(), "daemon", cutoverRepairEventID, intake.CutoverMergerRepair{}, engine)
+	if err != nil {
+		t.Fatalf("apply the cutover merger repair once: %v", err)
+	}
+	r.note("the seed's cutover merger repair: applied once (duplicate %t) in %s", result.Duplicate, time.Since(started).Round(time.Millisecond))
+}
+
+// cutoverRepairEventID is the one event id the project keeps for the cutover merger repair
+// (internal/daemon's repairCutoverMergers).
+const cutoverRepairEventID = "cutover-merger-repair:" + loadProject
+
+// checkBootSteps fails the run where the boot after before, the log as it stood before the boot,
+// did once-only work no production boot does: it opened runs no start counted (loadOpenedRunsMsg),
+// or it ran the cutover merger repair rather than taking it as a duplicate (loadCutoverRepairMsg),
+// or it wrote no line of the repair at all.
+func (r *loadRig) checkBootSteps(before loadLog) {
+	log := r.readLog()
+	opened, repairs, duplicates := 0, 0, 0
+	for _, o := range log.OpenedRuns[len(before.OpenedRuns):] {
+		opened += o.Count
+	}
+	for _, c := range log.Repairs[len(before.Repairs):] {
+		if c.Duplicate {
+			duplicates++
+		} else {
+			repairs++
+		}
+	}
+	r.note("boot %d opened %d run(s) no start of this release counted; the cutover merger repair ran %d time(s) and was a duplicate %d time(s)",
+		r.boots, opened, repairs, duplicates)
+	switch {
+	case opened > 0:
+		r.t.Fatalf("boot %d opened %d run(s) no start of this release counted, which no production boot does: the seed lacks their step_starts rows", r.boots, opened)
+	case repairs > 0:
+		r.t.Fatalf("boot %d ran the cutover merger repair rather than taking it as a duplicate, which no production boot does: the seed lacks its once-only record", r.boots)
+	case duplicates == 0:
+		r.t.Fatalf("boot %d wrote no line of the cutover merger repair, so the rig cannot tell whether it ran", r.boots)
+	}
 }
 
 // note prints what the run drove or read under the running step.
@@ -615,11 +709,16 @@ func (r *loadRig) placeOnBoard(i *loadIssue) {
 	if i.blockers != nil {
 		r.board.block(i.key, i.blockers)
 	}
-	level := 2
-	if i.p0 {
-		level = 0
-	}
+	level := i.priorityLevel()
 	r.board.prioritize(i.key, liveDispatchPriority{own: &level, resolved: &level, from: i.key})
+}
+
+// priorityLevel is i's Dispatch priority level: 0 for a P0, 2 for every other issue of the seed.
+func (i *loadIssue) priorityLevel() int {
+	if i.p0 {
+		return 0
+	}
+	return 2
 }
 
 // serveBoard answers the listings a whole daemon makes that the board answers whole (every issue,
@@ -690,10 +789,7 @@ func (r *loadRig) seedRecords() {
 			if !i.recorded {
 				continue
 			}
-			var parent *string
-			if i.parent != "" {
-				parent = &i.parent
-			}
+			parent := record.ParentOf(i.parent)
 			priority := record.P2
 			if i.p0 {
 				priority = record.P0
@@ -738,7 +834,7 @@ func (r *loadRig) seedRecords() {
 			slot++
 			if i.pr != 0 && !i.completion {
 				if err := records.PutPullRequest(ctx, tx, record.PullRequest{
-					Issue: i.key, Repo: liveRepo, Number: i.pr, Branch: "legion/" + i.key, HeadSHA: pullHead(i.key),
+					Issue: i.key, Repo: liveRepo, Number: i.pr, Branch: "legion/" + i.key, HeadSHA: idleRigHead(i.key),
 					HeadUpdatedAt: time.Now().Add(-time.Hour).UTC(), State: record.PullRequestOpen,
 				}); err != nil {
 					return err
@@ -805,11 +901,13 @@ func (r *loadRig) token(key string, role claim.Role) claim.Token {
 
 // writeConfig writes the daemon's legion.yaml and its environment: runtime tmux with the OMP
 // stand-in, the board as Dispatch, the listener as Envoy, the loopback GitHub through its CONNECT
-// proxy, the arm's database through the delay, the held API socket, and the controller's wake
-// every 30 seconds, as the live rig's smoke sets it.
+// proxy, the arm's database through the delay with INFRA's pool of 32 connections, the held API
+// socket, the controller's wake every 30 seconds, as the live rig's smoke sets it, and the sleep
+// inside each live records read.
 func (r *loadRig) writeConfig() {
 	t := r.t
-	wrapper, _ := standinOMP(t, r.home, r.in.contract, r.in.standin)
+	var wrapper string
+	wrapper, r.standinLog = standinOMP(t, r.home, r.in.contract, r.in.standin)
 	seedRepo, seedSHA := r.seedRepository()
 	gitRoot := filepath.Join(r.home, "git")
 	local := filepath.Join(gitRoot, "acme", "widgets")
@@ -844,6 +942,13 @@ func (r *loadRig) writeConfig() {
 		return `printf '%s\n' ` + shellQuote(release)
 	}
 	r.config = filepath.Join(files, "legion.yaml")
+	dsn, err := url.Parse(r.dsnFor(r.in.adminDSN, r.proxy.addr()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := dsn.Query()
+	query.Set("pool_max_conns", strconv.Itoa(loadPoolConns))
+	dsn.RawQuery = query.Encode()
 	body := fmt.Sprintf(`project: %s
 bind: %s
 port: %s
@@ -863,16 +968,12 @@ omp_invocation: %q
 github_apps:
   implement: {app_id: "1", token_command: %q}
   review: {app_id: "2", token_command: %q}
-`, loadProject, host, port, r.base, r.dsnFor(r.in.adminDSN, r.proxy.addr()), r.stateDir, operator, r.board.url, dispatchToken, r.envoyURL,
+`, loadProject, host, port, r.base, dsn.String(), r.stateDir, operator, r.board.url, dispatchToken, r.envoyURL,
 		r.in.natsURL, r.cap, loadProject, wrapper, app("implement"), app("review"))
 	if err := os.WriteFile(r.config, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Dir(r.in.legion) + string(os.PathListSeparator) + os.Getenv("PATH")
-	r.env = append(fixtureenv.Isolated(r.home), "PATH="+path, "LEGION_GH_PATH="+os.Getenv("LEGION_GH_PATH"), "LEGION_OMP_PATH="+wrapper,
-		"LEGION_LISTEN_FD=3", "TMUX_TMPDIR="+r.home, "TMUX=", "OMP_PROFILE=", "PI_PROFILE=",
-		"HTTPS_PROXY="+proxy, "HTTP_PROXY="+proxy, "ALL_PROXY=", "https_proxy="+proxy, "http_proxy=", "all_proxy=", "NO_PROXY=127.0.0.0/8,localhost,::1", "no_proxy=",
-		"SSL_CERT_FILE="+ca, "GIT_SSL_CAINFO="+ca)
+	r.env = append(archivedDaemonEnv(r.home, r.in.legion, wrapper, proxy, ca), loadSleepDaemonEnv+"="+r.in.sleep.String())
 	r.logPath = filepath.Join(r.in.out, "daemon.log")
 	t.Cleanup(func() {
 		cleanup := exec.Command("tmux", "-L", "legion-"+strings.ToLower(loadProject), "kill-server")
@@ -916,7 +1017,7 @@ func (r *loadRig) serveGitHub(w http.ResponseWriter, req *http.Request) bool {
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"number": n, "state": "open", "merged": false, "draft": false,
 		"mergeable": true, "mergeable_state": "clean",
-		"head": map[string]any{"ref": "legion/" + issue.key, "sha": pullHead(issue.key),
+		"head": map[string]any{"ref": "legion/" + issue.key, "sha": idleRigHead(issue.key),
 			"repo": map[string]string{"full_name": liveRepo}},
 		"base":                map[string]any{"ref": "main", "repo": map[string]string{"full_name": liveRepo}},
 		"requested_reviewers": []any{}, "requested_teams": []any{},
@@ -940,6 +1041,7 @@ func (r *loadRig) boot() {
 	if err != nil {
 		t.Fatal(err)
 	}
+	before := r.readLog()
 	cmd := exec.Command(r.in.legion, "start", "--config", r.config)
 	cmd.Dir, cmd.Env, cmd.ExtraFiles = r.home, r.env, []*os.File{fd}
 	cmd.Stdout, cmd.Stderr = logs, logs
@@ -951,6 +1053,7 @@ func (r *loadRig) boot() {
 	r.mu.Lock()
 	r.proc, r.exited = cmd, exited
 	r.boots++
+	r.booted = time.Now()
 	r.mu.Unlock()
 	t.Cleanup(r.stop)
 	started := time.Now()
@@ -970,6 +1073,7 @@ func (r *loadRig) boot() {
 		t.Fatalf("the daemon did not serve /healthz within 10 minutes; see %s", r.logPath)
 	}
 	r.note("boot %d: legion start serves %s at %s after %s", r.boots, loadProject, r.base, time.Since(started).Round(time.Millisecond))
+	r.checkBootSteps(before)
 }
 
 // stop ends the daemon with SIGTERM, as a deployment's restart does, and kills it after 25 s.
@@ -978,22 +1082,9 @@ func (r *loadRig) stop() {
 	cmd, exited := r.proc, r.exited
 	r.proc = nil
 	r.mu.Unlock()
-	if cmd == nil {
-		return
+	if cmd != nil {
+		stopLegion(cmd, exited)
 	}
-	_ = cmd.Process.Signal(syscall.SIGTERM)
-	select {
-	case <-exited:
-	case <-time.After(25 * time.Second):
-		_ = cmd.Process.Kill()
-		<-exited
-	}
-}
-
-// restart stops the daemon and boots it again on the same socket and database.
-func (r *loadRig) restart() {
-	r.stop()
-	r.boot()
 }
 
 // request sends one request to the daemon as the operator, and returns the status and the body.
@@ -1025,13 +1116,25 @@ func (r *loadRig) request(method, path string, body any) (int, []byte) {
 	return resp.StatusCode, answered
 }
 
-// state is GET /legion/v1/state's body.
+// state is GET /legion/v1/state's body; any other answer than 200 fails the run.
 func (r *loadRig) state() []byte {
-	status, body := r.request(http.MethodGet, "/legion/v1/state", nil)
-	if status != http.StatusOK {
-		r.t.Fatalf("GET /legion/v1/state = %d %s", status, body)
+	body, refused := r.stateAnswer()
+	if refused != "" {
+		r.t.Fatalf("GET /legion/v1/state = %s", refused)
 	}
 	return body
+}
+
+// stateAnswer is GET /legion/v1/state's body, or where the route answered other than 200, its
+// status and body as refused. The route answers 500 `state unavailable` once its read waits out
+// its own bound (api's stateReadBound), which it does while every connection of the daemon's pool
+// waits behind a fact that holds the fact lock.
+func (r *loadRig) stateAnswer() (body []byte, refused string) {
+	status, body := r.request(http.MethodGet, "/legion/v1/state", nil)
+	if status != http.StatusOK {
+		return nil, fmt.Sprintf("%d %s", status, strings.TrimSpace(string(body)))
+	}
+	return body, ""
 }
 
 // setP0Bound sets the project's P0 bound through the operator's route (api's p0_bound.go).
@@ -1040,38 +1143,50 @@ func (r *loadRig) setP0Bound(bound int) {
 	if status != http.StatusOK {
 		r.t.Fatalf("set the P0 bound to %d = %d %s", bound, status, body)
 	}
-	r.p0Bound = &bound
 }
 
-// readLog reads the daemon's log as it stands.
+// readLog reads the daemon's log as it stands: each whole line written since the last read, once,
+// onto every line read before (loadLogTail), so a wait that reads it every 250 ms decodes each
+// line once. Before the first boot there is no log, and it reads nothing.
 func (r *loadRig) readLog() loadLog {
 	r.t.Helper()
+	tail := &r.tail
+	tail.mu.Lock()
+	defer tail.mu.Unlock()
 	file, err := os.Open(r.logPath)
+	if os.IsNotExist(err) {
+		return tail.log
+	}
 	if err != nil {
 		r.t.Fatalf("open the daemon's log: %v", err)
 	}
 	defer file.Close()
-	log, err := readLoadLog(file)
+	if _, err := file.Seek(tail.offset, io.SeekStart); err != nil {
+		r.t.Fatalf("seek the daemon's log %s: %v", r.logPath, err)
+	}
+	written, err := io.ReadAll(file)
 	if err != nil {
 		r.t.Fatalf("read the daemon's log %s: %v", r.logPath, err)
 	}
-	return log
+	tail.offset += int64(len(written))
+	unread := append(tail.partial, written...)
+	end := bytes.LastIndexByte(unread, '\n') + 1
+	tail.partial = slices.Clone(unread[end:])
+	if err := tail.log.read(bytes.NewReader(unread[:end])); err != nil {
+		r.t.Fatalf("read the daemon's log %s: %v", r.logPath, err)
+	}
+	return tail.log
 }
 
 // awaitLog waits up to bound for the daemon's log to hold what holds reads, and answers the log
 // it last read and whether it held.
 func (r *loadRig) awaitLog(bound time.Duration, holds func(loadLog) bool) (loadLog, bool) {
-	deadline := time.Now().Add(bound)
-	for {
-		log := r.readLog()
-		if holds(log) {
-			return log, true
-		}
-		if time.Now().After(deadline) {
-			return log, false
-		}
-		time.Sleep(250 * time.Millisecond)
-	}
+	var log loadLog
+	held := testwait.Holds(bound, 250*time.Millisecond, func() bool {
+		log = r.readLog()
+		return holds(log)
+	})
+	return log, held
 }
 
 // passesSince is each pass line of log that began at or after since.
@@ -1087,17 +1202,11 @@ func passesSince(log loadLog, since time.Time) []loadPass {
 
 // ---- the publishers -----------------------------------------------------------------------------
 
-// count records one publish of kind at at.
-func (r *loadRig) count(kind string, at time.Time) {
+// count records one publish of kind.
+func (r *loadRig) count(kind string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	rate := r.published[kind]
-	if rate == nil {
-		rate = &loadRate{First: at}
-		r.published[kind] = rate
-	}
-	rate.Sent++
-	rate.Last = at
+	r.published[kind]++
 }
 
 // publish puts one Envoy envelope on the stream in the fixtures' shape (intake/testdata), and
@@ -1117,7 +1226,7 @@ func (r *loadRig) publish(kind, subject, source, eventID, summary, payload strin
 	if _, err := r.js.Publish(ctx, subject, envelope); err != nil {
 		r.t.Fatalf("publish %s: %v", subject, err)
 	}
-	r.count(kind, now)
+	r.count(kind)
 	return eventID
 }
 
@@ -1137,10 +1246,7 @@ func (r *loadRig) publishIssue(i *loadIssue) string {
 	if i.parent != "" {
 		parent, ancestors = i.parent, []string{i.parent}
 	}
-	level := 2
-	if i.p0 {
-		level = 0
-	}
+	level := i.priorityLevel()
 	number, _ := strconv.Atoi(strings.TrimPrefix(i.key, loadProject+"-"))
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	labels := liveDispatchLabels(i.handed)
@@ -1185,7 +1291,7 @@ func (r *loadRig) publishChecks(holder *loadIssue, n int) string {
 		return map[string]any{"count": len(names), "checks": append([]string{}, names...)}
 	}
 	payload, err := json.Marshal(map[string]any{
-		"kind": "checks", "repo": liveRepo, "number": strconv.Itoa(holder.pr), "sha": pullHead(holder.key),
+		"kind": "checks", "repo": liveRepo, "number": strconv.Itoa(holder.pr), "sha": idleRigHead(holder.key),
 		"check_runs": []map[string]any{{"name": "unit", "id": 73}}, "generation": n,
 		"snapshot": fmt.Sprintf("%s-settled-%d", holder.key, n), "settled_at": time.Now().UnixMilli(),
 		"failed": group(), "passed": group("unit"), "running": group(), "queued": group(), "cancelled": group(), "skipped": group(),
@@ -1203,7 +1309,7 @@ func (r *loadRig) publishChecks(holder *loadIssue, n int) string {
 // Legion footer naming the reviewer's session (intake/testdata/github/review.json's shape).
 func (r *loadRig) publishApproval(reviewer *loadIssue) string {
 	n := strconv.Itoa(reviewer.pr)
-	head := pullHead(reviewer.key)
+	head := idleRigHead(reviewer.key)
 	payload, err := json.Marshal(map[string]string{
 		"kind": "review", "action": "submitted", "repo": liveRepo, "number": n, "title": reviewer.key, "parent_kind": "pr",
 		"author": "legion-review[bot]", "url": "https://github.com/" + liveRepo + "/pull/" + n + "#review", "state": "approved",
@@ -1233,14 +1339,11 @@ func (r *loadRig) publishWake(n int, holder *loadIssue) string {
 }
 
 // loadMixOf reads the committed mix of one hour of INFRA's Dispatch events (readLoadMix), from the
-// package's testdata: the driver runs in its package's directory, as go test runs a test.
+// package's testdata (loadFixture): the driver runs in its package's directory, as go test runs a
+// test.
 func loadMixOf(t *testing.T) loadMix {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("testdata", "admission-load", "event-mix.json"))
-	if err != nil {
-		t.Fatalf("read event-mix.json: %v", err)
-	}
-	mix, err := readLoadMix(raw)
+	mix, err := readLoadMix(loadFixture(t, "event-mix.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1331,30 +1434,41 @@ func (r *loadRig) load(window time.Duration, mix loadMix, completions []*loadIss
 	defer cancel()
 	started := time.Now()
 	var wg sync.WaitGroup
-	run := func(body func()) {
-		wg.Add(1)
-		go func() { defer wg.Done(); body() }()
+	var failedMu sync.Mutex
+	failed := ""
+	// A helper's Fatalf on one of these goroutines ends that goroutine alone. The first to end so
+	// is recorded under failedMu, and its end stops every other one, so the mode fails after the
+	// wait rather than running out its window and writing a report.
+	run := func(name string, body func()) {
+		wg.Go(func() {
+			defer func() {
+				if r.t.Failed() {
+					failedMu.Lock()
+					failed = cmp.Or(failed, name)
+					failedMu.Unlock()
+					cancel()
+				}
+			}()
+			body()
+		})
 	}
-	run(func() {
+	run("Dispatch publisher", func() {
 		pace(ctx, loadDispatchRate, func(int) { r.publishIssue(r.drawIssue(r.drawClass(mix))) })
 	})
+	// Only the GitHub publisher takes approvals.
 	approvals := slices.Clone(r.seed.reviewers)
-	var approvalsMu sync.Mutex
-	run(func() {
+	run("GitHub publisher", func() {
 		pace(ctx, loadGitHubRate, func(n int) {
-			approvalsMu.Lock()
 			if len(approvals) > 0 && n%max(1, int(window.Seconds()*loadGitHubRate/10)) == 0 {
 				reviewer := r.issue(approvals[0])
 				approvals = approvals[1:]
-				approvalsMu.Unlock()
 				r.publishApproval(reviewer)
 				return
 			}
-			approvalsMu.Unlock()
 			r.publishChecks(r.drawHolder(func(i *loadIssue) bool { return i.pr != 0 && !i.completion }), n+1)
 		})
 	})
-	run(func() {
+	run("wake publisher", func() {
 		pace(ctx, loadWakeRate, func(n int) {
 			var holder *loadIssue
 			if n%2 == 1 {
@@ -1364,7 +1478,7 @@ func (r *loadRig) load(window time.Duration, mix loadMix, completions []*loadIss
 		})
 	})
 	if onTick != nil {
-		run(func() {
+		run("reader", func() {
 			ticker := time.NewTicker(read)
 			defer ticker.Stop()
 			for {
@@ -1377,11 +1491,11 @@ func (r *loadRig) load(window time.Duration, mix loadMix, completions []*loadIss
 			}
 		})
 	}
+	// Only the completions' goroutine appends to timings, which the wait hands back.
 	var timings []loadCompletionTiming
-	var timingsMu sync.Mutex
 	if len(completions) > 0 {
 		gap := window / time.Duration(len(completions)+1)
-		run(func() {
+		run("completions", func() {
 			for n, root := range completions {
 				select {
 				case <-ctx.Done():
@@ -1389,15 +1503,16 @@ func (r *loadRig) load(window time.Duration, mix loadMix, completions []*loadIss
 				case <-time.After(time.Until(started.Add(time.Duration(n+1) * gap))):
 				}
 				timing := r.complete(root)
-				timingsMu.Lock()
 				timings = append(timings, timing)
-				timingsMu.Unlock()
 				r.note("completion %d of %d: %s answered %d after %s, next start %s", n+1, len(completions), root.key, timing.Status,
 					timing.Answered.Sub(timing.Sent).Round(time.Millisecond), timing.startLatency())
 			}
 		})
 	}
 	wg.Wait()
+	if failed != "" {
+		r.t.Fatalf("the load stopped: its %s failed first (its error is above)", failed)
+	}
 	return timings
 }
 
@@ -1408,10 +1523,7 @@ func (r *loadRig) rates(window time.Duration) []loadRateReading {
 	stated := map[string]float64{"dispatch": loadDispatchRate, "github": loadGitHubRate, "wake": loadWakeRate}
 	var readings []loadRateReading
 	for _, kind := range []string{"dispatch", "github", "wake"} {
-		sent := 0
-		if rate := r.published[kind]; rate != nil {
-			sent = rate.Sent
-		}
+		sent := r.published[kind]
 		reached := float64(sent) / window.Seconds()
 		readings = append(readings, loadRateReading{Kind: kind, Sent: sent, Window: window.Seconds(), Stated: stated[kind],
 			Reached: reached, Met: reached >= loadRateFloor*stated[kind]})
@@ -1422,7 +1534,7 @@ func (r *loadRig) rates(window time.Duration) []loadRateReading {
 // resetRates starts every publisher's count again, for a window that begins now.
 func (r *loadRig) resetRates() {
 	r.mu.Lock()
-	r.published = map[string]*loadRate{}
+	r.published = map[string]int{}
 	r.mu.Unlock()
 }
 
@@ -1465,24 +1577,22 @@ func (c loadCompletionTiming) startLatency() string {
 // workspace once it registers.
 func (r *loadRig) standin(token claim.Token) standinReport {
 	r.t.Helper()
-	deadline := time.Now().Add(5 * time.Minute)
-	for {
-		r.mu.Lock()
-		report, ok := r.reports[string(token)]
-		r.mu.Unlock()
-		if ok {
-			return report
-		}
+	var report standinReport
+	if !testwait.Holds(5*time.Minute, 500*time.Millisecond, func() bool {
 		r.eachReport(func(found standinReport) {
 			r.mu.Lock()
 			r.reports[found.ClaimToken] = found
 			r.mu.Unlock()
 		})
-		if time.Now().After(deadline) {
-			r.t.Fatalf("no stand-in registered as %s within 5 minutes", token)
-		}
-		time.Sleep(500 * time.Millisecond)
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		var ok bool
+		report, ok = r.reports[string(token)]
+		return ok
+	}) {
+		r.t.Fatalf("no stand-in registered as %s within 5 minutes", token)
 	}
+	return report
 }
 
 // complete completes root's planning as its planner does: the planner's handoff record on the
@@ -1587,13 +1697,49 @@ func (r *loadRig) queryStatements(query string) []loadStatement {
 	return read
 }
 
-// liveIssueCalls is the live records read's calls and total time now, 0 before its first call.
+// liveIssueCalls is the live records read's calls and total time now, 0 before its first call; a
+// reading where more than one statement holds liveIssuesMark fails the run (liveIssuesStatement).
 func (r *loadRig) liveIssueCalls() (int64, time.Duration) {
-	found, err := liveIssuesStatement(r.statements())
-	if err != nil {
+	rows := r.statements()
+	if !slices.ContainsFunc(rows, func(s loadStatement) bool { return strings.Contains(s.Query, liveIssuesMark) }) {
 		return 0, 0
 	}
+	found, err := liveIssuesStatement(rows)
+	if err != nil {
+		r.t.Fatalf("read the live records read's counter: %v", err)
+	}
 	return found.Calls, found.TotalTime
+}
+
+// liveIssuesSample is the live records read's calls and total time now, read by the statement's
+// queryid, found once among pg_stat_statements' texts by liveIssuesMark, so each sample reads one
+// statement's counters and no text; 0 before the read's first call.
+func (r *loadRig) liveIssuesSample(ctx context.Context) (int64, time.Duration, error) {
+	if r.liveQuery == 0 {
+		rows, err := r.admin.Query(ctx, "select queryid from pg_stat_statements where query like '%' || $1 || '%'", liveIssuesMark)
+		if err != nil {
+			return 0, 0, fmt.Errorf("find the live records read in pg_stat_statements: %w", err)
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
+			return 0, 0, fmt.Errorf("find the live records read in pg_stat_statements: %w", err)
+		}
+		switch len(ids) {
+		case 0:
+			return 0, 0, nil
+		case 1:
+			r.liveQuery = ids[0]
+		default:
+			return 0, 0, fmt.Errorf("%d statements hold %q, want the one live records read", len(ids), liveIssuesMark)
+		}
+	}
+	var calls int64
+	var millis float64
+	if err := r.admin.QueryRow(ctx, "select coalesce(sum(calls), 0)::bigint, coalesce(sum(total_exec_time), 0) from pg_stat_statements(false) where queryid = $1",
+		r.liveQuery).Scan(&calls, &millis); err != nil {
+		return 0, 0, fmt.Errorf("read the live records read's counter: %w", err)
+	}
+	return calls, time.Duration(millis * float64(time.Millisecond)), nil
 }
 
 // resetStatements empties pg_stat_statements, so a window counts its own calls alone.
@@ -1610,22 +1756,25 @@ type loadStatementSample struct {
 	TotalTime float64   `json:"totalMs"`
 }
 
-// sampleStatements reads the live records read's counter every interval until ctx ends, into the
-// series statements.jsonl, and answers every reading.
-func (r *loadRig) sampleStatements(ctx context.Context, interval time.Duration) func() []loadStatementSample {
-	var mu sync.Mutex
+// sampleStatements reads the live records read's counter (liveIssuesSample) every interval until
+// ctx ends, into the series statements.jsonl, and answers every reading, and the error that ended
+// the sampling where one did.
+func (r *loadRig) sampleStatements(ctx context.Context, interval time.Duration) func() ([]loadStatementSample, error) {
 	var samples []loadStatementSample
+	var failed error
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
-			calls, total := r.liveIssueCalls()
+			calls, total, err := r.liveIssuesSample(r.t.Context())
+			if err != nil {
+				failed = err
+				return
+			}
 			sample := loadStatementSample{At: time.Now(), Calls: calls, TotalTime: float64(total) / float64(time.Millisecond)}
-			mu.Lock()
 			samples = append(samples, sample)
-			mu.Unlock()
 			r.writeSeries("statements.jsonl", sample)
 			select {
 			case <-ctx.Done():
@@ -1634,11 +1783,9 @@ func (r *loadRig) sampleStatements(ctx context.Context, interval time.Duration) 
 			}
 		}
 	}()
-	return func() []loadStatementSample {
+	return func() ([]loadStatementSample, error) {
 		<-done
-		mu.Lock()
-		defer mu.Unlock()
-		return slices.Clone(samples)
+		return samples, failed
 	}
 }
 
@@ -1656,14 +1803,12 @@ type loadConsumerReading struct {
 // loadConsumers is the daemon's three durable consumers.
 var loadConsumers = []string{"legion-go-" + loadProject + "-dispatch", "legion-go-" + loadProject + "-github", "legion-go-" + loadProject + "-wake"}
 
-// readConsumers reads each consumer's pending count and the age of its next message from
-// JetStream, and the daemon's own account of them from the state route, into the series
-// consumers.jsonl and state-consumers.jsonl.
-func (r *loadRig) readConsumers() []loadConsumerReading {
-	now := time.Now()
+// jetStreamReadings reads each consumer's pending count and the age of its next message from
+// JetStream.
+func (r *loadRig) jetStreamReadings() []loadConsumerReading {
 	var readings []loadConsumerReading
 	for _, name := range loadConsumers {
-		reading := loadConsumerReading{At: now, Consumer: name}
+		reading := loadConsumerReading{Consumer: name}
 		var oldest time.Time
 		ctx, cancel := context.WithTimeout(r.t.Context(), 10*time.Second)
 		consumer, err := r.js.Consumer(ctx, "ENVOY_NOTIFICATIONS", name)
@@ -1701,9 +1846,23 @@ func (r *loadRig) readConsumers() []loadConsumerReading {
 			reading.NextAge = reading.At.Sub(oldest).Seconds()
 		}
 		readings = append(readings, reading)
+	}
+	return readings
+}
+
+// readConsumers reads each consumer from JetStream (jetStreamReadings), the daemon's own account
+// of them from the state route, and pg_stat_statements' issues reads, into the series
+// consumers.jsonl, state-consumers.jsonl and statement-reads.jsonl; a refusal of the state route
+// is that series' reading.
+func (r *loadRig) readConsumers() []loadConsumerReading {
+	now := time.Now()
+	readings := r.jetStreamReadings()
+	for _, reading := range readings {
 		r.writeSeries("consumers.jsonl", reading)
 	}
-	if consumers, err := readLoadConsumers(r.state()); err == nil {
+	if body, refused := r.stateAnswer(); refused != "" {
+		r.writeSeries("state-consumers.jsonl", map[string]any{"at": now, "refused": refused})
+	} else if consumers, err := readLoadConsumers(body); err == nil {
 		r.writeSeries("state-consumers.jsonl", map[string]any{"at": now, "consumers": consumers})
 	}
 	r.writeSeries("statement-reads.jsonl", map[string]any{
@@ -1727,24 +1886,24 @@ func (r *loadRig) processedAt(source, eventID string) (time.Time, bool) {
 	return at, true
 }
 
-// awaitProcessed waits up to bound for each of eventIDs' processed_events rows, and answers when
-// the last was seen (zero where one never came).
+// awaitProcessed waits up to bound for each of eventIDs' processed_events rows, reading the ones
+// still left in one query a sweep, and answers when the last was seen (zero where one never came).
 func (r *loadRig) awaitProcessed(source string, bound time.Duration, eventIDs ...string) time.Time {
-	deadline := time.Now().Add(bound)
 	left := slices.Clone(eventIDs)
-	for len(left) > 0 {
-		left = slices.DeleteFunc(left, func(id string) bool {
-			_, ok := r.processedAt(source, id)
-			return ok
-		})
-		if len(left) == 0 {
-			break
+	if !testwait.Holds(bound, 20*time.Millisecond, func() bool {
+		rows, err := r.pool.Query(r.t.Context(), "select event_id from processed_events where source = $1 and event_id = any($2)", source, left)
+		if err != nil {
+			r.t.Fatalf("read the processed %s events: %v", source, err)
 		}
-		if time.Now().After(deadline) {
-			r.note("%d of %d %s events were not applied within %s, the first %s", len(left), len(eventIDs), source, bound, left[0])
-			return time.Time{}
+		applied, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			r.t.Fatalf("read the processed %s events: %v", source, err)
 		}
-		time.Sleep(20 * time.Millisecond)
+		left = slices.DeleteFunc(left, func(id string) bool { return slices.Contains(applied, id) })
+		return len(left) == 0
+	}) {
+		r.note("%d of %d %s events were not applied within %s, the first %s", len(left), len(eventIDs), source, bound, left[0])
+		return time.Time{}
 	}
 	return time.Now()
 }
@@ -1765,23 +1924,29 @@ func stageKey(eventID string) string {
 }
 
 // terminatePasses ends, until stop says to (given the backends ended so far) or bound has passed,
-// every backend of the daemon's database running the live records read (liveIssuesMark). PostgreSQL
+// every backend of the daemon's database running the live records read (liveIssuesMark), and
+// answers how many it ended and when the last one's read began (its query_start). PostgreSQL
 // starts with track_activity_query_size large enough to retain the marker at the end of that query.
 // It looks every 2 ms and asks stop at most every 250 ms and after each backend it ended.
-func (r *loadRig) terminatePasses(bound time.Duration, stop func(ended int) bool) int {
+func (r *loadRig) terminatePasses(bound time.Duration, stop func(ended int) bool) (int, time.Time) {
 	ended := 0
+	var began time.Time
 	deadline := time.Now().Add(bound)
 	asked := time.Time{}
 	for time.Now().Before(deadline) {
 		var n int
-		if err := r.admin.QueryRow(r.t.Context(), `select count(pg_terminate_backend(pid)) from pg_stat_activity
+		var started *time.Time
+		if err := r.admin.QueryRow(r.t.Context(), `select count(pg_terminate_backend(pid)), max(query_start) from pg_stat_activity
 			where datname = $1 and state = 'active'
 			and query like '%`+liveIssuesMark+`%'
-			and pid <> pg_backend_pid()`, r.database).Scan(&n); err != nil {
+			and pid <> pg_backend_pid()`, r.database).Scan(&n, &started); err != nil {
 			r.t.Fatalf("end the backends running the live records read: %v", err)
 		}
 		ended += n
 		if n > 0 {
+			if started != nil {
+				began = *started
+			}
 			r.note("ended %d backend(s) running the live records read at %s", n, time.Now().UTC().Format(time.RFC3339Nano))
 		}
 		if n > 0 || time.Since(asked) > 250*time.Millisecond {
@@ -1792,7 +1957,7 @@ func (r *loadRig) terminatePasses(bound time.Duration, stop func(ended int) bool
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
-	return ended
+	return ended, began
 }
 
 // lockSlots takes the slots table's ACCESS EXCLUSIVE lock in a transaction of the driver's own on
@@ -1851,7 +2016,7 @@ func (r *loadRig) writeReport(mode string, report any) {
 
 // copyStandinLog keeps the stand-ins' stderr beside the daemon's log.
 func (r *loadRig) copyStandinLog() {
-	if raw, err := os.ReadFile(filepath.Join(r.home, "omp-standin.log")); err == nil {
+	if raw, err := os.ReadFile(r.standinLog); err == nil {
 		_ = os.WriteFile(filepath.Join(r.in.out, "omp-standin.log"), raw, 0o644)
 	}
 }

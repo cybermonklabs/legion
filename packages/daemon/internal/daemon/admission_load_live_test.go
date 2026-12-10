@@ -13,7 +13,8 @@
 //     owed pass's planted failure and its retry, a few completions, a short load, and the daemon's
 //     account of a consumer whose nats-server stopped.
 //   - TestAdmissionPassLoadCalibration, the base arm at the c-keeps-up load for 5 minutes at one
-//     round-trip delay: the median handler stage of the record-writing Dispatch facts.
+//     sleep inside each live records read: the median handler stage of the record-writing Dispatch
+//     facts.
 //   - TestAdmissionPassLoadCoalesce (c-coalesce): 50 Dispatch issue events in 2 s, the listed
 //     facts, then 10 minutes of Dispatch events at 1/s.
 //   - TestAdmissionPassLoadSameDecisions (c-same-decisions): the scripted steps, each settled for
@@ -23,6 +24,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -36,6 +38,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -58,13 +61,19 @@ var loadListedFacts = []string{
 // rank read and its pass at INFRA's size.
 const loadSettle = 15 * time.Second
 
-// loadRun is what every mode's report starts with: the arm, its binary, the round-trip delay, the
-// seed, and the boots, launches and rank fallbacks of the run, with the rates its publishers
-// reached over its load window.
+// loadRun is what every mode's report starts with: the arm, its binary, the rig's model of
+// production's pass (the round-trip delay, the sleep inside each live records read and the sha256
+// of the patch that adds it, and the median handler stage of the run's record-writing Dispatch
+// facts), the seed, and the boots, launches and rank fallbacks of the run, with the rates its
+// publishers reached over its load window.
 type loadRun struct {
 	Arm           string            `json:"arm"`
 	Legion        string            `json:"legion"`
+	Commit        string            `json:"commit"`
 	DelayMs       int64             `json:"delayMs"`
+	Sleep         float64           `json:"liveIssuesSleepSeconds"`
+	SleepPatch    string            `json:"liveIssuesSleepPatch"`
+	MedianHandler float64           `json:"medianHandlerSeconds"`
 	Scale         float64           `json:"scale"`
 	Shape         map[string]int    `json:"shape"`
 	Boots         int               `json:"boots"`
@@ -94,7 +103,8 @@ func newRun(t *testing.T, shape func(scale float64) loadShape) (*loadRig, *loadR
 	in := loadInputsOf(t)
 	s := shape(in.scale)
 	r := startLoadRig(t, in, s)
-	run := &loadRun{Arm: in.arm, Legion: in.legion, DelayMs: in.delay.Milliseconds(), Scale: in.scale, Started: time.Now(),
+	run := &loadRun{Arm: in.arm, Legion: in.legion, Commit: in.commit, DelayMs: in.delay.Milliseconds(), Sleep: in.sleep.Seconds(), SleepPatch: in.sleepPatch,
+		Scale: in.scale, Started: time.Now(),
 		Shape: map[string]int{"live": s.live, "line": s.line, "holders": s.holders, "p0Holders": s.p0Holders, "cap": s.cap, "free": s.free,
 			"completions": s.completions, "reviewers": s.reviewers}}
 	r.resetStatements()
@@ -106,24 +116,44 @@ func newRun(t *testing.T, shape func(scale float64) loadShape) (*loadRig, *loadR
 	return r, run
 }
 
-// settleBoot waits for the boot's own work to end: every consumer made, the Dispatch consumer
-// holding nothing back, and the boot's rank read answered (no rank still asked for), within 15
-// minutes.
+// settleBoot waits for the boot's own work to end: the boot's two facts applied (bootApplied),
+// every consumer made, the Dispatch consumer holding nothing back, and the boot's rank read
+// answered (no rank still asked for), within 15 minutes, and fails the run where it does not. It
+// reads JetStream alone, not the state route or pg_stat_statements, which the settle needs nothing
+// of.
 func (r *loadRig) settleBoot() {
 	started := time.Now()
-	settled := testwait.Holds(15*time.Minute, time.Second, func() bool {
-		for _, reading := range r.readConsumers() {
+	if !testwait.Holds(15*time.Minute, time.Second, func() bool {
+		for _, reading := range r.jetStreamReadings() {
 			if reading.Error != "" || reading.Pending > 0 {
 				return false
 			}
 		}
-		return true
-	})
-	r.note("the boot settled in %s (consumers caught up: %t)", time.Since(started).Round(time.Second), settled)
+		return r.bootApplied()
+	}) {
+		r.t.Fatalf("the boot did not settle within 15 minutes: a consumer is behind or the boot's facts are not applied; see %s", r.logPath)
+	}
+	r.note("the boot settled in %s (consumers caught up and the boot's facts applied)", time.Since(started).Round(time.Second))
+}
+
+// bootApplied is whether every boot of the run has applied its own facts: internal/daemon's
+// runBooted applies the boot's DaemonBooted fact and then the repair of the owners' acceptances,
+// beside the serving API and under the fact lock, each under an id of the boot, and the repair's
+// processed_events row is the later of the two. At INFRA's size the boot fact's pass over the
+// whole project holds the fact lock for tens of seconds, and tens of seconds more for each
+// millisecond of round trip, so a reading before it ends reads a daemon whose every fact still
+// waits behind its boot.
+func (r *loadRig) bootApplied() bool {
+	var applied int
+	if err := r.pool.QueryRow(r.t.Context(), "select count(*) from processed_events where source = 'daemon' and event_id like $1",
+		"owners-acceptance-repair:"+loadProject+":%").Scan(&applied); err != nil {
+		r.t.Fatalf("read whether the boot's facts are applied: %v", err)
+	}
+	return applied >= r.boots
 }
 
 // freeAtBoot is the free slots the state route shows once the first boot's own passes have run
-// (one settle after the consumers caught up): its admission block's cap, less the slots in use,
+// (one settle after the boot settled): its admission block's cap, less the slots in use,
 // plus the P0 slots, which start outside the cap. Only the roots a step mints may take a free
 // slot, since every root of the seeded line waits on a blocker, so the count must be the seed's
 // free on both arms; a run where it is not fails, naming the count.
@@ -161,6 +191,7 @@ func (r *loadRig) finish(run *loadRun) {
 	log := r.readLog()
 	run.Ended, run.Boots, run.Launched, run.RankFallbacks = time.Now(), r.boots, r.launched(), log.RankFallbacks
 	run.StageLines, run.RefreshLines = len(log.Stages), len(log.Refreshes)
+	run.MedianHandler = medianOf(dispatchStages(log, nil), func(s loadStage) time.Duration { return s.Handler })
 	calls, total := r.liveIssueCalls()
 	run.LiveReads = loadStatementSum{Calls: calls, TotalMs: float64(total) / float64(time.Millisecond)}
 	rows, err := r.pool.Query(r.t.Context(), "select version::bigint from schema_version order by version")
@@ -175,6 +206,9 @@ func (r *loadRig) finish(run *loadRun) {
 		run.SchemaVersion = append(run.SchemaVersion, version)
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		r.t.Fatalf("read schema_version: %v", err)
+	}
 	r.copyStandinLog()
 }
 
@@ -230,7 +264,10 @@ func (r *loadRig) burst(counts map[loadClass]int, spread time.Duration) loadBurs
 	b.LastApplied = r.awaitProcessed("dispatch", 10*time.Minute, ids...)
 	time.Sleep(250 * time.Millisecond)
 	cancel()
-	b.Samples = samples()
+	var err error
+	if b.Samples, err = samples(); err != nil {
+		r.t.Fatalf("sample the live records read through the burst: %v", err)
+	}
 	r.note("published %d Dispatch issue events in %s; the last was applied %s after the first publish", len(b.Events),
 		b.LastPublish.Sub(b.FirstPublish).Round(time.Millisecond), b.LastApplied.Sub(b.FirstPublish).Round(time.Millisecond))
 	return b
@@ -267,13 +304,13 @@ func (r *loadRig) awaitPass(fact string, since time.Time, bound time.Duration) [
 	return found
 }
 
-// passBound is how long a step waits for a listed fact's pass line: on the base, which writes
-// none, a settle; on the head, up to a minute.
-func (r *loadRig) passBound() time.Duration {
-	if r.in.arm == "base" {
-		return 10 * time.Second
+// completionRoots is the seed's completion roots, whose planners the load completes.
+func (r *loadRig) completionRoots() []*loadIssue {
+	roots := make([]*loadIssue, 0, len(r.seed.completions))
+	for _, key := range r.seed.completions {
+		roots = append(roots, r.seed.byKey[key])
 	}
-	return time.Minute
+	return roots
 }
 
 // driveListed drives c-coalesce's listed facts in their order (loadListedFacts): the operator's P0
@@ -300,7 +337,7 @@ func (r *loadRig) driveListed() []loadListed {
 	}
 	driven := time.Now()
 	r.setP0Bound(r.seed.shape.p0Holders)
-	record(loadListedFacts[0], "", driven, r.passBound())
+	record(loadListedFacts[0], "", driven, time.Minute)
 
 	driven = time.Now()
 	record(loadListedFacts[1], "", driven, 45*time.Second)
@@ -311,12 +348,12 @@ func (r *loadRig) driveListed() []loadListed {
 	driven = time.Now()
 	id := r.publishIssue(moved)
 	r.awaitProcessed("dispatch", 2*time.Minute, id)
-	record(loadListedFacts[2], id, driven, r.passBound())
+	record(loadListedFacts[2], id, driven, time.Minute)
 
 	driven = time.Now()
 	project := r.publishProjectUpdated(2)
 	r.awaitProcessed("dispatch", 2*time.Minute, project)
-	record(loadListedFacts[3], project, driven, r.passBound())
+	record(loadListedFacts[3], project, driven, time.Minute)
 
 	// The held root is a root the step mints while the daemon is down, so no blocker holds it.
 	held := r.seed.newRoot(false)
@@ -350,16 +387,19 @@ type loadSmokeReport struct {
 }
 
 // loadPlantedFailure is the planted failure of a pass: the owing event, the backends ended, the
-// failure lines the head wrote, the first owed pass after the failure, and whether the event was
-// applied in the end.
+// failure lines the head wrote, the timer's owed pass that retried the failed pass after the rest
+// (retryOf), how long the failed pass's read ran before its backend was ended, every attempt the
+// head took before that retry, and whether the event was applied in the end.
 type loadPlantedFailure struct {
-	EventID   string            `json:"eventId"`
-	Published time.Time         `json:"published"`
-	Ended     int               `json:"backendsEnded"`
-	Failures  []loadOwedFailure `json:"failures"`
-	Retry     *loadPass         `json:"retry,omitempty"`
-	Applied   bool              `json:"applied"`
-	Rest      float64           `json:"restSeconds"`
+	EventID    string            `json:"eventId"`
+	Published  time.Time         `json:"published"`
+	Ended      int               `json:"backendsEnded"`
+	Failures   []loadOwedFailure `json:"failures"`
+	Retry      *loadPass         `json:"retry,omitempty"`
+	Applied    bool              `json:"applied"`
+	Rest       float64           `json:"restSeconds"`
+	FailedRead float64           `json:"failedReadSeconds"`
+	Attempts   []string          `json:"attempts,omitempty"`
 }
 
 // TestAdmissionPassLoadSmoke runs every part of the rig once on a small seed.
@@ -374,13 +414,9 @@ func TestAdmissionPassLoadSmoke(t *testing.T) {
 	r.step("listed-facts", func() { report.Listed = r.driveListed() })
 	r.step("planted-failure", func() { report.Failure = r.plantFailure() })
 	r.step("load", func() {
-		window := r.in.windowOr(2 * time.Minute)
-		var roots []*loadIssue
-		for _, key := range r.seed.completions {
-			roots = append(roots, r.seed.byKey[key])
-		}
+		window := cmp.Or(r.in.window, 2*time.Minute)
 		r.resetRates()
-		report.Completions = r.load(window, mix, roots, 30*time.Second, func() { report.Consumers = append(report.Consumers, r.readConsumers()) })
+		report.Completions = r.load(window, mix, r.completionRoots(), 30*time.Second, func() { report.Consumers = append(report.Consumers, r.readConsumers()) })
 		run.Rates = r.rates(window)
 	})
 	r.step("dump", func() {
@@ -408,26 +444,60 @@ func TestAdmissionPassLoadSmoke(t *testing.T) {
 // records waits on the lock, running, and the driver ends the backend that runs one
 // (pg_terminate_backend), as a database failure ends a pass.
 //
-// On the head the event owes its pass, which the timer runs after the rest from the last pass: so
-// the driver first has another holder's event owe a pass and waits for that pass, then publishes
-// the event, waits for its commit and locks inside the rest, and ends each backend running the read
-// until the owed pass logs its failure (at most 30 s). On the base the event runs its own pass in
-// its own transaction: the driver locks before the event and ends the backend running that read,
-// ending the transaction and its pass. Then it lets the lock go and waits for the event's retry.
+// On the base the event runs its own pass in its own transaction: the driver locks before the
+// event and ends the backend running that read, ending the transaction and its pass, then lets the
+// lock go and waits for the event's retry. On the head the event owes its pass, which the timer
+// runs after the rest from the last pass; the failed pass leaves it owed, and the plan reads the
+// timer's own owed pass after the rest as its retry. A listed fact's own pass that comes first pays
+// the owe too, which is right but exercises no retry, so the head plants only once its launches
+// have settled (launchesSettled), publishes nothing else until the retry is read, and plants again,
+// up to 3 times, where a listed fact's pass paid the owe first, naming that fact for each attempt.
 func (r *loadRig) plantFailure() loadPlantedFailure {
-	holder := r.seed.byKey[r.seed.holders[len(r.seed.holders)/2]]
+	if r.in.arm == "base" {
+		return r.plantOnce(0)
+	}
+	var attempts []string
+	for attempt := range 3 {
+		if !testwait.Holds(5*time.Minute, time.Second, r.launchesSettled) {
+			r.t.Fatal("the daemon's launches did not settle within 5 minutes: a claim is mid-launch or its task confirmation is not applied")
+		}
+		failure := r.plantOnce(attempt)
+		switch {
+		case len(failure.Failures) == 0:
+			attempts = append(attempts, fmt.Sprintf("attempt %d: the owed pass wrote no failure line", attempt+1))
+		case failure.Retry == nil:
+			attempts = append(attempts, fmt.Sprintf("attempt %d: no pass paid the failed pass's owe within a minute", attempt+1))
+		case !failure.Retry.Owed || failure.Retry.Fact != loadOwedFact:
+			attempts = append(attempts, fmt.Sprintf("attempt %d: %s's own pass paid the owe before the timer", attempt+1, failure.Retry.Fact))
+		default:
+			failure.Attempts = attempts
+			return failure
+		}
+		r.note("planted failure %s", attempts[len(attempts)-1])
+		if attempt == 2 {
+			failure.Retry, failure.Attempts = nil, attempts
+			return failure
+		}
+	}
+	return loadPlantedFailure{}
+}
+
+// plantOnce is one planted failure, on the attempt-th pair of slot holders after the middle of the
+// seed's: a priming event and the failing one, the same on both arms.
+func (r *loadRig) plantOnce(attempt int) loadPlantedFailure {
+	middle := len(r.seed.holders)/2 + 2*attempt
+	holder, prime := r.seed.byKey[r.seed.holders[middle]], r.seed.byKey[r.seed.holders[middle+1]]
 	failure := loadPlantedFailure{}
 	before := len(r.readLog().OwedFailures)
-	// Both arms take the same events: the priming event before the failing one.
-	prime := r.seed.byKey[r.seed.holders[len(r.seed.holders)/2+1]]
 	since := time.Now()
 	r.publishIssue(prime)
+	var read time.Time
 	if r.in.arm == "base" {
 		time.Sleep(3 * time.Second)
 		release := r.lockSlots()
 		failure.Published = time.Now()
 		failure.EventID = r.publishIssue(holder)
-		failure.Ended = r.terminatePasses(5*time.Second, func(ended int) bool { return ended > 0 })
+		failure.Ended, read = r.terminatePasses(5*time.Second, func(ended int) bool { return ended > 0 })
 		release()
 	} else {
 		r.awaitLog(time.Minute, func(log loadLog) bool { return countOwed(log.Passes, since, time.Now().Add(time.Hour)) > 0 })
@@ -435,7 +505,7 @@ func (r *loadRig) plantFailure() loadPlantedFailure {
 		failure.EventID = r.publishIssue(holder)
 		r.awaitProcessed("dispatch", 2*time.Minute, failure.EventID)
 		release := r.lockSlots()
-		failure.Ended = r.terminatePasses(30*time.Second, func(int) bool { return len(r.readLog().OwedFailures) > before })
+		failure.Ended, read = r.terminatePasses(30*time.Second, func(int) bool { return len(r.readLog().OwedFailures) > before })
 		release()
 	}
 	log, _ := r.awaitLog(time.Minute, func(log loadLog) bool {
@@ -444,31 +514,71 @@ func (r *loadRig) plantFailure() loadPlantedFailure {
 			return applied
 		}
 		failed := log.OwedFailures[before:]
-		if len(failed) == 0 {
-			return false
-		}
-		for _, p := range passesSince(log, failed[0].At) {
-			if p.Owed {
-				return true
-			}
-		}
-		return false
+		return len(failed) > 0 && retryOf(log.Passes, failed[len(failed)-1].At) != nil
 	})
 	_, failure.Applied = r.processedAt("dispatch", failure.EventID)
 	failure.Failures = log.OwedFailures[before:]
 	if len(failure.Failures) > 0 {
-		for _, p := range passesSince(log, failure.Failures[len(failure.Failures)-1].At) {
-			if p.Owed {
-				pass := p
-				failure.Retry = &pass
-				failure.Rest = p.Began.Sub(failure.Failures[len(failure.Failures)-1].At).Seconds()
-				break
-			}
+		failedAt := failure.Failures[len(failure.Failures)-1].At
+		if !read.IsZero() {
+			failure.FailedRead = failedAt.Sub(read).Seconds()
+		}
+		if failure.Retry = retryOf(log.Passes, failedAt); failure.Retry != nil {
+			failure.Rest = failure.Retry.Began.Sub(failedAt).Seconds()
 		}
 	}
-	r.note("planted failure: %d backend(s) ended, %d failure line(s), retried %t, the event applied %t", failure.Ended, len(failure.Failures),
-		failure.Retry != nil, failure.Applied)
+	r.note("planted failure: %d backend(s) ended, %d failure line(s), paid by %s %.3fs after the failure, the event applied %t", failure.Ended,
+		len(failure.Failures), factOf(failure.Retry), failure.Rest, failure.Applied)
 	return failure
+}
+
+// retryOf is the pass that paid the owe a pass that failed at failedAt left: the first pass line
+// that began after it with a paid count above the last pass's that committed before it. The paid
+// count only grows within a boot and starts again at each boot, so the count paid at the failure is
+// the last committed pass's, not the largest of the log's. The failed owed pass leaves its count
+// owed; the timer's next owed pass pays it after the rest, unless a listed fact's own pass comes
+// first and pays it (plantFailure plants again then).
+func retryOf(passes []loadPass, failedAt time.Time) *loadPass {
+	var last *loadPass
+	for i := range passes {
+		if !passes[i].Ended().After(failedAt) && (last == nil || passes[i].Ended().After(last.Ended())) {
+			last = &passes[i]
+		}
+	}
+	var paid uint64
+	if last != nil {
+		paid = last.Paid
+	}
+	for _, p := range passes {
+		if p.Began.After(failedAt) && p.Paid > paid {
+			return &p
+		}
+	}
+	return nil
+}
+
+// launchesSettled is whether nothing the daemon's own launches bring will pay an owe before the
+// timer: no claim of the project is mid-launch (queued, launching, launch uncertain, its shim
+// connected or its agent registered but not yet ready); every claim the seed starts, each
+// completion root's planner, has the task confirmation (TaskConfirmed, a listed fact, event id
+// task-confirmed:<claim>:...) of its launch since the last boot in processed_events; and no task
+// confirmation of any claim, such as the architect of a root a step admitted, came in the last 5 s.
+func (r *loadRig) launchesSettled() bool {
+	var tokens []string
+	for _, key := range r.seed.completions {
+		tokens = append(tokens, string(r.token(key, claim.RolePlanner)))
+	}
+	var midLaunch, unconfirmed, recent int
+	if err := r.pool.QueryRow(r.t.Context(), `select
+		(select count(*) from claims where project = $1 and state in ('queued', 'launching', 'launch_uncertain', 'shim_connected', 'registered')),
+		(select count(*) from unnest($2::text[]) as t(token) where not exists (select 1 from processed_events p
+			where p.source = 'supervise' and p.event_id like 'task-confirmed:' || t.token || ':%' and p.processed_at >= $3)),
+		(select count(*) from processed_events where source = 'supervise' and event_id like 'task-confirmed:%'
+			and processed_at > now() - interval '5 seconds')`,
+		r.projectToken, tokens, r.booted).Scan(&midLaunch, &unconfirmed, &recent); err != nil {
+		r.t.Fatalf("read whether the launches settled: %v", err)
+	}
+	return midLaunch == 0 && unconfirmed == 0 && recent == 0
 }
 
 // readUnavailable stops the arm's nats-server and reads the daemon's state route until a consumer
@@ -503,40 +613,35 @@ func (r *loadRig) readUnavailable() json.RawMessage {
 // ---- calibration --------------------------------------------------------------------------------
 
 // loadCalibrationReport is the median stage times of the record-writing Dispatch facts at one
-// delay.
+// delay and sleep; the median handler stage is its loadRun's.
 type loadCalibrationReport struct {
 	loadRun
 	Window         float64 `json:"windowSeconds"`
 	Facts          int     `json:"facts"`
-	MedianHandler  float64 `json:"medianHandlerSeconds"`
 	MedianLockWait float64 `json:"medianLockWaitSeconds"`
 	MedianTotal    float64 `json:"medianTotalSeconds"`
 }
 
 // TestAdmissionPassLoadCalibration runs the base arm at the c-keeps-up load for 5 minutes and
-// reads the median handler stage of its record-writing Dispatch facts from the stage sample.
+// reads the median stages of its record-writing Dispatch facts from the stage sample.
 func TestAdmissionPassLoadCalibration(t *testing.T) {
 	// Not parallel: it owns the one PostgreSQL, nats-server and tmux server the script started for this arm.
 	r, run := newRun(t, func(scale float64) loadShape { return infraShape(scale, 0) })
 	mix := loadMixOf(t)
 	report := loadCalibrationReport{}
 	r.step("load", func() {
-		window := r.in.windowOr(5 * time.Minute)
+		window := cmp.Or(r.in.window, 5*time.Minute)
 		report.Window = window.Seconds()
-		var roots []*loadIssue
-		for _, key := range r.seed.completions {
-			roots = append(roots, r.seed.byKey[key])
-		}
 		r.resetRates()
-		r.load(window, mix, roots, time.Minute, func() { r.readConsumers() })
+		r.load(window, mix, r.completionRoots(), time.Minute, func() { r.readConsumers() })
 		run.Rates = r.rates(window)
 	})
 	stages := dispatchStages(r.readLog(), nil)
 	report.Facts = len(stages)
-	report.MedianHandler = medianOf(stages, func(s loadStage) time.Duration { return s.Handler })
 	report.MedianLockWait = medianOf(stages, func(s loadStage) time.Duration { return s.LockWait })
 	report.MedianTotal = medianOf(stages, func(s loadStage) time.Duration { return s.Total })
-	r.note("delay %s: %d record-writing Dispatch facts sampled, median handler %.3fs", r.in.delay, report.Facts, report.MedianHandler)
+	r.note("delay %s, sleep %s: %d record-writing Dispatch facts sampled, median handler %.3fs", r.in.delay, r.in.sleep, report.Facts,
+		medianOf(stages, func(s loadStage) time.Duration { return s.Handler }))
 	r.finish(run)
 	report.loadRun = *run
 	r.writeReport("calibration", report)
@@ -598,7 +703,7 @@ func TestAdmissionPassLoadCoalesce(t *testing.T) {
 	r.step("settle", func() { time.Sleep(loadSettle) })
 	r.step("listed-facts", func() { report.Listed = r.driveListed() })
 	r.step("series", func() {
-		window := r.in.windowOr(10 * time.Minute)
+		window := cmp.Or(r.in.window, 10*time.Minute)
 		r.resetRates()
 		report.SeriesStart = time.Now()
 		ctx, cancel := context.WithTimeout(t.Context(), window)
@@ -675,7 +780,7 @@ func TestAdmissionPassLoadSameDecisions(t *testing.T) {
 	step := func(name string, drive func() string) {
 		r.step(name, func() {
 			began := time.Now()
-			sent := len(r.notices.allAccepted())
+			sent := r.notices.acceptedCount()
 			note := drive()
 			time.Sleep(loadSettle)
 			report.Steps = append(report.Steps, loadStepReport{Name: name, Began: began, Dump: r.dump(sent), Note: note})
@@ -790,12 +895,14 @@ func (r *loadRig) restartOwed() loadRestartReading {
 	}
 	holder.status = "done"
 	id := r.publishIssue(holder)
-	for {
-		if at, ok := r.processedAt("dispatch", id); ok {
-			reading.Committed = at
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
+	// The stop must follow the event's commit at once, so the wait polls every 5 ms, for at most
+	// the 2 minutes every other wait of an event gives it.
+	if !testwait.Holds(2*time.Minute, 5*time.Millisecond, func() bool {
+		var ok bool
+		reading.Committed, ok = r.processedAt("dispatch", id)
+		return ok
+	}) {
+		r.t.Fatalf("the slot holder's move to done (%s) was not applied within 2 minutes", id)
 	}
 	r.stop()
 	reading.Stopped = time.Now()
@@ -856,6 +963,9 @@ func (r *loadRig) dump(sent int) loadDump {
 		d.Issues = append(d.Issues, fmt.Sprintf("%s %s %s %s slot=%t hold=%s held_from=%s awaiting=%s", key, at, status, tree, slotted, hold, heldFrom, awaiting))
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		r.t.Fatalf("dump the issues: %v", err)
+	}
 	var state struct {
 		Admission json.RawMessage `json:"admission"`
 	}
@@ -864,7 +974,7 @@ func (r *loadRig) dump(sent int) loadDump {
 	}
 	d.Admission = timeless(state.Admission)
 	set := map[string]bool{}
-	for _, p := range r.notices.allAccepted()[sent:] {
+	for _, p := range r.notices.acceptedSince(sent) {
 		set[noticeOf(p)] = true
 	}
 	d.Notices = slices.Sorted(maps.Keys(set))
@@ -883,11 +993,18 @@ func noticeOf(p listenerPublish) string {
 	return p.Topic
 }
 
-// allAccepted is every publish the listener took, oldest first.
-func (l *noticeListener) allAccepted() []listenerPublish {
+// acceptedCount is how many publishes the listener took.
+func (l *noticeListener) acceptedCount() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return slices.Clone(l.accepted)
+	return len(l.accepted)
+}
+
+// acceptedSince is every publish the listener took after the first sent, oldest first.
+func (l *noticeListener) acceptedSince(sent int) []listenerPublish {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.accepted[sent:])
 }
 
 // timeless is raw with every member whose value is a time or holds one removed, and every list
@@ -969,15 +1086,11 @@ func TestAdmissionPassLoadKeepsUp(t *testing.T) {
 	mix := loadMixOf(t)
 	report := loadKeepsUpReport{}
 	r.step("load", func() {
-		window := r.in.windowOr(30 * time.Minute)
+		window := cmp.Or(r.in.window, 30*time.Minute)
 		report.Window = window.Seconds()
-		var roots []*loadIssue
-		for _, key := range r.seed.completions {
-			roots = append(roots, r.seed.byKey[key])
-		}
 		r.resetRates()
 		report.LoadStarted = time.Now()
-		report.Completions = r.load(window, mix, roots, time.Minute, func() { report.Readings = append(report.Readings, r.readConsumers()) })
+		report.Completions = r.load(window, mix, r.completionRoots(), time.Minute, func() { report.Readings = append(report.Readings, r.readConsumers()) })
 		report.Readings = append(report.Readings, r.readConsumers())
 		run.Rates = r.rates(window)
 	})
@@ -1044,17 +1157,13 @@ func TestAdmissionPassLoadJudge(t *testing.T) {
 	if dir == "" {
 		t.Skipf("%s is unset; scripts/e2e/admission-pass-load.sh runs the judge over both arms' reports", loadReportsEnv)
 	}
-	if calibration, chosen := judgeCalibration(t, dir); calibration != nil {
-		// A calibration's verdict is whether a delay reached production's pass time: each delay
+	if calibration, verdict := judgeCalibration(t, dir); calibration != nil {
+		// A calibration's verdict is whether a sleep reached production's pass time: each sleep
 		// below it is a reading, not a failure.
 		for _, result := range calibration {
 			fmt.Println(result)
 		}
-		if chosen {
-			fmt.Println("VERDICT pass")
-		} else {
-			fmt.Println("VERDICT not-run no delay reached a median handler stage of 2.0 s")
-		}
+		fmt.Println("VERDICT " + verdict)
 		return
 	}
 	var results []loadResult
@@ -1077,6 +1186,8 @@ func TestAdmissionPassLoadJudge(t *testing.T) {
 				reason = "the arms' schema_version rows differ"
 			case base.DelayMs != head.DelayMs || !maps.Equal(base.Shape, head.Shape):
 				reason = "the arms used different delays or generated seeds"
+			case base.Sleep != head.Sleep || base.SleepPatch != head.SleepPatch:
+				reason = "the arms ran different sleeps inside the live records read, or different patches of it"
 			case check != "smoke" && (base.Scale != 1 || head.Scale != 1):
 				reason = "a measured check requires the full 3,600-issue seed"
 			}
@@ -1088,14 +1199,18 @@ func TestAdmissionPassLoadJudge(t *testing.T) {
 				}
 			}
 		}
-		// The calibrated delay is named in each result, as the plan asks.
+		// Each result names the model it was read under, as the plan asks.
+		var baseRun *loadRun
+		if haveBase {
+			baseRun = &base
+		}
 		for n := range results {
 			switch {
 			case results[n].check != check:
 			case results[n].arm == "base" && haveBase:
-				results[n].reason += fmt.Sprintf("; delay %dms", base.DelayMs)
+				results[n].reason += "; " + modelOf(base, baseRun)
 			case results[n].arm == "head" && haveHead:
-				results[n].reason += fmt.Sprintf("; delay %dms", head.DelayMs)
+				results[n].reason += "; " + modelOf(head, baseRun)
 			}
 		}
 	}
@@ -1175,8 +1290,9 @@ func judgeSmoke(t *testing.T, dir string) []loadResult {
 				}
 				need(own, "a pass of "+l.Fact)
 			}
-			need(len(report.Failure.Failures) > 0 && report.Failure.Retry != nil, "the owed pass's failure line and its retry")
-			need(report.Failure.Retry == nil || report.Failure.Rest >= 2, "the failed pass's retry after the 2 s rest")
+			if why := plantedRetryBroken(report.Failure); why != "" {
+				need(false, why)
+			}
 			took := false
 			for _, c := range report.CompletionLines {
 				took = took || c.HasTook && c.HasStarted && c.Started != ""
@@ -1204,52 +1320,124 @@ func sumValues(counts map[string]int) int {
 	return n
 }
 
-// judgeCalibration reads every calibration report under dir (one directory per delay, <n>ms) and
-// prints each delay's median handler stage, and the smallest delay whose median is at least 2.0 s
-// (production's 2.3 s pass); it answers nil where dir holds no calibration, and whether a delay
-// reached that median.
-func judgeCalibration(t *testing.T, dir string) ([]loadResult, bool) {
+// judgeCalibration reads every calibration report under dir, one directory per sleep inside the
+// live records read, named by its Go duration (0.5s), prints each sleep's model, median stages
+// and boot outcome, and chooses the smallest sleep whose median handler stage reached
+// loadCalibrationTarget (chooseSleep). It answers nil where dir holds no calibration, and the
+// verdict: pass where a sleep was chosen, else not-run with the reason. A sleep whose run wrote no
+// report is not-run, with its boot's last error line as the reason.
+func judgeCalibration(t *testing.T, dir string) ([]loadResult, string) {
 	entries, _ := os.ReadDir(dir)
-	type reading struct {
-		delay  int64
-		report loadCalibrationReport
+	type row struct {
+		reading loadSleepReading
+		result  loadResult
 	}
-	var readings []reading
+	var rows []row
 	for _, entry := range entries {
-		if report, ok := readReport[loadCalibrationReport](t, filepath.Join(dir, entry.Name()), "base", "calibration"); ok {
-			readings = append(readings, reading{report.DelayMs, report})
+		sleep, err := time.ParseDuration(entry.Name())
+		if !entry.IsDir() || err != nil {
+			continue
 		}
-	}
-	if len(readings) == 0 {
-		return nil, false
-	}
-	sort.Slice(readings, func(a, b int) bool { return readings[a].delay < readings[b].delay })
-	var results []loadResult
-	chosen := int64(-1)
-	var medians []string
-	for _, r := range readings {
+		reading := loadSleepReading{Sleep: sleep}
+		report, ok := readReport[loadCalibrationReport](t, filepath.Join(dir, entry.Name()), "base", "calibration")
+		if !ok {
+			reading.NotRun = "the base did not boot or wrote no report: " + lastBootError(filepath.Join(dir, entry.Name(), "base"))
+			rows = append(rows, row{reading, loadResult{"calibration", "base", "not-run", fmt.Sprintf("sleep=%s boot=failed %s", sleep, reading.NotRun)}})
+			continue
+		}
+		reading.MedianHandler = report.MedianHandler
+		reading.NotRun = notRun(report.loadRun)
+		switch {
+		case report.Sleep != sleep.Seconds():
+			reading.NotRun = fmt.Sprintf("the report's sleep %gs is not its directory's", report.Sleep)
+		case report.Scale != 1 || report.Window != (5*time.Minute).Seconds():
+			reading.NotRun = "calibration requires the full seed and a 5-minute load"
+		}
 		outcome := "pass"
-		why := notRun(r.report.loadRun)
-		if r.report.Scale != 1 || r.report.Window != (5*time.Minute).Seconds() {
-			why = "calibration requires the full seed and a 5-minute load"
-		}
-		if why != "" {
+		switch {
+		case reading.NotRun != "":
 			outcome = "not-run"
-		} else if r.report.MedianHandler < 2.0 {
+		case report.MedianHandler < loadCalibrationTarget:
 			outcome = "fail"
-		} else if chosen < 0 {
-			chosen = r.delay
 		}
-		medians = append(medians, fmt.Sprintf("%dms=%.3fs", r.delay, r.report.MedianHandler))
-		results = append(results, loadResult{"calibration", "base", outcome,
-			fmt.Sprintf("delay=%dms median-handler=%.3fs facts=%d median-lock-wait=%.3fs %s", r.delay, r.report.MedianHandler, r.report.Facts, r.report.MedianLockWait, why)})
+		rows = append(rows, row{reading, loadResult{"calibration", "base", outcome,
+			strings.TrimSpace(fmt.Sprintf("base=%.12s sleep=%s delay=%dms median-handler=%.3fs facts=%d median-lock-wait=%.3fs boot=ok patch=%.12s %s", report.Commit,
+				sleep, report.DelayMs, report.MedianHandler, report.Facts, report.MedianLockWait, report.SleepPatch, reading.NotRun))}})
 	}
-	if chosen >= 0 {
-		fmt.Printf("CALIBRATION delay=%dms\n", chosen)
-	} else {
+	if len(rows) == 0 {
+		return nil, ""
+	}
+	slices.SortFunc(rows, func(a, b row) int { return cmp.Compare(a.reading.Sleep, b.reading.Sleep) })
+	var results []loadResult
+	var readings []loadSleepReading
+	var medians []string
+	for _, r := range rows {
+		results, readings = append(results, r.result), append(readings, r.reading)
+		if r.result.outcome == "not-run" {
+			medians = append(medians, fmt.Sprintf("%s=not-run", r.reading.Sleep))
+		} else {
+			medians = append(medians, fmt.Sprintf("%s=%.3fs", r.reading.Sleep, r.reading.MedianHandler))
+		}
+	}
+	chosen, ok, why := chooseSleep(readings)
+	if !ok {
 		fmt.Printf("CALIBRATION none medians=%s\n", strings.Join(medians, ","))
+		return results, "not-run " + why
 	}
-	return results, chosen >= 0
+	fmt.Printf("CALIBRATION sleep=%s medians=%s\n", chosen, strings.Join(medians, ","))
+	return results, "pass"
+}
+
+// modelOf names the rig's model of production's pass that run was read under: its round-trip
+// delay, the sleep inside each live records read and the patch that adds it, and the base's commit
+// and median handler stage of the record-writing Dispatch facts, from base's report where there is
+// one.
+func modelOf(run loadRun, base *loadRun) string {
+	median := "no base report"
+	if base != nil {
+		median = fmt.Sprintf("base %.12s median handler %.3fs", base.Commit, base.MedianHandler)
+	}
+	return fmt.Sprintf("model: delay %dms, sleep %gs (patch %.12s), %s", run.DelayMs, run.Sleep, run.SleepPatch, median)
+}
+
+// lastBootError is the last error line of the run whose output is dir: the line `legion start`
+// writes to the daemon's log as it exits, else the driver's own failure in proof.log (a boot that
+// opened runs, say), else the last Error line of the daemon's JSON log (readLoadLine), else its
+// last line.
+func lastBootError(dir string) string {
+	raw, err := os.ReadFile(filepath.Join(dir, "daemon.log"))
+	if err != nil {
+		return "the driver wrote no report and no daemon log: " + err.Error()
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	for n := len(lines) - 1; n >= 0; n-- {
+		if strings.HasPrefix(lines[n], "legion start: ") {
+			return lines[n]
+		}
+	}
+	if proof, err := os.ReadFile(filepath.Join(dir, "proof.log")); err == nil {
+		failures := strings.Split(strings.TrimSpace(string(proof)), "\n")
+		for n := len(failures) - 1; n >= 0; n-- {
+			if line := strings.TrimSpace(failures[n]); strings.Contains(line, "_test.go:") {
+				return "the driver failed: " + line
+			}
+		}
+	}
+	for n := len(lines) - 1; n >= 0; n-- {
+		line, err := readLoadLine([]byte(lines[n]))
+		if err != nil || line.Level != "ERROR" {
+			continue
+		}
+		var failure string
+		if line.has("error") && line.field("error", &failure) == nil {
+			return line.Msg + ": " + failure
+		}
+		return line.Msg
+	}
+	if last := lines[len(lines)-1]; last != "" {
+		return "the driver wrote no report; the daemon log ends: " + last
+	}
+	return "the driver wrote no report and the daemon log is empty"
 }
 
 // judgeCoalesce applies c-coalesce's pass rule to the head, and its negative control to the base.
@@ -1269,6 +1457,9 @@ func judgeCoalesce(t *testing.T, dir string) []loadResult {
 		if len(base.Burst.Events) != 50 || base.Burst.LastPublish.IsZero() || base.Burst.LastPublish.Sub(base.Burst.FirstPublish) > 2*time.Second || base.SeriesEnd.Sub(base.SeriesStart) < 10*time.Minute {
 			outcome, reason = "not-run", "the control requires 50 events published within 2 s and a 10-minute series"
 		}
+		if base.Burst.LastApplied.IsZero() {
+			outcome, reason = "not-run", "the control requires the burst's events all applied, and they were not within 10 minutes"
+		}
 		results = append(results, loadResult{"c-coalesce", "base", outcome, reason})
 	}
 	if !haveHead {
@@ -1280,6 +1471,9 @@ func judgeCoalesce(t *testing.T, dir string) []loadResult {
 	}
 	if head.SeriesEnd.Sub(head.SeriesStart) < 10*time.Minute {
 		failed = append(failed, "the Dispatch series ran for less than 10 minutes")
+	}
+	if head.Burst.LastApplied.IsZero() {
+		failed = append(failed, "the burst's events were not all applied within 10 minutes, so no pass of the burst can be read")
 	}
 	burstEnd := head.Burst.LastApplied
 	inBurst, owedAfter := 0, 0
@@ -1461,14 +1655,11 @@ func judgeSameDecisions(t *testing.T, dir string) []loadResult {
 	case head.Restart.AdmittedBy == nil || (head.Restart.AdmittedBy.Fact != loadListedFacts[4] && head.Restart.AdmittedBy.Fact != loadListedFacts[5]):
 		failed = append(failed, fmt.Sprintf("after the restart %s was admitted by %s, not by the boot's pass or the rank read it asks for", head.Restart.Root, factOf(head.Restart.AdmittedBy)))
 	}
-	switch {
-	case len(head.Failure.Failures) == 0 || head.Failure.Retry == nil:
-		failed = append(failed, "the planted failure wrote no failure line or no retry")
-	case head.Failure.Rest < 2:
-		failed = append(failed, fmt.Sprintf("the planted failure's retry began %.3fs after the failure, inside the 2 s rest", head.Failure.Rest))
+	if why := plantedRetryBroken(head.Failure); why != "" {
+		failed = append(failed, why)
 	}
-	outcome, reason := "pass", fmt.Sprintf("%d steps' dumps equal the base's; the planted failure retried after %.3fs; after the restart %s admitted by %s",
-		len(head.Steps), head.Failure.Rest, head.Restart.Root, factOf(head.Restart.AdmittedBy))
+	outcome, reason := "pass", fmt.Sprintf("%d steps' dumps equal the base's; the planted failure retried by the timer's owed pass %.3fs after it (attempts before: %d); after the restart %s admitted by %s",
+		len(head.Steps), head.Failure.Rest, len(head.Failure.Attempts), head.Restart.Root, factOf(head.Restart.AdmittedBy))
 	if len(failed) > 0 {
 		outcome, reason = "fail", strings.Join(failed, "; ")
 	}
@@ -1483,6 +1674,24 @@ func factOf(p *loadPass) string {
 		return "none"
 	}
 	return p.Fact
+}
+
+// plantedRetryBroken is what of R2's retry the head's planted failure f does not show, "" where it
+// shows all of it: the owed pass's failure line, and the timer's own owed pass that paid the owe
+// the failure left, beginning at least max(2 s, the failed pass's read) after the failure. Where a
+// listed fact's own pass paid the owe first in every attempt, it names each.
+func plantedRetryBroken(f loadPlantedFailure) string {
+	switch {
+	case len(f.Failures) == 0:
+		return "the planted failure wrote no failure line of the owed pass"
+	case f.Retry == nil:
+		return "no attempt of the planted failure showed the timer's retry: " + strings.Join(f.Attempts, "; ")
+	case !f.Retry.Owed || f.Retry.Fact != loadOwedFact:
+		return fmt.Sprintf("the planted failure's owe was paid by %s, not by the timer's owed pass", f.Retry.Fact)
+	case f.Rest < max(2, f.FailedRead):
+		return fmt.Sprintf("the planted failure's owed retry began %.3fs after the failure, inside the rest of max(2 s, the failed read's %.3fs)", f.Rest, f.FailedRead)
+	}
+	return ""
 }
 
 // dumpDiff is the first difference of two dumps, "" where they are equal.
