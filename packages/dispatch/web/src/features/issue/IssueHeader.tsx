@@ -540,8 +540,11 @@ export function IssueHeader({
           stand 12 px apart, not 8: each control there is 36 px with a 44 px press square, which
           reaches 4 px past it above and below, and `styles.css` centres that square a pixel
           above its box, so at 8 px the status's square and Edit title's overlapped by a pixel
-          (the audit of press squares, Part 5, 22.3). */}
-      <div className="-mx-1 mt-1 flex min-w-0 flex-col gap-2 px-1 max-md:gap-3">
+          (the audit of press squares, Part 5, 22.3). Under a finger below 768 px the tree's line
+          stands 12 px above them, not 4: with no parent its tallest part is the 36 px copy
+          control, and at 4 px that control's press square reached 4 px into the status's and the
+          priority's. A mouse draws no press square, so it keeps the 4 px. */}
+      <div className="-mx-1 mt-1 flex min-w-0 flex-col gap-2 px-1 max-md:gap-3 max-md:[@media(any-pointer:coarse)]:mt-3">
         <div className="-mx-1 flex min-w-0 items-start px-1">
           {editingTitle ? (
             <input
@@ -664,7 +667,11 @@ export function IssueHeader({
               </span>
             </MultiSelect>
           </span>
+          {/* On a closed issue the priority is a value to read (the design's Part 2, 11.1 row 4),
+              as the status beside it is: held, with no chevron, as the card's head holds it (the
+              triage's item 71) and the new page's header draws it (`variant="header"`). */}
           <PriorityEditor
+            chevron={!isClosed}
             disabled={isClosed || updateIssue.isPending}
             issueKey={issue.key}
             variant="design"

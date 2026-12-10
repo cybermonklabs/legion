@@ -170,6 +170,14 @@ Edit title and the title's words, and Enter on Edit title and on the native PR a
 The GitHub destination's HTTP response is supplied locally; the anchor and its address stay
 unchanged.
 
+`header-ask-card.e2e.ts`'s `today's header draws no project crumb under a finger at 390 px, and
+its priority keeps its chevron at every width while the card's head drops it` opens today's issue
+page in two contexts of its own, with touch at 390 px and with a mouse at 1440 px.
+With touch the header's tree draws the parent's key and the issue's key, and neither the
+project's link nor a "›" before the parent; with a mouse it draws both.
+The header's priority draws its chevron at both widths, and an open card's head in the Inbox at
+390 px draws none.
+
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a
 SIGINT and leaves running on a SIGTERM: measured on playwright 1.64.1, a signalled mixed run

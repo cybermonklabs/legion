@@ -6073,6 +6073,16 @@ function treeOf(header: Locator): Locator {
   return header.locator(":is(nav, div):has(> [data-copy-ref])").first();
 }
 
+/** The chevron that says a control opens a list (`ChevronDownIcon`), found by its one path. */
+const CHEVRON = 'svg:has(> path[d="M4.5 6.25 8 9.75l3.5-3.5"])';
+
+/** A control of the header's status or priority that takes a press: one neither disabled nor
+ *  held, which `MultiSelect` marks on its trigger as `aria-disabled`. */
+const LIVE_STATE_CONTROL = [
+  '[data-header-status] :is(button, select):enabled:not([aria-disabled="true"])',
+  '[data-issue-priority]:enabled:not([aria-disabled="true"])',
+].join(", ");
+
 /** A list of the sidebar's that shows its first entries and then "+N": 10 from 768 px up, 3 on
  *  a phone (design 11.2). */
 async function capped(list: Locator, total: number, named: string, width: number): Promise<void> {
@@ -6266,13 +6276,18 @@ const HEADER_CASES: Record<HeaderCase, (context: HeaderContext) => Promise<void>
       header.getByRole("button", { exact: true, name: "Close issue" }),
       `${named}: no Close issue`
     ).toHaveCount(0);
-    // The status and the priority are values to read, with Reopen the one act.
+    // The status and the priority are values to read, with Reopen the one act (the design's
+    // 11.1 rows 3 and 4): both are drawn, neither takes a press, and the priority draws no
+    // chevron, as the status draws none.
+    const status = header.locator("[data-header-status]").first();
+    const priority = header.locator("[data-issue-priority]").first();
+    await soft(status, `${named}: the status`).toBeVisible();
+    await soft(priority, `${named}: the priority`).toBeVisible();
     await soft(
-      header.locator(
-        'select[aria-label="Status"]:enabled, select[aria-label^="Priority of"]:enabled'
-      ),
+      header.locator(LIVE_STATE_CONTROL),
       `${named}: no status or priority control`
     ).toHaveCount(0);
+    await soft(priority.locator(CHEVRON), `${named}: no chevron on the priority`).toHaveCount(0);
   },
   "reaches nobody": ({ header, named }) =>
     soft(header, named).toContainText("Messages on this issue reach nobody"),
@@ -14088,6 +14103,103 @@ test("title editing and its pull request keep separate press targets", async ({
         await page.keyboard.press("Enter");
         await expect(page, `${named}: Enter follows the PR anchor normally`).toHaveURL(href);
         await expect(destination, `${named}: Enter reaches the PR destination`).toBeVisible();
+      }
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+/** How many "›" marks the header's tree `tree` draws before its crumb `crumb`: the project's own
+ *  where the tree draws the project, and none where the crumb comes first. */
+async function marksBefore(tree: Locator, crumb: Locator): Promise<number> {
+  const left = (await crumb.boundingBox())?.x ?? Number.NaN;
+  return tree.evaluate(
+    (nav, edge) =>
+      [...nav.querySelectorAll('[aria-hidden="true"]')].filter((mark) => {
+        const box = mark.getBoundingClientRect();
+        return mark.textContent?.trim() === "›" && box.width > 0 && box.right <= edge;
+      }).length,
+    left
+  );
+}
+
+// Today's header at 390 px under a finger draws its tree as the parent's key, the issue's key and
+// the copy control, with neither the project nor its "›" (the design's Part 2, 11.1 row 1; Part
+// 4, 18.1), and its priority draws the chevron the status beside it draws (Part 5, 22.8 fault 7).
+// The touch floor in `styles.css` sets every link's display outside any cascade layer, where it
+// outranks a layered utility, so the project's link is read with touch on. The same link and
+// chevron are read drawn with a mouse at 1440 px, so neither half passes on a part the page no
+// longer draws. An open card's head at 390 px keeps its one line and draws no chevron (row 69).
+// SLOW(>=2s): two seeds, then today's page with touch at 390 px and with a mouse at 1440 px, and
+// the Inbox at 390 px.
+test("today's header draws no project crumb under a finger at 390 px, and its priority keeps its chevron at every width while the card's head drops it @phone", async ({
+  baseURL,
+  browser,
+}) => {
+  // One after the other: the first seed makes the project the second writes into.
+  const [seed] = await seedHeaderState("each field of the header");
+  const parent = seed?.parent;
+  if (seed === undefined || parent === undefined) {
+    throw new Error("the header seed has no issue under a parent");
+  }
+  const { project } = await getIssue(seed.issueKey);
+  const card = await seedOpenAsk();
+  for (const [width, touch] of [
+    [390, true],
+    [1440, false],
+  ] as const) {
+    const named = (what: string) =>
+      `today's page at ${width} px with ${touch ? "touch" : "a mouse"}: ${what}`;
+    // Mobile mode is off so each project reads the window's own CSS width, and touch alone sets
+    // the pointer the page's media queries read.
+    const context = await browser.newContext({
+      baseURL,
+      hasTouch: touch,
+      isMobile: false,
+      viewport: { height: 900, width },
+    });
+    try {
+      await signIn(context, "alice");
+      const page = await context.newPage();
+      await gotoIssuePage(page, `/issues/${seed.issueKey}`);
+      const header = page.locator("[data-issue-header]").first();
+      const tree = header.locator("[data-header-tree]");
+      const crumb = tree.getByRole("link", { name: new RegExp(`^${parent.key}( |$)`) });
+      // Read by its words rather than its role, which leaves out a link that is not drawn.
+      const projectLink = tree.locator("a").filter({ hasText: new RegExp(`^${project}$`) });
+      await expect(crumb, named("the parent's key")).toBeVisible();
+      await expect(
+        tree.getByText(seed.issueKey, { exact: true }),
+        named("the issue's key")
+      ).toBeVisible();
+      // The link is in the page at both widths, so what is read below is whether it is drawn.
+      await expect(projectLink, named("the project's link in the tree")).toHaveCount(1);
+      if (touch) {
+        await expect(projectLink, named("no project link")).toBeHidden();
+        await expect
+          .poll(() => marksBefore(tree, crumb), named('no "›" before the parent'))
+          .toBe(0);
+      } else {
+        await expect(projectLink, named("the project's link")).toBeVisible();
+        await expect
+          .poll(() => marksBefore(tree, crumb), named('the "›" after the project'))
+          .toBe(1);
+      }
+      await expect(
+        header.locator(`[data-issue-priority] ${CHEVRON}`),
+        named("the chevron on the priority")
+      ).toBeVisible();
+      if (touch) {
+        await openInboxItem(page, card.askId);
+        const head = inboxCard(page, card.askId).locator("[data-ask-card-head]");
+        const priority = head.locator("[data-ask-priority]");
+        await expect(priority, "the card's head at 390 px: the priority").toBeVisible();
+        // The open card's priority still asks, so its chevron is in the page; the head's one
+        // line leaves it undrawn.
+        const chevron = priority.locator(CHEVRON);
+        await expect(chevron, "the card's head at 390 px: its priority's chevron").toHaveCount(1);
+        await expect(chevron, "the card's head at 390 px draws no chevron").toBeHidden();
       }
     } finally {
       await context.close();
