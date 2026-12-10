@@ -1,0 +1,50 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "probe",
+    srcs = [
+        "control.go",
+        "probe.go",
+        "receipts.go",
+        "series.go",
+        "settings.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cmd/envoy-probe/probe",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/internal/buildversion",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipherclient",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/roles",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/natscred",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "probe_test",
+    srcs = [
+        "parallel_rule_test.go",
+        "probe_state_test.go",
+    ],
+    embed = [":probe"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/metrics/metricstest",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/testparallel",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

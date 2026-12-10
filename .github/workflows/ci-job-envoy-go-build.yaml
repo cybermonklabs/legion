@@ -124,6 +124,7 @@ jobs:
       BAZEL_UNIT_3: envoy-go-build/services
       BAZEL_TARGETS_3: >-
         //packages/envoy/cmd/dispatch:dispatch
+        //packages/envoy/cmd/envoy-probe:envoy-probe
         //packages/envoy/cmd/listener:listener
         //packages/envoy/internal/cipher/wake:wake
         //packages/envoy/internal/dispatch/envoy:envoy
