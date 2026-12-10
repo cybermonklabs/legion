@@ -2,7 +2,15 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library")
 
 go_library(
     name = "reviewclonereplay_lib",
-    srcs = ["main.go"],
+    srcs = [
+        "census.go",
+        "fault.go",
+        "launch.go",
+        "main.go",
+        "report.go",
+        "state.go",
+        "tools.go",
+    ],
     importpath = "github.com/sjawhar/legion/daemon/internal/launcher/reviewclonereplay",
     visibility = ["//visibility:private"],
     deps = [
