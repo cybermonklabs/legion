@@ -57,7 +57,9 @@
 --
 -- meaning_codes_sync forgets the old key on a delete or a changed (kind, id), and writes the new
 -- row: a code and a half-precision row where the row holds a vector, a model, an embedded_at and an
--- owner, each upsert guarded by `is distinct from`, and the key forgotten otherwise.
+-- owner, each upsert guarded by `is distinct from`, and the key forgotten otherwise. A set of
+-- embedding_set_rows forgets the old key only where the old row was its own (old.set_id), so a row
+-- moved into it from another set under another key takes no code of the row at that key.
 -- meaning_codes_covers moves the covers alone, and writes the whole row where the window has none
 -- yet, so a window whose covers change before the fill reaches it is coded at once. The queue's
 -- claims and retries (next_attempt_at, attempt_count, dead) fire none of them. Each runs inside the
@@ -259,7 +261,7 @@ $body$$f$, v_prefix || '_write', v_prefix || '_forget', v_prefix || '_forget',
   execute pg_catalog.format($f$create function public.%I() returns trigger
 language plpgsql as $body$
 begin
-  if tg_op = 'DELETE' or (tg_op = 'UPDATE' and ((old.kind, old.id) is distinct from (new.kind, new.id)%s)) then
+  if tg_op = 'DELETE' or (tg_op = 'UPDATE' and %s((old.kind, old.id) is distinct from (new.kind, new.id)%s)) then
     perform public.%I(old.kind, old.id);
   end if;
   if tg_op <> 'DELETE' and %snew.kind in ('comment_block', 'document_block') then
@@ -267,7 +269,7 @@ begin
   end if;
   return null;
 end;
-$body$$f$, v_prefix || '_sync', v_moved, v_prefix || '_forget', v_new_set, v_prefix || '_write', v_model);
+$body$$f$, v_prefix || '_sync', v_old_set, v_moved, v_prefix || '_forget', v_new_set, v_prefix || '_write', v_model);
 
   execute pg_catalog.format($f$create function public.%I() returns trigger
 language plpgsql as $body$
@@ -493,16 +495,24 @@ $body$;
 -- of 10 runs with the windows taken in key order and stored against it). So it takes them all or
 -- none: inside a subtransaction it locks every window of the document `for update skip locked`,
 -- and where any is held it rolls the subtransaction back, which lets go of the ones it took, so the
--- writer holding the other goes on and commits, and it tries again a few milliseconds later. A
--- writer never holds a window row for longer than its statement, so the tries end; the removal
--- holds the document's owner lock, so no window of the document is added meanwhile. The reads
--- use embeddings_window_owner, as refs' windowsStatement does: the kind list matches the index's
--- predicate. The delete of embedding_set_rows runs only where a set of that store is registered,
--- and so only once that table exists.
+-- writer holding the other goes on and commits, and it tries again a few milliseconds later.
+--
+-- The tries are no lock wait Postgres can see, so lock_timeout would not end them; the function
+-- ends them itself, at the transaction's own lock_timeout (the removal route sets 5 s), or at
+-- 5 s where lock_timeout is 0, and then raises lock_not_available (55P03), the error a lock wait
+-- past lock_timeout raises, so the removal rolls back with nothing removed as it would after
+-- waiting that long for any other lock (api/artifact_removal.go answers it 500, and the removal
+-- sent again once the holder lets go removes the document). The removal holds the document's owner
+-- lock, so no window of the document is added meanwhile. The reads use embeddings_window_owner,
+-- as refs' windowsStatement does: the kind list matches the index's predicate. The delete of
+-- embedding_set_rows runs only where a set of that store is registered, and so only once that
+-- table exists.
 create function public.meaning_owner_removed() returns trigger
 language plpgsql as $body$
 declare
   v_sets boolean := exists (select 1 from public.meaning_codes_sets s where s.store = 'embedding_set_rows');
+  v_bound_ms bigint := coalesce(nullif((select s.setting::bigint from pg_catalog.pg_settings s where s.name = 'lock_timeout'), 0), 5000);
+  v_deadline timestamptz := pg_catalog.clock_timestamp() + v_bound_ms * interval '1 millisecond';
   v_tries integer := 0;
 begin
   loop
@@ -545,8 +555,14 @@ begin
       end if;
       return null;
     exception when sqlstate 'MC001' then
+      if pg_catalog.clock_timestamp() >= v_deadline then
+        raise exception 'could not take every window of the removed document % within % ms', old.id, v_bound_ms
+          using errcode = 'lock_not_available',
+                hint = 'Another transaction held one of its windows for that long; the removal sent again once it lets go removes the document.';
+      end if;
       v_tries := v_tries + 1;
-      perform pg_catalog.pg_sleep(least(0.002 * v_tries, 0.05));
+      perform pg_catalog.pg_sleep(least(0.002 * v_tries, 0.05,
+        extract(epoch from v_deadline - pg_catalog.clock_timestamp())::double precision));
     end;
   end loop;
 end;

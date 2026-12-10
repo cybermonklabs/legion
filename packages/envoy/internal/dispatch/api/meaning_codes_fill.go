@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -45,11 +46,25 @@ type MeaningCodesPacing struct {
 // in batches, and 2 MiB of write-ahead log a second.
 var DefaultMeaningCodesPacing = MeaningCodesPacing{Duty: 0.25, WALBytesPerSecond: 2 << 20}
 
-// pause is the sleep after a batch that took elapsed and measured walBytes.
+// MeaningCodesMinDuty is the least duty cmd/dispatch accepts: a batch is then followed by 999 times
+// its own time, and a smaller duty asks for sleeps no slower fill needs.
+const MeaningCodesMinDuty = 0.001
+
+// pause is the sleep after a batch that took elapsed and measured walBytes. Each wait is worked
+// out in floating point and held to the longest time.Duration, so a wait too long to represent is
+// that longest wait rather than a wrapped negative one that max would drop.
 func (p MeaningCodesPacing) pause(elapsed time.Duration, walBytes int64) time.Duration {
-	byDuty := time.Duration(float64(elapsed) * (1/p.Duty - 1))
-	byWAL := time.Duration(float64(walBytes)/float64(p.WALBytesPerSecond)*float64(time.Second)) - elapsed
+	byDuty := durationOf(float64(elapsed) * (1/p.Duty - 1))
+	byWAL := durationOf(float64(walBytes)/float64(p.WALBytesPerSecond)*float64(time.Second) - float64(elapsed))
 	return max(byDuty, byWAL, 0)
+}
+
+// durationOf is nanoseconds as a time.Duration, the longest one where nanoseconds is more.
+func durationOf(nanoseconds float64) time.Duration {
+	if nanoseconds >= math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return time.Duration(nanoseconds)
 }
 
 // RunMeaningCodesFill makes the meaning codes fill (store.FillMeaningCodes) of every vector set

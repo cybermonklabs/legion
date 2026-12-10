@@ -113,3 +113,69 @@ func TestASetOfAnotherStoreIsCodedFromItsOwnRows(t *testing.T) {
 	}
 	requireMeaningCodesTrue(t, database, currentMeaningCodeSet, "after the other set's drop, of the current set")
 }
+
+// A row moved from one set into another under another key takes no code of the row the
+// destination set holds at the old key: the destination's trigger forgets the old key only where
+// the old row was its own. Sets 7 and 8 each hold a window at key K; set 7's row moves to set 8 at
+// key K2. Both sets' codes then equal their rows: set 7 holds none of it, set 8 holds K and K2.
+//
+// Negative control: set 8's trigger function written without the old set's guard, as the review of
+// c49b480eedf7 found it, forgets set 8's own code at K on the same move, which set 8's comparison
+// reports as missing.
+func TestAMoveBetweenSetsForgetsNoCodeOfTheDestinationsRow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openTestStore(t)
+	seeded := seedMeaningWindows(t, database, "MOVE", 1, 2)
+	execMeaning(t, database.Pool, embeddingSetRowsStandIn)
+	execMeaning(t, database.Pool, `select meaning_codes_create_set('_s7', 7, 'embedding_set_rows', 'set-seven', 256),
+		meaning_codes_create_set('_s8', 8, 'embedding_set_rows', 'set-eight', 256)`)
+	sets := map[int64]MeaningCodeSet{}
+	for _, id := range []int64{7, 8} {
+		set, err := database.MeaningCodeSetFor(ctx, &id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sets[id] = set
+	}
+	moveInto8 := func(window string) {
+		t.Helper()
+		execMeaning(t, database.Pool, `
+			insert into embedding_set_rows (set_id, kind, id, text_snapshot, content_hash, embedding, embedded_at, covers)
+			select s, 'document_block', $1, 'text', 'hash', (select array_agg(sin(s * i)::real order by i) from generate_series(1, 256) i)::vector,
+			       now(), array['b1']
+			  from (values (7), (8)) v (s)`, window)
+		execMeaning(t, database.Pool, `update embedding_set_rows set set_id = 8, id = id || '-moved' where set_id = 7 and id = $1`, window)
+	}
+	differencesOf := func(id int64) []string {
+		t.Helper()
+		differences, err := database.MeaningCodesDifferences(ctx, sets[id])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return differences
+	}
+	moveInto8(seeded.documentWindows[0])
+	for _, id := range []int64{7, 8} {
+		if differences := differencesOf(id); len(differences) > 0 {
+			t.Errorf("after set 7's row moved into set 8 under another key, set %d's codes differ from its rows: %v", id, differences)
+		}
+	}
+	if codes := countMeaningRows(t, database, `select count(*) from meaning_codes_document_s8`); codes != 2 {
+		t.Errorf("set 8 holds %d codes after the move; want 2, its own row's and the moved row's", codes)
+	}
+
+	// The control: set 8's function without the old set's guard.
+	unguarded := strings.Replace(meaningCodesFunctionDef(t, database, "meaning_codes_s8_sync"), "old.set_id = 8 and ", "", 1)
+	if !strings.Contains(meaningCodesFunctionDef(t, database, "meaning_codes_s8_sync"), "old.set_id = 8 and ") {
+		t.Fatal("set 8's sync function holds no old set guard for the control to take out")
+	}
+	execMeaning(t, database.Pool, unguarded)
+	moveInto8(seeded.documentWindows[1])
+	differences := differencesOf(8)
+	if len(differences) != 1 || !strings.HasSuffix(differences[0], ": missing") {
+		t.Errorf("control: with the guard taken out set 8's comparison reports %v; want its own row's code missing", differences)
+	} else {
+		t.Logf("control: with the guard taken out set 8's comparison reports %v", differences)
+	}
+}

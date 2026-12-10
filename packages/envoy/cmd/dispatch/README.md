@@ -93,7 +93,7 @@ Each item below names a variable, then its purpose.
 
   How fast the meaning codes fill writes (Meaning codes, below).
   After a batch that took t while the cluster wrote w bytes of write-ahead log, the fill sleeps the longer of t × (1/duty − 1) and w / rate − t.
-  The duty is a number above 0 and at most 1, `0.25` by default; the rate a positive whole number of bytes, `2097152` (2 MiB) by default.
+  The duty is a number from 0.001 to 1, `0.25` by default; the rate a positive whole number of bytes, `2097152` (2 MiB) by default.
   The log is the whole cluster's, other writers included, so a busier database slows the fill.
   Read once at boot; any other value refuses startup, naming the variable.
 
@@ -7198,20 +7198,31 @@ To run the first fill on a deployment:
    `update meaning_codes_sets set paused = true where suffix = '';`.
    The batch running finishes, the next does not start, and the cursor stays where it stands; unpausing resumes from it.
 
-Once the row reads `done`, these two counts are both 0 (each reads the window rows' keys and no vector):
+Once the row reads `done`, the four counts of this statement are all 0: the windows with a vector and an owner that have no code, those that have no half-precision row, the codes whose window holds no vector of their model, and the half-precision rows that have no code.
+Each reads the rows' keys and no vector (store's `TestTheRunbookCountsCatchEveryMissingOrExtraKey` holds this block to each of the four).
 
 ```sql
-select count(*) from embeddings e
- where e.kind in ('comment_block', 'document_block')
-   and e.embedding is not null and e.model is not null and e.embedded_at is not null
-   and not exists (select 1 from meaning_halfvecs h where h.kind = e.kind and h.id = e.id)
-   and exists (select 1 from meaning_code_owner(e.kind, e.id));
-select (select count(*) from meaning_codes_comment c
-         where not exists (select 1 from embeddings e where e.kind = 'comment_block' and e.id = c.id
-                             and e.embedding is not null and e.embedded_at is not null and e.model = c.model))
-     + (select count(*) from meaning_codes_document c
-         where not exists (select 1 from embeddings e where e.kind = 'document_block' and e.id = c.id
-                             and e.embedding is not null and e.embedded_at is not null and e.model = c.model));
+select
+  (select count(*) from embeddings e
+    where e.kind in ('comment_block', 'document_block')
+      and e.embedding is not null and e.model is not null and e.embedded_at is not null
+      and not exists (select 1 from meaning_codes_comment c where e.kind = 'comment_block' and c.id = e.id)
+      and not exists (select 1 from meaning_codes_document c where e.kind = 'document_block' and c.id = e.id)
+      and exists (select 1 from meaning_code_owner(e.kind, e.id))) as missing_codes,
+  (select count(*) from embeddings e
+    where e.kind in ('comment_block', 'document_block')
+      and e.embedding is not null and e.model is not null and e.embedded_at is not null
+      and not exists (select 1 from meaning_halfvecs h where h.kind = e.kind and h.id = e.id)
+      and exists (select 1 from meaning_code_owner(e.kind, e.id))) as missing_halves,
+  (select count(*) from meaning_codes_comment c
+    where not exists (select 1 from embeddings e where e.kind = 'comment_block' and e.id = c.id
+                        and e.embedding is not null and e.embedded_at is not null and e.model = c.model))
+  + (select count(*) from meaning_codes_document c
+    where not exists (select 1 from embeddings e where e.kind = 'document_block' and e.id = c.id
+                        and e.embedding is not null and e.embedded_at is not null and e.model = c.model)) as extra_codes,
+  (select count(*) from meaning_halfvecs h
+    where not exists (select 1 from meaning_codes_comment c where h.kind = 'comment_block' and c.id = h.id)
+      and not exists (select 1 from meaning_codes_document c where h.kind = 'document_block' and c.id = h.id)) as orphan_halves;
 ```
 
 The full comparison of every row, key and vector included, is `store.MeaningCodesDifferences`; it reads every window's vector, so it is for a restored copy of the corpus (`packages/envoy/scripts/corpus-copy.sh`), not production.

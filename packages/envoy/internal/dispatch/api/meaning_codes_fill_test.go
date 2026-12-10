@@ -88,6 +88,32 @@ func newMeaningCodesFillLoop(database *store.Store, c *clocktest.Fake, pacing Me
 	}
 }
 
+// A wait too long for a time.Duration is the longest one, not a wrapped one: a duty of 1e-12 after
+// a batch of 1 s asks for about 31,700 years, which pause holds to the longest time.Duration, as it
+// does a log of 1 EB at 1 B/s. cmd/dispatch refuses a duty below MeaningCodesMinDuty at boot, so
+// this is the bound under that refusal.
+//
+// Negative control: the conversion pause made before the review of c49b480eedf7, the product
+// turned straight into a time.Duration, is logged: on amd64 it wraps the same duty's wait to a
+// negative one, which max then dropped to no sleep. Go leaves an out-of-range conversion to the
+// machine, and arm64 saturates instead, so the line is logged rather than asserted.
+func TestAPauseTooLongToRepresentIsTheLongest(t *testing.T) {
+	t.Parallel()
+	tiny := MeaningCodesPacing{Duty: 1e-12, WALBytesPerSecond: math.MaxInt64}
+	if got := tiny.pause(time.Second, 0); got != math.MaxInt64 {
+		t.Errorf("a duty of 1e-12 after a batch of 1 s pauses %s; want the longest time.Duration", got)
+	}
+	slow := MeaningCodesPacing{Duty: 1, WALBytesPerSecond: 1}
+	if got := slow.pause(time.Second, 1<<60); got != math.MaxInt64 {
+		t.Errorf("1 EB of log at 1 B/s pauses %s; want the longest time.Duration", got)
+	}
+	if got := DefaultMeaningCodesPacing.pause(2*time.Second, 0); got != 6*time.Second {
+		t.Errorf("the default pacing after a batch of 2 s pauses %s; want 6 s", got)
+	}
+	product := float64(time.Second) * (1/tiny.Duty - 1)
+	t.Logf("control: the straight conversion of %g ns reads %s", product, time.Duration(product))
+}
+
 // The fill sleeps after each batch for the longer of what its two bounds ask: e × (1/duty − 1)
 // after a batch of elapsed e, so its batches take duty of its time, and w / rate − e after a
 // batch the cluster wrote w bytes of log in, so it keeps the log to rate. Each batch below takes

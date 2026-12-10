@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -140,10 +142,13 @@ func execMeaning(t *testing.T, q interface {
 // behave unlike any set after it. Here the migration's objects are read from the catalog, dropped
 // by meaning_codes_drop_set - which leaves no table, function, trigger or registry row of the set -
 // and made again by meaning_codes_create_set(”, null, 'embeddings', null, 1536), and read again:
-// every column, storage, option, constraint, index, function body and trigger is the same.
+// every column, storage, option, constraint, index, whole function definition (pg_get_functiondef:
+// its body, strictness, volatility, security, settings, cost and parallel safety) and trigger,
+// with whether the trigger is enabled, is the same.
 //
-// Negative control: a function body of the migration's changed by one word reads unlike the
-// function's own; seen failing so.
+// Negative controls: a function made STRICT - which leaves a window with no covers uncoded, as the
+// review of c49b480eedf7 showed - reads unlike the function's own, and so does a function body
+// changed by one word; seen failing so.
 func TestTheCurrentSetIsWhatTheSetFunctionMakes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -172,7 +177,22 @@ func TestTheCurrentSetIsWhatTheSetFunctionMakes(t *testing.T) {
 		t.Errorf("the made set's row = (%s, paused %v, requires backup %v), %v; want done, unpaused, no backup on a database with no window", phase, paused, requiresBackup, err)
 	}
 
-	// The control: one word of a function's body changed.
+	// The controls: a property that changes what the function does, and then one word of a body.
+	execMeaning(t, database.Pool, `alter function meaning_codes_write(text, text, text, timestamptz, public.vector, text[]) strict`)
+	if changed := meaningCodeSetCatalog(t, database, ""); slices.Equal(made, changed) {
+		t.Error("a function made STRICT reads as the function's own, so this test's comparison proves nothing")
+	} else {
+		for _, fact := range changed {
+			if !slices.Contains(made, fact) {
+				head, _, _ := strings.Cut(fact, "\n")
+				t.Logf("control: the function made STRICT reads unlike the function's own: %s ... STRICT=%v", head, strings.Contains(fact, "\n STRICT\n"))
+			}
+		}
+	}
+	execMeaning(t, database.Pool, `alter function meaning_codes_write(text, text, text, timestamptz, public.vector, text[]) called on null input`)
+	if restored := meaningCodeSetCatalog(t, database, ""); !slices.Equal(made, restored) {
+		t.Fatalf("the function made STRICT and back reads unlike the function's own:\n%s", strings.Join(restored, "\n"))
+	}
 	execMeaning(t, database.Pool, strings.Replace(meaningCodesFunctionDef(t, database, "meaning_codes_covers"), "return null;", "return NULL;", 1))
 	if changed := meaningCodeSetCatalog(t, database, ""); slices.Equal(written, changed) {
 		t.Error("a function body changed by one word reads as the migration's, so this test's comparison proves nothing")
@@ -181,7 +201,7 @@ func TestTheCurrentSetIsWhatTheSetFunctionMakes(t *testing.T) {
 
 // meaningCodeSetCatalog is every catalog fact of the set whose suffix is suffix, one line each,
 // sorted: its tables' columns (type, null, storage), options and constraints, its indexes, its
-// functions' signatures and bodies, and its triggers.
+// functions' whole definitions, and its triggers with whether each is enabled.
 func meaningCodeSetCatalog(t *testing.T, database *Store, suffix string) []string {
 	t.Helper()
 	tables := []string{"meaning_codes_comment" + suffix, "meaning_codes_document" + suffix, "meaning_halfvecs" + suffix}
@@ -205,10 +225,10 @@ func meaningCodeSetCatalog(t *testing.T, database *Store, suffix string) []strin
 		  from pg_index i join pg_class c on c.oid = i.indrelid
 		 where c.relnamespace = 'public'::regnamespace and c.relname = any($1)
 		union all
-		select 'function ' || p.oid::regprocedure::text || ' returns ' || format_type(p.prorettype, null) || ' ' || p.prosrc
+		select 'function ' || pg_get_functiondef(p.oid)
 		  from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = any($2)
 		union all
-		select 'trigger ' || pg_get_triggerdef(g.oid) from pg_trigger g where g.tgname = any($3)
+		select 'trigger ' || pg_get_triggerdef(g.oid) || ' enabled ' || g.tgenabled::text from pg_trigger g where g.tgname = any($3)
 		order by 1`, tables, functions, triggers)
 	if err != nil {
 		t.Fatalf("read the catalog of set %q: %v", suffix, err)
@@ -671,5 +691,72 @@ func TestCensusAdmitsTheMeaningCodesMigrationsAboveTheLimit(t *testing.T) {
 		if found != 6 {
 			t.Errorf("the census read %d of the six meaning codes migrations; report:\n%s", found, reportText(report))
 		}
+	}
+}
+
+// runbookCountsStatement is the statement cmd/dispatch/README.md's "Meaning codes" gives an
+// operator to read, once a set is done, that every window's code and half-precision row stand and
+// nothing else does: the first sql block of that section.
+func runbookCountsStatement(t *testing.T) string {
+	t.Helper()
+	readme, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "..", "packages/envoy/cmd/dispatch/README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, found := strings.Cut(string(readme), "\n### Meaning codes\n")
+	if !found {
+		t.Fatal(`cmd/dispatch/README.md holds no section "### Meaning codes"`)
+	}
+	_, block, found := strings.Cut(section, "\n```sql\n")
+	statement, _, closed := strings.Cut(block, "\n```")
+	if !found || !closed {
+		t.Fatal(`the README's "Meaning codes" holds no sql block`)
+	}
+	return statement
+}
+
+// The README's completion counts catch every key a set can be missing or have to spare: run as the
+// README writes them, they read 0 over a coded corpus, and each of the four moves when its own fault
+// is made - a code deleted (its half-precision row then has no code either), a half-precision row
+// deleted, a code left under another model than its window's.
+//
+// Negative control: the half-precision count, the README's first count before the review of
+// c49b480eedf7, reads 0 after the code's deletion, as that review showed; the code count moves.
+func TestTheRunbookCountsCatchEveryMissingOrExtraKey(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openTestStore(t)
+	seeded := seedMeaningWindows(t, database, "RUNB", 3, 3)
+	statement := runbookCountsStatement(t)
+	counts := func() [4]int64 {
+		t.Helper()
+		var got [4]int64
+		if err := database.Pool.QueryRow(ctx, statement).Scan(&got[0], &got[1], &got[2], &got[3]); err != nil {
+			t.Fatalf("the README's counts: %v", err)
+		}
+		return got
+	}
+	if got := counts(); got != [4]int64{} {
+		t.Fatalf("over a coded corpus the README's counts (missing codes, missing halves, extra codes, orphan halves) = %v; want all 0", got)
+	}
+	execMeaning(t, database.Pool, `delete from meaning_codes_document where id = $1`, seeded.documentWindows[0])
+	if got := counts(); got != [4]int64{1, 0, 0, 1} {
+		t.Errorf("after a code's deletion the counts = %v; want [1 0 0 1], the window with no code and its half-precision row with none", got)
+	}
+	if halves := countMeaningRows(t, database, `select count(*) from embeddings e
+		 where e.kind in ('comment_block', 'document_block') and e.embedding is not null and e.model is not null and e.embedded_at is not null
+		   and not exists (select 1 from meaning_halfvecs h where h.kind = e.kind and h.id = e.id)
+		   and exists (select 1 from meaning_code_owner(e.kind, e.id))`); halves != 0 {
+		t.Errorf("control: the half-precision count reads %d after the code's deletion; the review saw 0", halves)
+	} else {
+		t.Log("control: after the code's deletion the half-precision count alone reads 0")
+	}
+	execMeaning(t, database.Pool, `delete from meaning_halfvecs where kind = 'comment_block' and id = $1`, seeded.commentWindows[0])
+	if got := counts(); got != [4]int64{1, 1, 0, 1} {
+		t.Errorf("after a half-precision row's deletion too the counts = %v; want [1 1 0 1]", got)
+	}
+	execMeaning(t, database.Pool, `update meaning_codes_comment set model = 'another-model' where id = $1`, seeded.commentWindows[1])
+	if got := counts(); got != [4]int64{1, 1, 1, 1} {
+		t.Errorf("after a code was left under another model too the counts = %v; want [1 1 1 1]", got)
 	}
 }

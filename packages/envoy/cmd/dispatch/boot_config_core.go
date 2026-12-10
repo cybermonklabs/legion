@@ -254,17 +254,18 @@ func searchHedgeAfter(env settingValues) (time.Duration, error) {
 	return value, nil
 }
 
-// meaningCodesFillPacing reads DISPATCH_MEANING_FILL_DUTY, a number above 0 and at most 1, and
-// DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND, a positive whole number of bytes, each with
-// whitespace at either end ignored and api.DefaultMeaningCodesPacing's value where unset or empty.
-// Any other value refuses the boot, naming the variable: a duty of 0 would never fill, and one
-// above 1 would ask for a negative sleep.
+// meaningCodesFillPacing reads DISPATCH_MEANING_FILL_DUTY, a number from 0.001
+// (api.MeaningCodesMinDuty) to 1, and DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND, a positive whole
+// number of bytes, each with whitespace at either end ignored and api.DefaultMeaningCodesPacing's
+// value where unset or empty. Any other value refuses the boot, naming the variable: a duty of 0
+// would never fill, one above 1 would ask for a negative sleep, and one far below the floor would
+// ask for sleeps past what a time.Duration holds.
 func meaningCodesFillPacing(env settingValues) (api.MeaningCodesPacing, error) {
 	pacing := api.DefaultMeaningCodesPacing
 	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_FILL_DUTY")); raw != "" {
 		duty, err := strconv.ParseFloat(raw, 64)
-		if err != nil || !(duty > 0 && duty <= 1) {
-			return api.MeaningCodesPacing{}, fmt.Errorf("DISPATCH_MEANING_FILL_DUTY=%q (expected a number above 0 and at most 1, such as 0.25)", raw)
+		if err != nil || !(duty >= api.MeaningCodesMinDuty && duty <= 1) {
+			return api.MeaningCodesPacing{}, fmt.Errorf("DISPATCH_MEANING_FILL_DUTY=%q (expected a number from 0.001 to 1, such as 0.25)", raw)
 		}
 		pacing.Duty = duty
 	}
