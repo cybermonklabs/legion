@@ -126,13 +126,14 @@ engineRead "$corpus" "$out/engine.jsonl" md
 # The third pass: the same corpus through the read-only engine, which is what a reader is shown
 # and what the head's display read is held to (the cross-reader gate, above).
 engineRead "$corpus" "$out/engine-readonly.jsonl" md --read-only
-pids=()
+pids=() logs=()
 for side in "${sides[@]}"; do
   PMDOC_DIFF_CORPUS=$corpus PMDOC_DIFF_ENGINE=$out/engine.jsonl PMDOC_DIFF_OUT=$out/$side.jsonl \
     "$out/$side.test" -test.run '^TestDifferentialDump$' -test.count=1 -test.timeout=0 > "$out/$side.log" 2>&1 &
   pids+=($!)
+  logs+=("$out/$side.log")
 done
-waitAll "${pids[@]}" || { for side in "${sides[@]}"; do tail -n 20 "$out/$side.log" >&2; done; exit 1; }
+waitAll "${pids[@]}" || { tail -n 20 "${logs[@]}" >&2; exit 1; }
 pids=()
 for side in "${sides[@]}"; do
   engineRead "$out/$side.jsonl" "$out/$side-engine.jsonl" render engine_render &

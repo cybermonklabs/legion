@@ -58,20 +58,22 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	comparison, noBase := os.LookupEnv("CI_COMPARISON_KIND")
+	comparison, comparisonSet := os.LookupEnv("CI_COMPARISON_KIND")
 	baseGiven := false
 	flags.Visit(func(f *flag.Flag) { baseGiven = baseGiven || f.Name == "base" })
 	switch {
-	case noBase && comparison != "none":
+	case comparisonSet && comparison != "none":
 		fmt.Fprintf(stderr, "edited-migrations: CI_COMPARISON_KIND is %q: a run with no base passes none, and a run with a base passes no CI_COMPARISON_KIND\n", comparison)
 		return 2
-	case noBase && baseGiven:
+	case comparisonSet && baseGiven:
 		fmt.Fprintf(stderr, "edited-migrations: --base %q names a base, and CI_COMPARISON_KIND=none says this run has none\n", *base)
 		return 2
-	case flags.NArg() != 0 || (!noBase && strings.TrimSpace(*base) == ""):
+	case flags.NArg() != 0 || (!comparisonSet && strings.TrimSpace(*base) == ""):
 		fmt.Fprintln(stderr, "usage: edited-migrations --base <commit>, or CI_COMPARISON_KIND=none edited-migrations")
 		return 2
 	}
+	// The switch refused every value of a set CI_COMPARISON_KIND but none.
+	noBase := comparisonSet
 	root, err := git("rev-parse", "--show-toplevel")
 	if err != nil {
 		fmt.Fprintf(stderr, "edited-migrations: find the repository: %v\n", err)
@@ -80,9 +82,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	repository := strings.TrimSpace(string(root))
 	if noBase {
 		for _, store := range stores {
-			head, err := pgmigrate.Load(os.DirFS(repository), store.dir)
+			head, err := loadHead(repository, store.dir)
 			if err != nil {
-				fmt.Fprintf(stderr, "edited-migrations: %s: load this tree's %s: %v\n", store.name, store.dir, err)
+				fmt.Fprintf(stderr, "edited-migrations: %s: %v\n", store.name, err)
 				return 2
 			}
 			fmt.Fprintf(stdout, "edited-migrations: %s: NO BASE: this run has no base (CI_COMPARISON_KIND=none), so none of this tree's %d migrations is compared\n", store.name, len(head))
@@ -137,11 +139,21 @@ func checkStore(repository, base, store, dir, former string) (*pgmigrate.EditChe
 	if err != nil {
 		return nil, fmt.Errorf("load the base's %s: %w", dir, err)
 	}
+	head, err := loadHead(repository, dir)
+	if err != nil {
+		return nil, err
+	}
+	return pgmigrate.CheckEdits(store, baseSet, head), nil
+}
+
+// loadHead loads this tree's set of dir, as the repository's working tree holds it, with
+// pgmigrate.Load.
+func loadHead(repository, dir string) ([]pgmigrate.Migration, error) {
 	head, err := pgmigrate.Load(os.DirFS(repository), dir)
 	if err != nil {
 		return nil, fmt.Errorf("load this tree's %s: %w", dir, err)
 	}
-	return pgmigrate.CheckEdits(store, baseSet, head), nil
+	return head, nil
 }
 
 // git runs git with args and answers its standard output, or an error carrying its standard error.

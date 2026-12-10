@@ -273,14 +273,12 @@ check "and prints no check" "$(is "$out" "")"
 check "and names the commit" \
   "$(contains "$err" "^::error file=.github/scripts/dispatch-modules-mode.sh::$root, the commit this pull_request run checked out, has no first parent this checkout can read, ")"
 
-# choose_no_base <dir> [<event>]: runs the script in <dir> with the no-base fact of a run outside
-# CI, CI_COMPARISON_KIND=none, and the event where one is given, else none; sets out, err and
-# status as choose does.
+# choose_no_base <dir>: runs the script in <dir> with the no-base fact of a run outside CI,
+# CI_COMPARISON_KIND=none, and GITHUB_EVENT_NAME unset, which choose always sets; sets out, err
+# and status as choose does.
 choose_no_base() {
-  local event=()
-  if [ -n "${2:-}" ]; then event=("GITHUB_EVENT_NAME=$2"); fi
   set +e
-  out=$(cd "$1" && env -u GITHUB_EVENT_NAME CI_COMPARISON_KIND=none "${event[@]}" timeout 60 "$script" 2> "$work/err")
+  out=$(cd "$1" && env -u GITHUB_EVENT_NAME CI_COMPARISON_KIND=none timeout 60 "$script" 2> "$work/err")
   status=$?
   set -e
   err=$(cat "$work/err")
@@ -299,7 +297,7 @@ check "it fetches nothing: the merge's first parent is not in the checkout" "$(i
 echo "case: with no base an event in the environment chooses nothing and fetches nothing"
 dir=$(checkout pr-list)
 git -C "$dir" remote set-url origin "file://$work/gone.git"
-choose_no_base "$dir" pull_request
+CI_COMPARISON_KIND=none choose "$dir" pull_request
 check "it answers with its origin gone" "$(is "$status" 0)"
 check "it prints check, not check --exact" "$(is "$out" check)"
 check "the merge's first parent is still not in the checkout" "$(is "$(holds "$dir" "$registry")" false)"
@@ -307,11 +305,7 @@ check "the merge's first parent is still not in the checkout" "$(is "$(holds "$d
 echo "case: CI_COMPARISON_KIND of another value exits 2 and prints no check"
 dir=$(checkout main)
 for kind in commit '' NONE; do
-  set +e
-  out=$(cd "$dir" && CI_COMPARISON_KIND=$kind GITHUB_EVENT_NAME=merge_group timeout 60 "$script" 2> "$work/err")
-  status=$?
-  set -e
-  err=$(cat "$work/err")
+  CI_COMPARISON_KIND=$kind choose "$dir" merge_group
   check "CI_COMPARISON_KIND='$kind': it exits 2" "$(is "$status" 2)"
   check "CI_COMPARISON_KIND='$kind': it prints no check" "$(is "$out" '')"
   check "CI_COMPARISON_KIND='$kind': it names the value" \

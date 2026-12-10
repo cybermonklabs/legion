@@ -641,7 +641,7 @@ echo "case: no base in a pull request's merge checkout one commit deep reads no 
 into=$(checkout "$work/pull" "$merge" no-base-checkout)
 git -C "$into" remote set-url origin "file://$work/gone"
 printf '{"pull_request":{"number":1,"base":{"ref":"main"}}}\n' > "$into.json"
-run_no_base "$into" GITHUB_EVENT_NAME=pull_request GITHUB_EVENT_PATH="$into.json"
+CI_COMPARISON_KIND=none run_event "$into" pull_request
 check "exits 0 with origin gone" "$(is "$status" 0)"
 check "names no merge ref" "$(is "$(contains "$out" 'merge ref')" false)"
 check "the merge ref's first parent is still absent" \
@@ -656,10 +656,7 @@ check "the fact beside DAEMON_API_CONTRACT_BASE: says a run has its base or none
   "$(contains "$out" '::this run names the base DAEMON_API_CONTRACT_BASE (base) and the no-base fact CI_COMPARISON_KIND=none: a run has its base or none$')"
 check "the fact beside DAEMON_API_CONTRACT_BASE: does not pass" "$(is "$(contains "$out" 'check passes')" false)"
 for kind in commit '' NONE; do
-  set +e
-  out=$(CI_COMPARISON_KIND="$kind" DAEMON_API_CONTRACT_BASE=base "$root/.github/scripts/check-daemon-api-contract.sh" 2>&1)
-  status=$?
-  set -e
+  CI_COMPARISON_KIND="$kind" run_check "$root"
   check "CI_COMPARISON_KIND='$kind': exits 1" "$(is "$status" 1)"
   check "CI_COMPARISON_KIND='$kind': names the value it refuses" "$(contains "$out" "::CI_COMPARISON_KIND is '$kind': a run with no base passes none")"
   check "CI_COMPARISON_KIND='$kind': does not pass" "$(is "$(contains "$out" 'check passes')" false)"

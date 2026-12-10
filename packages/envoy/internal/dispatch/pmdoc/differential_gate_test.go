@@ -356,11 +356,19 @@ func TestDifferentialCompare(t *testing.T) {
 			t.Errorf("%d %s: document IDs %q; each document's readings are in %s", count, line.key, flaggedIDs[line.key], os.Getenv("PMDOC_DIFF_REPORT"))
 		}
 	}
-	reportCount("refused by the writer (head reads it as the engine, and refuses the rendering it would store)", "refused by the writer")
-	if noBase {
-		noBaseLine("newly refused (base stores, head does not, other than newly refused by the writer)")
-	} else {
-		reportCount("newly refused (base stores, head does not, other than newly refused by the writer)", "newly refused")
+	// base marks a report line that compares the head with the base.
+	for _, line := range []struct {
+		label, key string
+		base       bool
+	}{
+		{"refused by the writer (head reads it as the engine, and refuses the rendering it would store)", "refused by the writer", false},
+		{"newly refused (base stores, head does not, other than newly refused by the writer)", "newly refused", true},
+	} {
+		if noBase && line.base {
+			noBaseLine(line.label)
+			continue
+		}
+		reportCount(line.label, line.key)
 	}
 	keys := make([]string, 0, len(counts))
 	for key := range counts {
@@ -383,7 +391,7 @@ func TestDifferentialCompare(t *testing.T) {
 func TestDifferentialCompareWithNoBase(t *testing.T) {
 	for _, name := range []string{"PMDOC_DIFF_NO_BASE", "PMDOC_DIFF_BASE", "PMDOC_DIFF_BASE_ENGINE"} {
 		if _, set := os.LookupEnv(name); set {
-			t.Skipf("%s is set: this binary is the comparison's child", name)
+			t.Skipf("%s is set, and would reach every child this test starts: testwait.RunChild adds a child's variables to this process's environment", name)
 		}
 	}
 	dir := t.TempDir()
@@ -429,7 +437,8 @@ func TestDifferentialCompareWithNoBase(t *testing.T) {
 		return count
 	}
 
-	out, stderr, err := testwait.RunChild(t, os.Args[0], 0, "^TestDifferentialCompare$", append(files(1), "PMDOC_DIFF_NO_BASE=1")...)
+	clean := files(1)
+	out, stderr, err := testwait.RunChild(t, os.Args[0], 0, "^TestDifferentialCompare$", append(clean, "PMDOC_DIFF_NO_BASE=1")...)
 	if err != nil {
 		t.Fatalf("the comparison with no base of a clean head failed: %v\n%s%s", err, out, stderr)
 	}
@@ -469,7 +478,7 @@ func TestDifferentialCompareWithNoBase(t *testing.T) {
 		{"PMDOC_DIFF_NO_BASE=1", "PMDOC_DIFF_BASE=" + filepath.Join(dir, "1-head.jsonl")},
 		{"PMDOC_DIFF_NO_BASE=yes", "PMDOC_DIFF_BASE=" + filepath.Join(dir, "1-head.jsonl"), "PMDOC_DIFF_BASE_ENGINE=" + filepath.Join(dir, "1-head-engine.jsonl")},
 	} {
-		if out, stderr, err := testwait.RunChild(t, os.Args[0], 0, "^TestDifferentialCompare$", append(files(1), extra...)...); err == nil || lines(out, "GATE ") != 0 {
+		if out, stderr, err := testwait.RunChild(t, os.Args[0], 0, "^TestDifferentialCompare$", append(clean, extra...)...); err == nil || lines(out, "GATE ") != 0 {
 			t.Errorf("with %q the comparison exited %v and printed:\n%s%s", extra, err, out, stderr)
 		}
 	}

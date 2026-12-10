@@ -131,16 +131,16 @@ function commit(repo: Repository, message: string): void {
   ]);
 }
 
-/** The gate with `--base HEAD`, or, given `ci`, with those variables and the arguments given, none
- *  by default, so it reads its base from the event, or the no-base fact, as a CI run does. */
+/** The gate with `args` and, given `ci`, those variables. The arguments are `--base HEAD` by
+ *  default, or none given `ci`, so it reads its base from the event, or the no-base fact, as a CI
+ *  run does. */
 function gate(
   repo: Repository,
   ci?: Record<string, string>,
-  args: string[] = []
+  args: string[] = ci === undefined ? ["--base", "HEAD"] : []
 ): { code: number; out: string } {
-  const base = ci === undefined ? ["--base", "HEAD"] : args;
   const done = Bun.spawnSync({
-    cmd: [process.execPath, join("web", "scripts", "clone-gate.ts"), ...base],
+    cmd: [process.execPath, join("web", "scripts", "clone-gate.ts"), ...args],
     cwd: repo.dispatch,
     env: ci === undefined ? repo.env : { ...repo.env, ...ci },
     stdout: "pipe",
@@ -366,15 +366,7 @@ test("a file whose name spells U+FFFD in valid UTF-8 is scanned", () => {
 });
 
 test("a workflow_dispatch that names migration-base compares the push with that commit", () => {
-  if (GIT === null) throw new Error("this host has no git");
-  const repo = repository();
-  const root = resolve(repo.dispatch, "..", "..");
-  const before = run(root, repo.env, [GIT, "rev-parse", "HEAD"]).trim();
-  writeFileSync(
-    join(repo.dispatch, "web/scripts/jscpd-baseline.json"),
-    `${JSON.stringify({ version: 1, fingerprints: { ffffffffffffffff: 1 } }, null, 2)}\n`
-  );
-  commit(repo, "a push that grows the baseline");
+  const { repo, before } = grownBaseline();
   const events = scratch("events");
   const named = join(events, "named.json");
   writeFileSync(named, JSON.stringify({ inputs: { "migration-base": before } }));
@@ -448,7 +440,9 @@ test("the no-base fact compares no base and reads no event, and the scan, marks 
   const local = gate(repo, {});
   expect(local.out).toContain("a local run's base is `git merge-base HEAD origin/main`");
   expect(local.code).toBe(1);
-  expect(gate(repo, {}, ["--base", before]).out).toContain("fingerprint ffffffffffffffff is new");
+  expect(gate(repo, undefined, ["--base", before]).out).toContain(
+    "fingerprint ffffffffffffffff is new"
+  );
   const none = gate(repo, { CI_COMPARISON_KIND: "none" });
   expect(none.out).toContain(
     "clone baseline: this run has no base (CI_COMPARISON_KIND=none), so the ratchet compares no base's baseline; head holds"

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/fixtureenv"
 )
 
 // repository makes a git repository of files, each a path below its root and its text, commits
@@ -52,12 +54,11 @@ func storeFiles() map[string]string {
 // fact sets CI_COMPARISON_KIND to kind for the rest of t, or leaves it unset where set is false.
 func fact(t *testing.T, kind string, set bool) {
 	t.Helper()
-	t.Setenv("CI_COMPARISON_KIND", kind)
 	if !set {
-		if err := os.Unsetenv("CI_COMPARISON_KIND"); err != nil {
-			t.Fatal(err)
-		}
+		fixtureenv.Unset(t, "CI_COMPARISON_KIND")
+		return
 	}
+	t.Setenv("CI_COMPARISON_KIND", kind)
 }
 
 // TestTheCommandTakesABaseOrTheNoBaseFact: the command takes --base <commit>, or the no-base fact

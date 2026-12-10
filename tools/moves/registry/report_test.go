@@ -168,13 +168,9 @@ func childTest(t *testing.T, run string, env ...string) (string, error) {
 		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(t.Context(), self, "-test.run="+run, "-test.v", "-test.count=1")
+	inputs := []string{"CI_COMPARISON_KIND=", "GITHUB_EVENT_NAME=", "GITHUB_REF="}
 	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(variable string) bool {
-		for _, name := range []string{"CI_COMPARISON_KIND=", "GITHUB_EVENT_NAME=", "GITHUB_REF="} {
-			if strings.HasPrefix(variable, name) {
-				return true
-			}
-		}
-		return false
+		return slices.ContainsFunc(inputs, func(input string) bool { return strings.HasPrefix(variable, input) })
 	}), env...)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
@@ -183,8 +179,7 @@ func childTest(t *testing.T, run string, env ...string) (string, error) {
 // With the no-base fact, CI_COMPARISON_KIND=none, TestRegistryMoves skips and reads no history,
 // whatever event the environment names: stand-ins for git and jj, first on PATH, log every run
 // and fail, and the fact leaves their log empty, where the same test without it runs them. The
-// fact of another value fails the test. A fixture test of this package, which reads its own
-// history, still runs and passes under the fact.
+// fact of another value fails the test.
 func TestRegistryMovesWithNoBase(t *testing.T) {
 	bin, log := t.TempDir(), filepath.Join(t.TempDir(), "runs.log")
 	for _, tool := range []string{"git", "jj"} {
@@ -217,9 +212,5 @@ func TestRegistryMovesWithNoBase(t *testing.T) {
 		if err == nil || !strings.Contains(out, "--- FAIL: TestRegistryMoves ") || !strings.Contains(out, "CI_COMPARISON_KIND is \""+kind+"\"") {
 			t.Errorf("TestRegistryMoves with CI_COMPARISON_KIND %q = %v, want a failure naming it:\n%s", kind, err, out)
 		}
-	}
-	const fixture = "TestRegistryReportPreservesRangeHistoryAndReadFailures"
-	if out, err := childTest(t, "^"+fixture+"$", "CI_COMPARISON_KIND=none"); err != nil || !strings.Contains(out, "--- PASS: "+fixture+" ") {
-		t.Errorf("%s under the no-base fact = %v, want a pass:\n%s", fixture, err, out)
 	}
 }

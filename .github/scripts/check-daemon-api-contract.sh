@@ -262,7 +262,7 @@ if comparison == "none":
     base = None
     base_is = "no base (CI_COMPARISON_KIND=none)"
     print(
-        "the daemon API contract check has no base (CI_COMPARISON_KIND=none): rules 1, 2, 5 and 6 "
+        f"the daemon API contract check has {base_is}: rules 1, 2, 5 and 6 "
         "compare a change with its base, so they compare nothing; rules 3 and 4 read HEAD"
     )
 elif override:
@@ -699,7 +699,7 @@ for name in FROZEN:
 if refusals:
     for path, message in refusals:
         print(f"::error file={path}::{one_line(message)}", file=sys.stderr)
-    compared = "with no base (CI_COMPARISON_KIND=none)" if base is None else f"compared with the base, {base_is}"
+    compared = f"with {base_is}" if base is None else f"compared with the base, {base_is}"
     print(
         f"the daemon API contract check refuses this change ({len(refusals)} refusal(s)), {compared}",
         file=sys.stderr,
@@ -707,7 +707,7 @@ if refusals:
     raise SystemExit(1)
 if base is None:
     print(
-        f"the daemon API contract check passes at HEAD with no base (CI_COMPARISON_KIND=none): "
+        f"the daemon API contract check passes at HEAD with {base_is}: "
         f"L = {last}, {len(entries)} entries with their fixtures and no committed number; it "
         f"compared no change with a base"
     )
