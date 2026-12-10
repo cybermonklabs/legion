@@ -12,13 +12,14 @@
 // readers; the cost tests of #3178 that drove them are gone from main (no Verification of an open
 // child names them), and the helpers stay for the INFRA-1098 tree's branches.
 //
-// The census needs a base that lacks at least one migration of the build under test, since
-// graphcensus.storeAbsence reads the store only over a database that a newer build migrates. A
-// branch that adds a migration uses its fork point with main. A branch that adds none uses the
-// first parent of the newest commit that adds a migration on its fork point's first-parent
-// history; this command names that commit:
+// The census needs a base that lacks at least one migration of the build under test:
+// requireTheSizingRunsBeforeTheMigration requires the census to say the store is absent over the
+// database the base leaves, and graphcensus.storeAbsence says so only where a migration this
+// build embeds is not applied. A branch that adds a migration uses its fork point with main. A
+// branch that adds none uses the first parent of the newest commit that adds a migration on its
+// fork point's first-parent history; this command names that commit, from any directory:
 //
-//	git log --first-parent --diff-filter=A -1 <fork point> -- packages/envoy/internal/dispatch/store/migrations/
+//	git log --first-parent --diff-filter=A -1 <fork point> -- ':/packages/envoy/internal/dispatch/store/migrations/*.up.sql'
 //
 // They carry a build tag of their own and no CI job runs it: each is run on the pod, one at a
 // time and by name, as
@@ -1613,9 +1614,8 @@ func decodeRead(t *testing.T, body []byte) any {
 
 // withoutTheMomentOfTheRead drops `as_of` wherever an answer carries it. It is the clock of the
 // read and no answer about the data: two reads of one database a millisecond apart carry
-// different ones, and nothing of this child moves it. Every other field is compared, but each of
-// the four that withoutTheAddedFields removes from this build's answer where the older build's
-// answer does not hold it.
+// different ones, and nothing of this child moves it. Every other field is compared, but those
+// withoutTheAddedFields removes.
 func withoutTheMomentOfTheRead(answer any) any {
 	switch held := answer.(type) {
 	case map[string]any:
@@ -1651,7 +1651,7 @@ func mustEncode(t *testing.T, answer any) string {
 // It removes each only where was, the older build's decoded answer to the same read, does not
 // hold it on the same object: the node of the same kind and id in its links or linked_from, or
 // the member whose artifact has the same id. One that was holds there stays in answer, so the
-// comparison reads it field for field, and no field a build serves is dropped. It logs how many
+// comparison reads it field for field, and no field both builds serve is dropped. It logs how many
 // of each it removed and how many it left. Each it removes must be present and hold the value
 // this build's rule gives: one absent or holding another, a list or an item of another shape, and
 // a member whose document node the answer does not hold each fail the run, naming the place and
