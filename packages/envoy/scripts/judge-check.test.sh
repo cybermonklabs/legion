@@ -73,7 +73,7 @@
 #       where the update revoked the enrollment it names, and fails where it revoked none and where
 #       psql failed;
 #   (v) b1_row_diff (lib/judge-check-keys.sh), b1's comparison of a table's rows before and after
-#       migration 0059, prints nothing for equal reads, names a column whose value differs and one
+#       migration 0060, prints nothing for equal reads, names a column whose value differs and one
 #       a row lacks, says the lengths of reads of different lengths, and fails for a read that is
 #       no JSON array.
 # The libs are sourced into this shell, each other function is read out of the script that

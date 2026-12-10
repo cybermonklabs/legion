@@ -18,7 +18,7 @@ import (
 
 func TestJudgeKeyRowsAreMigratedAndBackfilled(t *testing.T) {
 	ctx := context.Background()
-	tx, apply := migrationSchema(t, "judge_key_upgrade", 59)
+	tx, apply := migrationSchema(t, "judge_key_upgrade", 60)
 	var now time.Time
 	if err := tx.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
 		t.Fatal(err)
@@ -226,7 +226,7 @@ func TestJudgeKeyRowsAreMigratedAndBackfilled(t *testing.T) {
 		return raw
 	}
 	before := snapshot()
-	apply("0059_judge_key_records.up.sql")
+	apply("0060_judge_key_records.up.sql")
 	if after := snapshot(); after != before {
 		t.Fatal("migration changed existing authority or history")
 	}

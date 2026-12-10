@@ -53,14 +53,12 @@ type client struct {
 // terminalRenewal is the closed set of renewal refusals `agent-secrets renew` stops on, exiting
 // exitRenewRefused (76) so the worker shim does not restart it; every other refusal keeps the retry
 // backoff. Each member is an answer no retry can change: POD_TOKEN_REQUIRED is a pod enrollment's
-// renewal that carried no token, and
-// ENROLLMENT_NOT_LIVE an enrollment that has ended, lapsed or never existed. A broker that predates
-// ENROLLMENT_NOT_LIVE answers an ended enrollment PROOF_INVALID with a message saying "not live"
-// (its renew handler's "enrollment is not live" and its proof check's "proof invalid: not live"),
-// which no recoverable proof failure says. POD_IDENTITY_MISMATCH is not a member: an older broker
-// answers it for a token it could not verify while its issuer or key set was unreachable (a current
-// one answers 503 ISSUER_UNAVAILABLE, whose Retry-After renew waits out), and a real mismatch ends
-// with the lease, after which the next renewal is ENROLLMENT_NOT_LIVE.
+// renewal that carried no token, and ENROLLMENT_NOT_LIVE an enrollment that has ended, lapsed or
+// never existed. A broker that predates ENROLLMENT_NOT_LIVE answers an ended enrollment
+// PROOF_INVALID with a message saying "not live" (its renew handler's "enrollment is not live" and
+// its proof check's "proof invalid: not live"), which no recoverable proof failure says.
+// POD_IDENTITY_MISMATCH is not a member: a real mismatch ends with the lease, after which the next
+// renewal is ENROLLMENT_NOT_LIVE.
 var terminalRenewal = struct {
 	Codes                     []string
 	LegacyCode, LegacyMessage string
@@ -135,10 +133,10 @@ func (c *client) route(path string) string { return c.baseURL.Raw() + path }
 // RetryAfter is the wait a 503's Retry-After names (serverwait.Read), read as at most
 // maxRetryAfter, and zero for every other answer and for a 503 that names none. The broker answers
 // 503 ISSUER_UNAVAILABLE, refusing nothing, when it could not check the token a call carries
-// because the key set of the token's issuer could not be read, and asks for the spacing of its
-// reads of that set: enroll --pod waits it out (podOutages), and renew waits at least it before its
-// next renewal (renewLoop). It is a span this client reads and prints itself, which no credential
-// the address carries can fill, so it is read whatever the address.
+// because the discovery document or the key set of the token's issuer could not be read, and asks
+// for the spacing of its reads of that set: enroll --pod waits it out (podOutages), and renew
+// waits at least it before its next renewal (renewLoop). It is a span this client reads and prints
+// itself, which no credential the address carries can fill, so it is read whatever the address.
 type apiError struct {
 	Status     int
 	Code       string
@@ -158,8 +156,8 @@ type apiError struct {
 const maxRetryAfter = time.Minute
 
 // issuerUnavailable is the code the broker answers 503 with when it could not check the token a
-// call carries because the key set of the token's issuer could not be read
-// (internal/cipher/api, refuseIssuerUnavailable).
+// call carries because the discovery document or the key set of the token's issuer could not be
+// read (internal/cipher/api, refuseIssuerUnavailable).
 const issuerUnavailable = "ISSUER_UNAVAILABLE"
 
 // Error is the broker's message and code, and the answer id to quote when it named one; where

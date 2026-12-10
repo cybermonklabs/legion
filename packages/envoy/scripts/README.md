@@ -1127,7 +1127,7 @@ Runs one end-to-end model-judge or judge-tier verification check on the local ai
 (`dev-airlock.sh`) and prints a result block plus one `PASS:` or `FAIL:` line per property and
 negative control. Selectors: `a1`–`a6` (tier validation, Azure shapes and classified source audit,
 profile narrowing and source preservation, routing and live holds, deterministic vetoes across
-create/result/use, lifetimes, CLI and settings), `b1`–`b5` (migration `0059` backfill, framework
+create/result/use, lifetimes, CLI and settings), `b1`–`b5` (migration `0060` backfill, framework
 calls and reserved purposes, failure/handover/two-owner pending lists, commit-barrier and
 terminal-state races, the sweep's retry of a failed final grant check, audit persistence and
 owner-scoped revoke), plus the existing `k10`, `k10b`,
@@ -1990,6 +1990,14 @@ p95 and max over 20 runs for the text of the issue `DISPATCH_RECALL_LATENCY_ISSU
 cd packages/envoy && DISPATCH_TEST_DATABASE_URL=<test database> DISPATCH_RECALL_CORPUS="$TMPDIR/recall.jsonl" \
   go test ./internal/dispatch/api -run 'TestRelatedRecallOnDuplicates|TestRelatedCheckLatencyOnRecallCorpus' -v -count=1 -timeout 60m
 ```
+
+Both exports, this one and `near-copy-replay.sh`, read each spec version through
+`lib/dispatch-export.sh`. Its `get` refuses a 2xx that is an attachment (`Content-Disposition:
+attachment`, in any letter case and with any parameters), a stored file's bytes: the export then
+stops, naming the read, and writes no file. So does a version answer with no `markdown` string; a
+version whose markdown is `""` is exported as `""`. `dispatch-export.test.sh` holds both rules to a
+fake Dispatch, with the real curl, in about a second, and `envoy-go-checks` runs it in the merge
+queue: `cd packages/envoy && bash scripts/dispatch-export.test.sh`.
 
 ## Measuring Dispatch's statements and its write routes on the seeded database
 

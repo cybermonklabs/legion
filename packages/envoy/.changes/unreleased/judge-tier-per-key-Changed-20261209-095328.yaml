@@ -6,7 +6,7 @@ body: |-
   space and format characters alone are blank) and an explicit `max-grant` from `1s` to `15m`. The
   policy load refuses a judge-tier `azure-login`, `admin`, `anthropic-federation` or service-owned
   key. The model judge decides each key of a request in a call of its own, reads a reply that names
-  a member twice as no verdict, and stores each key's result (migration `0059_judge_key_records`).
+  a member twice as no verdict, and stores each key's result (migration `0060_judge_key_records`).
   It hands only the undecided keys to their people, and it leaves to a person each key whose stated
   use is to approve a seed run or a pull request that changes `root/`. A request whose keys are all
   granted but whose final grant check failed for a cause that can pass later stays pending, and the

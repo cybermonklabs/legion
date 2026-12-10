@@ -5,7 +5,7 @@
 # Sourced by packages/envoy/scripts/judge-check.sh after lib/judge-check-controls.sh.
 
 ###############################################################################################
-# b1: migration 0059 on a populated pre-change database, backfill & authority preservation
+# b1: migration 0060 on a populated pre-change database, backfill & authority preservation
 ###############################################################################################
 
 # B1_TABLES are the five tables b1's fixture writes (forge_premigration_fixture), and B1_ROWS holds
@@ -16,7 +16,7 @@ declare -A B1_ROWS=()
 # b1_rows reads, whole, the rows <where> selects of one table of a database, in <order>: a JSON
 # array of one object a row, each column's value as text (null for a null). Where <columns>, a
 # comma-separated list, is given, each row keeps those columns alone, so that a read after
-# migration 0059 holds exactly the columns each row had before it.
+# migration 0060 holds exactly the columns each row had before it.
 b1_rows() { # <db url> <table> <where> <order> [columns]
 	pg_url_run "$1" psql -Atq -v ON_ERROR_STOP=1 -c "select coalesce(jsonb_agg(r.cols order by $4), '[]'::jsonb)::text
 		from $2 t cross join lateral (select jsonb_object_agg(c.key, c.value) as cols from jsonb_each_text(to_jsonb(t)) c
@@ -59,11 +59,11 @@ b1_row_diff() { # <read> <other read>
 }
 
 check_b1() {
-	expect "applying migration 0059 to a populated pre-change database preserves the granted ordinary request's authority and backfills every applicable per-key field on the pending judge request while leaving automatic companions null"
-	expect "every fixture row of requests, credential_requests, credential_request_events, grants and request_secrets - the ordinary request's and both judged requests' - reads back after 0059 with every column it had before, one PASS or FAIL line a table, and each request's decision_mode is legacy with no aggregate record"
+	expect "applying migration 0060 to a populated pre-change database preserves the granted ordinary request's authority and backfills every applicable per-key field on the pending judge request while leaving automatic companions null"
+	expect "every fixture row of requests, credential_requests, credential_request_events, grants and request_secrets - the ordinary request's and both judged requests' - reads back after 0060 with every column it had before, one PASS or FAIL line a table, and each request's decision_mode is legacy with no aggregate record"
 	expect "TestJudgeKeyRowsAreMigratedAndBackfilled and TestJudgeKeyDecisionsSurvivePartialHandover pass without skips"
 	expect "negative controls that alter a granted request's authority or drop decision_record_id fail TestJudgeKeyRowsAreMigratedAndBackfilled and the populated-schema readback"
-	expect "a copy of 0059 that also rewrites the judged grant's decider, applied to a copy of the populated database, fails the requests readback on decided_by alone"
+	expect "a copy of 0060 that also rewrites the judged grant's decider, applied to a copy of the populated database, fails the requests readback on decided_by alone"
 
 	start_stack
 	stack_facts
@@ -82,9 +82,9 @@ check_b1() {
 		admin_psql_server -c "drop database if exists ${b1_db}_ctrl;" >/dev/null 2>&1 || true
 	}
 
-	# Apply pre-change schema (0001..0058).
+	# Apply pre-change schema (0001..0059).
 	local mig_ok=0
-	apply_migrations_up_to "$b1_url" "$mdir" 58 || mig_ok=1
+	apply_migrations_up_to "$b1_url" "$mdir" 59 || mig_ok=1
 
 	# Populate a granted ordinary human request, a granted judged request, and a pending judge request (with an automatic companion).
 	local enr_id ord_req ord_rec ord_grant jg_req jg_rec jp_req jp_rec
@@ -114,8 +114,8 @@ check_b1() {
 	b1_read_fixture "$b1_url" before "$b1_reqs" "$b1_recs" || rows_ok=1
 	admin_psql_server -c "create database ${b1_db}_ctrl template ${b1_db};" >/dev/null || ctrl_ok=1
 
-	# Apply 0059_judge_key_records.up.sql.
-	pg_url_run "$b1_url" psql -q -v ON_ERROR_STOP=1 -f "$mdir/0059_judge_key_records.up.sql" || mig_ok=1
+	# Apply 0060_judge_key_records.up.sql.
+	pg_url_run "$b1_url" psql -q -v ON_ERROR_STOP=1 -f "$mdir/0060_judge_key_records.up.sql" || mig_ok=1
 
 	local after_ord after_ord_key ord_key_fields ord_mode jg_row jp_app_row jp_auto_row
 	after_ord="$(pg_url_run "$b1_url" psql -Atq -c "select r.state||'|'||r.decided_by||'|'||cr.body||'|'||g.approver from requests r join credential_requests cr on cr.id=r.record_id join grants g on g.request_id=r.id where r.id='$ord_req'")"
@@ -135,14 +135,14 @@ check_b1() {
 		[ "$jp_app_row" = "approver@example.test|600|judge|pending|unknown" ] &&
 		[ "$jp_auto_row" = "||||" ] || mig_ok=1
 	observe "b1 migrated rows: ordinary_mode='$ord_mode' judged_granted='$jg_row' pending_judged='$jp_app_row' auto_companion='$jp_auto_row'"
-	assert "$mig_ok" "migration 0059 preserves ordinary granted authority and backfills pending/granted judge rows with null automatic companions" \
+	assert "$mig_ok" "migration 0060 preserves ordinary granted authority and backfills pending/granted judge rows with null automatic companions" \
 		"ord_mode='$ord_mode' jp_app='$jp_app_row' jp_auto='$jp_auto_row'"
 	observe "b1 ORDINARY_KEY row: before='$before_ord_key' after='$after_ord_key' per-key fields set=${ord_key_fields:-unread}"
 	assert "$([ "$mig_ok" = 0 ] && [ "$before_ord_key" = "ORDINARY_KEY|approval|memory:ordinary-key" ] && [ "$after_ord_key" = "$before_ord_key" ] && [ "$ord_key_fields" = 0 ] && echo 0 || echo 1)" \
-		"the ordinary person request's ORDINARY_KEY row reads back after migration 0059 with its name, decision and source and no per-key field" \
+		"the ordinary person request's ORDINARY_KEY row reads back after migration 0060 with its name, decision and source and no per-key field" \
 		"before='$before_ord_key' after='$after_ord_key' per-key fields set=${ord_key_fields:-unread}"
-	# Each table's fixture rows read back whole after 0059, every column each row had before it,
-	# beside the requests' decision_mode, which 0059 adds: legacy, with no aggregate record, for
+	# Each table's fixture rows read back whole after 0060, every column each row had before it,
+	# beside the requests' decision_mode, which 0060 adds: legacy, with no aggregate record, for
 	# the ordinary request and both judged ones.
 	local table want held diff
 	for table in "${B1_TABLES[@]}"; do
@@ -154,27 +154,27 @@ check_b1() {
 		esac
 		held="$(jq 'length' <<<"${B1_ROWS[before:$table]:-}" 2>/dev/null)"
 		diff="$(b1_row_diff "${B1_ROWS[before:$table]:-}" "${B1_ROWS[after:$table]:-}")" || diff="unread"
-		observe "b1 $table: ${held:-unread} fixture rows; before 0059 $(shape "${B1_ROWS[before:$table]:-}"), after $(shape "${B1_ROWS[after:$table]:-}"); differ in ${diff:-nothing}"
+		observe "b1 $table: ${held:-unread} fixture rows; before 0060 $(shape "${B1_ROWS[before:$table]:-}"), after $(shape "${B1_ROWS[after:$table]:-}"); differ in ${diff:-nothing}"
 		if [ "$table" = requests ]; then
 			assert "$([ "$rows_ok" = 0 ] && [ "$held" = "$want" ] && [ -z "$diff" ] && [ "$modes" = "legacy|,legacy|,legacy|" ] && echo 0 || echo 1)" \
-				"the ordinary, judged and pending judge requests' requests rows read back whole after migration 0059, each with decision_mode legacy and no aggregate record" \
+				"the ordinary, judged and pending judge requests' requests rows read back whole after migration 0060, each with decision_mode legacy and no aggregate record" \
 				"rows=${held:-unread} differ=${diff:-nothing} modes=$modes"
 		else
 			assert "$([ "$rows_ok" = 0 ] && [ "$held" = "$want" ] && [ -z "$diff" ] && echo 0 || echo 1)" \
-				"b1's $want $table fixture rows read back whole after migration 0059, every column each had before it" \
+				"b1's $want $table fixture rows read back whole after migration 0060, every column each had before it" \
 				"rows=${held:-unread} differ=${diff:-nothing}"
 		fi
 	done
 
-	# Negative control of the readback: a disposable copy of 0059 that also rewrites the judged
+	# Negative control of the readback: a disposable copy of 0060 that also rewrites the judged
 	# grant's decider, applied to the copy of the populated database made before the migration,
 	# reads back with its requests rows differing in decided_by alone and every other table as it
 	# was.
-	local ctrl_url ctrl_mig="$WORK_DIR/b1-ctrl-0059.up.sql" ctrl_req_diff ctrl_other=""
+	local ctrl_url ctrl_mig="$WORK_DIR/b1-ctrl-0060.up.sql" ctrl_req_diff ctrl_other=""
 	ctrl_url="$(db_url_for "${b1_db}_ctrl")" || ctrl_ok=1
-	cp "$mdir/0059_judge_key_records.up.sql" "$ctrl_mig" || ctrl_ok=1
+	cp "$mdir/0060_judge_key_records.up.sql" "$ctrl_mig" || ctrl_ok=1
 	mutate_file "$ctrl_mig" \
-		'$n = s/(from projected p where s\.request_id = p\.id and s\.name = p\.name;)/$1\nupdate requests set decided_by = \x27judge:changed-by-0059\x27 where state = \x27granted\x27 and decided_by like \x27judge:%\x27;/g; die "b1 readback seam != 1\n" unless $n == 1;' \
+		'$n = s/(from projected p where s\.request_id = p\.id and s\.name = p\.name;)/$1\nupdate requests set decided_by = \x27judge:changed-by-0060\x27 where state = \x27granted\x27 and decided_by like \x27judge:%\x27;/g; die "b1 readback seam != 1\n" unless $n == 1;' \
 		2>"$WORK_DIR/b1-ctrl-mutate.err" || ctrl_ok=1
 	if [ "$ctrl_ok" = 0 ]; then
 		pg_url_run "$ctrl_url" psql -q -v ON_ERROR_STOP=1 -f "$ctrl_mig" >/dev/null || ctrl_ok=1
@@ -185,7 +185,7 @@ check_b1() {
 		diff="$(b1_row_diff "${B1_ROWS[before:$table]:-}" "${B1_ROWS[ctrl:$table]:-}")" || diff="unread"
 		[ -z "$diff" ] || ctrl_other="${ctrl_other:+$ctrl_other; }$table: $diff"
 	done
-	control "b1-readback (a copy of 0059 that rewrites the judged grant's decided_by, on a copy of the populated database): made=$([ "$ctrl_ok" = 0 ] && echo yes || echo "no $(tr '\n' ' ' <"$WORK_DIR/b1-ctrl-mutate.err" 2>/dev/null)"); requests differ in ${ctrl_req_diff:-nothing}; other tables differ in ${ctrl_other:-nothing}"
+	control "b1-readback (a copy of 0060 that rewrites the judged grant's decided_by, on a copy of the populated database): made=$([ "$ctrl_ok" = 0 ] && echo yes || echo "no $(tr '\n' ' ' <"$WORK_DIR/b1-ctrl-mutate.err" 2>/dev/null)"); requests differ in ${ctrl_req_diff:-nothing}; other tables differ in ${ctrl_other:-nothing}"
 	assert "$([ "$ctrl_ok" = 0 ] && [ "$ctrl_req_diff" = decided_by ] && [ -z "$ctrl_other" ] && echo 0 || echo 1)" \
 		"negative control (b1): a migration that rewrites the judged grant's decider fails the requests readback, on decided_by alone, and leaves every other table's readback whole" \
 		"requests differ in ${ctrl_req_diff:-nothing}; other tables ${ctrl_other:-nothing}"
@@ -202,13 +202,13 @@ check_b1() {
 
 	# --- Negative controls ---
 	# 1. Backfill alters a granted request's authority -> TestJudgeKeyRowsAreMigratedAndBackfilled fails.
-	run_control_test_and_assert b1-alter-granted internal/cipher/store/migrations/0059_judge_key_records.up.sql \
+	run_control_test_and_assert b1-alter-granted internal/cipher/store/migrations/0060_judge_key_records.up.sql \
 		'$n = s/from projected p where s\.request_id = p\.id and s\.name = p\.name;/from projected p where s.request_id = p.id and s.name = p.name;\nupdate requests set decided_by = \x27mutated@example.test\x27 where state = \x27granted\x27;/g; die "b1 alter seam != 1\n" unless $n == 1;' \
 		internal/cipher/store '^TestJudgeKeyRowsAreMigratedAndBackfilled$' 'migration changed existing authority or history' \
 		"negative control (b1): altering a granted request's authority in backfill fails TestJudgeKeyRowsAreMigratedAndBackfilled"
 
 	# 2. Drop the frozen authority reference (decision_record_id) from backfilled rows -> TestJudgeKeyRowsAreMigratedAndBackfilled fails.
-	run_control_test_and_assert b1-drop-frozen-ref internal/cipher/store/migrations/0059_judge_key_records.up.sql \
+	run_control_test_and_assert b1-drop-frozen-ref internal/cipher/store/migrations/0060_judge_key_records.up.sql \
 		'$n = s/  decision_record_id = p\.terminal_record,/  decision_record_id = null,/g; die "b1 frozen-ref seam != 1\n" unless $n == 1;' \
 		internal/cipher/store '^TestJudgeKeyRowsAreMigratedAndBackfilled$' 'violates check constraint \\?"request_secrets_key_terminal\\?"|completed handover lost origin|granted judged authority = ' \
 		"negative control (b1): dropping the frozen authority reference in backfill fails TestJudgeKeyRowsAreMigratedAndBackfilled"
@@ -361,7 +361,7 @@ check_b2() {
 	# --- Negative controls ---
 	# 1. Reserved-purpose control: a copy without both guards of a reserved purpose - the runtime
 	#    branch in requests/keyed_runtime.go that takes only an ordinary purpose's verdict, and the
-	#    purpose clause of request_secrets_judge_grant in 0059_judge_key_records.up.sql - and the
+	#    purpose clause of request_secrets_judge_grant in 0060_judge_key_records.up.sql - and the
 	#    stack's database without that clause, for the control broker, grants both reserved
 	#    requests. The control line names both removed guards.
 	use_control_tree b2-reserved
@@ -369,20 +369,20 @@ check_b2() {
 	copy_envoy_tree "$b2_ctrl"
 	mutate_file "$b2_ctrl/internal/cipher/requests/keyed_runtime.go" \
 		'$n = s/if r\.Error == "" && purpose == "ordinary" && \(r\.Verdict == "grant" \|\| r\.Verdict == "deny"\) \{/if r.Error == "" && purpose != "" && (r.Verdict == "grant" || r.Verdict == "deny") {/g; die "normalKeyResult purpose seam != 1\n" unless $n == 1;' &&
-		mutate_file "$b2_ctrl/internal/cipher/store/migrations/0059_judge_key_records.up.sql" \
-			'$n = s/or coalesce\(judge_verdict = \x27grant\x27 and \(\(model_attempt = \x27unknown\x27 and judge_purpose is null\) or judge_purpose = \x27ordinary\x27\), false\)\)/or coalesce(judge_verdict = \x27grant\x27, false))/g; die "0059 request_secrets_judge_grant seam != 1\n" unless $n == 1;' || b2_ctrl_ok=1
+		mutate_file "$b2_ctrl/internal/cipher/store/migrations/0060_judge_key_records.up.sql" \
+			'$n = s/or coalesce\(judge_verdict = \x27grant\x27 and \(\(model_attempt = \x27unknown\x27 and judge_purpose is null\) or judge_purpose = \x27ordinary\x27\), false\)\)/or coalesce(judge_verdict = \x27grant\x27, false))/g; die "0060 request_secrets_judge_grant seam != 1\n" unless $n == 1;' || b2_ctrl_ok=1
 
 	local b2_res_sentence="negative control (b2): removing runtime purpose branch and request_secrets_judge_grant purpose clause grants both seed-approval and root-pr-approval and fails TestReservedPurposesHandOverRegardlessOfVerdict"
 	local judge_grant_check=""
 	if [ "$b2_ctrl_ok" = 0 ]; then
 		local b2_res_rc=0
 		run_named_go_test "$b2_ctrl" internal/cipher/requests '^TestReservedPurposesHandOverRegardlessOfVerdict$' "$WORK_DIR/ctrl-b2-reserved-test.log" || b2_res_rc=$?
-		# Restore unmodified 0059_judge_key_records.up.sql before building the control broker for STACK_DB_URL
-		# (which already recorded the unmodified 0059 sha256 in schema_migrations), and alter the live
+		# Restore unmodified 0060_judge_key_records.up.sql before building the control broker for STACK_DB_URL
+		# (which already recorded the unmodified 0060 sha256 in schema_migrations), and alter the live
 		# request_secrets_judge_grant constraint directly on STACK_DB_URL for this control run, once
 		# its definition is read so that it can be put back whatever the control did.
-		cp "$ENVOY_DIR/internal/cipher/store/migrations/0059_judge_key_records.up.sql" \
-			"$b2_ctrl/internal/cipher/store/migrations/0059_judge_key_records.up.sql"
+		cp "$ENVOY_DIR/internal/cipher/store/migrations/0060_judge_key_records.up.sql" \
+			"$b2_ctrl/internal/cipher/store/migrations/0060_judge_key_records.up.sql"
 		judge_grant_check="$(psql_stack -c "select pg_get_constraintdef(oid) from pg_constraint where conrelid='request_secrets'::regclass and conname='request_secrets_judge_grant'")"
 	fi
 	if [ "$b2_ctrl_ok" != 0 ]; then

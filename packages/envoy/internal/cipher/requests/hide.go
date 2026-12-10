@@ -106,8 +106,8 @@ type rowFactsRead struct {
 
 func (r *rowFactsRead) dest() []any {
 	f := &r.facts
-	return []any{&f.kind, &f.approver, &f.holder.ID, &f.reason, &f.names, &r.asked.Kind, &r.asked.Operator, &r.asked.Subject, &r.asked.Projects,
-		&f.holder.Kind, &f.holder.Operator, &f.holder.Subject, &f.holder.Projects, &f.holder.Service, &f.requestID, &f.recordID, &f.mode}
+	return slices.Concat([]any{&f.kind, &f.approver, &f.holder.ID, &f.reason, &f.names},
+		r.asked.credentialDest(), f.holder.credentialDest(), []any{&f.holder.Service, &f.requestID, &f.recordID, &f.mode})
 }
 
 func (r *rowFactsRead) done(m *Machine) rowFacts {
@@ -363,8 +363,8 @@ const sessionRuleReserve = 3 * time.Second
 // request's deadline (projectaccess.ReadContext).
 func (m *Machine) hideFromSession(ctx context.Context, enrollmentID string, facts rowFacts) error {
 	var caller enrollmentRow
-	if err := m.Store.Pool.QueryRow(ctx, `select kind, operator, subject, coalesce(projects, '{}') from enrollments where id=$1`, enrollmentID).
-		Scan(&caller.Kind, &caller.Operator, &caller.Subject, &caller.Projects); err != nil {
+	if err := m.Store.Pool.QueryRow(ctx, `select kind, operator, subject, issuer, coalesce(projects, '{}') from enrollments where id=$1`, enrollmentID).
+		Scan(caller.credentialDest()...); err != nil {
 		return err
 	}
 	person, named := m.credentialProjects(caller)
