@@ -655,13 +655,13 @@ var sessionTitleCensus = map[string]titleCensusReview{
 		reads:   "the inserted event's title, which events_session_title upserts",
 		answers: []titleCensusAnswer{{answer: "none", reason: titleWhyTrigger + " (internal/dispatch/store/migrations/20261206010101_priority_members_fields_trigger.up.sql)"}},
 	},
-	"internal/dispatch/store/migrations/20261206010200_row_security_priority_field_writers.up.sql migration sql session_titles#1": {
+	"internal/dispatch/store/migrations/20261206095646_row_security_priority_field_writers.up.sql migration sql session_titles#1": {
 		reads:   "events_session_title's upsert",
-		answers: []titleCensusAnswer{{answer: "none", reason: titleWhyTrigger + " (internal/dispatch/store/migrations/20261206010200_row_security_priority_field_writers.up.sql)"}},
+		answers: []titleCensusAnswer{{answer: "none", reason: titleWhyTrigger + " (internal/dispatch/store/migrations/20261206095646_row_security_priority_field_writers.up.sql)"}},
 	},
-	"internal/dispatch/store/migrations/20261206010200_row_security_priority_field_writers.up.sql migration sql events origin session_title#1": {
+	"internal/dispatch/store/migrations/20261206095646_row_security_priority_field_writers.up.sql migration sql events origin session_title#1": {
 		reads:   "the inserted event's title, which events_session_title upserts",
-		answers: []titleCensusAnswer{{answer: "none", reason: titleWhyTrigger + " (internal/dispatch/store/migrations/20261206010200_row_security_priority_field_writers.up.sql)"}},
+		answers: []titleCensusAnswer{{answer: "none", reason: titleWhyTrigger + " (internal/dispatch/store/migrations/20261206095646_row_security_priority_field_writers.up.sql)"}},
 	},
 }
 

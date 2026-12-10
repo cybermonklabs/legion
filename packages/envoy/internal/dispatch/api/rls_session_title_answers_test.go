@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // sightTitlePR is one pull request of a timeline answer, as the timeline rows read it.
@@ -242,7 +243,7 @@ func TestAnAgentThreadWithASessionItsReaderDoesNotSeeIsNoneOfHis(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	w := newActorSightWorldWith(t, rlsServerConfig{envoyURL: listener.URL})
 	// A thread on no issue is held to each session party's content rule (access.PartyClause): the
 	// listener lists no projects for T, so the people tied to T bound it. alice's credential proved

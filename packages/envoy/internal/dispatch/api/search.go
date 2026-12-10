@@ -1098,9 +1098,10 @@ var searchWindowLimit = "limit " + strconv.Itoa(searchWindowCandidates)
 //     not move at ef_search 40, 400 or 1,000, with iterative_scan relaxed_order or off, at
 //     work_mem 256MB or hnsw.scan_mem_multiplier 16 - so neither the LIMIT nor
 //     hnsw.max_scan_tuples (20,000) was what ended the walk. Near-duplicate vectors can exhaust
-//     the graph before its limit (INFRA-988). The issue, ask and message arms replace a short
-//     per-kind walk with an exact sort (searchMeaningCandidates). The document and comment
-//     arms keep the shared index's approximate reach. Relaxed rather than
+//     the graph before its limit (INFRA-988). The issue, ask and message arms reuse a short
+//     per-kind walk when it covers all qualifying rows, or use an exact sort otherwise
+//     (searchMeaningCandidates). The document and comment arms keep the shared index's approximate
+//     reach. Relaxed rather than
 //     strict: every arm re-ranks its rows by r (distinct on, then ranked), so nothing downstream
 //     reads the index's order.
 //   - plan_cache_mode: custom plans keep the bound project and filters visible to
@@ -1349,10 +1350,10 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 // noise, not a weak match, and reaching legs at all would put it on the page as an answer and
 // score it as one.
 //
-// The per-kind arms count their materialized walk once (searchMeaningCandidates). When it
-// reaches its candidate limit, only those rows are read. When it stops short, the candidates
-// come from an exact sort of the same qualifying rows instead, with `distance + 0` preventing
-// another HNSW walk. This also applies to both issue branches and every joined scope.
+// The per-kind arms count their materialized walk once (searchMeaningCandidates). A full walk
+// supplies the candidates. A short walk checks whether more rows qualify: it is reused when
+// complete, or replaced by an exact sort otherwise, with `distance + 0` preventing another
+// HNSW walk. This also applies to both issue branches and every joined scope.
 //
 // Four of the five arms read windows of neighbouring blocks (INFRA-370: kinds document_block,
 // comment_block, message_block and ask_part), where an issue's arm still reads the issue's one
@@ -1578,12 +1579,12 @@ func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope 
 		searchMeaningRankedPage(keywordLegs, fused, exclude, searchPresentTexts, "", seen, arms)
 }
 
-// searchMeaningCandidates keeps a per-kind HNSW walk's fast path without losing candidate
-// reach when near-duplicate vectors or filters exhaust the graph before its limit. Count the
-// materialized walk once. A full walk supplies the candidates; a short walk is replaced by an
-// exact sort of the same filtered rows. Adding zero to the distance prevents pgvector from
-// serving that sort through the same short index walk. Both alternatives have one-time gates,
-// so the exact read does no work while the walk is full.
+// searchMeaningCandidates keeps an HNSW walk's fast path and exact-sort candidate reach.
+// A full walk supplies the candidates. For a short walk, count at most one more qualifying
+// row than it returned, without reading or scoring vectors. If that is the entire scope,
+// reuse the walk, which already scored every qualifying row. Otherwise replace it with an
+// exact sort. OFFSET 0 keeps the exact read's distance projection below its distance-plus-zero
+// sort, so the planner cannot both score the vector again and serve the sort with HNSW.
 func searchMeaningCandidates(name, selection, distance, depth string) string {
 	walk, full := name+"_walk", name+"_walk_full"
 	return walk + ` as materialized (` + selection + `
@@ -1591,14 +1592,21 @@ func searchMeaningCandidates(name, selection, distance, depth string) string {
    limit ` + depth + `
 ),
 ` + full + ` as materialized (
-  select count(*) = ` + depth + ` as complete from ` + walk + `
+  select case when n = ` + depth + ` then true else n = (
+    select count(*) from (` + selection + `
+     limit walked.n + 1
+    ) exact_scope
+  ) end as complete
+    from (select count(*) as n from ` + walk + `) walked
 ),
 ` + name + `_candidates as (
   select * from ` + walk + ` where (select complete from ` + full + `)
   union all
-(` + selection + `
+(select scored.* from (` + selection + `
      and not (select complete from ` + full + `)
-   order by (` + distance + `) + 0
+     offset 0
+  ) scored
+   order by scored.distance + 0
    limit ` + depth + `)
 ),
 `

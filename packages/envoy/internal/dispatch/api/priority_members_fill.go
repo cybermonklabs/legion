@@ -26,3 +26,12 @@ func RunPriorityMembersFill(ctx context.Context, database *store.Store) {
 func RunPriorityMembersFieldsFill(ctx context.Context, database *store.Store) {
 	runUnleasedFill(store.WithSystemWork(ctx), clock.Real(), database, &store.PriorityMembersFieldsFill)
 }
+
+// RunPriorityMembersOrderFill runs store.FillPriorityMembersOrder at boot in the background, as
+// RunPriorityMembersFill runs the fill of the membership and for its reasons, until the fill of the
+// rank and the creation time priority_members stores records itself done in
+// `priority_members_order_fill` (migration 20261206095644), its progress row is gone, or ctx ends.
+// It marks ctx as the server's own work, as RunPriorityMembersFill does, so the fill uses the system pool.
+func RunPriorityMembersOrderFill(ctx context.Context, database *store.Store) {
+	runUnleasedFill(store.WithSystemWork(ctx), clock.Real(), database, &store.PriorityMembersOrderFill)
+}

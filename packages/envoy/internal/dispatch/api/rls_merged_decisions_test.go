@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // T is tied to HUSH alone, but decides on OPEN while every project is public.
@@ -62,7 +63,7 @@ func TestDecisionDeciderTitlesFollowTheRequestViewer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(ownerPool.Close)
+	testcleanup.Add(t, ownerPool.Close)
 	ownerDeps := w.deps
 	ownerDeps.Store = &store.Store{Pool: ownerPool}
 	ownerReader := &server{deps: ownerDeps}

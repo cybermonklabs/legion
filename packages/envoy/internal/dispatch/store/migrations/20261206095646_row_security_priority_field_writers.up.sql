@@ -1,9 +1,16 @@
--- 20261206010200_row_security_priority_field_writers.up.sql
+-- 20261206095646_row_security_priority_field_writers.up.sql
 -- Priority membership and field writers run as the owner, with search_path pinned.
 -- The stored membership includes ancestors that a request's viewer does not see.
--- The fields triggers must update those rows even when the table's fast-path policy hides them.
--- These four bodies are unchanged from 20261206010100.
+-- The fields and rank triggers must update those rows even when the table's fast-path policy hides them.
+-- The recompute's and the rank trigger's bodies are 20261206095642's, which replaced the recompute
+-- with one that also writes each row's rank and creation time, and made the rank trigger's
+-- function, each as its invoker. The three other writers' bodies are unchanged from 20261206010100.
 -- The lock helpers write no table and remain invoker functions.
+--
+-- It sorts after 20261206095645, the last of the order migrations. A runner applies migrations in
+-- version order, so on a new database a restoration of a lower version runs before
+-- 20261206095642, whose create or replace then leaves the recompute running as its invoker. On a
+-- database that already ran 20261206095642 it runs after it as well.
 --
 -- events_session_title keeps its owner rule and its gate for a hidden claimed session.
 -- It also takes priority_members_lock_shared before the title row, as 20261206010101 requires.
@@ -92,7 +99,7 @@ begin
     where newest.asserted
   )
   insert into public.priority_members (priority_id, issue_key, own, inherited, project_key, status, closed_at, claimed,
-                                       last_seq, last_event_at, last_event_at_seq)
+                                       last_seq, last_event_at, last_event_at_seq, rank, created_at)
   select s.priority_id,
          a.issue_key,
          bool_or(a.depth = 0) as own,
@@ -103,7 +110,9 @@ begin
          i.claimed_by is not null as claimed,
          i.last_seq,
          i.last_event_at,
-         i.last_event_at_seq
+         i.last_event_at_seq,
+         i.rank,
+         i.created_at
   from above a
   join seeds s on s.issue_key = a.ancestor_key
   join public.issues i on i.key = a.issue_key
@@ -144,6 +153,17 @@ begin
   where issue_key = new.key
     and (last_seq, last_event_at, last_event_at_seq)
         is distinct from (new.last_seq, new.last_event_at, new.last_event_at_seq);
+  return null;
+end $$;
+
+create or replace function public.issues_priority_members_rank() returns trigger language plpgsql
+security definer set search_path = pg_catalog, public as $$
+begin
+  perform public.priority_members_trigger_lock('issues_priority_members_rank', false);
+  update public.priority_members
+  set rank = new.rank
+  where issue_key = new.key
+    and rank is distinct from new.rank;
   return null;
 end $$;
 

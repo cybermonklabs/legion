@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // actorAnswerWorld adds the objects read by the route probes to the feed rows' world.
@@ -161,7 +162,7 @@ func (w *actorAnswerWorld) allowHiddenSuccessor(t *testing.T) func() {
 	t.Helper()
 	previous := w.hiddenSuccessor.Swap(true)
 	restore := sync.OnceFunc(func() { w.hiddenSuccessor.Store(previous) })
-	t.Cleanup(restore)
+	testcleanup.Add(t, restore)
 	return restore
 }
 

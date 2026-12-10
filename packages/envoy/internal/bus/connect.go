@@ -445,6 +445,12 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 	// long they wait after NATS is back. A test's client may replace it (WithReconnectWait, which
 	// the connection's settings apply after these options).
 	opts.ReconnectWait = time.Second
+	// No reconnect buffer: a publish made while the connection is cut fails at once rather than
+	// wait in nats.go's buffer and go out on the next connection. A fixed-mode consumer create or
+	// durable bind checked against the marker gate of the old connection (GateOnMarker), whose
+	// request then timed out, must never reach the server on a connection whose cutover marker
+	// nothing has read: a server restarted inside a writer hold may come back converted
+	// (TestACreatePublishedWhileCutOffNeverReachesTheServerAfterTheReconnect).
 	opts.ReconnectBufSize = -1
 	opts.DisconnectedErrCB = func(nc *nats.Conn, err error) {
 		note(nc, false)

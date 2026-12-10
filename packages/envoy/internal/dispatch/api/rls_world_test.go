@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -218,7 +219,7 @@ func newRLSServer(t *testing.T, database *store.Store, config rlsServerConfig) *
 	}
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Request: input.Store, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond, Identity: headerIdentity(database)})
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut the document service down: %v", err)
 		}
@@ -256,7 +257,7 @@ func newRLSServer(t *testing.T, database *store.Store, config rlsServerConfig) *
 	// background work and its document service's; the registration counts its read workers too,
 	// which awaitWork waits for.
 	registerQuietServer(t, database, served, documents)
-	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 	return &rlsServer{handler: mux, served: served, deps: deps, mux: mux, database: database}
 }
 

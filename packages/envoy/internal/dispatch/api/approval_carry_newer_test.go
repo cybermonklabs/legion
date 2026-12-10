@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -26,7 +27,7 @@ const newerAskAttribute = "test_newer_attr"
 // installed or restored.
 func useNewerAskManifest(t *testing.T) {
 	t.Helper()
-	t.Cleanup(installNewerAskManifest(t))
+	testcleanup.Add(t, installNewerAskManifest(t))
 }
 
 // installNewerAskManifest installs the newer build's manifest (useNewerAskManifest) and answers
@@ -89,7 +90,7 @@ func newerBuildDocuments(t *testing.T, database *store.Store, settle time.Durati
 	t.Helper()
 	stores := testDeps(t, database)
 	service := docs.New(docs.Deps{Store: database, Request: stores.Store, Identity: headerIdentity(database), Settle: settle})
-	t.Cleanup(func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	deps, err := NewDeps(DepsInput{
 		Store:       stores.Store,
 		System:      stores.System,
@@ -102,7 +103,7 @@ func newerBuildDocuments(t *testing.T, database *store.Store, settle time.Durati
 		t.Fatalf("new API dependencies of the newer build: %v", err)
 	}
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), deps).Wait)
+	testcleanup.Add(t, Register(mux, t.Context(), deps).Wait)
 	return mux, service
 }
 
@@ -182,7 +183,7 @@ func TestAVersionWhoseApprovedVersionHoldsNewerContentIsWrittenByABuildThatReads
 		defer close(resumed)
 		service.RunSettlementResumption(resumption, leases)
 	}()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		stop()
 		testwait.Receive(t, "the settlement resumption's return once stopped", resumed)
 	})

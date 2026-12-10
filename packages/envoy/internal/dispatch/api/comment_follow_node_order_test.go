@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -51,7 +52,7 @@ func TestACommentInAnAskThreadTakesItsAuthorsNodesInAscendingOrder(t *testing.T)
 	callDeps := rig.deps
 	callDeps.Store = testDeps(t, call).Store
 	routes := http.NewServeMux()
-	t.Cleanup(Register(routes, t.Context(), callDeps).Wait)
+	testcleanup.Add(t, Register(routes, t.Context(), callDeps).Wait)
 	// Read before the call starts, because a call that does not wait hands its connection back
 	// before the test could read it there.
 	backend := requestBackend(t, callDeps.Store)

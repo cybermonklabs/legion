@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // versionReadStatements are the statements a text read of a document takes its version from, the
@@ -121,7 +122,7 @@ func newOneVersionReadFixture(t *testing.T) *oneVersionReadFixture {
 		Store: database, Identity: headerIdentity(database), Origins: testOrigins, Settle: time.Hour, TestHooks: true,
 		Request: storetest.Request(t, database),
 	})
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut the document service down: %v", err)
 		}
@@ -136,7 +137,7 @@ func newOneVersionReadFixture(t *testing.T) *oneVersionReadFixture {
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), deps).Wait)
+	testcleanup.Add(t, Register(mux, t.Context(), deps).Wait)
 	if response := dispatchRequest(t, mux, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "READ", "name": "Read project",
 	}, "alice"); response.Code != http.StatusCreated {
@@ -196,7 +197,7 @@ func (f *oneVersionReadFixture) document(t *testing.T, spec readDocumentSpec) te
 	}
 	if spec.inItsRoom {
 		peer := connectBrowserPeer(t, f.documents, document.artifactID)
-		t.Cleanup(peer.close)
+		testcleanup.Add(t, peer.close)
 		if !slices.Contains(f.documents.ResidentRooms(), document.artifactID) {
 			t.Fatal("the browser is connected and this process holds no room of the document")
 		}
@@ -556,7 +557,7 @@ func TestADocumentTextReadNamesTheVersionOfItsText(t *testing.T) {
 			t.Run("room/edits_no_version_holds", func(t *testing.T) {
 				document := f.document(t, readDocumentSpec{})
 				peer := connectBrowserPeer(t, f.documents, document.artifactID)
-				t.Cleanup(peer.close)
+				testcleanup.Add(t, peer.close)
 				peer.appendParagraph(t, "typed line\n")
 				peer.barrier(t)
 				answer := f.read(t, read, document.artifactID)
@@ -571,7 +572,7 @@ func TestADocumentTextReadNamesTheVersionOfItsText(t *testing.T) {
 				if err := f.documents.ArmLiveWritePause(artifactID, docs.PauseAfterCommit); err != nil {
 					t.Fatalf("arm the pause after the commit: %v", err)
 				}
-				t.Cleanup(func() { _, _ = f.documents.ReleaseLiveWritePause(artifactID, docs.PauseAfterCommit) })
+				testcleanup.Add(t, func() { _, _ = f.documents.ReleaseLiveWritePause(artifactID, docs.PauseAfterCommit) })
 				edited := make(chan *httptest.ResponseRecorder, 1)
 				go func() { edited <- f.edit(artifactID) }()
 				parked, cancel := context.WithTimeout(context.Background(), 10*time.Second)

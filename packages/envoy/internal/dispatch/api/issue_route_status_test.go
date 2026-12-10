@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -89,7 +90,7 @@ func cachedRouteStatusServer(t *testing.T, roster *fakeRoster) (http.Handler, *s
 		roster.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(rows)
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
 	return handler, database, served
 }
@@ -431,7 +432,7 @@ func stateRosterServer(t *testing.T, rows []map[string]any) *server {
 		}
 		_ = json.NewEncoder(w).Encode(answer)
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	held := clocktest.Held()
 	return &server{deps: Deps{Envoy: envoy.New(listener.URL, envoy.WithClock(held)), Clock: held}, lifetime: context.Background()}
 }
@@ -644,7 +645,7 @@ func secondRouteStatusServer(t *testing.T, served *server) (http.Handler, *serve
 	deps.Store, deps.System = testDeps(t, second).Store, second
 	mux := http.NewServeMux()
 	other := register(mux, served.lifetime, deps)
-	t.Cleanup(func() { waitBackgroundOf(t, other) })
+	testcleanup.Add(t, func() { waitBackgroundOf(t, other) })
 	other.rosters.ttl, other.rosters.silenceTTL = served.rosters.ttl, served.rosters.silenceTTL
 	other.rosters.timeout = served.rosters.timeout
 	return mux, other
@@ -758,8 +759,8 @@ func TestAnOlderListenerAnswerNeverReplacesANewerOne(t *testing.T) {
 	var once sync.Once
 	release := func() { once.Do(func() { close(gate) }) }
 	// Release before the close, which waits for every request in flight to finish.
-	t.Cleanup(listener.Close)
-	t.Cleanup(release)
+	testcleanup.Add(t, listener.Close)
+	testcleanup.Add(t, release)
 	_, _, _, first := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
 	first.rosters.ttl = pastTheRun
 	_, second := secondRouteStatusServer(t, first)

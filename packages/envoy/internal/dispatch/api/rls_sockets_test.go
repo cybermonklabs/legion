@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -136,7 +137,7 @@ func serveSockets(t *testing.T, server *rlsServer) (string, *heldWrites) {
 	listener := httptest.NewUnstartedServer(server.handler)
 	listener.Listener = held.listen(listener.Listener)
 	listener.Start()
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	return "ws://" + strings.TrimPrefix(listener.URL, "http://"), held
 }
 

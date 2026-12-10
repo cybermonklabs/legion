@@ -38,9 +38,10 @@ var (
 // and written only on the system pool) and main's three tables of the merge window's evaluator,
 // merge_window_verdicts (20261129143843), merge_window_passes and merge_window_post_attempts
 // (20261129191113), each read and written only on the system pool.
-// The fields fill's progress table, priority_members_fields_fill, the word classifier's reserved
-// cursor, writing_check_events and the cancellation worker's event and call tables use it too.
-var deploymentWideCoverageTables = []string{"search_coverage_counts", "search_coverage_deltas", "search_coverage_filled", "search_items", "priority_members_fields_fill", "pull_request_closes",
+// The fields and order fills' progress tables, priority_members_fields_fill and
+// priority_members_order_fill, the word classifier's reserved cursor, writing_check_events and the
+// cancellation worker's event and call tables use it too.
+var deploymentWideCoverageTables = []string{"search_coverage_counts", "search_coverage_deltas", "search_coverage_filled", "search_items", "priority_members_fields_fill", "priority_members_order_fill", "pull_request_closes",
 	"merge_window_verdicts", "merge_window_passes", "merge_window_post_attempts", "word_records_cursor", "writing_check_events", "merge_group_cancel_events", "merge_group_cancel_calls"}
 
 // deploymentWideCoverageSequences are the identity sequences of search_coverage_deltas,

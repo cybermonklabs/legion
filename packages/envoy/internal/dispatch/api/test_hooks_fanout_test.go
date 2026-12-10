@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -36,7 +37,7 @@ func holdTestHookLock(t *testing.T, database *store.Store) (*pgx.Conn, int32) {
 	if err != nil {
 		t.Fatalf("open the silent process's connection: %v", err)
 	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
 	key := int32(conn.PgConn().PID())
 	if _, err := conn.Exec(ctx, `select pg_advisory_lock($1, $2)`, testHookLockNamespace, key); err != nil {
 		t.Fatalf("take the silent process's test-hook lock: %v", err)
@@ -59,7 +60,7 @@ func startTestHookCall(t *testing.T, handler http.Handler) <-chan *httptest.Resp
 		handler.ServeHTTP(response, request)
 		answered <- response
 	}()
-	t.Cleanup(func() { testwait.Receive(t, "the test hook's call to return", returned) })
+	testcleanup.Add(t, func() { testwait.Receive(t, "the test hook's call to return", returned) })
 	return answered
 }
 
@@ -229,7 +230,7 @@ func secondHookProcess(t *testing.T, database *store.Store) *httptest.Server {
 	second := storetest.SecondProcess(t, database)
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: second, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond})
-	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documents) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	stores := testDeps(t, second)
 	deps, err := NewDeps(DepsInput{
 		Store:            stores.Store,
@@ -247,14 +248,14 @@ func secondHookProcess(t *testing.T, database *store.Store) *httptest.Server {
 	}
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
-	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 	// The wait a hook call makes for its own lock (testHookFanout.call), under the viewer of the
 	// call's caller, alice.
 	if _, err := served.testHooks.awaitOwnLock(store.WithViewer(testwait.Context(t), personViewer(t, second, "alice"))); err != nil {
 		t.Fatalf("the second process's test-hook listener did not take its lock: %v", err)
 	}
 	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	return server
 }
 

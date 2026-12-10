@@ -59,7 +59,7 @@ func TestAMessageStoredWhileTheFiltersChangeInPlaceIsDelivered(t *testing.T) {
 				once.Do(func() {
 					unseen = publishStored(t, owner, sinceOnGained, "stored while the filters change")
 					passed = publishStored(t, owner, agent, "taken while the filters change")
-					pull, err := consumers.Pull(ctx, session)
+					pull, err := consumers.Pull(ctx, session, fixedName(t, session))
 					if err != nil {
 						t.Errorf("pull %s: %v", session, err)
 						return

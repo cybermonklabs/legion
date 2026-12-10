@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -37,7 +38,7 @@ func TestIssuePatchNamesItsTransactionOnlyUnderTestHooks(t *testing.T) {
 			callDeps := deps
 			callDeps.Store, callDeps.TestHooksEnabled = callStore, hooks
 			callHandler := http.NewServeMux()
-			t.Cleanup(Register(callHandler, t.Context(), callDeps).Wait)
+			testcleanup.Add(t, Register(callHandler, t.Context(), callDeps).Wait)
 
 			holder, err := database.Pool.Begin(ctx)
 			if err != nil {

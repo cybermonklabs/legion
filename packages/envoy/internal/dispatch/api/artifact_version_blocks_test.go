@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // versionBlocksAnswer is what a version read with ?blocks=true answers, as a reader of the plan
@@ -112,7 +113,7 @@ func TestAVersionReadListsATaskThatMerges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("install the manifest at version %d: %v", merges.CreatableSince, err)
 	}
-	t.Cleanup(restore)
+	testcleanup.Add(t, restore)
 	writer, stopWriter := versionBlocksProcess(t, database)
 	issue := createArtifactIssue(t, writer)
 	plan := createIssueDocument(t, writer, issue.Key, "plan.md", ":::plan_task{#b merges=\"true\" steps=\"implementer reviewer\"}\nDo the change.\n:::\n")
@@ -179,7 +180,7 @@ func TestAVersionReadListsAPlanRoleWithItsAttributes(t *testing.T) {
 	refused := postUpload(t, handler, issue.Key, map[string]any{"name": "plan.md", "content": planText})
 	expectRefusal(t, "the upload of a plan that defines a role, at this build", refused, http.StatusBadRequest, "INVALID_MARKDOWN", `this Dispatch build reads typed block "plan_role" but cannot write it yet`)
 
-	t.Cleanup(pmdoc.CreateStagedForTest())
+	testcleanup.Add(t, pmdoc.CreateStagedForTest())
 	plan := createIssueDocument(t, handler, issue.Key, "plan.md", planText)
 	answer := readVersionBlocks(t, handler, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true")
 	assertPlanTask(t, answer, "a", "implementer prober", "Do it.")
@@ -380,7 +381,7 @@ func TestAVersionsBlocksCarryTheParentOfATaskBlock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("install the manifest of the build at version %d: %v", n+1, err)
 	}
-	t.Cleanup(restoreNewer)
+	testcleanup.Add(t, restoreNewer)
 	newer, stopNewer := versionBlocksProcess(t, database)
 	if created := dispatchRequest(t, newer, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ACME", "name": "Acme"}, "alice"); created.Code != http.StatusCreated {
 		t.Fatalf("create project ACME: status=%d body=%s", created.Code, created.Body.String())
@@ -401,7 +402,7 @@ func TestAVersionsBlocksCarryTheParentOfATaskBlock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("install the manifest of the build at version %d: %v", n, err)
 	}
-	t.Cleanup(restoreCurrent)
+	testcleanup.Add(t, restoreCurrent)
 	current, stopCurrent := versionBlocksProcess(t, database)
 	read := dispatchRequest(t, current, http.MethodGet, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true", nil, "alice")
 	if read.Code != http.StatusOK {
@@ -432,7 +433,7 @@ func TestAVersionsBlocksCarryTheParentOfATaskBlock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("install the manifest of the build at version %d: %v", n-1, err)
 	}
-	t.Cleanup(restoreOlder)
+	testcleanup.Add(t, restoreOlder)
 	older, _ := versionBlocksProcess(t, database)
 	newerContent := dispatchRequest(t, older, http.MethodGet, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true", nil, "alice")
 	expectRefusal(t, "a build of the release before reading version 1 of the plan", newerContent, http.StatusConflict, "DOC_NEWER_CONTENT", "parent")
@@ -478,7 +479,7 @@ func TestAVersionsBlocksCarryTheOwnerOfATaskBlock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("install the manifest of the build at version %d: %v", n+1, err)
 	}
-	t.Cleanup(restoreNewer)
+	testcleanup.Add(t, restoreNewer)
 	newer, stopNewer := versionBlocksProcess(t, database)
 	issue := createPlainIssue(t, newer, "ACME")
 	if issue != "ACME-1" {
@@ -492,7 +493,7 @@ func TestAVersionsBlocksCarryTheOwnerOfATaskBlock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("install the manifest of the build at version %d: %v", n, err)
 	}
-	t.Cleanup(restoreCurrent)
+	testcleanup.Add(t, restoreCurrent)
 	current, stopCurrent := versionBlocksProcess(t, database)
 	read := dispatchRequest(t, current, http.MethodGet, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true", nil, "alice")
 	if read.Code != http.StatusOK {
@@ -527,7 +528,7 @@ func TestAVersionsBlocksCarryTheOwnerOfATaskBlock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("install the manifest of the build at version %d: %v", n-1, err)
 	}
-	t.Cleanup(restoreOlder)
+	testcleanup.Add(t, restoreOlder)
 	older, _ := versionBlocksProcess(t, database)
 	newerContent := dispatchRequest(t, older, http.MethodGet, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true", nil, "alice")
 	expectRefusal(t, "a build of the release before reading version 1 of the plan", newerContent, http.StatusConflict, "DOC_NEWER_CONTENT", "owner")
@@ -567,7 +568,7 @@ func versionBlocksProcess(t *testing.T, database *store.Store) (http.Handler, fu
 			}
 		})
 	}
-	t.Cleanup(stop)
+	testcleanup.Add(t, stop)
 	return mux, stop
 }
 

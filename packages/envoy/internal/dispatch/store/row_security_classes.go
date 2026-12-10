@@ -87,7 +87,7 @@ const (
 	// which the role migration revokes: the old build's deployment-wide coverage counters, the
 	// tables of every project's rows that only the system pool touches in this release, and the
 	// progress rows of fills that only the system pool reads and writes
-	// (priority_members_fields_fill).
+	// (priority_members_fields_fill, priority_members_order_fill).
 	RowSecurityNoPrivilege RowSecurityClass = "X"
 	// RowSecurityNone (N): no policy; row security stays off.
 	RowSecurityNone RowSecurityClass = "N"
@@ -468,6 +468,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"search_coverage_filled":                   {RowSecurityNoPrivilege, reasonMainCoverage},
 	"search_items":                             {RowSecurityNoPrivilege, "holds searchable text of every project, written only on the system pool by the search items worker and fill (store.DrainSearchItemsQueue, store.FillSearchItems) and read by nothing in this release; dispatch_app holds no privilege on it (the role migration revokes it), so no request can read a private project's text through it"},
 	"priority_members_fields_fill":             {RowSecurityNoPrivilege, "the progress of the stored-fields boot fill, read and written only on the system pool by CursorFill and api's priorityMembersFieldsFilled; dispatch_app holds no privilege on it"},
+	"priority_members_order_fill":              {RowSecurityNoPrivilege, "the progress of the stored-order boot fill, read and written only on the system pool by CursorFill and api's priorityMembersOrderFilled; dispatch_app holds no privilege on it"},
 	"pull_request_closes":                      {RowSecurityNoPrivilege, "holds the stale pull request close pass's attempts on the pull requests of every project's issues (repo, number, issue_key), read and written only on the system pool by the closer (prclose) and the boot's repository rename pass (store.RewriteRenamedRepositories); dispatch_app holds no privilege on it (the role migration revokes it), so no request can read a private project's issue or repository through it"},
 	"merge_window_verdicts":                    {RowSecurityNoPrivilege, "holds the merge-window check run Dispatch last posted to each head of every project's repositories (repo, head_sha, its conclusion and title), read and written only on the system pool by the merge window's evaluator (mergewindow.Run) and read by no request; dispatch_app holds no privilege on it (the role migration revokes it), so no request can read a private project's repository or verdict through it"},
 	"merge_window_passes":                      {RowSecurityNoPrivilege, "holds the merge window evaluator's pass over each repository of every project (repo, the fingerprints of the inputs it completed and has pending, its retry), read and written only on the system pool by the evaluator (mergewindow.Run) and read by no request; dispatch_app holds no privilege on it (the role migration revokes it), so no request can read a private project's repository through it"},

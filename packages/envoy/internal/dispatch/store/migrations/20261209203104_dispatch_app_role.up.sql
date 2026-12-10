@@ -37,13 +37,16 @@
 -- posted to, the passes judged over and the posts tried on the heads of every project's
 -- repositories, read and written only on the system pool by the window's evaluator
 -- (mergewindow.Run).
--- Nor on priority_members_fields_fill (20261206010102): its boot fill and progress reads use only
--- the system pool, including api's priorityMembersFieldsFilled.
+-- Nor on priority_members_fields_fill (20261206010102) or priority_members_order_fill
+-- (20261206095644): their boot fills and progress reads use only the system pool, including
+-- api's priorityMembersFieldsFilled and priorityMembersOrderFilled.
 -- Nor on writing_check_events, word_records_cursor or the cancellation worker's
 -- merge_group_cancel_events and merge_group_cancel_calls: only owner work touches them.
 -- Their identity sequences are revoked too. This final role migration sorts after main's
--- 20261207134734_event_write_ids and 20261209083726_primary_version_issue_lock_order, and every
--- policy and source-metadata migration.
+-- 20261207134734_event_write_ids and 20261209083726_primary_version_issue_lock_order, after
+-- 20261206095646_row_security_priority_field_writers, which restates main's
+-- 20261206095642 recompute as security definer, and after every policy and source-metadata
+-- migration.
 --
 -- Postgres gives PUBLIC EXECUTE on each function it makes, so every role may call one. Ten
 -- functions run as their owner (security definer) and write a table: user_threads_record,
@@ -112,7 +115,7 @@ grant usage, select, update on all sequences in schema public to dispatch_app;
 alter default privileges in schema public grant select, insert, update, delete on tables to dispatch_app;
 alter default privileges in schema public grant usage, select, update on sequences to dispatch_app;
 
-revoke all on table public.search_coverage_counts, public.search_coverage_deltas, public.search_coverage_filled, public.search_items, public.priority_members_fields_fill, public.pull_request_closes, public.merge_window_verdicts, public.merge_window_passes, public.merge_window_post_attempts from dispatch_app;
+revoke all on table public.search_coverage_counts, public.search_coverage_deltas, public.search_coverage_filled, public.search_items, public.priority_members_fields_fill, public.priority_members_order_fill, public.pull_request_closes, public.merge_window_verdicts, public.merge_window_passes, public.merge_window_post_attempts from dispatch_app;
 revoke all on sequence public.search_coverage_deltas_id_seq, public.pull_request_closes_id_seq, public.merge_window_post_attempts_id_seq from dispatch_app;
 revoke all on table public.writing_check_events, public.word_records_cursor, public.merge_group_cancel_events, public.merge_group_cancel_calls from dispatch_app;
 revoke all on sequence public.writing_check_events_id_seq, public.merge_group_cancel_events_id_seq from dispatch_app;

@@ -123,7 +123,7 @@ func TestRestartSinceStartsAtTheFirstMessageStoredSinceItsTime(t *testing.T) {
 	if call.session != session || !slices.Equal(call.current, before.Config.FilterSubjects) || !slices.Equal(call.next, targetOf(t, session, agent, sinceGained)) {
 		t.Fatalf("the rule was asked %+v, want %s with the filters the consumer carried, %v, and the ones the update sets", call, session, before.Config.FilterSubjects)
 	}
-	want := SessionConsumerStart{Created: true, StartSeq: first, StreamID: streamIDOf(t, consumers), AckFloor: first - 1}
+	want := SessionConsumerStart{Name: fixedName(t, session), Created: true, StartSeq: first, StreamID: streamIDOf(t, consumers), AckFloor: first - 1}
 	if call.restarted == nil || *call.restarted != want {
 		t.Fatalf("the rule was told the restart %+v, want %+v", call.restarted, want)
 	}
@@ -178,7 +178,7 @@ func TestEnsureRestartsAtTheRewindTimeNoHigherThanTheAckFloor(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ensure with the gained subject: %v", err)
 	}
-	if start != (SessionConsumerStart{Created: true, Updated: true, StartSeq: held, StreamID: streamIDOf(t, consumers), AckFloor: held - 1}) {
+	if start != (SessionConsumerStart{Name: fixedName(t, session), Created: true, Updated: true, StartSeq: held, StreamID: streamIDOf(t, consumers), AckFloor: held - 1}) {
 		t.Fatalf("Ensure gaining a subject at the time of message %d with message %d unacked = %+v, want the consumer created again at %d, the sequence after its floor", passed, held, start, held)
 	}
 	again := pullSession(t, consumers, session)
@@ -227,7 +227,7 @@ func TestRestartSinceRestartsAConsumerWhoseInfoSaysItExaminedNothingStoredSinceI
 	if err := consumers.UpdateFilter(ctx, session, []string{agent, sinceGained}); err != nil {
 		t.Fatalf("update filter: %v", err)
 	}
-	want := SessionConsumerStart{Created: true, StartSeq: unseen, StreamID: streamIDOf(t, consumers), AckFloor: unseen - 1}
+	want := SessionConsumerStart{Name: fixedName(t, session), Created: true, StartSeq: unseen, StreamID: streamIDOf(t, consumers), AckFloor: unseen - 1}
 	if len(*calls) != 1 || (*calls)[0].restarted == nil || *(*calls)[0].restarted != want {
 		t.Fatalf("the rule was asked %d times and told %+v, want once and of the restart %+v", len(*calls), *calls, want)
 	}
@@ -402,7 +402,7 @@ func TestRestartAtFloorStartsNoLaterThanTheRewindTime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("restart at floor: %v", err)
 	}
-	want := SessionConsumerStart{Created: true, StartSeq: first, StreamID: streamIDOf(t, consumers), AckFloor: first - 1}
+	want := SessionConsumerStart{Name: fixedName(t, session), Created: true, StartSeq: first, StreamID: streamIDOf(t, consumers), AckFloor: first - 1}
 	if start != want {
 		t.Fatalf("RestartAtFloor gaining a subject at the time of message %d with everything acked through %d = %+v, want the consumer created again at %d", first, delivered, start, first)
 	}
@@ -690,7 +690,7 @@ func TestARetriedWriteAfterAFailedSecondReadRestartsAtTheMessagePassedOver(t *te
 				window.Do(func() {
 					unseen = publishStored(t, owner, sinceOnGained, "stored while the filters change")
 					passed := publishStored(t, owner, agent, "taken while the filters change")
-					pull, err := consumers.Pull(context.Background(), session)
+					pull, err := consumers.Pull(context.Background(), session, fixedName(t, session))
 					if err != nil {
 						t.Errorf("pull %s: %v", session, err)
 						return

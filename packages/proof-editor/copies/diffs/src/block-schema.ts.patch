@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/block-schema.ts
 +++ b/src/block-schema.ts
-@@ -1,27 +1,129 @@
+@@ -1,27 +1,134 @@
 +import type {
 +  BlockAttributeKind,
 +  BlockAttributeSchema,
@@ -30,6 +30,11 @@
  import { withBlockIdSpec } from "./editor/schema/block-ids.js";
 +import { withDomAttributes } from "./editor/schema/dom-attributes.js";
 +import { lineFeedText, lineNumber } from "./line-feeds.js";
++import {
++  minutesAttributeText,
++  parseMinutesAttribute,
++  validateMinutesAttribute,
++} from "./minutes-attribute.js";
 +import { taskContinuationLine } from "./task-continuation-line.js";
 +import { markdownSource } from "./typed-block-drawing.js";
  
@@ -47,22 +52,12 @@
 +  BlockSchemaElement,
 +  BlockTypeSchema,
 +};
- 
--export interface BlockAttributeSchema {
--  kind: BlockAttributeKind;
--  choices?: readonly string[];
--  default?: string | boolean | readonly string[];
--  server?: boolean;
++
 +/** Whether an editor of schema version `version` may create `element`. */
 +export function creatable(version: number, element: BlockElementVersions | undefined): boolean {
 +  return (element?.creatable_since ?? 1) <= version;
- }
- 
--export interface BlockTypeSchema {
--  name: string;
--  content: string;
--  render: "host";
--  attributes: Readonly<Record<string, BlockAttributeSchema>>;
++}
++
 +/** Whether an editor of schema version `version` may write `value` into `attribute`. */
 +export function creatableValue(
 +  version: number,
@@ -75,11 +70,8 @@
 +    typeof value !== "string" ||
 +    creatable(version, attribute.choice_versions?.[value])
 +  );
- }
- 
--export interface BlockSchema {
--  version: number;
--  types: readonly BlockTypeSchema[];
++}
++
 +/**
 + * The manifest's numbers of the node or mark `name` of the Proof schema (a typed block is a
 + * node), or undefined when the manifest names none.
@@ -95,7 +87,12 @@
 +    schema.types.find((type) => type.name === name)
 +  );
 +}
-+
+ 
+-export interface BlockAttributeSchema {
+-  kind: BlockAttributeKind;
+-  choices?: readonly string[];
+-  default?: string | boolean | readonly string[];
+-  server?: boolean;
 +function uncreatableNode(schema: BlockSchema, node: ProseMirrorNode): string | undefined {
 +  const name = node.type.name;
 +  const type = schema.types.find((candidate) => candidate.name === name);
@@ -118,8 +115,13 @@
 +    }
 +  }
 +  return undefined;
-+}
-+
+ }
+ 
+-export interface BlockTypeSchema {
+-  name: string;
+-  content: string;
+-  render: "host";
+-  attributes: Readonly<Record<string, BlockAttributeSchema>>;
 +export function assertCreatable(schema: BlockSchema, content: Fragment): void {
 +  let refusal: string | undefined;
 +  content.descendants((node) => {
@@ -127,8 +129,11 @@
 +    return refusal === undefined;
 +  });
 +  if (refusal !== undefined) throw new Error(refusal);
-+}
-+
+ }
+ 
+-export interface BlockSchema {
+-  version: number;
+-  types: readonly BlockTypeSchema[];
 +/**
 + * `schema`'s DOM parser, which reads pasted and dropped HTML, without the rules of each node and
 + * mark that an editor built from `blockSchema` may not create yet: such an element is not read,
@@ -148,7 +153,7 @@
  }
  
  export type HostBlockRenderer = (node: ProseMirrorNode, type: BlockTypeSchema) => DOMOutputSpec;
-@@ -31,6 +133,8 @@ type MarkdownNode = {
+@@ -31,6 +138,8 @@ type MarkdownNode = {
    name?: string;
    attributes?: Record<string, string>;
    children?: MarkdownNode[];
@@ -157,10 +162,13 @@
    position?: {
      start?: { line?: number; offset?: number };
      end?: { offset?: number };
-@@ -79,10 +183,55 @@ export function validateBlockSchema(schema: BlockSchema): void {
+@@ -79,27 +188,85 @@ export function validateBlockSchema(schema: BlockSchema): void {
            `typed block ${JSON.stringify(type.name)} attribute ${JSON.stringify(name)} enum has no choices`
          );
        }
++      if (attribute.kind === "minutes" && attribute.default !== undefined) {
++        validateMinutesAttribute(type.name, name, attribute.default);
++      }
 +      if (attribute.targets !== undefined && attribute.kind !== "block[]") {
 +        throw new Error(
 +          `typed block ${JSON.stringify(type.name)} attribute ${JSON.stringify(name)} has targets, which only a block[] attribute may carry`
@@ -213,7 +221,12 @@
  function parseAttribute(
    typeName: string,
    name: string,
-@@ -94,6 +243,14 @@ function parseAttribute(
+   attribute: BlockAttributeSchema,
+   value: string
+-): string | boolean | string[] {
++): string | boolean | number | string[] {
+   switch (attribute.kind) {
+     case "string":
      case "actor":
      case "timestamp":
        return value;
@@ -228,7 +241,15 @@
      case "bool":
        if (value !== "true" && value !== "false")
          throw new Error(
-@@ -123,29 +280,61 @@ function parseAttribute(
+           `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)} must be true or false`
+         );
+       return value === "true";
++    case "minutes":
++      return parseMinutesAttribute(typeName, name, value);
+     case "enum":
+       if (!attribute.choices?.includes(value)) {
+         throw new Error(
+@@ -123,29 +290,61 @@ function parseAttribute(
        }
        return values;
      }
@@ -237,7 +258,7 @@
    }
  }
  
-+type TypedAttributeValue = string | boolean | readonly string[] | null | undefined;
++type TypedAttributeValue = string | boolean | number | readonly string[] | null | undefined;
 +
 +/**
 + * The value a block that names none holds for `attribute`, in an editor of schema version
@@ -298,11 +319,17 @@
    }
    for (const name of Object.keys(attrs ?? {})) {
      if (name !== "id" && name !== "className" && !(name in type.attributes)) {
-@@ -163,6 +352,12 @@ function directiveAttrs(
+@@ -163,6 +362,18 @@ function directiveAttrs(
    return parsed;
  }
  
-+function attributeText(attribute: BlockAttributeSchema, value: unknown): string {
++function attributeText(
++  typeName: string,
++  name: string,
++  attribute: BlockAttributeSchema,
++  value: unknown
++): string {
++  if (attribute.kind === "minutes") return minutesAttributeText(typeName, name, value);
 +  if (attribute.kind === "string[]") return JSON.stringify(value);
 +  if (attribute.kind === "block[]") return (value as readonly string[]).join(" ");
 +  return String(value);
@@ -311,7 +338,7 @@
  function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<string, string> {
    const attributes: Record<string, string> = {};
    const blockId = node.attrs.blockId;
-@@ -171,74 +366,178 @@ function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<str
+@@ -171,74 +382,178 @@ function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<str
    attributes.id = blockId;
    for (const [name, definition] of Object.entries(type.attributes)) {
      const value = node.attrs[name];
@@ -323,12 +350,11 @@
 -          ? JSON.stringify(value)
 -          : String(value);
 +    if (value === undefined || value === null || definition.markdown === false) continue;
-+    attributes[name] = attributeText(definition, value);
-   }
-   return attributes;
- }
- 
--export function blockSchemaPlugins(schema: BlockSchema, renderBlock?: HostBlockRenderer) {
++    attributes[name] = attributeText(type.name, name, definition, value);
++  }
++  return attributes;
++}
++
 +/** The DOM attribute that carries a typed block's attribute `name` through HTML. */
 +function domAttributeName(name: string): string {
 +  return `data-proof-block-attr-${name}`;
@@ -348,11 +374,12 @@
 +  for (const [name, definition] of Object.entries(type.attributes)) {
 +    const value = node.attrs[name];
 +    if (definition.server || value === undefined || value === null) continue;
-+    attributes[domAttributeName(name)] = attributeText(definition, value);
-+  }
-+  return attributes;
-+}
-+
++    attributes[domAttributeName(name)] = attributeText(type.name, name, definition, value);
+   }
+   return attributes;
+ }
+ 
+-export function blockSchemaPlugins(schema: BlockSchema, renderBlock?: HostBlockRenderer) {
 +/**
 + * The client-owned attributes a typed block's section carries, parsed as its markdown would be;
 + * the others keep their defaults. A section whose attribute the schema refuses, or holds a value an
@@ -547,7 +574,7 @@
    }
    for (const child of node.children ?? []) visit(child, schema);
  }
-@@ -246,10 +545,16 @@ function visit(node: MarkdownNode, schema: BlockSchema): void {
+@@ -246,10 +561,16 @@ function visit(node: MarkdownNode, schema: BlockSchema): void {
  /** The document service's reason for refusing a paragraph line that opens with `:`
   *  (pmdoc `unsupportedDirectiveReason`), or undefined when the line is ordinary text. The
   *  parser itself only knows the `:::name{...}` container, so these lines would otherwise
@@ -567,7 +594,7 @@
      return "typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported";
    }
    if (/^::[A-Za-z0-9_-]/.test(line)) return "leaf directives (::name) are not supported";
-@@ -259,29 +564,52 @@ function unsupportedDirectiveReason(line: string): string | undefined {
+@@ -259,29 +580,52 @@ function unsupportedDirectiveReason(line: string): string | undefined {
  }
  
  export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: string): void {

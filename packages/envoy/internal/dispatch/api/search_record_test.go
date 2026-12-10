@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -1309,19 +1310,19 @@ func TestSearchFallbackReasonReadsTheContexts(t *testing.T) {
 		},
 		"past its deadline": func() context.Context {
 			ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
-			t.Cleanup(cancel)
+			testcleanup.Add(t, cancel)
 			return ctx
 		},
 	}
 	bounds := map[string]func(search context.Context) context.Context{
 		"live": func(search context.Context) context.Context {
 			ctx, cancel := context.WithTimeout(search, time.Hour)
-			t.Cleanup(cancel)
+			testcleanup.Add(t, cancel)
 			return ctx
 		},
 		"ended by its own bound": func(search context.Context) context.Context {
 			ctx, cancel := context.WithDeadline(search, time.Now().Add(-time.Second))
-			t.Cleanup(cancel)
+			testcleanup.Add(t, cancel)
 			return ctx
 		},
 	}
@@ -1473,7 +1474,7 @@ func TestTheKeywordFallbacksOutcomeReadsTheContexts(t *testing.T) {
 	live := context.Background
 	ended := func(parent context.Context) context.Context {
 		ctx, cancel := context.WithDeadline(parent, time.Now().Add(-time.Second))
-		t.Cleanup(cancel)
+		testcleanup.Add(t, cancel)
 		return ctx
 	}
 	cancelled := func() context.Context {
@@ -1483,7 +1484,7 @@ func TestTheKeywordFallbacksOutcomeReadsTheContexts(t *testing.T) {
 	}
 	bounded := func(parent context.Context) context.Context {
 		ctx, cancel := context.WithTimeout(parent, time.Hour)
-		t.Cleanup(cancel)
+		testcleanup.Add(t, cancel)
 		return ctx
 	}
 	statementEnded := fmt.Errorf("read the keyword hits: %w", &pgconn.PgError{Code: "57014", Message: "canceling statement due to statement timeout"})

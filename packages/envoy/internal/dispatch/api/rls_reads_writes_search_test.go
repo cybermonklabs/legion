@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -513,7 +514,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		if _, err := w.database.Pool.Exec(ctx, `select embeddings_enqueue_window('message_block', $1, 'A message on no issue', '{b1}')`, window); err != nil {
 			t.Fatalf("write the window of the message on no issue: %v", err)
 		}
-		t.Cleanup(func() {
+		testcleanup.Add(t, func() {
 			if _, err := w.database.Pool.Exec(context.Background(), `delete from embeddings where kind = 'message_block' and id = $1`, window); err != nil {
 				t.Errorf("delete the window of the message on no issue: %v", err)
 			}
@@ -1896,7 +1897,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		// after the row, so the rows after it find OPEN with none.
 		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsHush+"/default-repository", map[string]any{"repo": "acme/widgets"}, http.StatusOK)
 		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsOpen+"/default-repository", map[string]any{"repo": "acme/gadgets"}, http.StatusOK)
-		t.Cleanup(func() {
+		testcleanup.Add(t, func() {
 			w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsOpen+"/default-repository", map[string]any{"repo": nil}, http.StatusOK)
 		})
 		seed(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key)
@@ -1958,7 +1959,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		if seen := countAs(t, lena, `select dispatch_repo_visible('acme/outside')::int`); seen != 0 {
 			t.Fatalf("lena sees acme/outside by the repository rule (%d), so her link proves nothing", seen)
 		}
-		t.Cleanup(func() {
+		testcleanup.Add(t, func() {
 			unlink(t, hush.issue)
 			seed(t, `delete from pull_request_link_reads where repo = 'acme/outside' and number = 7`)
 		})
@@ -1989,7 +1990,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsHush+"/default-repository", map[string]any{"repo": "acme/widgets"}, http.StatusOK)
 		seed(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key)
 			values ('acme/sprockets', 91, 'head-91', 'feature/91', 'main', 'merged', $1)`, hush.issue)
-		t.Cleanup(func() {
+		testcleanup.Add(t, func() {
 			unlink(t, open.issue, list.issue)
 			seed(t, `delete from pull_request_link_reads where (repo, number) in (('acme/widgets', 90), ('acme/sprockets', 91))`)
 			seed(t, `delete from pull_request_heads where repo = 'acme/sprockets' and number = 91`)
@@ -2031,7 +2032,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		lena := personViewer(t, w.database, rlsGrouped)
 		seed(t, `insert into pull_request_link_reads (repo, number, generation, due_at)
 			values ('acme/outside', 8, nextval('pull_request_link_read_generations'), 'infinity')`)
-		t.Cleanup(func() {
+		testcleanup.Add(t, func() {
 			seed(t, `delete from pull_request_link_reads where repo = 'acme/outside' and number = 8`)
 			seed(t, `delete from pull_request_heads where repo = 'Acme/Outside' and number = 8`)
 		})
@@ -2073,7 +2074,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			('acme/widgets', 94, 'head-94', 'feature/94', 'main', 'merged', $1, now()),
 			('acme/widgets', 95, 'head-95', 'feature/95', 'main', 'open', $1, now()),
 			('acme/widgets', 96, 'head-96', 'feature/96', 'main', 'merged', $1, now())`, hush.issue)
-		t.Cleanup(func() {
+		testcleanup.Add(t, func() {
 			unlink(t, hush.issue, open.issue)
 			seed(t, `delete from pull_request_link_reads where (repo, number) in
 				(('acme/outside', 17), ('acme/outside', 18), ('acme/widgets', 93), ('acme/widgets', 94), ('acme/widgets', 95), ('acme/widgets', 96))`)
@@ -2149,7 +2150,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsVeil+"/default-repository", map[string]any{"repo": "acme/veiled"}, http.StatusOK)
 		seed(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key)
 			values ('acme/veiled', 97, $1, 'feature/97', 'main', 'open', $2)`, sha, veil.issue)
-		t.Cleanup(func() {
+		testcleanup.Add(t, func() {
 			unlink(t, open.issue)
 			seed(t, `delete from pull_request_link_reads where repo = 'acme/veiled' and number = 97`)
 			seed(t, `delete from pull_request_heads where repo = 'acme/veiled' and number = 97`)

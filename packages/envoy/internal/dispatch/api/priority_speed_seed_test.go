@@ -261,14 +261,15 @@ func bootFill(passes ...*store.CursorFill) func(testing.TB, *store.Store) {
 	}
 }
 
-// fillPriorityMembers runs the two fills of priority_members, the membership's
-// (store.FillPriorityMembers) and then its fields' (store.FillPriorityMembersFields), after which a
-// server reads the stored membership and its fields (priorityMembersFilled,
-// priorityMembersFieldsFilled); fillIssueResolved runs the fill of issue_resolved
-// (store.FillIssueResolved), after which a listing that names an `advances` key reads each row's
-// resolved values from the table (issueResolvedFilled).
+// fillPriorityMembers runs the three fills of priority_members, the membership's
+// (store.FillPriorityMembers), then its fields' (store.FillPriorityMembersFields) and then its
+// order's (store.FillPriorityMembersOrder), after which a server reads the stored membership and its
+// fields (priorityMembersFilled, priorityMembersFieldsFilled) and sends a page of one priority's
+// issues its own statement (priorityMembersOrderFilled, priorityPageSource); fillIssueResolved runs
+// the fill of issue_resolved (store.FillIssueResolved), after which a listing that names an
+// `advances` key reads each row's resolved values from the table (issueResolvedFilled).
 var (
-	fillPriorityMembers = bootFill(&store.PriorityMembersFill, &store.PriorityMembersFieldsFill)
+	fillPriorityMembers = bootFill(&store.PriorityMembersFill, &store.PriorityMembersFieldsFill, &store.PriorityMembersOrderFill)
 	fillIssueResolved   = bootFill(&store.IssueResolvedFill)
 )
 
