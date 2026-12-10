@@ -16,8 +16,8 @@ import (
 // record reads done. runEmbeddingProjectKeyFillOn (the project_key labels of embeddings) and
 // runSearchItemsFillOn (search_items) each build one, running its fill on a given clock, and hand it
 // to runLeasedFill with the lease the pass is made under; runUnleasedFill builds its own from a
-// store.CursorFill (priority_members, the fields it stores, issue_resolved), whose names it takes,
-// and takes no lease.
+// store.CursorFill (priority_members, the fields and order it stores, issue_resolved), whose names
+// it takes, and takes no lease.
 type fillLoop struct {
 	// fill makes the pass and answers how much of it its own batches did, the count the loop's
 	// failure line carries: the rows it wrote for a leased fill, the issues it processed for an
@@ -137,20 +137,22 @@ func (fill fillLoop) waitThenDone(ctx context.Context, c clock.Clock) bool {
 // progressRowGone answers whether err is the fill's progress row not being there to read - the
 // row gone, or the table it lives in gone (fill.gone, the store's sentinel for that fill:
 // store.ErrEmbeddingProjectKeyProgressGone, store.ErrSearchItemsFillGone, or the Gone of a
-// store.CursorFill: store.ErrPriorityMembersProgressGone, store.ErrPriorityMembersFieldsProgressGone
-// or store.ErrIssueResolvedProgressGone) - and writes the line that says so when it is, which is
-// why it is called in place of each failure's own log line rather than beside it. Both loops call
-// it, for all five fills: runLeasedFill and runUnleasedFill on a failure of the pass, and
-// waitThenDone, the tail both end a try with, on a failure of the read of done; the loop stops when
+// store.CursorFill: store.ErrPriorityMembersProgressGone, store.ErrPriorityMembersFieldsProgressGone,
+// store.ErrPriorityMembersOrderProgressGone or store.ErrIssueResolvedProgressGone) - and writes the
+// line that says so when it is, which is why it is called in place of each failure's own log line
+// rather than beside it. Both loops call it, for all six fills: runLeasedFill and runUnleasedFill
+// on a failure of the pass, and waitThenDone, the tail both end a try with, on a failure of the
+// read of done; the loop stops when
 // it answers true. What the two absences mean is the store's to say, and it says it in one sentinel
 // every read of that row answers with (store's progressRowGone), rather than in a SQLSTATE this
 // package would have to match for itself.
 //
-// It is a reason to stop rather than to try again. Nothing in this release deletes any of the five
+// It is a reason to stop rather than to try again. Nothing in this release deletes any of the six
 // records: one migration creates each table and inserts its one row -
 // embeddings_project_key_backfill (20261109120100), search_items_fill (20261201082431),
-// priority_members_fill (20261203101734), issue_resolved_fill (20261205103102) and
-// priority_members_fields_fill (20261206010102) - and no statement outside the tests removes any of
+// priority_members_fill (20261203101734), issue_resolved_fill (20261205103102),
+// priority_members_fields_fill (20261206010102) and priority_members_order_fill (20261206095644) -
+// and no statement outside the tests removes any of
 // them. So a database without one is one somebody repaired by hand, one restored from a dump taken
 // before that migration, or one somebody is in the middle of moving; it is not a binary newer than
 // its database, since the boot migrates before it serves (cmd/dispatch/startup_database.go). Waiting does not
@@ -161,7 +163,8 @@ func (fill fillLoop) waitThenDone(ctx context.Context, c clock.Clock) bool {
 // meanwhile answers as it does before its fill finishes: a project-scoped meaning search by the
 // owner each arm joins, as it does whenever the embeddings fill's row cannot be read
 // (api/search.go, embeddingProjectKeysFilled); the priorities read by the walk
-// (priorityMembersFilled), or by the fields from issues (priorityMembersFieldsFilled), and the
+// (priorityMembersFilled), or by the fields from issues (priorityMembersFieldsFilled), a page of one
+// priority's issues by the listing's text (priorityMembersOrderFilled), and the
 // listings that read issue_resolved by the walk (issueResolvedFilled), as each does whenever a read
 // of its fill's record fails (fillRecordRead.done); and a search of the present reads
 // search_items only once it reads the search items fill's record done (searchItemsReady).
@@ -179,8 +182,9 @@ const unleasedFillRetry = 30 * time.Second
 
 // runUnleasedFill makes pass's pass over database with no lease, until the pass records itself
 // done, its progress row is gone, or ctx ends; its wait between two tries runs on c. The fills of
-// priority_members (RunPriorityMembersFill), of the fields it stores (RunPriorityMembersFieldsFill)
-// and of issue_resolved (RunIssueResolvedFill) make their passes through it. Its lines name the fill
+// priority_members (RunPriorityMembersFill), of the fields it stores (RunPriorityMembersFieldsFill),
+// of the order it stores (RunPriorityMembersOrderFill) and of issue_resolved (RunIssueResolvedFill)
+// make their passes through it. Its lines name the fill
 // and its progress table as store names them (pass.Name, pass.Table), and it stops on the sentinel
 // store wraps a missing progress row in (pass.Gone), so no name, table or sentinel of a fill is
 // written here.

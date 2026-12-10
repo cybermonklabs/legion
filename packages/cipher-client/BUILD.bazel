@@ -1,6 +1,6 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 
-# Job broker-client: the package's test script (`bun run test`).
+# Job broker-client (unit broker-client/broker-client): the package's test script (`bun run test`).
 bun_test(
     name = "bun_test",
     srcs = glob(["**/*.test.ts"]),
@@ -25,7 +25,7 @@ bun_test(
     ],
 )
 
-# Job broker-client: the package's typecheck (`bun run
+# Job broker-client (unit broker-client/broker-client): the package's typecheck (`bun run
 # typecheck`: contracts' gen-api.ts, then tsc over src/, test/ and scripts/).
 bun_script_test(
     name = "typecheck",
@@ -71,7 +71,8 @@ filegroup(
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list.
+# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
+# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
 # keep
 filegroup(
     name = "tree",

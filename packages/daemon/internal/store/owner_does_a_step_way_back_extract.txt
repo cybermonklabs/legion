@@ -2,9 +2,10 @@
 # queued owner-step notices for <PROJECT>. No migration header carries this block.
 #
 # This package's owner_acceptance_way_back_test.go runs this copy over queued rows of two projects
-# and reads what it leaves. It reads no text outside its package, so an edit to the procedure page
-# alone does not start every Go lane. So this file is changed only when that block changes, in the
-# same commit as the procedure page.
+# and reads what it leaves. It reads no text outside its package, and internal/textcheck's
+# TestTheOwnerStepDeleteExtractIsTheGuidesBlock, in textcheck_test, whose data holds this copy and
+# the procedure page, holds this copy to the procedure's block. So this file is changed only when
+# that block changes, in the same commit as the procedure page.
 #
 # The lines that open with # are this header, the one blank line under them ends it, and every
 # line after that blank line is the block's own bytes, to the end of the file.

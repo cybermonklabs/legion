@@ -87,7 +87,13 @@
 #      any download to that row's digest, so another version's download fails rather than runs.
 #      A .bazelversion with no bazel row, or a bazel row with no readable, nonempty .bazelversion,
 #      is refused too. The `bazel-aarch64` row answers to it through the -aarch64 clause below.
-#      The crane, changie, gotestsum, elan, pulumi-cli, temurin-jre and bazelisk rows are their
+#      The `bazelisk` row's `version` is the worker image's `ARG BAZELISK_VERSION` and its
+#      `digest` is that image's `ARG BAZELISK_SHA256`; the `bazel` row's `version` is that image's
+#      `ARG BAZEL_VERSION` and its `digest` is that file's `ARG BAZEL_SHA256`. The image's bazel
+#      stage installs the two release binaries those ARGs name, as .github/actions/setup-bazel
+#      installs these rows on a runner, so the row and the image install one tool and check one
+#      binary.
+#      The crane, changie, gotestsum, elan, pulumi-cli, temurin-jre and bazel-diff rows are their
 #      own pins.
 #      The Quint rows pin the evaluator and Apalache releases that Quint looks for.
 #      A row whose name ends in `-aarch64` is the arm64 build of the row named without that
@@ -418,6 +424,10 @@ ARG_MISE_SHA256 = re.compile(r"^ARG\s+MISE_SHA256=(\S+)\s*$")
 ARG_JJ_TOOL = re.compile(r"^ARG\s+JJ_TOOL=(\S+)\s*$")
 ARG_UV_VERSION = re.compile(r"^ARG\s+UV_VERSION=(\S+)\s*$")
 ARG_UV_SHA256 = re.compile(r"^ARG\s+UV_SHA256=(\S+)\s*$")
+ARG_BAZELISK_VERSION = re.compile(r"^ARG\s+BAZELISK_VERSION=(\S+)\s*$")
+ARG_BAZELISK_SHA256 = re.compile(r"^ARG\s+BAZELISK_SHA256=(\S+)\s*$")
+ARG_BAZEL_VERSION = re.compile(r"^ARG\s+BAZEL_VERSION=(\S+)\s*$")
+ARG_BAZEL_SHA256 = re.compile(r"^ARG\s+BAZEL_SHA256=(\S+)\s*$")
 # Any `ARG <name>=<value>` line, for the line of a Dockerfile that holds a declined URL's digest.
 ARG_LINE = re.compile(r"^ARG\s+(\w+)=(\S+)\s*$")
 # The Go constant the live programs pin the docker provider plugin at, read as the Dockerfile's
@@ -796,8 +806,8 @@ worker_text = read_text(WORKER_DOCKERFILE)
 if worker_text is None:
     problems.append(
         f"{WORKER_DOCKERFILE}:1: this file is missing or is not readable as text, and the mise, "
-        f"jj and uv rows of {CI_TOOLS} carry the versions its ARG MISE_VERSION, ARG JJ_TOOL and "
-        f"ARG UV_VERSION pin"
+        f"jj, uv, bazelisk and bazel rows of {CI_TOOLS} carry the versions its ARG MISE_VERSION, "
+        f"ARG JJ_TOOL, ARG UV_VERSION, ARG BAZELISK_VERSION and ARG BAZEL_VERSION pin"
     )
 pulumitest_text = read_text(PULUMITEST)
 if pulumitest_text is None:
@@ -829,18 +839,27 @@ def is_dockerfile(path: Path) -> bool:
 
 
 mise_version = mise_sha256 = jj_tool = uv_version = uv_sha256 = ""
+bazelisk_version = bazelisk_sha256 = bazel_version = bazel_sha256 = ""
 if worker_text is not None:
     mise_version = last_arg(ARG_MISE_VERSION, worker_text)
     mise_sha256 = last_arg(ARG_MISE_SHA256, worker_text)
     jj_tool = last_arg(ARG_JJ_TOOL, worker_text)
     uv_version = last_arg(ARG_UV_VERSION, worker_text)
     uv_sha256 = last_arg(ARG_UV_SHA256, worker_text)
+    bazelisk_version = last_arg(ARG_BAZELISK_VERSION, worker_text)
+    bazelisk_sha256 = last_arg(ARG_BAZELISK_SHA256, worker_text)
+    bazel_version = last_arg(ARG_BAZEL_VERSION, worker_text)
+    bazel_sha256 = last_arg(ARG_BAZEL_SHA256, worker_text)
     for declared, name in (
         (mise_version, "ARG MISE_VERSION"),
         (mise_sha256, "ARG MISE_SHA256"),
         (jj_tool, "ARG JJ_TOOL"),
         (uv_version, "ARG UV_VERSION"),
         (uv_sha256, "ARG UV_SHA256"),
+        (bazelisk_version, "ARG BAZELISK_VERSION"),
+        (bazelisk_sha256, "ARG BAZELISK_SHA256"),
+        (bazel_version, "ARG BAZEL_VERSION"),
+        (bazel_sha256, "ARG BAZEL_SHA256"),
     ):
         if not declared:
             problems.append(
@@ -1005,6 +1024,26 @@ for row in readable:
             f"before installing anything: move this row and the bazel-aarch64 row to {bazel_pin}, "
             f"or the file to the row's version."
         )
+    for tool, arg_version, arg_sha256, version_arg, sha256_arg in (
+        ("bazelisk", bazelisk_version, bazelisk_sha256, "BAZELISK_VERSION", "BAZELISK_SHA256"),
+        ("bazel", bazel_version, bazel_sha256, "BAZEL_VERSION", "BAZEL_SHA256"),
+    ):
+        if name != tool:
+            continue
+        if arg_version and version != arg_version:
+            problems.append(
+                f"{CI_TOOLS}:{key_line(row, 'version')}: the {tool} row's version is {version} and "
+                f"{WORKER_DOCKERFILE} pins ARG {version_arg}={arg_version}. The image's bazel stage "
+                f"installs the ARG's release and .github/actions/setup-bazel this row's, and they "
+                f"are one tool: move this row to the ARG's version, or the ARG to the row's."
+            )
+        if arg_sha256 and digest != arg_sha256:
+            problems.append(
+                f"{CI_TOOLS}:{key_line(row, 'digest')}: the {tool} row's digest is {digest} and "
+                f"{WORKER_DOCKERFILE} pins ARG {sha256_arg}={arg_sha256}. Both check the same "
+                f"release binary, so one of the two admits bytes the other refuses: move this "
+                f"row's digest to the ARG's value, or the ARG to the row's."
+            )
     if name.endswith(ARM64_SUFFIX) and not name.startswith("bun-"):
         base_name = name[: -len(ARM64_SUFFIX)]
         base = rows_by_name.get(base_name)

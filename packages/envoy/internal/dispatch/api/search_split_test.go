@@ -329,10 +329,10 @@ func searchSplitStatements(t *testing.T) map[string]map[string]searchSplitSQL {
 		return strings.Replace(statement, mainAt4975SearchKeywordLegs, searchSplitRankFreeLegs, 1)
 	}
 	headMeaning := func(legs string, scope meaningProjectScope) string {
-		return searchQOpener(12) + searchQueryMeaningBody(legs, searchFusedSQL, "", searchMeaningSeenParam, scope)
+		return searchQOpener(12, true) + searchQueryMeaningBody(legs, searchFusedSQL, "", searchMeaningSeenParam, scope)
 	}
 	headKeyword := func(legs string) string {
-		return searchQOpener(9) + searchQueryBody(legs, searchFusedSQL, "", searchSeenParam)
+		return searchQOpener(9, false) + searchQueryBody(legs, searchFusedSQL, "", searchSeenParam)
 	}
 	return map[string]map[string]searchSplitSQL{
 		searchSplitMain: {
@@ -658,6 +658,12 @@ func searchSplitLiteral(t *testing.T, value any, vector string) string {
 			elements[index] = `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(element) + `"`
 		}
 		return store.QuoteLiteral("{" + strings.Join(elements, ",") + "}")
+	case []time.Time:
+		elements := make([]string, len(v))
+		for index, value := range v {
+			elements[index] = value.Format(time.RFC3339Nano)
+		}
+		return searchSplitLiteral(t, elements, vector)
 	case *time.Time:
 		if v == nil {
 			return "null"

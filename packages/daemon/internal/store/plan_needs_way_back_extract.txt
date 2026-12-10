@@ -4,7 +4,7 @@
 # The release runs no migration, so no header carries the block. This package's
 # plan_needs_way_back_test.go runs this copy over a store, and
 # packages/daemon/internal/textcheck's TestThePlanNeedsWayBackExtractIsTheGuidesWayBackBlock holds
-# it to the procedure's block, so the procedure page stays out of this package's CI filter.
+# it to the procedure's block, in textcheck_test, whose data holds this copy and the procedure page.
 update outbox set payload = jsonb_set(payload, '{tasks}',
     (select jsonb_agg(task - 'needs' order by place) from jsonb_array_elements(payload->'tasks') with ordinality as t(task, place)))
   where kind = 'plan_record' and split_part(issue, '-', 1) = '<PROJECT>' and jsonb_path_exists(payload, '$.tasks[*].needs');

@@ -29,7 +29,7 @@ go_test(
         "//packages/daemon:legion_go_srcs",  # keep
     ],
     embed = [":stream"],
-    # Its tests run the host go, with the runner's module cache.
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -45,6 +45,7 @@ go_test(
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/testcheckout",
     ],
 )
 

@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -79,6 +79,9 @@ const (
 	searchOutcomeCanceled = "canceled"
 )
 
+// SearchRecordStatuses are the statuses the search writer records.
+var SearchRecordStatuses = []string{searchOutcomeOK, searchOutcomeFailed, searchOutcomeTimedOut, searchOutcomeCanceled}
+
 // The reasons a full search's meaning half fell back to keywords, which its record holds whatever
 // the search's status: no embedder configured; the query's embedding ended by its own bound
 // (searchEmbedTimeout); the search's own context ending while it embedded (a person typing on, a
@@ -98,6 +101,11 @@ const (
 	searchFallbackEmbedFailed    = "embed_failed"
 	searchFallbackMeaningTimeout = contracts.SearchDegradedMeaningTimeout
 )
+
+// SearchRecordFallbackReasons are the reasons the search writer records for a keyword fallback.
+var SearchRecordFallbackReasons = []string{
+	searchFallbackNoEmbedder, searchFallbackEmbedTimeout, searchFallbackEmbedCancelled, searchFallbackEmbedFailed, searchFallbackMeaningTimeout,
+}
 
 // searchRecordProjectKeys is how many of the projects a search names its record keeps, beside the
 // number it names (searchRecordFilters): GET /api/v2/search-results takes any number of project
@@ -413,7 +421,7 @@ func (t *searchTrace) noteMeaningTimeout() {
 
 // settle records how runSearch ended on ctx: its status, and where it answered, each result's
 // kind and id and the total.
-func (t *searchTrace) settle(ctx context.Context, response model.SearchResponse, err error) {
+func (t *searchTrace) settle(ctx context.Context, response displaymodel.SearchResponse, err error) {
 	if t == nil {
 		return
 	}

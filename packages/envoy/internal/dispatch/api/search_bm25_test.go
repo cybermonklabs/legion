@@ -18,7 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -43,7 +43,7 @@ func TestEachKindKeepsItsBestMatchesBesideAnotherKindsBetterOnes(t *testing.T) {
 		query.Set("offset", strconv.Itoa(offset))
 		body := searchResponse(t, handler, query.Encode())
 		reachable = body.Reachable
-		if at := slices.IndexFunc(body.Results, func(r model.SearchResult) bool { return r.Kind == "ask" && r.ID == ask }); at >= 0 {
+		if at := slices.IndexFunc(body.Results, func(r displaymodel.SearchResult) bool { return r.Kind == "ask" && r.ID == ask }); at >= 0 {
 			place = offset + at
 		}
 	}
@@ -190,7 +190,7 @@ func TestASearchReadsTheSegmentAPostingBlockNearItsEndIsSpilledTo(t *testing.T) 
 			answered := func(when string) *httptest.ResponseRecorder {
 				response := searchRequestOn(t, handler, "/api/v1/search/results", query)
 				if response.Code == http.StatusOK {
-					var body model.SearchResponse
+					var body displaymodel.SearchResponse
 					if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 						t.Fatal(err)
 					}
@@ -249,7 +249,7 @@ func TestSearchCountsAnIssueTheQueryNamesByKeyAlone(t *testing.T) {
 	number := strings.TrimPrefix(issue.Key, "RCOND-")
 	for _, mode := range []string{"true", "false"} {
 		body := searchResponse(t, handler, url.Values{"q": {number}, "project": {"RCOND"}, "keywords_only": {mode}}.Encode())
-		found := slices.ContainsFunc(body.Results, func(result model.SearchResult) bool { return result.ID == issue.Key })
+		found := slices.ContainsFunc(body.Results, func(result displaymodel.SearchResult) bool { return result.ID == issue.Key })
 		if !found || body.Total < len(body.Results) || body.Total < 1 {
 			t.Fatalf("keywords_only=%s: q=%s answered %d results (the issue %s among them: %t), total %d, reachable %d; want the issue, and a total that counts every result",
 				mode, number, len(body.Results), issue.Key, found, body.Total, body.Reachable)
@@ -288,7 +288,7 @@ func TestSearchAnswersAPhraseWithADashInsideItAsThePhrase(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "RDASH", "red pump", "the red ferry leaves at dawn")
-	answers := map[string]model.SearchResponse{}
+	answers := map[string]displaymodel.SearchResponse{}
 	for _, q := range []string{`"red ferry"`, `"red -ferry"`} {
 		answers[q] = searchResponse(t, handler, url.Values{"q": {q}, "kind": {"issue"}, "keywords_only": {"true"}}.Encode())
 	}
@@ -459,10 +459,10 @@ func TestSearchPlacesAnIssueAboveItsOwnMatchingDocument(t *testing.T) {
 	comment := searchComment(t, handler, other.Key, "alice", "Move the astrolabe diagram.")
 	for _, mode := range []string{"true", "false"} {
 		body := searchResponse(t, handler, url.Values{"q": {"astrolabe"}, "keywords_only": {mode}}.Encode())
-		place := func(match func(model.SearchResult) bool) int { return slices.IndexFunc(body.Results, match) }
-		issuePlace := place(func(r model.SearchResult) bool { return r.Kind == "issue" && r.ID == issue.Key })
-		documentPlace := place(func(r model.SearchResult) bool { return r.Kind == "document" && r.Owner.Key == issue.Key })
-		commentPlace := place(func(r model.SearchResult) bool { return r.Kind == "comment" && r.ID == comment })
+		place := func(match func(displaymodel.SearchResult) bool) int { return slices.IndexFunc(body.Results, match) }
+		issuePlace := place(func(r displaymodel.SearchResult) bool { return r.Kind == "issue" && r.ID == issue.Key })
+		documentPlace := place(func(r displaymodel.SearchResult) bool { return r.Kind == "document" && r.Owner.Key == issue.Key })
+		commentPlace := place(func(r displaymodel.SearchResult) bool { return r.Kind == "comment" && r.ID == comment })
 		if issuePlace < 0 || documentPlace < 0 || commentPlace < 0 {
 			t.Fatalf("keywords_only=%s: results %+v; want the issue %s, its spec document and the comment %s", mode, body.Results, issue.Key, comment)
 		}
@@ -516,7 +516,7 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 	ctx := t.Context()
 	server := &server{deps: deps}
 	parameters := searchParameters{text: "sentineltoken", status: "triage", limit: searchDefaultLimit}
-	answer := func(t *testing.T, tx pgx.Tx, key string) model.SearchResponse {
+	answer := func(t *testing.T, tx pgx.Tx, key string) displaymodel.SearchResponse {
 		t.Helper()
 		read, err := readBM25(ctx, tx, parameters, time.Minute)
 		if err != nil {
@@ -560,7 +560,7 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 	}
 	body = answer(t, control, committed.Key)
 	_ = control.Rollback(context.Background())
-	if !slices.ContainsFunc(body.Results, func(result model.SearchResult) bool {
+	if !slices.ContainsFunc(body.Results, func(result displaymodel.SearchResult) bool {
 		return result.ID == committed.Key && result.Owner.Status == "done"
 	}) {
 		t.Fatalf("control: a READ COMMITTED transaction answered %+v; want the issue %s as done, the write the page sees and the read did not", body.Results, committed.Key)

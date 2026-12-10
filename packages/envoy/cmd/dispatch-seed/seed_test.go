@@ -111,6 +111,10 @@ func TestSeedAtASmallScale(t *testing.T) {
 	firstRun := runs[0]
 	assertSeedKeepsItsShapes(t, seedShapes(t, first, firstRun))
 
+	// First, so the pairs are read off the events as the seed left them.
+	t.Run("issue_sessions equals main's group by over the seeded events", func(t *testing.T) {
+		checkSeededPairs(t, first)
+	})
 	t.Run("two runs at one scale write the same rows", func(t *testing.T) {
 		assertSameRowCounts(t, first, second)
 		assertSameChecksums(t, first, second)
@@ -309,16 +313,30 @@ func checkSeededPairs(t testing.TB, database *store.Store) {
 	t.Logf("issue_sessions holds %d pairs; main's group by over the seeded events reads %d", stored, logged)
 }
 
-// TestSeedPopulatesIssueSessionsThroughTheTrigger seeds, at testScale, a fresh database migrated to
-// this head on an empty log (storetest.Open, the state Seed's own migration of an empty database
-// leaves), so 20261204124952 wrote no progress row of the issue_sessions fill: the seed's COPY into
-// events writes every (issue, session) pair through 20261204124951's insert trigger, and no boot of
-// a server on the seeded database has a fill to run. The seed is held to issue_sessions_fill holding
-// no row and to issue_sessions equalling main's group by over events, with more than 0 pairs
-// (checkSeededPairs).
+// TestSeedPopulatesIssueSessionsThroughTheTrigger calls the seed's own event writer
+// (seedRun.writeEvents: its plan of the log, its COPY into events and the commit of each batch) on
+// a small fixture (writeFixtureEvents), on a fresh database migrated to this head on an empty log
+// (storetest.Open, the state Seed's own migration of an empty database leaves), so 20261204124952
+// wrote no progress row of the issue_sessions fill. The COPY writes every (issue, session) pair
+// through 20261204124951's insert trigger, which fires at the batch's commit, and no boot of a
+// server on the seeded database has a fill to run. The writer is held to issue_sessions_fill
+// holding no row and to issue_sessions equalling main's group by over events, with more than 0
+// pairs (checkSeededPairs).
 //
-// Control: a second database, seeded at once beside the first (seedAtOnce), with
-// events_issue_sessions_inserted disabled, holds no pair, and the check must fail it.
+// The fixture is one project, one issue, two sessions and six events. Six is the most events whose
+// document share (artifactEventShare, 16%) rounds to none: the fixture holds no document, and
+// writeEvents refuses a plan that holds fewer rows than its budget. The issue takes the first four
+// events and the project the last two (eventBudgets). The sessions write turns 0 to 2 of every
+// five (eventTurns, fillerActor): on the issue, the first session writes the events at positions 0
+// and 2 and the second the one at 1, so the issue holds two pairs, and the first session's is at
+// its earlier event's time, which the group by's first_at holds the trigger to. The session event
+// at position 5 is the project's and names no pair.
+//
+// The seed's other writers of events, the asks' opening events (writeAsks) and the deliveries
+// (writeDeliveries), are held to the same check over a whole seed in TestSeedAtASmallScale.
+//
+// Control: a second database, written by the same fixture with events_issue_sessions_inserted
+// disabled, holds no pair, and the check must fail it.
 func TestSeedPopulatesIssueSessionsThroughTheTrigger(t *testing.T) {
 	t.Parallel()
 	seeded, control := storetest.Open(t), storetest.Open(t)
@@ -326,11 +344,46 @@ func TestSeedPopulatesIssueSessionsThroughTheTrigger(t *testing.T) {
 		`alter table events disable trigger events_issue_sessions_inserted`); err != nil {
 		t.Fatalf("disable events_issue_sessions_inserted on the control's database: %v", err)
 	}
-	seedAtOnce(t, testScale, seeded, control)
+	writeFixtureEvents(t, "the seeded database", seeded)
+	writeFixtureEvents(t, "the control's database", control)
 	checkSeededPairs(t, seeded)
 	explaintest.RequireControlFails(t, "a seed with events_issue_sessions_inserted disabled", "the control",
 		"a seed whose COPY writes the pairs through the trigger from one that writes none", nil,
 		func(tb testing.TB) { checkSeededPairs(tb, control) })
+}
+
+// writeFixtureEvents writes on database, named by what in its failures, the fixture
+// TestSeedPopulatesIssueSessionsThroughTheTrigger runs the seed's event writer on: one project and
+// one issue, whose rows it inserts as newSeedLockFixture does, and a run whose plan holds them and
+// two sessions (planSessions), sized at six events, over which it calls writeEvents.
+func writeFixtureEvents(t *testing.T, what string, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	const project, issue = "SEED1", "SEED1-1"
+	if _, err := database.Pool.Exec(ctx,
+		`insert into projects (key, name, default_assignee) values ($1, 'Seed events', $2)`,
+		project, seedAuthor.ID); err != nil {
+		t.Fatalf("create the project on %s: %v", what, err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ($1, $2, 1, 'The seed''s events', $3::jsonb, 'n')
+	`, issue, project, seedActor); err != nil {
+		t.Fatalf("create the issue on %s: %v", what, err)
+	}
+	fixture := sizes{Events: 6, Sessions: 2}
+	plan := &seedPlan{
+		sizes:    fixture,
+		projects: []projectPlan{{Key: project}},
+		// The issue's row stands in triage, the column's default, and so does its plan, so
+		// planStatusMoves draws no move into another status.
+		issues: []issuePlan{{Key: issue, Project: 0, Status: model.IssueStatusTriage}},
+	}
+	plan.planSessions()
+	run := &seedRun{database: database, sizes: fixture, out: io.Discard, plan: plan}
+	if err := run.writeEvents(ctx); err != nil {
+		t.Fatalf("write the fixture's events on %s: %v", what, err)
+	}
 }
 
 // TestSeedBuildsTermStatisticsOnMainsSchema seeds the shape the measurement protocol's "before"
@@ -1560,7 +1613,7 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 			len(wrong), len(comments), wrong[:min(5, len(wrong))])
 	}
 	for author := range authors {
-		node, found, err := graphstore.ReadNode(ctx, database.Pool, author[0], author[1])
+		node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, author[0], author[1])
 		if err != nil {
 			t.Fatalf("read the node of %s:%s: %v", author[0], author[1], err)
 		}

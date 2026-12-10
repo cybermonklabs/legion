@@ -84,8 +84,7 @@
 # only on a push to main that changes a file release.yaml's `paths` names, so a merge that changed
 # none has none. Pass as `--control`, by digest, main's image of the newest commit at or below the
 # base that has one, where no commit after it up to the base changes a file the image build reads:
-# a file that .github/workflows/ci.yaml's `worker_image` filter matches, which
-# .github/ci-gates/worker-image.py declares. That image was built from the base's own image
+# its Bazel target's data. That image was built from the base's own image
 # inputs. Its digest is in that commit's `Release Packages` run (.github/workflows/release.yaml),
 # whose `worker_image / build` job logs it as `pushing manifest for
 # ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of the commit>@sha256:<digest>`:
@@ -100,6 +99,33 @@
 # (render_manifest), and the probe expects `local-path` to land on `head` and to be refused on
 # `control`. A run with no `--control` proves only the head: it shows what the head's image does,
 # and nothing about whether `local-path` would have gone otherwise without the change.
+#
+# Where the Job runs. The harness creates the Job, reads its conditions and deletes it in the
+# current context of its kubectl, and reads the Job's pod, the pod's states and its log in the
+# cluster that runs the pod. A cluster that runs its Jobs itself runs the pod beside the Job and
+# keeps it until the Job's `ttlSecondsAfterFinished`. A MultiKueue manager holds the Job and its
+# Kueue Workload and no pod, and the create answers so (`spec.managedBy:
+# kueue.x-k8s.io/multikueue`): the manager places the Job on one worker, the cluster that the
+# Workload's `status.clusterName` names, which runs a copy of the Job and the copy's pod and
+# deletes both seconds after the Job ends, so that nothing of the pod, its states or its log is
+# left to read once the Job has ended. So for such a Job the harness reads, on the manager, the
+# Workload whose label `kueue.x-k8s.io/job-uid` is the Job's uid, and waits for its placement with
+# no bound of its own beyond `kubectl wait`'s longest, a week: a Job that the manager keeps in its
+# queue until a worker has room has not failed, and its deadlines have not started. It then reads
+# the pod in the one context of KUBECONFIG whose name is the worker's or ends in `_<worker>`, as a
+# GKE context's name does, and there watches the pod's states and follows its log from the moment
+# its container starts, so that the container's end, the image it ran and its whole log are held
+# before the worker deletes the pod. A worker that no context names, or that two name, or whose
+# context is the current one, the manager's own, is refused, and so is a Job that another
+# controller manages: the arm is broken, no pod is read anywhere else, and the Job is deleted.
+# Under a manager, then, KUBECONFIG names the manager's kubeconfig first, which makes its context
+# the current one, and after it the kubeconfigs that hold a context for each worker:
+#
+#   KUBECONFIG=<manager kubeconfig>:<worker kubeconfigs> bash scripts/e2e/leak-guard-image-job.sh \
+#     --namespace <build namespace> --image <head digest> --control <base digest> …
+#
+# scripts/leak-guard-image-job.test.sh runs this harness against a stand-in kubectl that answers
+# as such a manager and its worker do, and as a cluster that runs its Job itself.
 #
 # Inputs, all of them required unless marked:
 #
@@ -128,6 +154,12 @@
 #   --namespace <namespace>          optional: the namespace to run in. The default is the one the
 #                                    pod's own credential names, read from
 #                                    /var/run/secrets/kubernetes.io/serviceaccount/namespace.
+#   KUBECONFIG                       optional, as kubectl reads it: the Job is created, read and
+#                                    deleted in its current context. Where that is a MultiKueue
+#                                    manager's, it names after the manager's kubeconfig one that
+#                                    holds a context for each worker the manager may place the Job
+#                                    on, named for the worker or ending in `_<worker>` (above,
+#                                    "Where the Job runs").
 #   --prefix <generateName prefix>   optional: the Job's `metadata.generateName`, which must end in
 #                                    a hyphen. The default names this issue.
 #   --dry-run                        render the manifest, validate it with kubectl, create nothing,
@@ -145,11 +177,13 @@
 #      a control was given, was refused by the rules on the control's.
 #   1  the Job ran and a check did not hold. Its log, printed above the verdict, says which.
 #   2  the harness could not run: a usage error, a missing input, no Kubernetes credential or a
-#      namespace that refuses a Job, a Job that started no pod, a log that could not be read, or a
-#      log with no `JOB-RESULT` line in it. Nothing is proved either way. A run whose Job's delete
-#      failed exits 2 as well, whatever its checks found: it left a Job behind, and the verdict
-#      printed above the exit line says what its checks found.
-#   3  the Job did not reach a verdict inside its deadline. Nothing is proved either way.
+#      namespace that refuses a Job, a Job that started no pod, a Job that a MultiKueue manager
+#      placed on a worker that no context of KUBECONFIG names, or that two name, a Job that
+#      another controller manages, a log that could not be read, or a log with no `JOB-RESULT`
+#      line in it. Nothing is proved either way. A run whose Job's delete failed exits 2 as well,
+#      whatever its checks found: it left a Job behind, and the verdict printed above the exit
+#      line says what its checks found.
+#   3  the Job's container did not end inside its wait. Nothing is proved either way.
 #
 # This script is synchronous and its clean-up is a trap, so a role that runs it from its own bash
 # tool runs it detached, the way docs/kubernetes.md, "Running a workload in the cluster from a
@@ -175,11 +209,14 @@ set -euo pipefail
 # How long the Job may run, how long it is kept after it ends, and how long this script waits. The
 # Job's two deadlines are what bounds a run this script lost hold of; the wait is shorter than
 # neither, so a run that ends at its deadline is reported by this script rather than waited past.
+# The wait for a MultiKueue manager to place the Job has no bound of this script's own, only
+# kubectl wait's week (above, "Where the Job runs").
 job_deadline=1800        # on the Job and on its pod template; docs/kubernetes.md allows 43200
 job_ttl=3600             # after it finishes; that section allows 86400
+workload_wait=600        # for a MultiKueue manager to make the Job's Workload, which takes seconds
 pod_wait=600             # for the pod to exist: the compute class makes a machine, about 80 s
-verdict_wait=1800        # for the Job to reach a condition, from the moment its pod exists
-poll=5                   # how often the wait reads the Job and its pod
+verdict_wait=1800        # for its container to end, from the moment its pod exists
+follow_tries=20          # follows of the pod's log at most: one that ends early is started again
 
 # The namespace file a projected credential carries, which is what names the namespace a Job of
 # this pod's own goes in.
@@ -204,7 +241,7 @@ usage: scripts/e2e/leak-guard-image-job.sh --image <ref>@sha256:<64 hex>
   --image         the worker image to prove, by digest; the first positional argument too.
   --control       main's image of the base the change merges onto, by digest: the image of the
                   newest commit at or below the base that has one, where no commit after it
-                  changes a file of the worker_image filter (.github/ci-gates/worker-image.py),
+                  changes a file the worker image's build reads (its Bazel target's data),
                   whose digest that commit's Release Packages run logs in its `worker_image /
                   build` job (`pushing manifest for <image>:sha-<12 hex>@sha256:<digest>`). It is
                   driven as the negative control: every case gets the head's verdict on it but
@@ -219,9 +256,13 @@ usage: scripts/e2e/leak-guard-image-job.sh --image <ref>@sha256:<64 hex>
   --prefix        the Job's metadata.generateName, ending in a hyphen.
   --dry-run       render the manifest, validate it with kubectl, create nothing, and exit.
 
+The Job is created, read and deleted in kubectl's current context. Where that is a MultiKueue
+manager, KUBECONFIG names after the manager's kubeconfig one that holds a context for each worker,
+named for the worker or ending in _<worker>, and the Job's pod and log are read there.
+
 exit statuses: 0 every check held; 1 the Job ran and a check did not hold; 2 the harness could not
-run and nothing is proved, or a Job's delete failed; 3 the Job reached no verdict inside its
-deadline.
+run and nothing is proved, or a Job's delete failed; 3 the Job's container did not end inside its
+wait.
 USAGE
 }
 
@@ -315,6 +356,43 @@ probe=$(dirname -- "${BASH_SOURCE[0]}")/leak-guard-image-probe.sh
 workload=""
 run_label=""
 cleanup_status=0
+# The worker that a MultiKueue manager placed the arm's Job on and the context that reaches it
+# (place_arm), the kubectl that reads the arm's pods, none until run_arm has found where they run
+# (run_arm, which delete_arm reads), and the wait, the watch of the arm's pod and the follow of its
+# log while they run (waited and run_arm), each a session of its own, whose id is its pid.
+worker_cluster=""
+worker_context=""
+pods_on=()
+wait_pid=""
+pod_watch=""
+follow_pid=""
+
+# stop_reads ends the wait, the watch and the follow that run, each with every process of its
+# session, so that none outlives its arm or this script. One whose end has been read is no longer
+# named here.
+stop_reads() {
+  local pid
+  for pid in "$wait_pid" "$pod_watch" "$follow_pid"; do
+    [ -n "$pid" ] || continue
+    kill -KILL -- "-$pid" 2> /dev/null || true
+    wait "$pid" 2> /dev/null || true
+  done
+  wait_pid=""
+  pod_watch=""
+  follow_pid=""
+}
+
+# waited <command>...: the command, a kubectl wait, in a session of its own in the background, and
+# its status once it ends. This shell waits for it with `wait`, which a stop interrupts, so the trap
+# runs at once rather than once the command returns, and stop_reads ends the command there.
+waited() {
+  local rc=0
+  setsid "$@" &
+  wait_pid=$!
+  wait "$wait_pid" || rc=$?
+  wait_pid=""
+  return "$rc"
+}
 
 # shellcheck disable=SC2317 # the EXIT trap below is what runs it
 cleanup() {
@@ -322,6 +400,7 @@ cleanup() {
   trap - EXIT INT TERM HUP
   trap '' INT TERM HUP                        # this shell ignores any further stop
   set +e
+  stop_reads
   # Each kubectl runs under `setsid -w`, in a session of its own, out of this group: kubectl dies
   # of a SIGTERM it inherited ignored, and its waits catch SIGINT and SIGHUP too.
   if [ -n "$workload" ]; then
@@ -488,85 +567,234 @@ if [ "$can_create" != yes ]; then
   exit 2
 fi
 
-# run_arm drives one image and answers its verdict word on standard output: pass, fail, timeout or
-# broken. Everything it prints for a person goes to standard error's twin, this script's own
-# output, in the order docs/kubernetes.md asks for: the pod's labels first, then the Job's log,
-# then the verdict.
+# What the watch of an arm's pod prints of each change of it, one line on run_arm's fifo: the
+# event's type, the pod's phase, when its one container started running, the status it exited
+# with, and the image it ran.
+pod_line='pod {.type} phase={.object.status.phase} started={.object.status.containerStatuses[0].state.running.startedAt} exit={.object.status.containerStatuses[0].state.terminated.exitCode} image={.object.status.containerStatuses[0].imageID}{"\n"}'
+
+# place_arm <uid>: the worker that the MultiKueue manager placed the arm's Job on. The Job's
+# Workload is the manager's Workload whose label kueue.x-k8s.io/job-uid, which Kueue sets, is the
+# Job's uid, and the worker is the one its status.clusterName names. It sets worker_cluster, and
+# worker_context to the one context of KUBECONFIG that reaches that worker (the header, "Where the
+# Job runs"), and fails, saying why, where there is no such one.
+place_arm() {
+  local selector="kueue.x-k8s.io/job-uid=$1" placed contexts current
+  echo
+  echo "== the manager's placement of $workload"
+  if ! waited kubectl -n "$namespace" wait --for=create workloads.kueue.x-k8s.io -l "$selector" \
+    --timeout="${workload_wait}s" > /dev/null; then
+    echo "the manager made no Workload of $workload inside ${workload_wait}s"
+    return 1
+  fi
+  # Once, for a person: the Workload's conditions are what say why a Job waits in the queue.
+  kubectl -n "$namespace" get workloads.kueue.x-k8s.io -l "$selector" \
+    -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{range .status.conditions[*]}  {.type}={.status} {.reason}: {.message}{"\n"}{end}{end}' || true
+  # A week, kubectl's longest wait: the manager keeps the Job in its queue until a worker has room,
+  # which is no failure (the header, "Where the Job runs").
+  if ! waited kubectl -n "$namespace" wait --for=jsonpath='{.status.clusterName}' workloads.kueue.x-k8s.io \
+    -l "$selector" --timeout=-1s > /dev/null; then
+    echo "no worker took $workload"
+    return 1
+  fi
+  placed=$(kubectl -n "$namespace" get workloads.kueue.x-k8s.io -l "$selector" \
+    -o jsonpath='{range .items[*]}{.status.clusterName}{"\n"}{end}') || placed=""
+  if ! [[ $placed =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    echo "the manager's Workloads of $workload name the workers [$placed], which is not one worker"
+    return 1
+  fi
+  worker_cluster=$placed
+  contexts=$(kubectl config get-contexts -o name |
+    awk -v c="$worker_cluster" '$0 == c || substr($0, length($0) - length(c)) == "_" c') || contexts=""
+  case "$contexts" in
+    "")
+      echo "the manager placed $workload on the worker $worker_cluster, and no context of KUBECONFIG is named $worker_cluster or ends in _$worker_cluster, so none of its pods is read: name a kubeconfig that holds one in KUBECONFIG, after the manager's"
+      return 1
+      ;;
+    *$'\n'*)
+      echo "the manager placed $workload on the worker $worker_cluster, which more than one context of KUBECONFIG names: $(printf '%s' "$contexts" | tr '\n' ' ')"
+      return 1
+      ;;
+  esac
+  current=$(kubectl config current-context 2> /dev/null) || current=""
+  if [ "$contexts" = "$current" ]; then
+    echo "the context that names the worker $worker_cluster, $contexts, is the current one, the manager's own, where $workload holds no pod"
+    return 1
+  fi
+  worker_context=$contexts
+  echo "worker: $worker_cluster, read in the context $worker_context"
+}
+
+# start_follow: run_arm's next follow of its pod's log, into a file of its own, which ends with the
+# line `follow <n> <exit status>` on run_arm's fifo; a session of its own, which stop_reads ends
+# whole.
+start_follow() {
+  follows=$((follows + 1))
+  # shellcheck disable=SC2016 # the words the bash it starts expands
+  setsid bash -c '"${@:3}" > "$2" 2>&1; echo "follow $1 $?"' leak-guard-follow \
+    "$follows" "$work/$arm.follow-$follows" "${on[@]}" logs -f "pod/$pod" \
+    > "$events" 2>> "$work/$arm.follow.err" &
+  follow_pid=$!
+}
+
+# run_arm drives one image and leaves its verdict word in arm_verdict: pass, fail, timeout or
+# broken. Everything it prints for a person goes to this script's own output, in the order
+# docs/kubernetes.md asks for: the pod's labels first, then the Job's log, then the verdict.
 arm_verdict=""
 run_arm() { # run_arm <arm> <image>
   local arm=$1 image=$2
-  local manifest=$work/job-$arm.yaml created uid phase conditions deadline ran digest
+  local manifest=$work/job-$arm.yaml created uid managed_by pod conditions ran="" digest
+  local events=$work/$arm.events event_fd deadline left line type phase started exit_code id n rc
+  local ended="" gone="" log="" follows=0
+  local -a on
 
   arm_verdict=broken
   run_label=$(run_id)
   workload=""
+  worker_cluster=""
+  worker_context=""
+  pods_on=()
   render_manifest "$arm" "$image" "$run_label" "$manifest"
 
   echo
   echo "======== the $arm arm, on $image"
   echo "run: leak-guard-run=$run_label"
-  created=$(kubectl -n "$namespace" create -o jsonpath='{.metadata.name} {.metadata.uid}' -f "$manifest") || {
+  created=$(kubectl -n "$namespace" create -o jsonpath='{.metadata.name} {.metadata.uid} {.spec.managedBy}' -f "$manifest") || {
     echo "the create was refused; nothing of this arm is left"
     return 0
   }
-  workload=${created% *}
-  uid=${created#* }
+  read -r workload uid managed_by <<< "$created"
   echo "workload: $workload (uid $uid)"
 
-  if ! kubectl -n "$namespace" wait --for=create "pod" -l "job-name=$workload" --timeout="${pod_wait}s"; then
+  # The cluster that runs the pod, where its states and its log are read (the header, "Where the
+  # Job runs"): the Job's own, unless the create answered that a MultiKueue manager holds it.
+  on=(kubectl -n "$namespace")
+  case "$managed_by" in
+    "" | kubernetes.io/job-controller) ;;
+    kueue.x-k8s.io/multikueue)
+      place_arm "$uid" || return 0
+      on=(kubectl --context "$worker_context" -n "$namespace")
+      ;;
+    *)
+      echo "$workload is managed by $managed_by, whose pods this harness has no way to find, so it reads none"
+      return 0
+      ;;
+  esac
+  pods_on=("${on[@]}")
+
+  if ! waited "${on[@]}" wait --for=create pod -l "job-name=$workload" --timeout="${pod_wait}s"; then
     echo "no pod of $workload exists after ${pod_wait}s"
     kubectl -n "$namespace" get job "$workload" -o wide || true
-    kubectl -n "$namespace" get pods -l "job-name=$workload" || true
+    "${on[@]}" get pods -l "job-name=$workload" || true
+    return 0
+  fi
+  pod=$("${on[@]}" get pods -l "job-name=$workload" -o jsonpath='{.items[0].metadata.name}') || pod=""
+  if [ -z "$pod" ]; then
+    echo "the pod of $workload could not be named"
     return 0
   fi
 
   # The labels first, as that section asks: they are what a role compares when a workload answers
-  # nothing, and they are gone with the pod once the trap has run.
+  # nothing, and they are gone with the pod once the trap has run or its worker has deleted it.
   echo
   echo "== the pod's labels"
-  kubectl -n "$namespace" get pods -l "job-name=$workload" --show-labels || true
+  "${on[@]}" get pods -l "job-name=$workload" --show-labels || true
 
+  # The pod's states and its log are read while its container runs (the header, "Where the Job
+  # runs"). The watch prints a line for each change of the pod, its last state among them, and a
+  # line `watch <exit status>` if it ends; each follow of the log writes a file of its own and then
+  # a line `follow <n> <exit status>`. All of them reach this shell through one fifo, which it
+  # reads a line at a time, so it acts on each as it comes and reads nothing on a clock. Each line
+  # must reach the fifo in one write, or a follow's line written inside a pod's line breaks both:
+  # kubectl writes a line's text and its newline apart, so the watch's bash reads kubectl's lines
+  # and prints each one whole, with one printf, far shorter than the most a pipe takes in one write
+  # (PIPE_BUF, 4096 bytes). The first follow starts once the container has started or ended; one
+  # that ends with no error while its container runs, as a follow can, starts again, at most
+  # follow_tries times; and the log is the newest follow that exited 0, since each prints the log
+  # from its start.
   echo
-  echo "== waiting for the Job to reach a verdict"
-  # The Job's phase is a request, not a result: a Job can report Running with no pod at all when
-  # the namespace's quota is full. So the pod is read at every poll beside the Job's conditions.
+  echo "== the pod's states as they change, and each follow of its log"
+  mkfifo "$events"
+  exec {event_fd}<> "$events"
+  # shellcheck disable=SC2016 # the words the bash it starts expands
+  setsid bash -c '"$@" | while IFS= read -r line; do printf "%s\n" "$line"; done; echo "watch ${PIPESTATUS[0]}"' \
+    leak-guard-watch "${on[@]}" get pod "$pod" --watch --output-watch-events -o "jsonpath=$pod_line" \
+    > "$events" 2> "$work/$arm.watch.err" &
+  pod_watch=$!
   deadline=$((SECONDS + verdict_wait))
-  phase=""
   while :; do
-    conditions=$(kubectl -n "$namespace" get job "$workload" \
-      -o jsonpath='{range .status.conditions[?(@.status=="True")]}{.type} {end}' 2> /dev/null || true)
-    local now
-    now=$(kubectl -n "$namespace" get pods -l "job-name=$workload" \
-      -o jsonpath='{range .items[*]}{.status.phase}{" "}{end}' 2> /dev/null || true)
-    if [ "$now" != "$phase" ]; then
-      echo "  pods: [${now:-none}] job conditions: [${conditions:-none}]"
-      phase=$now
-    fi
-    case " $conditions " in
-      *" Complete "* | *" Failed "*) break ;;
-    esac
-    if [ "$SECONDS" -ge "$deadline" ]; then
-      echo "the Job reached no condition inside ${verdict_wait}s"
-      kubectl -n "$namespace" get pods -l "job-name=$workload" -o wide || true
+    left=$((deadline - SECONDS))
+    if [ "$left" -le 0 ] || ! IFS= read -r -t "$left" -u "$event_fd" line; then
+      echo "its container did not end inside ${verdict_wait}s"
       arm_verdict=timeout
-      return 0
+      break
     fi
-    sleep "$poll"
+    case "$line" in
+      "pod "*)
+        echo "  $line"
+        read -r type phase started exit_code id <<< "${line#pod }"
+        phase=${phase#phase=}
+        started=${started#started=}
+        exit_code=${exit_code#exit=}
+        id=${id#image=}
+        [ -z "$id" ] || ran=$id
+        [ "$type" != DELETED ] || gone=1
+        case "$phase" in Succeeded | Failed) ended=1 ;; esac
+        [ -z "$exit_code" ] || ended=1
+        if [ "$follows" -eq 0 ] && [ -z "$gone" ] && { [ -n "$started" ] || [ -n "$ended" ]; }; then
+          start_follow
+        fi
+        ;;
+      "follow "*)
+        read -r n rc <<< "${line#follow }"
+        wait "$follow_pid" 2> /dev/null || true
+        follow_pid=""
+        echo "  follow $n of the log ended, exit $rc"
+        [ "$rc" != 0 ] || log=$work/$arm.follow-$n
+        if [ "$rc" = 0 ] && [ -z "$ended" ] && [ -z "$gone" ] && [ "$follows" -lt "$follow_tries" ]; then
+          start_follow
+        fi
+        ;;
+      "watch "*)
+        wait "$pod_watch" 2> /dev/null || true
+        pod_watch=""
+        echo "  the watch of the pod ended, exit ${line#watch }, before its container's end was read"
+        break
+        ;;
+      *) echo "  $line" ;;
+    esac
+    if [ -z "$follow_pid" ] && { [ -n "$gone" ] || { [ -n "$ended" ] && [ "$follows" -gt 0 ]; }; }; then
+      break
+    fi
   done
+  stop_reads
+  exec {event_fd}<&-
+  if [ -s "$work/$arm.watch.err" ]; then
+    echo "  the watch printed:"
+    sed 's/^/    /' "$work/$arm.watch.err"
+  fi
+  if [ -s "$work/$arm.follow.err" ]; then
+    echo "  the follows printed, beside their logs:"
+    sed 's/^/    /' "$work/$arm.follow.err"
+  fi
+  if [ "$arm_verdict" = timeout ]; then
+    "${on[@]}" get pods -l "job-name=$workload" -o wide || true
+    return 0
+  fi
+  conditions=$(kubectl -n "$namespace" get job "$workload" \
+    -o jsonpath='{range .status.conditions[?(@.status=="True")]}{.type} {end}' 2> /dev/null || true)
   echo "  job conditions: [${conditions:-none}]"
 
-  # The image the pod actually ran, which is what ties everything below to the digest named above.
-
-  ran=$(kubectl -n "$namespace" get pods -l "job-name=$workload" \
-    -o jsonpath='{.items[0].status.containerStatuses[0].imageID}' 2> /dev/null || true)
+  # The image the pod actually ran, as its watch read it, which is what ties everything below to
+  # the digest named above.
   echo "  imageID: ${ran:-unreadable}"
 
   echo
   echo "== the Job's log"
-  local log=$work/$arm.log
-  if ! kubectl -n "$namespace" logs "job/$workload" --tail=-1 > "$log" 2>&1; then
+  if [ -z "$log" ]; then
     echo "the Job's log could not be read"
-    cat "$log" || true
+    if [ "$follows" -gt 0 ]; then
+      cat "$work/$arm.follow-$follows" || true
+    fi
     return 0
   fi
   cat "$log"
@@ -594,14 +822,21 @@ run_arm() { # run_arm <arm> <image>
 
 # The Job this arm made, gone on its own rather than at the trap: the next arm would otherwise pay
 # for this one's four processors while it runs. A create the server refused leaves no name, and
-# the label is what finds a Job it stored after all (docs/kubernetes.md, the recovery line).
+# the label is what finds a Job it stored after all (docs/kubernetes.md, the recovery line). What
+# is left is listed where it would be: the Job in the current context, and its pods where run_arm
+# read them, since a MultiKueue manager holds no pod and refuses a read of pods.
 delete_arm() {
   if [ -n "$workload" ]; then
     echo
     echo "== deleting Job $workload"
     setsid -w kubectl -n "$namespace" delete job "$workload" --cascade=foreground --ignore-not-found ||
       { echo "the Job's delete failed"; cleanup_status=2; }
-    setsid -w kubectl -n "$namespace" get job,pods -l "job-name=$workload" --ignore-not-found || true
+    setsid -w kubectl -n "$namespace" get job "$workload" --ignore-not-found || true
+    if [ "${#pods_on[@]}" -gt 0 ]; then
+      setsid -w "${pods_on[@]}" get pods -l "job-name=$workload" --ignore-not-found || true
+    else
+      echo "its pods were not found, so they are not listed"
+    fi
   elif [ -n "$run_label" ]; then
     echo
     echo "== no Job name was read; deleting by label leak-guard-run=$run_label"
@@ -611,6 +846,7 @@ delete_arm() {
   fi
   workload=""
   run_label=""
+  pods_on=()
 }
 
 head_verdict=""

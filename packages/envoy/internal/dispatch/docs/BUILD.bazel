@@ -58,6 +58,7 @@ go_library(
         "growth.go",
         "ledger.go",
         "livewrite.go",
+        "logged_fault.go",
         "lostedit.go",
         "marks.go",
         "mutation.go",
@@ -114,6 +115,7 @@ go_library(
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/decisionread",
+        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphcensus",
@@ -182,6 +184,7 @@ go_test(
         "ask_readings_test.go",
         "ask_roll_window_test.go",
         "ask_text_test.go",
+        "asked_text_resident_test.go",
         "attribute_history_test.go",
         "authors_test.go",
         "awareness_flood_bound_test.go",
@@ -215,6 +218,7 @@ go_test(
         "closed_version_blocks_test.go",
         "cold_edit_test.go",
         "cold_read_bench_test.go",
+        "commit_classification_test.go",
         "compaction_queue_test.go",
         "compaction_sweep_test.go",
         "compaction_test.go",
@@ -240,6 +244,7 @@ go_test(
         "decode_reason_test.go",
         "deep_delete_test.go",
         "default_logger_test.go",
+        "delivery_record_test.go",
         "disconnect_settlement_test.go",
         "document_copy_plain_test.go",
         "document_copy_test.go",
@@ -279,16 +284,19 @@ go_test(
         "interleaved_peers_test.go",
         "issue_open_test.go",
         "kept_editor_credit_test.go",
+        "keystroke_fixture_bench_test.go",
         "late_unload_test.go",
         "ledger_queue_test.go",
         "ledger_read_context_test.go",
         "ledger_readback_memory_test.go",
+        "ledger_rollback_cancellation_test.go",
         "list_anchor_test.go",
         "live_read_bench_test.go",
         "live_read_race_test.go",
         "livewrite_test.go",
         "load_fold_test.go",
         "lock_order_test.go",
+        "log_base_test.go",
         "lostedit_test.go",
         "margin_equivalence_compare_test.go",
         "margin_equivalence_fixtures_test.go",
@@ -302,6 +310,7 @@ go_test(
         "node_version_source_test.go",
         "offset_blocks_test.go",
         "own_text_link_whole_find_test.go",
+        "page_drop_test.go",
         "panicked_fork_test.go",
         "parallel_rule_test.go",
         "parked_peer_update_test.go",
@@ -318,6 +327,7 @@ go_test(
         "quote_spans_not_counted_test.go",
         "race_disabled_test.go",
         "race_enabled_test.go",
+        "read_cache_attributes_test.go",
         "read_cache_test.go",
         "read_cache_weight_test.go",
         "read_head_double_apply_test.go",
@@ -340,7 +350,6 @@ go_test(
         "render_storm_test.go",
         "replace_marked_span_test.go",
         "replace_span_matrix_test.go",
-        "replica_read_start_test.go",
         "require_document_test.go",
         "resident_render_drain_test.go",
         "resident_render_overtaken_test.go",
@@ -362,6 +371,7 @@ go_test(
         "room_catch_up_test.go",
         "room_change_test.go",
         "room_handover_test.go",
+        "room_heap_test.go",
         "room_load_bench_test.go",
         "room_memory_test.go",
         "room_peers_race_test.go",
@@ -394,6 +404,7 @@ go_test(
         "settlement_tree_read_test.go",
         "settlement_wait_test.go",
         "shadow_test.go",
+        "short_row_suggestion_test.go",
         "shutdown_test.go",
         "socket_admission_test.go",
         "socket_record_test.go",
@@ -401,6 +412,7 @@ go_test(
         "status_frames_capture_test.go",
         "store_writer_lock_steps_test.go",
         "stored_attribute_reads_test.go",
+        "stored_text_earlier_renderer_test.go",
         "stored_text_read_test.go",
         "storedorder_equivalence_test.go",
         "storedorder_format_test.go",
@@ -408,10 +420,12 @@ go_test(
         "storedorder_reference_test.go",
         "storedorder_test.go",
         "suppress_slot_test.go",
+        "swept_preload_test.go",
         "task_progress_test.go",
         "testhooks_rooms_test.go",
         "token_corpus_test.go",
         "tokens_test.go",
+        "touched_blocks_test.go",
         "typed_block_delete_test.go",
         "typed_block_insert_test.go",
         "upload_anchors_test.go",
@@ -438,7 +452,11 @@ go_test(
         anchored(GROUPS[0] + GROUPS[1]),
     ],  # keep
     data = [
+        "//:go_work",  # keep
         "//packages/contracts:files_fixtures_decision_blocks_any",  # keep
+        # block_path_visits_test.go builds this package's tests with the host go in the checkout's
+        # module (testcheckout).
+        "//packages/envoy:tree",  # keep
         "//packages/envoy/cmd:tree",  # keep
         "//packages/envoy/internal/dispatch:tree",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",  # keep
@@ -447,6 +465,11 @@ go_test(
     embed = [":docs"],
     # Go's cleanup detector, for the one package that registers a cleanup, in every run of it.
     env = {"GODEBUG": "checkfinalizers=1"},  # keep
+    # Its tests run the host Go in the checkout, with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
@@ -456,6 +479,7 @@ go_test(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/decisionread",
+        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs/docspeer",
         "//packages/envoy/internal/dispatch/docs/docstest",
         "//packages/envoy/internal/dispatch/duty",
@@ -480,6 +504,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/explaintest",
+        "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pglisten",
@@ -489,6 +514,7 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
@@ -533,7 +559,7 @@ go_test_part(
     ],
 )
 
-# The xid window rows the race build cannot judge, alone on a runner (the envoy-go-alone job), by
+# The xid window rows the race build cannot judge, alone on a runner (envoy-go's alone unit), by
 # their prefix, so a row added later lands here.
 # keep
 go_test_part(
@@ -551,10 +577,8 @@ go_test_part(
     tags = ["exclusive"],
 )
 
-# The room-memory bounds and render-reuse storms the race build cannot run at full size, and the
-# upload past the decode cap and the settlement past ygo's default queue, which it does not compile
-# (upload_rebuild_plain_test.go and document_copy_plain_test.go, //go:build !race): at full size,
-# for the envoy-go-race-impossible job.
+# The full-size memory, render-reuse, decisions rebuild, upload and settlement tests that cannot
+# run under the race detector, for envoy-go's race-impossible unit.
 # keep
 go_test_part(
     name = "docs_norace_test",
@@ -562,12 +586,15 @@ go_test_part(
     args = [
         "-test.run",
         anchored([
+            "TestABlocksReadInstallsAndReusesTheResidentEntry",
             "TestADocumentReadWeighsAboutTheHeapItHolds",
             "TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound",
             "TestASettlementStampsMoreBlocksThanYgosDefaultQueue",
+            "TestAnEditedRoomHoldsOneCopyOfItsDocument",
             "TestAnUploadPastTheDecodeCapRebuildsTheDocument",
             "TestRenderReuseARandomisedEditStorm",
             "TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly",
+            "TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap",
             "TestUploadsOverOpenAnchorsKeepMemoryWithinTheBound",
             "TestUploadsToARoomInUseKeepMemoryWithinTheBound",
         ]),
@@ -576,7 +603,8 @@ go_test_part(
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list.
+# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
+# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
 # keep
 filegroup(
     name = "tree",

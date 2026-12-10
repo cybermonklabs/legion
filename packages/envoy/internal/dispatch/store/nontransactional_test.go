@@ -207,10 +207,10 @@ func TestMigrateTransactionalFailureStillRollsBackTheWholeMigration(t *testing.T
 // TestMigrateRecordsTheVersionAfterATimedOutConcurrentBuild with a writer that stays, so each
 // attempt's connection ends on an error path. It also reads pg_locks each time the runner has armed
 // its pause between two attempts, which the runner arms once the attempt's step has returned, and it
-// runs on a fake clock, which the test moves past each pause, under shortLockTimeout, since no
-// verdict reads how long an attempt waited. Its builds wait under shortLockTimeout too
-// (IndexBuildTimeout), so each attempt times out behind the writer within this test, where
-// pgmigrate.IndexBuildLockTimeout's five minutes would wait the writer out.
+// runs on a fake clock, which the test moves past each pause, under shortLockTimeout and
+// threeAttempts' budget, since no verdict reads how long an attempt waited. Its builds wait under
+// shortLockTimeout too (IndexBuildTimeout), so each attempt times out behind the writer within this
+// test, where pgmigrate.IndexBuildLockTimeout's five minutes would wait the writer out.
 func TestMigrateFreesTheMigrationKeyBeforeItReturns(t *testing.T) {
 	t.Parallel()
 	const build = "-- pgmigrate:non-transactional\ncreate index concurrently if not exists things_kind on things (kind);"
@@ -229,7 +229,7 @@ func TestMigrateFreesTheMigrationKeyBeforeItReturns(t *testing.T) {
 	}{
 		{name: "a set ending in a transactional migration", last: "alter table things add column note text"},
 		{name: "a set ending in a concurrent build", last: build},
-		{name: "a concurrent build that gives up at its lock timeout", last: build, giveUp: true, wantErr: fmt.Sprintf("after %d attempts", pgmigrate.LockTimeoutAttempts)},
+		{name: "a concurrent build that gives up at its lock timeout", last: build, giveUp: true, wantErr: fmt.Sprintf("after %d attempts", threeAttemptCount)},
 		{name: "a transactional migration that fails", last: "alter table things add column note text; select 1 / 0", wantErr: "division by zero"},
 		{name: "a concurrent build that fails", last: build, failBuild: true, wantErr: "the build failed after its statement"},
 	} {
@@ -274,6 +274,7 @@ func TestMigrateFreesTheMigrationKeyBeforeItReturns(t *testing.T) {
 			}
 			var fake *clocktest.Fake
 			if row.giveUp {
+				store.locking = threeAttempts
 				store.locking.IndexBuildTimeout = shortLockTimeout
 				fake = underLocking(store, shortLockTimeout)
 				holdWrite(t, store)
@@ -284,7 +285,7 @@ func TestMigrateFreesTheMigrationKeyBeforeItReturns(t *testing.T) {
 			migrated := make(chan error, 1)
 			go func() { migrated <- store.migrate(running, set) }()
 			if row.giveUp {
-				for attempt := 1; attempt < pgmigrate.LockTimeoutAttempts; attempt++ {
+				for attempt := 1; attempt < threeAttemptCount; attempt++ {
 					awaitThePause(t, fake, attempt)
 					keyFree(fmt.Sprintf("once attempt %d had given up and the runner had armed its pause", attempt))
 					fake.Advance(retryPause(attempt))
@@ -695,7 +696,7 @@ func TestMigrateRecordsTheVersionAfterATimedOutConcurrentBuild(t *testing.T) {
 		}
 	}
 	if strings.Contains(out, "attempt=3") {
-		t.Errorf("the build timed out on every attempt:\n%s", out)
+		t.Errorf("the build timed out on three attempts:\n%s", out)
 	}
 }
 

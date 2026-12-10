@@ -63,6 +63,7 @@ go_test(
         "record_binding_test.go",
         "registry_bench_test.go",
         "registry_cas_test.go",
+        "registry_list_by_ids_test.go",
         "registry_test.go",
         "repair_lock_test.go",
         "replicated_conflict_test.go",

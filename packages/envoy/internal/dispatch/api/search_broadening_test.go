@@ -5,14 +5,14 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // searchRowsOf is a page as each row's kind and id, which is what a failure here has to show:
 // the rows that came back, without the snippet and the score of every one of them.
-func searchRowsOf(body model.SearchResponse) []string {
+func searchRowsOf(body displaymodel.SearchResponse) []string {
 	rows := make([]string, 0, len(body.Results))
 	for _, result := range body.Results {
 		rows = append(rows, result.Kind+" "+result.ID)
@@ -40,7 +40,7 @@ func searchStatementCount(statements []string, sql string) int {
 }
 
 // searchPlaceOf is where the hit of kind and id stands on the page, and -1 where it is not on it.
-func searchPlaceOf(body model.SearchResponse, kind, id string) int {
+func searchPlaceOf(body displaymodel.SearchResponse, kind, id string) int {
 	for place, result := range body.Results {
 		if result.Kind == kind && result.ID == id {
 			return place

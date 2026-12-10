@@ -19,7 +19,7 @@ import (
 // docs/kubernetes.md carries the same block under "Rolling back the release that lets the owning
 // architect's status stand", and internal/textcheck's
 // TestTheSetBackSequenceWayBackIsOneTextInTheHeaderAndTheGuide holds them to one text. This file
-// reads the header alone, so the guide stays out of this package's CI filter.
+// reads the header alone.
 const setBackSequenceVersion = 20261120012547
 
 // setBackSequenceRelease names that release, as a failure to read the header's block names it.

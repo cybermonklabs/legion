@@ -44,7 +44,7 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]),
     embed = [":ompsessions"],
-    # Its tests run the host go, with the runner's module cache.
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -54,14 +54,15 @@ go_test(
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testtypes",
         "//packages/daemon/internal/testwait",
+        "//packages/daemon/internal/textcheck/claimwalk",
         "//packages/envoy/lockwaittest",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
 )
 
-# The session client under PostgreSQL 16's and PgBouncer's left settings (a step of daemon-go's
-# daemon-go-legs job), with -test.v for its summary line.
+# The session client under PostgreSQL 16's and PgBouncer's left settings (daemon-go's legs unit,
+# daemon-go/legs), with -test.v for its summary line.
 # keep
 go_test_part(
     name = "ompsessions_left_settings_test",

@@ -29,8 +29,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -704,7 +704,8 @@ type cutReadsCorpus struct {
 // creating event of the comment of that project's first comment window becomes an edit's before
 // the keyword table's fill. It then fills the keyword table past the cut (fillTextVersionsPast),
 // builds the vector indexes again (asOfSyntheticFinish), records the embeddings project_key fill
-// done, then vacuums and analyzes every table so later vacuums cannot change index-only scans' reads.
+// done, turns autovacuum off for every table of its database outside the system catalogs, then
+// vacuums and analyzes every table so later vacuums cannot change index-only scans' reads.
 func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts, ties bool) cutReadsCorpus {
 	t.Helper()
 	ctx := t.Context()
@@ -748,6 +749,30 @@ func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts, ties bool) cutR
 	fillTextVersionsPast(t, database, cut)
 	asOfSyntheticFinish(t, database, "128MB", 0)
 	recordEmbeddingProjectKeyFill(t, database, true)
+	// explainSearchSamples requires two counted runs of one statement, in one transaction, to agree
+	// on their plan, so no table's planner inputs may change while a statement is sampled.
+	// Autovacuum can change them. A fixture write (cutReadsChangeEvery) whose own vacuum could not
+	// mark every page all-visible, because another session held the horizon, is vacuumed again
+	// later, during whichever statement is sampled then. The second run then plans with the new
+	// relallvisible once the sampling backend reads the invalidation, as a backend does that falls
+	// behind the shared invalidation queue other tests' clones fill. So no table of this private
+	// database outside the system catalogs, nor its TOAST table, is autovacuumed or autoanalyzed, as
+	// storetest's embeddingsStatistics turns them off for embeddings. Each fixture write vacuums and
+	// analyzes what it wrote before the next count, and main's statement and the head's are counted
+	// under the same inputs.
+	if _, err := database.Pool.Exec(ctx, `do $$
+		declare
+			r record;
+		begin
+			for r in select c.oid::regclass as rel from pg_class c
+				where c.relkind = 'r' and c.relpersistence = 'p'
+				  and c.relnamespace::regnamespace::text !~ '^pg_' and c.relnamespace <> 'information_schema'::regnamespace
+			loop
+				execute format('alter table %s set (autovacuum_enabled = false, toast.autovacuum_enabled = false)', r.rel);
+			end loop;
+		end $$`); err != nil {
+		t.Fatalf("turn autovacuum off for the corpus database's tables: %v", err)
+	}
 	// The meaning statements also read tables inherited from the template or written while
 	// deriving the corpus. Settle their visibility maps after the last write, before counting
 	// blocks: a later vacuum can otherwise remove an index-only scan's heap fetches.
@@ -831,7 +856,7 @@ func cutReadsWindowCounts(t *testing.T, database *store.Store, project string) s
 // Dispatch-As-Of where cut is not empty and none where it is, and check finds no problem in its
 // answer (check answers the problem, or "" for none).
 func searchStatementSent(t *testing.T, statements *statementCounter, handler http.Handler, target, cut, what string,
-	match func(sql string) bool, check func(answer model.SearchResponse) string) explaintest.Statement {
+	match func(sql string) bool, check func(answer displaymodel.SearchResponse) string) explaintest.Statement {
 	t.Helper()
 	mark := statements.mark()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
@@ -841,7 +866,7 @@ func searchStatementSent(t *testing.T, statements *statementCounter, handler htt
 	if named := response.Header().Get(contracts.DispatchAsOfHeader); named != cut {
 		t.Fatalf("GET %s: %s is %q, want %q", target, contracts.DispatchAsOfHeader, named, cut)
 	}
-	if problem := check(decodeBody[model.SearchResponse](t, response)); problem != "" {
+	if problem := check(decodeBody[displaymodel.SearchResponse](t, response)); problem != "" {
 		t.Fatalf("GET %s %s", target, problem)
 	}
 	statements.mu.Lock()
@@ -1007,7 +1032,7 @@ func explainSearchSamples(t *testing.T, database *store.Store, statement explain
 		if work == nil {
 			work = nodes
 		} else if !reflect.DeepEqual(work, nodes) {
-			t.Fatalf("two counts of the %s answer different plan or row work:\nfirst: %+v\nthen: %+v", what, work, nodes)
+			t.Fatalf("two counts of the %s answer different plan or row work:\n%s", what, planWorkDifferences(work, nodes))
 		}
 		if blocks < fewest {
 			chosen, fewest = plan, blocks
@@ -1059,6 +1084,27 @@ func explainHoldPlannerInputs(t *testing.T, tx pgx.Tx, what string) {
 	if _, err := tx.Exec(ctx, "lock table "+strings.Join(tables, ", ")+" in share update exclusive mode"); err != nil {
 		t.Fatalf("hold the tables still for the counted runs of the %s: %v", what, err)
 	}
+}
+
+// planWorkDifferences names each node at which two counted runs' plan or row work differ, by its
+// place in the walk, with every field of both nodes in Go syntax: Node.String names only the scan,
+// which hides the loops, rows, conditions and removed-row counts the comparison also reads.
+func planWorkDifferences(first, second []explaintest.Node) string {
+	var b strings.Builder
+	if len(first) != len(second) {
+		fmt.Fprintf(&b, "the first count has %d nodes and the second %d\n", len(first), len(second))
+	}
+	for at := range max(len(first), len(second)) {
+		switch {
+		case at >= len(first):
+			fmt.Fprintf(&b, "node %d: only in the second count: %#v\n", at, second[at])
+		case at >= len(second):
+			fmt.Fprintf(&b, "node %d: only in the first count: %#v\n", at, first[at])
+		case !reflect.DeepEqual(first[at], second[at]):
+			fmt.Fprintf(&b, "node %d:\nfirst:  %#v\nsecond: %#v\n", at, first[at], second[at])
+		}
+	}
+	return b.String()
 }
 
 // cutReadsArmBlocks runs statement as EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) under the meaning

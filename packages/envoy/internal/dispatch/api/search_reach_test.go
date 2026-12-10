@@ -34,9 +34,11 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 	requireWalk := func(t *testing.T, statement string, arguments []any, indexName string) {
 		t.Helper()
 		var raw []byte
-		runSearchStatement(t, ctx, fixture.database, "explain (analyze, format json) "+statement, arguments, walkSettings,
+		runSearchStatement(t, ctx, fixture.database, "explain (analyze, verbose, format json) "+statement, arguments, walkSettings,
 			func(row pgx.CollectableRow) error { return row.Scan(&raw) })
-		for _, node := range explaintest.Nodes(t, explaintest.OnePlan(t, raw)) {
+		nodes := explaintest.Nodes(t, explaintest.OnePlan(t, raw))
+		countMeaningDistanceReads(t, nodes)
+		for _, node := range nodes {
 			if node.Index == indexName && node.Loops > 0 {
 				return
 			}
@@ -173,4 +175,59 @@ select count(*) from ` + source
 			t.Errorf("full-walk reachable = %d, want 10", answer.reachable)
 		}
 	})
+
+	t.Run("short exact scope reads distance once", func(t *testing.T) {
+		parameters := searchParameters{text: "unmatchedlexeme", project: fixture.projects[0], status: "todo",
+			limit: searchDefaultLimit, kinds: searchNoKind &^ (1 << 3)} // Ask windows only.
+		arguments := searchMeaningQueryArguments(parameters, fixture.embedder.vectors["quokka"], fixture.embedder.Identity())
+		statement := parameters.kinds.statements().meaningScoped
+		var raw []byte
+		runSearchStatement(t, ctx, fixture.database, "explain (analyze, verbose, format json) "+statement, arguments, exactSettings,
+			func(row pgx.CollectableRow) error { return row.Scan(&raw) })
+		nodes := explaintest.Nodes(t, explaintest.OnePlan(t, raw))
+		computingReads := countMeaningDistanceReads(t, nodes)
+		if computingReads != 1 {
+			t.Errorf("naturally small exact scope executes %d vector-computing reads, want one", computingReads)
+		}
+		answer := readStatementAnswer(t, ctx, fixture.database, statement, arguments, exactSettings)
+		if answer.reachable != 100 {
+			t.Errorf("short exact scope reaches %d items, want 100", answer.reachable)
+		}
+	})
+}
+
+// Count the lowest executed projections: parent sorts and joins can print expressions their
+// children already computed. A one-time gate with zero output rows evaluates no output expression.
+func countMeaningDistanceReads(t *testing.T, nodes []explaintest.Node) int {
+	t.Helper()
+	cosines := func(node explaintest.Node) int {
+		n := 0
+		for _, expression := range node.Output {
+			n += strings.Count(expression, "<=>")
+		}
+		return n
+	}
+	reads := 0
+	for at, node := range nodes {
+		if node.Loops == 0 || node.Rows == 0 {
+			continue
+		}
+		calls := cosines(node)
+		if calls == 0 {
+			continue
+		}
+		for _, child := range nodes {
+			if child.Parent == at && child.Loops > 0 && child.Rows > 0 && cosines(child) > 0 {
+				calls = 0
+				break
+			}
+		}
+		if calls > 0 {
+			reads++
+			if calls != 1 {
+				t.Errorf("%s computes cosine %d times in one row projection", node.String(), calls)
+			}
+		}
+	}
+	return reads
 }

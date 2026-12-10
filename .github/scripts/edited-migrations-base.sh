@@ -7,7 +7,8 @@
 # so fetch it before they run.
 # ci.yaml's changes job runs it too, on a pull request, on the approval-time run of a large pull
 # request (pull_request_review), on a merge group and on a dispatch of a branch that selects by
-# its diff, and hands the base it prints to the filter generation as CI_FILTERS_BASE
+# its diff, and hands the base it prints to bazel/bazel-select.sh plan as BASE, the commit
+# bazel/affected.sh compares the head with
 # (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). The text-checks job runs it
 # too (.github/workflows/ci-job-text-checks.yaml, the step "Point origin/main at the commit this
 # run's tree lands onto"), for tools/moves/registry's TestRegistryMoves. On a merge group the

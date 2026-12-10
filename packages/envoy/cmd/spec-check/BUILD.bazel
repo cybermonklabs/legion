@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/sh:defs.bzl", "harness_test")  # keep
 
 go_library(
     name = "spec-check_lib",
@@ -105,7 +106,7 @@ go_test(
         "//packages/envoy/internal/dispatch/specgraph:files_testdata_all",  # keep
     ],
     embed = [":spec-check_lib"],
-    # Its tests run the host go, with the runner's module cache.
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -115,6 +116,7 @@ go_test(
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/specgraph",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ] + select({
@@ -162,5 +164,30 @@ filegroup(
     srcs = glob(["testdata/**"]),
     visibility = [
         "//packages/envoy/internal/dispatch/specgraph:__pkg__",
+    ],
+)
+
+# Job envoy-go-build: its step "Check that no CI file of this repository compares the spec files"
+# (.github/workflows/ci-job-envoy-go-build.yaml), as the step runs it: `spec-check guard --root`
+# over this repository. guard reads every regular file under .github/workflows, .github/actions,
+# .github/scripts and scripts (guard.go, ciDirs), each of them whole in data, and follows no link,
+# so harness.sh runs it from the root of a copy of the runfiles, real files where the runfiles are
+# links. It exits 1 naming each line that names the comparison, and when it read no workflow.
+# keep
+harness_test(
+    name = "guard_repository",
+    src = "//bazel/sh:harness.sh",
+    args = [
+        "$(rootpath :spec-check)",
+        "guard",
+        "--root",
+        ".",
+    ],
+    data = [
+        ":spec-check",
+        "//.github/actions:tree",
+        "//.github/scripts:all_files",
+        "//:github_workflows",
+        "//scripts:tree",
     ],
 )

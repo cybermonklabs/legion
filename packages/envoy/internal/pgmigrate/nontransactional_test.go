@@ -646,7 +646,9 @@ func TestAConcurrentBuildOutwaitsASnapshotHeldPastLockTimeout(t *testing.T) {
 // A Locking's WatchConn is where the lock watch and a holder's diagnosis take the connection they
 // read on, and the call's signIn is then not read: each row's signIn fails the watch if it is
 // called. A concurrent build waits behind a writer's open transaction under an IndexBuildTimeout of
-// 2 s on the wall clock, whose watch reads every 80 ms, and gives up at that bound.
+// 2 s on the wall clock, whose watch reads every 80 ms, and gives up at that bound. The test closes
+// the build's connection before it calls DiagnoseLockTimeout, as a caller must after releasing
+// its locks. Before that call, the diagnosis is still pending.
 //   - Where WatchConn gives a connection, one of the row's own to the row's database, the watch
 //     reads the wait on it: the error names the virtualxid wait queued behind the writer, and the
 //     writer's diagnosis, read on a second connection WatchConn gives. Each connection WatchConn
@@ -656,7 +658,9 @@ func TestAConcurrentBuildOutwaitsASnapshotHeldPastLockTimeout(t *testing.T) {
 //     WatchConn that fails fails no statement.
 //
 // The control is a watchExec that dials a connection of its own whatever WatchConn: WatchConn is
-// then never asked, and the row's signIn, which that dial calls, fails the watch.
+// then never asked, and the row's signIn, which that dial calls, fails the watch. Omitting
+// DiagnoseLockTimeout leaves the diagnosis empty and gives only the watch's connection, so the
+// diagnosis and connection-count assertions fail.
 func TestAWatchConnIsWhereTheLockWatchReads(t *testing.T) {
 	t.Parallel()
 	errNoConnection := errors.New("no connection for the lock watch")
@@ -721,6 +725,13 @@ func TestAWatchConnIsWhereTheLockWatchReads(t *testing.T) {
 			if !errors.As(err, &timedOut) {
 				t.Fatalf("ExecNonTransactional = %v, want a *LockTimeoutError: the build gives up behind the writer at its own bound", err)
 			}
+			if timedOut.Diagnoses != nil {
+				t.Errorf("the error's diagnoses before the build connection is closed are %q, want none", timedOut.Diagnoses)
+			}
+			if err := conn.Close(ctx); err != nil {
+				t.Fatalf("close the build connection before diagnosis: %v", err)
+			}
+			DiagnoseLockTimeout(ctx, err)
 			if !row.gives {
 				if timedOut.Wait != nil || !errors.Is(timedOut.WatchErr, errNoConnection) || timedOut.Diagnoses != nil {
 					t.Errorf("the error's wait is %+v, its watch error %v and its diagnoses %q; want no wait, %v and none", timedOut.Wait, timedOut.WatchErr, timedOut.Diagnoses, errNoConnection)

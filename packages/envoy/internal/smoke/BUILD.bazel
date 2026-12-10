@@ -11,11 +11,12 @@ go_test(
     data = [
         ":commands_go_srcs",  # keep
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
-        # The image the tests run, which ENVOY_SMOKE_IMAGE names and //packages/envoy:smoke_image
-        # builds: holding it here makes a change to an input of the image reach these tests.
+        # The image the tests run (ENVOY_SMOKE_IMAGE), which the envoy-smoke job builds before
+        # them (//packages/envoy:smoke_image, in its smoke-image unit): a change to an input of the
+        # image reaches these tests too.
         "//packages/envoy:smoke_image",  # keep
     ],
-    # Its tests run the host go, with the runner's module cache.
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",

@@ -59,7 +59,7 @@ func searchBM25KindNameIndex(kind string) string { return "search_items_name_bm2
 // the other kinds' names are empty (store.searchItemSources).
 func searchBM25Named(kind string) bool { return kind == "issue" || kind == "document" }
 
-// The lists of a search of the present (model.SearchResult has no list; legs and fused read it):
+// The lists of a search of the present (displaymodel.SearchResult has no list; legs and fused read it):
 // the body list ranks an item's text by BM25, the title list its name, and the meaning list its
 // windows by cosine similarity. Fusion sums a hit's reciprocal place over the lists that hold it
 // (searchBM25FusedSQL).
@@ -69,7 +69,7 @@ const (
 )
 
 // searchTotalCap is how many matches a search counts at most (contracts.SearchTotalCap says why).
-// The answer says the count stopped there (model.SearchResponse.TotalCapped).
+// The answer says the count stopped there (displaymodel.SearchResponse.TotalCapped).
 const searchTotalCap = contracts.SearchTotalCap
 
 // searchBM25Params is where a statement binds what the bm25 read narrows by: the words it ranks by
@@ -572,7 +572,7 @@ fused as (
 // reaches), so the lift orders the issue and its documents and reorders no other hit.
 const searchIssueAboveItsDocument = 1e-9
 
-// searchBM25Totals is the totals CTE of a search of the present (model.SearchResponse.Total): the
+// searchBM25Totals is the totals CTE of a search of the present (displaymodel.SearchResponse.Total): the
 // matching items counted to searchTotalCap, capped past it, plus the fused hits that count omits.
 func searchBM25Totals(projects searchProjectScope, kinds searchKinds, p searchBM25Params) string {
 	words, must := searchParam(p.words), searchParam(p.must)
@@ -630,11 +630,11 @@ const searchBM25LegsUnique = `legs_unique as (
 // item's vector in search_items before the hit takes a place in its list, so a hit the conditions
 // leave out takes no place a hit that meets them would have had. The test reads one search_items
 // row by its key for each meaning candidate, and only for a query that writes an operator.
-func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kinds searchKinds, exclude string, p searchBM25Params) string {
+func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kinds, meaningKinds searchKinds, exclude string, p searchBM25Params) string {
 	var arms strings.Builder
 	arms.WriteString(searchBM25Legs(projects, window, kinds))
 	for index, kind := range searchIndexedKinds {
-		if kinds&(1<<index) == 0 {
+		if meaningKinds&(1<<index) == 0 {
 			arms.WriteString("\n  union all select * from meaning_")
 			arms.WriteString(kind)
 		}

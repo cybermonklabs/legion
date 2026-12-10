@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // asOfCorpusURLEnv names the database that holds the copy of production's event log that
@@ -326,7 +327,7 @@ func TestAsOfCostOnACorpusCopy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the corpus copy: %v", err)
 	}
-	t.Cleanup(database.Pool.Close)
+	testcleanup.Add(t, database.Pool.Close)
 	database = storetest.Reopened(t, database, asOfJITOff)
 	if !asOfCorpusHoldsTheCopy(t, database) {
 		t.Skip("the database " + asOfCorpusURLEnv + " names holds no copy of the event log: corpus.events and public.events " +
@@ -606,7 +607,7 @@ func mainsAsOfCorpusDerivation(t *testing.T) string {
 	return strings.Replace(statements, analyzed, "", 1)
 }
 
-// firstIssueSessionsMigration is the first of dispatch://INFRA-7766's migrations,
+// firstIssueSessionsMigration is the first migration of the issue_sessions table and its fill,
 // 20261204124950_issue_sessions.up.sql.
 const firstIssueSessionsMigration = 20261204124950
 

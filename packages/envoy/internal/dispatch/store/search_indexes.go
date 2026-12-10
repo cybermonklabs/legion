@@ -227,8 +227,9 @@ func (s *Store) BuildSearchIndexes(ctx context.Context) ([]string, error) {
 // lock wait by pgmigrate.IndexBuildLockTimeout, and first drops an INVALID index of the same name
 // on search_items with DROP INDEX CONCURRENTLY:
 // the leftover of a build that failed, which IF NOT EXISTS would skip over. It logs each build's
-// start, and its end with how long it took. A build that fails returns its error at once, with the
-// names built before it; the next call drops the INVALID index it left and builds it again.
+// start, and its end with how long it took. A build that fails releases the key and connection,
+// diagnoses any timed-out wait, then returns its error with the names built before it; the next call
+// drops the INVALID index it left and builds it again.
 //
 // It frees the key before it closes the connection, so the key is free when it returns; a try
 // another session's key refused takes nothing, so its connection goes back to the pool. Where ctx
@@ -260,11 +261,17 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 	}
 	// A build that outlives ctx keeps the connection, and with it the key, until it has ended.
 	var outlived bool
+	var failedIndex string
 	defer func() {
 		if outlived {
 			return
 		}
-		if keyErr := s.freeKeyThenClose(ctx, pooled, SearchIndexLockKey, searchIndexKeyName); keyErr != nil {
+		keyErr := s.freeKeyThenClose(ctx, pooled, SearchIndexLockKey, searchIndexKeyName)
+		if failedIndex != "" {
+			pgmigrate.DiagnoseLockTimeout(ctx, err)
+			err = fmt.Errorf("build the search index %s: %w", failedIndex, err)
+		}
+		if keyErr != nil {
 			err = errors.Join(err, keyErr)
 		}
 	}()
@@ -289,7 +296,11 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		var buildErr error
 		outlived, buildErr = s.buildOutlivingContext(ctx, pooled, locking, index)
 		if buildErr != nil {
-			return built, fmt.Errorf("build the search index %s: %w", index.Name, buildErr)
+			if outlived {
+				return built, fmt.Errorf("build the search index %s: %w", index.Name, buildErr)
+			}
+			failedIndex = index.Name
+			return built, buildErr
 		}
 		slog.Info("dispatch: built a search index", "index", index.Name, "took", time.Since(started).String())
 		built = append(built, index.Name)
@@ -312,9 +323,10 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 // end, and nothing of this process closes or breaks its connection while the statement runs: the
 // connection leaves the pool (pgxpool's Hijack), so neither the shutdown's wait for the pool's
 // connections nor the pool's close waits for a build of minutes, and a goroutine of its own closes
-// it once the build has returned, which ends the session and frees the key; it logs the build's
-// error first (logOutlivedBuildEnd). A process that exits first, as a shutdown does, ends that
-// goroutine with it, and the kernel closes the socket, which sends Postgres no CancelRequest.
+// it once the build has returned, which ends the session and frees the key; only then does it
+// diagnose and log the build's error (logOutlivedBuildEnd). A process that exits first, as a
+// shutdown does, ends that goroutine with it, and the kernel closes the socket, which sends
+// Postgres no CancelRequest.
 // Postgres learns of the close only when it reads from the client or writes to it:
 // client_connection_check_interval at 0 (buildSearchIndexes) has it read nothing, and
 // client_min_messages at error (pgmigrate's indexBuildSettings) has the build send no NOTICE or
@@ -351,12 +363,14 @@ func (s *Store) buildOutlivingContext(ctx context.Context, pooled *pgxpool.Conn,
 	pooled.Hijack()
 	slog.Info(searchIndexBuildOutlivedLine, "index", index.Name, "pid", backend)
 	go func() {
-		if err := <-done; err != nil {
+		err := <-done
+		closing, cancel := context.WithTimeout(context.Background(), s.lockTimeout())
+		_ = conn.Close(closing)
+		cancel()
+		if err != nil {
+			pgmigrate.DiagnoseLockTimeout(context.Background(), err)
 			s.logOutlivedBuildEnd(index.Name, backend, err)
 		}
-		closing, cancel := context.WithTimeout(context.Background(), s.lockTimeout())
-		defer cancel()
-		_ = conn.Close(closing)
 	}()
 	return true, ctx.Err()
 }

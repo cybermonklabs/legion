@@ -1,7 +1,7 @@
 load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
-# Job envoy-go-checks: `bun test scripts/approve/` from
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): `bun test scripts/approve/` from
 # packages/envoy. The scan tests spawn `bun scripts/approve/scan.ts`, which imports the broker
 # client's DPoP signer by path.
 bun_test(
@@ -16,7 +16,7 @@ bun_test(
     script = None,
 )
 
-# Job envoy-client: the typecheck of approve-check's session
+# Job envoy-client (unit envoy-client/envoy-client): the typecheck of approve-check's session
 # (`bunx tsc --noEmit -p ../envoy/scripts/approve` from packages/envoy-client): session.ts drives
 # the broker credential and the Dispatch client of envoy-client, whose Dispatch API types GEN_API
 # writes in the copy before the typecheck.

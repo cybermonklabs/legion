@@ -26,7 +26,7 @@ directory of them, so a test that reads a file beside it (its own sources, a fix
 finds it there only through data. Bazel reads neither pin as a label, so this is how a change to
 either reaches every Go test.
 
-go_vet_darwin is the darwin vet of one Go module, as a step_test.
+go_vet_darwin is the darwin vet of one Go module, a step_test that its job's Bazel unit runs.
 """
 
 load(
@@ -35,7 +35,7 @@ load(
     _go_library = "go_library",
     _go_test = "go_test",
 )
-load("//bazel/sh:defs.bzl", "step_test")
+load("//bazel/sh:defs.bzl", "step_test", "test_tags")
 
 # The files the root .dockerignore drops from an image build's context: testdata wherever it is
 # (`**/testdata/**`), and the Go test files of packages/daemon and packages/envoy
@@ -76,11 +76,12 @@ def go_binary(**kwargs):
     all_files()
     _go_binary(**kwargs)
 
-def go_test(name, data = [], **kwargs):
+def go_test(name, data = [], tags = [], **kwargs):
     all_files()
     _go_test(
         name = name,
         data = data + [":all_files", "//:bazel_pins"],
+        tags = test_tags(tags),
         **kwargs
     )
 
@@ -110,6 +111,7 @@ def go_test_part(name, of, args, data = None, **kwargs):
     for attr in _PART_INHERITS:
         if attr not in kwargs and base.get(attr):
             kwargs[attr] = base[attr]
+    kwargs["tags"] = test_tags(kwargs.get("tags", []))
     common = dict(
         name = name,
         srcs = base["srcs"],
@@ -137,7 +139,7 @@ def go_vet_darwin(name, data = [], tags = []):
     Args:
       name: the target's name.
       data: the trees of the other modules the module imports.
-      tags: tags beside no-sandbox and requires-network (exclusive, to run it alone).
+      tags: tags beside no-sandbox and requires-network (exclusive, where a unit runs it alone).
     """
     directory = native.package_name()
     root = "../" * (directory.count("/") + 1)

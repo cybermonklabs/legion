@@ -1,0 +1,25 @@
+{
+  "properties": {
+    "approved_by": {
+      "type": "string"
+    },
+    "approved_version": {
+      "type": "integer"
+    },
+    "design_gates": {
+      "items": {
+        "$ref": "#/components/schemas/SupersededApprovalGate"
+      },
+      "type": "array"
+    },
+    "version": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "approved_version",
+    "version",
+    "approved_by"
+  ],
+  "type": "object"
+}

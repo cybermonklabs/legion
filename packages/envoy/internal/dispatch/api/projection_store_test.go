@@ -35,6 +35,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // projectedTables are the tables migration 20261109022248 made projections of the node and
@@ -47,19 +49,16 @@ var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns))
 // one rule the projections rest on: a row of one of them is written only by a transaction that
 // writes the row's node in the store first, and the two commit together or not at all.
 //
-// The source scan is coverage - it names every statement that writes a projected table, so a new
-// writer cannot arrive unnoticed, refuses one whose table is built at runtime at a site the test
-// does not name (runtimeTableSites), and holds each one that makes or unmakes a row or sets a
-// column the store states (projectedColumns, which holds every column of a projected table the
-// census compares, as graphcensus's TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds
-// requires) to the store writer's call path - and the Postgres halves are the proof: a
-// failure injected between the two writes leaves neither side, a row whose node was never
-// written is refused inside the statement that writes it, the real write paths leave every row
-// they insert with its node and its tuples from the transaction that inserted the row, and an
-// update of a column a tuple projects carries the transaction of the tuple it appended.
+// This test is the coverage, and it reads source alone. The scan names every statement that
+// writes a projected table, so a new writer cannot arrive unnoticed, refuses one whose table is
+// built at runtime at a site the test does not name (runtimeTableSites), and holds each one that
+// makes or unmakes a row or sets a column the store states (projectedColumns, which holds every
+// column of a projected table the census compares, as graphcensus's
+// TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds requires) to the store writer's
+// call path; and no migration writes a projected table. TestAProjectionRowCommitsOnlyWithItsNode
+// holds the Postgres halves, which are the proof.
 func TestNoProjectionRowIsWrittenWithoutTheStore(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	sources := readProjectionWriters(t)
 	t.Run("every write of a projected row or a projected column sits on the store writer's call path", func(t *testing.T) {
 		requireEveryWriteIsOnTheStorePath(t, sources)
@@ -67,7 +66,17 @@ func TestNoProjectionRowIsWrittenWithoutTheStore(t *testing.T) {
 	t.Run("no migration writes a projected table", func(t *testing.T) {
 		requireNoMigrationWritesAProjection(t)
 	})
+}
 
+// TestAProjectionRowCommitsOnlyWithItsNode is the Postgres half of the rule
+// TestNoProjectionRowIsWrittenWithoutTheStore holds every writer to: a failure injected between
+// the two writes leaves neither side, a row whose node was never written is refused inside the
+// statement that writes it, the real write paths leave every row they insert with its node and
+// its tuples from the transaction that inserted the row, and an update of a column a tuple
+// projects carries the transaction of the tuple it appended.
+func TestAProjectionRowCommitsOnlyWithItsNode(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
 	run := newProjectionRun(t)
 	t.Run("no stored function or trigger writes a projected table", func(t *testing.T) {
 		requireNoStoredFunctionWritesAProjection(t, ctx, run)
@@ -541,9 +550,8 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	"packages/envoy/internal/dispatch/refs/rebuild.go#refs.OwedQueue.settleOwedStatement: delete from queue.table": {},
 	// The daemon's kept decisions and approvals, parked_decisions and readmitted_approvals, in a
 	// database of its own.
-	"packages/daemon/internal/record/store.go#record.*Postgres.MoveKeptClaims: update table":      {},
-	"packages/daemon/internal/store/kept_decisions.go#store.tellKeptDecisions: delete from table": {},
-	"packages/daemon/internal/store/kept_decisions.go#store.releaseKeptDecisions: update table":   {},
+	"packages/daemon/internal/record/store.go#record.*Postgres.MoveKeptClaims: update table":    {},
+	"packages/daemon/internal/store/kept_decisions.go#store.releaseKeptDecisions: update table": {},
 	// The repository rename pass (store.RewriteRenamedRepositories): it writes a renamed repository's
 	// name or URL into the issues, projects, check, delivery, pull request head, branch commit,
 	// architecture source, CI reconcile and CI-results read tables, and deletes the rows the new
@@ -552,9 +560,9 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.urlWrite: update table":          {},
 	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.collisionsOn: delete from table": {},
 	// The advance of a boot fill's cursor and done flag (CursorFill.batch) over its own progress
-	// row: priority_members_fill, priority_members_fields_fill or issue_resolved_fill, none of them
-	// projected, for the fills cursorFillTables declares alone (requireEveryCursorFillDeclared,
-	// which requireEveryWriteIsOnTheStorePath calls).
+	// row: priority_members_fill, priority_members_fields_fill, priority_members_order_fill or
+	// issue_resolved_fill, none of them projected, for the fills cursorFillTables declares alone
+	// (requireEveryCursorFillDeclared, which requireEveryWriteIsOnTheStorePath calls).
 	"packages/envoy/internal/dispatch/store/cursor_fill.go#store.*CursorFill.batch: update f.table": {},
 	// A migration runner's version table, which its caller names: schema_migrations for
 	// Dispatch's store (store.versionTable) and the broker's own for the broker. pgmigrate records
@@ -567,6 +575,11 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	"packages/envoy/internal/pgmigrate/pgmigratetest/identity.go#pgmigratetest.RunIdentityChecks: update table":                   {},
 	"packages/envoy/internal/pgmigrate/pgmigratetest/identity.go#pgmigratetest.CheckVersionsOfAnEarlierRunner: update table":      {},
 	"packages/envoy/internal/pgmigrate/pgmigratetest/identity.go#pgmigratetest.CheckVersionsOfAnEarlierRunner: insert into table": {},
+	// A consumer-name family's selection records and sentinel (consumernames/pgstore's put, the
+	// store of Dispatch's and the daemons' families): intake_consumers
+	// (consumernames.IntakeConsumersTable), which is not projected.
+	"packages/envoy/consumernames/pgstore/pgstore.go#pgstore.*Store.put: insert into table": {},
+	"packages/envoy/consumernames/pgstore/pgstore.go#pgstore.*Store.put: update table":      {},
 	// The writer hold's tables in cipher's own database (natshold.Store, created by
 	// internal/cipher/store/migrations/0044_nats_hold.up.sql), each named by its schema at runtime
 	// (Store.table): nats_hold and its log, the hold records and their deletes, and the cutover
@@ -1057,7 +1070,7 @@ func newProjectionRun(t *testing.T) *projectionRun {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	// The run's pool reports every statement to connectionWatch, so a watched write's statements
 	// are read on the connection each of them ran on, the ones a helper ran outside the
 	// transaction it was handed among them.
@@ -1751,7 +1764,7 @@ func requireEveryRowHasItsNodeAndTuples(t *testing.T, ctx context.Context, run *
 		t.Logf("%s: %d rows, each with its node and the facts its own transaction stated", table, written)
 	}
 	for _, comment := range run.comments {
-		node, found, err := graphstore.ReadNode(ctx, run.database.Pool, graphstore.KindComment, comment)
+		node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, run.database.Pool, graphstore.KindComment, comment)
 		if err != nil || !found {
 			t.Fatalf("read the node of comment %s: found %v, %v", comment, found, err)
 		}
@@ -2058,7 +2071,7 @@ func projectionCensus(ctx context.Context, database *store.Store) (int, error) {
 
 // --- small readers ------------------------------------------------------------------------
 
-func readStrings(ctx context.Context, q graphstore.Queryer, sql string, args ...any) ([]string, error) {
+func readStrings(ctx context.Context, q store.Queryer, sql string, args ...any) ([]string, error) {
 	rows, err := q.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, err
@@ -2076,13 +2089,11 @@ func readStrings(ctx context.Context, q graphstore.Queryer, sql string, args ...
 }
 
 // repositoryRoot is the directory the repository's sources start at, found by climbing out of
-// the package this test runs in.
+// the checkout's directory of the package this test runs in (testcheckout: under Bazel the
+// working directory is the runfiles tree, which is in no repository).
 func repositoryRoot(t *testing.T) string {
 	t.Helper()
-	here, err := filepath.Abs(".")
-	if err != nil {
-		t.Fatalf("read the test's own directory: %v", err)
-	}
+	here := testcheckout.Dir(t)
 	for directory := here; ; {
 		for _, marker := range []string{".git", ".jj"} {
 			if _, err := os.Stat(filepath.Join(directory, marker)); err == nil {
