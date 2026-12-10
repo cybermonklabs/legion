@@ -6,4 +6,4 @@ body: |-
     served while it waits. The project controller keeps its immediate refresh.
 time: 2026-12-10T10:05:25Z
 custom:
-    Issue: BET-2550
+    Issue: pr8632
