@@ -185,7 +185,8 @@ const KeptRoleClaimWindow = 60 * time.Second
 // write that moves Kept past the copy, so a walk that ends between the two leaves Kept short of
 // the copy and the next walk reads that copy again. A claim is also the lane's lock while it is
 // outstanding (ClaimOutstanding). ForwardUnconfirmed names, beside a Claiming of 0, the copy after
-// Kept as one whose forward a walk began and no walk confirmed (below).
+// Kept as one whose forward a walk began and no walk confirmed, and EndID the one write that
+// finished the copy at Kept with no claim before it (below).
 //
 // The listener's drain is its only writer, which writes it with Client.PublishCursorAt as this
 // small body rather than an envelope (cmd/listener/role_keep.go). It lives here because
@@ -224,6 +225,16 @@ type KeptRoleCursor struct {
 	// earlier listener's struct has no such field and drops it, and a walk of that listener judges
 	// the copy as one no walk claimed.
 	ForwardUnconfirmed uint64 `json:"forward_unconfirmed,omitempty"`
+	// EndID is the id of the one write that finished a copy no walk claimed
+	// (cmd/listener/role_keep.go: roleKeepLaneCursor.end), so the walk that wrote it can tell its
+	// own write from another walk's when the stream's answer to it was lost: two walks that end one
+	// copy from one cursor write the same Kept and Claiming, and only one of the two writes lands
+	// (Client.PublishCursorAt). Every other write leaves it out.
+	//
+	// An empty value is left out of the body, so every other body is written exactly as before
+	// the field existed. Dispatch's outbox reads only Kept and Claiming; an earlier listener's
+	// struct has no such field, and encoding/json drops it when that listener decodes the body.
+	EndID string `json:"end_id,omitempty"`
 }
 
 // ClaimOutstanding reports whether the copy this cursor claims is still one walk's to forward: a
@@ -359,10 +370,11 @@ func requestStoredMessage[T any](ctx context.Context, c *Client, request any) (*
 // returns nats.ErrConnectionClosed before nats.go runs the close callback the watch hears, so
 // this returns that error when the watch has not seen the close yet.
 //
-// Every request SessionConsumers sends goes through it, and so does each stored-message read
-// (storedMessage), so it is the one place their errors are named when NATS is reconnecting. A
-// request made while nats.go connects or reconnects the connection waits for it within ctx
-// (ensureConnWithContext) and sends once it is back, and a ctx that ends first is
+// Every request SessionConsumers sends goes through it or through its gated form (requestGated),
+// and so does each stored-message read (storedMessage): both send through request, so it is the
+// one place their errors are named when NATS is reconnecting. A request made while nats.go
+// connects or reconnects the connection waits for it within ctx (ensureConnWithContext) and sends
+// once it is back, and a ctx that ends first is
 // `bus: NATS is reconnecting: context deadline exceeded`, with nothing sent. So is a request made
 // while nats.go holds its connection lock through a reconnect's handshake: the wait reads the
 // connection's state within ctx (readWithin), and ends at ctx's end. A request whose connection
@@ -374,6 +386,25 @@ func requestStoredMessage[T any](ctx context.Context, c *Client, request any) (*
 // with its connection still wraps ErrRequestLostWithConnection there. A ctx with no deadline waits
 // the client's confirmedWait: WithRequestWait's, or storedMessageWait.
 func (c *Client) requestConfirmed(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	return c.requestConfirmedMsg(ctx, &nats.Msg{Subject: subject, Data: data})
+}
+
+// requestConfirmedMsg is requestConfirmed of msg, whose header it sends: the conditional write of
+// a selection record carries its expected last sequence there (consumernames.KVStore). msg's
+// reply subject is set to the request's own inbox.
+func (c *Client) requestConfirmedMsg(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+	return c.request(ctx, msg, false)
+}
+
+// requestGated is requestConfirmedMsg of a consumer call (SessionConsumers): on a client with a
+// marker gate (GateOnMarker) it is refused with ErrMarkerUnread, unsent, unless the gate is open
+// for the connection it would go out on, as that connection is right before the publish.
+func (c *Client) requestGated(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+	return c.request(ctx, msg, true)
+}
+
+// request is requestConfirmedMsg, and requestGated when gated is set.
+func (c *Client) request(ctx context.Context, msg *nats.Msg, gated bool) (*nats.Msg, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, c.confirmedWait())
@@ -384,7 +415,7 @@ func (c *Client) requestConfirmed(ctx context.Context, subject string, data []by
 		if err != nil {
 			return nil, err
 		}
-		reply, err := c.requestConfirmedOn(ctx, watch, subject, data)
+		reply, err := c.requestConfirmedOn(ctx, watch, msg, gated)
 		if !sentNothingWhileDown(ctx, err) {
 			return reply, namedOn(ctx, watch.conn, err)
 		}
@@ -407,15 +438,16 @@ func (c *Client) watchForSend(ctx context.Context) (connWatch, error) {
 	return watch, nil
 }
 
-// requestConfirmedOn is requestConfirmed's request on the connection watch follows, once that
+// requestConfirmedOn is request's request of msg on the connection watch follows, once that
 // connection can take it, with its wait for the reply ended by that connection's loss
-// (connWatch.bound). Its error is left for requestConfirmed to name. Its reply subscription ends
-// with the wait (endReplies). The request unsubscribes on the caller's goroutine only for a reply
-// it took while the connection was still in the life it subscribed in (connLife). Once nats.go
-// reports the connection lost, a reconnect's handshake can hold nats.go's connection lock, which
-// the unsubscribe waits for. So a reply taken then, also one that was waiting in the inbox, ends
-// the inbox off the caller's goroutine.
-func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, subject string, data []byte) (*nats.Msg, error) {
+// (connWatch.bound), and when gated is set it is refused with ErrMarkerUnread, unsent, unless the
+// marker gate (GateOnMarker) admits that connection. Its error is left for request to name. Its
+// reply subscription ends with the wait (endReplies). The request unsubscribes on the caller's
+// goroutine only for a reply it took while the connection was still in the life it subscribed in
+// (connLife). Once nats.go reports the connection lost, a reconnect's handshake can hold nats.go's
+// connection lock, which the unsubscribe waits for. So a reply taken then, also one that was
+// waiting in the inbox, ends the inbox off the caller's goroutine.
+func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *nats.Msg, gated bool) (*nats.Msg, error) {
 	conn := watch.conn
 	life := lifeOf(conn).current()
 	inbox := conn.NewInbox()
@@ -425,7 +457,12 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, subjec
 	}
 	replied := false
 	defer func() { endReplies(replies, replied && lifeCurrent(life)) }()
-	err = c.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Reply: inbox, Data: data}, conn.PublishMsg)
+	if gated {
+		if err := c.markerUnreadOn(conn); err != nil {
+			return nil, err
+		}
+	}
+	err = c.publishConfirmed(ctx, conn, &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data}, conn.PublishMsg)
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		return nil, err
 	}
@@ -440,7 +477,7 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, subjec
 			return nil, cmp.Or(err, ctxErr)
 		}
 		if lostWithConnection(waitCtx) {
-			return nil, fmt.Errorf("bus: request to %q: %w", subject, ErrRequestLostWithConnection)
+			return nil, fmt.Errorf("bus: request to %q: %w", msg.Subject, ErrRequestLostWithConnection)
 		}
 		return nil, waitErr
 	}

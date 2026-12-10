@@ -600,23 +600,40 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 // its handle inside the read it bounds), or any other JetStream call. A client with no connection
 // is waited for as Bounded waits.
 //
-// As BoundedOn does, it reads no state of nats.go's on the caller's goroutine, and call starts at
-// once: the watch's reconnect count (watchConnection) and each later read of whether the
-// connection is lost (connWatch.lostRequest) wait for nats.go's connection lock, which nats.go
-// holds through a reconnect's dial and handshake. So the watch is taken on a goroutine of its own
-// beside call and read on another (connWatch.bound), and the wait ends at ctx's end however long
-// nats.go holds that lock: a roles.Buckets read made during a held handshake begins its bucket's
-// open and answers its caller at its own bound (TestABucketsOpenHoldsNoLockAcrossAHeldHandshake).
-// The cost is the order of the watch and the send: a reconnect after call sent its request and
-// before the watch read the count is not seen, and the call is then waited for until ctx ends, as
-// Bounded waits. That window is the time from the send to the watch's read, which only nats.go's
-// lock stretches; a request sent while a handshake holds the lock waits for it too and goes out
-// after the reconnect, which the count then includes. The one caller, roles.Buckets, hands it
-// within's ctx: readTimeout (2 s) from the read's start, or the caller's own deadline when that is
-// sooner (Dispatch's outbox resolving a role's holder, roles.ResolveHolder: one such read of the
-// claim and one of the holder's session). So a loss missed that way costs one read at most 2 s,
-// where a loss seen costs it the reconnect.
+// call starts only once client's connection can take it. A call made while nats.go reconnects that
+// connection waits for it within ctx (Client.ensureConnWithContext), as BoundedOn's does, and a ctx
+// that ends in that wait starts no call and answers false with `bus: NATS is reconnecting` and
+// ctx's error. A call made on a closed connection starts once the client has replaced it with one
+// dialled within ctx (connectWithContext), where BoundedOn's call starts at once and fails on its
+// own (awaitConnected). A replacement that fails answers false with its own error: ctx's error when
+// ctx ends during the dial (connectTrying), or the dial's error. On a stopped client whose
+// connection is no longer live it answers false with errStopped. The wait reads the connection's
+// state within ctx (readWithin), and that read waits for nats.go's connection lock, which nats.go
+// holds through a reconnect's dial and handshake: a roles.Buckets read made during a held
+// handshake begins no bucket's open and answers its caller at its own bound
+// (TestABucketsReadMadeDuringAHeldHandshakeSendsNothingAndItsOpenHoldsNoLock). A ctx that can
+// never end waits for no connection, as BoundedOn's does. A connection that drops again after the
+// wait refuses the call itself, which a KeyValue call names ErrReconnecting (kvAnswer).
+//
+// Once the call has started, as BoundedOn does, it reads no state of nats.go's on the caller's
+// goroutine: the watch's reconnect count (watchConnection) and each later read of whether the
+// connection is lost (connWatch.lostRequest) wait for nats.go's connection lock. So the watch is
+// taken on a goroutine of its own beside call and read on another (connWatch.bound), and the wait
+// ends at ctx's end however long nats.go holds that lock. The cost is the order of the watch and
+// the send: a reconnect after call sent its request and before the watch read the count is not
+// seen, and the call is then waited for until ctx ends, as Bounded waits. That window is the time
+// from the send to the watch's read, which only nats.go's lock stretches. The one caller,
+// roles.Buckets, hands it within's ctx: readTimeout (2 s) from the read's start, or the caller's
+// own deadline when that is sooner (Dispatch's outbox resolving a role's holder,
+// roles.ResolveHolder: one such read of the claim and one of the holder's session). So a loss
+// missed that way costs one read at most 2 s, where a loss seen costs it the reconnect.
 func BoundedOnConnection[T any](ctx context.Context, client *Client, call func() (T, error)) (T, bool, error) {
+	if ctx.Done() != nil && client.Connection() != nil {
+		if err := client.ensureConnWithContext(ctx); err != nil {
+			var zero T
+			return zero, false, err
+		}
+	}
 	return boundedBeside(ctx, client.watchConnection, call)
 }
 
@@ -1073,12 +1090,10 @@ func (kv KeyValue) Status() (nats.KeyValueStatus, error) {
 // ErrReconnecting, and the step ends on that answer as it ends on any answer that is not a silence
 // (unanswered). A call that waits for its client's connection itself passes a nil conn too: a send
 // window's first pin (window.pinFirst). So does a call that reads its connection's state itself, an
-// intake's flush of its hand-backs (delivery's flushHandBacks). A read of roles.Buckets, which
-// begins its bucket's open at once (roles.within), waits for no connection either: it is bounded
-// on its client's connection (BoundedOnConnection). The listener's flush that /healthz and
-// /readyz share passes a nil conn too (cmd/listener busAnswers): a flush takes nats.go's connection lock
-// before it waits on its context, and again to forget its PING once that context ends, so a
-// reconnect's handshake would otherwise hold the check past its budget. A call on a bucket
+// intake's flush of its hand-backs (delivery's flushHandBacks). The listener's flush that /healthz
+// and /readyz share passes a nil conn too (cmd/listener busAnswers): a flush takes nats.go's
+// connection lock before it waits on its context, and again to forget its PING once that context
+// ends, so a reconnect's handshake would otherwise hold the check past its budget. A call on a bucket
 // handle that must also end at its connection's loss is BoundedOn, which waits for the connection
 // as this does before it starts the call.
 // A stored JetStream publish (sendStored), a legacy JetStream read (namedRead) and the request

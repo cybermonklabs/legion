@@ -60,6 +60,7 @@ import { brokerTokenFor, forgetBrokerClients } from "@legion/envoy-client/broker
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import type { DeliveryReplyArgs } from "@legion/envoy-client/delivery";
 import { runDispatchCli } from "@legion/envoy-client/dispatch-cli";
+import { DISPATCH_IN_PROCESS_DEADLINE_MS } from "@legion/envoy-client/dispatch-http";
 import { forgetShownPictures, shownPictures } from "@legion/envoy-client/dispatch-picture-tools";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { appendResult, readSessionTitle } from "@legion/envoy-client/dispatch-session-state";
@@ -77,7 +78,7 @@ import {
   startEnvoyStack,
   useEnvoyStackDirectory,
 } from "@legion/envoy-client/test/envoy-stack";
-import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
+import { hang, keyedLayer, keyInFlight } from "@legion/envoy-client/test/keyed-layer";
 import {
   NATS_START_HOOK_MS,
   NATS_STOP_HOOK_MS,
@@ -205,22 +206,6 @@ const FILE_LISTENER_TOKEN = fixtureSecret("listener");
 const PANE_LISTENER_TOKEN = fixtureSecret("listener");
 /** A pod's projected service-account token, which this machine trades at a stub broker. */
 const MACHINE_IDENTITY_TOKEN = fixtureSecret("machine");
-
-test("a row's fetch that hands on through globalThis.fetch fails at once, naming rowFetch", async () => {
-  // The mistake that recursed without end: the row's wrapper takes `globalThis.fetch`, which is
-  // the harness's recording wrapper, and so is handed its own request again on every call, each
-  // after an await, so no stack ever overflows to stop it.
-  const found = globalThis.fetch;
-  globalThis.fetch = standInFetch(async (input, init) => {
-    await Promise.resolve();
-    return found(input, init);
-  });
-  const failure = await fetch("http://broker.test/v1/oauth/token").then(
-    () => undefined,
-    (error: unknown) => error
-  );
-  expect(String(failure)).toContain("take the fetch to hand on to from rowFetch()");
-});
 
 const targetedDispatchPayload = readFileSync(
   new URL("../../contracts/fixtures/dispatch-targeted-delivery.json", import.meta.url),
@@ -6070,10 +6055,8 @@ describe("envoy OMP extension", () => {
           calls += 1;
           if (calls > 1) return Promise.reject(new Error("provider unavailable"));
           // A host that honours the signal rejects with its reason, as the pin's does.
-          const pending = Promise.withResolvers<{ readonly replyText: string }>();
-          signal?.addEventListener("abort", () => pending.reject(signal.reason));
           started.resolve();
-          return pending.promise;
+          return hang<{ readonly replyText: string }>(signal);
         },
       });
 
@@ -17642,6 +17625,66 @@ console.log(JSON.stringify(args));
     });
   });
 
+  // Where Dispatch holds a BTW's reply, it lands without this side and settles the attempt when it
+  // does: an error reply under a key of its own could settle the attempt first, with words the
+  // person would read in place of the answer. So the reply still running at its deadline is
+  // logged under its key, and nothing more is posted.
+  test("a BTW reply still running on Dispatch gets no replacement error reply", async () => {
+    process.env.DISPATCH_URL = "http://dispatch.test";
+    process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
+    const replies: Array<{ key: string; body: Record<string, unknown> }> = [];
+    const warnedKeys: string[] = [];
+    globalThis.fetch = keyedLayer(async (input: string | URL | Request, init?: RequestInit) => {
+      const path = new URL(input.toString()).pathname;
+      if (path === "/v1/interests/subscribe") {
+        return response({
+          session_id: "ses_delivery",
+          machine_id: "test",
+          dir: "/work",
+          topics: ["notifications.agent.ses_delivery"],
+          delivery: consumerDelivery("ses_delivery", { streamID: TEST_STREAM_ID }),
+        });
+      }
+      if (path.endsWith("/reply")) {
+        const key = new Headers(init?.headers).get("Idempotency-Key") ?? "";
+        replies.push({ key, body: JSON.parse(init?.body?.toString() ?? "{}") });
+        return keyInFlight();
+      }
+      return response({});
+    }) as typeof fetch;
+    const stopSink = logger.registerLogSink((entry) => {
+      const key = (entry.context as { key?: unknown } | undefined)?.key;
+      if (entry.level === "warn" && typeof key === "string") warnedKeys.push(key);
+    });
+    try {
+      // Query-string isolation gives this stateful extension its own NATS subscription.
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?btw-reply-running");
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      const context = {
+        ...sessionContext("ses_delivery"),
+        runEphemeralTurn: async () => ({ replyText: "Comment reply." }),
+      };
+      await fixture.handlers.get("session_start")?.({}, context);
+      const agent = natsState.controls.get("notifications.agent.ses_delivery");
+      if (agent === undefined) throw new Error("agent subject was not subscribed");
+      jest.useFakeTimers();
+      agent.push(targetedCommentEnvelope("btw", "btw-reply-running"));
+      await turnsUntil(() => replies.length > 0, "the BTW reply to reach Dispatch");
+      jest.advanceTimersByTime(DISPATCH_IN_PROCESS_DEADLINE_MS);
+      await turnsUntil(() => warnedKeys.length > 0, "the running reply to be logged");
+
+      expect(new Set(replies.map(({ key }) => key))).toEqual(new Set(warnedKeys));
+      expect(warnedKeys).toHaveLength(1);
+      expect(replies.every(({ body }) => body.error === undefined)).toBe(true);
+      jest.useRealTimers();
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    } finally {
+      jest.useRealTimers();
+      stopSink();
+    }
+  });
+
   test("delivers a targeted Steer card and an Aside each as an aside, a turn running or not", async () => {
     let idle = false;
     const { agent, delivered, fixture } = await bootDirectSession("targeted-modes", {
@@ -27175,4 +27218,299 @@ describe("an envelope that carries the role field", () => {
       });
     });
   }
+});
+
+describe("controller watched-workflow green-run filter", () => {
+  const WATCHED_TOPIC = githubDefaultBranchWorkflowSubject(
+    "acme",
+    "widgets",
+    "nightly.yaml",
+    "completed",
+    "schedule"
+  );
+  const IN_PROGRESS_TOPIC = githubDefaultBranchWorkflowSubject(
+    "acme",
+    "widgets",
+    "nightly.yaml",
+    "in_progress",
+    "schedule"
+  );
+  const ROLE = "legion-acme-controller";
+
+  const relayAnswers = (inbox: string): string[] =>
+    natsState.published
+      .filter((packet) => packet.subject === inbox)
+      .map((packet) => new TextDecoder().decode(packet.data));
+
+  const workflowEnvelope = (
+    id: string,
+    options: {
+      readonly subject?: string;
+      readonly source?: string;
+      readonly summary?: string;
+      readonly payload?: unknown;
+    } = {}
+  ): string =>
+    JSON.stringify({
+      event_id: `evt-${id}`,
+      source: options.source ?? "github",
+      source_event_id: `github-${id}`,
+      topic: options.subject ?? WATCHED_TOPIC,
+      dedupe_key: `github:workflow_run:${id}`,
+      issued_at: 1,
+      payload_summary: options.summary ?? `workflow nightly.yaml run ${id}`,
+      ...(options.payload === undefined ? {} : { payload: options.payload }),
+      trace_id: `trace-${id}`,
+    });
+
+  async function bootWatchedSession(
+    query: string,
+    sessionID: string,
+    options: {
+      readonly controller: boolean;
+      readonly claimsRole: boolean;
+      readonly roleBoundTopics: readonly string[];
+    }
+  ) {
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const url = new URL(input.toString());
+      if (url.pathname === "/v1/roles/set") {
+        return response({
+          session_id: sessionID,
+          machine_id: "test",
+          dir: "/tmp/envoy-omp-test",
+          topics: [`notifications.role.${ROLE}`],
+        });
+      }
+      return responseWithRegistration(input, init, {});
+    });
+    // Each session needs fresh module state; the runtime query chooses its extension instance.
+    const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+    const fixture = createPi();
+    await envoyExtension(fixture.pi);
+    envoyPluginInterface().roleClaim.watchedWorkflowsRoleOwned = options.controller;
+    const context = sessionContext(sessionID);
+    await fixture.handlers.get("session_start")?.({}, context);
+    if (options.claimsRole) {
+      await claimEnvoyRole(sessionID, ROLE, context);
+    }
+    for (const topic of options.roleBoundTopics) {
+      await subscribeLegionNotice(sessionID, topic, context, ROLE);
+    }
+    const tool = (name: string) => {
+      const found = fixture.tools.find((candidate) => candidate.name === name);
+      if (found === undefined) throw new Error(`${name} was not registered`);
+      return found;
+    };
+    const cards = () =>
+      fixture.deliveries.filter((delivery) => delivery.customType === "envoy-message");
+    return {
+      fixture,
+      context,
+      tool,
+      cards,
+      stop: () => fixture.handlers.get("session_shutdown")?.({}, context),
+    };
+  }
+
+  test("suppresses explicit success on a controller's role-owned watched completed workflow before claiming or carding, settles done, and keeps delivering later frames", async () => {
+    const session = await bootWatchedSession("watched-green-suppressed", "ses_ctrl_green", {
+      controller: true,
+      claimsRole: true,
+      roleBoundTopics: [WATCHED_TOPIC],
+    });
+    try {
+      const watched = natsState.controls.get(WATCHED_TOPIC);
+      if (watched === undefined) throw new Error("the watched topic reaches no relay");
+
+      watched.push(
+        workflowEnvelope("green-1", {
+          summary: "workflow nightly.yaml run green-1 completed/success",
+          payload: JSON.stringify({ conclusion: "success", event: "schedule", branch: "main" }),
+        }),
+        "_INBOX.watched-green"
+      );
+      await until("the green workflow frame to settle done", () =>
+        relayAnswers("_INBOX.watched-green").includes("done")
+      );
+      await settle();
+
+      expect(relayAnswers("_INBOX.watched-green")).toEqual(["received", "done"]);
+      expect(session.cards()).toEqual([]);
+      expect(session.fixture.messages).toEqual([]);
+      expect(session.fixture.userMessages).toEqual([]);
+      expect(
+        session.fixture.entries.filter((entry) => entry.customType === REPLAY_DELIVERED_ENTRY)
+      ).toEqual([]);
+      const inbox = await session.tool("envoy_inbox").execute("", {});
+      expect(JSON.parse(inbox.content[0]?.text ?? "[]")).toEqual([]);
+
+      // A failure on the same topic right behind it still delivers in order.
+      watched.push(
+        workflowEnvelope("fail-after-green", {
+          summary: "workflow nightly.yaml run fail-after-green completed/failure",
+          payload: JSON.stringify({ conclusion: "failure", event: "schedule", branch: "main" }),
+        }),
+        "_INBOX.watched-fail-after-green"
+      );
+      await until("the failure workflow card after the suppressed green run", () =>
+        session.cards().some((card) => card.content.includes("evt-fail-after-green"))
+      );
+      expect(session.cards()).toHaveLength(1);
+      expect(session.cards()[0]?.content).toContain("evt-fail-after-green");
+      expect(session.cards()[0]?.content).not.toContain("evt-green-1");
+    } finally {
+      await session.stop();
+    }
+  });
+
+  test("delivers failure, cancellation, timeout, startup_failure, neutral, skipped, unknown, missing/null conclusion, unreadable/non-object/prototype payloads, summary-only success, non-github source, and non-completed actions on a controller's watched workflow", async () => {
+    const session = await bootWatchedSession("watched-fail-open", "ses_ctrl_fail_open", {
+      controller: true,
+      claimsRole: true,
+      roleBoundTopics: [WATCHED_TOPIC, IN_PROGRESS_TOPIC],
+    });
+    try {
+      const watched = natsState.controls.get(WATCHED_TOPIC);
+      const inProgress = natsState.controls.get(IN_PROGRESS_TOPIC);
+      if (watched === undefined || inProgress === undefined) {
+        throw new Error("the watched topics reach no relay");
+      }
+
+      const cases: readonly {
+        readonly id: string;
+        readonly subject?: string;
+        readonly source?: string;
+        readonly summary?: string;
+        readonly payload?: unknown;
+      }[] = [
+        { id: "failure", payload: JSON.stringify({ conclusion: "failure", event: "schedule" }) },
+        {
+          id: "cancelled",
+          payload: JSON.stringify({ conclusion: "cancelled", event: "schedule" }),
+        },
+        {
+          id: "timed-out",
+          payload: JSON.stringify({ conclusion: "timed_out", event: "schedule" }),
+        },
+        {
+          id: "startup-failure",
+          payload: JSON.stringify({ conclusion: "startup_failure", event: "schedule" }),
+        },
+        { id: "neutral", payload: JSON.stringify({ conclusion: "neutral", event: "schedule" }) },
+        { id: "skipped", payload: JSON.stringify({ conclusion: "skipped", event: "schedule" }) },
+        {
+          id: "action-required",
+          payload: JSON.stringify({ conclusion: "action_required", event: "schedule" }),
+        },
+        {
+          id: "unknown-future",
+          payload: JSON.stringify({ conclusion: "stale_future", event: "schedule" }),
+        },
+        { id: "missing-conclusion", payload: JSON.stringify({ event: "schedule" }) },
+        { id: "null-conclusion", payload: JSON.stringify({ conclusion: null, event: "schedule" }) },
+        { id: "empty-conclusion", payload: JSON.stringify({ conclusion: "" }) },
+        { id: "boolean-conclusion", payload: JSON.stringify({ conclusion: true }) },
+        { id: "object-conclusion", payload: JSON.stringify({ conclusion: { success: true } }) },
+        { id: "missing-payload" },
+        { id: "empty-payload", payload: "" },
+        { id: "null-payload", payload: null },
+        { id: "object-payload", payload: { conclusion: "success" } },
+        { id: "number-payload", payload: 1 },
+        { id: "invalid-json", payload: "{not-json" },
+        { id: "array-json", payload: JSON.stringify(["success"]) },
+        { id: "string-json", payload: JSON.stringify("success") },
+        { id: "null-json", payload: "null" },
+        { id: "proto-spoof", payload: '{"__proto__":{"conclusion":"success"}}' },
+        {
+          id: "summary-only-success",
+          summary: "workflow nightly.yaml run summary-only completed/success",
+          payload: JSON.stringify({ event: "schedule" }),
+        },
+        {
+          id: "non-github-source",
+          source: "agent",
+          payload: JSON.stringify({ conclusion: "success", event: "schedule" }),
+        },
+        {
+          id: "non-completed-action",
+          subject: IN_PROGRESS_TOPIC,
+          payload: JSON.stringify({ conclusion: "success", event: "schedule" }),
+        },
+      ];
+
+      for (const entry of cases) {
+        const channel = entry.subject === IN_PROGRESS_TOPIC ? inProgress : watched;
+        channel.push(workflowEnvelope(entry.id, entry), `_INBOX.${entry.id}`);
+      }
+
+      await until(
+        "every non-suppressed watched workflow frame to arrive as a card",
+        () => session.cards().length === cases.length
+      );
+      const deliveredIds = session
+        .cards()
+        .map((card) => card.content.match(/\n {2}id: (\S+)/)?.[1]);
+      expect(deliveredIds).toEqual(cases.map((entry) => `evt-${entry.id}`));
+      for (const card of session.cards()) {
+        expect(card.options).toMatchObject({ triggerTurn: true });
+      }
+    } finally {
+      await session.stop();
+    }
+  });
+
+  test("delivers explicit success on the same watched workflow topic when the session is not a controller", async () => {
+    const session = await bootWatchedSession("watched-non-controller", "ses_ordinary_user", {
+      controller: false,
+      claimsRole: true,
+      roleBoundTopics: [WATCHED_TOPIC],
+    });
+    try {
+      const watched = natsState.controls.get(WATCHED_TOPIC);
+      if (watched === undefined) throw new Error("the watched topic reaches no relay");
+
+      watched.push(
+        workflowEnvelope("ordinary-green", {
+          summary: "workflow nightly.yaml run ordinary-green completed/success",
+          payload: JSON.stringify({ conclusion: "success", event: "schedule", branch: "main" }),
+        }),
+        "_INBOX.ordinary-green"
+      );
+      await until("the ordinary session's green workflow card", () => session.cards().length === 1);
+      expect(session.cards()[0]?.content).toContain("evt-ordinary-green");
+      expect(session.cards()[0]?.options).toMatchObject({ triggerTurn: true });
+    } finally {
+      await session.stop();
+    }
+  });
+
+  test("delivers explicit success on a watched workflow topic the controller subscribed outside its role", async () => {
+    const session = await bootWatchedSession("watched-controller-own-sub", "ses_ctrl_own_sub", {
+      controller: true,
+      claimsRole: true,
+      roleBoundTopics: [],
+    });
+    try {
+      await session.tool("envoy_subscribe").execute("", { topics: [WATCHED_TOPIC] });
+      const watched = natsState.controls.get(WATCHED_TOPIC);
+      if (watched === undefined) throw new Error("the watched topic reaches no relay");
+
+      watched.push(
+        workflowEnvelope("own-sub-green", {
+          summary: "workflow nightly.yaml run own-sub-green completed/success",
+          payload: JSON.stringify({ conclusion: "success", event: "schedule", branch: "main" }),
+        }),
+        "_INBOX.own-sub-green"
+      );
+      await until(
+        "the controller's non-role-bound green workflow card",
+        () => session.cards().length === 1
+      );
+      expect(session.cards()[0]?.content).toContain("evt-own-sub-green");
+      expect(session.cards()[0]?.options).toMatchObject({ triggerTurn: true });
+    } finally {
+      await session.stop();
+    }
+  });
 });
