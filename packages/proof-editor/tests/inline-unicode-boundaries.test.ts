@@ -1,0 +1,173 @@
+/**
+ * A strong, emphasis or strikethrough mark whose words start or end with Unicode whitespace other
+ * than a space or a tab - a no-break space (U+00A0), an ideographic space (U+3000), a byte-order
+ * mark (U+FEFF) - puts its delimiter run beside that whitespace, where CommonMark's flanking rules
+ * open or close no run. Written as it is, the run reads back as literal delimiters and the mark is
+ * lost; written as a character reference, which the flanking rules read as punctuation, with the
+ * letter outside the run a reference too where the run needs one, it reads back as the mark.
+ *
+ * `tests/fixtures/inline-unicode-boundaries.json` is the inventory: each mark, each of the three
+ * characters, at the marked words' start, end or both, beside letters (`Alpha`, `Omega`) or at the
+ * paragraph's edges. The row holds it to the rule that prescribes it, reads each fixture's seed -
+ * every character a numeric character reference - with the engine, which must read it as the
+ * fixture, and then holds the headless writer's Markdown of each fixture to the same reading. Go's
+ * `TestRenderInlineUnicodeBoundaryFixtures` (`pmdoc/render_readback_test.go`) reads the same
+ * inventory and reads this writer's Markdown, the live editor's and Go's own with Go's reader and
+ * the engine's; `packages/dispatch/e2e/inline-writer-boundaries.e2e.ts` drives the live editor
+ * and a priority's save in a browser over it.
+ */
+
+import { beforeAll, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import { type DocumentJSON, type DocumentMarkJSON, documentFromJSON } from "../src/document-json";
+import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless.js";
+import { serverBlockSchema } from "./block-schema-fixture";
+
+type MarkName = "strong" | "emphasis" | "strikethrough";
+type Edge = "leading" | "trailing" | "both";
+type Context = "adjacent-letters" | "paragraph-edges";
+
+interface Fixture {
+  readonly name: string;
+  readonly mark: MarkName;
+  readonly character: string;
+  readonly edge: Edge;
+  readonly context: Context;
+  readonly input: DocumentJSON;
+  readonly text: string;
+  readonly range: readonly [number, number];
+  readonly seed: string;
+}
+
+/** A paragraph as a reader reads it: its text, and each mark's ranges over it in code points,
+ *  adjacent runs of one mark joined. */
+interface Reading {
+  readonly text: string;
+  readonly marks: readonly (readonly [string, number, number])[];
+}
+
+const { fixtures }: { readonly fixtures: readonly Fixture[] } = JSON.parse(
+  readFileSync(new URL("./fixtures/inline-unicode-boundaries.json", import.meta.url), "utf8")
+);
+
+/** Each mark's schema mark, the word its trailing case marks, and its delimiter. */
+const MARKS: Record<
+  MarkName,
+  { readonly mark: DocumentMarkJSON; readonly leftWord: string; readonly delimiter: string }
+> = {
+  strong: { mark: { type: "strong", attrs: { marker: "*" } }, leftWord: "Bold", delimiter: "**" },
+  emphasis: { mark: { type: "emphasis", attrs: { marker: "*" } }, leftWord: "em", delimiter: "*" },
+  strikethrough: { mark: { type: "strike_through" }, leftWord: "del", delimiter: "~~" },
+};
+const CHARACTERS = [0xa0, 0x3000, 0xfeff];
+const EDGES: readonly Edge[] = ["leading", "trailing", "both"];
+/** The plain text before and after the marked words. */
+const CONTEXTS: Record<Context, readonly [string, string]> = {
+  "adjacent-letters": ["Alpha", "Omega"],
+  "paragraph-edges": ["", ""],
+};
+
+/** Each code point of `text` as its hexadecimal numeric character reference. */
+function references(text: string): string {
+  return [...text].map((char) => `&#x${char.codePointAt(0)?.toString(16).toUpperCase()};`).join("");
+}
+
+/** The inventory the plan prescribes: every mark, character, edge and context, in that order. */
+function prescribed(): Fixture[] {
+  const out: Fixture[] = [];
+  for (const mark of Object.keys(MARKS) as MarkName[]) {
+    const { mark: schemaMark, leftWord, delimiter } = MARKS[mark];
+    for (const point of CHARACTERS) {
+      const space = String.fromCodePoint(point);
+      const character = `U+${point.toString(16).toUpperCase().padStart(4, "0")}`;
+      for (const edge of EDGES) {
+        for (const context of Object.keys(CONTEXTS) as Context[]) {
+          const marked =
+            edge === "leading"
+              ? `${space}text`
+              : edge === "trailing"
+                ? `${leftWord}${space}`
+                : `${space}text${space}`;
+          const [before, after] = CONTEXTS[context];
+          const content: DocumentJSON[] = [];
+          if (before) content.push({ type: "text", text: before });
+          content.push({ type: "text", text: marked, marks: [schemaMark] });
+          if (after) content.push({ type: "text", text: after });
+          const start = [...before].length;
+          out.push({
+            name: `${mark} ${character} ${edge} ${context}`,
+            mark,
+            character,
+            edge,
+            context,
+            input: { type: "doc", content: [{ type: "paragraph", content }] },
+            text: before + marked + after,
+            range: [start, start + [...marked].length],
+            seed:
+              references(before) + delimiter + references(marked) + delimiter + references(after),
+          });
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/** The reading a fixture declares: its text, with its one mark over its range. */
+function declared(fixture: Fixture): Reading {
+  return {
+    text: fixture.text,
+    marks: [[MARKS[fixture.mark].mark.type, fixture.range[0], fixture.range[1]]],
+  };
+}
+
+/** `doc`'s reading where it is one paragraph, else what it holds instead. */
+function readingOf(doc: ProseMirrorNode): Reading | string {
+  if (doc.childCount !== 1 || doc.firstChild?.type.name !== "paragraph") {
+    return `${doc.childCount} blocks: ${doc.content.content.map((child) => child.type.name)}`;
+  }
+  let text = "";
+  const marks: [string, number, number][] = [];
+  doc.firstChild.forEach((child) => {
+    const from = [...text].length;
+    const to = from + [...(child.text ?? "")].length;
+    for (const mark of child.marks) {
+      const open = marks.find(([name, , end]) => name === mark.type.name && end === from);
+      if (open) open[2] = to;
+      else marks.push([mark.type.name, from, to]);
+    }
+    text += child.text ?? "";
+  });
+  return { text, marks };
+}
+
+let engine: HeadlessProofEditor;
+beforeAll(async () => {
+  engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
+});
+
+test("headless Unicode boundary fixtures retain text and marks", () => {
+  expect(fixtures, "the inventory the plan prescribes").toEqual(prescribed());
+
+  // Each seed first reads as its fixture, so a writer is held only to a paragraph the engine can
+  // read back at all.
+  const seeds = fixtures.flatMap((fixture) => {
+    const reading = readingOf(engine.parseMarkdown(fixture.seed));
+    return Bun.deepEquals(reading, declared(fixture), true)
+      ? []
+      : [{ name: fixture.name, reading }];
+  });
+  expect(seeds, "the seeds the engine reads otherwise than their fixtures").toEqual([]);
+
+  const misread = fixtures.flatMap((fixture) => {
+    const written = engine.serializeMarkdown(documentFromJSON(engine.schema, fixture.input));
+    const reading = readingOf(engine.parseMarkdown(written));
+    return Bun.deepEquals(reading, declared(fixture), true)
+      ? []
+      : [{ name: fixture.name, written, reading }];
+  });
+  expect(misread, "the headless writings the engine reads otherwise than their fixtures").toEqual(
+    []
+  );
+});

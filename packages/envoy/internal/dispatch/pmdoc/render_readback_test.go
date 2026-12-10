@@ -1,7 +1,9 @@
 package pmdoc
 
 import (
+	"encoding/json"
 	"math/rand/v2"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -569,6 +571,13 @@ func parseAsTheEngine(t *testing.T, markdowns []string) []*Node {
 // tree in either, with the rendering and both trees.
 func rendersBackInBothParsers(t *testing.T, names []string, trees []*Node) {
 	t.Helper()
+	rendered := renderings(t, names, trees)
+	readsBackInBothParsers(t, "the rendering", names, rendered, engineReadings(t, rendered), trees)
+}
+
+// renderings is each tree's Render, failing the test, under the tree's name, where one fails.
+func renderings(t *testing.T, names []string, trees []*Node) []string {
+	t.Helper()
 	rendered := make([]string, len(trees))
 	for index, doc := range trees {
 		markdown, err := Render(doc)
@@ -577,17 +586,24 @@ func rendersBackInBothParsers(t *testing.T, names []string, trees []*Node) {
 		}
 		rendered[index] = markdown
 	}
-	readings := engineReadings(t, rendered)
+	return rendered
+}
+
+// readsBackInBothParsers reads each writing of a tree back with Parse, and takes the engine's
+// readings of them (engineReadings), and reports, under the tree's name, each that does not read
+// back as the tree in either, with the writing, named by what, and both trees.
+func readsBackInBothParsers(t *testing.T, what string, names, writings []string, readings, trees []*Node) {
+	t.Helper()
 	for index, doc := range trees {
-		if back, err := Parse(rendered[index]); err != nil || !back.Equal(doc) {
+		if back, err := Parse(writings[index]); err != nil || !back.Equal(doc) {
 			got, _ := back.JSON()
 			want, _ := doc.JSON()
-			t.Errorf("%s: Go reads the rendering %q back as %s (%v), want %s", names[index], rendered[index], got, err, want)
+			t.Errorf("%s: Go reads %s %q back as %s (%v), want %s", names[index], what, writings[index], got, err, want)
 		}
 		if engine := readings[index]; engine == nil || !engine.Equal(doc) {
 			got, _ := engine.JSON()
 			want, _ := doc.JSON()
-			t.Errorf("%s: the engine reads the rendering %q back as %s, want %s", names[index], rendered[index], got, want)
+			t.Errorf("%s: the engine reads %s %q back as %s, want %s", names[index], what, writings[index], got, want)
 		}
 	}
 }
@@ -865,4 +881,77 @@ func TestAnImageAddressEndingInABackslashRendersAndReadsBack(t *testing.T) {
 		read = append(read, doc)
 	}
 	rendersBackInBothParsers(t, names, read)
+}
+
+// inlineUnicodeBoundariesPath is the inventory the Proof editor's tests share
+// (packages/proof-editor/tests/inline-unicode-boundaries.test.ts).
+const inlineUnicodeBoundariesPath = "../../../../proof-editor/tests/fixtures/inline-unicode-boundaries.json"
+
+// A word under strong, emphasis or strikethrough that starts or ends with Unicode whitespace other
+// than a space or a tab (U+00A0, U+3000, U+FEFF) puts its delimiter run beside that whitespace,
+// where CommonMark's flanking rules open or close no run: written as it is, the run reads back as
+// literal delimiters and the mark is lost. Each fixture of the shared inventory is one paragraph of
+// plain text, a marked text and plain text, whose marked text holds such a character at its start,
+// its end or both, beside letters or at the paragraph's edges. Its seed, every character written as
+// a numeric character reference, must first read in Go and in the engine as the fixture's tree, so
+// the inventory is one both readers can hold. Then each of this repository's three writers - Go's
+// Render, the live Proof editor (the engine's `serialize` answer) and its headless writer
+// (`serialize-headless`) - must write the tree as Markdown both read back as it: the same text,
+// every whitespace character in place and inside the mark.
+func TestRenderInlineUnicodeBoundaryFixtures(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(inlineUnicodeBoundariesPath)
+	if err != nil {
+		t.Fatalf("read the inventory: %v", err)
+	}
+	var inventory struct {
+		Fixtures []struct {
+			Name  string          `json:"name"`
+			Input json.RawMessage `json:"input"`
+			Seed  string          `json:"seed"`
+		} `json:"fixtures"`
+	}
+	if err := json.Unmarshal(raw, &inventory); err != nil {
+		t.Fatalf("decode the inventory: %v", err)
+	}
+	names := make([]string, len(inventory.Fixtures))
+	seeds := make([]string, len(inventory.Fixtures))
+	trees := make([]*Node, len(inventory.Fixtures))
+	docs := make([]string, len(inventory.Fixtures))
+	for index, fixture := range inventory.Fixtures {
+		doc, err := FromJSON(fixture.Input)
+		if err != nil {
+			t.Fatalf("%s: the input tree: %v", fixture.Name, err)
+		}
+		encoded, err := doc.JSON()
+		if err != nil {
+			t.Fatalf("%s: the input tree's JSON: %v", fixture.Name, err)
+		}
+		names[index], seeds[index], trees[index], docs[index] = fixture.Name, fixture.Seed, doc, string(encoded)
+	}
+	live, headless := liveProofWritings(t, docs), headlessProofWritings(t, docs)
+	writers := []struct {
+		what     string
+		writings []string
+	}{
+		{"the rendering", renderings(t, names, trees)},
+		{"the live Proof editor's writing", live},
+		{"the headless Proof writer's writing", headless},
+	}
+	// One batch of the engine's readings, the seeds' first, so one round of gen/engine-answers.sh
+	// asks them all.
+	asked := slices.Clone(seeds)
+	for _, writer := range writers {
+		asked = append(asked, writer.writings...)
+	}
+	readings := engineReadings(t, asked)
+	count := len(trees)
+	readsBackInBothParsers(t, "the seed", names, seeds, readings[:count], trees)
+	if t.Failed() {
+		t.Fatal("a seed does not read as its fixture, so no writer is held to the inventory")
+	}
+	for index, writer := range writers {
+		from := (index + 1) * count
+		readsBackInBothParsers(t, writer.what, names, writer.writings, readings[from:from+count], trees)
+	}
 }

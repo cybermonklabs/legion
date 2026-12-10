@@ -88,6 +88,17 @@ exports_files(
     visibility = ["//:__pkg__"],
 )
 
+# The inventory of inline marks beside Unicode whitespace, which two readers outside this package
+# share with tests/inline-unicode-boundaries.test.ts: pmdoc's Go test, which reads it by relative
+# path, and the Dispatch browser rows of e2e/inline-writer-boundaries.e2e.ts.
+exports_files(
+    ["tests/fixtures/inline-unicode-boundaries.json"],
+    visibility = [
+        "//packages/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
+    ],
+)
+
 # The file: tarball the manifest installs, which //:bun_install_inputs holds.
 filegroup(
     name = "sdk_tarballs",

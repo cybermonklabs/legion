@@ -248,6 +248,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
         "//packages/envoy/scripts:build-dispatch-build.sh",
         "//packages/envoy/scripts:lib/pg-url.sh",
+        "//packages/proof-editor:tests/fixtures/inline-unicode-boundaries.json",
         "//scripts/e2e/lib:held-port.py",
     ],
 )

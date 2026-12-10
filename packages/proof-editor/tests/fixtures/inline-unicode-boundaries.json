@@ -1,0 +1,1894 @@
+{
+  "fixtures": [
+    {
+      "name": "strong U+00A0 leading adjacent-letters",
+      "mark": "strong",
+      "character": "U+00A0",
+      "edge": "leading",
+      "context": "adjacent-letters",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "text",
+                "text": "\u00a0text",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\u00a0textOmega",
+      "range": [5, 10],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;**&#xA0;&#x74;&#x65;&#x78;&#x74;**&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strong U+00A0 leading paragraph-edges",
+      "mark": "strong",
+      "character": "U+00A0",
+      "edge": "leading",
+      "context": "paragraph-edges",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "\u00a0text",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "text": "\u00a0text",
+      "range": [0, 5],
+      "seed": "**&#xA0;&#x74;&#x65;&#x78;&#x74;**"
+    },
+    {
+      "name": "strong U+00A0 trailing adjacent-letters",
+      "mark": "strong",
+      "character": "U+00A0",
+      "edge": "trailing",
+      "context": "adjacent-letters",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "text",
+                "text": "Bold\u00a0",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "AlphaBold\u00a0Omega",
+      "range": [5, 10],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;**&#x42;&#x6F;&#x6C;&#x64;&#xA0;**&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strong U+00A0 trailing paragraph-edges",
+      "mark": "strong",
+      "character": "U+00A0",
+      "edge": "trailing",
+      "context": "paragraph-edges",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Bold\u00a0",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Bold\u00a0",
+      "range": [0, 5],
+      "seed": "**&#x42;&#x6F;&#x6C;&#x64;&#xA0;**"
+    },
+    {
+      "name": "strong U+00A0 both adjacent-letters",
+      "mark": "strong",
+      "character": "U+00A0",
+      "edge": "both",
+      "context": "adjacent-letters",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "text",
+                "text": "\u00a0text\u00a0",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\u00a0text\u00a0Omega",
+      "range": [5, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;**&#xA0;&#x74;&#x65;&#x78;&#x74;&#xA0;**&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strong U+00A0 both paragraph-edges",
+      "mark": "strong",
+      "character": "U+00A0",
+      "edge": "both",
+      "context": "paragraph-edges",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "\u00a0text\u00a0",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "text": "\u00a0text\u00a0",
+      "range": [0, 6],
+      "seed": "**&#xA0;&#x74;&#x65;&#x78;&#x74;&#xA0;**"
+    },
+    {
+      "name": "strong U+3000 leading adjacent-letters",
+      "mark": "strong",
+      "character": "U+3000",
+      "edge": "leading",
+      "context": "adjacent-letters",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "text",
+                "text": "\u3000text",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\u3000textOmega",
+      "range": [5, 10],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;**&#x3000;&#x74;&#x65;&#x78;&#x74;**&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strong U+3000 leading paragraph-edges",
+      "mark": "strong",
+      "character": "U+3000",
+      "edge": "leading",
+      "context": "paragraph-edges",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "\u3000text",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "text": "\u3000text",
+      "range": [0, 5],
+      "seed": "**&#x3000;&#x74;&#x65;&#x78;&#x74;**"
+    },
+    {
+      "name": "strong U+3000 trailing adjacent-letters",
+      "mark": "strong",
+      "character": "U+3000",
+      "edge": "trailing",
+      "context": "adjacent-letters",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "text",
+                "text": "Bold\u3000",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "AlphaBold\u3000Omega",
+      "range": [5, 10],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;**&#x42;&#x6F;&#x6C;&#x64;&#x3000;**&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strong U+3000 trailing paragraph-edges",
+      "mark": "strong",
+      "character": "U+3000",
+      "edge": "trailing",
+      "context": "paragraph-edges",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Bold\u3000",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Bold\u3000",
+      "range": [0, 5],
+      "seed": "**&#x42;&#x6F;&#x6C;&#x64;&#x3000;**"
+    },
+    {
+      "name": "strong U+3000 both adjacent-letters",
+      "mark": "strong",
+      "character": "U+3000",
+      "edge": "both",
+      "context": "adjacent-letters",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "text",
+                "text": "\u3000text\u3000",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\u3000text\u3000Omega",
+      "range": [5, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;**&#x3000;&#x74;&#x65;&#x78;&#x74;&#x3000;**&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strong U+3000 both paragraph-edges",
+      "mark": "strong",
+      "character": "U+3000",
+      "edge": "both",
+      "context": "paragraph-edges",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "\u3000text\u3000",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "text": "\u3000text\u3000",
+      "range": [0, 6],
+      "seed": "**&#x3000;&#x74;&#x65;&#x78;&#x74;&#x3000;**"
+    },
+    {
+      "name": "strong U+FEFF leading adjacent-letters",
+      "mark": "strong",
+      "character": "U+FEFF",
+      "edge": "leading",
+      "context": "adjacent-letters",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "text",
+                "text": "\ufefftext",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ufefftextOmega",
+      "range": [5, 10],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;**&#xFEFF;&#x74;&#x65;&#x78;&#x74;**&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strong U+FEFF leading paragraph-edges",
+      "mark": "strong",
+      "character": "U+FEFF",
+      "edge": "leading",
+      "context": "paragraph-edges",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "\ufefftext",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "text": "\ufefftext",
+      "range": [0, 5],
+      "seed": "**&#xFEFF;&#x74;&#x65;&#x78;&#x74;**"
+    },
+    {
+      "name": "strong U+FEFF trailing adjacent-letters",
+      "mark": "strong",
+      "character": "U+FEFF",
+      "edge": "trailing",
+      "context": "adjacent-letters",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "text",
+                "text": "Bold\ufeff",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "AlphaBold\ufeffOmega",
+      "range": [5, 10],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;**&#x42;&#x6F;&#x6C;&#x64;&#xFEFF;**&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strong U+FEFF trailing paragraph-edges",
+      "mark": "strong",
+      "character": "U+FEFF",
+      "edge": "trailing",
+      "context": "paragraph-edges",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Bold\ufeff",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Bold\ufeff",
+      "range": [0, 5],
+      "seed": "**&#x42;&#x6F;&#x6C;&#x64;&#xFEFF;**"
+    },
+    {
+      "name": "strong U+FEFF both adjacent-letters",
+      "mark": "strong",
+      "character": "U+FEFF",
+      "edge": "both",
+      "context": "adjacent-letters",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "text",
+                "text": "\ufefftext\ufeff",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ufefftext\ufeffOmega",
+      "range": [5, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;**&#xFEFF;&#x74;&#x65;&#x78;&#x74;&#xFEFF;**&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strong U+FEFF both paragraph-edges",
+      "mark": "strong",
+      "character": "U+FEFF",
+      "edge": "both",
+      "context": "paragraph-edges",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "\ufefftext\ufeff",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "text": "\ufefftext\ufeff",
+      "range": [0, 6],
+      "seed": "**&#xFEFF;&#x74;&#x65;&#x78;&#x74;&#xFEFF;**"
+    },
+    {
+      "name": "emphasis U+00A0 leading adjacent-letters",
+      "mark": "emphasis",
+      "character": "U+00A0",
+      "edge": "leading",
+      "context": "adjacent-letters",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "text",
+                "text": "\u00a0text",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\u00a0textOmega",
+      "range": [5, 10],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;*&#xA0;&#x74;&#x65;&#x78;&#x74;*&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "emphasis U+00A0 leading paragraph-edges",
+      "mark": "emphasis",
+      "character": "U+00A0",
+      "edge": "leading",
+      "context": "paragraph-edges",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "\u00a0text",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "text": "\u00a0text",
+      "range": [0, 5],
+      "seed": "*&#xA0;&#x74;&#x65;&#x78;&#x74;*"
+    },
+    {
+      "name": "emphasis U+00A0 trailing adjacent-letters",
+      "mark": "emphasis",
+      "character": "U+00A0",
+      "edge": "trailing",
+      "context": "adjacent-letters",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "text",
+                "text": "em\u00a0",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alphaem\u00a0Omega",
+      "range": [5, 8],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;*&#x65;&#x6D;&#xA0;*&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "emphasis U+00A0 trailing paragraph-edges",
+      "mark": "emphasis",
+      "character": "U+00A0",
+      "edge": "trailing",
+      "context": "paragraph-edges",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "em\u00a0",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "text": "em\u00a0",
+      "range": [0, 3],
+      "seed": "*&#x65;&#x6D;&#xA0;*"
+    },
+    {
+      "name": "emphasis U+00A0 both adjacent-letters",
+      "mark": "emphasis",
+      "character": "U+00A0",
+      "edge": "both",
+      "context": "adjacent-letters",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "text",
+                "text": "\u00a0text\u00a0",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\u00a0text\u00a0Omega",
+      "range": [5, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;*&#xA0;&#x74;&#x65;&#x78;&#x74;&#xA0;*&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "emphasis U+00A0 both paragraph-edges",
+      "mark": "emphasis",
+      "character": "U+00A0",
+      "edge": "both",
+      "context": "paragraph-edges",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "\u00a0text\u00a0",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "text": "\u00a0text\u00a0",
+      "range": [0, 6],
+      "seed": "*&#xA0;&#x74;&#x65;&#x78;&#x74;&#xA0;*"
+    },
+    {
+      "name": "emphasis U+3000 leading adjacent-letters",
+      "mark": "emphasis",
+      "character": "U+3000",
+      "edge": "leading",
+      "context": "adjacent-letters",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "text",
+                "text": "\u3000text",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\u3000textOmega",
+      "range": [5, 10],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;*&#x3000;&#x74;&#x65;&#x78;&#x74;*&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "emphasis U+3000 leading paragraph-edges",
+      "mark": "emphasis",
+      "character": "U+3000",
+      "edge": "leading",
+      "context": "paragraph-edges",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "\u3000text",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "text": "\u3000text",
+      "range": [0, 5],
+      "seed": "*&#x3000;&#x74;&#x65;&#x78;&#x74;*"
+    },
+    {
+      "name": "emphasis U+3000 trailing adjacent-letters",
+      "mark": "emphasis",
+      "character": "U+3000",
+      "edge": "trailing",
+      "context": "adjacent-letters",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "text",
+                "text": "em\u3000",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alphaem\u3000Omega",
+      "range": [5, 8],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;*&#x65;&#x6D;&#x3000;*&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "emphasis U+3000 trailing paragraph-edges",
+      "mark": "emphasis",
+      "character": "U+3000",
+      "edge": "trailing",
+      "context": "paragraph-edges",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "em\u3000",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "text": "em\u3000",
+      "range": [0, 3],
+      "seed": "*&#x65;&#x6D;&#x3000;*"
+    },
+    {
+      "name": "emphasis U+3000 both adjacent-letters",
+      "mark": "emphasis",
+      "character": "U+3000",
+      "edge": "both",
+      "context": "adjacent-letters",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "text",
+                "text": "\u3000text\u3000",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\u3000text\u3000Omega",
+      "range": [5, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;*&#x3000;&#x74;&#x65;&#x78;&#x74;&#x3000;*&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "emphasis U+3000 both paragraph-edges",
+      "mark": "emphasis",
+      "character": "U+3000",
+      "edge": "both",
+      "context": "paragraph-edges",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "\u3000text\u3000",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "text": "\u3000text\u3000",
+      "range": [0, 6],
+      "seed": "*&#x3000;&#x74;&#x65;&#x78;&#x74;&#x3000;*"
+    },
+    {
+      "name": "emphasis U+FEFF leading adjacent-letters",
+      "mark": "emphasis",
+      "character": "U+FEFF",
+      "edge": "leading",
+      "context": "adjacent-letters",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "text",
+                "text": "\ufefftext",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ufefftextOmega",
+      "range": [5, 10],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;*&#xFEFF;&#x74;&#x65;&#x78;&#x74;*&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "emphasis U+FEFF leading paragraph-edges",
+      "mark": "emphasis",
+      "character": "U+FEFF",
+      "edge": "leading",
+      "context": "paragraph-edges",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "\ufefftext",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "text": "\ufefftext",
+      "range": [0, 5],
+      "seed": "*&#xFEFF;&#x74;&#x65;&#x78;&#x74;*"
+    },
+    {
+      "name": "emphasis U+FEFF trailing adjacent-letters",
+      "mark": "emphasis",
+      "character": "U+FEFF",
+      "edge": "trailing",
+      "context": "adjacent-letters",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "text",
+                "text": "em\ufeff",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alphaem\ufeffOmega",
+      "range": [5, 8],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;*&#x65;&#x6D;&#xFEFF;*&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "emphasis U+FEFF trailing paragraph-edges",
+      "mark": "emphasis",
+      "character": "U+FEFF",
+      "edge": "trailing",
+      "context": "paragraph-edges",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "em\ufeff",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "text": "em\ufeff",
+      "range": [0, 3],
+      "seed": "*&#x65;&#x6D;&#xFEFF;*"
+    },
+    {
+      "name": "emphasis U+FEFF both adjacent-letters",
+      "mark": "emphasis",
+      "character": "U+FEFF",
+      "edge": "both",
+      "context": "adjacent-letters",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "text",
+                "text": "\ufefftext\ufeff",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ufefftext\ufeffOmega",
+      "range": [5, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;*&#xFEFF;&#x74;&#x65;&#x78;&#x74;&#xFEFF;*&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "emphasis U+FEFF both paragraph-edges",
+      "mark": "emphasis",
+      "character": "U+FEFF",
+      "edge": "both",
+      "context": "paragraph-edges",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "\ufefftext\ufeff",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "text": "\ufefftext\ufeff",
+      "range": [0, 6],
+      "seed": "*&#xFEFF;&#x74;&#x65;&#x78;&#x74;&#xFEFF;*"
+    },
+    {
+      "name": "strikethrough U+00A0 leading adjacent-letters",
+      "mark": "strikethrough",
+      "character": "U+00A0",
+      "edge": "leading",
+      "context": "adjacent-letters",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "text",
+                "text": "\u00a0text",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\u00a0textOmega",
+      "range": [5, 10],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;~~&#xA0;&#x74;&#x65;&#x78;&#x74;~~&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strikethrough U+00A0 leading paragraph-edges",
+      "mark": "strikethrough",
+      "character": "U+00A0",
+      "edge": "leading",
+      "context": "paragraph-edges",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "\u00a0text",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "text": "\u00a0text",
+      "range": [0, 5],
+      "seed": "~~&#xA0;&#x74;&#x65;&#x78;&#x74;~~"
+    },
+    {
+      "name": "strikethrough U+00A0 trailing adjacent-letters",
+      "mark": "strikethrough",
+      "character": "U+00A0",
+      "edge": "trailing",
+      "context": "adjacent-letters",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "text",
+                "text": "del\u00a0",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alphadel\u00a0Omega",
+      "range": [5, 9],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;~~&#x64;&#x65;&#x6C;&#xA0;~~&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strikethrough U+00A0 trailing paragraph-edges",
+      "mark": "strikethrough",
+      "character": "U+00A0",
+      "edge": "trailing",
+      "context": "paragraph-edges",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "del\u00a0",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "text": "del\u00a0",
+      "range": [0, 4],
+      "seed": "~~&#x64;&#x65;&#x6C;&#xA0;~~"
+    },
+    {
+      "name": "strikethrough U+00A0 both adjacent-letters",
+      "mark": "strikethrough",
+      "character": "U+00A0",
+      "edge": "both",
+      "context": "adjacent-letters",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "text",
+                "text": "\u00a0text\u00a0",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\u00a0text\u00a0Omega",
+      "range": [5, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;~~&#xA0;&#x74;&#x65;&#x78;&#x74;&#xA0;~~&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strikethrough U+00A0 both paragraph-edges",
+      "mark": "strikethrough",
+      "character": "U+00A0",
+      "edge": "both",
+      "context": "paragraph-edges",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "\u00a0text\u00a0",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "text": "\u00a0text\u00a0",
+      "range": [0, 6],
+      "seed": "~~&#xA0;&#x74;&#x65;&#x78;&#x74;&#xA0;~~"
+    },
+    {
+      "name": "strikethrough U+3000 leading adjacent-letters",
+      "mark": "strikethrough",
+      "character": "U+3000",
+      "edge": "leading",
+      "context": "adjacent-letters",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "text",
+                "text": "\u3000text",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\u3000textOmega",
+      "range": [5, 10],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;~~&#x3000;&#x74;&#x65;&#x78;&#x74;~~&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strikethrough U+3000 leading paragraph-edges",
+      "mark": "strikethrough",
+      "character": "U+3000",
+      "edge": "leading",
+      "context": "paragraph-edges",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "\u3000text",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "text": "\u3000text",
+      "range": [0, 5],
+      "seed": "~~&#x3000;&#x74;&#x65;&#x78;&#x74;~~"
+    },
+    {
+      "name": "strikethrough U+3000 trailing adjacent-letters",
+      "mark": "strikethrough",
+      "character": "U+3000",
+      "edge": "trailing",
+      "context": "adjacent-letters",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "text",
+                "text": "del\u3000",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alphadel\u3000Omega",
+      "range": [5, 9],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;~~&#x64;&#x65;&#x6C;&#x3000;~~&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strikethrough U+3000 trailing paragraph-edges",
+      "mark": "strikethrough",
+      "character": "U+3000",
+      "edge": "trailing",
+      "context": "paragraph-edges",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "del\u3000",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "text": "del\u3000",
+      "range": [0, 4],
+      "seed": "~~&#x64;&#x65;&#x6C;&#x3000;~~"
+    },
+    {
+      "name": "strikethrough U+3000 both adjacent-letters",
+      "mark": "strikethrough",
+      "character": "U+3000",
+      "edge": "both",
+      "context": "adjacent-letters",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "text",
+                "text": "\u3000text\u3000",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\u3000text\u3000Omega",
+      "range": [5, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;~~&#x3000;&#x74;&#x65;&#x78;&#x74;&#x3000;~~&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strikethrough U+3000 both paragraph-edges",
+      "mark": "strikethrough",
+      "character": "U+3000",
+      "edge": "both",
+      "context": "paragraph-edges",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "\u3000text\u3000",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "text": "\u3000text\u3000",
+      "range": [0, 6],
+      "seed": "~~&#x3000;&#x74;&#x65;&#x78;&#x74;&#x3000;~~"
+    },
+    {
+      "name": "strikethrough U+FEFF leading adjacent-letters",
+      "mark": "strikethrough",
+      "character": "U+FEFF",
+      "edge": "leading",
+      "context": "adjacent-letters",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "text",
+                "text": "\ufefftext",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ufefftextOmega",
+      "range": [5, 10],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;~~&#xFEFF;&#x74;&#x65;&#x78;&#x74;~~&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strikethrough U+FEFF leading paragraph-edges",
+      "mark": "strikethrough",
+      "character": "U+FEFF",
+      "edge": "leading",
+      "context": "paragraph-edges",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "\ufefftext",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "text": "\ufefftext",
+      "range": [0, 5],
+      "seed": "~~&#xFEFF;&#x74;&#x65;&#x78;&#x74;~~"
+    },
+    {
+      "name": "strikethrough U+FEFF trailing adjacent-letters",
+      "mark": "strikethrough",
+      "character": "U+FEFF",
+      "edge": "trailing",
+      "context": "adjacent-letters",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "text",
+                "text": "del\ufeff",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alphadel\ufeffOmega",
+      "range": [5, 9],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;~~&#x64;&#x65;&#x6C;&#xFEFF;~~&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strikethrough U+FEFF trailing paragraph-edges",
+      "mark": "strikethrough",
+      "character": "U+FEFF",
+      "edge": "trailing",
+      "context": "paragraph-edges",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "del\ufeff",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "text": "del\ufeff",
+      "range": [0, 4],
+      "seed": "~~&#x64;&#x65;&#x6C;&#xFEFF;~~"
+    },
+    {
+      "name": "strikethrough U+FEFF both adjacent-letters",
+      "mark": "strikethrough",
+      "character": "U+FEFF",
+      "edge": "both",
+      "context": "adjacent-letters",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha"
+              },
+              {
+                "type": "text",
+                "text": "\ufefftext\ufeff",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "Omega"
+              }
+            ]
+          }
+        ]
+      },
+      "text": "Alpha\ufefftext\ufeffOmega",
+      "range": [5, 11],
+      "seed": "&#x41;&#x6C;&#x70;&#x68;&#x61;~~&#xFEFF;&#x74;&#x65;&#x78;&#x74;&#xFEFF;~~&#x4F;&#x6D;&#x65;&#x67;&#x61;"
+    },
+    {
+      "name": "strikethrough U+FEFF both paragraph-edges",
+      "mark": "strikethrough",
+      "character": "U+FEFF",
+      "edge": "both",
+      "context": "paragraph-edges",
+      "input": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "\ufefftext\ufeff",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "text": "\ufefftext\ufeff",
+      "range": [0, 6],
+      "seed": "~~&#xFEFF;&#x74;&#x65;&#x78;&#x74;&#xFEFF;~~"
+    }
+  ]
+}

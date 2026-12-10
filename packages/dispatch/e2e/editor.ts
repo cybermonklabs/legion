@@ -571,7 +571,13 @@ export interface Clipboard {
 /** Copies the selection through the editor's own copy handler: ProseMirror serializes it into the
  * copy event's clipboardData, which is what a browser's clipboard receives. */
 export async function copy(page: Page): Promise<Clipboard> {
-  return documentEditor(page).evaluate((root) => {
+  return copyFrom(documentEditor(page));
+}
+
+/** `copy` from `editor`, any Proof textbox, a priority's description included: the text it answers
+ * is what that editor's own serializer writes for its selection. */
+export async function copyFrom(editor: Locator): Promise<Clipboard> {
+  return editor.evaluate((root) => {
     const data = new DataTransfer();
     root.dispatchEvent(
       new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData: data })
