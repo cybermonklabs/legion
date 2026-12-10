@@ -184,7 +184,7 @@ type relayLiveSession struct {
 	renewed    time.Time
 }
 
-// newSession is a session whose requests are signed with a key of its own, and no device login.
+// newRelayLiveSession is a session whose requests are signed with a key of its own, on a transport the test owns and closes, and no device login.
 func newRelayLiveSession(t *testing.T, id string) *relayLiveSession {
 	t.Helper()
 	key := ciphertest.NewSigningKey(t)
@@ -437,7 +437,7 @@ func (r *relayLiveRig) publish(t *testing.T, session string) contracts.Envelope 
 	t.Helper()
 	subject := contracts.LegacyAgentSubject(session)
 	item := listenerTestEnvelope(subject, "relay-live-"+strconv.FormatInt(time.Now().UnixNano(), 36))
-	if _, err := r.dispatch.JS().Publish(subject, marshalListenerEnvelope(t, item)); err != nil {
+	if _, err := r.dispatch.JS().Publish(subject, marshalListenerEnvelope(t, item), natsgo.Context(testwait.Context(t))); err != nil {
 		t.Fatalf("store a message to %s: %v", session, err)
 	}
 	return item

@@ -438,24 +438,26 @@ func TestARelaySocketRefusesASessionThatIsNotOneSubjectToken(t *testing.T) {
 // behind the held writer. From the close's start the row moves the fake clock no more and lets
 // nothing go until the client's read has ended and the stop has returned, so a close, a drop or a
 // stop that waits on the held write, the ping behind it or the socket's clock never comes, and the
-// row fails at the give-up of the wait it stops. Every wait ends at its fact, bounded only by the
-// test's give-up. subscribe's NATS flush keeps relaySocketFlushWait (5 s) before the subscription
-// is established. The upgrade's DPoP proof is accepted through ciphertoken.ProofClockSkew plus
-// ciphertoken.ProofLifespan (61 s) after its issue time. These bounds can fail setup but cannot
-// prove the later close, drop or stop.
+// row fails at the give-up of the wait it stops. The setup's waits for the socket's open, its
+// subscription and the frame queued behind the one held at the gate (openSocket, awaitSubscription
+// and awaitBlockedWrite) keep the package's measured minute (listenerWaitBound). Every other wait
+// ends at its fact, bounded only by the test's give-up. subscribe's NATS flush keeps
+// relaySocketFlushWait (5 s) before the subscription is established. The upgrade's DPoP proof is
+// accepted through ciphertoken.ProofClockSkew plus ciphertoken.ProofLifespan (61 s) after its
+// issue time. These bounds can fail setup but cannot prove the later close, drop or stop.
 // Every other real bound on the row's path is past a prescribed bounded run (the read deadline,
 // three check intervals of testwait.PastTheRun; each data write's and ping's deadline; the token's
-// life; the upgrade's and the dial's handshake) or at the give-up (each ask of the broker,
-// on a client and transport with no timeout; the dial; both frames' flushes). The long spans are
-// finite: 24 h, or 72 h for the reader. With -timeout 0, the give-up has no deadline. Controls: end
-// taking the data writers' lock (no close write comes), the watch writing its ping in line (the
-// revoke row's next check is never armed), end dropping the connection after a failed close write
-// on a timer of the sockets' clock (the client's read never ends), or the stop waiting for the
-// socket's pump (the stop never returns).
+// life; the upgrade's handshake) or at the give-up (each ask of the broker, on a client and
+// transport with no timeout; the dial and its handshake, dialCounted's; both frames' flushes,
+// flood's). The long spans are finite: 24 h, or 72 h for the reader. With -timeout 0, the give-up
+// has no deadline. Controls: end taking the data writers' lock (no close write comes), the watch
+// writing its ping in line (the revoke row's next check is never armed), end dropping the
+// connection after a failed close write on a timer of the sockets' clock (the client's read never
+// ends), or the stop waiting for the socket's pump (the stop never returns).
 func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 	t.Parallel()
 	// closeGrace is how long past the close's start the close write may wait, on the real clock.
-	// That deadline is the row's subject and, after the subscription is established, the one real
+	// That deadline is the row's subject and, once the setup's waits have returned, the one real
 	// bound that is neither past the run nor at the test's give-up.
 	const closeGrace = 200 * time.Millisecond
 	for _, row := range []struct {
@@ -499,8 +501,6 @@ func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 			// Read once, here: each call registers a cleanup, which the watch's goroutine must not
 			// do once the row has ended.
 			giveUp := testwait.Context(t)
-			flushCtx, releaseFlush := clock.WithShownDeadline(giveUp)
-			t.Cleanup(releaseFlush)
 			brokerTransport := &http.Transport{DialContext: (&net.Dialer{}).DialContext}
 			t.Cleanup(brokerTransport.CloseIdleConnections)
 			rig := newRelaySocketRig(t, withSocketClock(fake), withControlWrites(rec), withHeldWrites(held), withCloseGrace(closeGrace),
@@ -515,22 +515,13 @@ func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 
 			// The client subscribes and reads nothing from here on. The gate is shut only after the
 			// dial, whose answer it would hold, and then the socket's write of a frame waits there.
-			dialer, dialed := countingDialer(testwait.PastTheRun)
-			conn, socket := rig.dialSubscribedContext(giveUp, t, session, token, dialer)
-			counted := dialed()
+			conn, counted, socket := rig.dialCounted(t, session, token)
 			subscribed := counted.read.Load()
 			held.hold(t)
-			if err := publishFlood(t, rig.owner.url, session, 1).FlushWithContext(flushCtx); err != nil {
-				t.Fatalf("flush the frame: %v", err)
-			}
+			flood(t, rig.owner.url, session, 1)
 			held.waitHeld(t, "the socket's write of the frame to wait at the gate")
-			if err := publishFlood(t, rig.owner.url, session, 1).FlushWithContext(flushCtx); err != nil {
-				t.Fatalf("flush the queued frame: %v", err)
-			}
-			testwait.Until(t, "the socket to hold a frame behind the one it is writing", func() (int, bool) {
-				frames, _ := socket.held()
-				return frames, frames > 1
-			})
+			flood(t, rig.owner.url, session, 1)
+			awaitBlockedWrite(t, socket)
 
 			before, stopped := row.start(t, rig, fake, rec, token)
 			if stopped != nil {
@@ -583,38 +574,6 @@ func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 			})
 		})
 	}
-}
-
-// dialSubscribedContext is dialSubscribed with DialContext(ctx, …).
-// Gorilla forwards the context to the dial and copies any deadline to the connection for the
-// handshake, after applying HandshakeTimeout. Cancellation after dialing does not itself
-// interrupt the HTTP upgrade. Socket and subscription readiness use the test's shared give-up.
-func (rig *relaySocketRig) dialSubscribedContext(ctx context.Context, t *testing.T, session, token string, dialer *websocket.Dialer) (*websocket.Conn, *relaySocket) {
-	t.Helper()
-	conn, response, err := dialer.DialContext(ctx, "ws"+strings.TrimPrefix(rig.server.URL, "http")+relaySocketPath(session), rig.upgradeHeader(t, session, token))
-	if err != nil {
-		t.Fatalf("open the socket of %s: %v (%s)", session, err, describeUpgrade(response))
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	if err := conn.WriteJSON(map[string]any{"op": "sub", "sid": 1, "subject": bus.DeliverSubject(session)}); err != nil {
-		t.Fatalf("send the sub: %v", err)
-	}
-	socket := testwait.Until(t, "the replica to hold the socket of "+session+" open", func() (*relaySocket, bool) {
-		rig.sockets.mu.Lock()
-		defer rig.sockets.mu.Unlock()
-		for socket := range rig.sockets.open[session] {
-			if socket.conn != nil {
-				return socket, true
-			}
-		}
-		return nil, false
-	})
-	testwait.Until(t, "the socket of "+session+" to take its subscription", func() (int, bool) {
-		socket.subsMu.Lock()
-		defer socket.subsMu.Unlock()
-		return len(socket.subs), len(socket.subs) > 0
-	})
-	return conn, socket
 }
 
 // A data write that fails - one that ran out its relaySocketWriteWait on a client whose window
