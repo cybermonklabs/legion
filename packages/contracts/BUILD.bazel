@@ -16,10 +16,9 @@ _GO_READS = [
 
 # Job contracts (unit contracts/contracts): the package's test script (`bun run test`). Two cases
 # of scripts/adopt-api-layout.test.ts run the host's jj (on PATH), and refuse on GitHub Actions
-# without one. scripts/gen-api.test.ts asks git whether this checkout tracks the generated API
-# modules (git ls-files), so the copy is a repository whose index holds what the checkout's does.
-# Four tests of src/ import schemas/dispatch-openapi.json, which the install's postinstall
-# assembles from the committed entries, so the copy assembles it first (GEN_API).
+# without one. Four tests of src/ import schemas/dispatch-openapi.json, which the root
+# postinstall assembles; the install of bazel/bun/repositories.bzl runs no postinstall
+# (--ignore-scripts), so the copy assembles it from the committed entries first (GEN_API).
 bun_test(
     name = "bun_test",
     srcs = glob(["**/*.test.ts"]),
@@ -35,7 +34,6 @@ bun_test(
         # src/dispatch-tools.test.ts checks that the skill dispatch_issue's spec names exists.
         "//skills:tree",
     ],
-    git_index = True,
 )
 
 # Job contracts (unit contracts/contracts): the typecheck (`bun run typecheck`: gen-api.ts, then
@@ -195,8 +193,8 @@ filegroup(
 # the schemas it renders, the one fixture it reads, fixtures/dispatch-frame-verdicts.json, and the
 # modules it imports) and `bun run build` (src/**). The tests and the other fixtures are read by no
 # step of that build (//.github/ci/jobs:dispatch-two-builds-same_steps). dispatch-two-builds' Go
-# step reads a part of it at HEAD too: the install's postinstall runs scripts/gen-api.ts over the
-# schemas, and the CLI rows run src/** (//.github/ci/jobs:dispatch_two_builds_go_steps).
+# step reads a part of it at HEAD too: its CLI rows run src/**
+# (//.github/ci/jobs:dispatch_two_builds_go_steps).
 filegroup(
     name = "head_build_inputs",
     srcs = [
@@ -371,15 +369,19 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
+# Files the tests of other packages read, each named in the data of that test, and the step
+# target of //.github/ci/jobs whose job's openapi --check step reads the two documents
+# (envoy-go-build_steps).
 # keep
 exports_files(
     [
         "fixtures/ask-reply-recipients.json",
+        "fixtures/dispatch-openapi-v2-cli-members.json",
         "fixtures/live/event.json",
         "fixtures/priority-ids.json",
     ],
     visibility = [
+        "//.github/ci/jobs:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
 )
@@ -427,6 +429,16 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/cmd/cipher:__pkg__",
+    ],
+)
+
+# The test-only minute grammar corpus, read directly by Go and editor behavior tests.
+# keep
+exports_files(
+    ["fixtures/minutes-attribute-values.json"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
+        "//packages/proof-editor:__pkg__",
     ],
 )
 
