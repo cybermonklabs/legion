@@ -847,13 +847,11 @@ for (const { name, spec } of BLOCK_ENDS) {
   test(`words that end in two line breaks put in as one inserted text ${name} give what Zed, Enter and Enter give @firefox @webkit`, async ({
     page,
   }) => {
-    await expectWhatTheKeysGive(
-      page,
-      spec,
-      "Zed\n\n",
-      (words) => page.keyboard.insertText(words),
-      ["Zed", "Enter", "Enter"]
-    );
+    await expectWhatTheKeysGive(page, spec, "Zed\n\n", (words) => page.keyboard.insertText(words), [
+      "Zed",
+      "Enter",
+      "Enter",
+    ]);
   });
 
   // SLOW(>=2s): Opens two real specs, composes the text and types the keys, and reads what the
