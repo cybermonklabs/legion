@@ -10,7 +10,3 @@ paths:
   - packages/envoy/internal/dispatch/api/apitest
   - packages/envoy/internal/dispatch/cmd/seed-issue-shape
 ---
-
-`newMergeBot` constructs one record store and one GitHub read adapter, then wires
-each through the print/outcome, staging and tree-check interfaces. Each loop and
-report keeps only the operations it consumes.
