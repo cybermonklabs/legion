@@ -62,9 +62,10 @@ import { presetPath } from "../issue-address";
 import { artifactsBySlug, documentOfNode } from "../issue-artifacts";
 import type { TreeNode } from "../issue-tree";
 import { NodeGlyph } from "../NodeGlyph";
-import { NodeEdges, useRowOnScreen } from "../NodeRow";
+import { NodeEdges, NodeMarks, useRowOnScreen } from "../NodeRow";
 import { shortDay } from "../node-time";
 import { useIssueNames } from "../one-line";
+import { neutralKindMark } from "../outline/node-marks";
 import type { OutlineReads } from "../outline-reads";
 import { useTakeOutlineRequest } from "../outline-request";
 import { useOutlineWriter } from "../outline-writer";
@@ -108,6 +109,7 @@ import { focusedTreeItem, statementWordsAt } from "./pressed-words";
 import {
   type SpecDecision,
   type SpecGroup,
+  type SpecKind,
   type SpecMark,
   type SpecParent,
   type SpecSaid,
@@ -121,15 +123,19 @@ import { treeRead } from "./tree-read";
 const NOTHING = (): void => {};
 
 /**
- * The Spec filter's body (R5, R17, R22, R35, the prototype's `.spec`).
+ * The Spec filter's body (R4, R5, R17, R19.11, R19.25, R22, R35, the prototype's `.spec`).
  *
  * It is the approved picture `page-v3-spec-1440.png`: a legend of the four marks a statement
  * carries, then two columns, Decided by and Statement. In the left column stands, once per run
  * of statements one decision shaped, that decision in the words it came from, with a bracket
- * tying it to its statements; in the right column each statement's words in full, with one line
- * under them naming the decision that shaped them, and at the right of its first line the count
- * of the checks that serve it and its mark. At 900 px and below it is one column and each
- * decision stands above its statements, as `page-v3-spec-390.png` draws it.
+ * tying it to its statements; in the right column each statement as one item: its words in
+ * full, its kind's neutral mark under them, one line under that naming the decision that shaped
+ * it - or saying no decision did - and at the right of its first line the count of the checks
+ * that serve it and its mark (R4.1). At 900 px and below it is one column and each decision
+ * stands above its statements, as `page-v3-spec-390.png` draws it.
+ *
+ * A failed read of the statements, or of what shaped them, draws one line, "Could not load the
+ * statements.", and no second line for the decisions or the questions (R19.25).
  *
  * Which decision shaped which statement is `spec-decided-by.ts`, which is pure; this module
  * draws it and holds two rules of its own:
@@ -286,12 +292,14 @@ export function SpecFilterBody({
   // held a run whose cell draws no decision may yet have one, so nothing says that none did.
   const decidedHeld = decisionsHeld && asksHeld;
   // Each line of the reads that stand failed (`standsFailed`), in the page's words for such a
-  // read (`STATE_LINES`), under the key it is drawn by: the coverage's and the spec's blocks' as
-  // the statements', the results' and the Verification document's blocks' as the results', which
-  // leave every statement unmarked alike, then the decisions' and the asks', in the outline's
-  // words for those two reads. A line stays, its Retry busy, while a read of it that stands
-  // failed runs again, until the read answers. A line's Retry asks again the reads of that line
-  // that stand failed (`failed`), and no other, and none of them while it is read again already.
+  // read (`STATE_LINES`), under the key it is drawn by. A failed read of Spec draws one line,
+  // "Could not load the statements.", and no second line for its decisions (R19.25): the
+  // coverage's and the spec's blocks', which the statements come from, and the decisions' and
+  // the asks', which say what shaped each of them, are that one line. The results' and the
+  // Verification document's blocks' are the results' line, which leaves every statement
+  // unmarked alike. A line stays, its Retry busy, while a read of it that stands failed runs
+  // again, until the read answers. A line's Retry asks again the reads of that line that stand
+  // failed (`failed`), and no other, and none of them while it is read again already.
   // Each read of a line is paired with its key's hash (`lineRead`), and each line carries the
   // refusals of its reads it has counted while the body lives, each once under its key
   // (`useLineRefusals`), which keys its alert, whether it stands, which draws it, and whether it
@@ -303,22 +311,17 @@ export function SpecFilterBody({
     {
       line: "statements",
       message: STATE_LINES.statements_unreadable,
-      reads: [lineRead(coverageQuery, coverageRead), lineRead(specBlocksQuery, specBlocksRead)],
+      reads: [
+        lineRead(coverageQuery, coverageRead),
+        lineRead(specBlocksQuery, specBlocksRead),
+        lineRead(decisionsQuery, decisionsRead),
+        lineRead(asksQuery, asksRead),
+      ],
     },
     {
       line: "results",
       message: STATE_LINES.spec_results_unreadable,
       reads: [lineRead(resultsQuery, resultsRead), lineRead(checksQuery, checksRead)],
-    },
-    {
-      line: "issue-decisions",
-      message: STATE_LINES.issue_decisions_unreadable,
-      reads: [lineRead(decisionsQuery, decisionsRead)],
-    },
-    {
-      line: "asks",
-      message: STATE_LINES.asks_unreadable,
-      reads: [lineRead(asksQuery, asksRead)],
     },
   ] as const;
   const counted = useLineRefusals(lines.map(({ reads }) => reads));
@@ -885,6 +888,7 @@ export function SpecFilterBody({
                 context={context.has(statement.node.id)}
                 decision={decision}
                 key={statement.node.id}
+                known={decidedHeld}
                 marked={marked}
                 statement={statement}
                 wordsPress={wordsPressRow === statement.node.id}
@@ -1419,6 +1423,13 @@ function DecisionCell({
                     ),
                 },
                 {
+                  // The life marks the read gives the decision's node, each a word and a shape
+                  // (`NodeMarks`), never the read's token (R18.3).
+                  drawn: decision.marks.length > 0,
+                  key: "marks",
+                  part: <NodeMarks marks={decision.marks} place="state-line" />,
+                },
+                {
                   key: "unsure",
                   part: decision.unsure ? (
                     <span data-node-unsure="" {...pageChrome}>
@@ -1469,13 +1480,16 @@ interface SpecRowProps {
 }
 
 /**
- * One statement: its bullet, its words with the chips it carries after the last of them, the
- * line naming the decision that shaped it, and at the right end of its first line the count of
- * the checks that serve it (`CheckCount`) and its mark (R5, R6, R17, R34). Its words are whole,
- * with no limit of lines, with the focus or without it (R6): the view is where a statement is
- * read, so it draws every word of it, as its author wrote it. Its chips stand on the words' own
- * line after their last word, as a row of the outline draws its trail (`NodeRow.tsx`). While
- * editing, the same document stage replaces the words and the chips move below it.
+ * One statement: its bullet, its words with the chips it carries after the last of them, its
+ * kind's neutral mark, the line naming the decision that shaped it, and at the right end of its
+ * first line the count of the checks that serve it (`CheckCount`) and its mark (R5, R6, R17,
+ * R34). Its words are whole, with no limit of lines, with the focus or without it (R6): the view
+ * is where a statement is read, so it draws every word of it, as its author wrote it. Its chips
+ * stand on the words' own line after their last word, as a row of the outline draws its trail
+ * (`NodeRow.tsx`). While editing, the same document stage replaces the words and the chips move
+ * below it. The kind mark stands on the line under the words, before the decision's line, as
+ * the shared row draws its attribution (D11): a requirement and a criterion each read by their
+ * kind's word and shape, in the same neutral ink (R15.4, D9).
  */
 function Statement({
   context,
@@ -1483,6 +1497,7 @@ function Statement({
   editable,
   editing,
   focused,
+  known,
   marked,
   onFocus,
   report,
@@ -1493,6 +1508,9 @@ function Statement({
 }: SpecRowProps & {
   context: boolean;
   decision: SpecDecision | undefined;
+  /** Whether the decisions read and the asks read hold an answer, which is when a statement no
+   *  decision shaped can say so (`Because`). */
+  known: boolean;
   /** Whether the reads its mark comes from hold an answer. */
   marked: boolean;
   /** Whether a press on the statement's words gives it focus without placing it. */
@@ -1541,6 +1559,7 @@ function Statement({
       data-node-row=""
       data-node-type={node.type}
       data-row-key={rowKey}
+      data-spec-kind={statement.kind}
       data-spec-mark={marked ? statement.mark : undefined}
       data-spec-statement=""
       // Any focus inside the row is the reader on this statement - a chip or a link of its
@@ -1579,7 +1598,13 @@ function Statement({
         {editing !== undefined && trail !== null ? (
           <div className="flex min-w-0 flex-wrap items-baseline">{trail}</div>
         ) : null}
-        <Because decision={decision} statement={statement} />
+        <p
+          className={`flex min-w-0 flex-wrap items-center text-xs leading-[18px] ${pageQuietText}`}
+          data-node-attribution=""
+        >
+          <KindMark kind={statement.kind} />
+        </p>
+        <Because decision={decision} known={known} statement={statement} />
         <RowReport line={report} />
       </div>
       {toChecks === undefined ? null : <CheckCount count={checks} to={toChecks} />}
@@ -1714,24 +1739,52 @@ function RowReport({ line }: { line: string | undefined }): ReactNode {
  * after "because:", the question's first sentence whole where the decision answers a question,
  * as the cell gives it (`SpecDecision.question`); then the words it came from, as the link to
  * the whole of that decision; who decided and when; "Changed since" where the statement's words
- * changed after the tie that names that decision (`SpecStatement.changedSince`); and then every
- * other decision that informed it, each a link to it. A statement no decision shaped draws no
- * line here: its cell says so beside it (R35). The quote is plain words, an agent's its first
- * line: the link is one line, and a text drawn with its own links can stand inside no link.
+ * changed after the tie that names that decision (`SpecStatement.changedSince`); "Replaced" where
+ * a person's decision was replaced, the one state a person's decision carries (R19.11); its life
+ * marks; and then every other decision that informed it, each a link to it, with who decided
+ * it. A person's decision comes first (`specDecidedBy`). The statement's words stand above this
+ * line, apart from the decision's words and its author (R4.3). The quote is plain words, an
+ * agent's its first line: the link is one line, and a text drawn with its own links can stand
+ * inside no link.
+ *
+ * A statement no decision shaped says so here, in its own item, once the decisions read and the
+ * asks read hold an answer (`known`), and says nothing before that, since a decision may yet
+ * come: no decision is made up where none is recorded, and none is denied while its reads are
+ * out or failed (R4.4, R35).
  */
 function Because({
   decision,
+  known,
   statement,
 }: {
   decision: SpecDecision | undefined;
+  known: boolean;
   statement: SpecStatement;
 }): ReactNode {
-  if (decision === undefined && statement.alsoShapedBy.length === 0) return null;
+  if (decision === undefined && statement.alsoShapedBy.length === 0) {
+    if (!known) return null;
+    return (
+      <p
+        className={`mb-0.5 min-w-0 text-xs leading-[18px] ${pageQuietText}`}
+        data-spec-unshaped=""
+        {...pageChrome}
+      >
+        {EMPTY_STATE_LINES.spec_no_decision_one}
+      </p>
+    );
+  }
   const route = routeOf(decision);
   const quoted = decision === undefined ? null : <Quote decision={decision} />;
-  // What the line says after the quote: who decided, when, and that the statement changed since.
+  // What the line says after the quote: who decided, when, that the statement changed since,
+  // that the decision was replaced, and its life marks.
   const changed = statement.changedSince;
-  const after = decision?.by !== undefined || decision?.at !== undefined || changed;
+  const after =
+    decision !== undefined &&
+    (decision.by !== undefined ||
+      decision.at !== undefined ||
+      changed ||
+      decision.state === "replaced" ||
+      decision.marks.length > 0);
   return (
     <p
       className={`mb-0.5 min-w-0 text-xs leading-[18px] [overflow-wrap:anywhere] ${pageQuietText}`}
@@ -1777,6 +1830,12 @@ function Because({
                 </span>
               ) : null,
             },
+            { key: "replaced", part: replacedWord(decision) },
+            {
+              drawn: decision.marks.length > 0,
+              key: "marks",
+              part: <NodeMarks marks={decision.marks} place="chip" />,
+            },
           ])}
         </>
       )}
@@ -1798,11 +1857,23 @@ function Because({
   );
 }
 
+/** "Replaced" on a person's replaced decision, alone: no reviewer, no later decision named, and
+ *  no other state, since a person's decision never waits and is never kept or changed
+ *  (R19.11). `null` for every other decision, which a line naming it draws no state for. */
+function replacedWord(decision: SpecDecision): ReactNode {
+  if (decision.state !== "replaced") return null;
+  return (
+    <span data-node-state="replaced" {...pageChrome}>
+      {nodeStateWord("replaced")}
+    </span>
+  );
+}
+
 /** One other decision that shaped the statement, named by its own words as a chip names its
  *  target (`SpecDecision.chip`, cut before its references are named), as a link to it, then
- *  when it was made: the model holds no short name for a decision, and a block id is an
- *  identifier (R22). A decision with no words is named by its kind's word, so no link is
- *  empty. */
+ *  who decided it, when, "Replaced" where a person's decision was replaced, and its life marks:
+ *  the model holds no short name for a decision, and a block id is an identifier (R22). A
+ *  decision with no words is named by its kind's word, so no link is empty. */
 function Informed({ decision }: { decision: SpecDecision }): ReactNode {
   const route = routeOf(decision);
   const words = decision.chip;
@@ -1826,12 +1897,35 @@ function Informed({ decision }: { decision: SpecDecision }): ReactNode {
           {named}
         </Link>
       )}
-      {decision.at === undefined ? null : (
-        <>
-          <span {...pageChrome}> · </span>
-          <Day at={decision.at} />
-        </>
-      )}
+      {dotted([
+        // The link stands before these parts, so each that draws opens with its middle dot.
+        { drawn: true, key: "named", part: null },
+        { drawn: decision.by !== undefined, key: "author", part: <Author actor={decision.by} /> },
+        { key: "day", part: decision.at === undefined ? null : <Day at={decision.at} /> },
+        { key: "replaced", part: replacedWord(decision) },
+        {
+          drawn: decision.marks.length > 0,
+          key: "marks",
+          part: <NodeMarks marks={decision.marks} place="chip" />,
+        },
+      ])}
     </>
+  );
+}
+
+/** A statement's kind, by its word and its shape in the neutral ink every kind mark shares, so
+ *  a requirement and a criterion are told apart by what they say and never by a colour (D9,
+ *  R15.4); the shared row draws a node's kind the same way (`SharedNodeRow`). */
+function KindMark({ kind }: { kind: SpecKind }): ReactNode {
+  const mark = neutralKindMark(kind);
+  return (
+    <span
+      className={`inline-flex items-center gap-1 ${mark.className}`}
+      data-node-kind=""
+      {...pageChrome}
+    >
+      <NodeGlyph className="size-3 shrink-0" token={mark.glyph} />
+      {mark.word}
+    </span>
   );
 }

@@ -7,13 +7,15 @@ import type {
 } from "../../../api/types";
 import { decisionContent } from "../../decision-card/change-anchor";
 import { storedReading } from "../../decision-card/stored-reading";
-import { isDecisionEntry, personDecisionAsk } from "../../issue/decision-entries";
+import { isDecisionEntry, isPersonDecision, personDecisionAsk } from "../../issue/decision-entries";
 import type { TextSource } from "../../refs/text-references";
 import { askIdOf } from "../decisions-filter/decisions-parts";
 import { drawnLine, firstLineOf, firstSentenceLength } from "../first-line";
 import { firstBlockWordsRaw, isStatement, lineWordsRaw, type TreeNode } from "../issue-tree";
 import { chipWords } from "../node-row-chip";
 import { type LineNames, referenceStandIns } from "../one-line";
+import type { OutlineKind } from "../outline/node-kind-tables";
+import { type NodeMark, resolveNodeMarks } from "../outline/node-marks";
 import { isReader, type NodeState, type NodeType, type StatementState } from "../page-words";
 import { nodesInOrder } from "../tree-keys";
 import { statementStandings } from "../verification-filter/statement-state";
@@ -35,10 +37,15 @@ import { statementStandings } from "../verification-filter/statement-state";
  * 2. **Each `shaped` tie.** A decision whose link names the statement shaped it
  *    (`Decision.links[].to`). The first decision of the statement
  *    heads its run; every other one is named at the end of the statement's own line, since R5
- *    draws "the decisions that informed it" and a statement may rest on several. A replaced
- *    decision draws no line at all (R5).
+ *    draws "the decisions that informed it" and a statement may rest on several. An agent's
+ *    replaced decision draws no line at all (R5); a person's decision stands whatever became of
+ *    it, and carries only "Replaced" where a later decision replaced it (R19.11).
  * 3. **Nothing.** A statement no decision shaped is drawn as such, which is what makes a
- *    missing tie visible (R35).
+ *    missing tie visible (R35); no decision is made up in its place (R4.4).
+ *
+ * A person's decisions come before an agent's, each in the order above (R19.11): where a person
+ * and an agent both shaped a statement, the person's decision heads its run and the agent's is
+ * named after "informed by".
  *
  * What a person's decision quotes is the person's own answer, never a restatement of it: the
  * first sentence (`firstSentenceOf`) of the words the answer opens with (`firstBlockWordsRaw`),
@@ -50,7 +57,8 @@ import { statementStandings } from "../verification-filter/statement-state";
  * cell draws it, and the line under each statement, also where the group's heading is that
  * question, whose line is cut by R1's one-line rule (R5).
  * An entry the server marks a person's whose answered question this tree does not hold is drawn
- * as an agent's words and never quoted as the person's (R9).
+ * as an agent's words and never quoted as the person's (R9). A `decision` block whose
+ * `decided_by` names a person is that person's own words, and reads as theirs (R19.14).
  * An agent's decision carries its own text whole, which the cell draws as a row draws a node's
  * words (`RowText`), and is quoted by its first line, by R1's one-line rule (`lineWordsRaw`,
  * `firstLineOf`), with each reference named once the line is cut: the line under a statement
@@ -82,6 +90,15 @@ import { statementStandings } from "../verification-filter/statement-state";
  *  another person's, or an agent's. */
 export type SpecSaid = "agent" | "person" | "you";
 
+/** Who made a decision: a person - an ask they answered, or a `decision` block whose
+ *  `decided_by` names them (`isPersonDecision`) - or an agent. A person's decision stands before
+ *  an agent's wherever both shaped one statement (R19.11). */
+export type SpecMaker = "agent" | "person";
+
+/** The two kinds Spec draws and counts as its statements, each with its own neutral kind mark
+ *  (R15.3-4, D9): a requirement, and a criterion. */
+export type SpecKind = Extract<OutlineKind, "criterion" | "requirement">;
+
 /** The mark at the right of a statement's row: how its checks stand, each at the commit the
  *  server names for it, in the Verification filter's own reading, or that no check serves it
  *  (R10, R17). */
@@ -103,6 +120,11 @@ export interface SpecDecision {
   /** The node that holds the whole of it, which the link to it names: the answered ask whose
    *  answer this is, or the decision. */
   readonly id: string;
+  /** Who made it (`SpecMaker`), which orders a statement's decisions: a person's first. */
+  readonly maker: SpecMaker;
+  /** The life marks the decisions read gives its node (`DecisionEntry.state`): Proposed,
+   *  Overtaken, Gone, each a word and a shape (`resolveNodeMarks`), never the read's token. */
+  readonly marks: readonly NodeMark[];
   /** The decision node the tie came from, where the tree holds it: the node the cell is drawn
    *  as, which Details draws while the cell holds the focus. A person's decision is drawn by
    *  their answer (`id`), and this is the node that holds it. */
@@ -121,7 +143,9 @@ export interface SpecDecision {
   /** The node's own `dispatch://` address, which the link to the whole of it follows. */
   readonly reference?: string;
   readonly said: SpecSaid;
-  /** How the decision stands with the reader, where the model gives it a state. */
+  /** How the decision stands with the reader, where the model gives it a state. A person's
+   *  decision never waits and is never kept or changed: its one state is "Replaced", where a
+   *  later decision replaced it (R19.11). */
   readonly state?: NodeState;
   /** What the node is: the ask whose answer this is, or the decision. */
   readonly type: NodeType;
@@ -149,6 +173,9 @@ export interface SpecStatement {
    *  which its line under the words says (R5, `changed_since_tie`): false where that decision is
    *  the answered question it hangs under, which has no tie, and where no decision is drawn. */
   readonly changedSince: boolean;
+  /** What it is: the legacy tree's statements are each a requirement of the issue's spec
+   *  (`isStatement`), whose row draws that kind's neutral mark (D9). */
+  readonly kind: SpecKind;
   readonly mark: SpecMark;
   /** The node as the filter's view left it, whose words the row draws. */
   readonly node: TreeNode;
@@ -176,6 +203,7 @@ interface Tie {
   readonly changed?: boolean;
   readonly decision?: SpecDecision;
   readonly key: string;
+  readonly maker: SpecMaker;
 }
 
 /** The node a group of statements hangs under, which the filter draws as no row of its own
@@ -274,16 +302,20 @@ export function specDecidedBy({
   for (const node of rows.filter(isStatement)) {
     const parent = parentOf(node, nodes, lineNames);
     const under = answerUnder(parent, nodes, reader, lineNames);
-    // The answered question the statement hangs under first, then each tie, each decision once.
-    // The first heads the statement's run and every other is named after "informed by". A
-    // person's decision that waits on the asks read keeps its place: where it is first it heads
-    // the run, which draws nothing for it until the read is in, and no later decision moves up
-    // in its place. The others that informed the statement are named after "informed by" all the
-    // same, since what they say does not wait on that read; a waiting one among them is named
-    // by nothing until it is in.
-    const ties: readonly Tie[] = [
+    // The answered question the statement hangs under first, then each tie, each decision once,
+    // a person's before an agent's (R19.11). The first heads the statement's run and every other
+    // is named after "informed by". A person's decision that waits on the asks read keeps its
+    // place: where it is first it heads the run, which draws nothing for it until the read is
+    // in, and no later decision moves up in its place. The others that informed the statement
+    // are named after "informed by" all the same, since what they say does not wait on that
+    // read; a waiting one among them is named by nothing until it is in.
+    const all: readonly Tie[] = [
       ...(under === undefined ? [] : [tieOf(under)]),
       ...(shaped.get(node.id) ?? []).filter((tie) => tie.key !== under?.id),
+    ];
+    const ties = [
+      ...all.filter((tie) => tie.maker === "person"),
+      ...all.filter((tie) => tie.maker === "agent"),
     ];
     const head = ties.at(0);
     const standing = standings.get(node.id);
@@ -294,6 +326,7 @@ export function specDecidedBy({
       // Only the tie of the decision the run is headed by, which the line under the statement
       // names; the answered question it hangs under carries no `changed`, having no tie.
       changedSince: head?.decision !== undefined && head.changed === true,
+      kind: "requirement",
       mark:
         node.gaps.includes("no_check") || standing === undefined || !standing.covered
           ? "no_check"
@@ -362,7 +395,8 @@ function asksById(nodes: ReadonlyMap<string, TreeNode>): ReadonlyMap<string, Tre
 /** The decisions that shaped each statement, by the statement's node id, in the order the
  *  decisions read answers them: each drawn, but a person's while the asks read holds no answer
  *  (`specDecidedBy`'s `asksHeld`), which keeps its place as a tie with no decision drawn. Each
- *  carries whether the statement changed after the decision named it (`changed_since_tie`). */
+ *  carries whether the statement changed after the decision named it (`changed_since_tie`), and
+ *  who made it (`isPersonDecision`). */
 function shapedBy({
   answered,
   asks,
@@ -384,14 +418,17 @@ function shapedBy({
 }): ReadonlyMap<string, readonly Tie[]> {
   const shaped = new Map<string, Tie[]>();
   for (const decision of (decisions?.entries ?? []).filter(isDecisionEntry)) {
-    // A replaced decision draws no line (R5): it is drawn where it sits in the outline, and a
-    // statement it shaped is no longer standing on it.
-    if (decision.replaced) continue;
+    const maker: SpecMaker = isPersonDecision(decision) ? "person" : "agent";
+    // An agent's replaced decision draws no line (R5): it is drawn where it sits in the outline,
+    // and a statement it shaped is no longer standing on it. A person's decision is never
+    // dropped from the statement it shaped: it stands, and says only that it was replaced
+    // (R19.11, `decisionOf`).
+    if (decision.replaced && maker === "agent") continue;
     const links = decision.shaped ?? [];
     if (links.length === 0) continue;
     const made: Tie =
       decision.kind === "person" && !asksHeld
-        ? { key: decision.ref }
+        ? { key: decision.ref, maker }
         : tieOf(decisionOf(decision, { answered, asks, lineNames, nodeIdOf, nodes, reader }));
     for (const link of links) {
       const id = link.to.ref === undefined ? undefined : nodeIdOf(link.to.ref);
@@ -412,11 +449,12 @@ function shapedBy({
 
 /** `decision` as a tie, keyed by the node that holds the whole of it. */
 function tieOf(decision: SpecDecision): Tie {
-  return { decision, key: decision.id };
+  return { decision, key: decision.id, maker: decision.maker };
 }
 
-/** One decision as the column draws it: a person's by the answer they gave, an agent's by its
- *  own words. */
+/** One decision as the column draws it: a person's by the answer they gave, or by their own
+ *  `decision` block, an agent's by its own words. A person's decision carries one state at most,
+ *  "Replaced" (R19.11); each carries the life marks the read gives its node. */
 function decisionOf(
   decision: DecisionEntry,
   {
@@ -437,6 +475,14 @@ function decisionOf(
   }
 ): SpecDecision {
   const node = nodes.get(nodeIdOf(decision.ref) ?? "");
+  const maker: SpecMaker = isPersonDecision(decision) ? "person" : "agent";
+  // The marks are the decisions read's life of the decision's node; that read holds no
+  // visibility, so no "Only you" is drawn from it. A person's decision never waits, and is never
+  // kept or changed: its one state is "Replaced" (R19.11). An agent's is the tree's state of it.
+  const marks = resolveNodeMarks(decision.state ?? "", "");
+  const state: NodeState | undefined =
+    maker === "agent" ? node?.state : decision.replaced ? "replaced" : undefined;
+  const stated = state === undefined ? {} : { state };
   // A person's decision is their answer to a question, so the words the column quotes are the
   // answer's own and never a restatement of them (R4): an entry naming an answered ask of this
   // issue (`personDecisionAsk`) is drawn by that ask's answer in the tree.
@@ -446,14 +492,18 @@ function decisionOf(
     if (ask?.answer !== undefined) {
       return {
         ...answerDecision(ask, ask.answer, reader, lineNames),
+        marks,
         ...(node === undefined ? {} : { node: node.id }),
+        ...stated,
       };
     }
   }
-  // Every other entry is drawn by its own words, which are an agent's: its decision, or an entry
-  // whose answered question this tree does not hold - one the tree places elsewhere, or one whose
-  // read failed. That record is never put in the person's mouth (R9: "no agent's words are drawn
-  // under a person's name").
+  // Every other entry is drawn by its own words: an agent's decision, a person's own `decision`
+  // block (`decided_by` names them), or an entry whose answered question this tree does not hold
+  // - one the tree places elsewhere, or one whose read failed - which is the agent's record of
+  // it. That record is never put in the person's mouth (R9: "no agent's words are drawn under a
+  // person's name"), while a person's own block is their words (R19.14).
+  const ownBlock = decision.kind !== "person" && maker === "person";
   const own = decisionContent(decision);
   const at = node?.at ?? decision.changed_at ?? undefined;
   const tree = own.tree ?? node?.tree;
@@ -471,11 +521,13 @@ function decisionOf(
     chip: references.named(chipWords(line)),
     chose: [],
     id: node?.id ?? decision.ref,
+    maker,
+    marks,
     ...(node === undefined ? {} : { node: node.id }),
     quote: references.named(line),
     reference: decision.ref,
-    said: "agent",
-    ...(node?.state === undefined ? {} : { state: node.state }),
+    said: ownBlock ? (isReader(node?.author, reader) ? "you" : "person") : "agent",
+    ...stated,
     type: "decision",
     unsure: decision.uncertainty === "high",
     words: {
@@ -519,6 +571,9 @@ function answerDecision(
     chip: references.named(chipWords(line)),
     chose: labels.map((label) => references.named(label)),
     id: ask.id,
+    maker: "person",
+    // The asks read gives no life of the question: an entry's caller adds its node's marks.
+    marks: [],
     question: namedFirstSentence(lineWordsRaw(ask), lineNames),
     quote,
     ...(ask.reference === undefined ? {} : { reference: ask.reference }),

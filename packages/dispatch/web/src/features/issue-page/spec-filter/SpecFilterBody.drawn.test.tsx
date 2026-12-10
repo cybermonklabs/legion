@@ -582,7 +582,7 @@ test("the column says no decision shaped a statement only once the decisions are
   const failed = drawBody(issueTree([statement("r1")]), [], { decisions: "failed" });
   try {
     await waitFor(() =>
-      expect(failed.view.container.textContent).toContain(STATE_LINES.issue_decisions_unreadable)
+      expect(failed.view.container.textContent).toContain(STATE_LINES.statements_unreadable)
     );
     expect(textsOf(failed.view, "[data-spec-nothing]")).toEqual([]);
   } finally {
@@ -599,7 +599,9 @@ test("the column says no decision shaped a statement only once the asks are read
   for (const asks of ["out", "failed"] as const) {
     const { read, view } = drawBody(issueTree([statement("r1")]), [], { asks });
     try {
-      if (asks === "failed") await waitFor(() => alertSaying(view, STATE_LINES.asks_unreadable));
+      if (asks === "failed") {
+        await waitFor(() => alertSaying(view, STATE_LINES.statements_unreadable));
+      }
       expect(
         textsOf(view, "[data-spec-nothing]"),
         `the column says no decision shaped r1 while the asks read is ${asks}`
@@ -1081,7 +1083,7 @@ test("a failed names read says so in its own line, after the view's own, and its
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   // Every read the page's tree is built from answered but the decisions read, which is refused,
-  // so the view draws a line of its own before the names'.
+  // so the view draws its statements' one line before the names' (R19.25).
   client.setQueryData(["whoami"], { kind: "user", login: READER });
   holdTreeReads(client);
   client.removeQueries({ queryKey: issueDecisionsQuery(KEY, true).queryKey });
@@ -1092,7 +1094,7 @@ test("a failed names read says so in its own line, after the view's own, and its
     const line = await waitFor(() => alertSaying(view, STATE_LINES.names_unreadable));
     const lines = '[data-spec-body] [data-failed-read] [role="alert"]';
     expect(textsOf(view, lines), "the names' line is not drawn after the view's own").toEqual([
-      STATE_LINES.issue_decisions_unreadable,
+      STATE_LINES.statements_unreadable,
       STATE_LINES.names_unreadable,
     ]);
     names.mockResolvedValue({ targets: [] } as never);
@@ -1100,7 +1102,7 @@ test("a failed names read says so in its own line, after the view's own, and its
     await user.click(within(line).getByRole("button", { name: "Retry" }));
     await waitFor(() =>
       expect(textsOf(view, lines), "the names' line stayed once the names answered").toEqual([
-        STATE_LINES.issue_decisions_unreadable,
+        STATE_LINES.statements_unreadable,
       ])
     );
     expect(names.mock.calls.length, "the names' Retry did not ask the names again").toBeGreaterThan(
@@ -2039,7 +2041,7 @@ test("a read that fails again over the statements and decisions the page holds k
       view.container.querySelector("[data-spec-nothing]"),
       "a failed read again over the held decisions takes the cell's words away"
     ).not.toBeNull();
-    expect(view.container.textContent).not.toContain(STATE_LINES.issue_decisions_unreadable);
+    expect(view.container.textContent).not.toContain(STATE_LINES.statements_unreadable);
   } finally {
     view.unmount();
     read.mockRestore();
@@ -2767,16 +2769,17 @@ test("a refused read of a document the view draws nothing from leaves every stat
   }
 });
 
-// R5 and R35: a refused decisions read says so in its own line over the tree, and its Retry asks
-// that read alone again, after which each run's cell draws the decision that shaped it.
-test("a refused decisions read says so in its own line, and its Retry asks that read alone again", async () => {
+// R5, R35 and R19.25: a refused decisions read says so in the statements' one line over the
+// tree, and its Retry asks that read alone again, after which each run's cell draws the decision
+// that shaped it.
+test("a refused decisions read says so in the statements' one line, and its Retry asks that read alone again", async () => {
   const user = userEvent.setup();
   const made = [decision({ block_id: "d1", kind: "agent", links: [shaped(statementRef("r1"))] })];
   const { read, view } = drawBody(issueTree([statement("r1"), decisionNode("d1")]), made, {
     decisions: "failed",
   });
   try {
-    const alert = await waitFor(() => alertSaying(view, STATE_LINES.issue_decisions_unreadable));
+    const alert = await waitFor(() => alertSaying(view, STATE_LINES.statements_unreadable));
     expect(view.container.querySelectorAll('[role="alert"]')).toHaveLength(1);
     expect(view.container.querySelector("[data-spec-cell][data-decision-id]")).toBeNull();
     read.decisions.mockResolvedValue(decisionsRead(made));
@@ -2804,11 +2807,11 @@ test("a refused read's line stays, its Retry busy, while the read runs again, an
     decisions: "failed",
   });
   try {
-    const line = await waitFor(() => alertSaying(view, STATE_LINES.issue_decisions_unreadable));
+    const line = await waitFor(() => alertSaying(view, STATE_LINES.statements_unreadable));
     const answer = Promise.withResolvers<IssueDecisions>();
     read.decisions.mockReturnValue(answer.promise);
     await user.click(within(line).getByRole("button", { name: "Retry" }));
-    expect(alertSaying(view, STATE_LINES.issue_decisions_unreadable)).toBe(line);
+    expect(alertSaying(view, STATE_LINES.statements_unreadable)).toBe(line);
     expect(within(line).getByRole("button", { name: "Retry" }).getAttribute("aria-busy")).toBe(
       "true"
     );
@@ -2836,7 +2839,7 @@ test("a refused read's alert is said again for a new refusal, and not when its r
     { decisions: "failed" }
   );
   try {
-    await waitFor(() => alertSaying(view, STATE_LINES.issue_decisions_unreadable));
+    await waitFor(() => alertSaying(view, STATE_LINES.statements_unreadable));
     // The read is tried once more after a refusal, so a run of it has a second try, which waits
     // while the browser is offline. The body `redraw(true)` alone draws is the same element,
     // which React does not draw again, so its read would keep the options it had: the body is
@@ -2844,7 +2847,7 @@ test("a refused read's alert is said again for a new refusal, and not when its r
     client.setQueryDefaults(["decisions", KEY], { retry: 1, retryDelay: 30 });
     redraw(false);
     redraw(true);
-    const line = alertSaying(view, STATE_LINES.issue_decisions_unreadable);
+    const line = alertSaying(view, STATE_LINES.statements_unreadable);
     const first = within(line).getByRole("alert");
     const retry = within(line).getByRole("button", { name: "Retry" });
     // The run's first try starts while the browser is online; the browser goes offline before
@@ -2856,7 +2859,7 @@ test("a refused read's alert is said again for a new refusal, and not when its r
     await waitFor(() =>
       expect(client.getQueryState(["decisions", KEY])?.fetchStatus).toBe("paused")
     );
-    expect(alertSaying(view, STATE_LINES.issue_decisions_unreadable)).toBe(line);
+    expect(alertSaying(view, STATE_LINES.statements_unreadable)).toBe(line);
     expect(
       within(line).getByRole("alert"),
       "a run that paused with no new refusal said the failure again"
@@ -3090,7 +3093,7 @@ test("a person's decision is drawn as nothing while the asks read is out, and a 
   }
   const refused = drawBody(tree, made, { asks: "failed" });
   try {
-    await waitFor(() => alertSaying(refused.view, STATE_LINES.asks_unreadable));
+    await waitFor(() => alertSaying(refused.view, STATE_LINES.statements_unreadable));
     expect(refused.view.container.textContent).not.toContain(SPEC_WORDS.said_agent);
   } finally {
     refused.view.unmount();
@@ -3121,7 +3124,9 @@ test("w on a statement whose person's decision waits on the asks read reports no
   for (const asks of ["out", "failed"] as const) {
     const { read, view } = drawBody(tree, made, { asks });
     try {
-      if (asks === "failed") await waitFor(() => alertSaying(view, STATE_LINES.asks_unreadable));
+      if (asks === "failed") {
+        await waitFor(() => alertSaying(view, STATE_LINES.statements_unreadable));
+      }
       for (const id of ["r1", "r2"]) {
         const row = rowOf(view, `spec#b-${id}`);
         act(() => row.focus());
@@ -3147,7 +3152,7 @@ test("w on a statement says nothing of a missing decision while the decisions re
     const { read, view } = drawBody(issueTree([statement("r1")]), [], { decisions });
     try {
       if (decisions === "failed")
-        await waitFor(() => alertSaying(view, STATE_LINES.issue_decisions_unreadable));
+        await waitFor(() => alertSaying(view, STATE_LINES.statements_unreadable));
       const row = rowOf(view, "spec#b-r1");
       act(() => row.focus());
       await user.keyboard("w");
@@ -3641,14 +3646,12 @@ test("a Retry whose line leaves while another line stays hands the focus to that
   });
   try {
     const results = await waitFor(() => alertSaying(view, STATE_LINES.spec_results_unreadable));
-    const decisions = await waitFor(() =>
-      alertSaying(view, STATE_LINES.issue_decisions_unreadable)
-    );
+    const decisions = await waitFor(() => alertSaying(view, STATE_LINES.statements_unreadable));
     act(() => within(decisions).getByRole("button", { name: "Retry" }).focus());
     read.decisions.mockResolvedValue(decisionsRead([]));
     await user.keyboard("{Enter}");
     await waitFor(() =>
-      expect(view.container.textContent).not.toContain(STATE_LINES.issue_decisions_unreadable)
+      expect(view.container.textContent).not.toContain(STATE_LINES.statements_unreadable)
     );
     await waitFor(() =>
       expect(document.activeElement).toBe(within(results).getByRole("button", { name: "Retry" }))
