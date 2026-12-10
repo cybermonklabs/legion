@@ -150,9 +150,9 @@ const queryCanceled = "57014"
 // for a run (ForRun), when the lock watch cuts a wait that holds readers; and Clock, which the
 // runner's own timers run on (the pause between attempts and the reading of what the budget has
 // spent, the cut, the lock watch's readings, and the bounds of a holder's diagnosis and of
-// ExecNonTransactional's restore). Each function of the package that sets or reads the runner's
-// lock_timeout is a method of Locking and reads its Timeout or its IndexBuildTimeout, and the
-// exported package function of the same name runs the zero Locking,
+// ExecNonTransactional's restore after failure). Each function of the package that sets or reads
+// the runner's lock_timeout is a method of Locking and reads its Timeout or its IndexBuildTimeout,
+// and the exported package function of the same name runs the zero Locking,
 // which is production's: LockTimeout and IndexBuildLockTimeout, retried within
 // LockTimeoutRetryBudget, on clock.Real(). So a caller that holds one Locking gives its runner and
 // its census the same bounds. A test gives a shorter Timeout or IndexBuildTimeout, which Postgres
@@ -524,9 +524,10 @@ const deadlineInterval = 100 * time.Millisecond
 // diagnosisCleanupTimeout, 1 s), 8 s in all. The rollback of the attempt's transaction comes on
 // top: one round trip on the attempt's open connection, of a transaction the cancel has already
 // aborted, which no constant of this package bounds, since the transaction is the caller's. A
-// concurrent build or drop has no transaction: ExecNonTransactional gives its session's settings
-// back within diagnosisCleanupTimeout more, and its caller closes the connection under a bound of
-// its own.
+// failed concurrent build or drop has no transaction: ExecNonTransactional gives its session's
+// settings back within diagnosisCleanupTimeout more, and its caller closes the connection under a
+// bound of its own. After success the restore runs on the caller's context instead, as the version
+// record that needs those settings does.
 const deadlineCleanup = deadlineCancelTimeout + watchCloseTimeout + LockTimeout + diagnosisCleanupTimeout
 
 // errNegativeRetryBudget is what RetryLockTimeouts and RetryVersionTableLockTimeouts, before their
@@ -1367,8 +1368,8 @@ const lockWaitQuery = lockWaitColumns + lockWaitRows
 // transactional attempt back so the next start runs the migration again. The guarantee holds while
 // the watch can read: each reader-holding lock wait the watch sees from the cut on is cancelled,
 // failing the start by the cut + deadlineInterval + deadlineCleanup, plus diagnosisCleanupTimeout
-// and the close of its connection for a build or a drop, plus the rollback (and, in Dispatch, the
-// advisory key's release); where the watch cannot read at all past the cut (the dial or the query
+// and the close of its connection for a failed build or drop, plus the rollback (and, in Dispatch,
+// the advisory key's release); where the watch cannot read at all past the cut (the dial or the query
 // fails), nothing cancels the wait. It is not a promise that no work of the migration is ever
 // interrupted.
 const cancelWaitQuery = lockWaitColumns + `,

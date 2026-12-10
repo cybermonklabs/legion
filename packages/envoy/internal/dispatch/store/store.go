@@ -58,11 +58,12 @@ type Store struct {
 	// leftover, runs under. Its RetryBudget is what a run's timed-out attempts and pauses may spend.
 	// Its Clock is the clock of the runner's pause between two attempts, of what the run's budget
 	// spends and of the attempt's cut, its lock watch, the bounds of a holder's diagnosis and the
-	// bound on the restore of a concurrent build's or drop's session settings, which pgmigrate reads
-	// from it itself (a nil Clock as clock.Real()), and of lockMigrations' pause between two tries
-	// of the advisory key, of the held time a search items fill batch answers (fillSearchItemsBatch)
-	// and of the issue_sessions fill's retry pause after a batch's nowait lock failed
-	// (fillIssueSessionsBatch), which clk reads from the same field; closeBounded's bound does not
+	// bound on restoring a failed concurrent build's or drop's session settings, which pgmigrate
+	// reads from it itself (a nil Clock as clock.Real()); after success the restore runs on the
+	// caller's context, as the version record does. Its Clock is also that of lockMigrations' pause
+	// between two tries of the advisory key, of the held time a search items fill batch answers
+	// (fillSearchItemsBatch) and of the issue_sessions fill's retry pause after a batch's nowait lock
+	// failed (fillIssueSessionsBatch), which clk reads from the same field; closeBounded's bound does not
 	// read it and runs on the time package. A Store Open returns runs the zero Locking, pgmigrate's
 	// production discipline: pgmigrate.LockTimeout, pgmigrate.IndexBuildLockTimeout, retries within
 	// pgmigrate.LockTimeoutRetryBudget and the real clock. Only a test sets it, to shorten or

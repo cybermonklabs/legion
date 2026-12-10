@@ -1,0 +1,5 @@
+kind: Fixed
+body: Restore session settings after a successful concurrent index build or drop on the boot's caller context, so a one-second cleanup deadline cannot fail the boot before its migration version is recorded. Keep the one-second restore bound after a failed statement.
+time: 2026-12-10T18:26:13Z
+custom:
+    Issue: nontransactional-restore-caller-context
