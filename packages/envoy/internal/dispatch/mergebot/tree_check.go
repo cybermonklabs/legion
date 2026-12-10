@@ -153,7 +153,7 @@ func (b *Bot) bindTreeCheck(ctx context.Context, c TreeCheck, now time.Time) (Tr
 			for j, m := range members {
 				staged[j] = Member{Number: m.Number, Head: m.Head}
 			}
-			exact, prefix, hasExact, hasPrefix, err := b.Store.PassedStagingFor(ctx, c.Repo, staged)
+			exact, prefix, hasExact, hasPrefix, err := b.Store.PassedStagingFor(ctx, c.Repo, staged, read.ReadAt)
 			if err != nil {
 				return c, false, err
 			}

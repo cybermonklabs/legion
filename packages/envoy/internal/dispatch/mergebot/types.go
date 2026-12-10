@@ -224,8 +224,8 @@ type Store interface {
 	DayGroups(ctx context.Context, repo string, day time.Time) ([]Group, error)
 	// DayStagings answers the stagings that started on that UTC day, oldest first.
 	DayStagings(ctx context.Context, repo string, day time.Time) ([]Staging, error)
-	// PassedStagingFor returns the newest exact and strict-prefix tested stagings separately.
-	PassedStagingFor(ctx context.Context, repo string, members []Member) (exact, prefix Staging, hasExact, hasPrefix bool, err error)
+	// PassedStagingFor returns exact and strict-prefix tested groups applicable to the membership read at at.
+	PassedStagingFor(ctx context.Context, repo string, members []Member, at time.Time) (exact, prefix Staging, hasExact, hasPrefix bool, err error)
 	// DayTreeChecks answers checks intended on the UTC day, including unfinished checks.
 	DayTreeChecks(ctx context.Context, repo string, day time.Time) ([]TreeCheck, error)
 	// DayStagingLeft answers departures of the day's stagings with their tell state.

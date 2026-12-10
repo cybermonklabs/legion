@@ -133,7 +133,7 @@ func (s *finalReviewStore) QueueReadHolding(ctx context.Context, repo, groupSHA 
 	return QueueRead{}, false, errors.ErrUnsupported
 }
 
-func (s *finalReviewStore) PassedStagingFor(context.Context, string, []Member) (Staging, Staging, bool, bool, error) {
+func (s *finalReviewStore) PassedStagingFor(context.Context, string, []Member, time.Time) (Staging, Staging, bool, bool, error) {
 	return Staging{}, Staging{}, false, false, errors.ErrUnsupported
 }
 

@@ -3,6 +3,7 @@ package mergebotstore_test
 import (
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -29,11 +30,16 @@ func TestPassedStagingLookupFindsMembersWrittenThroughTheStore(t *testing.T) {
 	if ok, err := st.EndStaging(t.Context(), staging.Repo, staging.ID, 0, 0, mergebot.StagingPassed, nil, nil); err != nil || !ok {
 		t.Fatalf("end = %t, %v", ok, err)
 	}
-	exact, prefix, hasExact, hasPrefix, err := st.PassedStagingFor(t.Context(), staging.Repo, members)
+	var at time.Time
+	if err := database.Pool.QueryRow(t.Context(), `insert into merge_bot_queue_reads(repo,read_at,groups)
+ values($1,clock_timestamp(),'[{"group_sha":"first","entries":[{"number":7,"head":"first"}]},{"group_sha":"second","entries":[{"number":8,"head":"second"}]}]') returning read_at`, staging.Repo).Scan(&at); err != nil {
+		t.Fatal(err)
+	}
+	exact, prefix, hasExact, hasPrefix, err := st.PassedStagingFor(t.Context(), staging.Repo, members, at)
 	if err != nil || !hasExact || hasPrefix || exact.ID != staging.ID || exact.Tree != "tree" || !reflect.DeepEqual(exact.Members, members) {
 		t.Fatalf("exact staging = %+v, found=%t prefix=%+v found=%t err=%v; want %s with full member metadata", exact, hasExact, prefix, hasPrefix, err, staging.ID)
 	}
-	_, prefix, hasExact, hasPrefix, err = st.PassedStagingFor(t.Context(), staging.Repo, members[:1])
+	_, prefix, hasExact, hasPrefix, err = st.PassedStagingFor(t.Context(), staging.Repo, members[:1], at)
 	if err != nil || hasExact || !hasPrefix || prefix.ID != staging.ID || !reflect.DeepEqual(prefix.Members, members) {
 		t.Fatalf("prefix staging = %+v, exact=%t prefix=%t err=%v", prefix, hasExact, hasPrefix, err)
 	}
