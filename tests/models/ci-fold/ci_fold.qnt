@@ -88,9 +88,9 @@ module ci_fold {
   // A settlement's entry for the name: the whole run of the highest check-run id.
   type Entry = { id: int, conclusion: str, unresolved: bool }
   type Published = { generation: int, entry: Entry }
-  // A pull request's settlement record: its generation and entry, whether its publish is marked,
-  // the highest (check-run id, conclusion) rank any of its settlements reached, and the last
-  // settlement published on the pull request's topic.
+  // Publication state is separate from the current persisted per-PR projection. `entry` is the
+  // claimed/published snapshot, not the bridge's input. A projection change re-arms a published
+  // or claimed generation; changes before its first claim keep that generation.
   type Settlement = { generation: int, entry: Entry, marked: bool, top: int, published: Published }
 
   type Events = { expiries: int, crashes: int }
@@ -101,12 +101,14 @@ module ci_fold {
   var reached: Reached
   var reads: Reads
   var sender: Sender
+  var projections: int -> Observation
   var settlements: int -> Settlement
   var events: Events
 
   pure val NOT_CREATED: RunState = { status: ABSENT, conclusion: NONE }
   pure val NOT_HELD: Run = { status: ABSENT, conclusion: NONE, unresolved: false, read: 0, seq: 0 }
   pure val NO_ENTRY: Entry = { id: 0, conclusion: NONE, unresolved: false }
+  pure val NO_PROJECTION: Observation = { id: 0, status: ABSENT, conclusion: NONE }
   pure val NO_SETTLEMENT: Settlement =
     { generation: 0, entry: NO_ENTRY, marked: true, top: 0, published: { generation: 0, entry: NO_ENTRY } }
 
@@ -185,18 +187,18 @@ module ci_fold {
     { ...r, runs: runs, named: namedRun(r, o.id), readAsked: r.readAsked or anyUnresolved(runs) }
   }
 
-  // The bridge holds each pull request's settled run in a new series before its first input.
-  // With Apps and other missing fields omitted, a held run is a completed observation taken at
-  // this version, with read time 0; its hold asks a read. A differing completion is unresolved.
-  pure def bridgeEntry(r: Record, e: Entry, at: int): Record =
-    if (e.id == 0) r
+  // Bridge the latest persisted projection, not the last published settlement. Its status and
+  // conclusion survive evidence expiry, but its missing metadata is abstracted by asking a read.
+  // Equal/older projections change nothing, including an unresolved run already held.
+  pure def bridgeEntry(r: Record, o: Observation, at: int): Record =
+    if (o.id == 0) r
     else {
-      val held = observeRecord(r, { id: e.id, status: COMPLETED, conclusion: e.conclusion }, at)
-      { ...held, readAsked: true }
+      val held = observeRecord(r, o, at)
+      if (held == r) r else { ...held, readAsked: true }
     }
 
-  pure def bridgedRecord(series: int, ss: int -> Settlement, at: int): Record =
-    bridgeEntry(bridgeEntry(newRecord(series), ss.get(1).entry, at), ss.get(2).entry, at)
+  pure def bridgedRecord(r: Record, ps: int -> Observation, at: int): Record =
+    bridgeEntry(bridgeEntry(r, ps.get(1), at), ps.get(2), at)
 
   // The highest check-run id that runs holds, or named where that is higher.
   pure def highest(runs: int -> Run, named: int): int =
@@ -205,8 +207,8 @@ module ci_fold {
   // The record after a read answer, taken at the version `at`: each run of the answer ordered
   // against the record's, and the record complete. A read answer where the store holds no record
   // starts a new series. A run it leaves unresolved asks another read.
-  pure def answerRecord(r: Record, rd: Read, ss: int -> Settlement, at: int): Record = {
-    val base = if (r.present) r else bridgedRecord(r.series + 1, ss, at)
+  pure def answerRecord(r: Record, rd: Read, ps: int -> Observation, at: int): Record = {
+    val base = bridgedRecord(if (r.present) r else newRecord(r.series + 1), ps, at)
     val runs = IDS.mapBy(id => takeRun(base.runs.get(id), {
       status: rd.answer.get(id).status,
       conclusion: rd.answer.get(id).conclusion,
@@ -244,11 +246,33 @@ module ci_fold {
     not(namedRunOf(r).unresolved),
   }
 
-  pure def entryOf(r: Record): Entry =
-    { id: r.named, conclusion: namedRunOf(r).conclusion, unresolved: namedRunOf(r).unresolved }
-
   // Check-run id first; within one id, GitHub changes SUCCESS to FAILURE and never back.
   pure def entryRank(e: Entry): int = 2 * e.id + (if (e.conclusion == FAILURE) 1 else 0)
+
+  // evidenceCheck loses the unresolved completion's conclusion: the persisted PR entry is
+  // in_progress with no conclusion. A bare read answer changes no PR projection.
+  pure def projectionOf(r: Record): Observation = {
+    val held = namedRunOf(r)
+    {
+      id: r.named,
+      status: if (held.unresolved) IN_PROGRESS else held.status,
+      conclusion: if (held.unresolved) NONE else held.conclusion,
+    }
+  }
+
+  pure def project(ps: int -> Observation, prs: Set[int], r: Record): int -> Observation =
+    PULL_REQUESTS.mapBy(p => if (prs.contains(p)) projectionOf(r) else ps.get(p))
+
+  // As rearm does, invalidate a published or claimed snapshot only once before the next claim.
+  pure def rearmProjections(ss: int -> Settlement, before: int -> Observation, after: int -> Observation): int -> Settlement =
+    PULL_REQUESTS.mapBy(p => {
+      val s = ss.get(p)
+      if (before.get(p) == after.get(p)) s
+      else {
+        val claimed = not(s.marked) or (s.entry.id > 0 and s.published.generation == s.generation)
+        { ...s, generation: if (s.generation == 0) 1 else s.generation + (if (claimed) 1 else 0), marked: true }
+      }
+    })
 
   // ---- Actions ----
 
@@ -264,19 +288,9 @@ module ci_fold {
     reached' = { series: 0, status: IDS.mapBy(_ => ABSENT), failed: Set(), named: 0, namedStatus: ABSENT },
     reads' = { started: 0, pending: Set() },
     sender' = { owed: List(), unmarked: NO_REVISION },
+    projections' = PULL_REQUESTS.mapBy(_ => NO_PROJECTION),
     settlements' = PULL_REQUESTS.mapBy(_ => NO_SETTLEMENT),
     events' = { expiries: 0, crashes: 0 },
-  }
-
-  action unchanged = all {
-    github' = github,
-    record' = record,
-    seq' = seq,
-    reached' = reached,
-    reads' = reads,
-    sender' = sender,
-    settlements' = settlements,
-    events' = events,
   }
 
   // GitHub changes only before the record's expiry, which comes seven days after its last change
@@ -297,6 +311,7 @@ module ci_fold {
     reached' = reached,
     reads' = reads,
     sender' = sender,
+    projections' = projections,
     settlements' = settlements,
     events' = events,
   }
@@ -334,44 +349,60 @@ module ci_fold {
     reached' = reached,
     reads' = reads,
     sender' = sender,
+    projections' = projections,
     settlements' = settlements,
     events' = events,
   }
 
   // Commits r as the head's next version: the head sequence grows by one and never restarts, and
   // the version's text is frozen in an owed revision. A change waits while two are owed.
-  action commit(r: Record, rs: Reads): bool = all {
-    seq < MAX_SEQ,
-    sender.owed.length() < SLOTS,
-    github' = github,
-    record' = r,
-    seq' = seq + 1,
-    reached' = reach(reached, r),
-    reads' = rs,
-    sender' = { ...sender, owed: sender.owed.append({ series: r.series, seq: seq + 1, text: text(r) }) },
-    settlements' = settlements,
-    events' = events,
-  }
-
-  // An observation of a head the store holds no record of makes a new record, in a new series. It
-  // is not complete, and asks a read if the bridge holds a run or this is not a run's first state.
-  action recreate(o: Observation): bool = {
-    val r = observeRecord(bridgedRecord(record.series + 1, settlements, seq + 1), o, seq + 1)
+  action commit(r: Record, rs: Reads, prs: Set[int]): bool = {
+    val ps = project(projections, prs, r)
     all {
-      not(record.present),
-      github.inflight.contains(o),
-      commit({ ...r, readAsked: r.readAsked or o.status != QUEUED }, reads),
+      seq < MAX_SEQ,
+      sender.owed.length() < SLOTS,
+      github' = github,
+      record' = r,
+      seq' = seq + 1,
+      reached' = reach(reached, r),
+      reads' = rs,
+      sender' = { ...sender, owed: sender.owed.append({ series: r.series, seq: seq + 1, text: text(r) }) },
+      projections' = ps,
+      settlements' = rearmProjections(settlements, projections, ps),
+      events' = events,
     }
   }
 
-  // An observation delivered to the record. One equal to what the record holds, or older, is no
-  // change: it commits no version and takes no sequence.
+  // Every observation-created series is incomplete and asks a whole read, including queued.
+  action recreate(o: Observation): bool = {
+    val r = observeRecord(bridgedRecord(newRecord(record.series + 1), projections, seq + 1), o, seq + 1)
+    all {
+      not(record.present),
+      github.inflight.contains(o),
+      commit({ ...r, readAsked: true }, reads, github.pullRequests),
+    }
+  }
+
+  // The webhook names every listed PR. Even an equal/older input writes those projections,
+  // while committing no evidence version unless the bridge or observation changes it.
   action observe(o: Observation): bool = {
-    val r = observeRecord(record, o, seq + 1)
+    val r = observeRecord(bridgedRecord(record, projections, seq + 1), o, seq + 1)
+    val ps = project(projections, github.pullRequests, r)
     all {
       record.present,
       github.inflight.contains(o),
-      if (r == record) unchanged else commit(r, reads),
+      if (r != record) commit(r, reads, github.pullRequests)
+      else all {
+        github' = github,
+        record' = record,
+        seq' = seq,
+        reached' = reached,
+        reads' = reads,
+        sender' = sender,
+        projections' = ps,
+        settlements' = rearmProjections(settlements, projections, ps),
+        events' = events,
+      },
     }
   }
 
@@ -386,6 +417,7 @@ module ci_fold {
     reached' = reached,
     reads' = reads,
     sender' = { owed: List(), unmarked: NO_REVISION },
+    projections' = projections,
     settlements' = settlements,
     events' = { ...events, expiries: events.expiries + 1 },
   }
@@ -404,6 +436,7 @@ module ci_fold {
       pending: reads.pending.union(Set({ time: reads.started + 1, boundary: seq, answer: github.runs })),
     },
     sender' = sender,
+    projections' = projections,
     settlements' = settlements,
     events' = events,
   }
@@ -411,7 +444,7 @@ module ci_fold {
   // The answer of a read, in any order: it always commits a version and makes the record complete.
   action answerRead(rd: Read): bool = all {
     reads.pending.contains(rd),
-    commit(answerRecord(record, rd, settlements, seq + 1), { ...reads, pending: reads.pending.exclude(Set(rd)) }),
+    commit(answerRecord(record, rd, projections, seq + 1), { ...reads, pending: reads.pending.exclude(Set(rd)) }, Set()),
   }
 
   // The revision loop sends the first owed revision, with its frozen sequence and text, and marks
@@ -424,6 +457,7 @@ module ci_fold {
     reached' = reached,
     reads' = reads,
     sender' = { owed: sender.owed.tail(), unmarked: NO_REVISION },
+    projections' = projections,
     settlements' = settlements,
     events' = events,
   }
@@ -438,66 +472,97 @@ module ci_fold {
     reached' = reached,
     reads' = reads,
     sender' = { ...sender, unmarked: sender.owed[0] },
+    projections' = projections,
     settlements' = settlements,
     events' = { ...events, crashes: events.crashes + 1 },
   }
 
-  // One pass of the summary loop over the pull requests that list the head, all from its one
-  // record: a settlement published before a crash is published again with its identity; a new
-  // generation is claimed and published where the entry changed and the record is ready. A pull
-  // request's settled runs were bridged before this series began, so no extra id guard is needed.
-  // marked says whether the pass marks what it published.
-  pure def settle(ss: int -> Settlement, prs: Set[int], r: Record, marked: bool): int -> Settlement = {
-    val e = entryOf(r)
+  // Settle the persisted projections as they stand. No synthetic observation refreshes them
+  // from the newer evidence record. `entry` keeps the exact generation's publication snapshot.
+  pure def settle(ss: int -> Settlement, ps: int -> Observation, prs: Set[int], marked: bool): int -> Settlement =
     PULL_REQUESTS.mapBy(p => {
       val s = ss.get(p)
-      if (not(prs.contains(p))) s
+      val o = ps.get(p)
+      val e: Entry = { id: o.id, conclusion: o.conclusion, unresolved: false }
+      if (not(prs.contains(p)) or o.status != COMPLETED) s
       else if (not(s.marked))
         { ...s, marked: marked, published: { generation: s.generation, entry: s.entry } }
-      else if (ready(r) and e != s.entry)
+      else if (e != s.entry or s.published.generation != s.generation)
         {
-          generation: s.generation + 1,
+          generation: s.generation,
           entry: e,
           marked: marked,
           top: if (entryRank(e) > s.top) entryRank(e) else s.top,
-          published: { generation: s.generation + 1, entry: e },
+          published: { generation: s.generation, entry: e },
         }
       else s
     })
+
+  // One summary pass visits PRs in order. bridgeRead refreshes only a PR whose own projection
+  // the evidence does not account for; newer evidence alone never refreshes a stale projection.
+  type SummaryPass = {
+    evidence: Record,
+    sequence: int,
+    reached: Reached,
+    sender: Sender,
+    projections: int -> Observation,
+    settlements: int -> Settlement,
+    valid: bool,
   }
 
-  // The summary loop publishes each pull request's settlement and marks it.
-  action publishSettlements = {
-    val settled = settle(settlements, github.pullRequests, record, true)
-    all {
-      settled != settlements,
-      github' = github,
-      record' = record,
-      seq' = seq,
-      reached' = reached,
-      reads' = reads,
-      sender' = sender,
-      settlements' = settled,
-      events' = events,
+  pure def summarizePull(pass: SummaryPass, p: int, marked: bool): SummaryPass = {
+    val o = pass.projections.get(p)
+    val s = pass.settlements.get(p)
+    val pending = not(s.marked) or s.entry.id != o.id or s.entry.conclusion != o.conclusion or s.published.generation != s.generation
+    if (o.status != COMPLETED or not(pending)) pass
+    else {
+      val base = if (pass.evidence.present) pass.evidence else newRecord(pass.evidence.series + 1)
+      val trial = bridgeEntry(base, o, pass.sequence + 1)
+      if (trial != pass.evidence) {
+        val r = bridgedRecord(base, pass.projections, pass.sequence + 1)
+        val ps = project(pass.projections, Set(p), r)
+        {
+          evidence: r,
+          sequence: pass.sequence + 1,
+          reached: reach(pass.reached, r),
+          sender: { ...pass.sender, owed: pass.sender.owed.append({ series: r.series, seq: pass.sequence + 1, text: text(r) }) },
+          projections: ps,
+          settlements: rearmProjections(pass.settlements, pass.projections, ps),
+          valid: pass.valid and pass.sequence < MAX_SEQ and pass.sender.owed.length() < SLOTS,
+        }
+      } else
+        { ...pass, settlements: settle(pass.settlements, pass.projections, Set(p), marked) }
     }
   }
 
-  // The summary loop publishes and crashes before its marks: each settlement it published stays
-  // unmarked and is published again with the same identity after the start.
-  action crashBeforeSettlementMark = {
-    val settled = settle(settlements, github.pullRequests, record, false)
-    all {
-      events.crashes < MAX_CRASHES,
-      settled != settlements,
-      github' = github,
-      record' = record,
-      seq' = seq,
-      reached' = reached,
-      reads' = reads,
-      sender' = sender,
-      settlements' = settled,
-      events' = { ...events, crashes: events.crashes + 1 },
+  action summary(marked: bool): bool = {
+    val before: SummaryPass = {
+      evidence: record, sequence: seq, reached: reached, sender: sender,
+      projections: projections, settlements: settlements, valid: true,
     }
+    val after = summarizePull(summarizePull(before, 1, marked), 2, marked)
+    all {
+      after.valid,
+      after != before,
+      github' = github,
+      record' = after.evidence,
+      seq' = after.sequence,
+      reached' = after.reached,
+      reads' = reads,
+      sender' = after.sender,
+      projections' = after.projections,
+      settlements' = after.settlements,
+      events' = if (marked) events else { ...events, crashes: events.crashes + 1 },
+    }
+  }
+
+  action publishSettlements = summary(true)
+
+  // Replica instances may each stop after publication and before marking. Recovery retains
+  // both generations and snapshots; the replay must control claim freshness explicitly.
+  action crashBeforeSettlementMark = all {
+    events.crashes < MAX_CRASHES,
+    summary(false),
   }
 
   action step = any {
@@ -771,4 +836,134 @@ module ci_fold {
       .then(expire)
       .then(answerReadOf(1))
       .expect(record.named == 2 and ready(record) and settlements.get(1).entry.id == 2 and neverBackward)
+
+  // Preserved bridge replay prefixes, through each formerly disagreeing state.
+  // Seed 0x51a9, trace_11, state 6: an older observation does not replace the PR's projection.
+  run anUnsettledProjectionSurvivesExpiryTest =
+    init
+      .then(advance(1))
+      .then(recreate({ id: 1, status: IN_PROGRESS, conclusion: NONE }))
+      .then(observe(QUEUED_1))
+      .then(publishRevision)
+      .then(expire)
+      .then(recreate(QUEUED_1))
+      .expect(record.runs.get(1).status == IN_PROGRESS and record.readAsked and projections.get(1).status == IN_PROGRESS and neverBackward)
+
+  // Seed 0x51a7, trace_6, state 7: the read is equal to the bridged, unpublished completion.
+  run aReadAcrossExpiryKeepsAnUnpublishedCompletionTest =
+    init
+      .then(advance(1))
+      .then(advance(1))
+      .then(recreate(completed(1, SUCCESS)))
+      .then(observe(QUEUED_1))
+      .then(startRead)
+      .then(expire)
+      .then(answerReadOf(1))
+      .expect(record.runs.get(1).status == COMPLETED and record.runs.get(1).read == 0 and record.runs.get(1).seq == 2 and neverBackward)
+
+  // Seed 0x51a7, trace_7, state 15: an equal observation creates both PR projections.
+  run aReadAcrossExpiryKeepsTheUnsettledQueuedRerunTest =
+    init
+      .then(startRead)
+      .then(listOnSecondPullRequest)
+      .then(answerReadOf(1))
+      .then(observe(QUEUED_1))
+      .then(observe(QUEUED_1))
+      .then(observe(QUEUED_1))
+      .then(crashBeforeRevisionMark)
+      .then(advance(1))
+      .then(publishRevision)
+      .then(advance(1))
+      .then(startRead)
+      .then(rerun)
+      .then(observe(QUEUED_2))
+      .then(expire)
+      .then(answerReadOf(2))
+      .expect(record.named == 2 and record.runs.get(2).status == QUEUED and projections.get(1).id == 2 and projections.get(2).id == 2 and neverBackward)
+
+  // Seed 0x51a9, trace_2, state 8: taking the run whole does not clear the series' read ask.
+  run aBridgeReadAskSurvivesANewerObservationTest =
+    init
+      .then(recreate(QUEUED_1))
+      .then(advance(1))
+      .then(listOnSecondPullRequest)
+      .then(observe(QUEUED_1))
+      .then(expire)
+      .then(startRead)
+      .then(recreate(QUEUED_1))
+      .then(observe({ id: 1, status: IN_PROGRESS, conclusion: NONE }))
+      .expect(record.readAsked and record.runs.get(1).status == IN_PROGRESS and neverBackward)
+
+  // Seed 0x51a9, trace_3, state 10: a bare answer creates no PR projection.
+  run aReadCreatedSeriesLaterProjectsItsNamedObservationTest =
+    init
+      .then(startRead)
+      .then(listOnSecondPullRequest)
+      .then(answerReadOf(1))
+      .expect(projections.get(1) == NO_PROJECTION and projections.get(2) == NO_PROJECTION)
+      .then(publishRevision)
+      .then(advance(1))
+      .then(observe({ id: 1, status: IN_PROGRESS, conclusion: NONE }))
+      .then(advance(1))
+      .then(expire)
+      .then(startRead)
+      .then(recreate(QUEUED_1))
+      .expect(record.runs.get(1).status == IN_PROGRESS and record.readAsked and neverBackward)
+
+  // Seed 0x51a9, trace_8, state 12: run 2's latest projection, not a settlement, seeds it.
+  run theUnsettledRerunsProjectionSurvivesExpiryTest =
+    init
+      .then(advance(1))
+      .then(advance(1))
+      .then(rerun)
+      .then(listOnSecondPullRequest)
+      .then(advance(2))
+      .then(startRead)
+      .then(answerReadOf(1))
+      .then(changeConclusion(1))
+      .then(advance(2))
+      .then(observe({ id: 2, status: IN_PROGRESS, conclusion: NONE }))
+      .then(expire)
+      .then(recreate(QUEUED_2))
+      .expect(record.named == 2 and record.runs.get(2).status == IN_PROGRESS and record.readAsked and neverBackward)
+
+  // Seed 0x51a7, trace_0, state 5, reconstructed from the unchanged model and matching
+  // the preserved action list: queued recreation asks even while a read is already pending.
+  run aQueuedRecreationAsksWhileAReadWaitsTest =
+    init
+      .then(recreate(QUEUED_1))
+      .expect(record.readAsked)
+      .then(crashBeforeRevisionMark)
+      .then(expire)
+      .then(startRead)
+      .then(recreate(QUEUED_1))
+      .expect(record.readAsked and not(record.complete) and record.series == 2 and neverBackward)
+
+  // Seed 0x51a7, trace_11, state 6: a read begun before expiry does not suppress the ask.
+  run aQueuedRecreationAsksAfterAPublishedRevisionTest =
+    init
+      .then(recreate(QUEUED_1))
+      .expect(record.readAsked)
+      .then(startRead)
+      .then(crashBeforeRevisionMark)
+      .then(publishRevision)
+      .then(expire)
+      .then(recreate(QUEUED_1))
+      .expect(record.readAsked and not(record.complete) and record.series == 2 and neverBackward)
+
+  // Source-derived candidate: preserve the safety assertion even if the faithful fold fails it.
+  run aSettledFailureCannotPassAfterAnUnresolvedIntervalAndExpiryTest =
+    init
+      .then(advance(1))
+      .then(advance(1))
+      .then(changeConclusion(1))
+      .then(recreate(completed(1, FAILURE)))
+      .then(publishSettlements)
+      .expect(settlements.get(1).published.entry.conclusion == FAILURE and neverBackward)
+      .then(observe(completed(1, SUCCESS)))
+      .expect(record.runs.get(1).unresolved and projections.get(1).status == IN_PROGRESS and projections.get(1).conclusion == NONE and neverBackward)
+      .then(expire)
+      .then(recreate(completed(1, SUCCESS)))
+      .then(publishSettlements)
+      .expect(settlementsNeverBackward and neverBackward)
 }
