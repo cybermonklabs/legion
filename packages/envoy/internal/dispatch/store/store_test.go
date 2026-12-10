@@ -642,37 +642,48 @@ func TestTheBlockEmbeddingMigrationsLockOneTableEach(t *testing.T) {
 }
 
 // The first-lock audit refuses a migration that locks an existing table, in a mode an autovacuum
-// blocks, through a statement form touched.go's patterns do not read, and its refusal names the
-// migration and the table: reindex table takes SHARE, create policy ACCESS EXCLUSIVE, and comment
-// on table SHARE UPDATE EXCLUSIVE, the weakest mode the audit counts.
+// blocks, where the runner's first lock misses it, and its refusal names the migration, the table
+// and both causes, touched.go's patterns and firstLockNames. reindex table takes SHARE, create
+// policy ACCESS EXCLUSIVE, and comment on table SHARE UPDATE EXCLUSIVE, the weakest mode the audit
+// counts, in statement forms the patterns do not read. truncate … cascade is a form they read, and
+// it locks ACCESS EXCLUSIVE each table whose foreign key references the table it empties, others
+// here, which firstLockNames leaves out.
 func TestTheFirstLockAuditRefusesATableTheFirstLockMisses(t *testing.T) {
 	t.Parallel()
-	for name, second := range map[string]string{
-		"reindex table":    "reindex table things",
-		"create policy":    "create policy things_visible on things using (true)",
-		"comment on table": "comment on table things is 'what a thing is'",
+	const things = "create table things (id integer, kind text)"
+	for name, tc := range map[string]struct{ first, second, missed string }{
+		"reindex table":    {first: things, second: "reindex table things", missed: "things"},
+		"create policy":    {first: things, second: "create policy things_visible on things using (true)", missed: "things"},
+		"comment on table": {first: things, second: "comment on table things is 'what a thing is'", missed: "things"},
+		"truncate cascade": {
+			first:  "create table things (id integer primary key); create table others (id integer, thing integer references things)",
+			second: "truncate things cascade",
+			missed: "others",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			err := auditTwoMigrations(t, "create table things (id integer, kind text)", second)
-			const want = "migration 0002_second.up.sql locks things in "
-			if err == nil || !strings.HasPrefix(err.Error(), want) || !strings.Contains(err.Error(), "touched.go") {
-				t.Fatalf("CheckFirstLocksAgainstLocks = %v, want an error starting %q that points at touched.go", err, want)
+			err := auditTwoMigrations(t, tc.first, tc.second)
+			want := "migration 0002_second.up.sql locks " + tc.missed + " in "
+			if err == nil || !strings.HasPrefix(err.Error(), want) || !strings.Contains(err.Error(), "touched.go") || !strings.Contains(err.Error(), "firstLockNames") {
+				t.Fatalf("CheckFirstLocksAgainstLocks = %v, want an error starting %q that points at touched.go and firstLockNames", err, want)
 			}
 		})
 	}
 }
 
 // The first-lock audit accepts what the runner's first lock takes and what no autovacuum blocks:
-// a table the migration alters; the table behind an index it drops or alters, which no statement
-// of it names; the table a dropped table's foreign key references, which DROP TABLE locks ACCESS
-// EXCLUSIVE as it drops the key; a table the migration creates and indexes, which no autovacuum
-// can hold before the migration runs; and the tables a migration only writes rows to or checks
-// rows against (ROW EXCLUSIVE and ROW SHARE), which the first lock leaves out on purpose. The
-// parents fixture seeds rows, since on an empty table a foreign key locks nothing: child and
-// follower take ROW EXCLUSIVE from a deleted parent row (a cascade and a set null), grandchild the
-// cascade from child's row, and watcher ROW SHARE, the check that no row of it still references
-// that parent; each row child gains or changes is checked against parent, ROW SHARE on parent.
+// a table the migration alters; a partition and an inheritance child of a table the migration
+// alters, which the first lock's LOCK TABLE takes with their parent, since it names no ONLY; the
+// table behind an index it drops or alters, which no statement of it names; the table a dropped
+// table's foreign key references, which DROP TABLE locks ACCESS EXCLUSIVE as it drops the key; a
+// table the migration creates and indexes, which no autovacuum can hold before the migration runs;
+// and the tables a migration only writes rows to or checks rows against (ROW EXCLUSIVE and ROW
+// SHARE), which the first lock leaves out on purpose. The parents fixture seeds rows, since on an
+// empty table a foreign key locks nothing: child and follower take ROW EXCLUSIVE from a deleted
+// parent row (a cascade and a set null), grandchild the cascade from child's row, and watcher ROW
+// SHARE, the check that no row of it still references that parent; each row child gains or changes
+// is checked against parent, ROW SHARE on parent.
 func TestTheFirstLockAuditAcceptsWhatTheFirstLockTakes(t *testing.T) {
 	t.Parallel()
 	const things = "create table things (id integer, kind text); create index things_kind on things (kind)"
@@ -688,6 +699,14 @@ func TestTheFirstLockAuditAcceptsWhatTheFirstLockTakes(t *testing.T) {
 	for name, tc := range map[string]struct{ first, second string }{
 		"a table the migration alters": {
 			first:  things,
+			second: "alter table things add column note text",
+		},
+		"a partition of the table the migration alters": {
+			first:  "create table parts (id integer, kind text) partition by list (kind); create table parts_a partition of parts for values in ('a')",
+			second: "alter table parts add column note text",
+		},
+		"an inheritance child of the table the migration alters": {
+			first:  "create table things (id integer, kind text); create table kid () inherits (things)",
 			second: "alter table things add column note text",
 		},
 		"an index the migration drops": {

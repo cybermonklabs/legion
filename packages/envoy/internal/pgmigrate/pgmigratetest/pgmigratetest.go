@@ -145,11 +145,19 @@ var autovacuumBlockedModes = []string{"ShareUpdateExclusiveLock", "ShareLock", "
 // the relation locks its backend holds before it commits, an index's lock counted as its table's.
 // It reports an error naming the migration and the table where a table that existed before the
 // migration is held in a mode an autovacuum blocks (autovacuumBlockedModes) and is not in that
-// answer. Such a table is locked by a statement form touched.go's patterns do not read, so the
-// runner takes no first lock on it, and the statement can wait behind a routine autovacuum of it. A
-// table the migration creates is not held to this: no autovacuum can hold it before the migration
-// runs, and the first lock skips it too. The check applies the migration's text itself, not through
-// Locking.Exec, whose own first lock would show in pg_locks as the very lock the check looks for.
+// answer. A partition or inheritance child of a table in the answer, as the inheritance stands
+// before the migration's statements run, counts as in it: Locking.Exec's LOCK TABLE names no
+// ONLY, so it locks every descendant of each table it names too. A table that is not in the answer
+// has one of two causes, which the error names with the remedy of each. Either the statement that
+// locks it has a form touched.go's patterns do not read: add the form to them, and a row to
+// TestTouchedTablesFindsEveryStatementFormTheMigrationsUse. Or the patterns read the statement and
+// firstLockNames does not add the table it locks, as it does not add a table whose foreign key
+// references one that a truncate … cascade empties or a drop table … cascade drops: add that
+// table in firstLockNames. Either way the runner takes no first lock on it, and the statement can
+// wait behind a routine autovacuum of it. A table the migration creates is not held to this: no
+// autovacuum can hold it before the migration runs, and the first lock skips it too. The check
+// applies the migration's text itself, not through Locking.Exec, whose own first lock would show
+// in pg_locks as the very lock the check looks for.
 //
 // A table the migration only writes rows to (ROW EXCLUSIVE: an insert, an update, a delete, and
 // the rows a foreign key cascades into), only checks rows against (ROW SHARE: a foreign key's
@@ -188,8 +196,9 @@ func CheckFirstLocksAgainstLocks(ctx context.Context, conn *pgx.Conn, fsys fs.FS
 
 // auditFirstLocks applies the transactional migration on conn in a transaction of its own and
 // commits it once every table that existed before it and that it holds in a mode of
-// autovacuumBlockedModes is one pgmigrate.FirstLockTables answers for it, read in that transaction
-// before its statements run (CheckFirstLocksAgainstLocks says why).
+// autovacuumBlockedModes is one pgmigrate.FirstLockTables answers for it or a partition or
+// inheritance child of one, both read in that transaction before its statements run
+// (CheckFirstLocksAgainstLocks says why).
 func auditFirstLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrate.Migration) error {
 	before, err := schemaTables(ctx, conn)
 	if err != nil {
@@ -205,8 +214,34 @@ func auditFirstLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrate.Mi
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
 	firstLocked := make(map[uint32]bool, len(firstLocks))
-	for _, table := range firstLocks {
+	oids := make([]uint32, len(firstLocks))
+	for i, table := range firstLocks {
 		firstLocked[table.OID] = true
+		oids[i] = table.OID
+	}
+	// LOCK TABLE without ONLY locks every table below each one it names in pg_inherits, each
+	// partition and inheritance child at any depth, so the first lock takes those too. They are
+	// read before the migration's statements run, as the runner's LOCK TABLE finds them: a table
+	// the migration attaches (attach partition, inherit) was not under that lock, and one it
+	// detaches (detach partition, no inherit) was.
+	if len(oids) > 0 {
+		rows, err := tx.Query(ctx, `
+			with recursive descendants(oid) as (
+				select inhrelid from pg_inherits where inhparent = any($1::oid[])
+				union
+				select i.inhrelid from pg_inherits i join descendants d on i.inhparent = d.oid
+			)
+			select oid from descendants`, oids)
+		if err != nil {
+			return fmt.Errorf("migration %s: read the first-locked tables' descendants: %w", migration.Name, err)
+		}
+		var descendant uint32
+		if _, err := pgx.ForEachRow(rows, []any{&descendant}, func() error {
+			firstLocked[descendant] = true
+			return nil
+		}); err != nil {
+			return fmt.Errorf("migration %s: read the first-locked tables' descendants: %w", migration.Name, err)
+		}
 	}
 	if _, err := tx.Exec(ctx, migration.SQL); err != nil {
 		return fmt.Errorf("migration %s: apply: %w", migration.Name, err)
@@ -238,8 +273,8 @@ func auditFirstLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrate.Mi
 	}
 	if len(missed) > 0 {
 		name := slices.Sorted(maps.Keys(missed))[0]
-		return fmt.Errorf("migration %s locks %s in %s, which an autovacuum blocks, and pgmigrate.FirstLockTables does not read %s from it: the runner takes no first lock on %s, so the migration's statement can wait behind a routine autovacuum of it; add the statement's form to the patterns in touched.go and a row to TestTouchedTablesFindsEveryStatementFormTheMigrationsUse",
-			migration.Name, name, strings.Join(missed[name], " and "), name, name)
+		return fmt.Errorf("migration %s locks %s in %s, which an autovacuum blocks, and pgmigrate.FirstLockTables does not answer %s for it: the runner takes no first lock on %s, so the migration's statement can wait behind a routine autovacuum of it; either the patterns in touched.go do not read the statement's form, and then add the form to them and a row to TestTouchedTablesFindsEveryStatementFormTheMigrationsUse, or they read the statement and firstLockNames in touched.go does not add %s, as it does not add a table whose foreign key references one that a cascading truncate or drop table reaches, and then add %s in firstLockNames",
+			migration.Name, name, strings.Join(missed[name], " and "), name, name, name, name)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("migration %s: commit: %w", migration.Name, err)
