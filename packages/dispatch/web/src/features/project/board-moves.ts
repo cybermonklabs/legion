@@ -11,6 +11,7 @@ import {
   useParentStatusMove,
 } from "../issue/parent-status/useParentStatusMove";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { useStableMutationOptions } from "../writes/stable-mutation-options";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { type IssueStatus, moveIssue, moveIssueToLane, type PriorityLane } from "./board-model";
 
@@ -150,12 +151,14 @@ export function useBoardMoves(
   // A move the rule could refuse, made as one turn of the board's scope: its dry run, its
   // question and the writes that follow. It carries the board's move key, so a read of the list
   // that starts meanwhile waits for it, as it waits for a PATCH.
-  const check = useMutation({
-    mutationKey: boardMoveMutationKey(project),
-    mutationFn: (turn: () => Promise<void>) => turn(),
-    networkMode: "always",
-    scope: { id: `board:${project}` },
-  });
+  const check = useMutation(
+    useStableMutationOptions({
+      mutationKey: boardMoveMutationKey(project),
+      mutationFn: (turn: () => Promise<void>) => turn(),
+      networkMode: "always",
+      scope: { id: `board:${project}` },
+    })
+  );
   const { mutateAsync: patchMove } = patch;
   const { mutateAsync: placedMove } = placed;
   const { mutateAsync: inScope } = check;
