@@ -1,0 +1,130 @@
+/**
+ * A module-level zod schema built on its first use rather than when its module loads.
+ *
+ * A zod 4 (classic) schema instance carries some forty-five method closures of its own, and the
+ * modules both Oh My Pi plugins bundle define hundreds of schemas at module scope, most of them for
+ * answers and frames no session's start reads: building them all at load is the largest part of
+ * what the two plugins add to the process's memory. `lazySchema` defers that work to the schema's
+ * first use, and a schema nothing uses is never built.
+ *
+ * The value it answers is a Proxy over a plain `{}` whose every trap builds the schema once and
+ * forwards to it, so the Proxy stands wherever the schema would. Its `parse` and `safeParse` are
+ * the built schema's own closures; composing it (`z.object({ field: Proxy })`, `z.array(Proxy)`,
+ * `z.optional(Proxy)`) stores the Proxy, and zod reads its internals at the first parse; a method
+ * call on it (`.optional()`, `.extend()`, `.shape`) builds it; `instanceof` reads the built
+ * schema's traits through it. A union, discriminated or not, reads its first option's internals
+ * as it is made (zod 4.3.6's `$ZodUnion`), so it builds that option and no other. A module that
+ * derives a schema from a lazy one at module scope defines the derived one lazily too, or the
+ * derivation builds the base at load.
+ *
+ * Three readings differ from the built schema's:
+ *  - identity: the Proxy is not the schema it builds, so a `WeakSet`, `Map` or `===` that holds
+ *    the one does not hold the other; mark the Proxy (`storesNothing(lazySchema(…))`), never the
+ *    schema inside a builder;
+ *  - zod's registries: `globalRegistry` keys a schema by identity, so a builder that registers
+ *    what it answers (`.describe()`, `.meta()`, `.register()` last) would leave a Proxy whose
+ *    metadata nothing finds, and the build refuses it, naming the schema;
+ *  - `z.toJSONSchema` of a lazy root reads no registry metadata of the root itself.
+ *
+ * Each use carries a `@__PURE__` annotation before the call (`lazySchema("Name", () => …)`), so a
+ * bundle that never names the schema drops its definition. A builder that reads its own schema
+ * while it builds, directly or through other lazy schemas, throws, naming the schema.
+ */
+import { globalRegistry } from "zod";
+
+interface Slot {
+  readonly name: string;
+  /** Unset once the schema is built, and while its build runs. */
+  build: (() => object) | undefined;
+  built: object | undefined;
+}
+
+/** Each Proxy's target and what it builds: one handler serves every lazy schema. */
+const slots = new WeakMap<object, Slot>();
+
+/** The name of each lazy schema built so far, in the order the builds ran. */
+const builtNames: string[] = [];
+
+/** What the running `watchLazySchemaUses` records, while one runs. */
+let watching: Set<string> | undefined;
+
+function schemaOf(target: object): object {
+  const slot = slots.get(target) as Slot;
+  watching?.add(slot.name);
+  if (slot.built !== undefined) return slot.built;
+  const build = slot.build;
+  if (build === undefined) {
+    throw new Error(
+      `lazy schema ${slot.name} was read while it was being built: its builder reads it, directly or through another lazy schema's builder`
+    );
+  }
+  slot.build = undefined;
+  let built: object;
+  try {
+    built = build();
+  } catch (error) {
+    slot.build = build;
+    throw error;
+  }
+  if (globalRegistry.has(built as Parameters<typeof globalRegistry.has>[0])) {
+    slot.build = build;
+    throw new Error(
+      `lazy schema ${slot.name} answers a schema zod's globalRegistry holds (a builder ending in .describe(), .meta() or .register()): a lookup by the lazy schema would find no metadata, so define it eagerly or register nothing last`
+    );
+  }
+  slot.built = built;
+  builtNames.push(slot.name);
+  return built;
+}
+
+const forwarding: ProxyHandler<object> = {
+  get: (target, key) => Reflect.get(schemaOf(target), key),
+  has: (target, key) => Reflect.has(schemaOf(target), key),
+  ownKeys: (target) => Reflect.ownKeys(schemaOf(target)),
+  // zod defines `_zod` and `_def` non-configurable, and a Proxy may report no property as
+  // non-configurable that its own target lacks, so each one is reported configurable.
+  getOwnPropertyDescriptor: (target, key) => {
+    const descriptor = Reflect.getOwnPropertyDescriptor(schemaOf(target), key);
+    return descriptor === undefined ? undefined : { ...descriptor, configurable: true };
+  },
+  getPrototypeOf: (target) => Reflect.getPrototypeOf(schemaOf(target)),
+  set: (target, key, value) => Reflect.set(schemaOf(target), key, value),
+  defineProperty: (target, key, descriptor) =>
+    Reflect.defineProperty(schemaOf(target), key, descriptor),
+  deleteProperty: (target, key) => Reflect.deleteProperty(schemaOf(target), key),
+};
+
+/**
+ * The schema `build` answers, built on its first use and once: `build` is dropped once it has
+ * run. `name` is the schema's own (the constant it is assigned to), for the errors above and for
+ * `lazySchemasBuilt`.
+ */
+export function lazySchema<T extends object>(name: string, build: () => T): T {
+  const target = {};
+  slots.set(target, { name, build, built: undefined });
+  return new Proxy(target, forwarding) as T;
+}
+
+/**
+ * For tests: the name of each lazy schema this process has built, in the order it built them, so
+ * a test can tell which schemas a path builds (the length is how many).
+ */
+export function lazySchemasBuilt(): readonly string[] {
+  return builtNames.slice();
+}
+
+/**
+ * For tests: records the name of each lazy schema a trap of its Proxy reaches, whether this
+ * process has built it already or not, until the answered stop runs, which answers the names in
+ * the order of their first use. Every build is a use, so a path that uses no lazy schema builds
+ * none, also in a `bun test` process whose earlier files built the schemas the path would reach,
+ * where `lazySchemasBuilt` alone would show no build.
+ */
+export function watchLazySchemaUses(): () => readonly string[] {
+  const used = new Set<string>();
+  watching = used;
+  return () => {
+    if (watching === used) watching = undefined;
+    return [...used];
+  };
+}

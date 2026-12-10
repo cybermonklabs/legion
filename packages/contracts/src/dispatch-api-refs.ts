@@ -1,15 +1,18 @@
 import { z } from "zod";
 import { ActorOriginSchema, ActorSchema } from "./dispatch-api-core";
+import { lazySchema } from "./lazy-schema";
 
-export const changedReferenceFields = {
+export const changedReferenceFields = /* @__PURE__ */ lazySchema("changedReferenceFields", () => ({
   kind: z.enum(["issue", "ask", "artifact", "block"]),
   id: z.string(),
   issue_key: z.string().nullable().optional(),
   artifact_id: z.string().nullable().optional(),
   ref: z.string().optional(),
-};
+}));
 
-export const ChangedReferenceSchema = z.strictObject(changedReferenceFields).readonly();
+export const ChangedReferenceSchema = /* @__PURE__ */ lazySchema("ChangedReferenceSchema", () =>
+  z.strictObject(changedReferenceFields).readonly()
+);
 
 /**
  * A node whose inbound reference edges one write moved, addressed the way the reads that show
@@ -32,7 +35,7 @@ export type ChangedReference = z.output<typeof ChangedReferenceSchema>;
  * server's embedded `model.ReferenceChangesPayload`: one shape, so a new payload family
  * spreads these fields rather than re-typing them.
  */
-export const referenceChangesFields = {
+export const referenceChangesFields = /* @__PURE__ */ lazySchema("referenceChangesFields", () => ({
   /** The nodes whose inbound reference edges this write moved, named so a reader carrying
    *  their batched backlink counts refreshes exactly those rows. Absent when the write moved
    *  no counted node, and on every event recorded before the field existed. */
@@ -46,9 +49,12 @@ export const referenceChangesFields = {
    *  refreshes every read of each kind listed, and only those. Absent from an event written
    *  before the field existed, whose truncation said nothing of its kinds. */
   references_changed_truncated_kinds: z.array(changedReferenceFields.kind).optional(),
-};
+}));
 
-export const ReferenceChangesPayloadSchema = z.strictObject(referenceChangesFields).readonly();
+export const ReferenceChangesPayloadSchema = /* @__PURE__ */ lazySchema(
+  "ReferenceChangesPayloadSchema",
+  () => z.strictObject(referenceChangesFields).readonly()
+);
 
 export type ReferenceChangesPayload = z.output<typeof ReferenceChangesPayloadSchema>;
 
@@ -59,11 +65,14 @@ export type ReferenceChangesPayload = z.output<typeof ReferenceChangesPayloadSch
  *  root author's login, the one Inbox that conversation's Agent row sits in. Each payload family
  *  names the event types that carry it; it is absent from every other type and from every event
  *  written before the field existed, which a reader takes as "anyone's Inbox may have moved". */
-export const threadLoginsFields = {
+export const threadLoginsFields = /* @__PURE__ */ lazySchema("threadLoginsFields", () => ({
   thread_logins: z.array(z.string()).optional(),
-};
+}));
 
-export const ThreadLoginsPayloadSchema = z.strictObject(threadLoginsFields).readonly();
+export const ThreadLoginsPayloadSchema = /* @__PURE__ */ lazySchema(
+  "ThreadLoginsPayloadSchema",
+  () => z.strictObject(threadLoginsFields).readonly()
+);
 
 export type ThreadLoginsPayload = z.output<typeof ThreadLoginsPayloadSchema>;
 
@@ -84,16 +93,18 @@ export type ThreadLoginsPayload = z.output<typeof ThreadLoginsPayloadSchema>;
  *  reader whether the ask is its own, and a document comment's `project_key` and
  *  `artifact_slug`, which name the document a reply posts into; nothing else, so `body` and every
  *  other long field is absent. The item itself answers the rest. */
-export const carriedBodyFields = {
+export const carriedBodyFields = /* @__PURE__ */ lazySchema("carriedBodyFields", () => ({
   body_truncated: z.boolean().optional(),
   payload_omitted: z.boolean().optional(),
-};
+}));
 
-export const CarriedBodyPayloadSchema = z.strictObject(carriedBodyFields).readonly();
+export const CarriedBodyPayloadSchema = /* @__PURE__ */ lazySchema("CarriedBodyPayloadSchema", () =>
+  z.strictObject(carriedBodyFields).readonly()
+);
 
 export type CarriedBodyPayload = z.output<typeof CarriedBodyPayloadSchema>;
 
-export const replyBlockFields = {
+export const replyBlockFields = /* @__PURE__ */ lazySchema("replyBlockFields", () => ({
   node: z.string(),
   ref: z.string().optional(),
   block_id: z.string(),
@@ -103,28 +114,30 @@ export const replyBlockFields = {
   deleted_at: z.string().optional(),
   quote: z.string().optional(),
   occurrence: z.number().int().optional(),
-};
+}));
 
 /** An actor as the OpenAPI document reads it (`Actor`): a `kind` that is any string and one
  *  object for every kind. The plain `ReplyBlock` reading carries this one, because the split owns
  *  that name and holds it to the document's shape (`dispatch-api-owned.ts`), which the written
  *  reading's `ActorSchema` is not (`dispatch-api-core.ts`, above `WrittenActor`). */
-const DocumentActorSchema = z.object({
-  kind: z.string(),
-  id: z.string(),
-  act: z
-    .object({
-      session: z.string().optional(),
-      token_id: z.string().optional(),
-      token_name: z.string().optional(),
-      scopes: z.array(z.string()).optional(),
-    })
-    .optional(),
-  origin: ActorOriginSchema.optional(),
-  owner: z.string().optional(),
-  service: z.string().optional(),
-  project: z.string().optional(),
-});
+const DocumentActorSchema = /* @__PURE__ */ lazySchema("DocumentActorSchema", () =>
+  z.object({
+    kind: z.string(),
+    id: z.string(),
+    act: z
+      .object({
+        session: z.string().optional(),
+        token_id: z.string().optional(),
+        token_name: z.string().optional(),
+        scopes: z.array(z.string()).optional(),
+      })
+      .optional(),
+    origin: ActorOriginSchema.optional(),
+    owner: z.string().optional(),
+    service: z.string().optional(),
+    project: z.string().optional(),
+  })
+);
 
 /** The block a reply answers: its node id (`comment/<uuid>#b2`, or `ask/<uuid>#b2` for a part of
  *  the ask the reply names), its reference (absent for a block of a direct message, which has no
@@ -140,9 +153,9 @@ const DocumentActorSchema = z.object({
  *  matches in the block's plain text they are, counted from 0, as the reply stored them: both or
  *  neither, absent on a reply that quotes nothing, from an answer where the quoted post is
  *  deleted, and from a Dispatch older than them. */
-export const WrittenReplyBlockSchema = z
-  .strictObject({ ...replyBlockFields, deleted_by: ActorSchema.optional() })
-  .readonly();
+export const WrittenReplyBlockSchema = /* @__PURE__ */ lazySchema("WrittenReplyBlockSchema", () =>
+  z.strictObject({ ...replyBlockFields, deleted_by: ActorSchema.optional() }).readonly()
+);
 
 /** The block a reply answers, as a comment or message event payload carries it (`ReplyBlock`).
  *  An event recorded before the field, or by a Dispatch older than it, carries none. A reply's
@@ -150,10 +163,12 @@ export const WrittenReplyBlockSchema = z
  *  `quote` and `occurrence`: `text` is empty and the other two absent, because a delete event
  *  carries no text of another post. A bus frame may carry a field this release does not know, so
  *  the inbound reading strips rather than refuses. */
-export const ReplyBlockSchema = z.object({
-  ...replyBlockFields,
-  deleted_by: DocumentActorSchema.optional(),
-});
+export const ReplyBlockSchema = /* @__PURE__ */ lazySchema("ReplyBlockSchema", () =>
+  z.object({
+    ...replyBlockFields,
+    deleted_by: DocumentActorSchema.optional(),
+  })
+);
 
 /** The exported type is this plain reading's, not the `Written` one's: `ReplyBlock` is the name a
  *  payload carries, so the type is what a reader of the bus makes of that field. This reading is

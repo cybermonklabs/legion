@@ -64,6 +64,7 @@ import type {
   UserStateUpdatedEventPayload,
   UserThreadStateUpdatedEventPayload,
 } from "./dispatch-api-user";
+import { lazySchema } from "./lazy-schema";
 
 /**
  * The event log: one entry per committed write, its type naming the payload it carries, and the
@@ -77,11 +78,15 @@ import type {
  * Strict: the Go writer (`HandoffRecordedEventPayload` in
  * `packages/envoy/internal/dispatch/model`) emits exactly these three fields.
  */
-export const HandoffRecordedPayloadSchema = z.strictObject({
-  handoff_id: z.string(),
-  phase: z.string(),
-  version: z.number().int().positive(),
-});
+export const HandoffRecordedPayloadSchema = /* @__PURE__ */ lazySchema(
+  "HandoffRecordedPayloadSchema",
+  () =>
+    z.strictObject({
+      handoff_id: z.string(),
+      phase: z.string(),
+      version: z.number().int().positive(),
+    })
+);
 
 export type HandoffRecordedPayload = z.output<typeof HandoffRecordedPayloadSchema>;
 
@@ -93,10 +98,14 @@ export type HandoffRecordedPayload = z.output<typeof HandoffRecordedPayloadSchem
  * it: nothing a Dispatch build announces wakes a production check. Strict: the Go writer emits
  * exactly these two fields.
  */
-export const DispatchServerStartedPayloadSchema = z.strictObject({
-  commit: z.string().min(1),
-  started_at: z.iso.datetime(),
-});
+export const DispatchServerStartedPayloadSchema = /* @__PURE__ */ lazySchema(
+  "DispatchServerStartedPayloadSchema",
+  () =>
+    z.strictObject({
+      commit: z.string().min(1),
+      started_at: z.iso.datetime(),
+    })
+);
 
 export type DispatchServerStartedPayload = z.output<typeof DispatchServerStartedPayloadSchema>;
 
@@ -459,13 +468,15 @@ export type PublishedDispatchEvent = DispatchEvent & { readonly quiet?: boolean 
  * content is parsed per event type so malformed optional display fields do not
  * discard a valid event header.
  */
-export const DispatchEventSchema = z.object({
-  issue_key: z.string().nullable(),
-  artifact_id: z.string().nullish(),
-  project: z.string().optional(),
-  type: z.string(),
-  actor: z.object({ kind: z.string(), id: z.string().optional() }).passthrough(),
-  payload: z.object({}).passthrough(),
-});
+export const DispatchEventSchema = /* @__PURE__ */ lazySchema("DispatchEventSchema", () =>
+  z.object({
+    issue_key: z.string().nullable(),
+    artifact_id: z.string().nullish(),
+    project: z.string().optional(),
+    type: z.string(),
+    actor: z.object({ kind: z.string(), id: z.string().optional() }).passthrough(),
+    payload: z.object({}).passthrough(),
+  })
+);
 
 export type InboundDispatchEvent = z.output<typeof DispatchEventSchema>;

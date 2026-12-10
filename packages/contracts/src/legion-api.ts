@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { PROJECT_KEY_PATTERN } from "./dispatch-tools";
 import { goBlankPattern } from "./go-blank";
+import { lazySchema } from "./lazy-schema";
 import { legionStepRole as stepRole } from "./legion-claim-recovery";
 import {
   DESIGN_GATE_STEPS,
@@ -61,9 +62,10 @@ const dispatchPriority = z.number().int().min(0).max(3).nullable().optional();
  * `wake_at`, `check_opened_at` and `read_release_records`' `since`
  * (`packages/pi-shared/src/legion-phase-ops.ts`). Only a field a session sends reads it: every
  * other field here is the daemon's own output, which Go always writes with seconds. */
-export const LegionInstant = timestamp.regex(
-  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/,
-  { error: "an RFC 3339 time with seconds, as 2026-11-02T09:00:00Z is" }
+export const LegionInstant = /* @__PURE__ */ lazySchema("LegionInstant", () =>
+  timestamp.regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/, {
+    error: "an RFC 3339 time with seconds, as 2026-11-02T09:00:00Z is",
+  })
 );
 
 /** `api.Phase` — the state an admitted issue sits in, in the transition table's own order. Not
@@ -229,10 +231,10 @@ const legionStepView = z.object({
  * here, since no plugin code reads the claim view's `wake`; `legionWakeWaiting` requires `dueAt`
  * over the spread, because the controller's `read_state` summary reads it (LEGION_ANSWER_READS).
  * The kind is read as a plain string, so a lane a later daemon adds is read rather than refused. */
-const legionPacedWake = {
+const legionPacedWake = /* @__PURE__ */ lazySchema("legionPacedWake", () => ({
   kind: nonEmptyString.optional(),
   dueAt: timestamp.optional(),
-};
+}));
 
 /** `supervise.FailureCauses` — the closed set of words a claim can fail under, in the order the
  * daemon declares them. The Go side is the source: its `TestFailureCausesGolden` writes that
@@ -405,33 +407,37 @@ const legionClaimView = z.object({
 
 /** `api.HandoffRecordView` — the Dispatch handoff record a worker's completion of its current
  * file-backed phase named: its id, and its version among its phase's records. */
-const legionHandoffRecordView = z.object({
-  id: nonEmptyString.optional(),
-  version: z.number().int().positive().optional(),
-});
+const legionHandoffRecordView = /* @__PURE__ */ lazySchema("legionHandoffRecordView", () =>
+  z.object({
+    id: nonEmptyString.optional(),
+    version: z.number().int().positive().optional(),
+  })
+);
 
 /** `api.PhaseView` — one phase worker's claim, the handoff of its current phase (the commit its
  * completion reported, the Dispatch handoff record it named), and the three counts the phase
  * carries: `pass`, the passes it has made through its stretch of the workflow, which every
  * backward move counts one of, `rounds`, the review rounds, which only a review that requested
  * changes counts, and `backwardMoves`, the counts of the moves back that made those passes. */
-const legionPhaseView = z.object({
-  claim: legionClaimView.optional(),
-  handoffCommit: nonEmptyString.optional(),
-  handoffRecord: legionHandoffRecordView.optional(),
-  pass: z.number().int().nonnegative().optional(),
-  rounds: z.number().int().nonnegative().optional(),
-  /** How many times the issue's work has gone back by each kind of move, keyed `<from>-<to>` as
-   * the daemon counts the pairs (`reviewing-implementing` and the rest). Absent, never `{}`, for
-   * a worker whose issue has had no move back, and absent from the whole state for a caller in a
-   * pod whose plugin declares a contract below 62 (the daemon's `withoutBackwardMoves`), so every
-   * reader takes it as optional. `rounds` beside it counts review rounds alone, a conflict round
-   * included. `pass` counts every move back, so these counts add up to no more than `pass`. They
-   * can add up to less, for example where a move was made at a conflicting head, which raises
-   * `pass` and no pair, since nobody sent the work back, or where the issue was already in flight
-   * when the daemon began to count the pairs. */
-  backwardMoves: z.record(z.string(), z.number().int().positive()).optional(),
-});
+const legionPhaseView = /* @__PURE__ */ lazySchema("legionPhaseView", () =>
+  z.object({
+    claim: legionClaimView.optional(),
+    handoffCommit: nonEmptyString.optional(),
+    handoffRecord: legionHandoffRecordView.optional(),
+    pass: z.number().int().nonnegative().optional(),
+    rounds: z.number().int().nonnegative().optional(),
+    /** How many times the issue's work has gone back by each kind of move, keyed `<from>-<to>` as
+     * the daemon counts the pairs (`reviewing-implementing` and the rest). Absent, never `{}`, for
+     * a worker whose issue has had no move back, and absent from the whole state for a caller in a
+     * pod whose plugin declares a contract below 62 (the daemon's `withoutBackwardMoves`), so every
+     * reader takes it as optional. `rounds` beside it counts review rounds alone, a conflict round
+     * included. `pass` counts every move back, so these counts add up to no more than `pass`. They
+     * can add up to less, for example where a move was made at a conflicting head, which raises
+     * `pass` and no pair, since nobody sent the work back, or where the issue was already in flight
+     * when the daemon began to count the pairs. */
+    backwardMoves: z.record(z.string(), z.number().int().positive()).optional(),
+  })
+);
 
 /** `record.MergeState` — GitHub's own merge state for a pull request's head, in GitHub's
  * lowercase spelling, the eight words GitHub answers in `mergeable_state`: the daemon records
@@ -555,14 +561,16 @@ const legionDesignStep = z.enum(DESIGN_GATE_STEPS);
  * approved; `approver`, who gave the approval as Dispatch names an actor (`user:<login>`), and
  * `approvedAt`, Dispatch's time of it where Dispatch gave one, ride beside it. For a request,
  * `version` is the version the request asks a person to approve, beside its `askId`. */
-const legionGatedStepBasis = z.object({
-  issue: issueKey,
-  artifactId: nonEmptyString.optional(),
-  version: z.number().int().positive(),
-  approver: nonEmptyString.optional(),
-  approvedAt: timestamp.optional(),
-  askId: nonEmptyString.optional(),
-});
+const legionGatedStepBasis = /* @__PURE__ */ lazySchema("legionGatedStepBasis", () =>
+  z.object({
+    issue: issueKey,
+    artifactId: nonEmptyString.optional(),
+    version: z.number().int().positive(),
+    approver: nonEmptyString.optional(),
+    approvedAt: timestamp.optional(),
+    askId: nonEmptyString.optional(),
+  })
+);
 
 /** `api.GatedStepView` — one step of a tree's design gate (`record.TreeSteps`) as its root
  * stands in it (contract 55). `artifactId` and `currentVersion` are the document its architect
@@ -589,25 +597,27 @@ const legionGatedStepBasis = z.object({
  * the daemon sends one of DESIGN_GATE_STEPS, and its record of every contract since 55 still
  * admits `decisions`, which this reader parses so that the view's enumeration is the daemon's own
  * (legion-api.test.ts). */
-const legionGatedStepView = z.object({
-  // kept for one release: contract-read-side
-  step: z.enum(GATED_STEPS).optional(),
-  artifactId: nonEmptyString.optional(),
-  currentVersion: z.number().int().positive().optional(),
-  approvedVersion: z.number().int().positive().nullable().optional(),
-  status: z
-    .enum([
-      "unregistered",
-      "waiting",
-      "approved",
-      "changes_requested",
-      "open_on_basis",
-      "pending_on_basis",
-    ])
-    .optional(),
-  changesReason: nonEmptyString.optional(),
-  basis: legionGatedStepBasis.optional(),
-});
+const legionGatedStepView = /* @__PURE__ */ lazySchema("legionGatedStepView", () =>
+  z.object({
+    // kept for one release: contract-read-side
+    step: z.enum(GATED_STEPS).optional(),
+    artifactId: nonEmptyString.optional(),
+    currentVersion: z.number().int().positive().optional(),
+    approvedVersion: z.number().int().positive().nullable().optional(),
+    status: z
+      .enum([
+        "unregistered",
+        "waiting",
+        "approved",
+        "changes_requested",
+        "open_on_basis",
+        "pending_on_basis",
+      ])
+      .optional(),
+    changesReason: nonEmptyString.optional(),
+    basis: legionGatedStepBasis.optional(),
+  })
+);
 
 /** `api.SlotView` — the admission slot the issue occupies and when it took it, and what the issue
  * is doing with it: `state`, the holder state the state's `admission.slots` counts it
@@ -774,13 +784,15 @@ const legionWaitingOn = z
  * write waits behind an older unfinished one for the same issue, which is listed too; the list runs
  * oldest first, so it shows each issue's writes in that order. The workflow owns the payload's
  * detailed shape, so the state surface preserves it as JSON. */
-const legionPendingStatusWrite = z.object({
-  issue: nonEmptyString.optional(),
-  payload: z.record(z.string(), z.unknown()).optional(),
-  attempts: z.number().int().nonnegative().optional(),
-  nextAt: timestamp.optional(),
-  lastError: z.string().optional(),
-});
+const legionPendingStatusWrite = /* @__PURE__ */ lazySchema("legionPendingStatusWrite", () =>
+  z.object({
+    issue: nonEmptyString.optional(),
+    payload: z.record(z.string(), z.unknown()).optional(),
+    attempts: z.number().int().nonnegative().optional(),
+    nextAt: timestamp.optional(),
+    lastError: z.string().optional(),
+  })
+);
 
 /** `api.StrandedClaim` — one claim nothing will wake (`workflow.Stranded`): a worker of its issue's
  * phase, or its tree's architect, in a tree that runs, named by its issue, its role and its state;
@@ -801,11 +813,13 @@ const legionPendingStatusWrite = z.object({
  * whose plugin predates INFRA-1048, where the answer side still refused a key it did not name.
  * The operator claim routes serve it, and no plugin calls them
  * ("no session-facing response carries suspendedBy" in legion-api.test.ts). */
-const legionStrandedClaim = z.object({
-  issue: issueKey.optional(),
-  role: stepRole.optional(),
-  state: z.enum(["suspended", "failed", "retired"]).optional(),
-});
+const legionStrandedClaim = /* @__PURE__ */ lazySchema("legionStrandedClaim", () =>
+  z.object({
+    issue: issueKey.optional(),
+    role: stepRole.optional(),
+    state: z.enum(["suspended", "failed", "retired"]).optional(),
+  })
+);
 
 /** `api.HeldOutboxRow` — one due lifecycle outbox row its issue's lifecycle lane cannot run yet,
  * because another lifecycle row of the issue is running (`record.Store.HeldRows`, contract 28):
@@ -813,13 +827,15 @@ const legionStrandedClaim = z.object({
  * counts from the moment the row became due, so a retried row's earlier backoffs are not counted as
  * waiting on its sibling; `waitsOn` is the id of the running row — or, for a role's start fenced
  * behind its issue's branch row, that branch row while it runs. */
-const legionHeldOutboxRow = z.object({
-  id: z.number().int().positive().optional(),
-  kind: nonEmptyString.optional(),
-  issue: nonEmptyString.optional(),
-  waitedSeconds: z.number().int().nonnegative().optional(),
-  waitsOn: z.number().int().positive().optional(),
-});
+const legionHeldOutboxRow = /* @__PURE__ */ lazySchema("legionHeldOutboxRow", () =>
+  z.object({
+    id: z.number().int().positive().optional(),
+    kind: nonEmptyString.optional(),
+    issue: nonEmptyString.optional(),
+    waitedSeconds: z.number().int().nonnegative().optional(),
+    waitsOn: z.number().int().positive().optional(),
+  })
+);
 
 /** `api.WakeWaiting` — one wake the daemon's pacing is holding until its turn
  * (`worker_wakes_per_minute`, `worker_wake_burst`, contract 53): the claim it will wake, that
@@ -841,13 +857,15 @@ const legionHeldOutboxRow = z.object({
  * controller's `read_state` summary names the earliest of them (`pi-legion/src/tools.ts`), and
  * the daemon writes it on every wake. The rest is optional, since no plugin code reads it
  * (LEGION_ANSWER_READS). Its `role` is read by the role grammar, as a stranded claim's is. */
-const legionWakeWaiting = z.object({
-  claim: nonEmptyString.optional(),
-  issue: issueKey.optional(),
-  role: stepRole.optional(),
-  ...legionPacedWake,
-  dueAt: timestamp,
-});
+const legionWakeWaiting = /* @__PURE__ */ lazySchema("legionWakeWaiting", () =>
+  z.object({
+    claim: nonEmptyString.optional(),
+    issue: issueKey.optional(),
+    role: stepRole.optional(),
+    ...legionPacedWake,
+    dueAt: timestamp,
+  })
+);
 
 /** `api.AssignmentView` — one experiment's answer for an issue (contract 141): the name the
  * project declares the experiment under, the arm the draw gave the unit, the mode in force at
@@ -859,13 +877,15 @@ const legionWakeWaiting = z.object({
  * or `default`, which the issue runs on for its whole life whatever the settings say later; it is
  * absent where the arm named none, and a string rather than an enum, so a group a later daemon
  * carries out is read rather than refuse the state. */
-const legionAssignment = z.object({
-  experiment: nonEmptyString.optional(),
-  variant: z.string().optional(),
-  mode: z.string().optional(),
-  drawnAt: timestamp.optional(),
-  plan: nonEmptyString.optional(),
-});
+const legionAssignment = /* @__PURE__ */ lazySchema("legionAssignment", () =>
+  z.object({
+    experiment: nonEmptyString.optional(),
+    variant: z.string().optional(),
+    mode: z.string().optional(),
+    drawnAt: timestamp.optional(),
+    plan: nonEmptyString.optional(),
+  })
+);
 
 /** `api.PodHoldView` — the standing hold of an issue's pod (contract 246): why the daemon's idle
  * rule keeps that pod running past the idle period. `reason` is the rule's own word for the hold
@@ -886,11 +906,13 @@ const legionPodHold = z.object({
 
 /** One issue a close waits for (`closeWait.beneath` and `closeWait.openChildren`): its key, its
  * status and since when it holds the close. */
-const legionCloseWaitIssue = z.object({
-  key: issueKey.optional(),
-  status: z.string().optional(),
-  since: timestamp.optional(),
-});
+const legionCloseWaitIssue = /* @__PURE__ */ lazySchema("legionCloseWaitIssue", () =>
+  z.object({
+    key: issueKey.optional(),
+    status: z.string().optional(),
+    since: timestamp.optional(),
+  })
+);
 
 const legionCloseWaitProduction = z.object({
   state: z.string().optional(),
@@ -1302,21 +1324,23 @@ const legionIssue = z.object({
  * read the health answer instead, and the controller's `read_state` hands the state to its
  * agent whole. So every field is optional, as `LEGION_ANSWER_READS` requires of a field no read
  * in plugin code names. */
-const daemonInfo = z.object({
-  project: nonEmptyString.optional(),
-  schemaVersion: z.number().int().nonnegative().optional(),
-  boots: z.number().int().nonnegative().optional(),
-  firstBootAt: timestamp.optional(),
-  startedAt: timestamp.optional(),
-  stateSeq: z.number().int().nonnegative().optional(),
-  stateId: z.uuid().optional(),
-  /** The id of the daemon run that serves the body, which is the `run` of every state message
-   * that run publishes. A reader takes it as the run of its starting point, so a `boot` event of
-   * that run at or below the starting point's `stateSeq` is one the reader already holds, not a
-   * daemon whose sequence went back. Only a daemon whose state events are on serves it: one that
-   * runs no workflow serves none. */
-  stateRun: z.uuid().optional(),
-});
+const daemonInfo = /* @__PURE__ */ lazySchema("daemonInfo", () =>
+  z.object({
+    project: nonEmptyString.optional(),
+    schemaVersion: z.number().int().nonnegative().optional(),
+    boots: z.number().int().nonnegative().optional(),
+    firstBootAt: timestamp.optional(),
+    startedAt: timestamp.optional(),
+    stateSeq: z.number().int().nonnegative().optional(),
+    stateId: z.uuid().optional(),
+    /** The id of the daemon run that serves the body, which is the `run` of every state message
+     * that run publishes. A reader takes it as the run of its starting point, so a `boot` event of
+     * that run at or below the starting point's `stateSeq` is one the reader already holds, not a
+     * daemon whose sequence went back. Only a daemon whose state events are on serves it: one that
+     * runs no workflow serves none. */
+    stateRun: z.uuid().optional(),
+  })
+);
 
 /** `api.ContractView` — the mark of the narrowing, beside the daemon's own block: `daemon` is the
  * contract the daemon declares and served this body at (its `DaemonAPIVersion`), and `caller` the
@@ -1334,20 +1358,24 @@ const daemonInfo = z.object({
  * a body carrying no mark says only that the daemon narrowed it or that it is a state fixture
  * internal/daemon's composition test wrote with the route's marks taken off, never that the
  * daemon is older than this plugin: the boot gate and `legion probe-image` refuse that pair. */
-const legionContract = z.object({
-  daemon: z.number().int().positive().optional(),
-  caller: z.number().int().positive().optional(),
-});
+const legionContract = /* @__PURE__ */ lazySchema("legionContract", () =>
+  z.object({
+    daemon: z.number().int().positive().optional(),
+    caller: z.number().int().positive().optional(),
+  })
+);
 
 /** `api.BlockedIssue` (`record.BlockedIssue`, and `api.HeldChild` on a wave release) — one issue
  * Legion waits on another issue for, one it has still to start or one it started that gave its
  * admission slot back for the wait, and the issues it waits on that are not done, in the order
  * Dispatch lists them. A blocker the daemon has not yet observed as an issue of its own counts as
  * unfinished, so `blockedBy` can name a key the state's `issues` does not. */
-const legionBlockedIssue = z.object({
-  issue: issueKey.optional(),
-  blockedBy: z.array(issueKey).optional(),
-});
+const legionBlockedIssue = /* @__PURE__ */ lazySchema("legionBlockedIssue", () =>
+  z.object({
+    issue: issueKey.optional(),
+    blockedBy: z.array(issueKey).optional(),
+  })
+);
 
 /**
  * `record.HeldReason` — the words of `admission.held`, in `record.HeldReasons`' order.
@@ -1389,18 +1417,22 @@ export const LEGION_HELD_REASONS = [
  * off, or an issue none of the other words is true of — and a key it names may be one the state's
  * `issues` does not hold, as `blockedBy` may today, since an issue the daemon has not observed
  * holds work all the same. */
-const legionHeldIssue = z.object({
-  issue: issueKey.optional(),
-  reason: z.enum(LEGION_HELD_REASONS).optional(),
-  heldBy: z.array(issueKey).optional(),
-});
+const legionHeldIssue = /* @__PURE__ */ lazySchema("legionHeldIssue", () =>
+  z.object({
+    issue: issueKey.optional(),
+    reason: z.enum(LEGION_HELD_REASONS).optional(),
+    heldBy: z.array(issueKey).optional(),
+  })
+);
 
 /** `record.StateCount` — how many slot holders, or members of the waiting line, one count of the
  * slots reading names, and the oldest time among them, absent where the daemon knows none. */
-const legionStateCount = z.object({
-  count: z.number().int().nonnegative().optional(),
-  oldest: timestamp.optional(),
-});
+const legionStateCount = /* @__PURE__ */ lazySchema("legionStateCount", () =>
+  z.object({
+    count: z.number().int().nonnegative().optional(),
+    oldest: timestamp.optional(),
+  })
+);
 
 /** `api.SlotsReading` (`record.SlotsReading`) — what the slots in use are spent on:
  * `inUse` of `cap`; `p0`, how many of those holders are P0, the count `admission.p0Holders` gives,
@@ -1418,25 +1450,27 @@ const legionStateCount = z.object({
  * line (the delivery-rank entry, 20261204042728); a caller below that entry is served
  * `{count: 0}` in its place (`withBelowFirstWaitingCount`). A caller below the slots-reading entry
  * is served no reading (`withoutSlotsReading`). */
-const legionSlotsReading = z.object({
-  inUse: z.number().int().nonnegative().optional(),
-  cap: z.number().int().nonnegative().optional(),
-  p0: z.number().int().nonnegative().optional(),
-  working: legionStateCount.optional(),
-  stopped: legionStateCount.optional(),
-  person: legionStateCount.optional(),
-  issue: legionStateCount.optional(),
-  idle: legionStateCount.optional(),
-  waitOnlyForSlot: legionStateCount.optional(),
-  startedWithoutSlot: legionStateCount.optional(),
-  belowFirstWaiting: z
-    .object({
-      count: z.number().int().nonnegative().optional(),
-      first: issueKey.optional(),
-    })
-    .optional(),
-  line: nonEmptyString.optional(),
-});
+const legionSlotsReading = /* @__PURE__ */ lazySchema("legionSlotsReading", () =>
+  z.object({
+    inUse: z.number().int().nonnegative().optional(),
+    cap: z.number().int().nonnegative().optional(),
+    p0: z.number().int().nonnegative().optional(),
+    working: legionStateCount.optional(),
+    stopped: legionStateCount.optional(),
+    person: legionStateCount.optional(),
+    issue: legionStateCount.optional(),
+    idle: legionStateCount.optional(),
+    waitOnlyForSlot: legionStateCount.optional(),
+    startedWithoutSlot: legionStateCount.optional(),
+    belowFirstWaiting: z
+      .object({
+        count: z.number().int().nonnegative().optional(),
+        first: issueKey.optional(),
+      })
+      .optional(),
+    line: nonEmptyString.optional(),
+  })
+);
 
 /** `api.PauseActorView` — who paused the project or ended its pause (contract 178), and who set the
  * P0 bound while the daemon runs (the P0 start's contract entry): the controller, with the session it acted from,
@@ -1446,16 +1480,20 @@ const legionSlotsReading = z.object({
  * `20261125181828_p0_bound`), so a controller's entry always names its session, and the reader
  * requires it: the controller's `read_state` summary names the session of each controller it prints
  * (LEGION_ANSWER_READS). */
-const legionPauseActor = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("controller"), session: nonEmptyString }),
-  z.object({ kind: z.literal("operator") }),
-]);
+const legionPauseActor = /* @__PURE__ */ lazySchema("legionPauseActor", () =>
+  z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("controller"), session: nonEmptyString }),
+    z.object({ kind: z.literal("operator") }),
+  ])
+);
 
 /** A P0 bound: how many P0 issues may hold an admission slot at once, a whole number from 1 to
  * 2147483647, the most the daemon's store holds: the daemon refuses a set of any other number
  * (`INVALID_P0_BOUND`) and a legion.yaml whose `admission_p0_bound` is any other. The plugin's tool
  * checks a bound with it before it sends one, so a change of the range reaches both. */
-export const LegionP0BoundNumber = z.number().int().positive().max(2147483647);
+export const LegionP0BoundNumber = /* @__PURE__ */ lazySchema("LegionP0BoundNumber", () =>
+  z.number().int().positive().max(2147483647)
+);
 
 /** `api.P0BoundView` — the P0 bound (the P0 start's contract entry, dispatch://INFRA-5636): how many P0 issues may
  * hold an admission slot at once, outside the cap. `bound` is the bound in force, null for none;
@@ -1465,18 +1503,20 @@ export const LegionP0BoundNumber = z.number().int().positive().max(2147483647);
  * cleared it. The state's `admission.p0Bound` and the answer to the controller's set and clear of
  * the bound are this view. The controller's `read_state` summary prints the bound in force and the
  * live value (LEGION_ANSWER_READS), so those are required; `configured` is read by no plugin code. */
-const legionP0Bound = z.object({
-  bound: LegionP0BoundNumber.nullable(),
-  configured: LegionP0BoundNumber.nullable().optional(),
-  live: z
-    .object({
-      bound: LegionP0BoundNumber.nullable(),
-      setBy: legionPauseActor,
-      setAt: timestamp,
-      reason: nonEmptyString,
-    })
-    .optional(),
-});
+const legionP0Bound = /* @__PURE__ */ lazySchema("legionP0Bound", () =>
+  z.object({
+    bound: LegionP0BoundNumber.nullable(),
+    configured: LegionP0BoundNumber.nullable().optional(),
+    live: z
+      .object({
+        bound: LegionP0BoundNumber.nullable(),
+        setBy: legionPauseActor,
+        setAt: timestamp,
+        reason: nonEmptyString,
+      })
+      .optional(),
+  })
+);
 
 /** `api.Admission` — the issue cap and the issues under it, in Dispatch rank order. Concurrency
  * is capped on issues, never on workers: there is no worker queue on this wire. Since contract 51
@@ -1534,49 +1574,55 @@ const legionP0Bound = z.object({
  * Older daemons and bodies served below the entry omit `rank` (`withoutDeliveryRank`), and every
  * field of it is optional here because no plugin reads it, so a daemon that stops serving one is
  * still read. */
-const legionAdmission = z.object({
-  cap: z.number().int().nonnegative().optional(),
-  p0Holders: z.number().int().nonnegative().optional(),
-  p0Bound: legionP0Bound.optional(),
-  active: z.array(nonEmptyString).optional(),
-  waiting: z.array(nonEmptyString).optional(),
-  trees: z.array(issueKey).optional(),
-  blocked: z.array(legionBlockedIssue).optional(),
-  held: z.array(legionHeldIssue).optional(),
-  rank: z
-    .object({
-      setting: z.enum(["priority_first", "board_rank_alone"]).optional(),
-      order: z.array(issueKey).optional(),
-      readAt: timestamp.nullable().optional(),
-      unread: z
-        .object({ reason: nonEmptyString.optional(), since: timestamp.optional() })
-        .nullable()
-        .optional(),
-    })
-    .optional(),
-  slots: legionSlotsReading.optional(),
-});
+const legionAdmission = /* @__PURE__ */ lazySchema("legionAdmission", () =>
+  z.object({
+    cap: z.number().int().nonnegative().optional(),
+    p0Holders: z.number().int().nonnegative().optional(),
+    p0Bound: legionP0Bound.optional(),
+    active: z.array(nonEmptyString).optional(),
+    waiting: z.array(nonEmptyString).optional(),
+    trees: z.array(issueKey).optional(),
+    blocked: z.array(legionBlockedIssue).optional(),
+    held: z.array(legionHeldIssue).optional(),
+    rank: z
+      .object({
+        setting: z.enum(["priority_first", "board_rank_alone"]).optional(),
+        order: z.array(issueKey).optional(),
+        readAt: timestamp.nullable().optional(),
+        unread: z
+          .object({ reason: nonEmptyString.optional(), since: timestamp.optional() })
+          .nullable()
+          .optional(),
+      })
+      .optional(),
+    slots: legionSlotsReading.optional(),
+  })
+);
 
 /** `api.ControllerLocator` — the record of the session registered as the project's controller: the
  * runtime the daemon runs under (`tmux` or `kubernetes`, its configured runtime), the session, and
  * when it registered. `external` is `true` for the operator-launched controller and for the one the
  * daemon launches itself under `controller: daemon`, whose process is a claim like any other. */
-const legionControllerLocator = z.object({
-  runtime: z.enum(["tmux", "kubernetes"]).optional(),
-  external: z.literal(true).optional(),
-  sessionId: nonEmptyString.optional(),
-  registeredAt: timestamp.optional(),
-  /** 0 = no contract recorded. */
-  pluginContract: z.number().int().nonnegative().optional(),
-});
+const legionControllerLocator = /* @__PURE__ */ lazySchema("legionControllerLocator", () =>
+  z.object({
+    runtime: z.enum(["tmux", "kubernetes"]).optional(),
+    external: z.literal(true).optional(),
+    sessionId: nonEmptyString.optional(),
+    registeredAt: timestamp.optional(),
+    /** 0 = no contract recorded. */
+    pluginContract: z.number().int().nonnegative().optional(),
+  })
+);
 
 /** `api.AgentSecretsLoginView` — the daemon's own agent-secrets token login's current status
  * (runtime.kubernetes.agent_secrets): `state` is one of "none" (no login has finished yet),
  * "issued", or "failed" (the latest login won no credential). The daemon logs in with its own
  * ServiceAccount token, which no person approves, so there is no confirmation code (contract 22). */
-const legionAgentSecretsLoginView = z.object({
-  state: z.string().optional(),
-});
+const legionAgentSecretsLoginView = /* @__PURE__ */ lazySchema("legionAgentSecretsLoginView", () =>
+  z.object({
+    state: z.string().optional(),
+  })
+);
 
 /** `api.DispatchCredentialView` — the daemon's Dispatch credential under `dispatch_token_broker`
  * (contract 275): `session`, the session its own Dispatch calls run under
@@ -1587,12 +1633,16 @@ const legionAgentSecretsLoginView = z.object({
  * deployment removes `dispatch_token_transition_file` once the last is 0. Never a token. No plugin
  * code reads a field of it (`LEGION_ANSWER_READS` names none), so each is optional, and a value
  * that is present is still held to its type. */
-const legionDispatchCredentialView = z.object({
-  session: nonEmptyString.optional(),
-  transitionLaunches: z.number().int().nonnegative().optional(),
-  lastTransitionLaunchAt: timestamp.nullable().optional(),
-  liveLaunchesWithDispatchToken: z.number().int().nonnegative().optional(),
-});
+const legionDispatchCredentialView = /* @__PURE__ */ lazySchema(
+  "legionDispatchCredentialView",
+  () =>
+    z.object({
+      session: nonEmptyString.optional(),
+      transitionLaunches: z.number().int().nonnegative().optional(),
+      lastTransitionLaunchAt: timestamp.nullable().optional(),
+      liveLaunchesWithDispatchToken: z.number().int().nonnegative().optional(),
+    })
+);
 
 /** `api.CapabilityState` — one row of the deployment's capability report
  * (`capabilities.Deployment.Report`), in the table's order: `present`, `unchecked` (no probe has
@@ -1609,14 +1659,16 @@ const legionDispatchCredentialView = z.object({
  * room (contract 213). A caller below 213 is served that row without `source`, since the enum it
  * was built with names two words: a value follows the contract the caller states, else its pod's
  * lowest recorded contract. A gap is reported here, never refused (contract 16). */
-const legionCapabilityState = z.object({
-  name: nonEmptyString.optional(),
-  status: z.enum(["present", "unchecked", "withheld", "decided", "open"]).optional(),
-  detail: nonEmptyString.optional(),
-  decision: nonEmptyString.optional(),
-  configLine: nonEmptyString.optional(),
-  source: z.enum(["configuration", "boot", "caches"]).optional(),
-});
+const legionCapabilityState = /* @__PURE__ */ lazySchema("legionCapabilityState", () =>
+  z.object({
+    name: nonEmptyString.optional(),
+    status: z.enum(["present", "unchecked", "withheld", "decided", "open"]).optional(),
+    detail: nonEmptyString.optional(),
+    decision: nonEmptyString.optional(),
+    configLine: nonEmptyString.optional(),
+    source: z.enum(["configuration", "boot", "caches"]).optional(),
+  })
+);
 
 /** `api.Settings` — the daemon's resolved legion.yaml with every credential, credential source and
  * credential file path left out (contract 35). Its keys are legion.yaml's own; the two the spec
@@ -1627,10 +1679,12 @@ const legionCapabilityState = z.object({
  * sends the architect a `pr-blocked` notice and prompts each agent of the task's implementation,
  * testing and review steps on its role topic to agree on one list of the open findings, once for
  * each value the cap holds; the work goes on, and the architect decides what to do. */
-const legionSettings = z.looseObject({
-  review_round_cap: z.number().int().positive().optional(),
-  worker_boot_timeout_seconds: z.number().int().positive().optional(),
-});
+const legionSettings = /* @__PURE__ */ lazySchema("legionSettings", () =>
+  z.looseObject({
+    review_round_cap: z.number().int().positive().optional(),
+    worker_boot_timeout_seconds: z.number().int().positive().optional(),
+  })
+);
 
 /** `api.CacheView` — a repository cache as the Kubernetes runtime shows it: its repository and
  * Sandbox, its `state` (`failing` with the kubelet's `reason`, `refused` with its Service's),
@@ -1638,29 +1692,33 @@ const legionSettings = z.looseObject({
  * the default branch's `head`, `lastFetchAt` and the `bytes` it serves or the read's
  * `healthError`, and, for a repository no live record names any more, `retainedUntil` (contract
  * 32). */
-const legionCacheView = z.object({
-  repo: nonEmptyString.optional(),
-  sandbox: nonEmptyString.optional(),
-  state: z.enum(["starting", "cloning", "ready", "failing", "refused"]).optional(),
-  reason: nonEmptyString.optional(),
-  ready: z.boolean().optional(),
-  address: nonEmptyString.optional(),
-  head: nonEmptyString.optional(),
-  lastFetchAt: timestamp.optional(),
-  bytes: z.number().int().positive().optional(),
-  healthError: nonEmptyString.optional(),
-  retainedUntil: timestamp.optional(),
-});
+const legionCacheView = /* @__PURE__ */ lazySchema("legionCacheView", () =>
+  z.object({
+    repo: nonEmptyString.optional(),
+    sandbox: nonEmptyString.optional(),
+    state: z.enum(["starting", "cloning", "ready", "failing", "refused"]).optional(),
+    reason: nonEmptyString.optional(),
+    ready: z.boolean().optional(),
+    address: nonEmptyString.optional(),
+    head: nonEmptyString.optional(),
+    lastFetchAt: timestamp.optional(),
+    bytes: z.number().int().positive().optional(),
+    healthError: nonEmptyString.optional(),
+    retainedUntil: timestamp.optional(),
+  })
+);
 
 /** `api.AppInstallationsView` — each role App's installation on one repository (contract 152):
  * the implement App a worker pushes and opens pull requests with, and the review App a reviewer
  * approves with. The controller's `read_state` summary reads both on each `live` entry
  * (`LEGION_ANSWER_READS`), and both stay optional: the daemon writes `apps` only once GitHub
  * answered both reads. */
-const legionAppInstallations = z.object({
-  implement: z.boolean().optional(),
-  review: z.boolean().optional(),
-});
+const legionAppInstallations = /* @__PURE__ */ lazySchema("legionAppInstallations", () =>
+  z.object({
+    implement: z.boolean().optional(),
+    review: z.boolean().optional(),
+  })
+);
 
 /** `api.LiveRepositoryView` — one repository a live record names (contract 202): `repo`, the name
  * the records keep it under; `servedAs`, the other name of its configured pair
@@ -1674,23 +1732,27 @@ const legionAppInstallations = z.object({
  * to print `legion state`'s line for each repository whose last read failed or that a role App is
  * not installed on (`LEGION_ANSWER_READS`), and every key stays optional, since the summary
  * leaves out what an entry does not carry. */
-const legionLiveRepository = z.object({
-  repo: nonEmptyString.optional(),
-  servedAs: nonEmptyString.optional(),
-  apps: legionAppInstallations.optional(),
-  readError: nonEmptyString.optional(),
-  cache: legionCacheView.optional(),
-});
+const legionLiveRepository = /* @__PURE__ */ lazySchema("legionLiveRepository", () =>
+  z.object({
+    repo: nonEmptyString.optional(),
+    servedAs: nonEmptyString.optional(),
+    apps: legionAppInstallations.optional(),
+    readError: nonEmptyString.optional(),
+    cache: legionCacheView.optional(),
+  })
+);
 
 /** `api.WebhookAppGapView` — an entry of `withoutWebhookApp` (contract 43, kept in contract 152's
  * shape by 202): a live repository Dispatch's GitHub App is not known to be installed on, under
  * the name the records keep it under, with why (not installed, the check failed, or Dispatch does
  * not answer the check). The daemon works it all the same. No plugin code reads it
  * (`LEGION_ANSWER_READS`), so both keys are optional. */
-const legionWebhookAppGap = z.object({
-  repo: nonEmptyString.optional(),
-  reason: nonEmptyString.optional(),
-});
+const legionWebhookAppGap = /* @__PURE__ */ lazySchema("legionWebhookAppGap", () =>
+  z.object({
+    repo: nonEmptyString.optional(),
+    reason: nonEmptyString.optional(),
+  })
+);
 
 /** `api.RepositoriesView` — the repositories the daemon works in (contract 202): `live`, one entry
  * for each repository the project's live records name, read in the state's own snapshot and sorted
@@ -1712,11 +1774,13 @@ const legionWebhookAppGap = z.object({
  * from the same entries: the contract its plugin states, else the highest its pod's claims record
  * (`api.stateFor`, `withoutRepositoriesLive`). That body is never served to a plugin of this
  * contract, so this schema reads only this block. */
-const legionRepositories = z.object({
-  live: z.array(legionLiveRepository).optional(),
-  withoutWebhookApp: z.array(legionWebhookAppGap).optional(),
-  caches: z.array(legionCacheView).optional(),
-});
+const legionRepositories = /* @__PURE__ */ lazySchema("legionRepositories", () =>
+  z.object({
+    live: z.array(legionLiveRepository).optional(),
+    withoutWebhookApp: z.array(legionWebhookAppGap).optional(),
+    caches: z.array(legionCacheView).optional(),
+  })
+);
 
 /** `api.ConsumerLagView` — one durable consumer's lag, read from NATS after the state's
  * transaction commits (contract 43): its `name`; `waiting`, the messages it has not handled
@@ -1726,15 +1790,17 @@ const legionRepositories = z.object({
  * terminated one it gave up, null before the first; `stalled`, messages waiting and none handled for
  * 60 seconds; and `unavailable`, what NATS did not answer or refused, absent when every read
  * answered. */
-const legionConsumerLag = z.object({
-  name: nonEmptyString.optional(),
-  waiting: z.number().int().nonnegative().optional(),
-  oldestAt: timestamp.nullable().optional(),
-  oldestAgeSeconds: z.number().int().nullable().optional(),
-  lastHandledAt: timestamp.nullable().optional(),
-  stalled: z.boolean().optional(),
-  unavailable: nonEmptyString.optional(),
-});
+const legionConsumerLag = /* @__PURE__ */ lazySchema("legionConsumerLag", () =>
+  z.object({
+    name: nonEmptyString.optional(),
+    waiting: z.number().int().nonnegative().optional(),
+    oldestAt: timestamp.nullable().optional(),
+    oldestAgeSeconds: z.number().int().nullable().optional(),
+    lastHandledAt: timestamp.nullable().optional(),
+    stalled: z.boolean().optional(),
+    unavailable: nonEmptyString.optional(),
+  })
+);
 
 /** `record.IntakeGiveUpReason` — why the intake gave a message up: `bound`, JetStream delivered it
  * at least the bound's count of times and its first failure is at least the bound's hour old; `did
@@ -1754,11 +1820,13 @@ const LEGION_INTAKE_GIVE_UP_REASONS = [
  * how many are `open`, and `newestSeq`, the newest stream sequence among them, which a replay or a
  * discard of all of them names as its `throughSeq`. A consumer with none open is not listed. The
  * controller's `read_state` summary prints all three, so each is required (LEGION_ANSWER_READS). */
-const legionIntakeGiveUpCount = z.object({
-  name: nonEmptyString,
-  open: z.number().int().positive(),
-  newestSeq: z.number().int().positive(),
-});
+const legionIntakeGiveUpCount = /* @__PURE__ */ lazySchema("legionIntakeGiveUpCount", () =>
+  z.object({
+    name: nonEmptyString,
+    open: z.number().int().positive(),
+    newestSeq: z.number().int().positive(),
+  })
+);
 
 /** `api.IntakeGiveUpView` — one open give-up as the state lists it, without the message's headers
  * and payload, which the record keeps whole: its record `id`, the `consumer` that delivered it, its
@@ -1767,18 +1835,20 @@ const legionIntakeGiveUpCount = z.object({
  * the first 300 characters of its last error. No plugin code reads a listed give-up, so every
  * field is optional (LEGION_ANSWER_READS); `reason` is still read with its enumeration, which
  * refuses a word it does not name. */
-const legionIntakeGiveUp = z.object({
-  id: z.number().int().positive().optional(),
-  consumer: nonEmptyString.optional(),
-  subject: nonEmptyString.optional(),
-  streamSeq: z.number().int().positive().optional(),
-  storedAt: timestamp.optional(),
-  eventId: nonEmptyString.nullable().optional(),
-  deliveries: z.number().int().nonnegative().optional(),
-  gaveUpAt: timestamp.optional(),
-  reason: z.enum(LEGION_INTAKE_GIVE_UP_REASONS).optional(),
-  lastError: z.string().optional(),
-});
+const legionIntakeGiveUp = /* @__PURE__ */ lazySchema("legionIntakeGiveUp", () =>
+  z.object({
+    id: z.number().int().positive().optional(),
+    consumer: nonEmptyString.optional(),
+    subject: nonEmptyString.optional(),
+    streamSeq: z.number().int().positive().optional(),
+    storedAt: timestamp.optional(),
+    eventId: nonEmptyString.nullable().optional(),
+    deliveries: z.number().int().nonnegative().optional(),
+    gaveUpAt: timestamp.optional(),
+    reason: z.enum(LEGION_INTAKE_GIVE_UP_REASONS).optional(),
+    lastError: z.string().optional(),
+  })
+);
 
 /** `api.IntakeGiveUpsView` — the intake's open give-ups (contract 228), the messages it gave up on
  * that no replay or discard has closed: `consumers`, each consumer with one open, by name, and
@@ -1786,43 +1856,49 @@ const legionIntakeGiveUp = z.object({
  * on every body, never null and empty while nothing is open. The controller's summary reads
  * `consumers`, which is required; `newest` is optional, since no plugin code reads it
  * (LEGION_ANSWER_READS). */
-const legionIntakeGiveUps = z.object({
-  consumers: z.array(legionIntakeGiveUpCount),
-  newest: z.array(legionIntakeGiveUp).optional(),
-});
+const legionIntakeGiveUps = /* @__PURE__ */ lazySchema("legionIntakeGiveUps", () =>
+  z.object({
+    consumers: z.array(legionIntakeGiveUpCount),
+    newest: z.array(legionIntakeGiveUp).optional(),
+  })
+);
 
 /** What every view of a pause carries: its id, when it began, who paused, and why. Each is
  * required: the controller's `read_state` summary names all four of the state's pauses
  * (LEGION_ANSWER_READS), and a refusal that names a pause is a body no plugin code parses, which
  * keeps every field the daemon always writes. The pause and resume answers, which no plugin code
  * reads, carry the same fields as `legionAnsweredPause`. */
-const pauseFields = {
+const pauseFields = /* @__PURE__ */ lazySchema("pauseFields", () => ({
   id: z.number().int().positive(),
   since: timestamp,
   by: legionPauseActor,
   reason: nonEmptyString,
-};
+}));
 
 /** `api.PauseView` — one pause of the project (contract 178): its id, `since`, when it began,
  * `by`, who paused, `reason`, why, and, once a resume has ended it, `endedAt` and `endedBy`, when
  * and by whom. A refusal that names the pause that stands carries this shape; the pause is one no
  * resume has ended, so it names no end. */
-const legionPause = z.object({
-  ...pauseFields,
-  endedAt: timestamp.optional(),
-  endedBy: legionPauseActor.optional(),
-});
+const legionPause = /* @__PURE__ */ lazySchema("legionPause", () =>
+  z.object({
+    ...pauseFields,
+    endedAt: timestamp.optional(),
+    endedBy: legionPauseActor.optional(),
+  })
+);
 
 /** `api.PauseView` where the daemon writes only a pause a resume has ended: the state's
  * `lastPause`, and the last pause a refused resume names. `endedAt` and `endedBy` are both
  * required there, since the store holds an end only with who ended it
  * (`project_pauses_end_has_its_by` in the same migration), and the controller's summary names
  * both of the state's `lastPause`. */
-const legionEndedPause = z.object({
-  ...pauseFields,
-  endedAt: timestamp,
-  endedBy: legionPauseActor,
-});
+const legionEndedPause = /* @__PURE__ */ lazySchema("legionEndedPause", () =>
+  z.object({
+    ...pauseFields,
+    endedAt: timestamp,
+    endedBy: legionPauseActor,
+  })
+);
 
 /** `api.PauseStopView` — one claim whose stop the open pause still waits on: the claim, its issue
  * and role, and `askedAt`, when the pause asked it to stop. A role in a turn stops when that turn
@@ -1832,35 +1908,41 @@ const legionEndedPause = z.object({
  * (`api.PauseStopView.Claim` has no `omitempty`) and the summary reads it
  * (`paused.waitsOn[].claim` of `LEGION_ANSWER_READS`). `askedAt` is optional, since no plugin code
  * reads it. Its `role` is read by the role grammar, as a stranded claim's is. */
-const legionPauseStop = z.object({
-  claim: nonEmptyString,
-  issue: issueKey,
-  role: stepRole,
-  askedAt: timestamp.optional(),
-});
+const legionPauseStop = /* @__PURE__ */ lazySchema("legionPauseStop", () =>
+  z.object({
+    claim: nonEmptyString,
+    issue: issueKey,
+    role: stepRole,
+    askedAt: timestamp.optional(),
+  })
+);
 
 /** `api.PauseHeldView` — one outbox row the open pause holds: its id, its kind, its issue,
  * `claim`, the claim it is for, absent for a row that names none (an architect's notice, which
  * the daemon routes when the row runs), and `waitedSeconds`, how long the row has been due. The
  * controller's summary counts the rows and reads no field of one, so every field is optional
  * (LEGION_ANSWER_READS). */
-const legionPauseHeldRow = z.object({
-  id: z.number().int().positive().optional(),
-  kind: nonEmptyString.optional(),
-  issue: nonEmptyString.optional(),
-  claim: nonEmptyString.optional(),
-  waitedSeconds: z.number().int().nonnegative().optional(),
-});
+const legionPauseHeldRow = /* @__PURE__ */ lazySchema("legionPauseHeldRow", () =>
+  z.object({
+    id: z.number().int().positive().optional(),
+    kind: nonEmptyString.optional(),
+    issue: nonEmptyString.optional(),
+    claim: nonEmptyString.optional(),
+    waitedSeconds: z.number().int().nonnegative().optional(),
+  })
+);
 
 /** `api.PausedView` — the project's open pause as the state shows it (contract 178): the pause,
  * `waitsOn`, the claims whose stop it still waits on, and `held`, every row it holds. The rows
  * are listed under the pause because the pause is the reason each one waits. Both lists are
  * never null, and both are required: the controller's summary reads each. */
-const legionPaused = z.object({
-  ...pauseFields,
-  waitsOn: z.array(legionPauseStop),
-  held: z.array(legionPauseHeldRow),
-});
+const legionPaused = /* @__PURE__ */ lazySchema("legionPaused", () =>
+  z.object({
+    ...pauseFields,
+    waitsOn: z.array(legionPauseStop),
+    held: z.array(legionPauseHeldRow),
+  })
+);
 
 /** `api.State`, the body of `GET /legion/v1/state`. `controllerLocator` is absent until a session
  * registers as the project's controller: with the capability `legion controller start` fetched, or,
@@ -1918,42 +2000,46 @@ const legionPaused = z.object({
  * tokens its launches hand out, written only under `dispatch_token_broker` (contract 275); the
  * route strips it for a caller below 275, read the same way (`api.stateFor`,
  * `withoutDispatchCredential`). */
-export const LegionStateResponse = z.object({
-  daemon: daemonInfo.optional(),
-  contract: legionContract.optional(),
-  admission: legionAdmission.optional(),
-  issues: z.record(z.string(), legionIssue),
-  pendingStatusWrites: z.array(legionPendingStatusWrite).optional(),
-  heldOutboxRows: z.array(legionHeldOutboxRow).optional(),
-  strandedClaims: z.array(legionStrandedClaim).optional(),
-  wakesWaiting: z.array(legionWakeWaiting).optional(),
-  claimsToRefresh: z.number().int().nonnegative().optional(),
-  paused: legionPaused.optional(),
-  lastPause: legionEndedPause.optional(),
-  controllerLocator: legionControllerLocator.optional(),
-  agentSecretsLogin: legionAgentSecretsLoginView.optional(),
-  dispatchCredential: legionDispatchCredentialView.optional(),
-  capabilities: z.array(legionCapabilityState).optional(),
-  repositories: legionRepositories.optional(),
-  settings: legionSettings.optional(),
-  consumers: z.array(legionConsumerLag).optional(),
-  // `lowestPluginContract` is the lowest contract among the claims of the project that hold a
-  // process and record one, absent where no claim does (contract 193). No plugin code reads the
-  // value — it is a number for an operator and for the serving-down's own reckoning — so it is
-  // optional here, and a reader that finds it absent learns that nothing of the project runs a
-  // plugin it knows the contract of.
-  lowestPluginContract: z.number().int().positive().optional(),
-  intakeGiveUps: legionIntakeGiveUps.optional(),
-});
+export const LegionStateResponse = /* @__PURE__ */ lazySchema("LegionStateResponse", () =>
+  z.object({
+    daemon: daemonInfo.optional(),
+    contract: legionContract.optional(),
+    admission: legionAdmission.optional(),
+    issues: z.record(z.string(), legionIssue),
+    pendingStatusWrites: z.array(legionPendingStatusWrite).optional(),
+    heldOutboxRows: z.array(legionHeldOutboxRow).optional(),
+    strandedClaims: z.array(legionStrandedClaim).optional(),
+    wakesWaiting: z.array(legionWakeWaiting).optional(),
+    claimsToRefresh: z.number().int().nonnegative().optional(),
+    paused: legionPaused.optional(),
+    lastPause: legionEndedPause.optional(),
+    controllerLocator: legionControllerLocator.optional(),
+    agentSecretsLogin: legionAgentSecretsLoginView.optional(),
+    dispatchCredential: legionDispatchCredentialView.optional(),
+    capabilities: z.array(legionCapabilityState).optional(),
+    repositories: legionRepositories.optional(),
+    settings: legionSettings.optional(),
+    consumers: z.array(legionConsumerLag).optional(),
+    // `lowestPluginContract` is the lowest contract among the claims of the project that hold a
+    // process and record one, absent where no claim does (contract 193). No plugin code reads the
+    // value — it is a number for an operator and for the serving-down's own reckoning — so it is
+    // optional here, and a reader that finds it absent learns that nothing of the project runs a
+    // plugin it knows the contract of.
+    lowestPluginContract: z.number().int().positive().optional(),
+    intakeGiveUps: legionIntakeGiveUps.optional(),
+  })
+);
 
 export type LegionState = z.output<typeof LegionStateResponse>;
 export type LegionIssue = LegionState["issues"][string];
 
 /** A claim as the observed view shows it: the `state` of the full state's claim view
  * (`legionClaimView`), and nothing else. */
-const legionObservedClaim = z.object({
-  state: z.enum(LEGION_CLAIM_STATES),
-});
+const legionObservedClaim = /* @__PURE__ */ lazySchema("legionObservedClaim", () =>
+  z.object({
+    state: z.enum(LEGION_CLAIM_STATES),
+  })
+);
 
 /** `api.ObservedIssue` — one issue of the observed view: the members of the full state's issue
  * (`legionIssue`) that Dispatch observes, each spelled and valued as the full state spells and
@@ -1962,16 +2048,18 @@ const legionObservedClaim = z.object({
  * outside `awaiting_person`, `architect` where the issue shows no architect, and `workers` where
  * the full state's `workers` is empty. Its `slot` carries the index alone and each claim its state
  * alone. */
-const legionObservedIssue = z.object({
-  key: nonEmptyString,
-  phase: z.enum(LEGION_PHASES),
-  stepRole: stepRole.optional(),
-  tree: issueKey.optional(),
-  slot: z.object({ index: z.number().int().nonnegative() }).optional(),
-  waitingOn: legionWaitingOn.optional(),
-  architect: legionObservedClaim.optional(),
-  workers: z.partialRecord(z.string(), z.object({ claim: legionObservedClaim })).optional(),
-});
+const legionObservedIssue = /* @__PURE__ */ lazySchema("legionObservedIssue", () =>
+  z.object({
+    key: nonEmptyString,
+    phase: z.enum(LEGION_PHASES),
+    stepRole: stepRole.optional(),
+    tree: issueKey.optional(),
+    slot: z.object({ index: z.number().int().nonnegative() }).optional(),
+    waitingOn: legionWaitingOn.optional(),
+    architect: legionObservedClaim.optional(),
+    workers: z.partialRecord(z.string(), z.object({ claim: legionObservedClaim })).optional(),
+  })
+);
 
 /** `api.ObservedState`, the body of `GET /legion/v1/state?view=observed` (daemon API entry
  * 20261125174131 state-seq): what Dispatch reads of a daemon, read in the same snapshot as the
@@ -1989,12 +2077,16 @@ const legionObservedIssue = z.object({
  * one `observed` value, `observed` twice included; the daemon logs a warning for the latter at most
  * once a minute, whoever asks, because a later version may refuse such a request (`stateViewOf`
  * and `otherViewWarnings`, `packages/daemon/internal/api/state_route.go`). */
-export const LegionObservedStateResponse = z.object({
-  daemon: daemonInfo,
-  settings: legionSettings,
-  admission: legionAdmission,
-  issues: z.record(z.string(), legionObservedIssue),
-});
+export const LegionObservedStateResponse = /* @__PURE__ */ lazySchema(
+  "LegionObservedStateResponse",
+  () =>
+    z.object({
+      daemon: daemonInfo,
+      settings: legionSettings,
+      admission: legionAdmission,
+      issues: z.record(z.string(), legionObservedIssue),
+    })
+);
 
 export type LegionObservedState = z.output<typeof LegionObservedStateResponse>;
 
@@ -2007,62 +2099,72 @@ const LEGION_STATE_FIELDS = ["phase", "tree", "slot", "waitingOn", "claim", "ste
 /** Each field's value as the state route serves it at that issue (`legionIssue`): the phase, the
  * key of the tree's root, the slot's index, the `waitingOn` view, the claim's state, and the
  * running step's role. */
-const legionStateFieldValues = {
-  phase: z.enum(LEGION_PHASES),
-  tree: issueKey,
-  slot: z.number().int().nonnegative(),
-  waitingOn: legionWaitingOn,
-  claim: z.enum(LEGION_CLAIM_STATES),
-  stepRole: stepRole,
-} satisfies Record<(typeof LEGION_STATE_FIELDS)[number], z.ZodType>;
+const legionStateFieldValues = /* @__PURE__ */ lazySchema(
+  "legionStateFieldValues",
+  () =>
+    ({
+      phase: z.enum(LEGION_PHASES),
+      tree: issueKey,
+      slot: z.number().int().nonnegative(),
+      waitingOn: legionWaitingOn,
+      claim: z.enum(LEGION_CLAIM_STATES),
+      stepRole: stepRole,
+    }) satisfies Record<(typeof LEGION_STATE_FIELDS)[number], z.ZodType>
+);
 
 /** A change's `old` or `new`: a value of one of the fields, or `null` where the issue holds
  * none — no tree, no slot, no wait, no claim, no running step of a role of the deployment — and as
  * `old` on the issue's first write. */
-const legionStateValue = z
-  .union([
-    legionStateFieldValues.phase,
-    legionStateFieldValues.tree,
-    legionStateFieldValues.slot,
-    legionStateFieldValues.waitingOn,
-    legionStateFieldValues.claim,
-    legionStateFieldValues.stepRole,
-  ])
-  .nullable();
+const legionStateValue = /* @__PURE__ */ lazySchema("legionStateValue", () =>
+  z
+    .union([
+      legionStateFieldValues.phase,
+      legionStateFieldValues.tree,
+      legionStateFieldValues.slot,
+      legionStateFieldValues.waitingOn,
+      legionStateFieldValues.claim,
+      legionStateFieldValues.stepRole,
+    ])
+    .nullable()
+);
 
 /** One field a write moved, from `old` to `new`, each a value of that field. A `claim` change
  * names the claim's role, one of Legion's six or a role of the deployment (`stepRole`'s grammar),
  * and a change of any other field names none. */
-const legionStateChange = z
-  .object({
-    field: z.enum(LEGION_STATE_FIELDS),
-    role: stepRole.optional(),
-    old: legionStateValue,
-    new: legionStateValue,
-  })
-  .superRefine((change, ctx) => {
-    if ((change.role !== undefined) !== (change.field === "claim")) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["role"],
-        message: "a claim change names its role, and a change of any other field names none",
-      });
-    }
-    for (const side of ["old", "new"] as const) {
-      const value = change[side];
-      if (value !== null && !legionStateFieldValues[change.field].safeParse(value).success) {
+const legionStateChange = /* @__PURE__ */ lazySchema("legionStateChange", () =>
+  z
+    .object({
+      field: z.enum(LEGION_STATE_FIELDS),
+      role: stepRole.optional(),
+      old: legionStateValue,
+      new: legionStateValue,
+    })
+    .superRefine((change, ctx) => {
+      if ((change.role !== undefined) !== (change.field === "claim")) {
         ctx.addIssue({
           code: "custom",
-          path: [side],
-          message: `${side} is no ${change.field} value`,
+          path: ["role"],
+          message: "a claim change names its role, and a change of any other field names none",
         });
       }
-    }
-  });
+      for (const side of ["old", "new"] as const) {
+        const value = change[side];
+        if (value !== null && !legionStateFieldValues[change.field].safeParse(value).success) {
+          ctx.addIssue({
+            code: "custom",
+            path: [side],
+            message: `${side} is no ${change.field} value`,
+          });
+        }
+      }
+    })
+);
 
 /** A state event's sequence: the project's count of the state events its daemon committed, from 1,
  * in commit order and with no gap (the outbox row's `state_seq`). */
-const legionStateSeq = z.number().int().positive();
+const legionStateSeq = /* @__PURE__ */ lazySchema("legionStateSeq", () =>
+  z.number().int().positive()
+);
 
 /** One state event, one row of the project's state lane with the sequence its commit took: a
  * `change` names an issue and each field of it that one write moved; an `admission` is the
@@ -2073,21 +2175,23 @@ const legionStateSeq = z.number().int().positive();
  * migrations ran. A reader compares it with the version its starting point holds (the state
  * route's `daemon.schemaVersion`): a boot that moved the schema can have rewritten what the
  * reader observes outside every write that publishes an event. */
-const legionStateEvent = z.discriminatedUnion("kind", [
-  z.object({
-    seq: legionStateSeq,
-    kind: z.literal("change"),
-    issue: issueKey,
-    changes: z.array(legionStateChange).min(1),
-  }),
-  z.object({ seq: legionStateSeq, kind: z.literal("admission"), admission: legionAdmission }),
-  z.object({
-    seq: legionStateSeq,
-    kind: z.literal("boot"),
-    settings: legionSettings,
-    schemaVersion: z.number().int().nonnegative(),
-  }),
-]);
+const legionStateEvent = /* @__PURE__ */ lazySchema("legionStateEvent", () =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      seq: legionStateSeq,
+      kind: z.literal("change"),
+      issue: issueKey,
+      changes: z.array(legionStateChange).min(1),
+    }),
+    z.object({ seq: legionStateSeq, kind: z.literal("admission"), admission: legionAdmission }),
+    z.object({
+      seq: legionStateSeq,
+      kind: z.literal("boot"),
+      settings: legionSettings,
+      schemaVersion: z.number().int().nonnegative(),
+    }),
+  ])
+);
 
 /** One message of a Legion deployment's state lane (`legionStateSubject`): the state events of one
  * committed daemon transaction, in sequence order. `project` is the Dispatch project key the daemon
@@ -2101,23 +2205,25 @@ const legionStateEvent = z.discriminatedUnion("kind", [
  * the events of a transaction only once the message without `more` has arrived. The events run
  * from `firstSeq` to `seq` with no gap, so a reader that holds sequence `n` applies the message
  * whose `firstSeq` is `n + 1`, and knows from a later one that it missed one. */
-export const legionStateMessage = z
-  .object({
-    project: z.string().regex(PROJECT_KEY_PATTERN),
-    run: z.uuid(),
-    stateId: z.uuid(),
-    firstSeq: legionStateSeq,
-    seq: legionStateSeq,
-    at: timestamp,
-    more: z.literal(true).optional(),
-    events: z.array(legionStateEvent).min(1),
-  })
-  .refine(
-    (message) =>
-      message.events.length === message.seq - message.firstSeq + 1 &&
-      message.events.every((event, index) => event.seq === message.firstSeq + index),
-    { path: ["events"], message: "the events run from firstSeq to seq, one sequence each" }
-  );
+export const legionStateMessage = /* @__PURE__ */ lazySchema("legionStateMessage", () =>
+  z
+    .object({
+      project: z.string().regex(PROJECT_KEY_PATTERN),
+      run: z.uuid(),
+      stateId: z.uuid(),
+      firstSeq: legionStateSeq,
+      seq: legionStateSeq,
+      at: timestamp,
+      more: z.literal(true).optional(),
+      events: z.array(legionStateEvent).min(1),
+    })
+    .refine(
+      (message) =>
+        message.events.length === message.seq - message.firstSeq + 1 &&
+        message.events.every((event, index) => event.seq === message.firstSeq + index),
+      { path: ["events"], message: "the events run from firstSeq to seq, one sequence each" }
+    )
+);
 
 export type LegionStateMessage = z.output<typeof legionStateMessage>;
 
@@ -2132,10 +2238,12 @@ export const LegionIssueRecordResponse = legionIssue;
  * project it serves. `project` is required because the controller's boot check reads it
  * (`packages/pi-legion/src/controller-session.ts`), which is the one word that read the whole
  * state before. `status` is a word for an operator: no plugin code takes its value. */
-export const LegionHealthResponse = z.object({
-  status: nonEmptyString.optional(),
-  project: nonEmptyString,
-});
+export const LegionHealthResponse = /* @__PURE__ */ lazySchema("LegionHealthResponse", () =>
+  z.object({
+    status: nonEmptyString.optional(),
+    project: nonEmptyString,
+  })
+);
 
 export type LegionHealth = z.output<typeof LegionHealthResponse>;
 
@@ -2169,11 +2277,13 @@ export type LegionRegistration = z.output<typeof LegionRegisterResponse>;
  * the check found in `detail`. A `detail` may be empty on the wire: a passing check with nothing
  * to add. The daemon normalises the rows (unknown names dropped, a live row not reported marked
  * open, details cut) and never refuses a report (contract 21). */
-export const LegionCapabilityReport = z.strictObject({
-  measuredAt: timestamp,
-  elapsedMs: z.number().int().nonnegative(),
-  rows: z.array(z.strictObject({ name: nonEmptyString, ok: z.boolean(), detail: z.string() })),
-});
+export const LegionCapabilityReport = /* @__PURE__ */ lazySchema("LegionCapabilityReport", () =>
+  z.strictObject({
+    measuredAt: timestamp,
+    elapsedMs: z.number().int().nonnegative(),
+    rows: z.array(z.strictObject({ name: nonEmptyString, ok: z.boolean(), detail: z.string() })),
+  })
+);
 
 export type LegionCapabilityReportBody = z.output<typeof LegionCapabilityReport>;
 export type LegionCapabilityRow = LegionCapabilityReportBody["rows"][number];
@@ -2183,13 +2293,15 @@ export type LegionCapabilityRow = LegionCapabilityReportBody["rows"][number];
  * launch generation it answers for. A boot's ready and a role-regain's carry no report; a claimed
  * session sends its report on a `claims/ready` of its own, from the interval it runs while it is
  * idle. A ready without a `capabilities` report reports nothing and changes no row. */
-export const LegionReadyRequest = z.strictObject({
-  claimToken: nonEmptyString,
-  sessionId: nonEmptyString,
-  secret: nonEmptyString,
-  generation: z.number().int().positive(),
-  capabilities: LegionCapabilityReport.optional(),
-});
+export const LegionReadyRequest = /* @__PURE__ */ lazySchema("LegionReadyRequest", () =>
+  z.strictObject({
+    claimToken: nonEmptyString,
+    sessionId: nonEmptyString,
+    secret: nonEmptyString,
+    generation: z.number().int().positive(),
+    capabilities: LegionCapabilityReport.optional(),
+  })
+);
 
 export type LegionReadyRequestBody = z.output<typeof LegionReadyRequest>;
 
@@ -2241,10 +2353,14 @@ export const LegionTurnOutcomeAgentRequest = z.strictObject({
  * Code. It presents the launch's own boot token, which names the same claim, and the route holds
  * it to that launch: a token of a launch the claim has moved past, and a report for any other
  * generation, are refused. */
-export const LegionTurnOutcomeBootRequest = z.strictObject({
-  bootToken: nonEmptyString,
-  ...turnOutcomeFields,
-});
+export const LegionTurnOutcomeBootRequest = /* @__PURE__ */ lazySchema(
+  "LegionTurnOutcomeBootRequest",
+  () =>
+    z.strictObject({
+      bootToken: nonEmptyString,
+      ...turnOutcomeFields,
+    })
+);
 
 /** `claim.TurnOutcomeRequest`, the body of `POST /legion/v1/claims/turn-outcome`: how one turn of
  * the claim's agent ended, reported by the producer that ended it, under exactly one of the two
@@ -2281,14 +2397,18 @@ export type LegionTurnOutcome = z.output<typeof LegionTurnOutcomeResponse>;
  * commit the worker reports as the head of `legion/<issue>@origin`, empty or absent when the
  * branch is not there (a planner step that runs before the branch's first push); the daemon
  * records it and verifies nothing of it. */
-export const LegionReadyForUpdateRequest = z.strictObject({
-  claimToken: nonEmptyString,
-  sessionId: nonEmptyString,
-  secret: nonEmptyString,
-  generation: z.number().int().positive(),
-  round: nonEmptyString,
-  head: z.string().optional(),
-});
+export const LegionReadyForUpdateRequest = /* @__PURE__ */ lazySchema(
+  "LegionReadyForUpdateRequest",
+  () =>
+    z.strictObject({
+      claimToken: nonEmptyString,
+      sessionId: nonEmptyString,
+      secret: nonEmptyString,
+      generation: z.number().int().positive(),
+      round: nonEmptyString,
+      head: z.string().optional(),
+    })
+);
 
 export type LegionReadyForUpdateRequestBody = z.output<typeof LegionReadyForUpdateRequest>;
 
@@ -2298,11 +2418,13 @@ export type LegionReadyForUpdateRequestBody = z.output<typeof LegionReadyForUpda
  * time), and when the phase reminder armed in it is due, null when no armed reminder is still
  * live. Whether the phase is open is the daemon's own reading of the record, not the session's
  * to state. */
-export const LegionSessionActivity = z.strictObject({
-  at: timestamp,
-  backgroundWork: z.strictObject({ running: z.boolean(), kinds: z.array(nonEmptyString) }),
-  phase: z.strictObject({ nextReminderAt: timestamp.nullable() }),
-});
+export const LegionSessionActivity = /* @__PURE__ */ lazySchema("LegionSessionActivity", () =>
+  z.strictObject({
+    at: timestamp,
+    backgroundWork: z.strictObject({ running: z.boolean(), kinds: z.array(nonEmptyString) }),
+    phase: z.strictObject({ nextReminderAt: timestamp.nullable() }),
+  })
+);
 
 export type LegionSessionActivityBody = z.output<typeof LegionSessionActivity>;
 
@@ -2313,12 +2435,14 @@ export type LegionSessionActivityBody = z.output<typeof LegionSessionActivity>;
  * the claim, and a relaunch mints a secret of its own, so the secret is the fence. A claim with
  * no report after its last turn is never released, which is what makes a host that cannot report
  * safe. */
-export const LegionActivityRequest = z.strictObject({
-  claimToken: nonEmptyString,
-  sessionId: nonEmptyString,
-  secret: nonEmptyString,
-  activity: LegionSessionActivity,
-});
+export const LegionActivityRequest = /* @__PURE__ */ lazySchema("LegionActivityRequest", () =>
+  z.strictObject({
+    claimToken: nonEmptyString,
+    sessionId: nonEmptyString,
+    secret: nonEmptyString,
+    activity: LegionSessionActivity,
+  })
+);
 
 export type LegionActivityRequestBody = z.output<typeof LegionActivityRequest>;
 
@@ -2376,14 +2500,16 @@ export type LegionOwed = z.output<typeof LegionOwedResponse>;
  * writes the list on every release, empty rather than null. `issue` is required because that
  * report reads it too: a wake a project pause held names no release, and ends the releases of its
  * issue instead. */
-const legionReleaseRecord = z.object({
-  id: z.number().int().positive(),
-  issue: issueKey,
-  generation: z.number().int().nonnegative().optional(),
-  roles: z.array(nonEmptyString),
-  at: timestamp,
-  bundleBytes: z.number().int().nonnegative().optional(),
-});
+const legionReleaseRecord = /* @__PURE__ */ lazySchema("legionReleaseRecord", () =>
+  z.object({
+    id: z.number().int().positive(),
+    issue: issueKey,
+    generation: z.number().int().nonnegative().optional(),
+    roles: z.array(nonEmptyString),
+    at: timestamp,
+    bundleBytes: z.number().int().nonnegative().optional(),
+  })
+);
 
 /** `api.ResumeRecord` — one wake of a released pod and what it cost: the release it ended (0 when
  * no release row is recorded for it), the role it was for, what woke it, when the daemon took the
@@ -2394,18 +2520,20 @@ const legionReleaseRecord = z.object({
  * records counts it apart (`releaseRecords` in `packages/pi-shared/src/legion-phase-ops.ts`).
  * That report keeps such a wake under its `issue`, which is required for that reason, and reads
  * `pause` where the daemon writes it. */
-const legionResumeRecord = z.object({
-  id: z.number().int().positive().optional(),
-  release: z.number().int().nonnegative(),
-  issue: issueKey,
-  role: nonEmptyString.optional(),
-  kind: nonEmptyString,
-  at: timestamp,
-  podReadyAt: timestamp.optional(),
-  firstTurnAt: timestamp.optional(),
-  stuck: z.boolean().optional(),
-  pause: z.number().int().positive().optional(),
-});
+const legionResumeRecord = /* @__PURE__ */ lazySchema("legionResumeRecord", () =>
+  z.object({
+    id: z.number().int().positive().optional(),
+    release: z.number().int().nonnegative(),
+    issue: issueKey,
+    role: nonEmptyString.optional(),
+    kind: nonEmptyString,
+    at: timestamp,
+    podReadyAt: timestamp.optional(),
+    firstTurnAt: timestamp.optional(),
+    stuck: z.boolean().optional(),
+    pause: z.number().int().positive().optional(),
+  })
+);
 
 /** `api.HoldRecord` — one streak of the idle rule keeping a pod past the idle period, with the
  * rule's own name for what held it (`workflow.IdleHold`) and the detail that word leaves out —
@@ -2417,15 +2545,17 @@ const legionResumeRecord = z.object({
  * record of its own: the records of a window are the streaks of that window, not one row per
  * pod and reason for all time. The daemon records no row for a pod that is simply not idle
  * yet. */
-const legionHoldRecord = z.object({
-  id: z.number().int().positive().optional(),
-  issue: issueKey.optional(),
-  reason: nonEmptyString,
-  detail: nonEmptyString.optional(),
-  firstAt: timestamp.optional(),
-  at: timestamp.optional(),
-  passes: z.number().int().positive().optional(),
-});
+const legionHoldRecord = /* @__PURE__ */ lazySchema("legionHoldRecord", () =>
+  z.object({
+    id: z.number().int().positive().optional(),
+    issue: issueKey.optional(),
+    reason: nonEmptyString,
+    detail: nonEmptyString.optional(),
+    firstAt: timestamp.optional(),
+    at: timestamp.optional(),
+    passes: z.number().int().positive().optional(),
+  })
+);
 
 /** `api.ReleaseRecordsRequest`, the body of `POST /legion/v1/claims/release-records`: the claim
  * the reading pod holds, that claim's secret, and the start of the window it reads. The caller is
@@ -2435,11 +2565,15 @@ const legionHoldRecord = z.object({
  * between the pod and the daemon. `since` is a `LegionInstant`, not a `timestamp`: the session
  * sends it, the daemon decodes it with `time.Parse(time.RFC3339, …)`
  * (`internal/api/claims.go`), which refuses a time with no seconds, and so does this. */
-export const LegionReleaseRecordsRequest = z.strictObject({
-  claimToken: nonEmptyString,
-  secret: nonEmptyString,
-  since: LegionInstant,
-});
+export const LegionReleaseRecordsRequest = /* @__PURE__ */ lazySchema(
+  "LegionReleaseRecordsRequest",
+  () =>
+    z.strictObject({
+      claimToken: nonEmptyString,
+      secret: nonEmptyString,
+      since: LegionInstant,
+    })
+);
 
 export type LegionReleaseRecordsRequestBody = z.output<typeof LegionReleaseRecordsRequest>;
 
@@ -2447,11 +2581,15 @@ export type LegionReleaseRecordsRequestBody = z.output<typeof LegionReleaseRecor
  * release, resume and hold of the project recorded at or after the `since` the caller names,
  * oldest first. Every list is present: a window with nothing in it is three empty lists, never
  * three absent ones. */
-export const LegionReleaseRecordsResponse = z.object({
-  releases: z.array(legionReleaseRecord),
-  resumes: z.array(legionResumeRecord),
-  holds: z.array(legionHoldRecord),
-});
+export const LegionReleaseRecordsResponse = /* @__PURE__ */ lazySchema(
+  "LegionReleaseRecordsResponse",
+  () =>
+    z.object({
+      releases: z.array(legionReleaseRecord),
+      resumes: z.array(legionResumeRecord),
+      holds: z.array(legionHoldRecord),
+    })
+);
 
 export type LegionReleaseRecords = z.output<typeof LegionReleaseRecordsResponse>;
 
@@ -2460,12 +2598,14 @@ export type LegionReleaseRecords = z.output<typeof LegionReleaseRecordsResponse>
  * `legion.yaml` spells them, and the trigger events whose completed runs on that repository's
  * default branch the controller hears, never empty. The controller's plugin subscribes one
  * default-branch topic per event, built from all four, so each is required. */
-const legionWatchedWorkflow = z.object({
-  owner: nonEmptyString,
-  repo: nonEmptyString,
-  workflow: nonEmptyString,
-  events: z.array(nonEmptyString).min(1),
-});
+const legionWatchedWorkflow = /* @__PURE__ */ lazySchema("legionWatchedWorkflow", () =>
+  z.object({
+    owner: nonEmptyString,
+    repo: nonEmptyString,
+    workflow: nonEmptyString,
+    events: z.array(nonEmptyString).min(1),
+  })
+);
 
 /** `api.ControllerRegisterResponse`, for a session that registered as the project's controller
  * (the `bootToken` of `POST /legion/v1/claims/register` is the secret `legion controller start`
@@ -2478,14 +2618,18 @@ const legionWatchedWorkflow = z.object({
  * 20261127193422) is the project's watched workflows, whose default-branch topics the plugin
  * subscribes once its claim is done: absent for a project that watches none, and from a daemon
  * before the entry, which reads as none. */
-export const LegionControllerRegisterResponse = z.object({
-  claimToken: nonEmptyString,
-  role: z.literal("controller").optional(),
-  generation: z.number().int().positive(),
-  secret: nonEmptyString,
-  replaces: nonEmptyString.optional(),
-  watchedWorkflows: z.array(legionWatchedWorkflow).optional(),
-});
+export const LegionControllerRegisterResponse = /* @__PURE__ */ lazySchema(
+  "LegionControllerRegisterResponse",
+  () =>
+    z.object({
+      claimToken: nonEmptyString,
+      role: z.literal("controller").optional(),
+      generation: z.number().int().positive(),
+      secret: nonEmptyString,
+      replaces: nonEmptyString.optional(),
+      watchedWorkflows: z.array(legionWatchedWorkflow).optional(),
+    })
+);
 
 export type LegionControllerRegistration = z.output<typeof LegionControllerRegisterResponse>;
 
@@ -2495,11 +2639,15 @@ export type LegionControllerRegistration = z.output<typeof LegionControllerRegis
  * controller (contract 55), and the project's watched workflows, which it tells the controller in
  * the same prompt (contract entry 20261127193422). Each list is empty for a deployment that names
  * none and is never absent. The CLI reads it; the plugin never does. */
-export const LegionControllerSecretResponse = z.object({
-  secret: nonEmptyString,
-  designGateSteps: z.array(legionDesignStep),
-  watchedWorkflows: z.array(legionWatchedWorkflow),
-});
+export const LegionControllerSecretResponse = /* @__PURE__ */ lazySchema(
+  "LegionControllerSecretResponse",
+  () =>
+    z.object({
+      secret: nonEmptyString,
+      designGateSteps: z.array(legionDesignStep),
+      watchedWorkflows: z.array(legionWatchedWorkflow),
+    })
+);
 
 /** `api.ControllerCredentialResponse`, the answer of `POST /legion/v1/controller/github-credential`:
  * the review App's read-only token for every GitHub owner that App is installed on, and for each
@@ -2513,20 +2661,24 @@ export const LegionControllerSecretResponse = z.object({
  * minute, and tells its controller which owners its App is installed on from `installed`: `owners`
  * cannot say it, since a bundle also holds a directory for an owner a configured rename moved a
  * repository away from. The plugin never reads it. */
-export const LegionControllerCredentialResponse = z.object({
-  owners: z.record(
-    nonEmptyString,
+export const LegionControllerCredentialResponse = /* @__PURE__ */ lazySchema(
+  "LegionControllerCredentialResponse",
+  () =>
     z.object({
-      hosts: nonEmptyString,
-      config: nonEmptyString,
+      owners: z.record(
+        nonEmptyString,
+        z.object({
+          hosts: nonEmptyString,
+          config: nonEmptyString,
+        })
+      ),
+      default: nonEmptyString,
+      app: z.enum(["implement", "review"]),
+      expiresAt: timestamp,
+      renames: z.array(z.object({ from: nonEmptyString, to: nonEmptyString })).optional(),
+      installed: z.array(nonEmptyString),
     })
-  ),
-  default: nonEmptyString,
-  app: z.enum(["implement", "review"]),
-  expiresAt: timestamp,
-  renames: z.array(z.object({ from: nonEmptyString, to: nonEmptyString })).optional(),
-  installed: z.array(nonEmptyString),
-});
+);
 
 /** Claim routes refuse with only a sentence; credential and workflow routes add a stable code.
  * One object with an optional `code`, not a union of a sentence-only shape and a coded one: now
@@ -2537,10 +2689,12 @@ export const LegionControllerCredentialResponse = z.object({
  * (`retryWhileDaemonRestarts`, by `daemonUnreachable`) waits out for up to ten minutes only an
  * outage (a 5xx, a 408 or a 429) whose body is not this shape, such as a proxy's page in front of
  * the daemon. */
-export const LegionErrorResponse = z.object({
-  error: nonEmptyString,
-  code: nonEmptyString.optional(),
-});
+export const LegionErrorResponse = /* @__PURE__ */ lazySchema("LegionErrorResponse", () =>
+  z.object({
+    error: nonEmptyString,
+    code: nonEmptyString.optional(),
+  })
+);
 
 /** `api.DeliveryView` — the claim's pending task; `deliveredAt` is the latest acknowledgement of
  * this task's prompt, and with it whether the agent may have read the task (a refusal of that
@@ -2548,39 +2702,36 @@ export const LegionErrorResponse = z.object({
  * send started, each absent until it happens. `phase` is the issue phase the task was queued for, which is what
  * says whether it is still the work to do; a task of no phase — an operator's own, an
  * architect's — carries none. */
-const legionDeliveryView = z.object({
-  id: nonEmptyString,
-  task: nonEmptyString,
-  phase: z.enum(LEGION_WORKFLOW_PHASES).optional(),
-  queuedAt: timestamp,
-  deliveredAt: timestamp.optional(),
-  confirmedAt: timestamp.optional(),
-  interrupted: z.literal(true).optional(),
-  /** How many sends of this task came back without reaching a turn, when the last of them failed
-   * and the error it failed with. The three are a diagnosis record, not a budget: the budget is
-   * `budgets.promptFailures` and `budgets.promptRetires`, which only a charged failure spends,
-   * while these count every send that failed that way, charged or not — a send lost to the
-   * transport costs nothing and is retried for ever, which is the stall they exist to name. A
-   * prompt the agent acknowledged and then refused is charged and read in the budget instead. A
-   * send that reaches a turn clears all three, so a task no send has failed for carries none. */
-  sendFailures: z.number().int().nonnegative().optional(),
-  lastSendFailureAt: timestamp.optional(),
-  lastSendError: nonEmptyString.optional(),
-});
+const legionDeliveryView = /* @__PURE__ */ lazySchema("legionDeliveryView", () =>
+  z.object({
+    id: nonEmptyString,
+    task: nonEmptyString,
+    phase: z.enum(LEGION_WORKFLOW_PHASES).optional(),
+    queuedAt: timestamp,
+    deliveredAt: timestamp.optional(),
+    confirmedAt: timestamp.optional(),
+    interrupted: z.literal(true).optional(),
+    /** How many sends of this task came back without reaching a turn, when the last of them failed
+     * and the error it failed with. The three are a diagnosis record, not a budget: the budget is
+     * `budgets.promptFailures` and `budgets.promptRetires`, which only a charged failure spends,
+     * while these count every send that failed that way, charged or not — a send lost to the
+     * transport costs nothing and is retried for ever, which is the stall they exist to name. A
+     * prompt the agent acknowledged and then refused is charged and read in the budget instead. A
+     * send that reaches a turn clears all three, so a task no send has failed for carries none. */
+    sendFailures: z.number().int().nonnegative().optional(),
+    lastSendFailureAt: timestamp.optional(),
+    lastSendError: nonEmptyString.optional(),
+  })
+);
 
 /** Who a suspension is held for (`supervise.SuspendedBy`). `unknown` is a suspension recorded
  * before migration 0038; `released` is one whose idle issue pod the daemon released, which keeps
  * the claim's phase and its pending task until the next wake for its role; an `operator` and a
  * `controller` one hold against the daemon's rules, ranked in that order: the controller's
  * `resume_agent` lifts its own and never the operator's (the agent-actions contract). */
-const legionSuspendedBy = z.enum([
-  "unknown",
-  "operator",
-  "controller",
-  "daemon",
-  "exit",
-  "released",
-]);
+const legionSuspendedBy = /* @__PURE__ */ lazySchema("legionSuspendedBy", () =>
+  z.enum(["unknown", "operator", "controller", "daemon", "exit", "released"])
+);
 
 /** `api.AgentActionResponse`, what four of the controller's actions on an agent (stop, retry,
  * suspend, resume_agent, compact and fresh session of one agent, named by its issue and role)
@@ -2606,13 +2757,17 @@ const legionSuspendedBy = z.enum([
  * hold, so the claim stays `failed` or `retired` until the slot comes; the sentence names the
  * issue, and the issues it waits on where there are any. It is absent on every other answer, and a
  * caller below that entry is served the answer without it. */
-export const LegionAgentActionResponse = z.object({
-  state: z.enum(LEGION_CLAIM_STATES).optional(),
-  suspendedBy: legionSuspendedBy.optional(),
-  suspensionHeld: z.literal(true).optional(),
-  suspensionHeldBy: legionSuspendedBy.optional(),
-  phaseNotRestarted: z.string().optional(),
-});
+export const LegionAgentActionResponse = /* @__PURE__ */ lazySchema(
+  "LegionAgentActionResponse",
+  () =>
+    z.object({
+      state: z.enum(LEGION_CLAIM_STATES).optional(),
+      suspendedBy: legionSuspendedBy.optional(),
+      suspensionHeld: z.literal(true).optional(),
+      suspensionHeldBy: legionSuspendedBy.optional(),
+      phaseNotRestarted: z.string().optional(),
+    })
+);
 
 /** `api.PodUpdateRequest`, the project's controller asking the daemon to replace the pod one issue
  * of its project runs in (`POST /legion/v1/issues/pod-update`, the agent-actions contract): its grant and the
@@ -2641,10 +2796,12 @@ export const LegionAgentActionResponse = z.object({
  * read of every visible jj commit and every Git ref outside jj's own on its disk finds nothing
  * that origin lacks, and otherwise keeps the pod (daemon API entry
  * pod-held-by-pause-after-resume). */
-export const LegionPodUpdateRequest = z.strictObject({
-  grantId: nonEmptyString,
-  issue: nonEmptyString,
-});
+export const LegionPodUpdateRequest = /* @__PURE__ */ lazySchema("LegionPodUpdateRequest", () =>
+  z.strictObject({
+    grantId: nonEmptyString,
+    issue: nonEmptyString,
+  })
+);
 
 /** `api.PodUpdateResponse`, what the controller's pod update answers: the `round` over the issue's
  * pod (`pod:<pod uid>`), the `reasons` it records, which its ask to each role states, and whether
@@ -2652,11 +2809,13 @@ export const LegionPodUpdateRequest = z.strictObject({
  * request's, which the request leaves as it stands. The `legion` tool's `replace_pod` hands the
  * answer to its agent whole, which is no read, so the reader takes every field as optional
  * (`LEGION_ANSWER_READS`), though the daemon always writes all three. */
-export const LegionPodUpdateResponse = z.object({
-  round: nonEmptyString.optional(),
-  reasons: z.string().optional(),
-  opened: z.boolean().optional(),
-});
+export const LegionPodUpdateResponse = /* @__PURE__ */ lazySchema("LegionPodUpdateResponse", () =>
+  z.object({
+    round: nonEmptyString.optional(),
+    reasons: z.string().optional(),
+    opened: z.boolean().optional(),
+  })
+);
 
 /** `api.OperatorClaim`, the body of the operator routes that act on one claim (`POST
  * /legion/v1/operator/claims`, `…/{token}/deliver|suspend|resume|stop|retry|forget-session|close`):
@@ -2666,92 +2825,96 @@ export const LegionPodUpdateResponse = z.object({
  * answer and the plugin's client parses it nowhere, so a field the daemon always writes stays
  * required here and the read-set census never reaches it.
  */
-export const LegionOperatorClaimResponse = z.object({
-  token: nonEmptyString,
-  tree: nonEmptyString,
-  issue: nonEmptyString,
-  role: stepRole,
-  generation: z.number().int().nonnegative(),
-  state: z.enum(LEGION_CLAIM_STATES),
-  session: z.string(),
-  sessionFile: z.string(),
-  forgottenSession: nonEmptyString.optional(),
-  forgottenSessionFile: nonEmptyString.optional(),
-  /** What the request did to the claim that the claim itself does not record, on a `retry` that
-   * asked for a fresh session (`{"freshSession":true}`) and nowhere else: the claim is back in a
-   * new session owing no task and the workflow refused the restart that would have handed it
-   * one, or the request stopped the claim and a step that would have brought it back — the
-   * forget of its session, or its start — was refused, and the sentence names the state that
-   * left the claim in. Either rides a successful answer, because the request changed the claim;
-   * absent when the claim came back and nothing else is to be said. */
-  phaseNotRestarted: nonEmptyString.optional(),
-  locator: legionLocator.optional(),
-  budgets: z.object({
-    launchFailures: z.number().int().nonnegative(),
-    deaths: z.number().int().nonnegative(),
-    promptFailures: z.number().int().nonnegative(),
-    promptRetires: z.number().int().nonnegative(),
-  }),
-  uncertainStreak: z.number().int().nonnegative(),
-  pending: legionDeliveryView.optional(),
-  suspendedBy: legionSuspendedBy.optional(),
-  /** A suspension the claim's machine holds for the agent's turn to end; absent when none is. */
-  suspensionHeld: z.literal(true).optional(),
-  /** Who asked for that held suspension; absent when none is held. The store writes none of
-   * these three, so the state route would serve a constant for each and this route, which reads
-   * the live machine, is the one that carries them. */
-  suspensionHeldBy: legionSuspendedBy.optional(),
-  /** The claim is working because its session is being compacted rather than because a turn is;
-   * absent otherwise. */
-  compacting: z.literal(true).optional(),
-  /** The runtime's last report of the process this claim still records found it gone; absent for
-   * a claim whose last report found it running and for one that records no process. */
-  processGone: z.literal(true).optional(),
-  /** 0 = no contract recorded. */
-  pluginContract: z.number().int().nonnegative(),
-  /** The update round the claim is in, absent while none is open: `pod:<pod uid>`, the drift
-   * round every claim of that pod shares, or `plugin:<daemon contract>`, this claim's own. Once
-   * the worker has answered `ready_for_update`, the daemon holds the claim's next task until the
-   * round ends and the process is replaced (contract 46). */
-  updateRound: nonEmptyString.optional(),
-  /** The commit the worker reported as its issue branch's head at origin when it answered the
-   * round; absent until it answers, and for a worker that reported none. It is the worker's
-   * word, which nothing verifies. */
-  updateHead: nonEmptyString.optional(),
-  /** When the claim's agent last began a turn and last ended one, each absent until that happens
-   * and both absent for a claim whose last turn ran before the daemon recorded them. */
-  lastTurnStart: timestamp.optional(),
-  lastTurnEnd: timestamp.optional(),
-  /** Why the claim's process was last found gone, why its last start did not produce a running
-   * agent, and when its agent last said it could be prompted; each absent until it happens. The
-   * two causes answer separate questions and never overwrite each other. `lastDeathAt` and
-   * `lastStartFailureAt` (contract 256) are when the daemon recorded the cause beside each, absent
-   * when that cause is and beside a cause a daemon before 256 recorded, except after a rollback
-   * (the daemon's migration 20261124073512's header). `lastDeathAt` dates the
-   * death: one before `lastReady` is a death the running agent survived. The daemon drops the
-   * start failure, with its time, when the agent says it is ready.
-   * `legion claims list --json` serves them. */
-  lastDeathCause: nonEmptyString.optional(),
-  lastDeathAt: timestamp.optional(),
-  lastStartFailure: nonEmptyString.optional(),
-  lastStartFailureAt: timestamp.optional(),
-  lastReady: timestamp.optional(),
-  /** What the daemon last saw this claim's agent do; absent for a claim whose agent has neither
-   * begun a turn nor made a call the daemon saw. These routes are the only surface a
-   * controller's record reaches: the state puts the controller's claim on no issue, so no claim
-   * view of it carries one. */
-  step: legionStepView.optional(),
-  /** Why the claim failed, and absent for a claim the daemon holds no cause and sentence for: one
-   * that never failed, and one that has been given another run since, which is what clears the
-   * record. It stands on a claim an operator retired after it failed, which is what lets the seat
-   * reading the listing say why that worker is gone. */
-  failure: legionClaimFailureView.optional(),
-  /** The sentence the claim's latest launch try was refused with because the shared public leak
-   * check could not be installed in the role's pod; absent once a try starts its process or fails
-   * for another reason. These routes are the only surface the controller's claim reaches, so the
-   * controller's cause is read here alone. */
-  leakCheckCause: nonEmptyString.optional(),
-});
+export const LegionOperatorClaimResponse = /* @__PURE__ */ lazySchema(
+  "LegionOperatorClaimResponse",
+  () =>
+    z.object({
+      token: nonEmptyString,
+      tree: nonEmptyString,
+      issue: nonEmptyString,
+      role: stepRole,
+      generation: z.number().int().nonnegative(),
+      state: z.enum(LEGION_CLAIM_STATES),
+      session: z.string(),
+      sessionFile: z.string(),
+      forgottenSession: nonEmptyString.optional(),
+      forgottenSessionFile: nonEmptyString.optional(),
+      /** What the request did to the claim that the claim itself does not record, on a `retry` that
+       * asked for a fresh session (`{"freshSession":true}`) and nowhere else: the claim is back in a
+       * new session owing no task and the workflow refused the restart that would have handed it
+       * one, or the request stopped the claim and a step that would have brought it back — the
+       * forget of its session, or its start — was refused, and the sentence names the state that
+       * left the claim in. Either rides a successful answer, because the request changed the claim;
+       * absent when the claim came back and nothing else is to be said. */
+      phaseNotRestarted: nonEmptyString.optional(),
+      locator: legionLocator.optional(),
+      budgets: z.object({
+        launchFailures: z.number().int().nonnegative(),
+        deaths: z.number().int().nonnegative(),
+        promptFailures: z.number().int().nonnegative(),
+        promptRetires: z.number().int().nonnegative(),
+      }),
+      uncertainStreak: z.number().int().nonnegative(),
+      pending: legionDeliveryView.optional(),
+      suspendedBy: legionSuspendedBy.optional(),
+      /** A suspension the claim's machine holds for the agent's turn to end; absent when none is. */
+      suspensionHeld: z.literal(true).optional(),
+      /** Who asked for that held suspension; absent when none is held. The store writes none of
+       * these three, so the state route would serve a constant for each and this route, which reads
+       * the live machine, is the one that carries them. */
+      suspensionHeldBy: legionSuspendedBy.optional(),
+      /** The claim is working because its session is being compacted rather than because a turn is;
+       * absent otherwise. */
+      compacting: z.literal(true).optional(),
+      /** The runtime's last report of the process this claim still records found it gone; absent for
+       * a claim whose last report found it running and for one that records no process. */
+      processGone: z.literal(true).optional(),
+      /** 0 = no contract recorded. */
+      pluginContract: z.number().int().nonnegative(),
+      /** The update round the claim is in, absent while none is open: `pod:<pod uid>`, the drift
+       * round every claim of that pod shares, or `plugin:<daemon contract>`, this claim's own. Once
+       * the worker has answered `ready_for_update`, the daemon holds the claim's next task until the
+       * round ends and the process is replaced (contract 46). */
+      updateRound: nonEmptyString.optional(),
+      /** The commit the worker reported as its issue branch's head at origin when it answered the
+       * round; absent until it answers, and for a worker that reported none. It is the worker's
+       * word, which nothing verifies. */
+      updateHead: nonEmptyString.optional(),
+      /** When the claim's agent last began a turn and last ended one, each absent until that happens
+       * and both absent for a claim whose last turn ran before the daemon recorded them. */
+      lastTurnStart: timestamp.optional(),
+      lastTurnEnd: timestamp.optional(),
+      /** Why the claim's process was last found gone, why its last start did not produce a running
+       * agent, and when its agent last said it could be prompted; each absent until it happens. The
+       * two causes answer separate questions and never overwrite each other. `lastDeathAt` and
+       * `lastStartFailureAt` (contract 256) are when the daemon recorded the cause beside each, absent
+       * when that cause is and beside a cause a daemon before 256 recorded, except after a rollback
+       * (the daemon's migration 20261124073512's header). `lastDeathAt` dates the
+       * death: one before `lastReady` is a death the running agent survived. The daemon drops the
+       * start failure, with its time, when the agent says it is ready.
+       * `legion claims list --json` serves them. */
+      lastDeathCause: nonEmptyString.optional(),
+      lastDeathAt: timestamp.optional(),
+      lastStartFailure: nonEmptyString.optional(),
+      lastStartFailureAt: timestamp.optional(),
+      lastReady: timestamp.optional(),
+      /** What the daemon last saw this claim's agent do; absent for a claim whose agent has neither
+       * begun a turn nor made a call the daemon saw. These routes are the only surface a
+       * controller's record reaches: the state puts the controller's claim on no issue, so no claim
+       * view of it carries one. */
+      step: legionStepView.optional(),
+      /** Why the claim failed, and absent for a claim the daemon holds no cause and sentence for: one
+       * that never failed, and one that has been given another run since, which is what clears the
+       * record. It stands on a claim an operator retired after it failed, which is what lets the seat
+       * reading the listing say why that worker is gone. */
+      failure: legionClaimFailureView.optional(),
+      /** The sentence the claim's latest launch try was refused with because the shared public leak
+       * check could not be installed in the role's pod; absent once a try starts its process or fails
+       * for another reason. These routes are the only surface the controller's claim reaches, so the
+       * controller's cause is read here alone. */
+      leakCheckCause: nonEmptyString.optional(),
+    })
+);
 
 export type LegionOperatorClaim = z.output<typeof LegionOperatorClaimResponse>;
 
@@ -2764,47 +2927,64 @@ export type LegionOperatorClaim = z.output<typeof LegionOperatorClaimResponse>;
  * back there, an issue both limits held back being under `waiting_on_max_open_rounds` alone.
  * Every list is in issue-key order and is an array, empty rather than absent. `swept` is false
  * for a daemon whose first sweep has not run, where the rest states nothing. */
-const legionPodUpdateRounds = z.object({
-  swept: z.boolean(),
-  max_open_rounds: z.number().int().nullable(),
-  rounds_per_minute: z.number().int().nullable(),
-  in_round: z.array(nonEmptyString),
-  waiting_on_max_open_rounds: z.array(nonEmptyString),
-  waiting_on_rounds_per_minute: z.array(nonEmptyString),
-});
+const legionPodUpdateRounds = /* @__PURE__ */ lazySchema("legionPodUpdateRounds", () =>
+  z.object({
+    swept: z.boolean(),
+    max_open_rounds: z.number().int().nullable(),
+    rounds_per_minute: z.number().int().nullable(),
+    in_round: z.array(nonEmptyString),
+    waiting_on_max_open_rounds: z.array(nonEmptyString),
+    waiting_on_rounds_per_minute: z.array(nonEmptyString),
+  })
+);
 
 /** `api.OperatorClaims`, the body of `GET /legion/v1/operator/claims`, in token order, with what
  * the daemon's last pod-update sweep decided beside the claims. The Go CLI reads this answer and
  * the plugin's client parses it nowhere, so its fields stay required. */
-export const LegionOperatorClaimsResponse = z.object({
-  claims: z.array(LegionOperatorClaimResponse),
-  pod_update_rounds: legionPodUpdateRounds,
-});
+export const LegionOperatorClaimsResponse = /* @__PURE__ */ lazySchema(
+  "LegionOperatorClaimsResponse",
+  () =>
+    z.object({
+      claims: z.array(LegionOperatorClaimResponse),
+      pod_update_rounds: legionPodUpdateRounds,
+    })
+);
 
-export const LegionGrantResponse = z.object({
-  grantId: nonEmptyString,
-  expiresAt: timestamp.optional(),
-});
+export const LegionGrantResponse = /* @__PURE__ */ lazySchema("LegionGrantResponse", () =>
+  z.object({
+    grantId: nonEmptyString,
+    expiresAt: timestamp.optional(),
+  })
+);
 export type LegionGrant = z.output<typeof LegionGrantResponse>;
 
 /** Every completed fact route returns an intentional empty JSON object. The shape names no field,
  * so it accepts any JSON object and refuses a body that is not one (an array, a string); a field
  * the daemon adds to a fact route is caught by the golden drift test in `legion-api.test.ts`,
  * where each fact-route golden is `{}`, not at runtime. */
-export const LegionEmptyResponse = z.object({});
+export const LegionEmptyResponse = /* @__PURE__ */ lazySchema("LegionEmptyResponse", () =>
+  z.object({})
+);
 /** `api.HandoffCompleteResponse`: an empty object. The merger merges and the daemon merges
  * nothing, so no completion has anything to answer with. */
-export const LegionHandoffCompleteResponse = z.object({});
+export const LegionHandoffCompleteResponse = /* @__PURE__ */ lazySchema(
+  "LegionHandoffCompleteResponse",
+  () => z.object({})
+);
 /** `api.WaveReleaseResponse`. A release is accepted whatever the children's links say, so
  * `released` is every issue the request named, each once, in the order the request first named it,
  * and the architect is never asked to send the request again; `started` and `held` then say what
  * the release did with each of them. A child neither started nor held — one the daemon does not
  * record, or one still admitted that waits on nothing — is in neither list. */
-export const LegionWaveReleaseResponse = z.object({
-  released: z.array(nonEmptyString).optional(),
-  started: z.array(issueKey).optional(),
-  held: z.array(legionBlockedIssue).optional(),
-});
+export const LegionWaveReleaseResponse = /* @__PURE__ */ lazySchema(
+  "LegionWaveReleaseResponse",
+  () =>
+    z.object({
+      released: z.array(nonEmptyString).optional(),
+      started: z.array(issueKey).optional(),
+      held: z.array(legionBlockedIssue).optional(),
+    })
+);
 
 /** `api.PauseView` as the pause and resume answers carry it (contract 178): the pause a pause
  * began, or the pause a resume ended, with `endedAt` and `endedBy`, when and by whom. The
@@ -2815,14 +2995,16 @@ export const LegionWaveReleaseResponse = z.object({
  * are named in the read set at these paths as at the state's, since the census matches a read by
  * the field's name under its parent (`by.kind`, `by.session`, `endedBy.kind`,
  * `endedBy.session`), so the session stays required here too. */
-const legionAnsweredPause = z.object({
-  id: z.number().int().positive().optional(),
-  since: timestamp.optional(),
-  by: legionPauseActor.optional(),
-  reason: nonEmptyString.optional(),
-  endedAt: timestamp.optional(),
-  endedBy: legionPauseActor.optional(),
-});
+const legionAnsweredPause = /* @__PURE__ */ lazySchema("legionAnsweredPause", () =>
+  z.object({
+    id: z.number().int().positive().optional(),
+    since: timestamp.optional(),
+    by: legionPauseActor.optional(),
+    reason: nonEmptyString.optional(),
+    endedAt: timestamp.optional(),
+    endedBy: legionPauseActor.optional(),
+  })
+);
 
 /** `api.PlanRegisterResponse`, the plan register_plan took (contract 219): the version given and
  * each of its tasks, its id and the steps its block names as the plan writes them (`role` or
@@ -2842,47 +3024,59 @@ const legionAnsweredPause = z.object({
  * naming the group and no reasons. The reader takes every field as optional, since no plugin code
  * reads one: the `legion` tool hands the answer to its agent whole, so a field this schema leaves
  * out never reaches the agent. */
-export const LegionPlanRegisterResponse = z.object({
-  plan: z
-    .object({
-      version: z.number().int().positive().optional(),
-      tasks: z
-        .array(
-          z.object({
-            id: nonEmptyString.optional(),
-            steps: z.array(nonEmptyString).optional(),
-            running: z
-              .array(
-                z.object({
-                  kind: nonEmptyString.optional(),
-                  place: z.number().int().nonnegative().optional(),
-                  role: nonEmptyString.optional(),
-                })
-              )
-              .optional(),
-          })
-        )
+export const LegionPlanRegisterResponse = /* @__PURE__ */ lazySchema(
+  "LegionPlanRegisterResponse",
+  () =>
+    z.object({
+      plan: z
+        .object({
+          version: z.number().int().positive().optional(),
+          tasks: z
+            .array(
+              z.object({
+                id: nonEmptyString.optional(),
+                steps: z.array(nonEmptyString).optional(),
+                running: z
+                  .array(
+                    z.object({
+                      kind: nonEmptyString.optional(),
+                      place: z.number().int().nonnegative().optional(),
+                      role: nonEmptyString.optional(),
+                    })
+                  )
+                  .optional(),
+              })
+            )
+            .optional(),
+        })
         .optional(),
     })
-    .optional(),
-});
+);
 /** `api.ProjectPauseResponse`, the answer to a pause of the project, the controller's `POST
  * /legion/v1/project/pause` and the operator's `POST /legion/v1/operator/project/pause` alike:
  * the pause it began. The reader takes it as optional, since no plugin code reads it
  * (`legionAnsweredPause`). */
-export const LegionProjectPauseResponse = z.object({
-  pause: legionAnsweredPause.optional(),
-});
+export const LegionProjectPauseResponse = /* @__PURE__ */ lazySchema(
+  "LegionProjectPauseResponse",
+  () =>
+    z.object({
+      pause: legionAnsweredPause.optional(),
+    })
+);
 
 /** `api.ProjectResumeResponse`, the answer to a resume of the project, the controller's `POST
  * /legion/v1/project/resume` and the operator's `POST /legion/v1/operator/project/resume` alike:
  * the pause it ended, and `released`, how many held rows it let out to run. The daemon's log
  * names those rows one by one. The reader takes both as optional, since no plugin code reads
  * them (`legionAnsweredPause`). */
-export const LegionProjectResumeResponse = z.object({
-  pause: legionAnsweredPause.optional(),
-  released: z.number().int().nonnegative().optional(),
-});
+export const LegionProjectResumeResponse = /* @__PURE__ */ lazySchema(
+  "LegionProjectResumeResponse",
+  () =>
+    z.object({
+      pause: legionAnsweredPause.optional(),
+      released: z.number().int().nonnegative().optional(),
+    })
+);
 
 /** `api.P0BoundView`, the answer to the controller's set or clear of the P0 bound (the P0 start's contract entry),
  * `POST /legion/v1/project/p0-bound` and its `/clear`, and to the operator's two routes alike: the
@@ -2899,13 +3093,17 @@ export const LegionP0BoundResponse = legionP0Bound;
  * its sentence and is the plain refusal (`LegionErrorResponse`). The daemon client reads a
  * refusal's code and sentence alone (`LegionErrorResponse`), and the sentence says which pause it
  * is, so this schema is what holds the rest of the body to the daemon's goldens. */
-export const LegionPauseFailureResponse = z.object({
-  code: nonEmptyString,
-  error: nonEmptyString,
-  setting: nonEmptyString.optional(),
-  pause: legionPause.optional(),
-  lastPause: legionEndedPause.optional(),
-});
+export const LegionPauseFailureResponse = /* @__PURE__ */ lazySchema(
+  "LegionPauseFailureResponse",
+  () =>
+    z.object({
+      code: nonEmptyString,
+      error: nonEmptyString,
+      setting: nonEmptyString.optional(),
+      pause: legionPause.optional(),
+      lastPause: legionEndedPause.optional(),
+    })
+);
 
 /** `api.ReplayedGiveUpView`'s `outcome` — how one give-up's replay ended: its fact `applied`, its
  * fact was applied already (`already applied`), the message holds `no fact`, each of which closes
@@ -2921,20 +3119,24 @@ const LEGION_INTAKE_REPLAY_OUTCOMES = ["applied", "already applied", "no fact", 
  * takes. The controller's `replay_give_up` hands the daemon's answer to its agent whole
  * (`pi-legion/src/tools.ts`), and a value handed on whole is no read, so every field is optional
  * (LEGION_ANSWER_READS); `outcome` is still read with its enumeration. */
-export const LegionIntakeReplayResponse = z.object({
-  replayed: z
-    .array(
-      z.object({
-        id: z.number().int().positive().optional(),
-        consumer: nonEmptyString.optional(),
-        streamSeq: z.number().int().positive().optional(),
-        outcome: z.enum(LEGION_INTAKE_REPLAY_OUTCOMES).optional(),
-        error: nonEmptyString.optional(),
-      })
-    )
-    .optional(),
-  remaining: z.number().int().nonnegative().optional(),
-});
+export const LegionIntakeReplayResponse = /* @__PURE__ */ lazySchema(
+  "LegionIntakeReplayResponse",
+  () =>
+    z.object({
+      replayed: z
+        .array(
+          z.object({
+            id: z.number().int().positive().optional(),
+            consumer: nonEmptyString.optional(),
+            streamSeq: z.number().int().positive().optional(),
+            outcome: z.enum(LEGION_INTAKE_REPLAY_OUTCOMES).optional(),
+            error: nonEmptyString.optional(),
+          })
+        )
+        .optional(),
+      remaining: z.number().int().nonnegative().optional(),
+    })
+);
 
 export type LegionIntakeReplay = z.output<typeof LegionIntakeReplayResponse>;
 
@@ -2942,27 +3144,37 @@ export type LegionIntakeReplay = z.output<typeof LegionIntakeReplayResponse>;
  * /legion/v1/intake/discard` and the operator's `POST /legion/v1/operator/intake/discard` alike
  * (contract 228): `discarded`, the id of each record it closed, in stream order. The controller's
  * `discard_give_up` hands it to its agent whole, so the field is optional, as the replay's are. */
-export const LegionIntakeDiscardResponse = z.object({
-  discarded: z.array(z.number().int().positive()).optional(),
-});
+export const LegionIntakeDiscardResponse = /* @__PURE__ */ lazySchema(
+  "LegionIntakeDiscardResponse",
+  () =>
+    z.object({
+      discarded: z.array(z.number().int().positive()).optional(),
+    })
+);
 
 export type LegionIntakeDiscard = z.output<typeof LegionIntakeDiscardResponse>;
 
 /** `api.GrantRequest`, the session form that mints one short-lived credential grant: it serves every
  * redemption for sixty seconds while its claim holds the registration that minted it. */
-export const LegionGrantRequest = z.strictObject({
-  sessionId: nonEmptyString,
-  secret: nonEmptyString,
-  tree: nonEmptyString,
-  issue: nonEmptyString,
-});
+export const LegionGrantRequest = /* @__PURE__ */ lazySchema("LegionGrantRequest", () =>
+  z.strictObject({
+    sessionId: nonEmptyString,
+    secret: nonEmptyString,
+    tree: nonEmptyString,
+    issue: nonEmptyString,
+  })
+);
 
 /** `api.GrantRequest`, the controller-session form: the session registered with the current
  * controller capability and its registration's secret mint one controller grant. */
-export const LegionControllerGrantRequest = z.strictObject({
-  sessionId: nonEmptyString,
-  secret: nonEmptyString,
-});
+export const LegionControllerGrantRequest = /* @__PURE__ */ lazySchema(
+  "LegionControllerGrantRequest",
+  () =>
+    z.strictObject({
+      sessionId: nonEmptyString,
+      secret: nonEmptyString,
+    })
+);
 
 export { LEGION_PLAN_RATING_LEAST, LEGION_PLAN_RATING_MOST, LEGION_PLAN_REASON_MAX };
 
@@ -2990,10 +3202,12 @@ export function legionPlanReasonRules(
     .refine((text) => [...text].length <= LEGION_PLAN_REASON_MAX, { error: refusals.long });
 }
 
-const legionPlanReason = legionPlanReasonRules(z.string(), {
-  blank: "planReason says why",
-  long: `planReason holds at most ${LEGION_PLAN_REASON_MAX} characters`,
-});
+const legionPlanReason = /* @__PURE__ */ lazySchema("legionPlanReason", () =>
+  legionPlanReasonRules(z.string(), {
+    blank: "planReason says why",
+    long: `planReason holds at most ${LEGION_PLAN_REASON_MAX} characters`,
+  })
+);
 
 /** Which field of a plan's rating came alone: `"rating"` for a rating with no reason, `"reason"`
  * for a reason with no rating, and `undefined` for both or neither. The daemon takes the two only
@@ -3071,41 +3285,46 @@ export function legionPlanRatingLoneField(
  * that names no check with `checkOpenedAt` from a session working no retro after its close, or
  * from the retro's agent with no rating once that retro's report is recorded,
  * `CHECK_LOOK_NOT_SERVED`. */
-export const LegionHandoffCompleteRequest = z
-  .strictObject({
-    grantId: nonEmptyString,
-    summary: nonEmptyString,
-    verdict: z.string(),
-    commit: nonEmptyString.optional(),
-    handoffId: nonEmptyString.optional(),
-    handoffVersion: z.number().int().positive().optional(),
-    checkOpenedAt: LegionInstant.optional(),
-    lookId: nonEmptyString.optional(),
-    wakeAt: LegionInstant.optional(),
-    planRating: legionPlanRatingScale(z.number()).optional(),
-    planReason: legionPlanReason.optional(),
-    returnTo: z.number().int().positive().optional(),
-  })
-  .refine(
-    (request) => legionPlanRatingLoneField(request.planRating, request.planReason) === undefined,
-    { message: "planRating and planReason appear together" }
-  )
-  .refine((request) => request.returnTo === undefined || request.verdict === "fail", {
-    message: "returnTo is carried only by a completion with the verdict fail",
-  })
-  .refine(
-    (request) =>
-      request.checkOpenedAt === undefined ||
-      (request.commit === undefined &&
-        request.handoffId === undefined &&
-        request.handoffVersion === undefined),
-    {
-      message: "a report naming checkOpenedAt carries no commit, handoffId or handoffVersion",
-    }
-  )
-  .refine((request) => request.lookId === undefined || request.checkOpenedAt !== undefined, {
-    message: "lookId is carried only by a report naming checkOpenedAt",
-  });
+export const LegionHandoffCompleteRequest = /* @__PURE__ */ lazySchema(
+  "LegionHandoffCompleteRequest",
+  () =>
+    z
+      .strictObject({
+        grantId: nonEmptyString,
+        summary: nonEmptyString,
+        verdict: z.string(),
+        commit: nonEmptyString.optional(),
+        handoffId: nonEmptyString.optional(),
+        handoffVersion: z.number().int().positive().optional(),
+        checkOpenedAt: LegionInstant.optional(),
+        lookId: nonEmptyString.optional(),
+        wakeAt: LegionInstant.optional(),
+        planRating: legionPlanRatingScale(z.number()).optional(),
+        planReason: legionPlanReason.optional(),
+        returnTo: z.number().int().positive().optional(),
+      })
+      .refine(
+        (request) =>
+          legionPlanRatingLoneField(request.planRating, request.planReason) === undefined,
+        { message: "planRating and planReason appear together" }
+      )
+      .refine((request) => request.returnTo === undefined || request.verdict === "fail", {
+        message: "returnTo is carried only by a completion with the verdict fail",
+      })
+      .refine(
+        (request) =>
+          request.checkOpenedAt === undefined ||
+          (request.commit === undefined &&
+            request.handoffId === undefined &&
+            request.handoffVersion === undefined),
+        {
+          message: "a report naming checkOpenedAt carries no commit, handoffId or handoffVersion",
+        }
+      )
+      .refine((request) => request.lookId === undefined || request.checkOpenedAt !== undefined, {
+        message: "lookId is carried only by a report naming checkOpenedAt",
+      })
+);
 
 /** `api.IssueStatusRequest`, the controller's explicit board-status write. `expectedSequence` is
  * the Dispatch `last_seq` of the caller's reading of the issue, the reading the status was decided
@@ -3113,29 +3332,39 @@ export const LegionHandoffCompleteRequest = z
  * nothing, when the issue changed in Dispatch since that reading, and refuses an issue of another
  * Dispatch project before any write (`403 ISSUE_OF_ANOTHER_PROJECT`). A request with no
  * `expectedSequence`, or one below 1, is refused `400 MISSING_FIELD`. */
-export const LegionIssueStatusRequest = z.strictObject({
-  grantId: nonEmptyString,
-  issue: nonEmptyString,
-  status: z.enum(["todo", "backlog", "icebox"]),
-  expectedSequence: z.number().int().positive(),
-});
+export const LegionIssueStatusRequest = /* @__PURE__ */ lazySchema("LegionIssueStatusRequest", () =>
+  z.strictObject({
+    grantId: nonEmptyString,
+    issue: nonEmptyString,
+    status: z.enum(["todo", "backlog", "icebox"]),
+    expectedSequence: z.number().int().positive(),
+  })
+);
 
 /** `api.ProjectPauseRequest`, the controller's pause of the project: its grant, and why the
  * project is paused. It names no project: the daemon pauses its own. The daemon refuses a grant
  * that is not a controller's (`CONTROLLER_REQUIRED`), a blank reason (`PAUSE_REASON_REQUIRED`),
  * a deployment whose configuration cannot hold a pause (`PAUSE_UNAVAILABLE`) and a project that
  * is paused already (`PROJECT_ALREADY_PAUSED`). */
-export const LegionProjectPauseRequest = z.strictObject({
-  grantId: nonEmptyString,
-  reason: nonEmptyString,
-});
+export const LegionProjectPauseRequest = /* @__PURE__ */ lazySchema(
+  "LegionProjectPauseRequest",
+  () =>
+    z.strictObject({
+      grantId: nonEmptyString,
+      reason: nonEmptyString,
+    })
+);
 
 /** `api.ProjectResumeRequest`, the controller's resume of the project: its grant. It ends the
  * project's pause whoever made it, the operator's included, and the daemon refuses it for a
  * project that is not paused (`PROJECT_NOT_PAUSED`). */
-export const LegionProjectResumeRequest = z.strictObject({
-  grantId: nonEmptyString,
-});
+export const LegionProjectResumeRequest = /* @__PURE__ */ lazySchema(
+  "LegionProjectResumeRequest",
+  () =>
+    z.strictObject({
+      grantId: nonEmptyString,
+    })
+);
 
 /** `api.ProjectP0BoundRequest`, the controller's set of the P0 bound (the P0 start's contract entry): its grant,
  * and exactly one of `bound`, a whole number from 1 to 2147483647, and `unbounded: true`, no bound
@@ -3143,31 +3372,45 @@ export const LegionProjectResumeRequest = z.strictObject({
  * The daemon refuses a grant that is not a controller's (`CONTROLLER_REQUIRED`), a set that names
  * neither, both or a bound below 1 or above 2147483647 (`INVALID_P0_BOUND`), a blank reason
  * (`P0_BOUND_REASON_REQUIRED`) and a daemon with no workflow (`P0_BOUND_UNAVAILABLE`). */
-export const LegionProjectP0BoundRequest = z.union([
-  z.strictObject({
-    grantId: nonEmptyString,
-    bound: LegionP0BoundNumber,
-    reason: nonEmptyString,
-  }),
-  z.strictObject({ grantId: nonEmptyString, unbounded: z.literal(true), reason: nonEmptyString }),
-]);
+export const LegionProjectP0BoundRequest = /* @__PURE__ */ lazySchema(
+  "LegionProjectP0BoundRequest",
+  () =>
+    z.union([
+      z.strictObject({
+        grantId: nonEmptyString,
+        bound: LegionP0BoundNumber,
+        reason: nonEmptyString,
+      }),
+      z.strictObject({
+        grantId: nonEmptyString,
+        unbounded: z.literal(true),
+        reason: nonEmptyString,
+      }),
+    ])
+);
 
 /** `api.ProjectP0BoundClearRequest`, the controller's clear of the P0 bound (the P0 start's contract entry), which
  * returns the daemon to legion.yaml's `admission_p0_bound`: its grant and why. */
-export const LegionProjectP0BoundClearRequest = z.strictObject({
-  grantId: nonEmptyString,
-  reason: nonEmptyString,
-});
+export const LegionProjectP0BoundClearRequest = /* @__PURE__ */ lazySchema(
+  "LegionProjectP0BoundClearRequest",
+  () =>
+    z.strictObject({
+      grantId: nonEmptyString,
+      reason: nonEmptyString,
+    })
+);
 
 /** The two forms of `api.IntakeSelection`, the give-ups a replay or a discard takes: `giveUp`, one
  * record by its id, or `consumer` with `throughSeq`, every open record of that consumer at or below
  * that stream sequence. The state's `intakeGiveUps` gives both: each listed record's id, and each
  * consumer's newest sequence. */
-const oneGiveUp = { giveUp: z.number().int().positive() };
-const giveUpsThroughSeq = {
+const oneGiveUp = /* @__PURE__ */ lazySchema("oneGiveUp", () => ({
+  giveUp: z.number().int().positive(),
+}));
+const giveUpsThroughSeq = /* @__PURE__ */ lazySchema("giveUpsThroughSeq", () => ({
   consumer: nonEmptyString,
   throughSeq: z.number().int().positive(),
-};
+}));
 
 /** `api.IntakeReplayRequest`, the controller's replay of give-ups: its grant and one form of the
  * selection. Each form is a strict object, so a body that names both forms, or neither, parses as
@@ -3176,10 +3419,14 @@ const giveUpsThroughSeq = {
  * an id whose record a replay closed (`GIVE_UP_CLOSED`, naming how and when), an id a running
  * replay holds (`GIVE_UP_BEING_REPLAYED`), and every replay where it runs no intake
  * (`NO_INTAKE`). */
-export const LegionIntakeReplayRequest = z.union([
-  z.strictObject({ grantId: nonEmptyString, ...oneGiveUp }),
-  z.strictObject({ grantId: nonEmptyString, ...giveUpsThroughSeq }),
-]);
+export const LegionIntakeReplayRequest = /* @__PURE__ */ lazySchema(
+  "LegionIntakeReplayRequest",
+  () =>
+    z.union([
+      z.strictObject({ grantId: nonEmptyString, ...oneGiveUp }),
+      z.strictObject({ grantId: nonEmptyString, ...giveUpsThroughSeq }),
+    ])
+);
 
 export type LegionIntakeReplayRequestBody = z.output<typeof LegionIntakeReplayRequest>;
 
@@ -3187,30 +3434,46 @@ export type LegionIntakeReplayRequestBody = z.output<typeof LegionIntakeReplayRe
  * records are let go. The daemon refuses what it refuses of a replay, an id whose record is closed
  * in any way included, and a reason that is blank or longer than 2,048 characters
  * (`GIVE_UP_REQUEST_INVALID`). */
-export const LegionIntakeDiscardRequest = z.union([
-  z.strictObject({ grantId: nonEmptyString, ...oneGiveUp, reason: nonEmptyString }),
-  z.strictObject({ grantId: nonEmptyString, ...giveUpsThroughSeq, reason: nonEmptyString }),
-]);
+export const LegionIntakeDiscardRequest = /* @__PURE__ */ lazySchema(
+  "LegionIntakeDiscardRequest",
+  () =>
+    z.union([
+      z.strictObject({ grantId: nonEmptyString, ...oneGiveUp, reason: nonEmptyString }),
+      z.strictObject({ grantId: nonEmptyString, ...giveUpsThroughSeq, reason: nonEmptyString }),
+    ])
+);
 
 export type LegionIntakeDiscardRequestBody = z.output<typeof LegionIntakeDiscardRequest>;
 
 /** `api.OperatorPauseRequest`, the operator's pause of the project (`legion project pause`, under
  * the operator's bearer): why the project is paused. The operator's resume sends no body, so it
  * has no schema here. The CLI sends both; the plugin never does. */
-export const LegionOperatorProjectPauseRequest = z.strictObject({
-  reason: nonEmptyString,
-});
+export const LegionOperatorProjectPauseRequest = /* @__PURE__ */ lazySchema(
+  "LegionOperatorProjectPauseRequest",
+  () =>
+    z.strictObject({
+      reason: nonEmptyString,
+    })
+);
 
 /** `api.OperatorP0BoundRequest` and `api.OperatorP0BoundClearRequest`, the operator's set and
  * clear of the P0 bound (`legion project set-p0-bound` and `clear-p0-bound`, under the operator's
  * bearer, the P0 start's contract entry). The CLI sends both; the plugin never does. */
-export const LegionOperatorProjectP0BoundRequest = z.union([
-  z.strictObject({ bound: LegionP0BoundNumber, reason: nonEmptyString }),
-  z.strictObject({ unbounded: z.literal(true), reason: nonEmptyString }),
-]);
-export const LegionOperatorProjectP0BoundClearRequest = z.strictObject({
-  reason: nonEmptyString,
-});
+export const LegionOperatorProjectP0BoundRequest = /* @__PURE__ */ lazySchema(
+  "LegionOperatorProjectP0BoundRequest",
+  () =>
+    z.union([
+      z.strictObject({ bound: LegionP0BoundNumber, reason: nonEmptyString }),
+      z.strictObject({ unbounded: z.literal(true), reason: nonEmptyString }),
+    ])
+);
+export const LegionOperatorProjectP0BoundClearRequest = /* @__PURE__ */ lazySchema(
+  "LegionOperatorProjectP0BoundClearRequest",
+  () =>
+    z.strictObject({
+      reason: nonEmptyString,
+    })
+);
 
 /** `api.GateRegisterRequest`, the tree root's architect's current Dispatch document approval
  * target, for one step of the tree's design gate (`record.TreeSteps`); the daemon refuses it from
@@ -3240,10 +3503,12 @@ export const LegionGateRegisterRequest = z.strictObject({
 });
 
 /** `api.WaveReleaseRequest`, the architect's selected child issues. */
-export const LegionWaveReleaseRequest = z.strictObject({
-  grantId: nonEmptyString,
-  issues: z.array(nonEmptyString),
-});
+export const LegionWaveReleaseRequest = /* @__PURE__ */ lazySchema("LegionWaveReleaseRequest", () =>
+  z.strictObject({
+    grantId: nonEmptyString,
+    issues: z.array(nonEmptyString),
+  })
+);
 
 /** `api.PhaseBackwardRequest`, a request to return an issue to an earlier phase: a phase worker's
  * on its own issue, or an architect's on an issue it owns, from `accepting`. An architect may own
@@ -3252,19 +3517,23 @@ export const LegionWaveReleaseRequest = z.strictObject({
  * grant's (`ISSUE_NOT_GRANTS`). Since entry 20261125161152 (gate-basis), the daemon refuses it on an issue in
  * `awaiting_children` (`WAITING_ON_CHILDREN`, naming its open Dispatch children and the start it
  * holds), which stands in no phase a move back acts on (dispatch://INFRA-3320, R11). */
-export const LegionPhaseBackwardRequest = z.strictObject({
-  grantId: nonEmptyString,
-  to: z.enum(LEGION_PHASE_BACKWARD_TARGETS),
-  reason: nonEmptyString,
-  issue: nonEmptyString.optional(),
-  /** The task of the issue's plan the move is of (entry 20261130093045, owner-acts-task): an
-   * architect's move that names none is of the one task at `accepting`, and the daemon answers
-   * `409 TASK_REQUIRED` where two or more stand there and `409 TASK_NOT_AT_PHASE` for a named
-   * task that does not; a phase worker's move is of the task of its own step, and a task it names
-   * must be that one (`400 TASK_NOT_GRANTS`). On an issue with no plan rows, which holds no task,
-   * either move that names a task is refused `409 TASK_NOT_AT_PHASE`. */
-  task: nonEmptyString.optional(),
-});
+export const LegionPhaseBackwardRequest = /* @__PURE__ */ lazySchema(
+  "LegionPhaseBackwardRequest",
+  () =>
+    z.strictObject({
+      grantId: nonEmptyString,
+      to: z.enum(LEGION_PHASE_BACKWARD_TARGETS),
+      reason: nonEmptyString,
+      issue: nonEmptyString.optional(),
+      /** The task of the issue's plan the move is of (entry 20261130093045, owner-acts-task): an
+       * architect's move that names none is of the one task at `accepting`, and the daemon answers
+       * `409 TASK_REQUIRED` where two or more stand there and `409 TASK_NOT_AT_PHASE` for a named
+       * task that does not; a phase worker's move is of the task of its own step, and a task it names
+       * must be that one (`400 TASK_NOT_GRANTS`). On an issue with no plan rows, which holds no task,
+       * either move that names a task is refused `409 TASK_NOT_AT_PHASE`. */
+      task: nonEmptyString.optional(),
+    })
+);
 
 /** `api.PhaseRetryRequest`, the retry-or-escalate decision of the architect that owns a held issue.
  * `reason` says why the decision was made, and both decisions carry it: a retry writes it into
@@ -3275,20 +3544,24 @@ export const LegionPhaseBackwardRequest = z.strictObject({
  * task of the issue's plan the decision is of (entry 20261130093045, owner-acts-task): a request
  * that names none is of the one held task, and the daemon answers `409 TASK_REQUIRED` where two
  * or more are held and `409 TASK_NOT_AT_PHASE` for a named task that is not held. */
-export const LegionPhaseRetryRequest = z.strictObject({
-  grantId: nonEmptyString,
-  issue: nonEmptyString,
-  decision: z.enum(["retry", "escalate"]),
-  reason: nonEmptyString.optional(),
-  task: nonEmptyString.optional(),
-});
+export const LegionPhaseRetryRequest = /* @__PURE__ */ lazySchema("LegionPhaseRetryRequest", () =>
+  z.strictObject({
+    grantId: nonEmptyString,
+    issue: nonEmptyString,
+    decision: z.enum(["retry", "escalate"]),
+    reason: nonEmptyString.optional(),
+    task: nonEmptyString.optional(),
+  })
+);
 
 /** `api.EscalateRequest`, the architect's report to the controller. */
-export const LegionEscalateRequest = z.strictObject({
-  grantId: nonEmptyString,
-  issue: nonEmptyString,
-  reason: nonEmptyString,
-});
+export const LegionEscalateRequest = /* @__PURE__ */ lazySchema("LegionEscalateRequest", () =>
+  z.strictObject({
+    grantId: nonEmptyString,
+    issue: nonEmptyString,
+    reason: nonEmptyString,
+  })
+);
 
 /** `api.SignOffRequest`, the owning architect's acceptance of an issue in `accepting`, which moves
  * its task to its next step, or to `retro` where the acceptance is the task's last step; the
@@ -3317,11 +3590,13 @@ export const LegionEscalateRequest = z.strictObject({
  * where that write is refused or not made: `409 SIGNOFF_CHILD_OPEN`, `409 ISSUE_CHANGED`,
  * `500 RECORD_UNAVAILABLE`, or a `502` that carries `DISPATCH_FAILED` or Dispatch's own code. The
  * architect does what the refusal's own message says. */
-export const LegionSignOffRequest = z.strictObject({
-  grantId: nonEmptyString,
-  issue: nonEmptyString,
-  task: nonEmptyString.optional(),
-});
+export const LegionSignOffRequest = /* @__PURE__ */ lazySchema("LegionSignOffRequest", () =>
+  z.strictObject({
+    grantId: nonEmptyString,
+    issue: nonEmptyString,
+    task: nonEmptyString.optional(),
+  })
+);
 
 /** `api.RootCloseRequest`, a root architect's close of its tree before the tree's first phase starts,
  * with the reason the daemon posts on the issue. It is refused with the sign-off's three codes, in
@@ -3331,19 +3606,23 @@ export const LegionSignOffRequest = z.strictObject({
  * (`409 SIGNOFF_CHILD_OPEN`, `409 ISSUE_CHANGED`, `500 RECORD_UNAVAILABLE`, or a `502` that
  * carries `DISPATCH_FAILED` or Dispatch's own code). The architect does what the refusal's own
  * message says. */
-export const LegionRootCloseRequest = z.strictObject({
-  grantId: nonEmptyString,
-  issue: nonEmptyString,
-  reason: nonEmptyString,
-});
+export const LegionRootCloseRequest = /* @__PURE__ */ lazySchema("LegionRootCloseRequest", () =>
+  z.strictObject({
+    grantId: nonEmptyString,
+    issue: nonEmptyString,
+    reason: nonEmptyString,
+  })
+);
 
 /** `api.ChildRequest`, an architect's rerun_child of one issue it owns: any child of its tree for
  * the tree root's architect, and only an issue under its own issue for a child's own architect
  * (`ISSUE_NOT_OWNED` otherwise). */
-export const LegionChildRequest = z.strictObject({
-  grantId: nonEmptyString,
-  issue: nonEmptyString,
-});
+export const LegionChildRequest = /* @__PURE__ */ lazySchema("LegionChildRequest", () =>
+  z.strictObject({
+    grantId: nonEmptyString,
+    issue: nonEmptyString,
+  })
+);
 
 /** `api.PlanRegisterRequest`, register_plan (contract 219): the owner of an issue, an architect of
  * the issue's tree, gives Legion the plan in version `version` of the document
@@ -3373,11 +3652,13 @@ export const LegionPlanRegisterRequest = z.strictObject({
  * children (`WAITING_ON_CHILDREN`, naming them and what the architect can do about each). A stop
  * on an issue that meets both is answered `PLAN_NOT_TAKEN`, since the daemon reads the issue's
  * group before anything of its plan. Each refusal writes nothing. */
-export const LegionTaskStopRequest = z.strictObject({
-  grantId: nonEmptyString,
-  issue: nonEmptyString,
-  task: nonEmptyString,
-});
+export const LegionTaskStopRequest = /* @__PURE__ */ lazySchema("LegionTaskStopRequest", () =>
+  z.strictObject({
+    grantId: nonEmptyString,
+    issue: nonEmptyString,
+    task: nonEmptyString,
+  })
+);
 
 /** `api.DefectReportRequest`, report_defect (the defect-calls entry): a defect of the change of
  * `issue`, found once its task's last step passed, `defect` being what is wrong with its evidence,
@@ -3393,24 +3674,32 @@ export const LegionTaskStopRequest = z.strictObject({
  * that lingers (`DEFECT_ISSUE_CLOSED`, `TREE_LINGERING`), on an issue that holds twenty open
  * reported defects, where the report is none of them (`DEFECT_LIMIT_REACHED`), and for a key that
  * is no issue key or an issue it has not recorded (`INVALID_ISSUE`, `ISSUE_NOT_FOUND`). */
-export const LegionDefectReportRequest = z.strictObject({
-  grantId: nonEmptyString,
-  issue: nonEmptyString,
-  defect: nonEmptyString,
-  head: nonEmptyString,
-  check: nonEmptyString.optional(),
-});
+export const LegionDefectReportRequest = /* @__PURE__ */ lazySchema(
+  "LegionDefectReportRequest",
+  () =>
+    z.strictObject({
+      grantId: nonEmptyString,
+      issue: nonEmptyString,
+      defect: nonEmptyString,
+      head: nonEmptyString,
+      check: nonEmptyString.optional(),
+    })
+);
 
 /** `api.DefectReportResponse`: the defect's id as a decimal string, whether the daemon `recorded`
  * it, found it the `same` as one it holds, or `joined` it to one, and `nextChange`, the generation
  * of the change that will carry it. The `legion` tool's report_defect hands the answer to its
  * agent whole, which is no read, so every field is optional (`LEGION_ANSWER_READS`) and `state` is
  * a string, not an enum: a word a later daemon adds is read rather than refused. */
-export const LegionDefectReportResponse = z.object({
-  defect: nonEmptyString.optional(),
-  state: nonEmptyString.optional(),
-  nextChange: z.number().int().positive().optional(),
-});
+export const LegionDefectReportResponse = /* @__PURE__ */ lazySchema(
+  "LegionDefectReportResponse",
+  () =>
+    z.object({
+      defect: nonEmptyString.optional(),
+      state: nonEmptyString.optional(),
+      nextChange: z.number().int().positive().optional(),
+    })
+);
 
 /** `api.DefectWithdrawRequest`, withdraw_defect (the defect-calls entry): the owning architect
  * takes back the defect `defect`, by the id report_defect answered, of `issue`, saying why. The
@@ -3422,19 +3711,27 @@ export const LegionDefectReportResponse = z.object({
  * recorded (`INVALID_ISSUE`, `ISSUE_NOT_FOUND`). From the defect-request-of-a-person entry on, it
  * also refuses a request for new work a person made (`DEFECT_REQUEST_OF_A_PERSON`): only that
  * person ends it with no pull request, by setting the issue done. */
-export const LegionDefectWithdrawRequest = z.strictObject({
-  grantId: nonEmptyString,
-  issue: nonEmptyString,
-  defect: nonEmptyString,
-  reason: nonEmptyString,
-});
+export const LegionDefectWithdrawRequest = /* @__PURE__ */ lazySchema(
+  "LegionDefectWithdrawRequest",
+  () =>
+    z.strictObject({
+      grantId: nonEmptyString,
+      issue: nonEmptyString,
+      defect: nonEmptyString,
+      reason: nonEmptyString,
+    })
+);
 
 /** `api.DefectWithdrawResponse`: the defect's id and its `state`, `withdrawn`. The tool hands it
  * to its agent whole, so both are optional and `state` is a string, as the report's are. */
-export const LegionDefectWithdrawResponse = z.object({
-  defect: nonEmptyString.optional(),
-  state: nonEmptyString.optional(),
-});
+export const LegionDefectWithdrawResponse = /* @__PURE__ */ lazySchema(
+  "LegionDefectWithdrawResponse",
+  () =>
+    z.object({
+      defect: nonEmptyString.optional(),
+      state: nonEmptyString.optional(),
+    })
+);
 /** What plugin code takes the value of in one issue's record: `legion-phase-ops.ts` reads the
  * issue's phase for a fieldless `handoff_complete`, and hands its pull request to
  * `handoff-record.ts`, which reads that pull request's state and head to let an implementer's

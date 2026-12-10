@@ -1,3 +1,4 @@
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
 import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery";
 import { type DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http";
@@ -114,11 +115,13 @@ export function isUserTurnCandidate(
 }
 
 /** The fields of the accept's answer the session injects and tags, and nothing else. */
-const AcceptedDeliverySchema = z.object({
-  message_id: z.string(),
-  body: z.string(),
-  delivery: z.enum(["aside", "steer"]),
-});
+const AcceptedDeliverySchema = /* @__PURE__ */ lazySchema("AcceptedDeliverySchema", () =>
+  z.object({
+    message_id: z.string(),
+    body: z.string(),
+    delivery: z.enum(["aside", "steer"]),
+  })
+);
 
 /**
  * The turn Dispatch's 200 from the accept route says to inject: the message's stored body in the

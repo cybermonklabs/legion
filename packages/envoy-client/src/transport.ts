@@ -13,6 +13,7 @@ import {
 } from "@legion/contracts";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import { errorClass, requestForText } from "@legion/contracts/log-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { z } from "zod";
@@ -108,37 +109,39 @@ const StringListWireSchema = z
  */
 const RoleSetWireSchema = InterestWireSchema.extend({ warnings: StringListWireSchema });
 
-const SessionWireSchema = z.object({
-  session_id: z.string(),
-  machine_id: z.string(),
-  // The session's real machine, as the client reported it (machineID()); machine_id stays the
-  // listener it last registered through. The session's owner is the listener its stored
-  // subscription names (the one store.Registry.Match fans its topics out on), else the one on
-  // machine_id; the owner relays the session's consumer, and any other listener leaves inbox
-  // messages to it silently (session.AgentOwnedElsewhere), since a wake it reported would be one
-  // more report for each listener that does not own the session. No delivery reads host.
-  // Optional here only for a listener predating the field — the live listener always fills it in,
-  // falling back to machine_id itself (session.SessionEntry.HostOrMachine).
-  host: z.string().optional(),
-  dir: z.string(),
-  port: z.number().int(),
-  title: z.string(),
-  topics: StringListWireSchema,
-  roles: StringListWireSchema,
-  capabilities: StringListWireSchema,
-  self_subscribed: z.boolean(),
-  last_seen: z.number().int().optional(),
-  state: WireStateSchema,
-  // The plugin the session registered through and its build; absent from a listener predating the
-  // fields and for a session whose plugin predates them.
-  plugin: z.string().optional(),
-  plugin_version: z.string().optional(),
-  // How the listener delivers to the session: "consumer" when its own session consumer holds its
-  // stored messages, "" for a session on the core path. A listener that reports delivery writes
-  // the key for every session, so an absent key is only a listener predating the field, never a
-  // session on the core path; optional here so such a listener's row still parses.
-  delivery: z.string().optional(),
-});
+const SessionWireSchema = /* @__PURE__ */ lazySchema("SessionWireSchema", () =>
+  z.object({
+    session_id: z.string(),
+    machine_id: z.string(),
+    // The session's real machine, as the client reported it (machineID()); machine_id stays the
+    // listener it last registered through. The session's owner is the listener its stored
+    // subscription names (the one store.Registry.Match fans its topics out on), else the one on
+    // machine_id; the owner relays the session's consumer, and any other listener leaves inbox
+    // messages to it silently (session.AgentOwnedElsewhere), since a wake it reported would be one
+    // more report for each listener that does not own the session. No delivery reads host.
+    // Optional here only for a listener predating the field — the live listener always fills it in,
+    // falling back to machine_id itself (session.SessionEntry.HostOrMachine).
+    host: z.string().optional(),
+    dir: z.string(),
+    port: z.number().int(),
+    title: z.string(),
+    topics: StringListWireSchema,
+    roles: StringListWireSchema,
+    capabilities: StringListWireSchema,
+    self_subscribed: z.boolean(),
+    last_seen: z.number().int().optional(),
+    state: WireStateSchema,
+    // The plugin the session registered through and its build; absent from a listener predating the
+    // fields and for a session whose plugin predates them.
+    plugin: z.string().optional(),
+    plugin_version: z.string().optional(),
+    // How the listener delivers to the session: "consumer" when its own session consumer holds its
+    // stored messages, "" for a session on the core path. A listener that reports delivery writes
+    // the key for every session, so an absent key is only a listener predating the field, never a
+    // session on the core path; optional here so such a listener's row still parses.
+    delivery: z.string().optional(),
+  })
+);
 
 const RoleWireSchema = z.object({
   role: z.string(),
@@ -162,11 +165,13 @@ const RoleWireSchema = z.object({
   handed_back: z.boolean().optional(),
 });
 
-const RoleHeldWireSchema = z.object({
-  error: z.string(),
-  role: z.string(),
-  holder: z.string(),
-});
+const RoleHeldWireSchema = /* @__PURE__ */ lazySchema("RoleHeldWireSchema", () =>
+  z.object({
+    error: z.string(),
+    role: z.string(),
+    holder: z.string(),
+  })
+);
 
 /**
  * A listener's error body. Beyond the message and its `code`, a refusal that names a session
@@ -180,42 +185,44 @@ const RoleHeldWireSchema = z.object({
  * must be told whether that peer is unresponsive — still holding its role and its claims — or
  * gone.
  */
-const ErrorWireSchema = z.object({
-  error: z.string(),
-  code: z.string().optional(),
-  // Why the listener refused. This list is the one every other comment in these packages points
-  // at, and it is the listener's own (`cmd/listener/session_delivery.go`'s delivery reason
-  // constants and the refusals that carry them, and `listenerwire.SenderRateLimited`, which
-  // `cmd/listener/sender_limit.go` builds). A registration it can give the session no consumer: 503
-  // `consumer_error` (a consumer call that failed, or a listener holding no session-consumer
-  // connection), 503 `no_grant` (the listener's NATS user may not manage session consumers), 503
-  // `consumer_limit` (the stream holds as many consumers as its `max_consumers` allows, so the
-  // server creates no more), 413 `too_large` (the consumer's filter makes a request past the
-  // server's max payload, refused at every retry), 409 `not_requested` (the registration asked
-  // for no consumer) and 409 `invalid_session_id` (the id names no consumer). A registration an
-  // edge listener holds to the projects of the session's token: 403 `topic_not_in_project` (a
-  // topic of no project of the token's) and 403 `repository_not_in_project` (a GitHub topic of no
-  // repository of those projects), each naming the topics it refused in `refused`
-  // (`registerWithRelay` drops exactly those and registers the rest); 503 `repositories_unknown`
-  // (it could not read which repositories those projects hold, so every topic is kept and the
-  // heartbeat asks again) and 403 `token_not_admitted` (the token itself is not one the edge
-  // admits, on any of its routes), neither of which names a topic or drops one. A send or a
-  // publish: 429 `sender_rate_limited` (its agent session sent faster than the listener lets one
-  // session send, so this message was not stored; `retry_after_seconds` says when it can be sent
-  // again).
-  reason: z.string().optional(),
-  /** A project refusal's topics, each as the registration carried it on the wire. */
-  refused: z.array(z.string()).optional(),
-  expected: z.array(z.string()).optional(),
-  state: SessionStateSchema.optional(),
-  holder: z.string().optional(),
-  holder_state: SessionStateSchema.optional(),
-  last_seen: z.number().int().optional(),
-  /** Always false on a lapsed role's 404: a lookup releases no claim, whatever the state. */
-  claim_released: z.boolean().optional(),
-  /** A `sender_rate_limited` refusal's wait: the whole seconds until the sender may send again. */
-  retry_after_seconds: z.number().int().positive().optional(),
-});
+const ErrorWireSchema = /* @__PURE__ */ lazySchema("ErrorWireSchema", () =>
+  z.object({
+    error: z.string(),
+    code: z.string().optional(),
+    // Why the listener refused. This list is the one every other comment in these packages points
+    // at, and it is the listener's own (`cmd/listener/session_delivery.go`'s delivery reason
+    // constants and the refusals that carry them, and `listenerwire.SenderRateLimited`, which
+    // `cmd/listener/sender_limit.go` builds). A registration it can give the session no consumer: 503
+    // `consumer_error` (a consumer call that failed, or a listener holding no session-consumer
+    // connection), 503 `no_grant` (the listener's NATS user may not manage session consumers), 503
+    // `consumer_limit` (the stream holds as many consumers as its `max_consumers` allows, so the
+    // server creates no more), 413 `too_large` (the consumer's filter makes a request past the
+    // server's max payload, refused at every retry), 409 `not_requested` (the registration asked
+    // for no consumer) and 409 `invalid_session_id` (the id names no consumer). A registration an
+    // edge listener holds to the projects of the session's token: 403 `topic_not_in_project` (a
+    // topic of no project of the token's) and 403 `repository_not_in_project` (a GitHub topic of no
+    // repository of those projects), each naming the topics it refused in `refused`
+    // (`registerWithRelay` drops exactly those and registers the rest); 503 `repositories_unknown`
+    // (it could not read which repositories those projects hold, so every topic is kept and the
+    // heartbeat asks again) and 403 `token_not_admitted` (the token itself is not one the edge
+    // admits, on any of its routes), neither of which names a topic or drops one. A send or a
+    // publish: 429 `sender_rate_limited` (its agent session sent faster than the listener lets one
+    // session send, so this message was not stored; `retry_after_seconds` says when it can be sent
+    // again).
+    reason: z.string().optional(),
+    /** A project refusal's topics, each as the registration carried it on the wire. */
+    refused: z.array(z.string()).optional(),
+    expected: z.array(z.string()).optional(),
+    state: SessionStateSchema.optional(),
+    holder: z.string().optional(),
+    holder_state: SessionStateSchema.optional(),
+    last_seen: z.number().int().optional(),
+    /** Always false on a lapsed role's 404: a lookup releases no claim, whatever the state. */
+    claim_released: z.boolean().optional(),
+    /** A `sender_rate_limited` refusal's wait: the whole seconds until the sender may send again. */
+    retry_after_seconds: z.number().int().positive().optional(),
+  })
+);
 
 /**
  * What a send or a publish answers: the envelope, and the fields the listener adds beside it.
@@ -252,22 +259,24 @@ const ErrorWireSchema = z.object({
  * session registry cannot be served; a count of zero is sent. Each field is omitted when there is
  * none, and absent from a listener predating it.
  */
-const EnvelopeResponseSchema = EnvelopeSchema.extend({
-  recipient: z.string().optional(),
-  holder: z.string().optional(),
-  holder_state: SessionStateSchema.optional(),
-  recipient_state: SessionStateSchema.optional(),
-  state: z.string().optional(),
-  // The last registration (epoch ms) of a send's recipient, which the listener sends with an
-  // unresponsive or a stopped recipient's state so the sender can say how long it has been
-  // silent, or of a role publish's holder, which a 202 kept for a holder that is not live names
-  // beside its state; omitted when the listener knows none, and absent from a listener predating
-  // the field.
-  last_seen: z.number().int().optional(),
-  duplicate: z.boolean().optional(),
-  recipients: z.number().int().nonnegative().optional(),
-  recipients_connected: z.number().int().nonnegative().optional(),
-});
+const EnvelopeResponseSchema = /* @__PURE__ */ lazySchema("EnvelopeResponseSchema", () =>
+  EnvelopeSchema.extend({
+    recipient: z.string().optional(),
+    holder: z.string().optional(),
+    holder_state: SessionStateSchema.optional(),
+    recipient_state: SessionStateSchema.optional(),
+    state: z.string().optional(),
+    // The last registration (epoch ms) of a send's recipient, which the listener sends with an
+    // unresponsive or a stopped recipient's state so the sender can say how long it has been
+    // silent, or of a role publish's holder, which a 202 kept for a holder that is not live names
+    // beside its state; omitted when the listener knows none, and absent from a listener predating
+    // the field.
+    last_seen: z.number().int().optional(),
+    duplicate: z.boolean().optional(),
+    recipients: z.number().int().nonnegative().optional(),
+    recipients_connected: z.number().int().nonnegative().optional(),
+  })
+);
 
 /**
  * The publish route's answer. A role topic has three of them, told apart by status: 200, a live
@@ -284,13 +293,15 @@ const EnvelopeResponseSchema = EnvelopeSchema.extend({
  * 202 is a success answer, so it passes `response.ok` and reaches this schema — load-bearing:
  * without it a kept message would read as a refusal.
  */
-const PublishResponseSchema = EnvelopeResponseSchema.extend({
-  kept: z.boolean().optional(),
-  kept_reason: z.enum(["unclaimed", "holder_lapsed"]).optional(),
-  /** The end of the kept copy's hour, in epoch milliseconds. Absent from a listener of an earlier
-   *  release, which keeps the copy for a time it does not name. */
-  kept_until: z.number().int().optional(),
-});
+const PublishResponseSchema = /* @__PURE__ */ lazySchema("PublishResponseSchema", () =>
+  EnvelopeResponseSchema.extend({
+    kept: z.boolean().optional(),
+    kept_reason: z.enum(["unclaimed", "holder_lapsed"]).optional(),
+    /** The end of the kept copy's hour, in epoch milliseconds. Absent from a listener of an earlier
+     *  release, which keeps the copy for a time it does not name. */
+    kept_until: z.number().int().optional(),
+  })
+);
 
 /**
  * The request header in which a send or a publish names the answers this client reads beyond the
@@ -316,14 +327,16 @@ const READS_KEY_TAKEN = "key-taken";
  * `payload_summary`, which a whole envelope never sends empty, so the two schemas never both read
  * one answer.
  */
-const KeyTakenWireSchema = z.object({
-  event_id: z.string().min(1),
-  topic: z.string(),
-  dedupe_key: z.string(),
-  issued_at: z.number().int(),
-  duplicate: z.literal(true),
-  payload_summary: z.literal("").optional(),
-});
+const KeyTakenWireSchema = /* @__PURE__ */ lazySchema("KeyTakenWireSchema", () =>
+  z.object({
+    event_id: z.string().min(1),
+    topic: z.string(),
+    dedupe_key: z.string(),
+    issued_at: z.number().int(),
+    duplicate: z.literal(true),
+    payload_summary: z.literal("").optional(),
+  })
+);
 
 /**
  * The result of a send or a publish whose idempotency key another sender's message already holds:
@@ -414,10 +427,12 @@ export interface DeliveryRequest {
 }
 
 /** A delivery answer this build does not take, read far enough to name it in the failure. */
-const DeliveryRefusalSchema = z.object({
-  mode: z.string(),
-  reason: z.string().optional(),
-});
+const DeliveryRefusalSchema = /* @__PURE__ */ lazySchema("DeliveryRefusalSchema", () =>
+  z.object({
+    mode: z.string(),
+    reason: z.string().optional(),
+  })
+);
 
 /** What an answer whose `delivery` field this build cannot read at all is reported as. */
 const DELIVERY_UNREADABLE = "answered a delivery field this build cannot read";

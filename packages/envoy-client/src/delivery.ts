@@ -19,7 +19,7 @@ import {
   DispatchTargetedCommentPayloadSchema,
   DispatchTargetedMessagePayloadSchema,
   dedupeKeyNamesItsEvent,
-  EnvelopeSchema,
+  ENVELOPE_SOURCES,
   EXPECTS_REPLY_VALUES,
   type ExpectsReply,
   IssueEventPayloadSchema as IssuePayloadSchema,
@@ -36,6 +36,7 @@ import {
   ThreadFollowerEventPayloadSchema as ThreadFollowerPayloadSchema,
   topicForms,
 } from "@legion/contracts";
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import { encode, encodeLines, escapeString } from "@toon-format/toon";
 import { z } from "zod";
 import { deletedMark, withEditedMark } from "./actor-text";
@@ -50,19 +51,23 @@ import { parseFrameJSON } from "./frame-json";
 import { humanEditDiffBlock, humanEditHead } from "./human-edit";
 import { sessionAnswerRelationPhrase } from "./session-answer-relations";
 
-const KNOWN_SOURCES: Readonly<Record<string, unknown>> = EnvelopeSchema.shape.source.enum;
+const KNOWN_SOURCES: ReadonlySet<string> = new Set(ENVELOPE_SOURCES);
 const FOREIGN_SESSION_ID = /\b01a0[0-9a-f]{4}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}\b/g;
-const AskAuthorPayloadSchema = z.object({
-  author: z.object({ kind: z.string(), id: z.string() }).passthrough(),
-});
+const AskAuthorPayloadSchema = /* @__PURE__ */ lazySchema("AskAuthorPayloadSchema", () =>
+  z.object({
+    author: z.object({ kind: z.string(), id: z.string() }).passthrough(),
+  })
+);
 
-const InboundSenderSchema = z.object({
-  session_id: z.string().optional(),
-  machine: z.string().optional(),
-  cwd: z.string().optional(),
-  title: z.string().optional(),
-  roles: z.array(z.string()).optional(),
-});
+const InboundSenderSchema = /* @__PURE__ */ lazySchema("InboundSenderSchema", () =>
+  z.object({
+    session_id: z.string().optional(),
+    machine: z.string().optional(),
+    cwd: z.string().optional(),
+    title: z.string().optional(),
+    roles: z.array(z.string()).optional(),
+  })
+);
 
 /**
  * What an inbound frame may say about the reply it wants, read as the envelope's one vocabulary:
@@ -74,34 +79,40 @@ const InboundSenderSchema = z.object({
  * frame is ever shown the old spelling. `EnvelopeSchema` itself stays strict: it is what a
  * producer of this repository is held to.
  */
-export const InboundExpectsReplySchema = z
-  .literal([...EXPECTS_REPLY_VALUES, "none"] as const)
-  .transform((value): ExpectsReply => (value === "none" ? false : value));
+export const InboundExpectsReplySchema = /* @__PURE__ */ lazySchema(
+  "InboundExpectsReplySchema",
+  () =>
+    z
+      .literal([...EXPECTS_REPLY_VALUES, "none"] as const)
+      .transform((value): ExpectsReply => (value === "none" ? false : value))
+);
 
 // Parsed only from `parseFrameJSON`'s value: this schema passes unknown keys through by
 // assignment, so a `__proto__` key that JSON.parse kept would become the envelope's prototype.
-const InboundEnvelopeSchema = z
-  .object({
-    event_id: z.string().optional(),
-    source: z.string(),
-    source_event_id: z.string().optional(),
-    source_session: z.string().optional(),
-    topic: z.string().optional(),
-    dedupe_key: z.string().optional(),
-    issued_at: z.number().int().optional(),
-    expires_at: z.number().int().optional(),
-    // Set only on a copy the listener forwards from a role's kept lane: the message waited for
-    // this session to claim the role, so the card says when it was kept.
-    kept_at: z.number().int().optional(),
-    payload_summary: z.string().optional(),
-    payload: z.string().optional(),
-    sender: InboundSenderSchema.optional(),
-    in_reply_to: z.string().optional(),
-    supersedes: z.string().optional(),
-    urgency: z.string().optional(),
-    expects_reply: InboundExpectsReplySchema.optional(),
-  })
-  .passthrough();
+const InboundEnvelopeSchema = /* @__PURE__ */ lazySchema("InboundEnvelopeSchema", () =>
+  z
+    .object({
+      event_id: z.string().optional(),
+      source: z.string(),
+      source_event_id: z.string().optional(),
+      source_session: z.string().optional(),
+      topic: z.string().optional(),
+      dedupe_key: z.string().optional(),
+      issued_at: z.number().int().optional(),
+      expires_at: z.number().int().optional(),
+      // Set only on a copy the listener forwards from a role's kept lane: the message waited for
+      // this session to claim the role, so the card says when it was kept.
+      kept_at: z.number().int().optional(),
+      payload_summary: z.string().optional(),
+      payload: z.string().optional(),
+      sender: InboundSenderSchema.optional(),
+      in_reply_to: z.string().optional(),
+      supersedes: z.string().optional(),
+      urgency: z.string().optional(),
+      expects_reply: InboundExpectsReplySchema.optional(),
+    })
+    .passthrough()
+);
 
 function tolerantShape(shape: z.ZodRawShape): z.ZodRawShape {
   return Object.fromEntries(
@@ -109,15 +120,19 @@ function tolerantShape(shape: z.ZodRawShape): z.ZodRawShape {
   );
 }
 
-const TolerantInboundEnvelopeSchema = z
-  .object({
-    ...tolerantShape(InboundEnvelopeSchema.shape),
-    // `source` is required on valid envelopes but omitted/malformed frames still render as unknown.
-    source: InboundEnvelopeSchema.shape.source.optional().catch(undefined),
-    // A malformed sender member must not discard valid sender members.
-    sender: z.object(tolerantShape(InboundSenderSchema.shape)).optional().catch(undefined),
-  })
-  .passthrough();
+const TolerantInboundEnvelopeSchema = /* @__PURE__ */ lazySchema(
+  "TolerantInboundEnvelopeSchema",
+  () =>
+    z
+      .object({
+        ...tolerantShape(InboundEnvelopeSchema.shape),
+        // `source` is required on valid envelopes but omitted/malformed frames still render as unknown.
+        source: InboundEnvelopeSchema.shape.source.optional().catch(undefined),
+        // A malformed sender member must not discard valid sender members.
+        sender: z.object(tolerantShape(InboundSenderSchema.shape)).optional().catch(undefined),
+      })
+      .passthrough()
+);
 
 export type InboundEnvelope = z.infer<typeof InboundEnvelopeSchema>;
 
@@ -1719,7 +1734,7 @@ export function renderInbound(
   const wantsNoReply = envelope.expects_reply === false;
   const reply = wantsNoReply ? undefined : (dispatchReply ?? replyWith(envelope));
   const sourceIssue =
-    parseIssues.includes("source") || KNOWN_SOURCES[envelope.source] !== undefined
+    parseIssues.includes("source") || KNOWN_SOURCES.has(envelope.source)
       ? undefined
       : `source=${envelope.source}`;
   const unrecognised =

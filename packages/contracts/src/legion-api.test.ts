@@ -1223,13 +1223,16 @@ function objectMark(node: z.ZodObject): ObjectMark {
 
 function objectCensus(roots: Record<string, z.ZodType>): Record<ObjectMark, string[]> {
   const found: Record<ObjectMark, string[]> = { strips: [], refuses: [], loose: [] };
-  const seen = new Set<z.core.$ZodType>();
+  // A node is known by its internals (`_zod`), which a lazy schema (`./lazy-schema`) and the
+  // schema it builds share: one root can reach the lazy schema and another the schema it built,
+  // and the two are one node.
+  const seen = new Set<z.core.$ZodTypeInternals>();
   for (const [name, schema] of Object.entries(roots)) {
     walkSchema(name, schema, (node, steps) => {
-      if (!(node instanceof z.ZodObject) || seen.has(node)) {
+      if (!(node instanceof z.ZodObject) || seen.has(node._zod)) {
         return;
       }
-      seen.add(node);
+      seen.add(node._zod);
       found[objectMark(node)].push(`${name}${censusPath(steps)}`);
     });
   }

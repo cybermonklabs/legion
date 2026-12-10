@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { lazySchema } from "./lazy-schema";
 import { isStepRole } from "./legion-roles";
 
 /**
@@ -12,7 +13,7 @@ import { isStepRole } from "./legion-roles";
  * its own (`package.json`).
  */
 
-const nonEmptyString = z.string().min(1);
+const nonEmptyString = /* @__PURE__ */ lazySchema("nonEmptyString", () => z.string().min(1));
 
 /** The role of a claim of an issue: one of Legion's six or a role of the deployment (the deployment
  * roles' contract entry), a name of the step grammar but the controller's and the names an issue
@@ -125,12 +126,14 @@ export const legionStepRole = z.string().refine(isStepRole, {
  * the agent took, which suspends the agent instead. None of those four gave the agent back, so
  * none sent the task it owes. A registered agent no suspension is held over is the compaction's
  * `CLAIM_UNSETTLED` and no refusal at all for `fresh_session`. */
-export const LegionClaimRequest = z.strictObject({
-  grantId: nonEmptyString,
-  issue: nonEmptyString,
-  role: legionStepRole,
-  claim: nonEmptyString.optional(),
-});
+export const LegionClaimRequest = /* @__PURE__ */ lazySchema("LegionClaimRequest", () =>
+  z.strictObject({
+    grantId: nonEmptyString,
+    issue: nonEmptyString,
+    role: legionStepRole,
+    claim: nonEmptyString.optional(),
+  })
+);
 
 /** `api.FreshSessionResponse`, what became of a fresh session. It is empty wherever the claim
  * came back and its start is under way or queued: the daemon answers once it has written the
@@ -154,9 +157,13 @@ export const LegionClaimRequest = z.strictObject({
  * records nowhere that the restart did not run or that the start waits. A plugin below the daemon
  * contract entry claim-start (dispatch://INFRA-5649) is answered the second and the third as
  * before: no sentence, and the refusal as an error. */
-export const LegionFreshSessionResponse = z.object({
-  phaseNotRestarted: nonEmptyString.optional(),
-});
+export const LegionFreshSessionResponse = /* @__PURE__ */ lazySchema(
+  "LegionFreshSessionResponse",
+  () =>
+    z.object({
+      phaseNotRestarted: nonEmptyString.optional(),
+    })
+);
 
 /** `api.CompactResponse`, what became of a compaction. `compacted` is whether Oh My Pi's handoff
  * shortened the session, and `reason` why it did not: Oh My Pi's own words for a handoff it
@@ -165,7 +172,9 @@ export const LegionFreshSessionResponse = z.object({
  * daemon cuts it to 200 bytes, since the words are a model's and reach the controller's next
  * prompt. A compaction that did not run is this answer rather than a failure, because the claim
  * came back and whatever task it owed has gone to it again. */
-export const LegionCompactResponse = z.object({
-  compacted: z.boolean().optional(),
-  reason: z.string().optional(),
-});
+export const LegionCompactResponse = /* @__PURE__ */ lazySchema("LegionCompactResponse", () =>
+  z.object({
+    compacted: z.boolean().optional(),
+    reason: z.string().optional(),
+  })
+);
