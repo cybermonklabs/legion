@@ -180,6 +180,166 @@ func TestAMarkdownWriteDropsTheEditorsMarksOfTheParagraphItChangesAlone(t *testi
 	}
 }
 
+// A markdown write that changes only a heading's level changes that block, so the heading keeps
+// its element and takes the new level, and its text takes the write's marks: the editor's
+// proofAuthored, proofFlagged and proofApproved on it are gone, as a block the write changes loses
+// them. The paragraph beside it, which the write leaves as it was, keeps its element, its block ID
+// and every mark.
+func TestAMarkdownWriteThatChangesOnlyAHeadingsLevelDropsTheEditorsMarksOfItsText(t *testing.T) {
+	t.Parallel()
+	assertAttributeWriteDropsEditorMarks(t, "# SAME\n\nBESIDE\n", "heading", "# SAME", "## SAME", "level", "2")
+}
+
+// A markdown write that changes only a code block's language changes that block, so the code block
+// keeps its element and takes the new language, and its text takes the write's marks: the editor's
+// marks on it are gone, as a block the write changes loses them. The paragraph beside it keeps its
+// element, its block ID and every mark.
+func TestAMarkdownWriteThatChangesOnlyACodeBlocksLanguageDropsTheEditorsMarksOfItsText(t *testing.T) {
+	t.Parallel()
+	assertAttributeWriteDropsEditorMarks(t, "```go\nSAME\n```\n\nBESIDE\n", "code_block", "```go", "```js", "language", "js")
+}
+
+// A markdown write that changes the paragraphs before and after one it leaves as it was reaches
+// that paragraph in Update's loop, after the one before it, rather than in a scan: it still keeps
+// that paragraph's element, its block ID, its runs and every one of the editor's marks on it, as
+// the scans keep a block the write leaves as it was.
+func TestAMarkdownWriteThatChangesTheParagraphsAroundOneKeepsTheEditorsMarksOfThatOne(t *testing.T) {
+	t.Parallel()
+	parsed, err := Parse("ONE\n\nTWO\n\nTHREE\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, frag, _ := writeLiveDocument(t, parsed)
+	twoText := onlyText(t, paragraphElement(t, elementReadings(frag), "TWO"))
+	markAsAPerson(doc, twoText, " KEPT")
+	kept := twoText.ToDelta()
+	for _, markType := range editorMarkTypes {
+		if !holdsMark(kept, markType) {
+			t.Fatalf("TWO's text holds no %s before the write: %v", markType, kept)
+		}
+	}
+	live, err := Read(frag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rendered, err := Render(live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rendered != "ONE\n\nTWO KEPT\n\nTHREE\n" {
+		t.Fatalf("the document renders %q, want the typed words and none of the editor's marks", rendered)
+	}
+	before := elementReadings(frag)
+	two := paragraphElement(t, before, "TWO KEPT")
+
+	edited := "ONE CHANGED\n\nTWO KEPT\n\nTHREE CHANGED\n"
+	next, err := ParseForWrite(edited, live)
+	if err != nil {
+		t.Fatalf("ParseForWrite of\n%s: %v", edited, err)
+	}
+	writeUpdate(t, doc, frag, next)
+
+	after := elementReadings(frag)
+	if now, held := after[two]; !held || now != before[two] {
+		t.Errorf("the paragraph the write left as it was reads %s after it, was %s; want its element kept as it was", now, before[two])
+	}
+	if now := twoText.ToDelta(); !reflect.DeepEqual(now, kept) {
+		t.Errorf("TWO's text is %v after the write, was %v; want its runs and marks kept", now, kept)
+	}
+	paragraphElement(t, after, "ONE CHANGED")
+	paragraphElement(t, after, "THREE CHANGED")
+}
+
+// editorMarkTypes are the marks the browser editor writes on what a person types, flags and
+// approves, which no markdown carries.
+var editorMarkTypes = []string{"proofAuthored", "proofFlagged", "proofApproved"}
+
+// assertAttributeWriteDropsEditorMarks writes markdown, a block of type block reading SAME and a
+// paragraph reading BESIDE, as the server writes it, and then, as a person in the browser, types a
+// word at the end of each and flags and approves each one's first word. It writes the document's
+// markdown with from replaced by to, which changes only the block's attribute attr, over it, and
+// fails t unless the block keeps its element, holds attr written and none of the editor's marks,
+// and the paragraph keeps its element, its block ID, its runs and its marks.
+func assertAttributeWriteDropsEditorMarks(t *testing.T, markdown, block, from, to, attr, written string) {
+	t.Helper()
+	parsed, err := Parse(markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, frag, _ := writeLiveDocument(t, parsed)
+	seeded := elementReadings(frag)
+	changed := onlyElement(t, seeded, block)
+	changedText := onlyText(t, changed)
+	besideText := onlyText(t, paragraphElement(t, seeded, "BESIDE"))
+	markAsAPerson(doc, changedText, " TYPED")
+	markAsAPerson(doc, besideText, " KEPT")
+	kept := besideText.ToDelta()
+	for _, markType := range editorMarkTypes {
+		if typed := changedText.ToDelta(); !holdsMark(typed, markType) || !holdsMark(kept, markType) {
+			t.Fatalf("before the write the %s's text is %v and BESIDE's %v, want each holding %s", block, typed, kept, markType)
+		}
+	}
+	live, err := Read(frag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rendered, err := Render(live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited := strings.Replace(rendered, from, to, 1)
+	if edited == rendered {
+		t.Fatalf("the document renders\n%s\nholding no %q", rendered, from)
+	}
+	before := elementReadings(frag)
+	beside := paragraphElement(t, before, "BESIDE KEPT")
+
+	next, err := ParseForWrite(edited, live)
+	if err != nil {
+		t.Fatalf("ParseForWrite of\n%s: %v", edited, err)
+	}
+	writeUpdate(t, doc, frag, next)
+
+	after := elementReadings(frag)
+	now, held := after[changed]
+	if !held {
+		t.Fatalf("the write replaced the %s element of %s; want it kept and updated", block, before[changed])
+	}
+	t.Logf("the %s was %s and is %s after the write", block, before[changed], now)
+	if now.text != before[changed].text || now.blockID == "" {
+		t.Errorf("the %s reads %s after the write, was %s; want its words under a block ID", block, now, before[changed])
+	}
+	if got := fmt.Sprint(changed.GetAttributeValues()[attr]); got != written {
+		t.Errorf("the %s holds %s %s after the write, want %s", block, attr, got, written)
+	}
+	text := onlyText(t, changed).ToDelta()
+	for _, markType := range editorMarkTypes {
+		if holdsMark(text, markType) {
+			t.Errorf("the %s whose %s the write changed still holds the editor's %s: %v; want the write's marks alone", block, attr, markType, text)
+		}
+	}
+	if now, held := after[beside]; !held || now != before[beside] {
+		t.Errorf("the paragraph the write left as it was reads %s after it, was %s; want its element kept as it was", now, before[beside])
+	}
+	if now := besideText.ToDelta(); !reflect.DeepEqual(now, kept) {
+		t.Errorf("BESIDE's text is %v after the write, was %v; want its runs and marks kept", now, kept)
+	}
+}
+
+// markAsAPerson types words at the end of text as a person does in the browser (typeAsAPerson),
+// and flags and approves the text it held before them, as the editor writes those marks: a format
+// of each over that text.
+func markAsAPerson(doc *crdt.Doc, text *crdt.YXmlText, words string) {
+	held := text.Len()
+	typeAsAPerson(doc, text, held, words)
+	doc.Transact(func(txn *crdt.Transaction) {
+		text.Format(txn, 0, held, crdt.Attributes{
+			"proofFlagged":  map[string]any{"by": "human:alice", "id": "flag-1"},
+			"proofApproved": map[string]any{"by": "human:alice", "id": "approval-1"},
+		})
+	})
+}
+
 // A write of the document's markdown as it stands, over a nested ordered list whose labels a page
 // wrote, writes nothing at all: the labels it parses ("•", "bullet") differ from the live ones
 // alone, so neither the carrier nor Update counts the list as changed, and Update writes no

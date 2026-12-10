@@ -24,6 +24,7 @@ import { writeFileSync } from "node:fs";
 import { MessageType, Y } from "@legion/proof-editor/sync-wire";
 import { createDecoder, readVarString, readVarUint, readVarUint8Array } from "lib0/decoding";
 
+import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import {
   baseUrl,
@@ -52,19 +53,19 @@ import { asUser, signIn } from "./users";
 export const ITEM_KINDS = ["plain", "checked", "unchecked"] as const;
 export type ItemKind = (typeof ITEM_KINDS)[number];
 
-const TASK_MARKERS: Record<ItemKind, string> = { checked: "[x] ", plain: "", unchecked: "[ ] " };
-
 /** `Intro`, then one bullet item of the paragraphs ALPHA and BRAVO and a nested ordered list of
- *  one item, `CHARLIE **DELTA**`, the item a plain one or a task. */
+ *  one item, `CHARLIE **DELTA**`, the item a plain one or a task: the corpus file of that item
+ *  beside an ordered list, as the only item. */
 function itemSeed(kind: ItemKind): string {
-  return `Intro\n\n- ${TASK_MARKERS[kind]}ALPHA\n\n  BRAVO\n\n  1. CHARLIE **DELTA**\n`;
+  return fixture(`witness-L-${kind}-ordered-list-only`).markdown;
 }
 
-/** A document whose last block is a horizontal rule. */
-const RULE_LAST = "Intro\n\n---\n";
+/** `Intro`, then a horizontal rule, the document's last block. */
+const RULE_LAST = fixture("rule-at-the-document-end").markdown;
 
-/** A document whose rule stands between two paragraphs. */
-const RULE_BETWEEN = "Intro\n\n---\n\nOutro\n";
+/** A document whose rule stands between two paragraphs, `Before the rule.` and `After the
+ *  rule.` */
+const RULE_BETWEEN = fixture("hr").markdown;
 
 /** The labels the server stores on every list item. */
 const STORED_LABELS = { label: "•", listType: "bullet" };
@@ -656,7 +657,7 @@ export async function thirdPageWord(
 }
 
 /** Page A deletes ALPHA by Ctrl-click and Delete while page B types ` KEPT` at the end of BRAVO,
- *  neither before it sees the other's step. Page A's delete is its first edit, so its labels
+ *  each before it sees the other's step. Page A's delete is its first edit, so its labels
  *  differ from the stored ones as it deletes. */
 export async function secondParagraphWord(
   browser: Browser,
@@ -683,7 +684,7 @@ export async function secondParagraphWord(
 }
 
 /** Page B selects the document's last block, a rule, as a node through its view, and page A
- *  deletes the rule through its page, neither before it sees the other's step. After the
+ *  deletes the rule through its page, each before it sees the other's step. After the
  *  release page B types a word, an update of its own that carries whatever page B holds and the
  *  shared document does not. */
 export async function selectedRuleDeleted(browser: Browser, placement: Placement): Promise<void> {
@@ -745,8 +746,8 @@ export async function selectedRuleDeleted(browser: Browser, placement: Placement
 export async function nodeSelectionKept(browser: Browser, placement: Placement): Promise<void> {
   await withRow(browser, placement, async (row) => {
     const issue = await seed(RULE_BETWEEN, "A rule a page keeps selected");
-    const a = await openPage(row, "A", issue, "Outro");
-    const b = await openPage(row, "B", issue, "Outro");
+    const a = await openPage(row, "A", issue, "After the rule.");
+    const b = await openPage(row, "B", issue, "After the rule.");
     await keepDocumentView(b);
     await selectRule(b);
     const before = await selectionOf(b);
@@ -755,8 +756,8 @@ export async function nodeSelectionKept(browser: Browser, placement: Placement):
       node: "hr",
       type: "node",
     });
-    await typeAfter(a, "Intro", " more");
-    await expect(documentEditor(b)).toContainText("Intro more");
+    await typeAfter(a, "Before the rule.", " more");
+    await expect(documentEditor(b)).toContainText("Before the rule. more");
     expect(await selectionOf(b), "page B's selection after page A's edit").toEqual({
       ...before,
       anchor: before.anchor + " more".length,
@@ -774,16 +775,9 @@ interface DrawnList {
 
 /** One ordered list of one level and one of three levels, each with and without tasks, each list
  *  after a paragraph of its own so that no two lists join. */
-const DRAWN_LISTS = [
-  "Lists drawn.",
-  "3. APPLE\n4. BANANA\n5. CHERRY",
-  "Three levels.",
-  "1. DAMSON\n   1. ELDER\n      1. FIG\n2. GRAPE\n   1. HAZEL",
-  "Tasks.",
-  "3. [ ] IRIS\n4. [x] JUNIPER\n5. [ ] KIWI",
-  "Tasks at three levels.",
-  "1. [ ] LEMON\n   1. [x] MANGO\n      1. [ ] NUTMEG\n2. [x] OLIVE\n   1. [ ] PEAR",
-].join("\n\n");
+const DRAWN_LISTS = fixture(
+  "ordered-lists-at-one-and-three-levels-with-and-without-tasks"
+).markdown;
 
 /** Each list of `DRAWN_LISTS`: its name, its first item's word, its second item's, and how it
  *  draws. A task item draws no number (`.milkdown li.proof-task-item`, `lib.css`). */
@@ -1036,8 +1030,8 @@ export async function agentDeleteBesideWord(
   });
 }
 
-/** Three paragraphs and a bullet list of one item. */
-const MARKED_BLOCKS = "AMBER\n\nBERYL\n\nCORAL\n\n- DUSK\n";
+/** Three paragraphs, AMBER, BERYL and CORAL, and a bullet list of one item, DUSK. */
+const MARKED_BLOCKS = fixture("three-paragraphs-then-a-one-item-list").markdown;
 
 /** The word page A types at the end of each block, so that each block's text carries the page's
  *  authorship mark. */

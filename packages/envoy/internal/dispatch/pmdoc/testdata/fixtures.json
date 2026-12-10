@@ -65129,6 +65129,674 @@
     }
   },
   {
+    "name": "ordered-lists-at-one-and-three-levels-with-and-without-tasks",
+    "markdown": "Lists drawn.\n\n3. APPLE\n4. BANANA\n5. CHERRY\n\nThree levels.\n\n1. DAMSON\n   1. ELDER\n      1. FIG\n2. GRAPE\n   1. HAZEL\n\nTasks.\n\n3. [ ] IRIS\n4. [x] JUNIPER\n5. [ ] KIWI\n\nTasks at three levels.\n\n1. [ ] LEMON\n   1. [x] MANGO\n      1. [ ] NUTMEG\n2. [x] OLIVE\n   1. [ ] PEAR\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Lists drawn."
+            }
+          ]
+        },
+        {
+          "type": "ordered_list",
+          "attrs": {
+            "order": 3,
+            "spread": false,
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000003"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "APPLE"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000005"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000006"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "BANANA"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000007"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000008"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "CHERRY"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000009"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Three levels."
+            }
+          ]
+        },
+        {
+          "type": "ordered_list",
+          "attrs": {
+            "order": 1,
+            "spread": false,
+            "blockId": "b-000010"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000011"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000012"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "DAMSON"
+                    }
+                  ]
+                },
+                {
+                  "type": "ordered_list",
+                  "attrs": {
+                    "order": 1,
+                    "spread": false,
+                    "blockId": "b-000013"
+                  },
+                  "content": [
+                    {
+                      "type": "list_item",
+                      "attrs": {
+                        "label": "•",
+                        "listType": "bullet",
+                        "spread": false,
+                        "checked": null,
+                        "blockId": "b-000014"
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "blockId": "b-000015"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "ELDER"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "ordered_list",
+                          "attrs": {
+                            "order": 1,
+                            "spread": false,
+                            "blockId": "b-000016"
+                          },
+                          "content": [
+                            {
+                              "type": "list_item",
+                              "attrs": {
+                                "label": "•",
+                                "listType": "bullet",
+                                "spread": false,
+                                "checked": null,
+                                "blockId": "b-000017"
+                              },
+                              "content": [
+                                {
+                                  "type": "paragraph",
+                                  "attrs": {
+                                    "blockId": "b-000018"
+                                  },
+                                  "content": [
+                                    {
+                                      "type": "text",
+                                      "text": "FIG"
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000019"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000020"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "GRAPE"
+                    }
+                  ]
+                },
+                {
+                  "type": "ordered_list",
+                  "attrs": {
+                    "order": 1,
+                    "spread": false,
+                    "blockId": "b-000021"
+                  },
+                  "content": [
+                    {
+                      "type": "list_item",
+                      "attrs": {
+                        "label": "•",
+                        "listType": "bullet",
+                        "spread": false,
+                        "checked": null,
+                        "blockId": "b-000022"
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "blockId": "b-000023"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "HAZEL"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000024"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Tasks."
+            }
+          ]
+        },
+        {
+          "type": "ordered_list",
+          "attrs": {
+            "order": 3,
+            "spread": false,
+            "blockId": "b-000025"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": false,
+                "blockId": "b-000026"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000027"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "IRIS"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": true,
+                "blockId": "b-000028"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000029"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "JUNIPER"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": false,
+                "blockId": "b-000030"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000031"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "KIWI"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000032"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Tasks at three levels."
+            }
+          ]
+        },
+        {
+          "type": "ordered_list",
+          "attrs": {
+            "order": 1,
+            "spread": false,
+            "blockId": "b-000033"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": false,
+                "blockId": "b-000034"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000035"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "LEMON"
+                    }
+                  ]
+                },
+                {
+                  "type": "ordered_list",
+                  "attrs": {
+                    "order": 1,
+                    "spread": false,
+                    "blockId": "b-000036"
+                  },
+                  "content": [
+                    {
+                      "type": "list_item",
+                      "attrs": {
+                        "label": "•",
+                        "listType": "bullet",
+                        "spread": false,
+                        "checked": true,
+                        "blockId": "b-000037"
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "blockId": "b-000038"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "MANGO"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "ordered_list",
+                          "attrs": {
+                            "order": 1,
+                            "spread": false,
+                            "blockId": "b-000039"
+                          },
+                          "content": [
+                            {
+                              "type": "list_item",
+                              "attrs": {
+                                "label": "•",
+                                "listType": "bullet",
+                                "spread": false,
+                                "checked": false,
+                                "blockId": "b-000040"
+                              },
+                              "content": [
+                                {
+                                  "type": "paragraph",
+                                  "attrs": {
+                                    "blockId": "b-000041"
+                                  },
+                                  "content": [
+                                    {
+                                      "type": "text",
+                                      "text": "NUTMEG"
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": true,
+                "blockId": "b-000042"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000043"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "OLIVE"
+                    }
+                  ]
+                },
+                {
+                  "type": "ordered_list",
+                  "attrs": {
+                    "order": 1,
+                    "spread": false,
+                    "blockId": "b-000044"
+                  },
+                  "content": [
+                    {
+                      "type": "list_item",
+                      "attrs": {
+                        "label": "•",
+                        "listType": "bullet",
+                        "spread": false,
+                        "checked": false,
+                        "blockId": "b-000045"
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "blockId": "b-000046"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "PEAR"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AdABAQAHAQtwcm9zZW1pcnJvcgMJcGFyYWdyYXBoBwABAAYEAAEBDExpc3RzIGRyYXduLigAAQAHYmxvY2tJZAF3CGItMDAwMDAxhwEAAwxvcmRlcmVkX2xpc3QHAAEPAwlsaXN0X2l0ZW0HAAEQAwlwYXJhZ3JhcGgHAAERBgQAARIFQVBQTEUoAAERB2Jsb2NrSWQBdwhiLTAwMDAwNCgAARAFbGFiZWwBdwPigKIoAAEQCGxpc3RUeXBlAXcGYnVsbGV0KAABEAZzcHJlYWQBeSgAARAHYmxvY2tJZAF3CGItMDAwMDAzhwEQAwlsaXN0X2l0ZW0HAAEdAwlwYXJhZ3JhcGgHAAEeBgQAAR8GQkFOQU5BKAABHgdibG9ja0lkAXcIYi0wMDAwMDYoAAEdBWxhYmVsAXcD4oCiKAABHQhsaXN0VHlwZQF3BmJ1bGxldCgAAR0Gc3ByZWFkAXkoAAEdB2Jsb2NrSWQBdwhiLTAwMDAwNYcBHQMJbGlzdF9pdGVtBwABKwMJcGFyYWdyYXBoBwABLAYEAAEtBkNIRVJSWSgAASwHYmxvY2tJZAF3CGItMDAwMDA4KAABKwVsYWJlbAF3A+KAoigAASsIbGlzdFR5cGUBdwZidWxsZXQoAAErBnNwcmVhZAF5KAABKwdibG9ja0lkAXcIYi0wMDAwMDcoAAEPBW9yZGVyAX0DKAABDwZzcHJlYWQBeSgAAQ8HYmxvY2tJZAF3CGItMDAwMDAyhwEPAwlwYXJhZ3JhcGgHAAE8BgQAAT0NVGhyZWUgbGV2ZWxzLigAATwHYmxvY2tJZAF3CGItMDAwMDA5hwE8AwxvcmRlcmVkX2xpc3QHAAFMAwlsaXN0X2l0ZW0HAAFNAwlwYXJhZ3JhcGgHAAFOBgQAAU8GREFNU09OKAABTgdibG9ja0lkAXcIYi0wMDAwMTKHAU4DDG9yZGVyZWRfbGlzdAcAAVcDCWxpc3RfaXRlbQcAAVgDCXBhcmFncmFwaAcAAVkGBAABWgVFTERFUigAAVkHYmxvY2tJZAF3CGItMDAwMDE1hwFZAwxvcmRlcmVkX2xpc3QHAAFhAwlsaXN0X2l0ZW0HAAFiAwlwYXJhZ3JhcGgHAAFjBgQAAWQDRklHKAABYwdibG9ja0lkAXcIYi0wMDAwMTgoAAFiBWxhYmVsAXcD4oCiKAABYghsaXN0VHlwZQF3BmJ1bGxldCgAAWIGc3ByZWFkAXkoAAFiB2Jsb2NrSWQBdwhiLTAwMDAxNygAAWEFb3JkZXIBfQEoAAFhBnNwcmVhZAF5KAABYQdibG9ja0lkAXcIYi0wMDAwMTYoAAFYBWxhYmVsAXcD4oCiKAABWAhsaXN0VHlwZQF3BmJ1bGxldCgAAVgGc3ByZWFkAXkoAAFYB2Jsb2NrSWQBdwhiLTAwMDAxNCgAAVcFb3JkZXIBfQEoAAFXBnNwcmVhZAF5KAABVwdibG9ja0lkAXcIYi0wMDAwMTMoAAFNBWxhYmVsAXcD4oCiKAABTQhsaXN0VHlwZQF3BmJ1bGxldCgAAU0Gc3ByZWFkAXkoAAFNB2Jsb2NrSWQBdwhiLTAwMDAxMYcBTQMJbGlzdF9pdGVtBwABewMJcGFyYWdyYXBoBwABfAYEAAF9BUdSQVBFKAABfAdibG9ja0lkAXcIYi0wMDAwMjCHAXwDDG9yZGVyZWRfbGlzdAcAAYQBAwlsaXN0X2l0ZW0HAAGFAQMJcGFyYWdyYXBoBwABhgEGBAABhwEFSEFaRUwoAAGGAQdibG9ja0lkAXcIYi0wMDAwMjMoAAGFAQVsYWJlbAF3A+KAoigAAYUBCGxpc3RUeXBlAXcGYnVsbGV0KAABhQEGc3ByZWFkAXkoAAGFAQdibG9ja0lkAXcIYi0wMDAwMjIoAAGEAQVvcmRlcgF9ASgAAYQBBnNwcmVhZAF5KAABhAEHYmxvY2tJZAF3CGItMDAwMDIxKAABewVsYWJlbAF3A+KAoigAAXsIbGlzdFR5cGUBdwZidWxsZXQoAAF7BnNwcmVhZAF5KAABewdibG9ja0lkAXcIYi0wMDAwMTkoAAFMBW9yZGVyAX0BKAABTAZzcHJlYWQBeSgAAUwHYmxvY2tJZAF3CGItMDAwMDEwhwFMAwlwYXJhZ3JhcGgHAAGcAQYEAAGdAQZUYXNrcy4oAAGcAQdibG9ja0lkAXcIYi0wMDAwMjSHAZwBAwxvcmRlcmVkX2xpc3QHAAGlAQMJbGlzdF9pdGVtBwABpgEDCXBhcmFncmFwaAcAAacBBgQAAagBBElSSVMoAAGnAQdibG9ja0lkAXcIYi0wMDAwMjcoAAGmAQVsYWJlbAF3A+KAoigAAaYBCGxpc3RUeXBlAXcGYnVsbGV0KAABpgEGc3ByZWFkAXkoAAGmAQdjaGVja2VkAXkoAAGmAQdibG9ja0lkAXcIYi0wMDAwMjaHAaYBAwlsaXN0X2l0ZW0HAAGzAQMJcGFyYWdyYXBoBwABtAEGBAABtQEHSlVOSVBFUigAAbQBB2Jsb2NrSWQBdwhiLTAwMDAyOSgAAbMBBWxhYmVsAXcD4oCiKAABswEIbGlzdFR5cGUBdwZidWxsZXQoAAGzAQZzcHJlYWQBeSgAAbMBB2NoZWNrZWQBeCgAAbMBB2Jsb2NrSWQBdwhiLTAwMDAyOIcBswEDCWxpc3RfaXRlbQcAAcMBAwlwYXJhZ3JhcGgHAAHEAQYEAAHFAQRLSVdJKAABxAEHYmxvY2tJZAF3CGItMDAwMDMxKAABwwEFbGFiZWwBdwPigKIoAAHDAQhsaXN0VHlwZQF3BmJ1bGxldCgAAcMBBnNwcmVhZAF5KAABwwEHY2hlY2tlZAF5KAABwwEHYmxvY2tJZAF3CGItMDAwMDMwKAABpQEFb3JkZXIBfQMoAAGlAQZzcHJlYWQBeSgAAaUBB2Jsb2NrSWQBdwhiLTAwMDAyNYcBpQEDCXBhcmFncmFwaAcAAdMBBgQAAdQBFlRhc2tzIGF0IHRocmVlIGxldmVscy4oAAHTAQdibG9ja0lkAXcIYi0wMDAwMzKHAdMBAwxvcmRlcmVkX2xpc3QHAAHsAQMJbGlzdF9pdGVtBwAB7QEDCXBhcmFncmFwaAcAAe4BBgQAAe8BBUxFTU9OKAAB7gEHYmxvY2tJZAF3CGItMDAwMDM1hwHuAQMMb3JkZXJlZF9saXN0BwAB9gEDCWxpc3RfaXRlbQcAAfcBAwlwYXJhZ3JhcGgHAAH4AQYEAAH5AQVNQU5HTygAAfgBB2Jsb2NrSWQBdwhiLTAwMDAzOIcB+AEDDG9yZGVyZWRfbGlzdAcAAYACAwlsaXN0X2l0ZW0HAAGBAgMJcGFyYWdyYXBoBwABggIGBAABgwIGTlVUTUVHKAABggIHYmxvY2tJZAF3CGItMDAwMDQxKAABgQIFbGFiZWwBdwPigKIoAAGBAghsaXN0VHlwZQF3BmJ1bGxldCgAAYECBnNwcmVhZAF5KAABgQIHY2hlY2tlZAF5KAABgQIHYmxvY2tJZAF3CGItMDAwMDQwKAABgAIFb3JkZXIBfQEoAAGAAgZzcHJlYWQBeSgAAYACB2Jsb2NrSWQBdwhiLTAwMDAzOSgAAfcBBWxhYmVsAXcD4oCiKAAB9wEIbGlzdFR5cGUBdwZidWxsZXQoAAH3AQZzcHJlYWQBeSgAAfcBB2NoZWNrZWQBeCgAAfcBB2Jsb2NrSWQBdwhiLTAwMDAzNygAAfYBBW9yZGVyAX0BKAAB9gEGc3ByZWFkAXkoAAH2AQdibG9ja0lkAXcIYi0wMDAwMzYoAAHtAQVsYWJlbAF3A+KAoigAAe0BCGxpc3RUeXBlAXcGYnVsbGV0KAAB7QEGc3ByZWFkAXkoAAHtAQdjaGVja2VkAXkoAAHtAQdibG9ja0lkAXcIYi0wMDAwMzSHAe0BAwlsaXN0X2l0ZW0HAAGgAgMJcGFyYWdyYXBoBwABoQIGBAABogIFT0xJVkUoAAGhAgdibG9ja0lkAXcIYi0wMDAwNDOHAaECAwxvcmRlcmVkX2xpc3QHAAGpAgMJbGlzdF9pdGVtBwABqgIDCXBhcmFncmFwaAcAAasCBgQAAawCBFBFQVIoAAGrAgdibG9ja0lkAXcIYi0wMDAwNDYoAAGqAgVsYWJlbAF3A+KAoigAAaoCCGxpc3RUeXBlAXcGYnVsbGV0KAABqgIGc3ByZWFkAXkoAAGqAgdjaGVja2VkAXkoAAGqAgdibG9ja0lkAXcIYi0wMDAwNDUoAAGpAgVvcmRlcgF9ASgAAakCBnNwcmVhZAF5KAABqQIHYmxvY2tJZAF3CGItMDAwMDQ0KAABoAIFbGFiZWwBdwPigKIoAAGgAghsaXN0VHlwZQF3BmJ1bGxldCgAAaACBnNwcmVhZAF5KAABoAIHY2hlY2tlZAF4KAABoAIHYmxvY2tJZAF3CGItMDAwMDQyKAAB7AEFb3JkZXIBfQEoAAHsAQZzcHJlYWQBeSgAAewBB2Jsb2NrSWQBdwhiLTAwMDAzMwA=",
+    "rendered_by_milkdown": "Lists drawn.\n\n3. APPLE\n4. BANANA\n5. CHERRY\n\nThree levels.\n\n1. DAMSON\n   1. ELDER\n      1. FIG\n2. GRAPE\n   1. HAZEL\n\nTasks.\n\n3. [ ] IRIS\n4. [x] JUNIPER\n5. [ ] KIWI\n\nTasks at three levels.\n\n1. [ ] LEMON\n   1. [x] MANGO\n      1. [ ] NUTMEG\n2. [x] OLIVE\n   1. [ ] PEAR\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Lists drawn."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "APPLE"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "BANANA"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "CHERRY"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Three levels."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "DAMSON"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "ELDER"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "FIG"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "GRAPE"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "HAZEL"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Tasks."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "IRIS"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "JUNIPER"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "KIWI"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Tasks at three levels."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "LEMON"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "MANGO"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "NUTMEG"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "OLIVE"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "PEAR"
+        }
+      ]
+    }
+  },
+  {
     "name": "ordered-sublists-starting-at-1-under-words",
     "markdown": "- Words\n  1. First\n  2. Second\n- After\n\nBetween.\n\n1. Words\n   1. First\n   2. Second\n2. After\n\nBetween.\n\n- [ ] Task words\n  1. First\n  2. Second\n- [ ] After\n\nBetween.\n\n> - Quoted words\n>   1. First\n>   2. Second\n> - After\n",
     "pm_json": {
@@ -78210,6 +78878,46 @@
     }
   },
   {
+    "name": "rule-at-the-document-end",
+    "markdown": "Intro\n\n---\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Intro"
+            }
+          ]
+        },
+        {
+          "type": "hr",
+          "attrs": {
+            "blockId": "b-000002"
+          }
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AQYBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEFSW50cm8oAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMCaHIoAAEIB2Jsb2NrSWQBdwhiLTAwMDAwMgA=",
+    "rendered_by_milkdown": "Intro\n\n***\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Intro"
+        }
+      ]
+    }
+  },
+  {
     "name": "setext-underlines-after-delimiter-like-lines",
     "markdown": "A setext underline under a delimiter-like line narrower than the underline, or on a line a container around the paragraph does not continue.\n\nNext.\n\n-\n  =\n-|\n  =\n\nNext.\n\n[^s1]:\\\n-|\n\t=\n\nNext.\n\n[^s2]:r\n-|\n    =\n\nNext.\n\nText[^s3].\n\n[^s3]: other\n|-|-|\n    ===\n",
     "pm_json": {
@@ -90123,6 +90831,115 @@
     }
   },
   {
+    "name": "three-paragraphs-then-a-one-item-list",
+    "markdown": "AMBER\n\nBERYL\n\nCORAL\n\n- DUSK\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "AMBER"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "BERYL"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "CORAL"
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000004"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000005"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000006"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "DUSK"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARgBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEFQU1CRVIoAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMJcGFyYWdyYXBoBwABCAYEAAEJBUJFUllMKAABCAdibG9ja0lkAXcIYi0wMDAwMDKHAQgDCXBhcmFncmFwaAcAARAGBAABEQVDT1JBTCgAARAHYmxvY2tJZAF3CGItMDAwMDAzhwEQAwtidWxsZXRfbGlzdAcAARgDCWxpc3RfaXRlbQcAARkDCXBhcmFncmFwaAcAARoGBAABGwREVVNLKAABGgdibG9ja0lkAXcIYi0wMDAwMDYoAAEZBWxhYmVsAXcD4oCiKAABGQhsaXN0VHlwZQF3BmJ1bGxldCgAARkGc3ByZWFkAXkoAAEZB2Jsb2NrSWQBdwhiLTAwMDAwNSgAARgGc3ByZWFkAXkoAAEYB2Jsb2NrSWQBdwhiLTAwMDAwNAA=",
+    "rendered_by_milkdown": "AMBER\n\nBERYL\n\nCORAL\n\n* DUSK\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "AMBER"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "BERYL"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "CORAL"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "DUSK"
+        }
+      ]
+    }
+  },
+  {
     "name": "tight-quote-markers-with-a-tab-at-the-item-content",
     "markdown": ">>1. a\n>>      :::callout{#c1 kind=\"note\" title=\"T\"}\n>>      - x\n>>\t \t\n>>\t \t\n",
     "pm_json": {
@@ -94699,6 +95516,441 @@
           ],
           "struck": [],
           "text": "😀 before marked 漢字 and café"
+        }
+      ]
+    }
+  },
+  {
+    "name": "witness-L-checked-ordered-list-only",
+    "markdown": "Intro\n\n- [x] ALPHA\n\n  BRAVO\n\n  1. CHARLIE **DELTA**\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Intro"
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": true,
+                "checked": true,
+                "blockId": "b-000003"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "ALPHA"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "BRAVO"
+                    }
+                  ]
+                },
+                {
+                  "type": "ordered_list",
+                  "attrs": {
+                    "order": 1,
+                    "spread": false,
+                    "blockId": "b-000006"
+                  },
+                  "content": [
+                    {
+                      "type": "list_item",
+                      "attrs": {
+                        "label": "•",
+                        "listType": "bullet",
+                        "spread": false,
+                        "checked": null,
+                        "blockId": "b-000007"
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "blockId": "b-000008"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "CHARLIE "
+                            },
+                            {
+                              "type": "text",
+                              "marks": [
+                                {
+                                  "type": "strong",
+                                  "attrs": {
+                                    "marker": "*"
+                                  }
+                                }
+                              ],
+                              "text": "DELTA"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ASUBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEFSW50cm8oAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMLYnVsbGV0X2xpc3QHAAEIAwlsaXN0X2l0ZW0HAAEJAwlwYXJhZ3JhcGgHAAEKBgQAAQsFQUxQSEEoAAEKB2Jsb2NrSWQBdwhiLTAwMDAwNIcBCgMJcGFyYWdyYXBoBwABEgYEAAETBUJSQVZPKAABEgdibG9ja0lkAXcIYi0wMDAwMDWHARIDDG9yZGVyZWRfbGlzdAcAARoDCWxpc3RfaXRlbQcAARsDCXBhcmFncmFwaAcAARwGBAABHQhDSEFSTElFIIYBJQZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EASYFREVMVEGGASsGc3Ryb25nBG51bGwoAAEcB2Jsb2NrSWQBdwhiLTAwMDAwOCgAARsFbGFiZWwBdwPigKIoAAEbCGxpc3RUeXBlAXcGYnVsbGV0KAABGwZzcHJlYWQBeSgAARsHYmxvY2tJZAF3CGItMDAwMDA3KAABGgVvcmRlcgF9ASgAARoGc3ByZWFkAXkoAAEaB2Jsb2NrSWQBdwhiLTAwMDAwNigAAQkFbGFiZWwBdwPigKIoAAEJCGxpc3RUeXBlAXcGYnVsbGV0KAABCQZzcHJlYWQBeCgAAQkHY2hlY2tlZAF4KAABCQdibG9ja0lkAXcIYi0wMDAwMDMoAAEIBnNwcmVhZAF5KAABCAdibG9ja0lkAXcIYi0wMDAwMDIA",
+    "rendered_by_milkdown": "Intro\n\n* [x] ALPHA\n\n  BRAVO\n\n  1. CHARLIE **DELTA**\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Intro"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "ALPHA"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "BRAVO"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "DELTA"
+          ],
+          "struck": [],
+          "text": "CHARLIE DELTA"
+        }
+      ]
+    }
+  },
+  {
+    "name": "witness-L-plain-ordered-list-only",
+    "markdown": "Intro\n\n- ALPHA\n\n  BRAVO\n\n  1. CHARLIE **DELTA**\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Intro"
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": true,
+                "checked": null,
+                "blockId": "b-000003"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "ALPHA"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "BRAVO"
+                    }
+                  ]
+                },
+                {
+                  "type": "ordered_list",
+                  "attrs": {
+                    "order": 1,
+                    "spread": false,
+                    "blockId": "b-000006"
+                  },
+                  "content": [
+                    {
+                      "type": "list_item",
+                      "attrs": {
+                        "label": "•",
+                        "listType": "bullet",
+                        "spread": false,
+                        "checked": null,
+                        "blockId": "b-000007"
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "blockId": "b-000008"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "CHARLIE "
+                            },
+                            {
+                              "type": "text",
+                              "marks": [
+                                {
+                                  "type": "strong",
+                                  "attrs": {
+                                    "marker": "*"
+                                  }
+                                }
+                              ],
+                              "text": "DELTA"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ASQBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEFSW50cm8oAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMLYnVsbGV0X2xpc3QHAAEIAwlsaXN0X2l0ZW0HAAEJAwlwYXJhZ3JhcGgHAAEKBgQAAQsFQUxQSEEoAAEKB2Jsb2NrSWQBdwhiLTAwMDAwNIcBCgMJcGFyYWdyYXBoBwABEgYEAAETBUJSQVZPKAABEgdibG9ja0lkAXcIYi0wMDAwMDWHARIDDG9yZGVyZWRfbGlzdAcAARoDCWxpc3RfaXRlbQcAARsDCXBhcmFncmFwaAcAARwGBAABHQhDSEFSTElFIIYBJQZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EASYFREVMVEGGASsGc3Ryb25nBG51bGwoAAEcB2Jsb2NrSWQBdwhiLTAwMDAwOCgAARsFbGFiZWwBdwPigKIoAAEbCGxpc3RUeXBlAXcGYnVsbGV0KAABGwZzcHJlYWQBeSgAARsHYmxvY2tJZAF3CGItMDAwMDA3KAABGgVvcmRlcgF9ASgAARoGc3ByZWFkAXkoAAEaB2Jsb2NrSWQBdwhiLTAwMDAwNigAAQkFbGFiZWwBdwPigKIoAAEJCGxpc3RUeXBlAXcGYnVsbGV0KAABCQZzcHJlYWQBeCgAAQkHYmxvY2tJZAF3CGItMDAwMDAzKAABCAZzcHJlYWQBeSgAAQgHYmxvY2tJZAF3CGItMDAwMDAyAA==",
+    "rendered_by_milkdown": "Intro\n\n* ALPHA\n\n  BRAVO\n\n  1. CHARLIE **DELTA**\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Intro"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "ALPHA"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "BRAVO"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "DELTA"
+          ],
+          "struck": [],
+          "text": "CHARLIE DELTA"
+        }
+      ]
+    }
+  },
+  {
+    "name": "witness-L-unchecked-ordered-list-only",
+    "markdown": "Intro\n\n- [ ] ALPHA\n\n  BRAVO\n\n  1. CHARLIE **DELTA**\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Intro"
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": true,
+                "checked": false,
+                "blockId": "b-000003"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "ALPHA"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "BRAVO"
+                    }
+                  ]
+                },
+                {
+                  "type": "ordered_list",
+                  "attrs": {
+                    "order": 1,
+                    "spread": false,
+                    "blockId": "b-000006"
+                  },
+                  "content": [
+                    {
+                      "type": "list_item",
+                      "attrs": {
+                        "label": "•",
+                        "listType": "bullet",
+                        "spread": false,
+                        "checked": null,
+                        "blockId": "b-000007"
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "blockId": "b-000008"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "CHARLIE "
+                            },
+                            {
+                              "type": "text",
+                              "marks": [
+                                {
+                                  "type": "strong",
+                                  "attrs": {
+                                    "marker": "*"
+                                  }
+                                }
+                              ],
+                              "text": "DELTA"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ASUBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEFSW50cm8oAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMLYnVsbGV0X2xpc3QHAAEIAwlsaXN0X2l0ZW0HAAEJAwlwYXJhZ3JhcGgHAAEKBgQAAQsFQUxQSEEoAAEKB2Jsb2NrSWQBdwhiLTAwMDAwNIcBCgMJcGFyYWdyYXBoBwABEgYEAAETBUJSQVZPKAABEgdibG9ja0lkAXcIYi0wMDAwMDWHARIDDG9yZGVyZWRfbGlzdAcAARoDCWxpc3RfaXRlbQcAARsDCXBhcmFncmFwaAcAARwGBAABHQhDSEFSTElFIIYBJQZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EASYFREVMVEGGASsGc3Ryb25nBG51bGwoAAEcB2Jsb2NrSWQBdwhiLTAwMDAwOCgAARsFbGFiZWwBdwPigKIoAAEbCGxpc3RUeXBlAXcGYnVsbGV0KAABGwZzcHJlYWQBeSgAARsHYmxvY2tJZAF3CGItMDAwMDA3KAABGgVvcmRlcgF9ASgAARoGc3ByZWFkAXkoAAEaB2Jsb2NrSWQBdwhiLTAwMDAwNigAAQkFbGFiZWwBdwPigKIoAAEJCGxpc3RUeXBlAXcGYnVsbGV0KAABCQZzcHJlYWQBeCgAAQkHY2hlY2tlZAF5KAABCQdibG9ja0lkAXcIYi0wMDAwMDMoAAEIBnNwcmVhZAF5KAABCAdibG9ja0lkAXcIYi0wMDAwMDIA",
+    "rendered_by_milkdown": "Intro\n\n* [ ] ALPHA\n\n  BRAVO\n\n  1. CHARLIE **DELTA**\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Intro"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "ALPHA"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "BRAVO"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "DELTA"
+          ],
+          "struck": [],
+          "text": "CHARLIE DELTA"
         }
       ]
     }
