@@ -1021,6 +1021,11 @@ func (r *admissionSignalsLive) rankIsCurrent() {
 	if answer.status != http.StatusOK {
 		r.t.Fatalf("real held rank HTTP %d %s", answer.status, answer.body)
 	}
+	var wire record.RankDecision
+	if err := json.Unmarshal(answer.body, &wire); err != nil || wire.First == "" {
+		r.t.Fatalf("real held rank answer names no first candidate: %s (%v)", answer.body, err)
+	}
+	first := wire.First
 	r.trace.put("held-real-rank-answer", json.RawMessage(answer.body))
 	r.state("stored decision is not current for new membership", func(s api.State) bool {
 		return len(s.Admission.Active) == 0 && s.Admission.Rank != nil && s.Admission.Rank.Unread != nil
@@ -1029,8 +1034,10 @@ func (r *admissionSignalsLive) rankIsCurrent() {
 	r.assertHeld(r.ordinary.Key, r.urgent.Key, candidate.Key)
 	r.noReopenedStart(r.reopenMark)
 	held.open()
+	// The admission changes the line, so the decision can read as not current again until
+	// Dispatch's next answer, and the CLI's read may land there: name the admitted issue instead.
 	s := r.state("real current answer restores ordinary admission", func(s api.State) bool {
-		return len(s.Admission.Active) == 1 && s.Admission.Rank != nil && s.Admission.Rank.Unread == nil
+		return slices.Equal(s.Admission.Active, []string{first})
 	})
 	winner := r.created[s.Admission.Active[0]]
 	if winner.Key == "" {
