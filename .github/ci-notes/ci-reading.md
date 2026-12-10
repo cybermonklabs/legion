@@ -23,7 +23,7 @@ The group orders readings; it is not the rolling-hour limit, which the reader's 
 
 The workflow grants nothing at its top level (`permissions: {}`), and each job grants its own token what its reads need, all of it read and none of it write.
 Each slice grants `actions: read` for runs, jobs, logs, artifacts and the recovery of earlier runs; `pull-requests: read` for pull requests, reviews, timelines and searches; `checks: read` for check suites and check runs; and `contents: read` for the checkout.
-The read job grants `contents: read` alone, for its checkout: it makes no API request, and the artifact actions reach this run's artifacts through the Actions runtime service, not through the token.
+The read job grants `contents: read` alone, for its checkout and exact-id Git fetches: it makes no API request, and the artifact actions reach this run's artifacts through the Actions runtime service, not through the token.
 The prepare and slice steps get the job's `github.token` as `GH_TOKEN`, and the reader sends each GitHub request through the gh at `$RUNNER_TEMP/api-record/bin/gh`, which its `--gh` flag names.
 That gh is the recorder's: `./.github/actions/api-record`, which each job starts right after its checkout, records each request in the job's own log.
 Before any request, the prepare and slice steps refuse a `--gh` that is not that gh or not executable, a recorder that is not ready, and a step with no `GH_TOKEN`; the reader never reads the token itself, gh does.
@@ -85,6 +85,7 @@ No step downloads by a pattern, so the number of matches never changes the layou
 A state is downloaded only for a slice whose result is `success` or `failure`, the slices whose closed state the reading expects; a cancelled or skipped slice's state is never downloaded, so nothing in the report comes from it.
 A lease is downloaded for a slice whose result is `success`, `failure` or `cancelled`, never `skipped`: a cancelled slice's lease names the attempts it may have left unread, which the report keeps UNKNOWN, and it is evidence of that uncertainty, not a source of the report's GitHub text.
 Each condition holds `!cancelled()`, so a download runs after an earlier step failed too, and each step continues on error, so a missing expected state reaches the reader's own check instead of ending the job before the reader accounts for every slice.
+Its checkout has the whole history (`fetch-depth: 0`) and retains no checkout credential; changed-file verification can acquire only the fixed commit ids described below, over Git from this public repository.
 It makes no API request, and its recorder's close shows none.
 Its step `reader` takes every slice's result (`toJSON(needs)`), checks the closed states and the leases, and writes the `ci-reading-report` tree: `index.json`, and for each window `reading.md`, `detail.json`, `execution-part.json`, `own-requests.jsonl` and `coverage.json`.
 For a run that read job logs it writes the three replay exports, `api-replay/traces.json`, `api-replay/bindings.json` and `api-replay/reference.jsonl`, under `reading-run-report/`, and for a run with a part it writes `reading-run-report.json` beside them, last.
@@ -122,7 +123,21 @@ Five slots have rules of their own.
 A slice job id is one of `slice-1` to `slice-8` or `read`, and equals the job of the identity of the state the report renders.
 A removal reason is Python's `str.lower()` of a `reason` in a retained timeline answer of the same state.
 A suite family is `name.split(" / ", 1)[0].strip()` of a retained job name.
-A changed-file path binds nothing, so a line that holds one fails, until the rule names the source of its push's base and head commits.
+A changed-file list binds to exactly one removal row of the same state, with the line's `#n` equal to that row's pull request.
+The reader recomputes the writer's `h = head_at(hist, group.created)` and its target: the retained PR head when it merged before the window ended, otherwise `head_at(hist, end)`.
+For a PR merged when read, the retained `mergedAt`, its `MergedEvent` merge commit and the retained head fix the range: the base is the merge commit's first parent, the head is the retained head, and `rev-list --reverse --topo-order --parents base..head` supplies the last 100 commits.
+The PR's own files are the diff from `merge-base(base, head)` to head.
+The reader uses the writer's `pushed_files`, `commit_files`, `test_touched` and rendering, including rename handling, unquoted NUL-delimited paths, pagination, caps, order and the sorted `touched[:3]` join.
+A changed-then-reverted file remains in the per-commit list; endpoints outside the last 100 commits or out of order use the writer's three-dot fallback, its first 300 names and its own-file filter.
+The complete rendered list must match byte for byte; a file's membership in a diff, an all-pairs union or a branch-pair set does not bind it.
+An open PR has no retained resolved base and head under the current state shape, so its changed-file slot stays unbound and fails.
+A missing retained deciding-job failure log also leaves the slot unbound; a log that only `ArchiveSource.lines` read in memory is not an additional source.
+Only the check in `read`, `actions_prepare` while loading a previous slice, recovery of an earlier checkpoint and an independent validator in its own clone may acquire these objects.
+They first check the run id, attempt, source revision, part digests and every part's field rules.
+They accept only the derived 40-character lower-case hex commit ids, verify `origin` names `cybermonklabs/legion`, and run `git fetch --no-tags --quiet origin <id>` in the writer's isolated Git environment.
+Each fetch logs its id and result as one plain line; an object still missing leaves the slot unbound and fails.
+There is no ref, pull-ref or branch fallback, no REST or GraphQL charge for a Git fetch, and no Git fetch by the pod's day-file reading or by the slice's pre-close line check.
+The shared validator accepts a caller-supplied `changed_files(state, merge_part, retained_answers, members, line)` computation after those checks; the reader supplies `changed_file_computation(repo_dir, fetch=False, log=say)`, and the independent oracle's own implementation remains outside this hook.
 The merge block that a `reading.md` embeds must be byte for byte the `markdown` of the merge part its bound state names, once that part has passed its own field and line checks.
 The slice step checks its merge part before the part enters the closed state, since that state uploads even when the slice fails; a refused part fails the slice and stays out of the state.
 The reader checks a merge part's lines again wherever it reads a closed state, and the report step checks each `reading.md` before it writes it; a refusal fails the step, so the report does not upload.
@@ -130,7 +145,7 @@ The report step binds `reading.md` to the state of each slice whose job ended `s
 Each bound state must name this run, attempt and source revision, match every part digest it records, and pass every part's field rules.
 An expected slice whose state is missing or does not verify fails the check, and the step's log names the artifact and path it read for each slice.
 The binding and these checks are in `tools/ci-reading/diagnostic_templates.py`, so an independent validator runs the same code without the reader; it brings its own listing of the run's artifacts and the slice outcomes.
-A slot that no source of its artifact can hold is listed in the table's `unbound_slots`, and every line that holds one fails; at this table the list holds the changed-file path of a merge part's `markdown`.
+A slot that no source of its artifact can hold is listed in the table's `unbound_slots`, and every line that holds one fails; changed-file slots instead use the exact computation above and fail when it has no authorized source.
 `--check-upload` takes only the path and the artifact name: it checks member names and held credential bytes, not rendering lines.
 The check proves the format of each line, not that a rendering agrees with its data.
 It reads the files on the runner before the upload step runs, and says nothing about the bytes the upload action streams.

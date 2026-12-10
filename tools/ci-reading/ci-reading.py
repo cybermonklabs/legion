@@ -829,6 +829,60 @@ class LocalGit:
         return text if code == 0 else None
 
 
+class FixedCommitGit(LocalGit):
+    """The verifier's fixed merged-PR range. No moving ref or unapproved id reaches need()."""
+
+    def __init__(self, repo_dir, merge, head, h, target, fetch=False, log=say):
+        super().__init__(repo_dir)
+        ids = (merge, head, h, target)
+        if any(not isinstance(oid, str) or not re.fullmatch(r"[0-9a-f]{40}", oid) for oid in ids):
+            raise ApiError("a changed-file commit id is not 40 lower-case hex characters")
+        self.merge, self.head = merge, head
+        self.authorized, self.acquired = set(ids), set()
+        self.fetch, self.log = fetch, log
+        self.origin_checked = False
+
+    def check_origin(self):
+        """Only this repository's canonical GitHub URLs; tests override this method in a local-only subclass."""
+        urls = self.git("remote", "get-url", "--all", "origin").splitlines()
+        allowed = {f"https://github.com/{REPO}", f"https://github.com/{REPO}.git",
+                   f"git@github.com:{REPO}.git", f"ssh://git@github.com/{REPO}.git"}
+        if len(urls) != 1 or urls[0] not in allowed:
+            raise ApiError("changed-file Git origin is not the reader's repository")
+
+    def need(self, oid):
+        if oid not in self.authorized or not re.fullmatch(r"[0-9a-f]{40}", oid):
+            raise ApiError("a changed-file commit id has no authorized derivation")
+        if self.fetch and oid not in self.acquired:
+            if not self.origin_checked:
+                self.check_origin()
+                self.origin_checked = True
+            code, _ = self.git("fetch", "--no-tags", "--quiet", "origin", oid, check=False)
+            self.acquired.add(oid)
+            self.log(f"changed-file git fetch {oid}: exit {code}; " + ("present" if self.has(oid) else "missing"))
+        if not self.has(oid):
+            raise ApiError("a changed-file commit is missing after exact-id acquisition")
+
+    def pr_head(self, n):
+        self.need(self.head)
+        return self.head
+
+    def pr_base(self, n, facts):
+        self.require_whole()
+        self.need(self.merge)
+        base = self.git("rev-parse", "--verify", f"{self.merge}^1").strip()
+        if not re.fullmatch(r"[0-9a-f]{40}", base):
+            raise ApiError("a changed-file merge has no fixed first parent")
+        self.authorized.add(base)
+        self.need(base)
+        return base
+
+    def pr_commits(self, n, facts):
+        nodes = super().pr_commits(n, facts)
+        self.authorized.update(c["commit"]["oid"] for c in nodes)
+        return nodes
+
+
 class GitHub:
     """Every GitHub request of a reading goes through gh, as version 22 sends it: REST as `gh api -i <path>`, GraphQL
     as `gh api graphql -f query=...`, GET /rate_limit as `gh api rate_limit` and a log or log archive as `gh api
@@ -10699,6 +10753,145 @@ def diagnostic_table():
     return _DIAGNOSTIC_TABLE
 
 
+class ChangedFileAnswers(GitHub):
+    """Only the state's retained answers, plus the fixed-commit provider for writer file operations."""
+
+    def __init__(self, files):
+        super().__init__(None, 0, 0)
+        self.files = files
+
+    def retained(self, key):
+        member = "gh-cache/" + hashlib.sha1(key.encode()).hexdigest() + ".json"
+        if member not in self.files:
+            raise ApiError("a changed-file source answer was not retained")
+        return json.loads(self.files[member])
+
+    def rest(self, path):
+        if self.git is not None:
+            local = self._local_rest(path)
+            if local is not NOT_LOCAL:
+                return local
+        return self.retained(path)
+
+    def graphql(self, query, cache=True, **variables):
+        if self.git is not None and query == COMMITS:
+            return self._local_graphql(query, variables)
+        return self.retained_query(query, **variables)
+
+    def retained_query(self, query, **variables):
+        return self.retained("graphql\n" + query + "\n" + json.dumps(variables, sort_keys=True))
+
+    def stamp(self, kind, key):
+        pass   # Verification uses retained record times, never the verifier's file mtimes.
+
+    def jobs(self, run):
+        route = f"{R}/runs/{run.id}/jobs?filter=all&per_page={{per}}&page={{page}}"
+        small = "gh-cache/" + hashlib.sha1(route.format(per=30, page=1).encode()).hexdigest() + ".json"
+        per = 30 if small in self.files else 100
+        jobs = [slim_job(j) for j in listing_pages(
+            lambda page: self.retained(route.format(per=per, page=page)), per, f"run {run.id}")]
+        if run.attempt == 1:
+            return [j for j in jobs if j.attempt == 1]
+        seen, out = set(), []
+        for j in jobs:
+            key = (j.name, j.started, j.completed)
+            if key not in seen:
+                seen.add(key)
+                out.append(j)
+        return out
+
+
+def changed_file_computation(repo_dir, fetch=False, log=say):
+    """The shared validator's hook: (state, merge_part, retained_answers, members, line) -> bool.
+
+    The validator calls it only after provenance, part digests and every part's field rules pass.
+    The default reads local objects only; only the named Actions verifiers enable exact-id acquisition.
+    An independent validator can call this factory in its own clone, or supply its own hook.
+    """
+    def bind(state, part, answers, files, line):
+        if not repo_dir:
+            return False
+        prefix, marker, rendered = line.partition(", a push after the failing head changed ")
+        if not marker:
+            return False
+        detail = re.fullmatch(r"  - #([0-9]+) ([^,]+), run ([0-9]+), job ([0-9]+) \(`(.*)`\)", prefix)
+        control = re.fullmatch(r"- job ([0-9]+): #([0-9]+), the entry's own fault \(test\)", prefix)
+        if not detail and not control:
+            return False
+        n = int(detail[1] if detail else control[2])
+        try:
+            gh = ChangedFileAnswers(files)
+            candidates = {}
+            for answer in answers:
+                if not isinstance(answer, dict):
+                    continue
+                for alias, pr in (((answer or {}).get("data") or {}).get("repository") or {}).items():
+                    if alias == f"p{n}" and isinstance(pr, dict) and "reviews" in pr and "timelineItems" in pr:
+                        candidates[json.dumps(pr, sort_keys=True)] = pr
+            if len(candidates) != 1:
+                return False
+            raw = next(iter(candidates.values()))
+            if raw.get("number") != n or not raw.get("mergedAt"):
+                return False   # Open PRs lack the writer's resolved ids until the approved state shape adds them.
+            timeline = raw["timelineItems"]
+            events = list(timeline["nodes"])
+            seen = set()
+            while timeline["pageInfo"]["hasNextPage"]:
+                after = timeline["pageInfo"]["endCursor"]
+                if not after or after in seen:
+                    return False
+                seen.add(after)
+                timeline = gh.retained_query(TL_MORE, n=n, after=after)["data"]["repository"]["pullRequest"]["timelineItems"]
+                events += timeline["nodes"]
+            p = slim_pr(raw, events)
+            merges = [e for e in events if e.get("__typename") == "MergedEvent"
+                      and e.get("createdAt") == raw["mergedAt"]]
+            if len(merges) != 1:
+                return False
+            merge = (merges[0].get("commit") or {}).get("oid")
+            start, end = when(part["start"]), when(part["end"])
+            runs = list_runs(gh, start, end)
+            groups = {i: r for i, r in list_mg_lookback(gh, start).items() if r.created < start.timestamp()}
+            groups.update({i: r for i, r in runs.items() if r.event == "merge_group"})
+            rows = []
+            for row in removals({n: p}, runs, groups, start, end):
+                group = row["group"]
+                if row["reason"] != "failed_checks" or group is None:
+                    continue
+                job = deciding_job([j for j in gh.jobs(group)
+                                    if j.conclusion in ("failure", "timed_out", "cancelled")], row["t"])
+                if job is None:
+                    continue
+                if detail and (iso(row["t"]), str(group.id), str(job.id), job.name) != tuple(detail.group(i) for i in (2, 3, 4, 5)):
+                    continue
+                if control and str(job.id) != control[1]:
+                    continue
+                rows.append((row, job))
+            if len(rows) != 1:
+                return False
+            row, job = rows[0]
+            if row["same_head"]:
+                return False
+            hist = head_history({n: p}, runs)[n]
+            h = head_at(hist, row["group"].created)
+            target = p["head"] if p["merged"] is not None and p["merged"] < end.timestamp() else head_at(hist, end.timestamp())
+            if h == target:
+                return False
+            raw_log = gzip.decompress(files[f"logs/{job.id}.log.gz"]).decode("utf-8", errors="replace").splitlines()
+            sigs = log_signatures(raw_log)[0]
+            if not sigs or sigs[0].split(":")[0] not in NAMED_TESTS:
+                return False
+            gh.git = FixedCommitGit(repo_dir, merge, p["head"], h, target, fetch=fetch, log=log)
+            gh.git.need(h)
+            gh.git.need(target)
+            changed = pushed_files(gh, n, h, target)
+            evidence = follows_head_decision(False, False, None, changed, sigs, set())
+            return evidence is not None and marker[2:] + rendered == evidence
+        except (ApiError, OSError, ValueError, KeyError, TypeError, AttributeError, EOFError):
+            return False
+    return bind
+
+
 def diagnostic_context(state, directory=None, parts=None, call_identity=None, files=None):
     """Bind slots to retained GitHub source and per-call error representations, never to the diagnostics themselves:
     the context artifact_context (diagnostic_templates) gives the state artifact in directory, or in its members
@@ -10723,7 +10916,9 @@ def diagnostic_context(state, directory=None, parts=None, call_identity=None, fi
     if files:
         answers += [json.loads(data) for name, data in sorted(files.items())
                     if name.startswith("gh-cache/") and name.endswith(".json")]
-    return module.artifact_context(state, parts, answers, paths, call_identity)
+    if directory:
+        files = directory_files(directory)
+    return module.artifact_context(state, parts, answers, paths, call_identity, files=files)
 
 
 def check_diagnostics(kind, document, state=None, directory=None, parts=None, call_identity=None, context=None, files=None):
@@ -10737,7 +10932,7 @@ def check_diagnostics(kind, document, state=None, directory=None, parts=None, ca
         matcher.check_document(kind, document, context)
 
 
-def check_merge_part(part, state, work):
+def check_merge_part(part, state, work, repo_dir=None):
     """A merge part about to enter its slice's closed state, checked as every later read of that state checks it: its
     own field rules, then its markdown's line templates bound to the state (its gh-cache answers and its parts, this
     one included). A refused part never enters the state, so no upload of it holds the rendering: the slice fails
@@ -10746,8 +10941,9 @@ def check_merge_part(part, state, work):
     parts = {digest: get_part(work, digest) for digest in state["parts"]}
     parts[sha_tag(json_bytes(part))] = part
     context = diagnostic_context(state, directory=work, parts=parts)
-    check_diagnostics("part", part, state=state, context=context)
-    module.check_merge_renderings(matcher, {"new": part}, context)
+    for candidate in parts.values():
+        check_diagnostics("part", candidate, state=state, context=context)
+    module.check_merge_renderings(matcher, {"new": part}, context, changed_file_computation(repo_dir))
 
 
 def directory_files(path):
@@ -10757,7 +10953,7 @@ def directory_files(path):
         return None
     out = {}
     for member in artifact_members(path):
-        if member.endswith(".json"):
+        if member.endswith(".json") or re.fullmatch(r"logs/[0-9]+\.log\.gz", member):
             with open(os.path.join(path, member), "rb") as fh:
                 out[member] = fh.read()
     return out
@@ -11609,7 +11805,7 @@ def save_closed(state, work, out):
         state_sha256=sha_tag(data), parts=files)))
 
 
-def load_closed(directory, run_id=None, run_attempt=None):
+def load_closed(directory, run_id=None, run_attempt=None, repo_dir=None, source_revision=None, fetch=False, log=say):
     """A closed state whose manifest, state and every part verify; StateInvalid else. Nothing in it is executed."""
     try:
         with open(os.path.join(directory, "manifest.json"), "rb") as fh:
@@ -11626,6 +11822,8 @@ def load_closed(directory, run_id=None, run_attempt=None):
         raise StateInvalid("the state is of another format, repository or workflow")
     if run_id is not None and (state["run_id"], state["run_attempt"]) != (str(run_id), int(run_attempt)):
         raise StateInvalid(f"the state is run {state['run_id']} attempt {state['run_attempt']}'s, not this run's")
+    if source_revision is not None and state.get("source_revision") != source_revision:
+        raise StateInvalid("the same-run checkpoint names a different source revision")
     if (manifest.get("schema_version") != 1 or manifest.get("format") != ACTIONS_STATE_FORMAT
             or (manifest.get("run_id"), manifest.get("run_attempt")) != (state["run_id"], state["run_attempt"])):
         raise StateInvalid("the manifest names another schema, format or run attempt")
@@ -11653,7 +11851,7 @@ def load_closed(directory, run_id=None, run_attempt=None):
         raise StateInvalid("the checkpoint has a diagnostic or member name outside the template table") from None
     try:
         module, matcher = diagnostic_table()
-        module.check_merge_renderings(matcher, parts, ctx)
+        module.check_merge_renderings(matcher, parts, ctx, changed_file_computation(repo_dir, fetch=fetch, log=log))
     except ValueError:
         raise StateInvalid("the checkpoint's merge reading has a line outside its line templates") from None
     return state
@@ -12024,7 +12222,7 @@ def recover_registry(reader, run_id, horizon_start_ns, log):
             state, files, last = None, {}, 0
             if newest is not None:
                 files = fetch_artifact(reader, newest["id"], newest["name"])
-                state = verify_artifact_state(files, r)
+                state = verify_artifact_state(files, r, repo_dir=reader.git.repo_dir if reader.git else None, log=log)
                 last = int(newest["name"].rsplit("s", 1)[1])
                 if [s["slice"] for s in state["slices"]] != list(range(1, last + 1)):
                     raise StateInvalid("the checkpoint omits an earlier closed slice")
@@ -12157,7 +12355,7 @@ def checkpoint_identity(state, run):
             raise StateInvalid("the checkpoint changes a requested window's bounds, selection or read mode")
 
 
-def verify_artifact_state(files, run):
+def verify_artifact_state(files, run, repo_dir=None, log=say):
     """Check source/run/workflow provenance and every declared part; no downloaded code is executed."""
     if "manifest.json" not in files or "state.json" not in files:
         raise StateInvalid("the state artifact holds no manifest.json and state.json")
@@ -12183,7 +12381,7 @@ def verify_artifact_state(files, run):
         raise StateInvalid("the checkpoint has a diagnostic outside the template table") from None
     try:
         module, matcher = diagnostic_table()
-        module.check_merge_renderings(matcher, parts, ctx)
+        module.check_merge_renderings(matcher, parts, ctx, changed_file_computation(repo_dir, fetch=True, log=log))
     except ValueError:
         raise StateInvalid("the checkpoint's merge reading has a line outside its line templates") from None
     return state
@@ -12400,9 +12598,8 @@ def actions_prepare(args, ctx, transport=None, log=say):
         reader.admission.context["execution_digest"] = resumed_part["execution_digest"] if resumed_part else None
     else:
         prev = os.path.join(root, "prev")
-        state = load_closed(prev, ctx.run_id, ctx.run_attempt)
-        if state["source_revision"] != ctx.revision:
-            raise StateInvalid("the same-run checkpoint names a different source revision")
+        state = load_closed(prev, ctx.run_id, ctx.run_attempt, repo_dir=args.repo_dir,
+                            source_revision=ctx.revision, fetch=True, log=log)
         shutil.rmtree(work, ignore_errors=True)
         shutil.copytree(prev, work)
         reader = make_reader(ctx, state, work, n, utc_ns(args.call_deadline) if args.call_deadline else None,
@@ -12540,7 +12737,7 @@ def actions_slice(args, ctx, transport=None, log=say):
                 reader.logs = source
                 part = run_merge_path(reader, w, logs_dir)
                 # Checked before it enters the state, since the state uploads even when the slice fails.
-                check_merge_part(part, state, work)
+                check_merge_part(part, state, work, repo_dir=args.repo_dir)
                 w["merge_path"] = dict(state="complete", part=put_part(work, state, part), detail="")
             if own_census(w) and "merged_changes" not in w and w["selected"] and \
                     all(a["state"] in ("complete", "unreadable") for a in w["attempts"].values()):
@@ -12571,18 +12768,18 @@ def actions_slice(args, ctx, transport=None, log=say):
     return status
 
 
-def newest_closed(states_dir, run_id, run_attempt):
+def newest_closed(states_dir, run_id, run_attempt, slices=None, **verification):
     """(slice index, state) of the newest closed state among the downloaded ci-reading-state-a<n>-s<k> directories,
     or (0, None); an invalid one raises StateInvalid."""
     found = []
     for name in sorted(os.listdir(states_dir)) if os.path.isdir(states_dir) else []:
         m = re.fullmatch(rf"ci-reading-state-a{run_attempt}-s([1-8])", name)
-        if m:
+        if m and (slices is None or int(m.group(1)) in slices):
             found.append((int(m.group(1)), os.path.join(states_dir, name)))
     if not found:
         return 0, None
     k, path = max(found)
-    return k, load_closed(path, run_id, run_attempt)
+    return k, load_closed(path, run_id, run_attempt, **verification)
 
 
 def window_evidence(w, work, notes=None):
@@ -12776,7 +12973,9 @@ def actions_report(args, ctx, log=say):
     module, matcher = diagnostic_table()
     outcomes = json.loads(args.slice_outcomes) if args.slice_outcomes else {}
     try:
-        k, state = newest_closed(os.path.join(root, "states"), ctx.run_id, ctx.run_attempt)
+        k, state = newest_closed(os.path.join(root, "states"), ctx.run_id, ctx.run_attempt,
+                                 slices=module.expected_slices(outcomes) if outcomes else None,
+                                 repo_dir=args.repo_dir, source_revision=ctx.revision, fetch=True, log=log)
         handoff = None
         if lease_errors:
             raise StateInvalid("; ".join(lease_errors))
@@ -12831,7 +13030,8 @@ def actions_report(args, ctx, log=say):
     # Each window's reading.md binds its GitHub-text slots to the closed states of this run attempt: each completed
     # slice's state at the one fixed path its exact artifact name downloads to. The record of what was read for each
     # slice goes to the step's log beside the check's result, never into the report.
-    bound = module.bind_closed_states(*fixed_path_states(os.path.join(root, "states"), ctx, outcomes), matcher=matcher)
+    bound = module.bind_closed_states(*fixed_path_states(os.path.join(root, "states"), ctx, outcomes), matcher=matcher,
+                                      changed_files=changed_file_computation(args.repo_dir, fetch=True, log=log))
     for line in module.binding_lines(bound[1]):
         log(line)
     index_windows, unread_all = [], []

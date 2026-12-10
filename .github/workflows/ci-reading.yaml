@@ -292,6 +292,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       # The job makes no API request, which its recorder's close shows.
       - *api-record
@@ -429,7 +430,7 @@ jobs:
           READING_EXTRA_PR: ${{ inputs.extra_pr }}
         run: >-
           python3 tools/ci-reading/ci-reading.py --actions-report --actions-state-dir "$RUNNER_TEMP/ci-reading"
-          --report-out "$RUNNER_TEMP/ci-reading-report"
+          --report-out "$RUNNER_TEMP/ci-reading-report" --repo-dir "$GITHUB_WORKSPACE"
           --run-report-out "$RUNNER_TEMP/reading-run-report/reading-run-report.json" --slice-outcomes "$SLICE_OUTCOMES"
           --api-replay-traces-out "$RUNNER_TEMP/reading-run-report/api-replay/traces.json"
           --api-replay-bindings-out "$RUNNER_TEMP/reading-run-report/api-replay/bindings.json"

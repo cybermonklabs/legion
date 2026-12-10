@@ -511,9 +511,9 @@ LINE_TYPES = {
                              ("part-ceiling", "route"), ("part-ceiling", "workflow"), ("part-ceiling", "event"),
                              ("part-ceiling", "job"), ("part-ceiling", "logged_at"), example="GET"),
     "ceiling_leg": retained("json.dumps of an api-ceiling line's leg", ("part-ceiling", "leg json"), example='"1"'),
-    "localgit_file": {"unbound": "a changed file of a push: the rule binds it to the Git diff of that push's base and "
-                                 "head commits as the same state's retained answers name them, and no retained value a "
-                                 "line carries names which pair its push is"},
+    "localgit_file": {"computed": "changed_file_rendering", "example": "test.py",
+                      "binding": "the exact writer rendering for the uniquely named removal row and its fixed "
+                                 "commit pair, computed by the caller after the state's provenance and field checks"},
     "slice_job": {"regex": r"slice-[1-8]|read", "state_identity": "job", "example": "slice-1"},
     "job_family": retained("a job's suite family: name.split(' / ', 1)[0].strip() of a retained job name",
                            ("gh-cache", "jobs", "[]", "name"), ("part-inventory", "name"), example="build",
@@ -2018,6 +2018,15 @@ class Matcher:
             return text in self.retained(kind, spec, context)
         if "validated_field" in spec:
             return text in context.get("validated", {}).get(spec["validated_field"], ())
+        if "computed" in spec:
+            bind = context.get("changed_files")
+            line = context.get("line")
+            if bind is None or line is None:
+                return False
+            cache = context.setdefault("changed_file_lines", {})
+            if line not in cache:
+                cache[line] = bool(bind(line))
+            return cache[line]
         if "unbound" in spec:
             return False   # an owner fault: no source of its artifact holds it
         if "retained_github" in spec:
@@ -2243,6 +2252,8 @@ class Matcher:
                     if kinds is not None and "state-identity" not in kinds:
                         raise ValueError("no closed state of this artifact names " + kind)
                     placed.append(("state", None, spec["example"]))
+                elif "computed" in spec:
+                    placed.append(("computed", None, spec["example"]))
                 elif "sources" in spec:
                     source = next((s for s in spec["sources"] if kinds is None or s[0] in kinds), None)
                     if source is None:
@@ -2266,13 +2277,16 @@ class Matcher:
             raise ValueError("the grammar has no finite example: " + kind)
         values = {k: value(t) for k, t in row["slots"].items()}
         text = row["template"].format(**values)
-        documents, fields, jobs = [], {}, set()
+        documents, fields, jobs, computed = [], {}, set(), False
         for where, source, example in placed:
             if where == "validated":
                 fields.setdefault(source, set()).add(example)
                 continue
             if where == "state":
                 jobs.add(example)
+                continue
+            if where == "computed":
+                computed = True
                 continue
             path, data = source[1:], example
             if path and path[-1] == "json":
@@ -2283,6 +2297,8 @@ class Matcher:
         context = source_context(sources=[{"public-value": "public-value"}, {"job_instance_id": BASE_TYPES["uuid"]["example"]}],
                                  runtime_paths=[BASE_TYPES["runtime_path"]["example"]], documents=documents,
                                  validated=fields, state_jobs=jobs)
+        if computed:
+            context["changed_files"] = lambda line: line == text
         binding = row.get("call_binding")
         if binding:
             if "outcome" in binding:
@@ -2321,6 +2337,7 @@ class Matcher:
         writer line: templates of two writer lines that both accept a line make it ambiguous, and it fails. No line
         text is printed, since a refused line may hold a value of private origin."""
         context = context or source_context()
+        context = dict(context, line=line)
         matched = [sources for row, prefix, suffix, sources in self.line_rows(name)
                    if line.startswith(prefix) and line.endswith(suffix) and len(line) >= len(prefix) + len(suffix)
                    and self.match_row(row, line, context)]
@@ -2397,11 +2414,12 @@ def github_sources(part):
             *[{"name": file.get("name")} for file in (part.get("archive") or {}).get("files", [])]]
 
 
-def artifact_context(state, parts, answers=(), paths=(), call_identity=None):
+def artifact_context(state, parts, answers=(), paths=(), call_identity=None, files=None):
     """The retained-source context of one closed-state artifact: its windows' runs, its parts' GitHub-text fields and
     its gh-cache answers, which are the documents its merge part's rendering binds to; never a diagnostic or rendering
     being checked. paths are its files, where its caller has them on disk."""
     sources = []
+    answers = tuple(answers)
     for window in state.get("windows", []):
         sources += list(window.get("runs", {}).values())
     for part in parts.values():
@@ -2410,7 +2428,9 @@ def artifact_context(state, parts, answers=(), paths=(), call_identity=None):
     for answer in answers:
         sources.append(answer)
         documents.append(("gh-cache", answer))
-    return source_context(state.get("own_requests", []), sources, paths, call_identity, documents=documents)
+    context = source_context(state.get("own_requests", []), sources, paths, call_identity, documents=documents)
+    context["changed_file_source"] = (state, answers, files or {})
+    return context
 
 
 def check_part(matcher, part, context, call_identity=None):
@@ -2422,20 +2442,26 @@ def check_part(matcher, part, context, call_identity=None):
     matcher.check_document("part", part, source_context(context["calls"], sources, context["runtime_paths"], call_identity))
 
 
-def check_merge_renderings(matcher, parts, context):
+def check_merge_renderings(matcher, parts, context, changed_files=None):
     """Each merge part's markdown against its line templates, bound to its own state artifact (artifact_context),
     once every part of that artifact passed its own field rules."""
     for part in parts.values():
         if part.get("kind") == "merge_path":
-            matcher.check_lines("parts[kind=merge_path].markdown", part.get("markdown"), context)
+            bound = dict(context)
+            if changed_files is not None:
+                state, answers, files = context["changed_file_source"]
+                bound["changed_files"] = lambda line: changed_files(state, part, answers, files, line)
+            matcher.check_lines("parts[kind=merge_path].markdown", part.get("markdown"), bound)
 
 
-def verify_state(files, expected, matcher=None):
+def verify_state(files, expected, matcher=None, changed_files=None):
     """One closed-state artifact's members {name: bytes} against expected, its caller's trusted metadata of the
     report's own run (repository, workflow, format, run_id, run_attempt, source_revision): the manifest and state name
     that run attempt and source revision, state.json and each part match their recorded sha256 digests, and the state
     and each part pass their own field rules, then each merge part its line templates. (state, parts), else
-    ValueError. Nothing in the artifact is executed."""
+    ValueError. Nothing in the artifact is executed.
+    changed_files(state, merge_part, retained_answers, members, line) returns whether the complete changed-file
+    rendering binds; it is called only after those checks, and an absent hook leaves that slot unbound."""
     matcher = matcher or default_matcher()
     sha = lambda data: "sha256:" + hashlib.sha256(data).hexdigest()
     manifest, data = json.loads(files["manifest.json"]), files["state.json"]
@@ -2456,15 +2482,15 @@ def verify_state(files, expected, matcher=None):
             raise ValueError("a part is missing or does not match its recorded digest")
         parts[digest] = json.loads(files[member])
     answers = [json.loads(files[name]) for name in sorted(files) if name.startswith("gh-cache/") and name.endswith(".json")]
-    context = artifact_context(state, parts, answers)
+    context = artifact_context(state, parts, answers, files=files)
     matcher.check_document("state", state, context)
     for part in parts.values():
         check_part(matcher, part, context)
-    check_merge_renderings(matcher, parts, context)
+    check_merge_renderings(matcher, parts, context, changed_files)
     return state, parts
 
 
-def bind_closed_states(expected, slices, states, matcher=None):
+def bind_closed_states(expected, slices, states, matcher=None, changed_files=None):
     """The parts a ci-reading-report's GitHub-text slots may take a value from. expected is the report's own run
     (verify_state); slices the expected slices (expected_slices), never what is on disk; states maps a slice to (the
     artifact name read, where it was read, its members or None where it is missing or expired). Each state must be
@@ -2482,7 +2508,7 @@ def bind_closed_states(expected, slices, states, matcher=None):
             why = "missing or expired"
         else:
             try:
-                state, found = verify_state(files, expected, matcher)
+                state, found = verify_state(files, expected, matcher, changed_files)
             except (ValueError, KeyError, TypeError, AttributeError):
                 why = "it does not verify against the report's run, attempt and source revision"
             else:

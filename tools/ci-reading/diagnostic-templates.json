@@ -573,7 +573,9 @@
       "example": "\"1\""
     },
     "localgit_file": {
-      "unbound": "a changed file of a push: the rule binds it to the Git diff of that push's base and head commits as the same state's retained answers name them, and no retained value a line carries names which pair its push is"
+      "computed": "changed_file_rendering",
+      "example": "test.py",
+      "binding": "the exact writer rendering for the uniquely named removal row and its fixed commit pair, computed by the caller after the state's provenance and field checks"
     },
     "slice_job": {
       "regex": "slice-[1-8]|read",
@@ -3290,6 +3292,12 @@
         "expression": "f\"the state is run {state['run_id']} attempt {state['run_attempt']}'s, not this run's\""
       },
       {
+        "template": "the same-run checkpoint names a different source revision",
+        "slots": {},
+        "writer": "load_closed",
+        "expression": "'the same-run checkpoint names a different source revision'"
+      },
+      {
         "template": "the manifest names another schema, format or run attempt",
         "slots": {},
         "writer": "load_closed",
@@ -3847,6 +3855,14 @@
           "s0": "run_id"
         },
         "writer": "jobs_of",
+        "expression": "f'run {run.id}'"
+      },
+      {
+        "template": "run {s0}",
+        "slots": {
+          "s0": "run_id"
+        },
+        "writer": "ChangedFileAnswers.jobs",
         "expression": "f'run {run.id}'"
       },
       {
@@ -9655,15 +9671,5 @@
     }
   ],
   "pending_owner_fields": [],
-  "unbound_slots": [
-    {
-      "rendering": "parts[kind=merge_path].markdown",
-      "slot_type": "localgit_file",
-      "why": "a changed file of a push: the rule binds it to the Git diff of that push's base and head commits as the same state's retained answers name them, and no retained value a line carries names which pair its push is",
-      "writers": [
-        "reading: f\"  - #{x['pr']} {iso(x['t'])}, run {(x['group'].id if x['group'] else 'none')}, \" + (f\"job {x['job'].id} (`{x['job'].name}`)\" if x['job'] else 'no failing job') + (f\", {x['limit']}\" if x.get('limit') else '') + (f\", {x['evidence']}\" if x.get('evidence') else '') + (', merged later at the same head' if x['same_head'] else '')",
-        "reading: f'- job {c}: ' + (f\"#{own[c]['pr']}, {own[c]['cause']}\" + (f\", {own[c]['evidence']}\" if own[c].get('evidence') else '') + ('' if own[c]['cause'].startswith(\"the entry's own fault\") else ' (DOES NOT HOLD)') if c in own else 'not a deciding job in the window (DOES NOT HOLD)')"
-      ]
-    }
-  ]
+  "unbound_slots": []
 }

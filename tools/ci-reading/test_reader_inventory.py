@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Offline acquisition/admission contracts. CI_READING_UNDER_TEST selects an external composition oracle for red runs.
 
-Every response here is derived test data, not a captured GitHub answer. No network or subprocess is allowed: the
-actual client's process seam is replaced, and the actual pagination, projections, attempt reader and exporter run.
+Every response here is derived test data, not a captured GitHub answer.
+The process seam replaces every API client; changed-file controls use runtime local Git repositories only.
 """
 import base64
 import copy
@@ -78,6 +78,127 @@ def run_dict():
                 created_at="2026-12-08T00:00:00Z", updated_at="2026-12-08T00:02:00Z",
                 run_started_at="2026-12-08T00:00:00Z", run_attempt=2, head_sha="a" * 40,
                 head_branch="main", display_title="inventory fixture")
+
+
+class ChangedFileFixture:
+    """A merged PR, retained writer answers and an empty verifier checkout with a local bare origin."""
+
+    def __init__(self, root, fallback=False):
+        self.source, self.checkout, self.origin = [os.path.join(root, name) for name in ("source", "check", "origin.git")]
+        for path in (self.source, self.checkout, self.origin):
+            os.makedirs(path)
+        self.git = reader.init_repo(self.source)
+        paths = ["a/a.test.sh", "m/a.test.sh", "v/a.test.sh", "z/a.test.sh", "old/a.test.sh", "main/a.test.sh"]
+        for path in paths:
+            Path(self.source, path).parent.mkdir(parents=True, exist_ok=True)
+            Path(self.source, path).write_text("zero\n")
+        self.base = self.commit("base")
+        if fallback:
+            self.git("checkout", "-q", "-b", "old-head")
+            Path(self.source, paths[0]).write_text("one\n")
+            old_head = self.commit("old head")
+        self.git("checkout", "-q", "-b", "topic", self.base)
+        Path(self.source, "old/a.test.sh").write_text("one\n")
+        self.h = self.commit("head at group creation")
+        for path in paths[:4]:
+            Path(self.source, path).write_text("one\n")
+        self.commit("change the named tests")
+        Path(self.source, "v/a.test.sh").write_text("zero\n")
+        self.commit("revert one test")
+        self.git("checkout", "-q", "main")
+        Path(self.source, "main/a.test.sh").write_text("one\n")
+        self.commit("main changes a matching file")
+        self.git("checkout", "-q", "topic")
+        self.git("merge", "-q", "--no-ff", "main", "-m", "merge main into topic")
+        self.head = self.git("rev-parse", "HEAD").strip()
+        self.git("update-ref", "refs/remotes/pull/7/head", self.head)
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--squash", "topic")
+        self.merge = self.commit("squash topic")
+        if fallback:
+            self.h = old_head
+        self.git("init", "--bare", "-q", self.origin)
+        for oid in (self.merge, self.head, self.h):
+            self.git("--git-dir=" + self.origin, "fetch", "--no-tags", "--quiet", self.source, oid)
+        self.check_git = reader.init_repo(self.checkout)
+        self.check_git("remote", "add", "origin", self.origin)
+        self.files = {}
+        self.start, self.end = reader.when("2026-12-01T00:00:00Z"), reader.when("2026-12-01T03:00:00Z")
+        run = lambda number, event, sha, at, branch: dict(
+            run_dict(), id=number, run_attempt=1, event=event, head_sha=sha, head_branch=branch, created_at=at,
+            updated_at=at, run_started_at=at)
+        runs = [run(11, "pull_request", self.h, "2026-12-01T00:05:00Z", "topic"),
+                run(12, "merge_group", "b" * 40, "2026-12-01T00:20:00Z", "gh-readonly-queue/main/pr-7-" + "c" * 40),
+                run(13, "pull_request", self.head, "2026-12-01T01:00:00Z", "topic")]
+        self.retain(f"{reader.R}/runs?created={reader.iso(self.start)}..{reader.iso(self.end)}&per_page=100&page=1",
+                    dict(total_count=len(runs), workflow_runs=runs))
+        for i in range(int(reader.LOOKBACK / reader.SLICE)):
+            a = self.start - reader.LOOKBACK + i * reader.SLICE
+            b = a + reader.SLICE - reader.timedelta(seconds=1)
+            self.retain(f"{reader.R}/workflows/ci.yaml/runs?event=merge_group&created={reader.iso(a)}..{reader.iso(b)}&per_page=100&page=1",
+                        dict(total_count=0, workflow_runs=[]))
+        self.job_id = reader.CONTROL_OWN[0]
+        job = dict(raw_job(self.job_id), run_id=12, run_attempt=1, name="build", conclusion="failure",
+                   created_at="2026-12-01T00:21:00Z", started_at="2026-12-01T00:22:00Z",
+                   completed_at="2026-12-01T00:29:00Z")
+        self.retain(f"{reader.R}/runs/12/jobs?filter=all&per_page=100&page=1", dict(total_count=1, jobs=[job]))
+        self.pr = dict(number=7, state="MERGED", mergedAt="2026-12-01T02:00:00Z", baseRefName="main", headRefName="topic",
+                       reviews=dict(nodes=[]), commits=dict(nodes=[dict(commit=dict(oid=self.head, checkSuites=dict(nodes=[])))]),
+                       timelineItems=dict(pageInfo=dict(hasNextPage=False, endCursor=None), nodes=[
+                           dict(__typename="RemovedFromMergeQueueEvent", createdAt="2026-12-01T00:30:00Z",
+                                reason="FAILED_CHECKS", actor=dict(login="public-user")),
+                           dict(__typename="MergedEvent", createdAt="2026-12-01T02:00:00Z", commit=dict(oid=self.merge))]))
+        self.pr_key = "graphql\n" + reader.PR_FIELDS + " fixture\n{}"
+        self.sync_pr()
+        self.log = b"##[group]a.test.sh: exit 1\n"
+        self.files[f"logs/{self.job_id}.log.gz"] = gzip.compress(self.log, mtime=0)
+        gh = reader.GitHub(None, 0, 0)
+        gh.git = reader.LocalGit(self.source)
+        gh.pr_facts[7] = dict(base="main", merged=True, merge_commit=self.merge)
+        self.changed = reader.pushed_files(gh, 7, self.h, self.head)
+        self.evidence = reader.follows_head_decision(False, False, None, self.changed,
+                                                   reader.log_signatures(self.log.decode().splitlines())[0], set())
+        self.line = f"  - #7 2026-12-01T00:30:00Z, run 12, job {self.job_id} (`build`), {self.evidence}"
+        self.control = f"- job {self.job_id}: #7, the entry's own fault (test), {self.evidence}"
+        self.state = reader.new_state({}, 9999, 1, "a" * 40, [])
+        self.part = dict(kind="merge_path", window_id="a" * 64, start=reader.iso(self.start), end=reader.iso(self.end),
+                         markdown=self.line + "\n" + self.control, merged_changes=None, unknown=[])
+        self.expected = dict(repository=reader.REPO, workflow=reader.READER_WORKFLOW, format=reader.ACTIONS_STATE_FORMAT,
+                             run_id="9999", run_attempt=1, source_revision="a" * 40)
+
+    def commit(self, message):
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", message)
+        return self.git("rev-parse", "HEAD").strip()
+
+    def retain(self, key, value):
+        member = "gh-cache/" + reader.hashlib.sha1(key.encode()).hexdigest() + ".json"
+        self.files[member] = reader.json_bytes(value)
+
+    def sync_pr(self):
+        self.retain(self.pr_key, dict(data=dict(repository=dict(p7=self.pr))))
+
+    def packed(self, markdown=None):
+        files = dict(self.files)
+        part = dict(self.part, markdown=self.part["markdown"] if markdown is None else markdown)
+        data = reader.json_bytes(part)
+        digest = reader.sha_tag(data)
+        member = "parts/" + digest[7:] + ".json"
+        files[member] = data
+        state = dict(self.state, parts={digest: "merge_path"})
+        files["state.json"] = reader.json_bytes(state)
+        files["manifest.json"] = reader.json_bytes(dict(schema_version=1, format=reader.ACTIONS_STATE_FORMAT,
+            run_id="9999", run_attempt=1, state_sha256=reader.sha_tag(files["state.json"]), parts={digest: member}))
+        return files
+
+    def local_origin(self):
+        """Test-only seam: this subclass is never selected by production code or an environment/CLI input."""
+        expected = self.origin
+        class LocalOriginGit(reader.FixedCommitGit):
+            def check_origin(self):
+                if self.git("remote", "get-url", "--all", "origin").splitlines() != [expected]:
+                    raise reader.ApiError("the test origin is not its generated bare repository")
+        return patch.object(reader, "FixedCommitGit", LocalOriginGit)
 
 
 class ReaderInventoryTests(unittest.TestCase):
@@ -843,12 +964,10 @@ class ReaderInventoryTests(unittest.TestCase):
                 self.assertFalse(matcher.matches("slice_job", value, diagnostics.source_context(state_jobs=jobs_named)))
 
     def test_changed_file_paths_stay_unbound_without_an_authorized_pair(self):
-        """A changed-file path is an owner fault until the rule names the source of its push's base and head commits:
-        the table lists it unbound, and it binds in no context, not with retained pull_request heads of one branch,
-        not with a pull request's commits and files, and not with nothing at all."""
+        """Branch membership and arbitrary retained file names do not supply the exact removal-row computation."""
         table = diagnostics.load_table()
         matcher = diagnostics.Matcher(table)
-        self.assertIn("localgit_file", {u["slot_type"] for u in table["unbound_slots"]})
+        self.assertNotIn("localgit_file", {u["slot_type"] for u in table["unbound_slots"]})
         c1, c2, c3 = "1" * 40, "2" * 40, "3" * 40
         run = lambda sha: dict(event="pull_request", head_branch="topic", head_sha=sha)
         pr = {"data": {"repository": {"p7": {"headRefName": "topic", "commits": {"nodes": [
@@ -862,6 +981,167 @@ class ReaderInventoryTests(unittest.TestCase):
         for why, ctx in cases.items():
             with self.subTest(case=why):
                 self.assertFalse(matcher.matches("localgit_file", "b.txt", ctx))
+
+    def test_changed_file_exact_writer_rendering_and_unique_removal(self):
+        with tempfile.TemporaryDirectory() as root:
+            fixture = ChangedFileFixture(root)
+            self.assertIn("v/a.test.sh", fixture.changed, "the changed-then-reverted file was lost")
+            self.assertNotIn("main/a.test.sh", fixture.changed, "the merge's main-only file was counted")
+            self.assertIn("`v/a.test.sh`", fixture.evidence)
+            self.assertNotIn("`z/a.test.sh`", fixture.evidence, "the writer's touched[:3] cut was lost")
+            hook = reader.changed_file_computation(fixture.checkout, fetch=True, log=lambda line: None)
+            verify = lambda text=None: diagnostics.verify_state(fixture.packed(text), fixture.expected, changed_files=hook)
+            with fixture.local_origin():
+                verify()
+                closed = os.path.join(root, "closed")
+                for name, data in fixture.packed().items():
+                    path = Path(closed, name)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(data)
+                reader.load_closed(closed, 9999, 1, repo_dir=fixture.checkout,
+                                   source_revision=fixture.expected["source_revision"], fetch=True, log=lambda line: None)
+                reader.verify_artifact_state(fixture.packed(), dict(id=9999, run_attempt=1, workflow_id=555,
+                    head_sha=fixture.expected["source_revision"]), repo_dir=fixture.checkout, log=lambda line: None)
+                for why, rendered in {
+                    "reordered list": fixture.evidence.replace("`a/a.test.sh`, `m/a.test.sh`", "`m/a.test.sh`, `a/a.test.sh`"),
+                    "missing file": fixture.evidence.replace(", `v/a.test.sh`", ""),
+                    "own diff but before the exact push": fixture.evidence.replace("`v/a.test.sh`", "`old/a.test.sh`"),
+                    "main-only merge file": fixture.evidence.replace("`v/a.test.sh`", "`main/a.test.sh`"),
+                    "beyond the rendering cut": fixture.evidence + ", `z/a.test.sh`",
+                }.items():
+                    with self.subTest(control=why), self.assertRaises(ValueError):
+                        verify(fixture.line.replace(fixture.evidence, rendered))
+                for why, change in (
+                    ("no removal row", lambda: fixture.pr["timelineItems"]["nodes"].pop(0)),
+                    ("two identical removal rows", lambda: fixture.pr["timelineItems"]["nodes"].insert(
+                        0, copy.deepcopy(fixture.pr["timelineItems"]["nodes"][0]))),
+                    ("an open PR", lambda: fixture.pr.update(mergedAt=None, state="OPEN")),
+                    ("a non-hex retained head", lambda: fixture.pr["commits"]["nodes"][0]["commit"].update(oid="refs/heads/main")),
+                ):
+                    before = copy.deepcopy(fixture.pr)
+                    change()
+                    fixture.sync_pr()
+                    with self.subTest(control=why), patch.object(reader.LocalGit, "git", side_effect=AssertionError(
+                            "an unauthorized source reached Git")), self.assertRaises(ValueError):
+                        verify()
+                    fixture.pr = before
+                    fixture.sync_pr()
+                # The other prototype's ordered-pair union admits a real earlier path; this exact pair does not.
+                self.assertIn("old/a.test.sh", reader.LocalGit(fixture.source).compare_files(fixture.base, fixture.head))
+                with self.assertRaises(ValueError):
+                    verify(fixture.line.replace(fixture.evidence, "a push after the failing head changed `old/a.test.sh`"))
+
+    def test_changed_file_three_dot_fallback_uses_writer_order_and_filter(self):
+        with tempfile.TemporaryDirectory() as root:
+            fixture = ChangedFileFixture(root, fallback=True)
+            net = reader.LocalGit(fixture.source).names("diff", "--name-only", "-M", "-z", fixture.h, fixture.head)
+            self.assertNotIn("a/a.test.sh", net)
+            self.assertIn("a/a.test.sh", fixture.changed, "the three-dot file absent from the net diff was lost")
+            with fixture.local_origin():
+                diagnostics.verify_state(fixture.packed(), fixture.expected,
+                    changed_files=reader.changed_file_computation(fixture.checkout, fetch=True, log=lambda line: None))
+
+    def test_changed_file_fixed_commit_tail_pagination_and_fallback_cap(self):
+        with tempfile.TemporaryDirectory() as root:
+            fixture = ChangedFileFixture(root)
+            fixture.git("checkout", "-q", "topic")
+            for i in range(101):
+                fixture.git("commit", "--allow-empty", "-q", "-m", f"fixed tail {i}")
+            for i in range(305):
+                Path(fixture.source, f"extra-{i:03}.txt").write_text("one\n")
+            head = fixture.commit("more than one commit-file page")
+            fixture.git("update-ref", "refs/remotes/pull/7/head", head)
+            writer = reader.GitHub(None, 0, 0)
+            writer.git = reader.LocalGit(fixture.source)
+            writer.pr_facts[7] = dict(base="main", merged=True, merge_commit=fixture.merge)
+            fixed = reader.ChangedFileAnswers({})
+            fixed.git = reader.FixedCommitGit(fixture.source, fixture.merge, head, fixture.h, head)
+            nodes = fixed.git.pr_commits(7, None)
+            self.assertEqual(len(nodes), 100)
+            self.assertNotIn(fixture.h, [c["commit"]["oid"] for c in nodes])
+            self.assertEqual(reader.commit_files(fixed, head), reader.commit_files(writer, head))
+            self.assertEqual(len(reader.commit_files(fixed, head)), 305)
+            for h, target in ((fixture.h, head), (head, fixture.h)):
+                with self.subTest(pair=(h, target)):
+                    self.assertEqual(reader.pushed_files(fixed, 7, h, target), reader.pushed_files(writer, 7, h, target))
+            self.assertEqual(len(reader.pushed_files(fixed, 7, fixture.h, head)), 300)
+
+    def test_changed_file_merge_only_fallback_log_is_not_a_retained_source(self):
+        """ArchiveSource.lines can render a fixed-cost/merge-only failure without retaining its own-log fallback."""
+        with tempfile.TemporaryDirectory() as root:
+            fixture = ChangedFileFixture(root)
+            source = reader.ArchiveSource(reader.GitHub(None, 0, 0), os.path.join(root, "archives"))
+            with patch.object(source.reader, "own_log", return_value=fixture.log.decode().splitlines()) as own:
+                lines = source.lines(fixture.job_id)
+            own.assert_called_once_with(None, fixture.job_id, physical=True)
+            evidence = reader.follows_head_decision(False, False, None, fixture.changed,
+                                                    reader.log_signatures(lines)[0], set())
+            self.assertEqual(evidence, fixture.evidence)
+            self.assertFalse(Path(source.work, f"{fixture.job_id}.log.gz").exists())
+            del fixture.files[f"logs/{fixture.job_id}.log.gz"]
+            with patch.object(reader.LocalGit, "git", side_effect=AssertionError(
+                    "an unretained failure reached Git")), self.assertRaises(ValueError):
+                diagnostics.verify_state(fixture.packed(), fixture.expected,
+                    changed_files=reader.changed_file_computation(fixture.checkout, fetch=True))
+
+    def test_changed_file_git_acquisition_refuses_missing_ids_and_wrong_origin(self):
+        with tempfile.TemporaryDirectory() as root:
+            fixture = ChangedFileFixture(root)
+            lines = []
+            hook = reader.changed_file_computation(fixture.checkout, fetch=True, log=lines.append)
+            files = fixture.packed()
+            # Production cannot select the local-origin seam, even for valid retained ids.
+            with self.assertRaises(ValueError):
+                diagnostics.verify_state(files, fixture.expected, changed_files=hook)
+            self.assertEqual(lines, [])
+            commands = []
+            real_git = reader.LocalGit.git
+            def tracked_git(instance, *args, **kwargs):
+                commands.append(args)
+                return real_git(instance, *args, **kwargs)
+            with fixture.local_origin(), patch.object(reader.LocalGit, "git", tracked_git):
+                diagnostics.verify_state(files, fixture.expected, changed_files=hook)
+            fetches = [args for args in commands if args[0] == "fetch"]
+            self.assertTrue(fetches)
+            self.assertTrue(all(len(args) == 5 and args[:4] == ("fetch", "--no-tags", "--quiet", "origin")
+                                and reader.re.fullmatch(r"[0-9a-f]{40}", args[4]) for args in fetches))
+            self.assertTrue(lines)
+            self.assertTrue(all(reader.re.fullmatch(r"changed-file git fetch [0-9a-f]{40}: exit 0; present", s) for s in lines))
+            lines.clear()
+            fixture.pr["timelineItems"]["nodes"][1]["commit"]["oid"] = "f" * 40
+            fixture.sync_pr()
+            with fixture.local_origin(), self.assertRaises(ValueError):
+                diagnostics.verify_state(fixture.packed(), fixture.expected, changed_files=hook)
+            self.assertTrue(any("f" * 40 in line and "; missing" in line for line in lines))
+            provider = reader.FixedCommitGit(fixture.checkout, fixture.merge, fixture.head, fixture.h, fixture.head, fetch=True)
+            for oid in ("refs/pull/7/head", "F" * 40, "e" * 40):
+                with self.subTest(unauthorized=oid), patch.object(provider, "git", side_effect=AssertionError(
+                        "an unauthorized id reached Git")), self.assertRaises(reader.ApiError):
+                    provider.need(oid)
+
+    def test_changed_file_hook_adds_no_live_api_call_site(self):
+        self.assertEqual(reader.api_inventory_gaps(reader.api_request_sites(PATH.read_text())), ([], []))
+
+    def test_changed_file_hook_waits_for_every_provenance_and_field_check(self):
+        with tempfile.TemporaryDirectory() as root:
+            fixture = ChangedFileFixture(root)
+            good = fixture.packed()
+            variants = []
+            for key, value in (("run_id", "10000"), ("run_attempt", 2), ("source_revision", "c" * 40)):
+                variants.append((key, good, dict(fixture.expected, **{key: value})))
+            corrupt = dict(good)
+            corrupt_merge_part(corrupt)
+            variants.append(("part digest", corrupt, fixture.expected))
+            bad_field = dict(good)
+            replace_part(bad_field, "merge_path", lambda p: p.update(unknown=[["PR 7", "unwritten diagnostic"]]))
+            variants.append(("part field", bad_field, fixture.expected))
+            for why, files, expected in variants:
+                with self.subTest(control=why), self.assertRaises(ValueError):
+                    diagnostics.verify_state(files, expected, changed_files=lambda *args: self.fail(
+                        "the computation ran before all provenance and field checks"))
+            with patch.object(reader.LocalGit, "git", side_effect=AssertionError("the offline check fetched")):
+                with self.assertRaises(ValueError):
+                    diagnostics.verify_state(good, fixture.expected)
 
     def test_cancelled_slice_supplies_no_source(self):
         """A report rendered from a cancelled slice's state binds nothing to it, even where that state was uploaded
