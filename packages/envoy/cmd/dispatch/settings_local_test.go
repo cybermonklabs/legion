@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strconv"
 	"sync/atomic"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -392,6 +394,43 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				fmt.Sprintf("DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE=%q (expected an RFC 3339 moment, or none for no end)", invalid))
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE": "none"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE")
+	},
+	"DISPATCH_TEST_CI_REVISIONS_DURABLE_FILE": func(t *testing.T) {
+		const name = "DISPATCH_TEST_CI_REVISIONS_DURABLE_FILE"
+		unset := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"})
+		if got := unset.ciRevisionsDurable()(); got != delivery.CIRevisionsDurable() {
+			t.Errorf("%s unset: the CI revisions reader binds %q, want the fixed %q", name, got, delivery.CIRevisionsDurable())
+		}
+		// Its reader, the reader's lookup, reads the file at each call, so a name written after the
+		// boot is the next bind's.
+		path := writeFile(t, "durable", " dispatch-ci-revisions~a\n")
+		boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: path})
+		lookup := boot.ciRevisionsDurable()
+		if got := lookup(); got != "dispatch-ci-revisions~a" {
+			t.Errorf("%s=%s holding %q: the reader binds %q, want the file's trimmed name", name, path, " dispatch-ci-revisions~a\n", got)
+		}
+		if err := os.WriteFile(path, []byte("dispatch-ci-revisions~b\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := lookup(); got != "dispatch-ci-revisions~b" {
+			t.Errorf("%s: after the file named dispatch-ci-revisions~b the reader binds %q, want the name the file holds now", name, got)
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "durable"}, name+`="durable" (expected an absolute file path)`)
+		refusedWith(t, map[string]string{name: path}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+	},
+	"DISPATCH_TEST_CI_REVISIONS_REBIND_AFTER": func(t *testing.T) {
+		const name = "DISPATCH_TEST_CI_REVISIONS_REBIND_AFTER"
+		if boot := resolveWith(t, nil); boot.CIRevisionsRebindAfter != 0 {
+			t.Errorf("%s unset: CIRevisionsRebindAfter = %v, want 0 (the reader's minute)", name, boot.CIRevisionsRebindAfter)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "1s"}); boot.CIRevisionsRebindAfter != time.Second {
+			t.Errorf("%s=1s: CIRevisionsRebindAfter = %v, want 1s", name, boot.CIRevisionsRebindAfter)
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+		}
+		refusedWith(t, map[string]string{name: "1s"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 	},
 	"DISPATCH_TEST_REDELIVERY_INTERVAL": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{}); boot.RedeliveryInterval != 0 {

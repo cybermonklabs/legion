@@ -218,6 +218,15 @@ type bootConfig struct {
 	// discovery attempts for both issuers. Zero keeps the production defaults. Only
 	// DISPATCH_TEST_OIDC_DISCOVERY_RETRY, under the test hooks, sets it.
 	OIDCDiscoveryRetry time.Duration
+	// CIRevisionsDurableFile is the file whose trimmed content names the durable the CI revisions
+	// reader binds, read anew at each bind (ciRevisionsDurable), "" for delivery.CIRevisionsDurable;
+	// only DISPATCH_TEST_CI_REVISIONS_DURABLE_FILE, under the test hooks, sets it, so an end-to-end
+	// test moves the reader's selection with no restart.
+	CIRevisionsDurableFile string
+	// CIRevisionsRebindAfter is how long the CI revisions reader waits after a bind that failed,
+	// zero for the reader's own minute (delivery.CIRevisions.RebindAfter); only
+	// DISPATCH_TEST_CI_REVISIONS_REBIND_AFTER, under the test hooks, sets it.
+	CIRevisionsRebindAfter time.Duration
 	// ListenerRosterUncached makes every read of the listener's session list ask the listener
 	// rather than share the process's five-second copy; only DISPATCH_TEST_ROSTER_UNCACHED=1, under
 	// the test hooks, sets it.

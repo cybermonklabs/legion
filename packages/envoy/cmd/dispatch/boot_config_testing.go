@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -44,12 +45,16 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 		{"DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT", &boot.SearchFillReleaseTimeout},
 		{"DISPATCH_TEST_RATE_READING_BEFORE_RESET", &boot.RateReadingBeforeReset},
 		{"DISPATCH_TEST_OIDC_DISCOVERY_RETRY", &boot.OIDCDiscoveryRetry},
+		{"DISPATCH_TEST_CI_REVISIONS_REBIND_AFTER", &boot.CIRevisionsRebindAfter},
 	} {
 		if err := testHookDuration(env, setting.name, boot.TestHooksEnabled, setting.target); err != nil {
 			return bootConfig{}, err
 		}
 	}
 	if err := testHookDeadline(env, "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", boot.TestHooksEnabled, &boot.CIReconcilePassDeadline); err != nil {
+		return bootConfig{}, err
+	}
+	if err := testHookPath(env, "DISPATCH_TEST_CI_REVISIONS_DURABLE_FILE", boot.TestHooksEnabled, &boot.CIRevisionsDurableFile); err != nil {
 		return bootConfig{}, err
 	}
 	if boot.CoverageFillBackoff > embedqueue.CoverageFirstBackoff {
@@ -159,6 +164,25 @@ func testHookURL(env settingValues, name string, testHooksEnabled bool, target *
 	parsed, err := url.Parse(raw)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || strings.ContainsAny(raw, "?#") {
 		return fmt.Errorf("%s=%q (expected an absolute http or https URL with a host and no query or fragment)", name, redact.URL(raw))
+	}
+	*target = raw
+	return nil
+}
+
+// testHookPath reads the test-only file path setting name into target, leaving target as it is
+// when the setting is unset. Such a setting is refused without DISPATCH_TEST_HOOKS=1, and so is a
+// path that is not absolute: a relative one would be read from the process's working directory,
+// which is not the test's.
+func testHookPath(env settingValues, name string, testHooksEnabled bool, target *string) error {
+	raw := strings.TrimSpace(env.get(name))
+	if raw == "" {
+		return nil
+	}
+	if !testHooksEnabled {
+		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
+	}
+	if !filepath.IsAbs(raw) {
+		return fmt.Errorf("%s=%q (expected an absolute file path)", name, raw)
 	}
 	*target = raw
 	return nil

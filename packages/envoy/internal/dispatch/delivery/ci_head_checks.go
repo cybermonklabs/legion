@@ -116,8 +116,11 @@ type CIRevisions struct {
 	clock  clock.Clock
 	logger *slog.Logger
 	// durable gives the name of the durable to bind, read at each bind: CIRevisionsDurable, or a
-	// test's selection.
+	// test's selection (BindNamesFrom).
 	durable func() string
+	// rebindAfter is how long the reader waits after a bind that failed before it binds again:
+	// ciRevisionsRebindAfter, or a test process's shorter wait (RebindAfter).
+	rebindAfter time.Duration
 	// hour is the count of each outcome since the hour's last line.
 	hour [ciRevisionOutcomes]atomic.Int64
 	// handled, when set, is handed what the reader did with each message once it is done with it.
@@ -140,17 +143,40 @@ func NewCIRevisions(conn *natsgo.Conn, pool *store.Pool, renames refs.Renames, r
 	}
 	return &CIRevisions{
 		conn: conn, pool: pool, renames: renames, notARevision: notARevision, clock: c,
-		logger: cmp.Or(logger, slog.Default()), durable: CIRevisionsDurable,
+		logger: cmp.Or(logger, slog.Default()), durable: CIRevisionsDurable, rebindAfter: ciRevisionsRebindAfter,
 	}
+}
+
+// BindNamesFrom makes the reader bind, at each bind, the durable name gives rather than
+// CIRevisionsDurable, for a test process whose own lookup moves the selection with no restart
+// (DISPATCH_TEST_CI_REVISIONS_DURABLE_FILE, under the test hooks). A nil name leaves
+// CIRevisionsDurable in place. A deployment never sets it: it binds the fixed name.
+func (r *CIRevisions) BindNamesFrom(name func() string) *CIRevisions {
+	if name != nil {
+		r.durable = name
+	}
+	return r
+}
+
+// RebindAfter makes the reader wait d after a bind that failed, rather than
+// ciRevisionsRebindAfter, for an end-to-end test whose window is seconds rather than minutes
+// (DISPATCH_TEST_CI_REVISIONS_REBIND_AFTER, under the test hooks). A non-positive d leaves the
+// minute in place. A deployment never sets it: the minute bounds the lines a reader logs while its
+// durable is absent.
+func (r *CIRevisions) RebindAfter(d time.Duration) *CIRevisions {
+	if d > 0 {
+		r.rebindAfter = d
+	}
+	return r
 }
 
 // Run reads the revisions until ctx ends, one message at a time, and logs the hour's line
 // (runHours). It binds the durable the name function gives with natsgo.Bind, which reads the
 // durable and makes none: a bind that fails, an absent durable or one the connection's grant does
-// not let it read, is logged at ERROR with the durable's name and made again ciRevisionsRebindAfter
-// later. A pull that fails once bound, a durable deleted among the causes, ends that binding, and
-// Run binds again at once under the name the function then gives. It returns once ctx has ended and
-// the message in hand is done with.
+// not let it read, is logged at ERROR with the durable's name and made again after the rebind wait
+// (ciRevisionsRebindAfter, or RebindAfter's). A pull that fails once bound, a durable deleted among
+// the causes, ends that binding, and Run binds again at once under the name the function then
+// gives. It returns once ctx has ended and the message in hand is done with.
 func (r *CIRevisions) Run(ctx context.Context) {
 	hours := make(chan struct{})
 	go func() {
@@ -171,7 +197,7 @@ func (r *CIRevisions) Run(ctx context.Context) {
 				return
 			}
 			r.logger.Error(ciRevisionsUnboundLine, "stream", cievidence.RevisionsStream, "durable", name, "error", err)
-			if r.clock.Sleep(ctx, ciRevisionsRebindAfter) != nil {
+			if r.clock.Sleep(ctx, r.rebindAfter) != nil {
 				return
 			}
 			continue
