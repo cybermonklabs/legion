@@ -509,7 +509,7 @@ func (r *takeRows) Next() bool {
 	if r.timed() {
 		column = 1
 		field := r.Rows.FieldDescriptions()[0]
-		if err := r.Rows.TypeMap().Scan(field.DataTypeOID, field.Format, values[0], &a.grant); err != nil && r.err == nil {
+		if err := r.Rows.TypeMap().Scan(field.DataTypeOID, field.Format, values[0], &a.serverGrant); err != nil && r.err == nil {
 			r.err = err
 		}
 	}
@@ -544,26 +544,22 @@ func (r *takeRows) Scan(dest ...any) error {
 
 func (r *takeRows) Values() ([]any, error) {
 	values, err := r.Rows.Values()
-	if r.timed() && len(values) != 0 {
-		values = values[1:]
-	}
-	return values, err
+	return ownColumns(r, values), err
 }
 
-func (r *takeRows) RawValues() [][]byte {
-	values := r.Rows.RawValues()
-	if r.timed() && len(values) != 0 {
-		values = values[1:]
-	}
-	return values
-}
+func (r *takeRows) RawValues() [][]byte { return ownColumns(r, r.Rows.RawValues()) }
 
 func (r *takeRows) FieldDescriptions() []pgconn.FieldDescription {
-	fields := r.Rows.FieldDescriptions()
-	if r.timed() && len(fields) != 0 {
-		fields = fields[1:]
+	return ownColumns(r, r.Rows.FieldDescriptions())
+}
+
+// ownColumns is s, one entry for each column of r, less the clock that a batched take's rows
+// answer first.
+func ownColumns[T any](r *takeRows, s []T) []T {
+	if r.timed() && len(s) != 0 {
+		return s[1:]
 	}
-	return fields
+	return s
 }
 
 func (r *takeRows) Err() error {
@@ -573,9 +569,10 @@ func (r *takeRows) Err() error {
 	return r.err
 }
 
+// Close reads the rows left, as Next does, and closes them; the Next that answers false ends the
+// attempt where no tracer does (attempt.untraced).
 func (r *takeRows) Close() {
 	for r.Next() {
 	}
 	r.Rows.Close()
-	r.a.untraced(r.Rows.Err())
 }

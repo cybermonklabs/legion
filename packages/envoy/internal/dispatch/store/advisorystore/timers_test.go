@@ -415,10 +415,7 @@ func TestTheHoldTable(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			met := metrics.New()
-			Instrument(met)
-			t.Cleanup(func() { activeMetrics.Store(nil) })
-			tc.run(timerTest{t, testwait.Context(t), pool, met})
+			tc.run(instrumented(t, pool))
 		})
 	}
 }
@@ -430,8 +427,7 @@ func (r timerTest) waitBehind(asBatch bool) {
 	r.t.Helper()
 	holder, waiter := r.tx(), r.conn()
 	lock := LockIssueRank("ACME")
-	sql, args := lock.SQL()
-	r.sql(holder, sql, args...)
+	r.holdLock(holder, lock)
 	pid := waiter.Conn().PgConn().PID()
 	result := make(chan error, 1)
 	ctx, cancel := context.WithCancel(r.ctx)
@@ -477,11 +473,7 @@ func (r timerTest) waitBehind(asBatch bool) {
 	})
 	// The state witness above orders the test. This timer gives the metrics assertion a real
 	// minimum elapsed wait of the take's own lock.
-	select {
-	case <-time.After(300 * time.Millisecond):
-	case <-r.ctx.Done():
-		r.t.Fatal(r.ctx.Err())
-	}
+	r.pause(300 * time.Millisecond)
 	must(r.t, holder.Commit(r.ctx))
 	must(r.t, testwait.Receive(r.t, "the lock take to finish", result))
 	r.counts(&IssueRank, 1, 0)

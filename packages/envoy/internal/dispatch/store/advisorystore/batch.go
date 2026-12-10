@@ -24,11 +24,11 @@ type Batch struct {
 	takes map[*pgx.QueuedQuery]*attempt
 }
 
-// Queue adds one take, as its timed statement (timedStatement). Close normally reads the result;
-// use the returned item if consuming that result manually. In particular, read a multi-owner
-// result through QueuedTake.Query.
+// Queue adds one take, which Track gives its timed statement (timedStatement). Close normally
+// reads the result; use the returned item if consuming that result manually. In particular, read a
+// multi-owner result through QueuedTake.Query.
 func (b *Batch) Queue(batch *pgx.Batch, t Take) QueuedTake {
-	return b.Track(batch.Queue(t.timedSQL(), t.args...), t)
+	return b.Track(batch.Queue(t.statement.sql, t.args...), t)
 }
 
 // Track ties a take to a query already queued, preserving its existing callback. Its args must be
@@ -55,15 +55,7 @@ func (b *Batch) Track(q *pgx.QueuedQuery, t Take) QueuedTake {
 		if fn != nil {
 			return fn(&takeResults{BatchResults: results, item: item})
 		}
-		if t.statement.Mode == Tried {
-			if t.owners {
-				rows, err := item.ownRows(results)
-				if err != nil {
-					return err
-				}
-				rows.Close()
-				return rows.Err()
-			}
+		if t.statement.Mode == Tried && !t.owners {
 			_, err := item.try(results)
 			return err
 		}
@@ -85,6 +77,9 @@ func (b *Batch) Track(q *pgx.QueuedQuery, t Take) QueuedTake {
 // another part of the same write batch are another send's. A part with no take goes out as it is.
 // Close the returned results as usual.
 func (b *Batch) Send(ctx context.Context, sender BatchSender, batch *pgx.Batch) pgx.BatchResults {
+	if len(b.takes) == 0 {
+		return sender.SendBatch(ctx, batch)
+	}
 	takes, added := 0, 1 // added counts the statements Send adds, T0 the first
 	for _, q := range batch.QueuedQueries {
 		if a := b.takes[q]; a != nil {
@@ -108,7 +103,6 @@ func (b *Batch) Send(ctx context.Context, sender BatchSender, batch *pgx.Batch) 
 // is S, the client's clock as the part went out, which the tracer sets again as pgx sends it
 // (TraceBatchStart), after the wait for a pool's connection, and t0 is T0, the server's clock as
 // the part's first statement ran. A server time T is the client time S + (T - T0) (client).
-// traced says the tracer saw the part go out (TraceBatchStart).
 type sentPart struct {
 	ctx      context.Context
 	takes    map[*pgx.QueuedQuery]*attempt // the Batch's, which can hold the takes of other parts
@@ -116,7 +110,6 @@ type sentPart struct {
 	at       time.Time
 	t0       time.Time
 	t0Read   bool
-	traced   bool
 }
 
 // client is server, a time of the server's clock, on the client's clock.
@@ -270,7 +263,7 @@ func (r takeRow) Scan(dest ...any) error { return scanRow(r.rows, dest...) }
 // scanRow scans the first of rows into dest and closes rows, answering as pgx's Row.Scan
 // answers (pgx.connRow.Scan): the statement's failure; the refusal of a *pgtype.DriverBytes
 // destination, whose bytes stay valid only until the rows close, which scanRow does; pgx.ErrNoRows
-// where it answered no row; or the failure of the scan.
+// where it answered no row (pgx.CollectOneRow); or the failure of the scan.
 func scanRow(rows pgx.Rows, dest ...any) error {
 	defer rows.Close()
 	if err := rows.Err(); err != nil {
@@ -281,17 +274,10 @@ func scanRow(rows pgx.Rows, dest ...any) error {
 			return errors.New("cannot scan into *pgtype.DriverBytes from QueryRow")
 		}
 	}
-	if !rows.Next() {
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		return pgx.ErrNoRows
-	}
-	if err := rows.Scan(dest...); err != nil {
-		return err
-	}
-	rows.Close()
-	return rows.Err()
+	_, err := pgx.CollectOneRow(rows, func(row pgx.CollectableRow) (struct{}, error) {
+		return struct{}{}, row.Scan(dest...)
+	})
+	return err
 }
 
 // QueuedTake reads a particular advisory lock's result. Call its method when that take is next
@@ -414,12 +400,12 @@ func (t QueuedTake) readBefore(results pgx.BatchResults) error {
 // readLift reads the answer of the lift ahead of a take that waits: the server's clock as the
 // take was about to start (liftWithClock).
 func (a *attempt) readLift(results pgx.BatchResults) error {
-	return results.QueryRow().Scan(nil, &a.start)
+	return results.QueryRow().Scan(nil, &a.serverStart)
 }
 
 // readStart reads the server's clock ahead of a take that does not wait, the take's start.
 func (a *attempt) readStart(results pgx.BatchResults) error {
-	return results.QueryRow().Scan(&a.start)
+	return results.QueryRow().Scan(&a.serverStart)
 }
 
 // waitedRows are the rows of a take that waits, in a batch where the statement that gives back

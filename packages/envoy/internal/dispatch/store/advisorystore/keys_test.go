@@ -161,7 +161,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &SessionOwner:
 		if mode == Shared {
 			take := TieSession(in["session"], in["login"])
-			_, args := take.SQL()
+			_, args := take.Fragment()
 			return take.Embed(tieSessionFixtureSQL, args...)
 		}
 		return LockSessionOwners([]string{in["login"]})

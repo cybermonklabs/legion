@@ -85,21 +85,21 @@ func observe(h *metrics.Histogram, row *Row, elapsed time.Duration) {
 type attemptKey struct{}
 
 // attempt is one statement of a take as it goes out. A take that goes out alone keeps started,
-// the client's clock at its send; a batched take keeps sent, its part, and start and grant, the
-// server's clock at its start and at its grant.
+// the client's clock at its send; a batched take keeps sent, its part, and serverStart and
+// serverGrant, the server's clock at its start and at its grant.
 type attempt struct {
-	take         Take
-	metrics      *lockMetrics
-	started      time.Time
-	pollStarted  time.Time
-	sent         *sentPart
-	start, grant time.Time
-	traced       bool
-	done         bool
-	granted      bool
-	ownerGrant   string
-	ownerGrants  map[string]struct{}
-	site         string // the take's call site, while the recorder runs
+	take                     Take
+	metrics                  *lockMetrics
+	started                  time.Time
+	pollStarted              time.Time
+	sent                     *sentPart
+	serverStart, serverGrant time.Time
+	traced                   bool
+	done                     bool
+	granted                  bool
+	ownerGrant               string
+	ownerGrants              map[string]struct{}
+	site                     string // the take's call site, while the recorder runs
 }
 
 func newAttempt(t Take) *attempt {
@@ -121,18 +121,8 @@ func (a *attempt) context(ctx context.Context) context.Context {
 // without the tracer's mark, where no tracer ends it.
 func (a *attempt) untraced(err error) {
 	if !a.traced && a.metrics != nil && (a.sent != nil || !a.started.IsZero()) {
-		a.end(context.Background(), nil, nil, time.Now(), err, false)
+		a.finish(context.Background(), nil, nil, time.Now(), err, false)
 	}
-}
-
-// end ends the attempt at its statement's answer, at, where err is the statement's failure: a
-// batched take whose part its context ended is cancelled, and any other is finished.
-func (a *attempt) end(ctx context.Context, conn *pgx.Conn, state *connection, at time.Time, err error, inBatch bool) {
-	if a.sent != nil && a.sent.ended(err) {
-		a.cancel(state)
-		return
-	}
-	a.finish(ctx, conn, state, at, err == nil, inBatch)
 }
 
 // abandon ends an attempt whose statement never answered, as one behind a statement of its batch
@@ -144,29 +134,20 @@ func (a *attempt) abandon() {
 // cancel ends a batched take whose part its context cancelled before the take answered: pgx closes
 // the connection, so neither the take's clock nor its answer arrives, and the take observes no
 // wait, starts no hold and adds no take to the recorder. Where the tracer saw the part go out
-// (sentPart.traced), it counts one cancellation for each row of the take with a key that state,
-// the connection's holds, does not hold. A part the tracer never saw go out - its context ended
-// before it had a connection, or it went on a connection without the tracer's mark - counts
-// nothing: nothing shows that its take waited.
+// (TraceBatchStart marked its takes traced), it counts one cancellation for each row of the take
+// with a key that state, the connection's holds, does not hold (Take.unheld). A part the tracer
+// never saw go out - its context ended before it had a connection, or it went on a connection
+// without the tracer's mark - counts nothing: nothing shows that its take waited.
 func (a *attempt) cancel(state *connection) {
 	if a.done {
 		return
 	}
 	a.done = true
-	if a.metrics == nil || !a.sent.traced {
+	if a.metrics == nil || !a.traced {
 		return
 	}
-	t := &a.take
-	mode := t.statement.Mode
-	if mode == Tried {
-		mode = Exclusive
-	}
 	var counted uint8
-	for idx, id := range t.members {
-		id.mode = mode
-		if state != nil && t.statement.Scope == Transaction && state.holdsTransaction(id) {
-			continue
-		}
+	for idx, id := range a.take.unheld(state) {
 		if counted&(1<<idx) == 0 {
 			a.metrics.cancelled.Inc([2]string{"lock", id.row.Name})
 			counted |= 1 << idx
@@ -206,40 +187,64 @@ func (t *Take) members(yield func(int, lockID) bool) {
 	}
 }
 
-// finish runs at the take's own result, at, while the connection still belongs to this operation;
-// ok says the statement succeeded. The order recorder sees the held rows here before any new grant
+// unheld yields the members of the take (members) that the skip rule (the const block) does not
+// skip, each in the mode its hold is kept in, a try's as exclusive: on a traced connection, whose
+// holds state keeps, a transaction-scope key the connection already holds in that mode, or
+// exclusive when the take is shared, is skipped. A nil state skips nothing.
+func (t *Take) unheld(state *connection) func(yield func(int, lockID) bool) {
+	mode := t.statement.Mode
+	if mode == Tried {
+		mode = Exclusive
+	}
+	return func(yield func(int, lockID) bool) {
+		for idx, id := range t.members {
+			id.mode = mode
+			if state != nil && t.statement.Scope == Transaction && state.holdsTransaction(id) {
+				continue
+			}
+			if !yield(idx, id) {
+				return
+			}
+		}
+	}
+}
+
+// finish ends the attempt at its statement's answer, at, where err is the statement's failure,
+// while the connection still belongs to this operation. A batched take whose part its context
+// ended is cancelled (cancel). The order recorder sees the held rows here before any new grant
 // enters the tracker; the call site it names was captured in newAttempt (which runs at a direct
 // take or at queue time).
-func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection, at time.Time, ok, inBatch bool) {
+func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection, at time.Time, err error, inBatch bool) {
+	if a.sent != nil && a.sent.ended(err) {
+		a.cancel(state)
+		return
+	}
 	if a.done {
 		return
 	}
 	a.done = true
+	ok := err == nil
 	t := &a.take
 	if !a.pollStarted.IsZero() && !a.granted {
 		return
 	}
-	// waited is when the take's wait began, and granted when it ended: at its grant, where its hold
-	// starts, or at its failure's arrival.
-	waited, granted := a.started, at
+	// waitStart is when the take's wait began, and waitEnd when it ended: at its grant, where its
+	// hold starts, or at its failure's arrival.
+	waitStart, waitEnd := a.started, at
 	if !a.pollStarted.IsZero() {
-		waited = a.pollStarted
+		waitStart = a.pollStarted
 	}
 	if p := a.sent; p != nil {
-		if a.start.IsZero() || p.t0.IsZero() {
+		if a.serverStart.IsZero() || p.t0.IsZero() {
 			return
 		}
-		waited = p.client(a.start)
+		waitStart = p.client(a.serverStart)
 		if ok {
-			if a.grant.IsZero() {
+			if a.serverGrant.IsZero() {
 				return
 			}
-			granted = p.client(a.grant)
+			waitEnd = p.client(a.serverGrant)
 		}
-	}
-	mode := t.statement.Mode
-	if mode == Tried {
-		mode = Exclusive
 	}
 	var waits uint8
 	var holds [3]*hold
@@ -248,21 +253,17 @@ func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection,
 	if rec {
 		held = state.heldClasses()
 	}
-	for idx, id := range t.members {
-		id.mode = mode
+	for idx, id := range t.unheld(state) {
 		row, key := id.row, id.key
-		if state != nil && t.statement.Scope == Transaction && state.holdsTransaction(id) {
-			continue
-		}
 		if a.metrics != nil && waits&(1<<idx) == 0 {
-			observe(a.metrics.wait, row, granted.Sub(waited))
+			observe(a.metrics.wait, row, waitEnd.Sub(waitStart))
 			waits |= 1 << idx
 		}
 		if state == nil || !ok || !a.hasGrant(key) {
 			continue
 		}
 		if holds[idx] == nil {
-			h := &hold{row: row, started: granted}
+			h := &hold{row: row, started: waitEnd}
 			if a.metrics != nil {
 				h.metric = a.metrics.hold
 			}
@@ -592,7 +593,7 @@ func (tracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.Trac
 func (tracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
 	s := tracked(conn)
 	if a, _ := ctx.Value(attemptKey{}).(*attempt); a != nil && a.take.statement.sql == s.querySQL {
-		a.finish(ctx, conn, s, time.Now(), data.Err == nil, false)
+		a.finish(ctx, conn, s, time.Now(), data.Err, false)
 	}
 	if data.Err == nil {
 		s.command(s.querySQL, data.CommandTag.String())
@@ -606,15 +607,14 @@ func (tracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQ
 	s.reconcile(conn)
 }
 
-// TraceBatchStart marks a part that Batch.Send sent, and its takes, as traced, and sets the part's
-// S as pgx sends it, after the wait for a pool's connection (sentPart).
+// TraceBatchStart marks the takes of a part that Batch.Send sent as traced, and sets the part's S
+// as pgx sends it, after the wait for a pool's connection (sentPart).
 func (tracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	s := tracked(conn)
 	if p, _ := ctx.Value(batchKey{}).(*sentPart); p != nil {
 		s.batch = data.Batch
 		s.batchIndex = 0
 		p.at = time.Now()
-		p.traced = true
 		for _, a := range p.attempts {
 			a.traced = true
 		}
@@ -628,7 +628,7 @@ func (tracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.Trac
 		q := s.batch.QueuedQueries[s.batchIndex]
 		s.batchIndex++
 		if a := ctx.Value(batchKey{}).(*sentPart).takes[q]; a != nil {
-			a.end(ctx, conn, s, time.Now(), data.Err, true)
+			a.finish(ctx, conn, s, time.Now(), data.Err, true)
 		}
 	}
 	if data.Err == nil {

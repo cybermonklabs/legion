@@ -71,22 +71,11 @@ func (r timerTest) observed(row *Row, metric string, low, high time.Duration) {
 	}
 }
 
-// recordTakes turns the recorder on, into a directory of t's own, and answers what reads the takes
-// recorded so far. t's cleanup turns it off, and on again into the directory it wrote to before,
-// where it was on.
+// recordTakes turns the recorder on, into a directory of t's own (recordInto), and answers what
+// reads the takes recorded so far.
 func recordTakes(t *testing.T) func() []Taken {
 	t.Helper()
-	dir := t.TempDir()
-	recorder.mu.Lock()
-	wasOn, wasDir := recorder.on.Load(), recorder.dir
-	recorder.mu.Unlock()
-	startRecording(dir)
-	t.Cleanup(func() {
-		stopRecording()
-		if wasOn {
-			startRecording(wasDir)
-		}
-	})
+	dir := recordInto(t)
 	return func() []Taken {
 		t.Helper()
 		records, _, err := ReadRecords(dir)
