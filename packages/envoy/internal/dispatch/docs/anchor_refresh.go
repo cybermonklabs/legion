@@ -313,23 +313,15 @@ func (s *Service) anchorRefreshEvent(
 }
 
 // loadAnchorRefreshedAsks reads each ask of ids as its refresh event carries it, by id, in one
-// read of the rows and one of their opened events, and each one's scope, read with its row
-// (refs.AskScopeColumn). Every id must name an ask.
+// read of the rows (AnchorRefreshedAsksStatement) and one of their opened events, and each one's
+// scope, read with its row (refs.AskScopeColumn). Every id must name an ask.
 func loadAnchorRefreshedAsks(ctx context.Context, tx pgx.Tx, ids []string) (map[string]model.Ask, map[string]string, error) {
 	asks := make(map[string]model.Ask, len(ids))
 	scopes := make(map[string]string, len(ids))
 	if len(ids) == 0 {
 		return asks, scopes, nil
 	}
-	rows, err := tx.Query(ctx, `
-		select `+AskColumns+`, ba.id::text, ba.slug, ba.is_primary,
-			aa.project_key, aa.slug, aa.name, aa.is_primary, `+refs.AskScopeColumn("a", "sp")+`::text
-		from asks a
-		left join artifacts ba on ba.id = a.block_artifact_id
-		left join artifacts aa on aa.id = `+store.CastableUUID(`a.anchor->>'artifact_id'`)+`
-		`+refs.AskScopeJoin("a", "sp")+`
-		where a.id = any($1::uuid[])
-	`, ids)
+	rows, err := tx.Query(ctx, AnchorRefreshedAsksStatement, ids)
 	if err != nil {
 		return nil, nil, fmt.Errorf("load refreshed asks: %w", err)
 	}
@@ -384,6 +376,44 @@ func loadAnchorRefreshedAsks(ctx context.Context, tx pgx.Tx, ids []string) (map[
 	return asks, scopes, nil
 }
 
+// The anchor refresh's reads of the asks and the comments it announces, $1 their ids (uuid[]), each
+// with the document its anchor names. A refresh runs on the transaction of the document write that
+// moved the anchors: a request's write, which joins its transaction on the request store (Join),
+// runs them under the viewer's row security, and a settlement on this service's own store. The
+// anchor's document id is read as a uuid in a lateral sub-select of its own, which `offset 0` keeps
+// from being pulled up into the join, so the join to artifacts compares its primary key with a
+// plain column (form F1): ->>, pg_input_is_valid and the cast are not leakproof, and PostgreSQL
+// holds a join condition leaky when it applies one of them to a column of the other side, so under
+// row security a join on store.CastableUUID itself keeps no index of artifacts and reads the table
+// whole. An artifact_id that casts to no uuid names no document. They are exported so that api's
+// TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole explains the statements these reads
+// send.
+var (
+	// AnchorRefreshedAsksStatement reads each ask with its block's and its anchor's documents and
+	// its scope (loadAnchorRefreshedAsks).
+	AnchorRefreshedAsksStatement = `
+		select ` + AskColumns + `, ba.id::text, ba.slug, ba.is_primary,
+			aa.project_key, aa.slug, aa.name, aa.is_primary, ` + refs.AskScopeColumn("a", "sp") + `::text
+		from asks a
+		left join artifacts ba on ba.id = a.block_artifact_id
+		cross join lateral (select ` + store.CastableUUID(`a.anchor->>'artifact_id'`) + ` as id offset 0) anchor_artifact
+		left join artifacts aa on aa.id = anchor_artifact.id
+		` + refs.AskScopeJoin("a", "sp") + `
+		where a.id = any($1::uuid[])
+	`
+	// AnchorRefreshedCommentsStatement reads each comment with the name, the project and the slug
+	// of its anchor's document (loadAnchorRefreshedComments).
+	AnchorRefreshedCommentsStatement = `
+		select c.id::text, c.issue_key, c.artifact_id::text, c.author, c.body, c.anchor, c.reply_to::text, c.ask_id::text, c.turn, c.resolved, c.resolved_by, c.resolved_at, c.edited_at, c.suggestion, c.created_at,
+			c.deleted_at, c.deleted_by,
+			aa.name, coalesce(aa.project_key, ''), aa.slug
+		from comments c
+		cross join lateral (select ` + store.CastableUUID(`c.anchor->>'artifact_id'`) + ` as id offset 0) anchor_artifact
+		left join artifacts aa on aa.id = anchor_artifact.id
+		where c.id = any($1::uuid[])
+	`
+)
+
 func loadAnchorRefreshedCommentPayloads(ctx context.Context, tx pgx.Tx, ids []string) (map[string]model.CommentEventPayload, error) {
 	payloads := make(map[string]model.CommentEventPayload, len(ids))
 	if len(ids) == 0 {
@@ -418,21 +448,15 @@ type anchorArtifactPlace struct{ name, projectKey, slug string }
 
 // loadAnchorRefreshedComments reads each comment of ids with its mentions and deliveries, by id,
 // and the place of the artifact each anchored comment's anchor is on, by comment id, for the
-// comments whose anchor names an artifact that exists. Every id must name a comment. A deleted
-// comment carries its delete mark (model.DeletedPostMark), as every other read of it does: the
-// event this builds is stored as built, and a reader that takes the stored payload unmasked
-// would otherwise read a comment with an empty body and no mark as one that stands.
+// comments whose anchor names an artifact that exists (AnchorRefreshedCommentsStatement). Every id
+// must name a comment. A deleted comment carries its delete mark (model.DeletedPostMark), as every
+// other read of it does: the event this builds is stored as built, and a reader that takes the
+// stored payload unmasked would otherwise read a comment with an empty body and no mark as one that
+// stands.
 func loadAnchorRefreshedComments(ctx context.Context, tx pgx.Tx, ids []string) (map[string]model.Comment, map[string]anchorArtifactPlace, error) {
 	comments := make(map[string]model.Comment, len(ids))
 	places := make(map[string]anchorArtifactPlace, len(ids))
-	rows, err := tx.Query(ctx, `
-		select c.id::text, c.issue_key, c.artifact_id::text, c.author, c.body, c.anchor, c.reply_to::text, c.ask_id::text, c.turn, c.resolved, c.resolved_by, c.resolved_at, c.edited_at, c.suggestion, c.created_at,
-			c.deleted_at, c.deleted_by,
-			aa.name, coalesce(aa.project_key, ''), aa.slug
-		from comments c
-		left join artifacts aa on aa.id = `+store.CastableUUID(`c.anchor->>'artifact_id'`)+`
-		where c.id = any($1::uuid[])
-	`, ids)
+	rows, err := tx.Query(ctx, AnchorRefreshedCommentsStatement, ids)
 	if err != nil {
 		return nil, nil, fmt.Errorf("load refreshed comments: %w", err)
 	}

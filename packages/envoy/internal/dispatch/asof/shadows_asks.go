@@ -76,11 +76,17 @@ func AskEventsAtCut(ids, cut string) string {
 // events through owner-run functions given the row's id alone (form F2):
 // dispatch_ask_state_at and dispatch_ask_state_after read events_ask_state as the owner, since the
 // payload's ->> is not leakproof and row security would leave the request role no index for it. An
-// id that is no uuid, or names no ask the viewer reads, names no row. It names public.asks by its
-// schema, so that the store's binding at a cut does not read a shadow in its place (Bind).
+// id that is no uuid, or names no ask the viewer reads, names no row. The id is read as a uuid in a
+// lateral sub-select of its own, which `offset 0` keeps from being pulled up into the join, so the
+// join compares asks' key with a plain column, as AskEventsAtCut's does: pg_input_is_valid and the
+// cast are not leakproof, and PostgreSQL holds a join condition leaky when it applies one to a
+// column of the other side, so under row security a join on the guarded cast itself keeps no index
+// of asks and reads the table whole. It names public.asks by its schema, so that the store's
+// binding at a cut does not read a shadow in its place (Bind).
 var AsksWordingUnknownStatement = `select a.id
 	from unnest($1::text[]) as a(id)
-	join public.asks r on r.id = (case when pg_input_is_valid(a.id, 'uuid') then a.id::uuid end)
+	cross join lateral (select case when pg_input_is_valid(a.id, 'uuid') then a.id::uuid end as uuid offset 0) a_id
+	join public.asks r on r.id = a_id.uuid
 	left join lateral public.dispatch_ask_state_at(r.id::text, $2::timestamptz) s on true
 	left join lateral public.dispatch_ask_state_after(r.id::text, $2::timestamptz) n on true
 	where case
