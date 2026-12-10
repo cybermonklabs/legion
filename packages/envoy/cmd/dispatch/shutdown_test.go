@@ -34,6 +34,8 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/bus"
+
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -54,7 +56,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testpool"
 )
@@ -889,8 +890,8 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	}, model.Actor{Kind: "user", ID: dispatchTestLogin}); err != nil {
 		t.Fatalf("seed the delivery settings: %v", err)
 	}
-	_, natsURL := testnats.Start(t)
-	publisher, err := bus.ConnectOwningStream([]string{natsURL})
+	_, natsURL := multiprocessNATS(t)
+	publisher, err := bustest.ConnectOwningStream([]string{natsURL})
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -1043,9 +1044,9 @@ func testGitHubApp(t *testing.T, baseURL string) *githubapp.Client {
 func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	_, natsURL := testnats.Start(t)
+	_, natsURL := multiprocessNATS(t)
 	// The publisher owns the stream, as the server's does, so the intakes bind their durables.
-	publisher, err := bus.ConnectOwningStream([]string{natsURL})
+	publisher, err := bustest.ConnectOwningStream([]string{natsURL})
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}

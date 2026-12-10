@@ -258,9 +258,7 @@ type SessionRegistryOption func(*sessionRegistryOpts)
 const sessionBucketRequestWait = 10 * time.Second
 
 type sessionRegistryOpts struct {
-	replicas          int
 	ttl               time.Duration
-	maxAge            time.Duration
 	liveWindow        time.Duration
 	goneHorizon       time.Duration
 	lastSeenRetention time.Duration
@@ -274,35 +272,20 @@ type sessionRegistryOpts struct {
 	clock envoyclock.Clock
 }
 
-func WithSessionReplicas(n int) SessionRegistryOption {
-	return func(o *sessionRegistryOpts) { o.replicas = n }
-}
-
-// BucketMaxAge is the maximum age the envoy_sessions bucket is created with: by the operator's
-// `envoy-infra buckets` and a test fixture's provisioning (bus.CopiedBucketConfig, through
-// bus.CreateCopiedBucket), and, as the registry's default TTL (WithSessionTTL), by
-// OpenSessionRegistry on a connection a test fixture marked as its own (bus.CreateCopiedBucketsOn),
-// the only connection it creates the bucket on. It is the gone horizon plus one hour. A record the
+// BucketMaxAge is the maximum age the envoy_sessions bucket is made with by the provisioning step
+// (`envoy-infra topology apply`, `envoy-infra buckets`) and a test fixture's provisioning, and the
+// registry's default TTL (WithSessionTTL) until it reads the bucket's own. It is the gone horizon
+// plus one hour. A record the
 // bucket expires reads gone, whatever its own age says, and at this age a stalled session's record
 // stands past the gone horizon, so the session reads unresponsive and then gone before the bucket
-// drops its record. So it is the age a registration record lives for in a deployment that sets no
-// ENVOY_SESSION_MAX_AGE (WithSessionMaxAge). A bucket that already exists keeps its own age until
-// that setting changes it, and a bucket an older build created was created at 5 minutes. bus holds
+// drops its record. So it is the age a registration record lives for in a deployment whose
+// provisioning sets no other session age (`envoy-infra topology apply --session-max-age`). bus holds
 // the value, since bus cannot import this package, and TestANewSessionBucketOutlivesTheGoneHorizon
 // holds it to the gone horizon plus one hour.
 const BucketMaxAge = bus.SessionBucketMaxAge
 
 func WithSessionTTL(d time.Duration) SessionRegistryOption {
 	return func(o *sessionRegistryOpts) { o.ttl = d }
-}
-
-// WithSessionMaxAge sets the maximum age the registry writes on the session bucket, at open and on
-// every pass of its reaper (bus.SetKeyValueMaxAge, ParseSessionMaxAge). The default, and any
-// non-positive value, writes none and leaves the bucket's own age exactly as it is. It is not the
-// TTL the registry expires a cached row by: that is always the age the bucket really carries,
-// read back after this one is written (SetTTL).
-func WithSessionMaxAge(d time.Duration) SessionRegistryOption {
-	return func(o *sessionRegistryOpts) { o.maxAge = d }
 }
 
 // WithLastSeenRetention sets how long after a session leaves the cache LastSeen still answers its
@@ -404,14 +387,6 @@ type SessionRegistry struct {
 	// lastSeenRetention is WithLastSeenRetention's value; zero, as in a registry built from a
 	// struct literal, means one TTL (retention).
 	lastSeenRetention time.Duration
-	// conn and js are the connection and the JetStream context on it that the bucket was opened
-	// through, which the maximum age is written through (applyMaxAge), and maxAge is
-	// WithSessionMaxAge's value, zero when the deployment sets none and the bucket's own age
-	// stands. All three are fixed when the registry is opened, and a registry built from a struct
-	// literal, which only a test does, has none of them and writes no age.
-	conn   *nats.Conn
-	js     nats.JetStreamContext
-	maxAge time.Duration
 
 	mu sync.RWMutex
 	// ttl is the bucket's MaxAge, the lifetime of a row's local expiry and of a last-seen record,
@@ -559,13 +534,12 @@ func (r *SessionRegistry) unlockAndNotify() {
 	r.notifyChanged(changed...)
 }
 
-// OpenSessionRegistry opens the session bucket on conn, raises its copies to the registry's
-// (bus.EnsureKeyValue) within ctx, and starts its cache. The session bucket is one a listener
-// copies, so a missing one is bus.ErrBucketMissing, except on a connection a test fixture marked
-// as its own (bus.CreateCopiedBucketsOn), where the open creates it with the registry's
-// configuration.
+// OpenSessionRegistry opens the session bucket the provisioning step made on conn
+// (bus.OpenKeyValueAtStart) within ctx, and starts its cache. It makes and changes nothing: the
+// session bucket is one a listener copies, so a missing one is bus.ErrBucketMissing, and its copies
+// and its age are the provisioning step's.
 func OpenSessionRegistry(ctx context.Context, conn *nats.Conn, options ...SessionRegistryOption) (*SessionRegistry, error) {
-	opts := sessionRegistryOpts{replicas: 1, ttl: BucketMaxAge, liveWindow: LiveWindow, goneHorizon: GoneHorizon, lastSeenRetention: LastSeenMemory, requestWait: sessionBucketRequestWait, now: time.Now}
+	opts := sessionRegistryOpts{ttl: BucketMaxAge, liveWindow: LiveWindow, goneHorizon: GoneHorizon, lastSeenRetention: LastSeenMemory, requestWait: sessionBucketRequestWait, now: time.Now}
 	for _, o := range options {
 		o(&opts)
 	}
@@ -573,20 +547,8 @@ func OpenSessionRegistry(ctx context.Context, conn *nats.Conn, options ...Sessio
 	if err != nil {
 		return nil, err
 	}
-	kv, err := bus.EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{
-		Bucket:   bus.SessionBucket,
-		TTL:      opts.ttl,
-		Replicas: opts.replicas,
-		Storage:  nats.FileStorage,
-	})
+	kv, err := bus.OpenKeyValueAtStart(ctx, conn, js, bus.SessionBucket)
 	if err != nil {
-		return nil, err
-	}
-	// The deployment's maximum age is written before the bucket's own is read, so the TTL below is
-	// the age the bucket carries from here on. A bucket created by an older build at the 5-minute
-	// default is raised here, and a record then stands past the gone horizon instead of being
-	// dropped while its session is only unresponsive.
-	if _, err := bus.SetKeyValueMaxAge(ctx, conn, js, bus.SessionBucket, opts.maxAge); err != nil {
 		return nil, err
 	}
 	// Expire against the bucket's real MaxAge, not the hardcoded default. If the
@@ -607,9 +569,6 @@ func OpenSessionRegistry(ctx context.Context, conn *nats.Conn, options ...Sessio
 		liveWindow:        opts.liveWindow,
 		goneHorizon:       opts.goneHorizon,
 		lastSeenRetention: opts.lastSeenRetention,
-		conn:              conn,
-		js:                js,
-		maxAge:            opts.maxAge,
 		ttl:               ttl,
 		lastSeen:          map[string]lastSeenSession{},
 		log:               opts.log,
@@ -859,29 +818,15 @@ func (r *SessionRegistry) EntryState(entry SessionEntry) State {
 	return r.stateOf(entry, r.now())
 }
 
-// applyMaxAge writes the deployment's maximum age on the bucket when it has one (WithSessionMaxAge)
-// and then adopts the age the bucket really carries, so a raise or a rollback another process made
-// reaches this registry within one call and with no restart (SetTTL). The write is skipped on a
-// registry built from a struct literal, which has no JetStream context, and on one whose
-// deployment sets no age, which leaves the bucket's own standing.
-//
-// A write answers with the age the bucket carries once it has run (bus.SetKeyValueMaxAge), so
-// only the registry that writes none reads the bucket's status for it: one stream read a pass,
-// not two.
+// readMaxAge adopts the age the bucket really carries, so a raise or a rollback the provisioning
+// step made reaches this registry within one call and with no restart (SetTTL): one stream read a
+// pass. It writes nothing: the bucket's age is the provisioning step's.
 //
 // It adopts only a positive age, as the open-time read does: a status read that reports none is
 // as likely a bucket this build did not create as one that truly keeps its records for good, and
 // turning local expiry off on that word would keep every row of a recreated bucket for the life
 // of the process.
-func (r *SessionRegistry) applyMaxAge(ctx context.Context) error {
-	if r.js != nil && r.maxAge > 0 {
-		written, err := bus.SetKeyValueMaxAge(ctx, r.conn, r.js, bus.SessionBucket, r.maxAge)
-		if err != nil {
-			return err
-		}
-		r.adoptMaxAge(written)
-		return nil
-	}
+func (r *SessionRegistry) readMaxAge() error {
 	kv, _ := r.watcher.Handle()
 	status, err := kv.Status()
 	if err != nil {
@@ -1397,7 +1342,7 @@ func (r *SessionRegistry) RenewWithin(ctx context.Context, sessionID string, own
 // any state while the bucket would still hold it, and nothing once the bucket would not. So it
 // says nothing about whether a session is answering, and no caller may read its not-found as a
 // session's death: with the deployed maximum age past the gone horizon, the shape this registry's
-// windows are written for (WithSessionMaxAge), a record it does not find is one no state could be
+// windows are written for (BucketMaxAge), a record it does not find is one no state could be
 // read from either.
 //
 // It is the read for a caller that enriches what it already holds (a title, a last registration)

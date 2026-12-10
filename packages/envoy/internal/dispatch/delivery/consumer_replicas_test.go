@@ -18,7 +18,7 @@ func TestDispatchDurablesMoveToThreeCopiesWhenAStartRaisesTheStream(t *testing.T
 	cluster := testnats.StartCluster(t, 3)
 	start := func(replicas int) *bus.Client {
 		t.Helper()
-		client, err := bus.ConnectOwningStream(cluster.URLs(), bus.WithReplicas(replicas))
+		client, err := bustest.ConnectOwningStream(cluster.URLs(), bus.WithReplicas(replicas))
 		if err != nil {
 			t.Fatalf("start the stream at %d copies: %v", replicas, err)
 		}

@@ -1577,7 +1577,9 @@ connection created` line forced exit 1.
 
 A whole line in that form can still be another process's: nats-server prints a route peer's
 server name unquoted when the route closes (`Router connection closed: <reason> - Remote: %s`,
-`server/client.go:2125`), so a name that holds a newline writes the lines after it, and the auth
+`server/client.go:2125` in 2.15.1 and `:2146-2153` in 2.15.3).
+Version 2.15.3 appends `, Host: <host>:<port>` when the route's URL is known; neither tag authenticates the peer's name.
+A name that holds a newline writes the lines after it, and the auth
 callout prints its service's error text the same way (`server/auth_callout.go:460`). Measured in
 this change's review: before `authorization`, a route peer with no credential forged a `Removed
 route` line with a password in it, which forced exit 1; after it, a reader forged a start line

@@ -795,13 +795,13 @@ func TestANakReMarkBeforeTheLoopsClearKeepsTheGapNotice(t *testing.T) {
 // test's own server, since no listener creates one.
 func openOwningStreamRegistry(t *testing.T, name string) (*bus.Client, *session.SessionRegistry) {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	client, err := bustest.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect %s: %v", name, err)
 	}
 	t.Cleanup(client.Close)
 	bustest.Fixture(client.Conn)
-	reg, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	reg, err := openSessionRegistry(t, t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("open %s's registry: %v", name, err)
 	}

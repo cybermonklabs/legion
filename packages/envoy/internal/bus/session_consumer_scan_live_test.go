@@ -227,3 +227,24 @@ func requireHandedOver(t *testing.T, pull *SessionPull, want []ownMessage) {
 	}
 	requireNoMessage(t, pull, liveQuietWindow)
 }
+
+// liveServerEnvironment is the environment the live starts of this package read (WithEnvironment): the opt-in to
+// a NATS server that is not this machine's, and nothing else. A container's client URL is the port
+// Docker publishes (testnats.ImageURL): on a loopback address of the container's own when the
+// Docker daemon is this machine (a unix socket, as on a CI runner), and otherwise at the daemon's
+// host, which is the machine DOCKER_HOST names, or the gateway through which a test running in a
+// container reaches the host's daemon. A start refuses every URL it cannot read as this machine's
+// (LocalNATSURL, refuseRemoteNATS) unless the environment opts in. Handing the environment also
+// keeps a NATS_NKEY_SEED the run happens to hold out of a connect to a server that wants no
+// credential.
+func liveServerEnvironment(key string) (string, bool) {
+	if key == AllowRemoteEnvVar {
+		return "1", true
+	}
+	return "", false
+}
+
+// liveServerArgs are the JetStream arguments the VM hub (gcp:NatsHub) runs nats-server with,
+// without its monitor port: the store the server keeps for the run lives at /data, as the hub's
+// does.
+var liveServerArgs = []string{"-js", "--store_dir", "/data"}

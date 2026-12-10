@@ -739,7 +739,7 @@ func openWithin(t *testing.T, watchdog time.Duration, conn *natsgo.Conn, seams r
 	t.Helper()
 	done := make(chan openResult, 1)
 	go func() {
-		registry, err := Open(context.Background(), conn, WithReplicas(1), withRoleScanSeams(seams))
+		registry, err := Open(context.Background(), conn, withRoleScanSeams(seams))
 		done <- openResult{registry: registry, err: err, at: time.Now()}
 	}()
 	timer := time.NewTimer(watchdog)

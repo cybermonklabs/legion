@@ -52,18 +52,11 @@ type Store struct {
 type Option func(*options)
 
 type options struct {
-	replicas  int
 	now       func() time.Time
 	log       *slog.Logger
 	scanClock clock.Clock
 	readWait  time.Duration
 	openWait  time.Duration
-}
-
-// WithReplicas sets the bucket's replica count when Open creates it, the listener's NATS replicas.
-// Use 1 for a single-node test NATS.
-func WithReplicas(n int) Option {
-	return func(o *options) { o.replicas = n }
 }
 
 // WithClock sets the clock recorded_at reads. Tests set it to tell a first write from a rewrite.
@@ -96,19 +89,19 @@ func WithReadWait(d time.Duration) Option {
 	return func(o *options) { o.readWait = d }
 }
 
-// WithOpenWait sets the JetStream MaxWait of the bucket's open (Open's create or raise of the
-// bucket, bus.EnsureKeyValue), openTimeout (10 s) unless a test sets it: a test whose rows need
+// WithOpenWait sets the JetStream MaxWait of the bucket's open (Open's lookup of the bucket,
+// bus.OpenKeyValueAtStart), openTimeout (10 s) unless a test sets it: a test whose rows need
 // each call answered sets the time left to its shared give-up, so an open the server answers late
 // is not ended at 10 s. A d of zero or less keeps openTimeout. No deployment sets it.
 func WithOpenWait(d time.Duration) Option {
 	return func(o *options) { o.openWait = d }
 }
 
-// Open opens the registry's bucket on conn, creating it when it does not exist: file storage, no
-// TTL, one value per key, the replicas WithReplicas names. ctx bounds the open's waits on the
-// cluster (bus.EnsureKeyValue).
+// Open opens the registry's bucket the provisioning step made on conn, and makes and changes
+// nothing: a bucket the server does not hold is bus.ErrBucketMissing. ctx bounds the open's waits
+// on the cluster (bus.OpenKeyValueAtStart).
 func Open(ctx context.Context, conn *nats.Conn, opts ...Option) (*Store, error) {
-	o := options{replicas: 1, now: time.Now, log: slog.Default()}
+	o := options{now: time.Now, log: slog.Default()}
 	for _, opt := range opts {
 		opt(&o)
 	}
@@ -122,12 +115,7 @@ func Open(ctx context.Context, conn *nats.Conn, opts ...Option) (*Store, error) 
 	if err != nil {
 		return nil, fmt.Errorf("open legion agent registry JetStream: %w", err)
 	}
-	if _, err := bus.EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{
-		Bucket:   bus.LegionAgentBucket,
-		History:  1,
-		Replicas: o.replicas,
-		Storage:  nats.FileStorage,
-	}); err != nil {
+	if _, err := bus.OpenKeyValueAtStart(ctx, conn, js, bus.LegionAgentBucket); err != nil {
 		return nil, fmt.Errorf("open legion agent KV bucket: %w", err)
 	}
 	kv, err := openHandle(ctx, conn, o.readWait)

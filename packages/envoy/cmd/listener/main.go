@@ -288,7 +288,7 @@ const defaultRoleClaimReapInterval = 5 * time.Minute
 // Legion agent registry store (legionagents.WithOpenWait, legionagents.WithReadWait), and for each
 // bus connection of the start (natsStart.options), as the client's request wait
 // (bus.WithRequestWait, whose doc names each wait it bounds), as the start's hang guard of each
-// bucket opened on it, its stream's ensure and its keeper's steps (bus.WithStartHangGuard), and as
+// bucket opened on it (bus.WithStartHangGuard), and as
 // the bound of each bucket read the bus bounds itself on it (bus.WithBucketReadTimeout). In a build
 // whose route budget is above production (the alone rigs: aloneListenerBinary sets both
 // storeRequestWaitBuild and sendRequestBudgetBuild to 2 h), listenerRequestWaitOptions' scaled
@@ -359,6 +359,23 @@ func warnIgnoredEnv(logger *logging.Logger, name string, reason string) {
 	}
 	logger.Warn(name+" is set and ignored: "+reason+"; remove it from the deployment",
 		slog.String("value", value))
+}
+
+// warnRetiredSettings writes warnIgnoredEnv's one WARN for each setting of the retired owning mode
+// the environment still carries (bus.RetiredServingSettings), with bus.RetiredServingSettingReason:
+// no listener makes or changes a stream or a bucket, so ENVOY_NATS_REPLICAS, ENVOY_STREAM_MAX_BYTES,
+// ENVOY_SESSION_MAX_AGE and ENVOY_STREAMS_OPERATOR_MADE=1 change nothing, and the environment a
+// deployment renders today starts this build. ENVOY_STREAMS_OPERATOR_MADE=0, or any value but 1 or
+// none, asked for the owning mode, which no build runs: it refuses the start naming the variable
+// (bus.CheckStreamsOperatorMade), before any line about the others is written.
+func warnRetiredSettings(logger *logging.Logger) error {
+	if err := bus.CheckStreamsOperatorMade(os.Getenv(bus.StreamsOperatorMadeEnvVar)); err != nil {
+		return err
+	}
+	for _, name := range bus.RetiredServingSettings() {
+		warnIgnoredEnv(logger, name, bus.RetiredServingSettingReason)
+	}
+	return nil
 }
 
 // rewatchListenerKVWatchers recreates cache watchers that are not represented by bus.Client
@@ -1250,24 +1267,19 @@ func listenerInstanceFrom(getenv func(string) string, hostname func() (string, e
 	return host, nil
 }
 
-// listenerStreamOptions are the options envoy-listener starts the stream with
-// (bus.ConnectOwningStream): the deployment's replica count and byte limit, from cfg, and the
-// buckets the listener opens at that count (bus.ListenerBuckets: store.Open's interest and role
-// buckets, session.OpenSessionRegistry's and cistore.Open's, the list its NATS grant is built
-// from), which the client's keeper raises back to it when a concurrent start or an operator
-// lowered one (bus.WithKeptBuckets). The CI bucket is named even on a listener with no GitHub
-// route, which opens none: the keeper skips a bucket that does not exist. main and the tests that
-// start the listener's stream both take them from here.
+// listenerClientOptions are the options every listener but an edge one connects its main client
+// with (connectListenerBus): the backoff of a copied bucket's refused read
+// (listenerCopiedBucketNoGrantBackoff), silent-cut detection and the consumer naming mode cfg
+// read. The client makes and changes no store: the provisioning step makes every stream and bucket
+// at its row's copies and limits. main and the tests that connect the listener's client both take
+// them from here.
 //
 // Each connection the client makes declares itself lost two to three seconds after the hub stops
 // answering it (bus.WithSilentCutDetection). A hub whose packets stop closes nothing. On nats.go's
 // default pings (one every two minutes, two outstanding) the connection reads connected for four
 // to six minutes, and the reconnect that finds a hub which answers starts only once it reads lost.
-func listenerStreamOptions(cfg config.Service) []bus.ConnectOption {
+func listenerClientOptions(cfg config.Service) []bus.ConnectOption {
 	return []bus.ConnectOption{
-		bus.WithReplicas(cfg.NATSReplicas),
-		bus.WithStreamMaxBytes(cfg.StreamMaxBytes),
-		bus.WithKeptBuckets(bus.ListenerBuckets()...),
 		bus.WithCopiedBucketNoGrantBackoff(listenerCopiedBucketNoGrantBackoff),
 		bus.WithSilentCutDetection(),
 		bus.WithConsumerNames(cfg.ConsumerNames),
@@ -1486,6 +1498,9 @@ func main() {
 	// meets them.
 	warnIgnoredEnv(logger, "ENVOY_HOST_BRIDGE", "the listener no longer pushes a message to a session's serve port, so it opens no connection this would address")
 	warnIgnoredEnv(logger, "ENVOY_SUBSCRIBE_ALL_TOPICS", "the listener no longer holds a live topics subscription, so there is no such subscription to turn on")
+	if err := warnRetiredSettings(logger); err != nil {
+		log.Fatal(err)
+	}
 	// Before any NATS connect, so a listener the writer hold refuses still names its mode. The line
 	// also carries ENVOY_STREAMS_OPERATOR_MADE as it was set, null when unset, which the cutover's
 	// mode check reads beside the naming mode.
@@ -1748,16 +1763,12 @@ func main() {
 		logger.Info("envoy-listener PROXY listening", slog.String("addr", proxyListener.Addr().String()))
 	}
 
-	// Phase 5: Connect to NATS (main goroutine — log.Fatal is safe here). The listener and
-	// Dispatch's server both own ENVOY_NOTIFICATIONS: this client ensures the stream on this
-	// connect and after every reconnect, at the deployment's replica count and byte limit
-	// (listenerStreamOptions), and leaves as it is a stream that a newer build stamped with a
-	// higher generation (bus.ConnectOwningStream). The start waits out a refusal of its credential,
-	// at the connect or at the stream's reconcile, for up to listenerCredentialWait (start), as a
-	// hub that has yet to reload a new nkey refuses it: /livez answers 204 meanwhile and /healthz
-	// 503 naming the refusal. An edge listener owns no stream: its start reads it in place of the
-	// reconcile and waits out a refusal of the connect or of that read alike, and ends here at once
-	// when the server has no stream (connectListenerBus).
+	// Phase 5: Connect to NATS (main goroutine — log.Fatal is safe here). No listener makes or
+	// changes ENVOY_NOTIFICATIONS: the provisioning step makes it, and the start reads it
+	// (bus.StreamPresent). The start waits out a refusal of its credential, at the connect or at
+	// that read, for up to listenerCredentialWait (start), as a hub that has yet to reload a new nkey
+	// refuses it: /livez answers 204 meanwhile and /healthz 503 naming the refusal. It ends here at
+	// once when the server has no stream (connectListenerBus).
 	//
 	// A start that fails ends the process (openListenerBus) with a line that names the step,
 	// because this step and the two below it are the whole of the start-up between the listening
@@ -1772,8 +1783,8 @@ func main() {
 	startingClient.Store(client)
 	// starting is the context the bucket opens below run under, and it is context.Background() on
 	// purpose: do not replace it with a context a signal ends. The opens wait on the cluster until
-	// it answers them (a bucket's create, a raise's copies, a member applying a create, a stream's
-	// leader: bus.EnsureKeyValue), and what bounds each bus.EnsureKeyValue call is the start's hang
+	// it answers them (a member answering a lookup, a stream's leader: bus.OpenKeyValueAtStart), and
+	// what bounds each bus.OpenKeyValueAtStart call is the start's hang
 	// guard (bus.WithStartHangGuard, natsStart.options): bus's startHangGuard, 36 s, in a deployed
 	// build, three times the slowest wait measured under load from a raise's answer until its
 	// stream had a leader and every copy was current, and storeRequestWait() in a test build that
@@ -1800,7 +1811,7 @@ func main() {
 	}
 	// The provisioned spent-proof bucket, before anything of /v1 can be served. A listener
 	// configured to take broker access tokens must open it before admitting registrations.
-	if err := brokerTokenAuth.open(starting, client.Conn, cfg.NATSReplicas, withSpentProofRequestWait(storeRequestWait())); err != nil {
+	if err := brokerTokenAuth.open(starting, client.Conn, withSpentProofRequestWait(storeRequestWait())); err != nil {
 		log.Fatalf("open the spent-proof bucket: %v", err)
 	}
 	consumer := bus.ListenerDurable(cfg.MachineID)
@@ -1840,7 +1851,7 @@ func main() {
 			logger.Info(ciVerifyEnv + "=off: a CI settlement is published from the webhooks alone, with no GitHub read before it")
 		}
 		ciStore, err = openExisting(awaitBuckets, func() (*cistore.Store, error) {
-			return cistore.Open(starting, client.Conn, logger, cistore.WithReplicas(cfg.NATSReplicas), cistore.WithTTL(cistore.Retention), cistore.WithVerify(verify))
+			return cistore.Open(starting, client.Conn, logger, cistore.WithTTL(cistore.Retention), cistore.WithVerify(verify))
 		})
 		if err != nil {
 			log.Fatalf("open the CI store: %v", err)
@@ -1861,7 +1872,7 @@ func main() {
 	// count, its warm-up and its reaper cycles are JSON records with this machine's id. Never
 	// slog.SetDefault instead: see store.WithLogger for the CloudWatch filters that breaks.
 	registry, err := openExisting(awaitBuckets, func() (*store.Registry, error) {
-		return store.Open(starting, client.Conn, store.WithReplicas(cfg.NATSReplicas), store.WithLogger(logger.Slog()), store.WithLegacySubjectCounter(legacySubjects), store.WithRequestWait(storeRequestWait()), store.WithStoreFullRefusals(storeFull))
+		return store.Open(starting, client.Conn, store.WithLogger(logger.Slog()), store.WithLegacySubjectCounter(legacySubjects), store.WithRequestWait(storeRequestWait()), store.WithStoreFullRefusals(storeFull))
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -1939,7 +1950,6 @@ func main() {
 		return session.OpenSessionRegistry(
 			starting,
 			client.Conn,
-			session.WithSessionReplicas(cfg.NATSReplicas),
 			session.WithSessionLogger(logger.Slog()),
 			session.WithSessionLiveWindow(sessionLiveWindow),
 			session.WithSessionGoneHorizon(sessionGoneHorizon),
@@ -1986,7 +1996,7 @@ func main() {
 	// 503 while it retries the open in the background, with a backoff and at once after a reconnect
 	// (legionAgentRegistry). Its reconnect hook runs after the caches' rewatch, and moves its bucket
 	// handle onto a connection the bus dialled to replace a closed one; its drain hook ends the retry.
-	legionAgents := openLegionAgentRegistry(client.Conn, logger, legionagents.WithReplicas(cfg.NATSReplicas), legionagents.WithLogger(logger.Slog()),
+	legionAgents := openLegionAgentRegistry(client.Conn, logger, legionagents.WithLogger(logger.Slog()),
 		legionagents.WithOpenWait(storeRequestWait()), legionagents.WithReadWait(storeRequestWait()))
 
 	// The known-session store answers which sessions registered in the last 30 days, whether or
@@ -2006,7 +2016,6 @@ func main() {
 	known, knownErr := session.OpenKnownSessions(
 		starting,
 		client.Conn,
-		session.WithKnownSessionReplicas(cfg.NATSReplicas),
 		session.WithKnownSessionLogger(logger.Slog()),
 		session.WithKnownSessionOpenWait(storeRequestWait()),
 		session.WithKnownSessionServeWait(storeRequestWait()),

@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -32,7 +33,7 @@ func TestAFreshRegistrationRefusedTheSelectionReadAnswersNoGrant(t *testing.T) {
 	}
 	register := func(t *testing.T, sessionID string) (*deliveryRefusal, sessionDeliveryOutcome) {
 		t.Helper()
-		client, err := bus.ConnectOwningStream([]string{uri}, bus.WithConsumerNames(consumernames.ModeFresh))
+		client, err := bustest.ConnectOwningStream([]string{uri}, bus.WithConsumerNames(consumernames.ModeFresh))
 		if err != nil {
 			t.Fatalf("connect the listener's client: %v", err)
 		}

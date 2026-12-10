@@ -126,6 +126,7 @@ The package tests cover concurrent first-key publication, exact-child socket own
 They are not the external writer-exclusion proof.
 The full writerhold/buckets race runs remain CI-only.
 `//packages/envoy/infra/writerhold/holdnative/holddriver:holddriver_test` runs `TestRuntimeExclusion`: thirteen subtests on each of upstream nats-server 2.15.3 (clustered hub, `testnats.HubImage`) and 2.15.1 (VM hub, `testnats.VMHubImage`), whose deployment pins it reads from `.github/ci-images.yaml`.
+It also runs `TestTheBinaryPinMatchesOnlyItsOwnBytes`, which holds the pin comparison to a binary's own bytes.
 Bazel downloads and extracts the SHA-256-pinned release tarballs at dependency resolution.
 The test downloads nothing: it resolves the two `nats-server` releases, candidate `cipherd` and `dev-oidc-issuer` from declared Bazel runfiles, verifies the release binaries against `holddriver/testdata/nats-server-releases.json`, and checks each server's version.
 It logs the candidate revision, driver and server digests, actual deployment image entries, membership and each JSON case report.

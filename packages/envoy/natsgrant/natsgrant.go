@@ -328,10 +328,10 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //     same way, take no action there in the same row.
 //
 // Its start reads the stream and refuses when it is missing, and finds each bucket it opens
-// (bus.EnsureKeyValue): the interest, role, session and spent-proof buckets end the start, naming
-// the create or raise the server refused, when the server lacks one or holds it at fewer copies
-// than the deployment's count; the Legion agent bucket's open logs one error and is retried in the
-// background, and so is the known-session bucket's, which raises no bucket it finds. No listener's
+// (bus.OpenKeyValueAtStart): the interest, role, session and spent-proof buckets end the start,
+// naming the bucket (bus.ErrBucketMissing), when the server lacks one; the Legion agent bucket's
+// open logs one error and is retried in the background, and so is the known-session bucket's. No
+// listener makes or changes a bucket. No listener's
 // grant makes the spent-proof bucket, or any other: the topology's provisioning makes each of them
 // (topology.Declared) before a listener starts. It holds no call of the listener state bucket
 // (ListenerState) or of the last-seen bucket (LastSeen), so a listener under this grant cannot open
@@ -494,10 +494,8 @@ func edgeSelectionWrites(machineID string) []string {
 // them: listenerGrant lists them for each of bus.ListenerBuckets, Dispatch for the redelivery
 // bucket. They hold no create or update of the bucket's stream, which carries a configuration of
 // the caller's choosing: the topology's provisioning makes the bucket at the deployment's copies
-// (topology.Declared). A start, or the program's keeper after it, that finds the bucket missing or
-// with fewer copies than the deployment's replica count (bus.ReplicasEnvVar) sends a create or a
-// raise (bus.EnsureKeyValue, bus.WithKeptBuckets), which the server refuses, and the start stops
-// naming the bucket and the refusal.
+// (topology.Declared). No program makes or changes a bucket: a start that finds the bucket missing
+// stops naming it (bus.OpenKeyValueAtStart, bus.ErrBucketMissing).
 func KVWrite(bucket string) []string {
 	stream := kvStream + bucket
 	return []string{
@@ -536,7 +534,7 @@ func KVRecordStore(bucket string) []string {
 // no '.' and is one subject token: a dotted id's durable listener-host%2Eexample is
 // listener-host/252Eexample there. Each call is named by its function: paths are packages/envoy's,
 // and nats.go's at v1.55.0 where the text says nats.go. Such a listener opens the bucket with
-// bus.EnsureKeyValue, and reads and writes its keys with nats.go's KeyValue calls through the
+// bus.OpenKeyValueAtStart, and reads and writes its keys with nats.go's KeyValue calls through the
 // handle that open returns. The sessions' last-seen records have a bucket of their own, whose
 // calls LastSeen holds.
 //
@@ -622,7 +620,7 @@ func keyedBucketCalls(bucket string, keys ...string) []string {
 // subjects that the calls of a listener that opens bus.LastSeenBucket send, each no wider than its
 // call. No listener of this build opens the bucket yet; the listener of dispatch://INFRA-557 and
 // dispatch://INFRA-6344 will make these calls. Each call is named by its function, as
-// ListenerState's are. Such a listener opens the bucket with bus.EnsureKeyValue on its bus
+// ListenerState's are. Such a listener opens the bucket with bus.OpenKeyValueAtStart on its bus
 // client's connection, and reads and writes its records with nats.go's KeyValue calls through the
 // handle that open returns.
 //

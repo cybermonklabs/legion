@@ -18,7 +18,7 @@ func openWatchedRegistry(t *testing.T, uri string) *SessionRegistry {
 	t.Helper()
 	conn := bustest.Connect(t, uri)
 	t.Cleanup(conn.Close)
-	registry, err := OpenSessionRegistry(t.Context(), conn, WithSessionReplicas(1))
+	registry, err := openTestRegistry(t, t.Context(), conn)
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
@@ -54,7 +54,7 @@ func TestStopWatchIsFinal(t *testing.T) {
 	// Not parallel: logtest.SetDefault captures errors from every source, including internal/bus.
 	_, uri := testnats.Start(t)
 	conn := bustest.Connect(t, uri)
-	registry, err := OpenSessionRegistry(t.Context(), conn, WithSessionReplicas(1))
+	registry, err := openTestRegistry(t, t.Context(), conn)
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}

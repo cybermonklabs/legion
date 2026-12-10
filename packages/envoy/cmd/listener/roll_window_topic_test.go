@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -49,7 +48,7 @@ func rollWindowRig(t *testing.T, url, dial string, options ...bus.ConnectOption)
 		t.Fatalf("this build compiles a subject capturing %s; the rows need a topic only a newer build's subject captures", rollTopic)
 	}
 	deployNewerBuildsStream(t, url)
-	client, err := bus.ConnectOwningStream([]string{dial}, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)
+	client, err := bustest.ConnectOwningStream([]string{dial}, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -213,17 +212,17 @@ func TestAPublishByAUserThatMayNotReadTheStreamIsJudgedOnTheSubjectsItHolds(t *t
 	}
 	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant})
 	deployNewerBuildsStream(t, granted.AdminURL, rollNewerSubject)
-	admin, err := bus.ConnectOwningStream([]string{granted.AdminURL}, bus.WithReplicas(1))
+	admin, err := bustest.ConnectOwningStream([]string{granted.AdminURL}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect the admin: %v", err)
 	}
 	t.Cleanup(admin.Close)
-	registry, err := store.Open(t.Context(), bustest.Fixture(admin.Conn), store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), bustest.Fixture(admin.Conn))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
 	waitForRegistry(t, registry)
-	sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(admin.Conn), session.WithSessionReplicas(1))
+	sessions, err := openSessionRegistry(t, t.Context(), bustest.Fixture(admin.Conn))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
@@ -464,7 +463,7 @@ func TestAFollowedTopicWhoseSecondFormOnlyANewerSubjectCapturesKeepsBothFormsInT
 	}); err != nil {
 		t.Fatalf("the older build creates %s: %v", bus.Stream, err)
 	}
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	client, err := bustest.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}

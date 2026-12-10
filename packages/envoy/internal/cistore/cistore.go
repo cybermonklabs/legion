@@ -498,7 +498,6 @@ type Store struct {
 }
 
 type openOpts struct {
-	replicas        int
 	ttl             time.Duration
 	clock           clock.Clock
 	verify          bool
@@ -507,18 +506,6 @@ type openOpts struct {
 
 // Option configures Open.
 type Option func(*openOpts)
-
-// WithReplicas sets the deployment's replica count (bus.ReplicasEnvVar, default 1) for the CI
-// state bucket: the count a new bucket is created at, and the count an existing bucket with fewer
-// copies is raised to at open (bus.EnsureKeyValue) and by the listener's keeper after it
-// (bus.WithKeptBuckets). It stays there while every program of the deployment carries one count.
-func WithReplicas(n int) Option {
-	return func(o *openOpts) {
-		if n > 0 {
-			o.replicas = n
-		}
-	}
-}
 
 // Retention is the CI-state bucket's TTL, how long one commit's state is kept: the listener opens
 // the bucket with it, and the operator makes the bucket with it, beside the auth service
@@ -558,13 +545,13 @@ func WithSummaryObserver(observer SummaryObserver) Option {
 	return func(o *openOpts) { o.summaryObserver = observer }
 }
 
-// Open connects the CI-state KV bucket and starts the WatchAll cache. The bucket is one a
-// listener copies, which bus.EnsureKeyValue creates only through a test fixture's connection
-// (bus.CreateCopiedBucketsOn), and otherwise answers bus.ErrBucketMissing. Mirrors store.Open:
+// Open connects the CI-state KV bucket the provisioning step made and starts the WatchAll cache.
+// The bucket is one a listener copies, which no listener creates: a bucket the server does not hold
+// is bus.ErrBucketMissing. Mirrors store.Open:
 // the cache is populated asynchronously by watch() so Open never blocks on per-key Gets. The store
-// and its cache watcher log through logger. ctx bounds the bucket's open (bus.EnsureKeyValue).
+// and its cache watcher log through logger. ctx bounds the bucket's open (bus.OpenKeyValueAtStart).
 func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Option) (*Store, error) {
-	o := openOpts{replicas: 1, ttl: Retention, clock: clock.Real()}
+	o := openOpts{ttl: Retention, clock: clock.Real()}
 	for _, f := range opts {
 		f(&o)
 	}
@@ -572,12 +559,7 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 	if err != nil {
 		return nil, err
 	}
-	kv, err := bus.EnsureKeyValue(ctx, nc, js, &nats.KeyValueConfig{
-		Bucket:   bus.CIStateBucket,
-		Replicas: o.replicas,
-		Storage:  nats.FileStorage,
-		TTL:      o.ttl,
-	})
+	kv, err := bus.OpenKeyValueAtStart(ctx, nc, js, bus.CIStateBucket)
 	if err != nil {
 		return nil, err
 	}

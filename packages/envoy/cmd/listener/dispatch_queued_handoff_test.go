@@ -41,7 +41,7 @@ func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp
 	ctx := testwait.Context(t)
 	const target = "ses_dispatch_queued_impl"
 
-	agents, err := legionagents.Open(t.Context(), harness.client.Conn, append(handoffRegistryOptions(t), legionagents.WithReplicas(1))...)
+	agents, err := legionagents.Open(t.Context(), harness.client.Conn, append(handoffRegistryOptions(t))...)
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}

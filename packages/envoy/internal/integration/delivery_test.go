@@ -76,7 +76,7 @@ func setupTestEnv(t *testing.T, options ...testEnvOption) *testEnv {
 	uri := testnats.URL(t)
 
 	// Connect bus client, a fixture's (bustest.Fixture), so the registries create their buckets
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	client, err := bustest.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("failed to connect bus: %v", err)
 	}
@@ -84,12 +84,22 @@ func setupTestEnv(t *testing.T, options ...testEnvOption) *testEnv {
 	t.Cleanup(client.Close)
 
 	// Set up interest registry (NATS KV)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("failed to create registry: %v", err)
 	}
 
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionTTL(opts.sessionTTL), session.WithSessionClock(opts.sessionClock))
+	// No program changes the session bucket's age, and the registry expires its rows by the age the
+	// bucket carries, so the test sets its TTL there, as the provisioning step with that session age
+	// would have made the bucket.
+	sessionJS, err := client.Conn.JetStream()
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	if _, err := bustest.SetKeyValueMaxAge(t.Context(), client.Conn, sessionJS, bus.SessionBucket, opts.sessionTTL); err != nil {
+		t.Fatalf("set the session bucket's age to %s: %v", opts.sessionTTL, err)
+	}
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionTTL(opts.sessionTTL), session.WithSessionClock(opts.sessionClock))
 	if err != nil {
 		t.Fatalf("failed to create session registry: %v", err)
 	}

@@ -246,10 +246,8 @@ func (a leaderlessAttempt) String() string {
 // stream's group when it applies the update (processClusterUpdateStream, nats-server v2.15.1). So
 // an update applied while the group elects a leader, as happens on a loaded machine, gets no
 // answer, although every member applies it. UpdateStream therefore reads the stream from the
-// moment it sends, and does not wait out js's own wait first. Reading at once also finds the
-// change before a keeper of the code under test puts back what the change took away (keepStream,
-// whose period these tests set to 250 ms). Each read waits as long as the reads before it showed
-// the server needs (updateReadLimit).
+// moment it sends, and does not wait out js's own wait first. Each read waits as long as the reads
+// before it showed the server needs (updateReadLimit).
 //
 // It reads through the shared wait (testwait.Until), one read of the stream each try, and has no
 // bound and no pace of its own: when no read holds config by the wait's give-up, the give-up names

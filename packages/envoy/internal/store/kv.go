@@ -212,7 +212,6 @@ type Registry struct {
 type OpenOption func(*openOpts)
 
 type openOpts struct {
-	replicas       int
 	now            func() time.Time
 	timers         clock.Clock
 	log            *slog.Logger
@@ -238,14 +237,6 @@ type openOpts struct {
 // alarms. No deployed pattern matches a line from this package or from internal/kvwatch.
 func WithLogger(log *slog.Logger) OpenOption {
 	return func(o *openOpts) { o.log = log }
-}
-
-// WithReplicas sets the deployment's replica count (bus.ReplicasEnvVar, default 1) for the interest
-// and role buckets: the count a new bucket is created at, and the count an existing bucket with
-// fewer copies is raised to at open (bus.EnsureKeyValue) and by the listener's keeper after it
-// (bus.WithKeptBuckets). It stays there while every program of the deployment carries one count.
-func WithReplicas(n int) OpenOption {
-	return func(o *openOpts) { o.replicas = n }
 }
 
 // WithClock sets the registry's clock: the time every interest and role claim records, the reaper's
@@ -335,8 +326,8 @@ func WithStoreFullRefusals(counter StoreFullCounter) OpenOption {
 	return func(o *openOpts) { o.storeFull = counter }
 }
 
-// Open opens the interest and role claim buckets on conn, creating or raising each to the
-// registry's copies (bus.EnsureKeyValue) for as long as ctx lasts, and restores the role claims:
+// Open opens the interest and role claim buckets the provisioning step made on conn
+// (bus.OpenKeyValueAtStart) for as long as ctx lasts, and restores the role claims:
 // the role claim scan (scanRoleClaims) reads the revision of each claim, which a restored holder's
 // grace is read from. A run of the scan during which conn reconnects is made again, from an empty
 // result, up to four runs in all, and that path ends 70 s after the first run started
@@ -344,7 +335,7 @@ func WithStoreFullRefusals(counter StoreFullCounter) OpenOption {
 // only the scan's idle bound (kvwatch.ScanIdleTimeout), however long it lasts. A scan that keeps no
 // run fails Open with an error that names the role claim scan, which fails the listener's start.
 func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registry, error) {
-	opts := openOpts{replicas: 1, now: time.Now, log: slog.Default(), requestWait: registryRequestWait}
+	opts := openOpts{now: time.Now, log: slog.Default(), requestWait: registryRequestWait}
 	for _, o := range options {
 		o(&opts)
 	}
@@ -352,14 +343,13 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 	if err != nil {
 		return nil, err
 	}
-	// Each bucket is one a listener copies, which bus.EnsureKeyValue creates only through a test
-	// fixture's connection (bus.CreateCopiedBucketsOn), and otherwise answers
-	// bus.ErrBucketMissing.
-	kv, err := bus.EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: opts.replicas, Storage: nats.FileStorage})
+	// Each bucket is one a listener copies, which no listener creates: a bucket the server does not
+	// hold is bus.ErrBucketMissing.
+	kv, err := bus.OpenKeyValueAtStart(ctx, conn, js, bus.InterestBucket)
 	if err != nil {
 		return nil, err
 	}
-	roleKV, err := bus.EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{Bucket: bus.RoleClaimBucket, Replicas: opts.replicas, Storage: nats.FileStorage})
+	roleKV, err := bus.OpenKeyValueAtStart(ctx, conn, js, bus.RoleClaimBucket)
 	if err != nil {
 		return nil, err
 	}

@@ -15,6 +15,8 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -38,13 +40,13 @@ func publishedLine(topic, targetID, result string) string {
 func TestAResendWhoseFirstTryWasStoredLogsStored(t *testing.T) {
 	logged := captureLog(t)
 	_, uri := testnats.Start(t)
-	direct, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	direct, err := bustest.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(direct.Close)
 	proxy := testnats.StartProxy(t, uri)
-	reconnecting, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1))
+	reconnecting, err := bustest.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect through the reply gate: %v", err)
 	}

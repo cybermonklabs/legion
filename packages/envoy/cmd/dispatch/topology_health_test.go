@@ -105,11 +105,6 @@ func (r *dispatchTopologyRig) read() {
 	r.topology.read(r.ctx, r.bus, r.clk)
 }
 
-// start is the server's start read.
-func (r *dispatchTopologyRig) start() error {
-	return checkDispatchStartTopology(r.ctx, r.clk, r.bus, r.topology)
-}
-
 // monitor runs the server's reader, which reads every 10 seconds on the fake clock, until the
 // test ends, and waits for its first tick to be armed.
 func (r *dispatchTopologyRig) monitor(t *testing.T) {
@@ -211,9 +206,7 @@ func TestDispatchReportsATopologyOlderThanItNeeds(t *testing.T) {
 	r := newDispatchTopologyRig(t)
 	older := strconv.FormatInt(topologyVersionNumber(topology.Version)-1, 10)
 	r.bus.deploy(older, "older-inputs")
-	if err := r.start(); err != nil {
-		t.Fatalf("start read of an older topology: %v, want the start to go on", err)
-	}
+	r.read()
 	code, body := r.health(t)
 	if code != http.StatusOK || !body.OK || body.Topology.Version != older || body.Topology.Needs != topology.Version || len(body.Topology.Missing) != 0 {
 		t.Fatalf("older topology /healthz = %d %+v, want 200 ok with version %s and needs %s", code, body, older, topology.Version)
@@ -228,9 +221,7 @@ func TestDispatchReportsATopologyOlderThanItNeeds(t *testing.T) {
 func TestDispatchReportsTheDeployedInputsDigest(t *testing.T) {
 	t.Parallel()
 	r := newDispatchTopologyRig(t)
-	if err := r.start(); err != nil {
-		t.Fatalf("start read: %v", err)
-	}
+	r.read()
 	r.monitor(t)
 	before := string(r.metrics.Text("envoy_topology_store_missing", "envoy_topology_version"))
 	digest := topology.InputsDigest(topology.Inputs{SessionMaxAge: 4 * time.Hour})
@@ -258,10 +249,10 @@ type dispatchTopologyRow struct {
 }
 
 // The twin of the listener's TestTheTopologyReportFollowsEachRead, on a fake clock and a fake bus,
-// with Dispatch's two differences: every row answers /healthz 200 with `ok` true, naming the
-// store in missing_streams or missing_buckets and in topology, and a notification stream the bus
-// says is missing at the start ends the start, naming it. Each row runs for both stores the server
-// reads; the start that finds the notification stream missing is its own subtest.
+// with Dispatch's difference: every row answers /healthz 200 with `ok` true, naming the store in
+// missing_streams or missing_buckets and in topology. Each row runs for both stores the server
+// reads. A notification stream missing at the start ends the start before this read
+// (bus.StreamPresent, startupState.readTopologyAtStart), so that row reads the bucket alone.
 func TestDispatchTopologyReportFollowsEachRead(t *testing.T) {
 	t.Parallel()
 	for _, row := range []dispatchTopologyRow{
@@ -280,7 +271,7 @@ func TestDispatchTopologyReportFollowsEachRead(t *testing.T) {
 			t.Parallel()
 			for _, store := range dispatchTopologyStores(true) {
 				if row.starting && row.event == "missing" && store == topology.Stream {
-					continue // starting/missing-notification-stream-ends-start
+					continue // the start check ends such a start (bus.StreamPresent)
 				}
 				t.Run(store, func(t *testing.T) {
 					t.Parallel()
@@ -290,20 +281,6 @@ func TestDispatchTopologyReportFollowsEachRead(t *testing.T) {
 		})
 	}
 
-	t.Run("starting/missing-notification-stream-ends-start", func(t *testing.T) {
-		t.Parallel()
-		r := newDispatchTopologyRig(t)
-		delete(r.bus.infos, topology.Stream)
-		if err := r.start(); err == nil || !strings.Contains(err.Error(), topology.Stream) {
-			t.Fatalf("start read with no %s = %v, want an error naming it", topology.Stream, err)
-		}
-		// Control: a request the bus gave no answer to proves no absence, so it ends no start.
-		unanswered := newDispatchTopologyRig(t)
-		unanswered.bus.errors[topology.Stream] = natsgo.ErrTimeout
-		if err := unanswered.start(); err != nil {
-			t.Fatalf("start read whose %s request timed out = %v, want the start to go on", topology.Stream, err)
-		}
-	})
 }
 
 func followDispatchTopologyRow(t *testing.T, row dispatchTopologyRow, store string) {
@@ -353,9 +330,7 @@ func followDispatchTopologyRow(t *testing.T, row dispatchTopologyRow, store stri
 	var metricsBefore string
 	if row.starting {
 		apply(row.event)
-		if err := r.start(); err != nil {
-			t.Fatalf("start read after %s: %v, want the start to go on", row.event, err)
-		}
+		r.read()
 	} else {
 		apply(row.before)
 		r.read()

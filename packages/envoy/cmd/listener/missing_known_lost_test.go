@@ -41,7 +41,7 @@ func TestAKnownSessionBucketLostUnderARunningListenerIsNamedOnceAndFailsNoTick(t
 			t.Parallel()
 			_, uri := testnats.Start(t)
 			bustest.ProvisionURL(t, uri, 1)
-			known, err := session.OpenKnownSessions(t.Context(), testnats.Connect(t, uri), session.WithKnownSessionReplicas(1))
+			known, err := session.OpenKnownSessions(t.Context(), testnats.Connect(t, uri))
 			if err != nil {
 				t.Fatalf("open the known-session store: %v", err)
 			}

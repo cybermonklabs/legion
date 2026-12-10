@@ -40,7 +40,7 @@ func grantedNATS(t *testing.T, allow ...string) (*bus.Client, *natsgo.Conn, *tes
 	t.Helper()
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, allow...)
-	client, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithEnvironment(testnats.SeedOnly(seed)))
+	client, err := bustest.ConnectOwningStream([]string{grant.URL}, bus.WithEnvironment(testnats.SeedOnly(seed)))
 	if err != nil {
 		t.Fatalf("connect as the granted user: %v", err)
 	}

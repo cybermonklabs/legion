@@ -205,7 +205,7 @@ func newHarnessOn(t *testing.T, verdict, uri string, options ...bus.ConnectOptio
 	t.Helper()
 	ctx := t.Context()
 	database := storetest.Open(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)
+	client, err := bustest.ConnectOwningStream([]string{uri}, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)
 	if err != nil {
 		t.Fatalf("bus connect: %v", err)
 	}
@@ -327,7 +327,7 @@ func (h *harness) endBound() {
 func (h *harness) startListener() {
 	h.t.Helper()
 	h.summary = &summaryWitness{records: map[string]scheduledRecord{}, ended: make(chan struct{})}
-	listener, err := cistore.Open(h.ctx, bustest.Fixture(h.bus.Conn), logging.New("listener"), cistore.WithReplicas(1), cistore.WithTTL(time.Hour),
+	listener, err := cistore.Open(h.ctx, bustest.Fixture(h.bus.Conn), logging.New("listener"), cistore.WithTTL(time.Hour),
 		cistore.WithClock(clocktest.TimeoutsAtGiveUp(h.t, h.ciClock)), cistore.WithVerify(h.verify), cistore.WithSummaryObserver(h.summary))
 	if err != nil {
 		h.t.Fatalf("open the listener's CI store: %v", err)

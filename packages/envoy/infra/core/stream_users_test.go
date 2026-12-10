@@ -215,9 +215,11 @@ func streamWritesCut(dispatch bool) []string {
 // before the interest bucket's purge and the known-session bucket's purge just after it, and lost
 // every stream create and update the record holds (streamWritesCut), each of which the record
 // must hold; the listener's two sets (taskReads) end with the Legion task bucket's reads
-// (natsgrant.KVRead of legiontasks.Bucket), and Dispatch's publish set (dispatch) gained the Legion
-// state intake's durable, legion-state-events, after delivery-jobs' acknowledgement, then
-// dispatch.rooms.> at its end.
+// (natsgrant.KVRead of legiontasks.Bucket) and then the session consumers' selection bucket's
+// leader read and key writes, which main added after them (selectionBucketPublish, spelled out, so
+// a narrowing of natsgrant.KVRecordStore fails here), and Dispatch's publish set (dispatch) gained
+// the Legion state intake's durable, legion-state-events, after delivery-jobs' acknowledgement,
+// then dispatch.rooms.> at its end.
 func sinceRecord(t *testing.T, recorded []string, machineID string, taskReads, dispatch bool) []string {
 	t.Helper()
 	cut := streamWritesCut(dispatch)
@@ -230,7 +232,7 @@ func sinceRecord(t *testing.T, recorded []string, machineID string, taskReads, d
 	publish := slices.Concat(recorded[:at], natsgrant.ListenerState(machineID), natsgrant.LastSeen(),
 		recorded[at:at+1], []string{knownSessionPurge}, recorded[at+1:])
 	if taskReads {
-		publish = append(publish, natsgrant.KVRead(legiontasks.Bucket)...)
+		publish = slices.Concat(publish, natsgrant.KVRead(legiontasks.Bucket), selectionBucketPublish)
 	}
 	if !dispatch {
 		return publish

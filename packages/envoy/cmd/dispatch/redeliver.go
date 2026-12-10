@@ -41,8 +41,8 @@ func newStoreFullRefusals(met *metrics.Registry) *metrics.Counter {
 		"Writes of Dispatch's own a full store refused (bus.ErrStoreFull), by store, its stream as the store's fill series names it (KV_envoy_webhook_redelivery): the webhook redelivery sweep's, each logged once and tried again by the sweep after it")
 }
 
-// webhookSweeper builds the redelivery sweep for the App whose key Dispatch holds, its state in a
-// bucket of replicas copies (ENVOY_NATS_REPLICAS). It returns nil when there is no key to sign with
+// webhookSweeper builds the redelivery sweep for the App whose key Dispatch holds, its state in the
+// bucket the provisioning step made (redeliver.OpenState). It returns nil when there is no key to sign with
 // (the endpoints take only an App JWT) or no NATS for its state. The sweep's KV bucket is opened by
 // the first sweep that finds the client connected, not here: the client connects in the background
 // (serverBus), and a bus that is down at boot must not stop the boot. A sweep before then is
@@ -50,7 +50,7 @@ func newStoreFullRefusals(met *metrics.Registry) *metrics.Counter {
 // every process shares, in the database's github_rate_limits. The client counts no call for the
 // rate reading: every call the sweep makes is the App's JWT's, which GitHub charges to no
 // installation.
-func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, replicas int) (*redeliver.Sweeper, error) {
+func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string) (*redeliver.Sweeper, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
@@ -63,7 +63,7 @@ func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.App
 		if !natsClient.Connected() {
 			return bus.KeyValue{}, errors.New("NATS is not connected, so the sweep's state cannot be opened yet")
 		}
-		return redeliver.OpenState(ctx, natsClient.Conn, natsClient.JS(), replicas)
+		return redeliver.OpenState(ctx, natsClient.Conn, natsClient.JS())
 	}
 	return &redeliver.Sweeper{GitHub: github, Open: open, Limits: limits, Logger: slog.Default(), Pace: redeliveryPace}, nil
 }
@@ -118,11 +118,6 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintf(out, "redeliver-webhooks: load envoy config: %v\n", err)
 		return 1
 	}
-	replicas, err := bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar))
-	if err != nil {
-		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
-		return 1
-	}
 	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup))
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: connect NATS: %v\n", err)
@@ -139,7 +134,7 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintf(out, "redeliver-webhooks: load app credentials: %v\n", err)
 		return 1
 	}
-	sweeper, err := webhookSweeper(natsClient, database, app, gitHubAPIBase, replicas)
+	sweeper, err := webhookSweeper(natsClient, database, app, gitHubAPIBase)
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 1

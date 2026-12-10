@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -52,7 +53,7 @@ func TestAFreshModeSessionAwayPastItsResumeRecordIsHandedWhatTheStreamKeptOnItsK
 
 	// After the cutover: a listener in the fresh mode on the same server.
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), bus.WithConsumerNames(consumernames.ModeFresh))
+	client, err := bustest.ConnectOwningStream([]string{url}, bus.WithReplicas(1), bus.WithConsumerNames(consumernames.ModeFresh))
 	if err != nil {
 		t.Fatalf("connect the listener in the fresh mode: %v", err)
 	}

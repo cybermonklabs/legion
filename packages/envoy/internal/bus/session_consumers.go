@@ -33,7 +33,7 @@ const (
 	SessionConsumerMaxAckPending = 1024
 	// SessionConsumerInactiveThreshold is how long a session consumer outlives its last pull
 	// before the server removes it: the backstop for a consumer no listener deletes, not the
-	// bound on how long one holds a slot of the stream's consumer cap (streamMaxConsumers). A
+	// bound on how long one holds a slot of the stream's consumer cap (the topology row's MaxConsumers). A
 	// listener deletes a session's consumer when the session's registration ends and when its
 	// sweep finds a session gone (SessionConsumers.Delete), and this threshold covers only the
 	// consumer neither of those reached.
@@ -787,7 +787,7 @@ func (state sessionStreamState) firstStart() uint64 {
 }
 
 // Delete removes sessionID's consumer, so it holds a slot of the stream's consumer cap
-// (streamMaxConsumers) no longer: the listener deletes a session's consumer when the session's
+// (the topology row's MaxConsumers) no longer: the listener deletes a session's consumer when the session's
 // registration ends, when its sweep finds a session the registry no longer holds, and from the
 // session reaper for each record that pass deleted (session.ReapSessions). listed is the
 // consumer's info when the caller holds it already, as a sweep over the consumer list does

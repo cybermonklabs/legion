@@ -39,6 +39,7 @@ go_test(
     embed = [":legionagents"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/legionclaim",

@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -27,19 +26,19 @@ import (
 func TestTheInterestWriteRoutesAnswerOverAnUnreadableInterestRecord(t *testing.T) {
 	t.Parallel()
 	const unreadableRecord = "not a json interest record"
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	client, err := bustest.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}
 	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
 	logs := &lockedBuffer{}
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1),
+	registry, err := store.Open(t.Context(), client.Conn,
 		store.WithLogger(slog.New(slog.NewJSONHandler(logs, nil))))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	sessions, err := openSessionRegistry(t, t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}

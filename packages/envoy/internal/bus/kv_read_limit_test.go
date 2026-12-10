@@ -139,7 +139,7 @@ func TestAStartWhoseReadOfTheLeaderIsLostAnswersWithinTheReadLimit(t *testing.T)
 	}
 	conn, js := clockedJetStream(t, cluster.Servers[0].URL(), fake)
 	held := &heldReplyJetStream{JetStreamContext: js, held: make(chan struct{}, 1), released: t.Context().Done()}
-	opened := runCall(func() (KeyValue, error) { return EnsureKeyValue(t.Context(), conn, held, config) })
+	opened := runCall(func() (KeyValue, error) { return OpenKeyValueAtStart(t.Context(), conn, held, config.Bucket) })
 	testwait.Receive(t, "the start's read of the leader that the server never answers", held.held)
 	// Nothing has moved the start's clock, so the lost read began at start.
 	endsOnlyAt(t, fake, start.Add(firstReadLimit), "the lost read's limit", opened.done)
@@ -224,78 +224,13 @@ func TestAServerThatAnswersEveryReadLateIsStillWaitedFor(t *testing.T) {
 	if readDelay <= firstReadLimit || readDelay >= RequestTimeout {
 		t.Fatalf("readDelay %s must lie between the first read limit %s and RequestTimeout %s for this row to hold anything", readDelay, firstReadLimit, RequestTimeout)
 	}
-	opened := runCall(func() (KeyValue, error) { return EnsureKeyValue(t.Context(), conn, slow, config) })
+	opened := runCall(func() (KeyValue, error) { return OpenKeyValueAtStart(t.Context(), conn, slow, config.Bucket) })
 	driveSlowReads(t, fake, slow.began, opened.ended, start, readDelay, 1)
 	if _, err := opened.await(t, "the start to open the bucket once a lookup was answered"); err != nil {
 		t.Fatalf("a start whose every lookup is answered %s late = %v, want it to open the bucket", readDelay, err)
 	}
 	if lookups := slow.lookups.Load(); lookups < 2 {
 		t.Fatalf("lookups sent = %d, want the ones the first limits cut and the one that was waited for", lookups)
-	}
-}
-
-// lostUpdateJetStream applies its first stream update and answers it nats.ErrTimeout, as nats.go
-// answers an update the server applied while it elected a leader and never answered, and holds
-// the first read after that update, as a read the server never answers, until the row ends
-// (released), saying so on held; every other request is the cluster's own.
-type lostUpdateJetStream struct {
-	nats.JetStreamContext
-	updated   atomic.Bool
-	readsLost atomic.Int32
-	held      chan struct{}
-	released  <-chan struct{}
-}
-
-func (js *lostUpdateJetStream) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-	if js.updated.CompareAndSwap(false, true) {
-		if _, err := js.JetStreamContext.UpdateStream(cfg, opts...); err != nil {
-			return nil, err
-		}
-		return nil, nats.ErrTimeout
-	}
-	return js.JetStreamContext.UpdateStream(cfg, opts...)
-}
-
-func (js *lostUpdateJetStream) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-	if js.updated.Load() && js.readsLost.Add(1) == 1 {
-		js.held <- struct{}{}
-		<-js.released
-		return nil, nats.ErrTimeout
-	}
-	return js.JetStreamContext.StreamInfo(stream, opts...)
-}
-
-// A raise the server applied and never answered, whose first read afterwards is lost too, still
-// succeeds: the read that tells a raise that landed from one that did not is a read of the
-// stream's state, sent again past its read limit (updateStream), where one lost read reported the
-// raise that landed as one that failed, "raise KV_<bucket>: ENVOY_NATS_REPLICAS=3: nats: timeout".
-// The lost read is given up at its read limit, firstReadLimit, on the client's clock, which the row
-// moves there once the read is held.
-func TestARaiseWhoseAnswerAndNextReadAreLostStillLands(t *testing.T) {
-	t.Parallel()
-	start := time.Now()
-	fake := clocktest.New(start)
-	cluster := testnats.StartCluster(t, 3)
-	const bucket = "envoy_lost_update_test"
-	// The bucket is created on a connection of its own, whose start's limits read the wall clock
-	// (setUpJetStream).
-	setUp, setUpJS := setUpJetStream(t, cluster.Servers[0].URL())
-	if _, err := EnsureKeyValue(t.Context(), setUp, setUpJS, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
-		t.Fatalf("create the one-copy bucket: %v", err)
-	}
-	conn, js := clockedJetStream(t, cluster.Servers[0].URL(), fake)
-	lost := &lostUpdateJetStream{JetStreamContext: js, held: make(chan struct{}, 1), released: t.Context().Done()}
-	raised := runCall(func() (KeyValue, error) {
-		return EnsureKeyValue(t.Context(), conn, lost, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
-	})
-	testwait.Receive(t, "the first read after the raise, which the server never answers", lost.held)
-	moveTo(t, fake, start.Add(firstReadLimit), "the lost read's limit")
-	if _, err := raised.await(t, "the raise to land once the lost read's limit passed"); err != nil {
-		t.Fatalf("a raise whose answer and next read were lost = %v, want it to land", err)
-	}
-	if !lost.updated.Load() || lost.readsLost.Load() < 2 {
-		t.Fatalf("the raise was sent %v and read %d times after it, want it sent and read again after the lost read: this row holds nothing",
-			lost.updated.Load(), lost.readsLost.Load())
 	}
 }
 

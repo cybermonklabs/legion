@@ -8,6 +8,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -47,7 +49,7 @@ func unreadHandoffRig(t *testing.T, sessionID string, named bool, deny ...string
 	t.Helper()
 	server, uri := testnats.StartConfig(t, listenerGrant(), []string{"-js"}, false)
 	uri = asListenerUser(t, uri)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+	client, err := bustest.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect the listener's user: %v", err)
 	}
@@ -56,7 +58,7 @@ func unreadHandoffRig(t *testing.T, sessionID string, named bool, deny ...string
 	fake := clocktest.New(time.Unix(0, 0))
 	harness.config.clock = fake
 	harness.sessions.StopWatch()
-	agents, err := legionagents.Open(t.Context(), client.Conn, append(handoffRegistryOptions(t), legionagents.WithReplicas(1))...)
+	agents, err := legionagents.Open(t.Context(), client.Conn, append(handoffRegistryOptions(t))...)
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}

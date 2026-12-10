@@ -15,42 +15,43 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// On a three-copy deployment (an in-process three-server cluster, replica count 3), each of the
-// five buckets a library opener creates is created at three copies by the opener its program
-// calls: interests and role claims (store.Open), sessions (session.OpenSessionRegistry), CI state
-// (cistore.Open) and webhook redelivery (redeliver.OpenState). The first four are buckets a
-// listener copies (bus.CopiedBuckets), which an opener creates only on a fixture's connection
-// (bustest.Connect), as here, and never in a deployment, where `envoy-infra buckets` creates them;
-// the replica count the opener asks for is the one under test. The sixth bucket Envoy opens, the
-// listener's spent-proof bucket (bus.DPoPProofBucket), has its opener in cmd/listener and is
-// covered by that package's own tests.
-func TestEveryBucketIsCreatedAtThreeCopiesOnAThreeCopyDeployment(t *testing.T) {
+// On a three-copy deployment (an in-process three-server cluster the provisioning step made at
+// three copies), each of the five buckets a library opener opens keeps its three copies once the
+// opener its program calls has opened it: interests and role claims (store.Open), sessions
+// (session.OpenSessionRegistry), CI state (cistore.Open) and webhook redelivery
+// (redeliver.OpenState). No opener makes or changes a bucket, so each opens the provisioning's
+// bucket as it is. The sixth bucket Envoy opens, the listener's spent-proof bucket
+// (bus.DPoPProofBucket), has its opener in cmd/listener and is covered by that package's own tests.
+func TestEveryBucketOpensAtTheProvisionedThreeCopies(t *testing.T) {
 	t.Parallel()
 	const replicas = 3
 	cluster := testnats.StartCluster(t, 3)
-	conn := bustest.Connect(t, cluster.URL())
+	conn := testnats.Connect(t, cluster.URL())
 	t.Cleanup(conn.Close)
+	if err := bustest.Provision(conn, replicas); err != nil {
+		t.Fatalf("provision the cluster at three copies: %v", err)
+	}
 	js, err := conn.JetStream(natsgo.MaxWait(10 * time.Second))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
 
-	registry, err := store.Open(t.Context(), conn, store.WithReplicas(replicas))
+	registry, err := store.Open(t.Context(), conn)
 	if err != nil {
 		t.Fatalf("open the interest and role registry: %v", err)
 	}
 	t.Cleanup(registry.StopWatch)
-	sessions, err := session.OpenSessionRegistry(t.Context(), conn, session.WithSessionReplicas(replicas))
+	sessions, err := session.OpenSessionRegistry(t.Context(), conn)
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
 	t.Cleanup(sessions.StopWatch)
-	ci, err := cistore.Open(t.Context(), conn, logging.New("test"), cistore.WithReplicas(replicas))
+	ci, err := cistore.Open(t.Context(), conn, logging.New("test"))
 	if err != nil {
 		t.Fatalf("open the CI store: %v", err)
 	}
 	t.Cleanup(ci.StopWatch)
-	if _, err := redeliver.OpenState(t.Context(), conn, js, replicas); err != nil {
+	if _, err := redeliver.OpenState(t.Context(), conn, js); err != nil {
 		t.Fatalf("open the webhook redelivery state: %v", err)
 	}
 

@@ -19,7 +19,7 @@ func TestTheHoldBarrierKeyIsNoCIRecord(t *testing.T) {
 	logs := &logtest.Buffer{}
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
-	s, err := Open(t.Context(), conn, logging.NewWithWriter("test", logs), WithReplicas(1), WithTTL(time.Hour))
+	s, err := Open(t.Context(), conn, logging.NewWithWriter("test", logs), WithTTL(time.Hour))
 	if err != nil {
 		t.Fatalf("open cistore: %v", err)
 	}

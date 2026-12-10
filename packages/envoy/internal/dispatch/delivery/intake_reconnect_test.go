@@ -972,7 +972,7 @@ func countingGitHub(t *testing.T) (*atomic.Int64, *githubapp.Client) {
 // it bus.WithPromptReconnect, so it redials at once rather than a ReconnectWait after the cut.
 func reconnectTestClient(t *testing.T, uri string, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
-	natsClient, err := bus.ConnectOwningStream([]string{uri}, options...)
+	natsClient, err := bustest.ConnectOwningStream([]string{uri}, options...)
 	if err != nil {
 		t.Fatalf("connect NATS at %s: %v", uri, err)
 	}

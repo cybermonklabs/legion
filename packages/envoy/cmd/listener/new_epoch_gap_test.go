@@ -77,7 +77,7 @@ func TestANewEpochAfterALossyQuorumRecoveryIsAnsweredAsAGap(t *testing.T) {
 	survivor, lost := cluster.Servers[0], cluster.Servers[1:]
 	url := survivor.URL()
 	bustest.ProvisionURL(t, url, 3)
-	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(3))...)
+	client, err := bustest.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(3))...)
 	if err != nil {
 		t.Fatalf("connect the listener that creates the three-copy stream: %v", err)
 	}

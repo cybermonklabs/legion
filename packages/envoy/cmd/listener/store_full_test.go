@@ -746,7 +746,7 @@ func TestAnInternalWriteAFullBucketRefusesIsLoggedWithItsStoreAndCounted(t *test
 		client := setupPublishTestClient(t)
 		logs := &cmdtest.LockedBuffer{}
 		ctx := testwait.Context(t)
-		sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1), session.WithSessionLogger(slog.New(slog.NewTextHandler(logs, nil))))
+		sessions, err := openSessionRegistry(t, ctx, client.Conn, session.WithSessionLogger(slog.New(slog.NewTextHandler(logs, nil))))
 		if err != nil {
 			t.Fatalf("open the session registry: %v", err)
 		}
@@ -800,7 +800,7 @@ func TestAnInternalWriteAFullBucketRefusesIsLoggedWithItsStoreAndCounted(t *test
 		ctx := testwait.Context(t)
 		met := metrics.New()
 		clock := clocktest.New(time.Now())
-		registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1), store.WithLogger(slog.New(slog.NewTextHandler(logs, nil))),
+		registry, err := store.Open(ctx, client.Conn, store.WithLogger(slog.New(slog.NewTextHandler(logs, nil))),
 			store.WithStoreFullRefusals(newStoreFullRefusals(met)), store.WithClock(clock.Now))
 		if err != nil {
 			t.Fatalf("open the registry: %v", err)
@@ -854,7 +854,7 @@ func TestAnInternalWriteAFullBucketRefusesIsLoggedWithItsStoreAndCounted(t *test
 	t.Run("the known-session store's chunk write", func(t *testing.T) {
 		t.Parallel()
 		client, _ := recordSizeBus(t, 0)
-		registry, sessions := openRouteTestRegistries(t, client, store.WithReplicas(1))
+		registry, sessions := openRouteTestRegistries(t, client)
 		known := openKnownSessionsOn(t, client.Conn, time.Now)
 		const id = "ses_full_store_known"
 		if err := sessions.Put(id, session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/work"}); err != nil {

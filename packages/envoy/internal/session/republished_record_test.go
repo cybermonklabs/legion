@@ -198,7 +198,7 @@ func TestAGapWriteDoesNotLaunderARepublishedRecordForTheEdge(t *testing.T) {
 			if edgeReads {
 				options = append(options, bus.WithStreamMessageReads())
 			}
-			client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, options...)
+			client, err := bustest.ConnectOwningStream([]string{testnats.URL(t)}, options...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}

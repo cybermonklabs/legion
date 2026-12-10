@@ -37,7 +37,7 @@ func disconnectLine(output, name string) string {
 }
 
 // The listener's stream client declares a connection lost within seconds of a hub that stops
-// answering it (listenerStreamOptions). A hub whose packets stop closes nothing, so on nats.go's
+// answering it (listenerClientOptions). A hub whose packets stop closes nothing, so on nats.go's
 // default pings that client would read connected for four to six minutes into the cut.
 //
 // The test runs the listener binary and freezes the hub under it, so the client is the one

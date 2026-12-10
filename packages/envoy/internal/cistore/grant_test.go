@@ -47,7 +47,7 @@ func TestTheHeldLineUnderTheWebhookListenersGrantNamesWhatHoldsTheHead(t *testin
 		t.Fatalf("connect as the webhook listener's user: %v", err)
 	}
 	t.Cleanup(conn.Close)
-	s, err := Open(t.Context(), conn, logging.New("test"), WithReplicas(1), WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+	s, err := Open(t.Context(), conn, logging.New("test"), WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the CI store under the webhook listener's grant: %v", err)
 	}

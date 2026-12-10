@@ -973,14 +973,14 @@ func lateAcknowledgementRig(t *testing.T) (listenerDeliveryHarness, *bus.Client,
 	t.Helper()
 	_, uri := testnats.StartConfig(t, listenerGrant(), []string{"-js"}, false)
 	uri = asListenerUser(t, uri)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
+	client, err := bustest.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
 		bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect the listener's user: %v", err)
 	}
 	t.Cleanup(client.Close)
 	proxy := testnats.StartProxy(t, uri)
-	publisher, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
+	publisher, err := bustest.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
 		bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(clocktest.New(time.Unix(0, 0))))
 	if err != nil {
 		t.Fatalf("connect the listener's publishing client through the proxy: %v", err)
@@ -1296,7 +1296,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		t.Parallel()
 		server, uri := testnats.StartConfig(t, listenerGrant(bus.LegionWakeTopic), []string{"-js"}, false)
 		uri = asListenerUser(t, uri)
-		client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
+		client, err := bustest.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
 			bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 		if err != nil {
 			t.Fatalf("connect the listener's user: %v", err)
@@ -1356,7 +1356,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		t.Parallel()
 		_, uri := testnats.StartConfig(t, listenerGrant(bus.LegionWakeTopic), []string{"-js"}, false)
 		uri = asListenerUser(t, uri)
-		client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
+		client, err := bustest.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
 			bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 		if err != nil {
 			t.Fatalf("connect the listener's user: %v", err)
@@ -1437,7 +1437,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 			t.Helper()
 			server, uri := testnats.StartConfig(t, listenerGrant(), []string{"-js"}, false)
 			uri = asListenerUser(t, uri)
-			client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
+			client, err := bustest.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
 				bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 			if err != nil {
 				t.Fatalf("connect the listener's user: %v", err)
@@ -1446,7 +1446,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 			harness := newListenerDeliveryHarnessOn(t, client)
 			harness.sessions.StopWatch()
 			harness.config.clock = fake
-			registrar, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
+			registrar, err := openSessionRegistry(t, t.Context(), client.Conn, session.WithSessionRequestWait(untilGiveUp(t)))
 			if err != nil {
 				t.Fatalf("open the registering listener's session registry: %v", err)
 			}

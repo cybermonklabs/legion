@@ -9,6 +9,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -68,7 +70,7 @@ func startKeepHandoverRow(t *testing.T, name string, kept int) *keepHandoverRow 
 	logtest.SetDefault(t, row.recorder)
 	_, url := testnats.Start(t)
 	row.proxy = testnats.StartProxy(t, url)
-	direct, err := bus.ConnectOwningStream([]string{url})
+	direct, err := bustest.ConnectOwningStream([]string{url})
 	if err != nil {
 		t.Fatalf("connect the row's own NATS client: %v", err)
 	}

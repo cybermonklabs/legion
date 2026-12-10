@@ -12,6 +12,8 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -161,7 +163,7 @@ func requireEveryWakeReportCrossesTheBus(t *testing.T, clientURL, readURL string
 	// acknowledgement wait is: the stream's ensure and the bucket opens of its start end when the
 	// server answers them. The proxy of the late row holds the server's replies and cuts nothing, so
 	// the client never reconnects.
-	client, err := bus.ConnectOwningStream([]string{clientURL}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
+	client, err := bustest.ConnectOwningStream([]string{clientURL}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
 		bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
@@ -337,7 +339,7 @@ func requireAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T, clientURL, url 
 	// The stream arrives only once the first attempt has ended, as a reconnect or a deployment's
 	// first reconcile brings it back: a report published once, however long its own bound, is gone
 	// by then, and only a retry still has it to send.
-	owner, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)))
+	owner, err := bustest.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("create the stream: %v", err)
 	}
@@ -428,7 +430,7 @@ func TestWakeReportsEndWithTheListenerAndAreCappedInFlight(t *testing.T) {
 	url := testnats.URL(t)
 	// The client's own timers are held to the give-up (bus.WithClock(heldToTheGiveUp(t))), so its
 	// start ends when the server answers it. The close that follows is the outage the row needs.
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)))
+	client, err := bustest.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}

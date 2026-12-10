@@ -18,6 +18,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
@@ -1506,9 +1507,8 @@ func closedConnectionIsReplacedOnce(t *testing.T, through func(uri string) []bus
 // client stopped and dials nothing. A replacement it dialled would be held by no one, connected
 // until its server went and then, with MaxReconnect -1, reconnecting for the rest of the process,
 // logging `envoy nats reconnect attempt failed` once a minute into whatever then holds the default
-// logger: TestAStuckDeliveryStillEndsTheKVWatchers failed on the ones TestARefusedRaiseNamesTheReplicaSetting
-// and TestACreateAtFiveCopiesOnThreeServersFailsNamingTheSetting left. A single server refuses
-// a create at three copies. The server lists a connection the client closed until its read loop
+// logger: TestAStuckDeliveryStillEndsTheKVWatchers once failed on the ones refused starts left. A
+// server that holds no notification stream fails the start check (StreamPresent). The server lists a connection the client closed until its read loop
 // sees the close, so the test polls its connection list rather than reading it once: on main the
 // replacement stays listed for good, and the poll runs out.
 func TestARefusedStartLeavesNoConnectionOpen(t *testing.T) {
@@ -1517,10 +1517,11 @@ func TestARefusedStartLeavesNoConnectionOpen(t *testing.T) {
 	connections := serverConnections(t, srv)
 	logs := captureBusLogs()
 	const name = "refused-start"
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReplicas(3), bus.WithName(name), bus.WithLogger(logs.logger))...)
+	check := bus.WithStartCheck(func(client *bus.Client) error { return bus.StreamPresent(client, clock.Real(), bus.RequestTimeout) })
+	client, err := bus.Connect([]string{uri}, bus.Answered(t, check, bus.WithName(name), bus.WithLogger(logs.logger))...)
 	if err == nil {
 		client.Close()
-		t.Fatal("a single server took the stream at three copies")
+		t.Fatal("a start on a server that holds no stream started")
 	}
 	// The recovery ends at once either way: cancelled, or successful once it has installed the
 	// replacement it dialled.

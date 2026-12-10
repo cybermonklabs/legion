@@ -265,8 +265,8 @@ func makeAndRaise(ctx context.Context, conn *nats.Conn, declared []streamset.Str
 // makeAndRaiseRefusing is makeAndRaise with refused, the differences of a store that is there
 // which it refuses before it sends any store create or update. A missing bucket that is not copied
 // it makes with one create of its row's stream configuration, as nats.go makes a bucket's stream,
-// so the create carries the row's metadata, its topology stamps among it, which a bucket's own
-// open (bus.EnsureKeyValue) would not (makeOrRaise). After a store's make or raise, a store that
+// so the create carries the row's metadata, its topology stamps among it, which nats.go's own
+// bucket create would not (makeOrRaise). After a store's make or raise, a store that
 // is there whose topology stamps (topologyStampKeys) differ from the ones its row's configuration
 // carries gets one update of its configuration as read with those stamps set (stamp); a row that
 // carries none stamps nothing.

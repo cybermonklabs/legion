@@ -59,11 +59,11 @@ func newBodyLimitRig(t *testing.T) *bodyLimitRig {
 	client := setupPublishTestClient(t, bus.WithPublishAcknowledgementClock(fake))
 	registry, sessions := openRouteTestRegistries(t, client)
 	ctx := testwait.Context(t)
-	legionAgents, err := legionagents.Open(ctx, client.Conn, legionagents.WithReplicas(1))
+	legionAgents, err := legionagents.Open(ctx, client.Conn)
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
-	ciStore, err := cistore.Open(ctx, client.Conn, logging.New("test"), cistore.WithReplicas(1))
+	ciStore, err := cistore.Open(ctx, client.Conn, logging.New("test"))
 	if err != nil {
 		t.Fatalf("open the CI store: %v", err)
 	}

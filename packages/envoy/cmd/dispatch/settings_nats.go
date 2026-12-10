@@ -1,5 +1,11 @@
 package main
 
+import (
+	"log/slog"
+
+	"github.com/sjawhar/envoy/internal/bus"
+)
+
 var _ = declareSettingGroup(settingGroup{
 	Order: 40,
 	Settings: []setting{
@@ -15,13 +21,29 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "Audience of the Google identity token this VM's metadata server mints, which Dispatch presents to a NATS hub whose connections the auth service admits, as `NATS_SERVICE_TOKEN_FILE` presents a file's. Set beside another credential variable, it refuses startup naming both."},
 		{Name: "ENVOY_NATS_SOCKS5_PROXY", Required: "no",
 			Description: "SOCKS5 proxy, as `host:port`, that every NATS connection Dispatch makes goes through, each server's host name handed to the proxy unresolved; unset, Dispatch dials NATS directly. A set proxy needs `ENVOY_ALLOW_REMOTE_NATS=1`, since the proxy chooses the server. A deployment that reaches NATS through a tailnet sidecar's SOCKS5 server (tailscaled's `TS_SOCKS5_SERVER`) sets it."},
-		{Name: "ENVOY_NATS_REPLICAS", Default: "`1`", Required: "no",
-			Description: "The deployment's NATS replica count, a whole number from 1 to 5: the `ENVOY_NOTIFICATIONS` stream and the webhook redelivery bucket are created with this many copies, and one found with fewer is raised to it at start and again every 30 seconds while Dispatch runs. More than 1 needs a clustered NATS. Every Envoy program of a deployment carries the same value, so a clustered deployment sets it in every envoy-listener and in Dispatch: a start with a lower or unset value can lower the stream's copies until a program with the higher one raises them back. Lowering copies needs every program's value lowered first. `redeliver-webhooks` reads it too. Any other value refuses startup; a server's refusal of the copies does not, since Dispatch connects in the background and reconciles the stream on its first connection, retrying until that reconcile succeeds, and is logged with `ENVOY_NATS_REPLICAS=<n>` as the warning `envoy nats reconnect hook failed; it is retried` while that reconcile has been due for less than a minute, and as the error `envoy nats reconnect hooks have not succeeded` from a minute on; the minute runs from Dispatch's first connection to NATS, not from the first retry, and `stall_ms` on both lines is how long the reconcile has been due; a refused redelivery bucket logs `webhook redelivery sweep failed`."},
+		{Name: "ENVOY_NATS_REPLICAS", Required: "no",
+			Description: "Retired: Dispatch makes and changes no stream or bucket, so the replica count changes nothing; the provisioning step (`envoy-infra topology apply`) holds every store's copies. A set value, whatever it is, is logged once at start as retired; remove it from the deployment. `redeliver-webhooks` no longer reads it either."},
 		{Name: "ENVOY_STREAM_MAX_BYTES", Required: "no",
-			Description: "Byte limit of the `ENVOY_NOTIFICATIONS` stream, a positive whole number of bytes: once the stream holds that much it refuses every new publish, and the sender gets an error it can retry (`stream ENVOY_NOTIFICATIONS is full`: the outbox retries the event with its backoff, and the listener answers a GitHub webhook 503), while a stored message leaves only by age, after 72 hours. Size it above what the stream takes in 72 hours at its busiest. Set, Dispatch raises a smaller limit, or none, to it at start and again every 30 seconds, and never lowers a deployed limit, so an operator's raise of a full stream stands. Unset, Dispatch creates the stream with no byte limit and keeps the one a deployed stream has. Programs with different values do not fight: the largest stands, so a clustered deployment sets the same value in every envoy-listener and in Dispatch. A concurrent start can put back a smaller limit it read until a program with the larger one raises it back. Lowering or removing the limit needs every program's value lowered or removed first. Any other value refuses startup; a limit the NATS server cannot reserve does not, since Dispatch connects in the background and reconciles the stream on its first connection, retrying until that reconcile succeeds, and is logged with `ENVOY_STREAM_MAX_BYTES=<n>` as the warning `envoy nats reconnect hook failed; it is retried` while that reconcile has been due for less than a minute, and as the error `envoy nats reconnect hooks have not succeeded` from a minute on; the minute runs from Dispatch's first connection to NATS, not from the first retry, and `stall_ms` on both lines is how long the reconcile has been due."},
+			Description: "Retired: Dispatch makes and changes no stream, so the byte limit of `ENVOY_NOTIFICATIONS` changes nothing; the provisioning step (`envoy-infra topology apply`) holds the stream's byte limit. A set value, whatever it is, is logged once at start as retired; remove it from the deployment."},
+		{Name: "ENVOY_SESSION_MAX_AGE", Required: "no",
+			Description: "Retired: no serving program changes the session bucket's age, so it changes nothing; the provisioning step holds it (`envoy-infra topology apply --session-max-age`). A set value, whatever it is, is logged once at start as retired; remove it from the deployment."},
 		{Name: "ENVOY_STREAMS_OPERATOR_MADE", Required: "no",
-			Description: "Set to `1` where the hub's connections are admitted by the NATS auth service, which, once its broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true`, answers no client but the operator with a stream create or update: Dispatch's start then reads `ENVOY_NOTIFICATIONS` and the webhook redelivery bucket and makes or raises neither, and its client runs no keeper. A bus that answers that `ENVOY_NOTIFICATIONS` does not exist ends the start, naming the stream: the start's topology read waits up to 10 seconds for the bus to connect, and a bus that does not answer by then, or answers anything but the stream's absence, stops no start. Once Dispatch runs, a missing `ENVOY_NOTIFICATIONS` fails the client's reconnect hook, which the client's recovery runs again, and a missing redelivery bucket fails each webhook sweep's open, which the next sweep tries again, each naming the stream and `envoy-infra streams update`, the operator's command that makes every stream at deploy time; `/healthz` names each in `missing_streams` or `missing_buckets` within 10 seconds. `0` or unset makes and reconciles them as before; any other value refuses startup."},
+			Description: "Retired: `1`, or unset, is the one mode there is. Dispatch makes and changes no stream or bucket, and a bus that answers that `ENVOY_NOTIFICATIONS` does not exist ends its start, naming the stream: the start waits up to 10 seconds for the bus to connect, and a bus that does not answer by then, or answers anything but the stream's absence, stops no start. `1` is logged once at start as retired; remove it from the deployment. `0`, which asked Dispatch to make its streams, and any other value refuse startup, naming the variable."},
 		{Name: "DISPATCH_NATS_DISABLED", Required: "no",
 			Description: "Set to `1` to run without NATS: no event is published, and the agent conversation relay and webhook redelivery are off."},
 	},
 })
+
+// warnRetiredSettings writes one WARN at the server's start for each setting of the retired owning
+// mode the environment still sets (bus.RetiredServingSettings), to any value - an empty one too,
+// since an operator still sets it - naming it, saying why it changes nothing
+// (bus.RetiredServingSettingReason) and asking for its removal from the deployment, as
+// envoy-listener's line for the same settings does. resolveBootConfig has already refused an
+// ENVOY_STREAMS_OPERATOR_MADE that asks for the owning mode (bus.CheckStreamsOperatorMade).
+func warnRetiredSettings(env settingValues) {
+	for _, name := range bus.RetiredServingSettings() {
+		if value, set := env.lookup(name); set {
+			slog.Warn("dispatch: "+name+" is set and ignored: "+bus.RetiredServingSettingReason+"; remove it from the deployment", "value", value)
+		}
+	}
+}

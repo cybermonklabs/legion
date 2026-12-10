@@ -60,7 +60,7 @@ func TestTheHoldBarrierKeyIsNoRoleClaimAndNoInterest(t *testing.T) {
 		t.Fatalf("store the control interest: %v", err)
 	}
 
-	registry, err := Open(t.Context(), conn, WithReplicas(1), WithLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	registry, err := Open(t.Context(), conn, WithLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 	if err != nil {
 		t.Fatalf("open the registry over the barrier key: %v", err)
 	}
@@ -132,7 +132,7 @@ func TestTheHoldBarrierKeyIsNoInterestMarkerFloor(t *testing.T) {
 		t.Fatalf("get live interest: %v", err)
 	}
 
-	registry, err := Open(t.Context(), conn, WithReplicas(1))
+	registry, err := Open(t.Context(), conn)
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}

@@ -21,8 +21,8 @@ import (
 // read, are made again when the leader that answered them changed in between.
 const barrierAttempts = 3
 
-// barrierWithin bounds each wait of a barrier: the barrier stream listed after its create, a bucket
-// barrier's acknowledgement, a stream leader's answer.
+// barrierWithin bounds each wait of a barrier: the barrier stream listed after its create, and no
+// longer listed after its delete, a bucket barrier's acknowledgement, a stream leader's answer.
 const barrierWithin = 30 * time.Second
 
 // barrierSubjectPrefix begins the barrier stream's one subject, _ENVOY_HOLD_BARRIER.<hold id>.
@@ -171,8 +171,13 @@ func metaGroup(raftz Raftz) (RaftzGroup, bool) {
 }
 
 // barrier creates the barrier stream, waits for the create's answer, pages STREAM.NAMES until it is
-// listed, and deletes it. A barrier stream left by another hold, with another subject, is deleted
-// and made again.
+// listed, deletes it, and pages STREAM.NAMES until it is no longer listed. A barrier stream left by
+// another hold, with another subject, is deleted and made again. The delete is answered by the
+// member that holds the stream's one copy, which can be before the meta leader applies it: until
+// the meta leader does, its STREAM.LIST still names the stream and, with no member left to answer
+// its info, answers it missing, which the listing after the barrier refuses (streams.ListStreams),
+// and its STREAM.NAMES, answered from the same assignments, still lists it
+// (TestForcedOrderHoldTheMetaBarrierListsOnceItsStreamIsGone).
 func (b MetaBarrier) barrier(ctx context.Context, nc *nats.Conn, js jetstream.JetStream) error {
 	name := natsgrant.HoldBarrierStream
 	cfg := jetstream.StreamConfig{
@@ -192,26 +197,38 @@ func (b MetaBarrier) barrier(ctx context.Context, nc *nats.Conn, js jetstream.Je
 	if err != nil {
 		return unknownf(StepBarrier, err, "create the barrier stream %s", name)
 	}
-	listed, cancel := context.WithTimeout(ctx, barrierWithin)
-	defer cancel()
-	for {
-		names, err := streams.ListStreamNames(listed, nc)
-		if err != nil {
-			return unknownf(StepBarrier, err, "STREAM.NAMES after the barrier stream %s's create", name)
-		}
-		if slices.Contains(names, name) {
-			break
-		}
-		select {
-		case <-listed.Done():
-			return unknownf(StepBarrier, listed.Err(), "STREAM.NAMES did not list the barrier stream %s within %s of its create", name, barrierWithin)
-		case <-time.After(restartPoll):
-		}
+	if err := awaitListed(ctx, nc, name, true, "create"); err != nil {
+		return err
 	}
 	if err := jsCall(ctx, func(ctx context.Context) error { return js.DeleteStream(ctx, name) }); err != nil {
 		return unknownf(StepBarrier, err, "delete the barrier stream %s", name)
 	}
-	return nil
+	return awaitListed(ctx, nc, name, false, "delete")
+}
+
+// awaitListed pages STREAM.NAMES on nc, within barrierWithin, until it lists the barrier stream
+// name (listed) or no longer lists it (!listed); after names the call the wait follows, the
+// stream's create or its delete, in its errors.
+func awaitListed(ctx context.Context, nc *nats.Conn, name string, listed bool, after string) error {
+	within, cancel := context.WithTimeout(ctx, barrierWithin)
+	defer cancel()
+	for {
+		names, err := streams.ListStreamNames(within, nc)
+		if err != nil {
+			return unknownf(StepBarrier, err, "STREAM.NAMES after the barrier stream %s's %s", name, after)
+		}
+		if slices.Contains(names, name) == listed {
+			return nil
+		}
+		select {
+		case <-within.Done():
+			if listed {
+				return unknownf(StepBarrier, within.Err(), "STREAM.NAMES did not list the barrier stream %s within %s of its %s", name, barrierWithin, after)
+			}
+			return unknownf(StepBarrier, within.Err(), "STREAM.NAMES still listed the barrier stream %s %s after its %s", name, barrierWithin, after)
+		case <-time.After(restartPoll):
+		}
+	}
 }
 
 // jsCall runs one JetStream request within streams.RequestWait.

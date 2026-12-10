@@ -16,6 +16,8 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -76,7 +78,7 @@ func newTaskRigOn(t *testing.T, url, machineID string, readInterval time.Duratio
 // server that names its users, or none on a server with no users.
 func newTaskRigAs(t *testing.T, url, machineID string, readInterval time.Duration, edge *edgeGrant, credentials ...bus.ConnectOption) *taskRig {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{url}, append([]bus.ConnectOption{bus.WithReplicas(1)}, credentials...)...)
+	client, err := bustest.ConnectOwningStream([]string{url}, append([]bus.ConnectOption{bus.WithReplicas(1)}, credentials...)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -843,7 +845,7 @@ func TestTaskRelayWithoutTheGrantKeepsServingAndLogsTheGrant(t *testing.T) {
 		provisionTopology(t, grant.URL, seed)
 		grant.Grant(t, listenerGrantWithoutTaskBucket("test-machine")...)
 		t.Setenv("NATS_NKEY_SEED", seed)
-		client, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1))
+		client, err := bustest.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1))
 		if err != nil {
 			t.Fatalf("connect the listener's user: %v", err)
 		}

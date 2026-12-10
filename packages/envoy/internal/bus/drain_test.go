@@ -575,8 +575,8 @@ func TestDrainKeepsAConnectionThatReconnectedBeforeIt(t *testing.T) {
 // A connection closed while nats.go drains it, as nats.go closes a connection whose server goes
 // away during the drain, ends the drain at once. nats.go v1.55.0 keeps the connection closed rather
 // than returning it to a draining state, so the CLOSED-event wait returns without a stale-state
-// poll. bus.Connect ensures no stream, unlike ConnectOwningStream: its one JetStream request is its
-// start's read of the deployed stream's subjects (readDeployedSubjects), which waits its own
+// poll. bus.Connect ensures no stream: its one JetStream request is its start's read of the
+// deployed stream's subjects (readDeployedSubjects), which waits its own
 // firstStreamSubjectsRead and is over by the time Connect returns, so nats.go's request
 // subscription holds no request in flight to drain. The test repeats the close/drain overlap and
 // requires each drain to return without an error. Drain's deadline runs on the client's clock

@@ -80,13 +80,12 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 		t.Fatalf("the connection reads %v 10s after its server stopped, want RECONNECTING", client.Conn.Status())
 	}
 
-	if _, err := openKnownBucket(context.Background(), client.Conn, 1, knownBucketOpenWait, knownBucketServeWait); !errors.Is(err, bus.ErrReconnecting) {
+	if _, err := openKnownBucket(context.Background(), client.Conn, knownBucketOpenWait, knownBucketServeWait); !errors.Is(err, bus.ErrReconnecting) {
 		t.Fatalf("the open while NATS reconnects failed with %v, want bus.ErrReconnecting", err)
 	}
 
 	logs := &lockedWriter{}
 	known, err := OpenKnownSessions(t.Context(), client.Conn,
-		WithKnownSessionReplicas(1),
 		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
 		// The retry waits an hour, so the start's own attempt is the one the WARN reports.
 		withKnownSessionRetry(time.Hour, time.Hour))
@@ -120,7 +119,6 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 
 	started := time.Now()
 	known, err := OpenKnownSessions(t.Context(), conn,
-		WithKnownSessionReplicas(1),
 		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
 		// Shorten the retry for unanswered opens. This raw connection does not trigger the
 		// ten-minute grant backoff used by the listener's bus client.
@@ -215,7 +213,7 @@ func TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds(t *testing.T) {
 	// whole question, and a handful of records would be filled whether it waits or not.
 	const records = 2000
 	const topic = "notifications.team.late-open"
-	filling, err := OpenKnownSessions(t.Context(), conn, WithKnownSessionReplicas(1))
+	filling, err := OpenKnownSessions(t.Context(), conn)
 	if err != nil {
 		t.Fatalf("open the store that fills the bucket: %v", err)
 	}
@@ -236,7 +234,6 @@ func TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds(t *testing.T) {
 	// The grant goes away, as it is away on every listener started before it is applied.
 	grant.Grant(t, "nothing.this.store.uses")
 	known, err := OpenKnownSessions(t.Context(), conn,
-		WithKnownSessionReplicas(1),
 		withKnownSessionRetry(100*time.Millisecond, 500*time.Millisecond))
 	if err != nil {
 		t.Fatalf("open the store over a bucket its user may not open: %v", err)

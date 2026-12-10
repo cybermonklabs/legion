@@ -15,6 +15,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/legionagents"
@@ -67,14 +68,14 @@ func newBrokerRigWith(t *testing.T, options ...bus.ConnectOption) *brokerRig {
 	t.Helper()
 	client := setupPublishTestClient(t, options...)
 	ctx := testwait.Context(t)
-	registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
+	registry, err := store.Open(ctx, client.Conn, store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the interest and role registry: %v", err)
 	}
 	if err := registry.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("warm the interest and role claim caches: %v", err)
 	}
-	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
+	sessions, err := openSessionRegistry(t, ctx, client.Conn, session.WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
@@ -87,7 +88,7 @@ func newBrokerRigWith(t *testing.T, options ...bus.ConnectOption) *brokerRig {
 	// connection, a listener without which refuses every registration (consumer_error). It
 	// needs the Legion agent registry too, which the /v1/legion/agents routes read: main always
 	// hands them one (openLegionAgentRegistry), so they read it with no nil check of their own.
-	agents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t)))
+	agents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
@@ -109,7 +110,7 @@ func newBrokerRigWith(t *testing.T, options ...bus.ConnectOption) *brokerRig {
 		AccountTokenFile: accountFile,
 		Origin:           listenerBrokerOrigin,
 	})
-	if err := tokens.open(t.Context(), client.Conn, 1, withSpentProofRequestWait(untilGiveUp(t))); err != nil {
+	if err := tokens.open(t.Context(), client.Conn, withSpentProofRequestWait(untilGiveUp(t))); err != nil {
 		t.Fatalf("open the spent-proof bucket: %v", err)
 	}
 
@@ -608,7 +609,7 @@ func TestSpentProofsRefuseAProofTheBucketAlreadyHolds(t *testing.T) {
 		t.Fatalf("open JetStream: %v", err)
 	}
 	open := func() spentProofs {
-		kv, err := bus.EnsureKeyValue(t.Context(), client.Conn, js, &natsgo.KeyValueConfig{
+		kv, err := bustest.EnsureKeyValue(t.Context(), client.Conn, js, &natsgo.KeyValueConfig{
 			Bucket: bus.DPoPProofBucket, TTL: ciphertoken.SpentProofRetention, Storage: natsgo.FileStorage, Replicas: 1,
 		})
 		if err != nil {
@@ -667,7 +668,7 @@ func TestBrokerTokensRefuseABusWithNoJetStream(t *testing.T) {
 		AccountTokenFile: "/var/run/secrets/broker/token",
 		Origin:           listenerBrokerOrigin,
 	})
-	err = tokens.open(t.Context(), conn, 1)
+	err = tokens.open(t.Context(), conn)
 	if err == nil {
 		t.Fatal("a listener took broker tokens on a bus with no JetStream")
 	}

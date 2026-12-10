@@ -38,8 +38,8 @@ const listenerCredentialWait = 180 * time.Second
 // wait is the credential wait of the whole start, counted from began, the first connect's first
 // try (options), and refusal the last refusal of the credential a connect is waiting out: nil
 // before the first refusal and from the moment that connect gets in (admitted), whatever the step
-// it belongs to does after. clock is the clock the start counts its bound by, and on which an edge
-// listener's read of the stream arms its deadline (edgeStreamPresent), and extra the options each
+// it belongs to does after. clock is the clock the start counts its bound by, and on which a
+// listener's read of the stream arms its deadline (bus.StreamPresent), and extra the options each
 // of its connects takes after its wait: clock.Real and none in main's start (newNATSStart). A test
 // of the start gives it a clocktest.Fake and the environment its nkey seed is in (heldStart), and
 // hands the same fake to each connect (bus.WithStartClock), so it reads and moves past each wait

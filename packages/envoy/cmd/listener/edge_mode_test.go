@@ -636,7 +636,7 @@ func TestAnEdgeHoldsThePlanItMakesAgainAfterAConflict(t *testing.T) {
 	token := rig.personToken(sessionID, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, sessionID, privIssues), http.StatusOK, "the first registration")
 	holdInterestCache(t, rig.deps.registry)
-	other, err := store.Open(t.Context(), rig.harness.client.Conn, store.WithReplicas(1))
+	other, err := store.Open(t.Context(), rig.harness.client.Conn)
 	if err != nil {
 		t.Fatalf("open the other listener's registry: %v", err)
 	}

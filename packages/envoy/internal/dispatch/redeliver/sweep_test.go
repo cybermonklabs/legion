@@ -19,6 +19,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -97,20 +98,21 @@ func newHarness(t *testing.T) *harness {
 }
 
 // openState opens the sweep's state bucket on the package's shared NATS server, in a JetStream
-// account no other test holds (testnats.URL): the bucket's name is the production one for every
-// test, and an account of its own is what keeps one test's bucket out of another's reach. The
-// package's TestMain runs both harnesses so this server is shut down after the tests
+// account no other test holds (testnats.URL), which it provisions first, as the deployment's
+// provisioning step makes the bucket (bustest.Fixture): the bucket's name is the production one
+// for every test, and an account of its own is what keeps one test's bucket out of another's
+// reach. The package's TestMain runs both harnesses so this server is shut down after the tests
 // (main_test.go).
 func openState(tb testing.TB) bus.KeyValue {
 	tb.Helper()
 	natsURL := testnats.URL(tb)
-	nc := testnats.Connect(tb, natsURL)
+	nc := bustest.Fixture(testnats.Connect(tb, natsURL))
 	tb.Cleanup(nc.Close)
 	js, err := nc.JetStream(testnats.MaxWait(tb))
 	if err != nil {
 		tb.Fatalf("JetStream: %v", err)
 	}
-	state, err := redeliver.OpenState(tb.Context(), nc, js, 1)
+	state, err := redeliver.OpenState(tb.Context(), nc, js)
 	if err != nil {
 		tb.Fatalf("open redelivery state: %v", err)
 	}

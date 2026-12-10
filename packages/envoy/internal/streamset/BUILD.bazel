@@ -11,12 +11,16 @@ go_library(
         "//packages/envoy/natsgrant",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nuid//:nuid",
     ],
 )
 
 go_test(
     name = "streamset_test",
-    srcs = ["streamset_test.go"],
+    srcs = [
+        "ensure_test.go",
+        "streamset_test.go",
+    ],
     deps = [
         ":streamset",
         "//packages/envoy/internal/bus",

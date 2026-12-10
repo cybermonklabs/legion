@@ -35,7 +35,7 @@ func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 			name: "a store whose watcher is open",
 			open: func(t *testing.T) (*KnownSessions, *nats.Conn) {
 				client := setupNATS(t)
-				known, err := OpenKnownSessions(t.Context(), client.Conn, WithKnownSessionReplicas(1), withKnownSessionRetry(time.Hour, time.Hour))
+				known, err := OpenKnownSessions(t.Context(), client.Conn, withKnownSessionRetry(time.Hour, time.Hour))
 				if err != nil {
 					t.Fatalf("open the known-session store: %v", err)
 				}
@@ -61,7 +61,6 @@ func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 				}
 				t.Cleanup(conn.Close)
 				known, err := OpenKnownSessions(t.Context(), conn,
-					WithKnownSessionReplicas(1),
 					WithKnownSessionLogger(slog.New(slog.NewTextHandler(&lockedWriter{}, nil))),
 					// The retry the open arms waits an hour, so only the Rewatch's wake moves it.
 					withKnownSessionRetry(time.Hour, time.Hour))

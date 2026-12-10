@@ -70,7 +70,7 @@ func newGateRig(t *testing.T) *gateRig {
 		AccountTokenFile: accountFile,
 		Origin:           listenerBrokerOrigin,
 	})
-	if err := tokens.open(testwait.Context(t), rig.harness.client.Conn, 1); err != nil {
+	if err := tokens.open(testwait.Context(t), rig.harness.client.Conn); err != nil {
 		t.Fatalf("open the spent-proof bucket: %v", err)
 	}
 	return &gateRig{
@@ -1125,7 +1125,7 @@ func TestAListenerWhoseKnownSessionBucketWasDeletedUnderItServesAndHandsNothingO
 	rig.registerOn(t, replacedToken, gateReplaced)
 	rig.registerOn(t, token, gateClaimant)
 	conn := testnats.Connect(t, rig.url)
-	known, err := session.OpenKnownSessions(t.Context(), conn, session.WithKnownSessionReplicas(1))
+	known, err := session.OpenKnownSessions(t.Context(), conn)
 	if err != nil {
 		t.Fatalf("open the known-session store as a deployed listener does: %v", err)
 	}

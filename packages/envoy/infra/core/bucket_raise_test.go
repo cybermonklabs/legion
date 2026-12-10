@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -66,7 +67,7 @@ func TestListenerPermissionsCannotRaiseABucketOnACluster(t *testing.T) {
 	refusedJS, err := refused.Conn.JetStream(natsgo.MaxWait(2 * time.Second))
 	require.NoError(t, err)
 	started := time.Now()
-	_, err = bus.EnsureKeyValue(t.Context(), refused.Conn, refusedJS, bucket(3))
+	_, err = bustest.EnsureKeyValue(t.Context(), refused.Conn, refusedJS, bucket(3))
 	took := time.Since(started)
 	require.ErrorIs(t, err, bus.ErrPublishDenied, "a client holding ListenerPermissions raised the bucket, or its raise did not end at the refusal")
 	refusedRaise := "raise KV_" + bus.InterestBucket + ": " + bus.ReplicasEnvVar + "=3: "
@@ -78,7 +79,7 @@ func TestListenerPermissionsCannotRaiseABucketOnACluster(t *testing.T) {
 
 	operatorJS, err := operator.JetStream(natsgo.MaxWait(10 * time.Second))
 	require.NoError(t, err)
-	_, err = bus.EnsureKeyValue(t.Context(), operator, operatorJS, bucket(3))
+	_, err = bustest.EnsureKeyValue(t.Context(), operator, operatorJS, bucket(3))
 	require.NoError(t, err, "control: the operator could not raise the bucket")
 	testnats.AwaitStreamCopies(t, adminJS, bucketStream, 3)
 }

@@ -2473,7 +2473,7 @@ func TestALapsedHolderIsKeptFor(t *testing.T) {
 		// again) and the row's own writes and reads (harness.registry). No other part of the first
 		// listener judges the claim.
 		claims := clocktest.New(time.Now())
-		registry, err := store.Open(t.Context(), first.harness.client.Conn, store.WithReplicas(1), store.WithClock(claims.Now))
+		registry, err := store.Open(t.Context(), first.harness.client.Conn, store.WithClock(claims.Now))
 		if err != nil {
 			t.Fatalf("open the first listener's role-claim store on the row's clock: %v", err)
 		}

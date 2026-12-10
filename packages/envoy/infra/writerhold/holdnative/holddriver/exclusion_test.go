@@ -193,9 +193,39 @@ func declaredNATSServer(t *testing.T, version, platform, env string, release nat
 	if err != nil {
 		t.Fatalf("hash nats-server %s: %v", version, err)
 	}
-	if digest != release.BinarySHA256 {
-		t.Fatalf("nats-server %s binary SHA-256=%s, want %s", version, digest, release.BinarySHA256)
+	if !binaryMatchesPin(digest, release.BinarySHA256) {
+		t.Fatalf("nats-server %s binary SHA-256=%s, want sha256:%s", version, digest, release.BinarySHA256)
 	}
 	t.Logf("declared_release_url=%s tarball_sha256=%s verified_binary_sha256=%s", release.URL, release.SHA256, digest)
 	return path, digest
+}
+
+// binaryMatchesPin reports whether digest, a binary's SHA-256 as fileSHA256 spells it
+// ("sha256:<hex>"), is pin, the bare hex testdata/nats-server-releases.json pins as a release's
+// binary_sha256.
+func binaryMatchesPin(digest, pin string) bool {
+	return digest == "sha256:"+pin
+}
+
+// declaredNATSServer's digest check passes a binary whose bytes its pin names and fails one whose
+// bytes it does not, with the digest fileSHA256 reads from the file. It fails when the two
+// spellings are compared as they are, which fails every pinned binary, or when a pin of other bytes
+// passes.
+func TestTheBinaryPinMatchesOnlyItsOwnBytes(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "nats-server")
+	if err := os.WriteFile(path, []byte("nats-server"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	digest, err := fileSHA256(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, other := sha256.Sum256([]byte("nats-server")), sha256.Sum256([]byte("another nats-server"))
+	if !binaryMatchesPin(digest, hex.EncodeToString(own[:])) {
+		t.Fatalf("%s does not match %x, the pin of its own bytes", digest, own)
+	}
+	if binaryMatchesPin(digest, hex.EncodeToString(other[:])) {
+		t.Fatalf("%s matches %x, the pin of other bytes", digest, other)
+	}
 }

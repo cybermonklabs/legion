@@ -1,12 +1,15 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -49,10 +52,11 @@ func startEdgeListenerProcess(t *testing.T, binary, uri, machineID, projects, br
 	return &listenerProcess{Process: cmdtest.Start(t, "the edge listener "+machineID, cmd), port: held.Port}
 }
 
-// An edge listener reads the stream and never creates it, so its start ends, naming the stream,
-// on a server that holds none, and it starts on the same server once a shared listener, which
-// owns the stream, has created it.
-func TestTheEdgeRefusesToStartWithoutTheStream(t *testing.T) {
+// No listener creates the stream, so a start ends, naming the stream, on a server that holds none,
+// an edge listener's and a shared one's alike (bus.StreamPresent, bus.ErrStreamMissing), and the
+// server is left with no stream. Each starts on the same server once the provisioning step has made
+// it.
+func TestAListenerRefusesToStartWithoutTheStream(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-listener")
 	uri := testnats.URL(t)
@@ -64,11 +68,27 @@ func TestTheEdgeRefusesToStartWithoutTheStream(t *testing.T) {
 	if code := refused.Cmd.ProcessState.ExitCode(); code != 1 {
 		t.Fatalf("the edge listener exited %d on a server with no stream, want 1:\n%s", code, output)
 	}
-	if want := "the server holds no " + bus.Stream + " stream, and an edge listener may not create it"; !strings.Contains(output, want) {
+	want := "the server holds no " + bus.Stream + " stream"
+	if !strings.Contains(output, want) {
 		t.Fatalf("the edge listener's start did not end naming the missing stream (%q):\n%s", want, output)
 	}
+	refusedShared := startListenerProcessAsIs(t, binary, uri, "shared-no-stream")
+	refusedShared.WaitExit(t, "its start")
+	if code, output := refusedShared.Cmd.ProcessState.ExitCode(), refusedShared.Output.String(); code != 1 || !strings.Contains(output, want) {
+		t.Fatalf("the shared listener exited %d on a server with no stream, want 1 naming the missing stream (%q):\n%s", code, want, output)
+	}
+	admin := testnats.Connect(t, uri)
+	t.Cleanup(admin.Close)
+	js, err := admin.JetStream()
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	if _, err := js.StreamInfo(bus.Stream); !errors.Is(err, natsgo.ErrStreamNotFound) {
+		t.Fatalf("the %s stream after both refused starts: %v, want none made", bus.Stream, err)
+	}
 
-	shared := startListenerProcess(t, binary, uri, "shared-makes-the-stream")
+	provisionListenerServer(t, uri, nil)
+	shared := startListenerProcessAsIs(t, binary, uri, "shared-with-stream")
 	shared.waitHealthy(t)
 	shared.Terminate(t)
 	shared.WaitExit(t, "SIGTERM")
@@ -83,14 +103,16 @@ func TestTheEdgeRefusesToStartWithoutTheStream(t *testing.T) {
 // An edge listener's main client runs the process's consumer naming mode (ENVOY_CONSUMER_NAMES),
 // as every other listener's does, so its durable and its sessions' consumers, whose connection
 // takes the mode from this client (connectSessionDelivery), are named by the mode its start logs.
-// The client of the listener that owns the stream, which takes the mode through
-// listenerStreamOptions, is read beside it under the same settings.
+// The shared listener's client, which takes the mode through listenerClientOptions, is read
+// beside it under the same settings, on a server the provisioning step made the stream on.
 func TestAnEdgeListenersClientRunsTheConsumerNamingMode(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv.
 	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
 		t.Run(string(mode), func(t *testing.T) {
 			t.Setenv("ENVOY_MACHINE_ID", "edge-naming-mode")
-			t.Setenv("NATS_URLS", testnats.URL(t))
+			uri := testnats.URL(t)
+			provisionListenerServer(t, uri, nil)
+			t.Setenv("NATS_URLS", uri)
 			t.Setenv(consumernames.ModeEnvVar, string(mode))
 			t.Setenv(config.EdgeProjectsEnvVar, edgeProject)
 			for _, name := range []string{bus.ReplicasEnvVar, bus.StreamMaxBytesEnvVar, bus.ListenerRoleEnvVar} {
@@ -100,18 +122,18 @@ func TestAnEdgeListenersClientRunsTheConsumerNamingMode(t *testing.T) {
 			if err != nil {
 				t.Fatalf("load the edge listener's settings: %v", err)
 			}
-			owning, err := connectListenerBus(cfg, nil, listenerTryInstance, newNATSStart(listenerCredentialWait))
+			shared, err := connectListenerBus(cfg, nil, listenerTryInstance, newNATSStart(listenerCredentialWait))
 			if err != nil {
-				t.Fatalf("connect the listener that owns the stream: %v", err)
+				t.Fatalf("connect the shared listener: %v", err)
 			}
-			t.Cleanup(owning.Close)
+			t.Cleanup(shared.Close)
 			edge, err := connectListenerBus(cfg, testEdgeGrant(t, metrics.New()), listenerTryInstance, newNATSStart(listenerCredentialWait))
 			if err != nil {
 				t.Fatalf("connect the edge listener: %v", err)
 			}
 			t.Cleanup(edge.Close)
-			if got := owning.ConsumerNames(); got != mode {
-				t.Errorf("the client that owns the stream runs %s names, want %s, the mode %s sets", got, mode, consumernames.ModeEnvVar)
+			if got := shared.ConsumerNames(); got != mode {
+				t.Errorf("the shared listener's client runs %s names, want %s, the mode %s sets", got, mode, consumernames.ModeEnvVar)
 			}
 			if got := edge.ConsumerNames(); got != mode {
 				t.Errorf("the edge listener's client runs %s names, want %s, the mode %s sets", got, mode, consumernames.ModeEnvVar)

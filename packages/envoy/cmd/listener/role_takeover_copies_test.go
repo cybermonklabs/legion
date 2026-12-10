@@ -16,6 +16,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
@@ -112,13 +114,13 @@ type copiesRig struct {
 func newCopiesRig(t *testing.T) *copiesRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
+	client, err := bustest.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
 	sessionClock := &stateClock{}
-	consumers := newSessionConsumerRigOn(t, client, url, session.WithSessionTTL(2*session.GoneHorizon), session.WithSessionClock(sessionClock.Now))
+	consumers := newSessionConsumerRigOn(t, client, url, withSessionBucketAge(t, 2*session.GoneHorizon), session.WithSessionClock(sessionClock.Now))
 	listenerClock := &copiesClock{}
 	// The routes read the deps they were built over at each request, so the clocks and the
 	// publish route's confirmation record set here are the ones they use. Their bounds hold on a

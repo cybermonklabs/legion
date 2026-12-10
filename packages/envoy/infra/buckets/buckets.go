@@ -373,7 +373,7 @@ func missingBuckets(ctx context.Context, op *writerhold.Operator, buckets []stri
 }
 
 // createMissing creates each of buckets the server reports missing, with its row's configuration
-// at replicas copies (bucketConfig) through bus.CreateBucket, which sends an unanswered lookup or
+// at replicas copies (bucketConfig) through streamset.CreateBucket, which sends an unanswered lookup or
 // create again, and leaves each present one as it is. A create JetStream
 // cannot place yet, a peer still offline after the hold's restart, is made again within bound
 // (writerhold.RetryPlacement). A failure is a *writerhold.Left naming each bucket created before it
@@ -406,8 +406,7 @@ func createMissing(ctx context.Context, nc *nats.Conn, stdout io.Writer, buckets
 			return failed(err)
 		}
 		if err := writerhold.RetryPlacement(ctx, bound, "create KV_"+bucket, stdout, func() error {
-			_, err := bus.CreateBucket(ctx, nc, js, *config)
-			return err
+			return streamset.CreateBucket(ctx, nc, js, *config)
 		}); err != nil {
 			left = append(left, "KV_"+bucket+" possibly created")
 			return failed(fmt.Errorf("create %s: %w", bucket, err))
@@ -447,8 +446,7 @@ func recreate(ctx context.Context, nc *nats.Conn, stdout io.Writer, buckets []st
 		}
 		fmt.Fprintf(stdout, "deleted %s\n", bucket)
 		if err := writerhold.RetryPlacement(ctx, bound, "create KV_"+bucket+" again", stdout, func() error {
-			_, err := bus.CreateBucket(ctx, nc, js, *configs[index])
-			return err
+			return streamset.CreateBucket(ctx, nc, js, *configs[index])
 		}); err != nil {
 			return failed("KV_"+bucket+" deleted and possibly not created again", fmt.Errorf("create %s again: %w", bucket, err))
 		}

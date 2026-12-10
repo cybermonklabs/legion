@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -172,7 +171,7 @@ func startGroupCancelRun(t *testing.T, enabled bool, names ...string) *groupCanc
 	t.Helper()
 	dispatchSlots.reserve(t, len(names))
 	database := storetest.Open(t)
-	_, natsURL := testnats.Start(t)
+	_, natsURL := multiprocessNATS(t)
 	primaryKey, primaryPEM := githubapptest.Key(t)
 	cancelKey, cancelPEM := githubapptest.Key(t)
 	github := startGroupCancelGitHub(t, &primaryKey.PublicKey, &cancelKey.PublicKey)

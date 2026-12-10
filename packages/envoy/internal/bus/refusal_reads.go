@@ -37,19 +37,17 @@ func JetStreamReadingRefusals(conn *nats.Conn, opts ...nats.JSOpt) (nats.JetStre
 // makes once in a while (the methods below) sent through refusedBy, each under the subject that
 // request publishes to, so a request the connection's grant refuses ends at once with the server's
 // refusal (ErrPublishDenied) rather than at the end of its own wait as a request nothing answered:
-// the requests of a start, a raise or a repair, a durable consumer's create and delete (the
-// listener's start, Dispatch's take-over of a held durable), and a health check's read of a
-// consumer. It is the one path for those: the client's own JetStream context is one (install,
-// ensureConnWithContext), and EnsureKeyValue, SetKeyValueMaxAge, OpenKeyValue, the stream's ensure
-// and the stream's subject read take one over the context their caller hands them. A context
-// already wrapped is returned as it is. Every other method is js's own: ConsumerNames, since its
-// list reports no error a refusal could answer; Publish and the asynchronous publishes, which the
-// bus makes for every message it stores and whose refusal they read off the same record
-// themselves, as the refusal arrives (sendStored, window.acknowledged);
-// GetLastMsg, a read of one key that GetFromLeader reads the record for after the read
-// (refusedAfter); and CreateKeyValue, whose requests EnsureKeyValue makes one at a time through
-// the methods below (createBucketStream), since nats.go makes them in one call that no single
-// subject names. On a connection no client owns, every method sends as js does.
+// the requests of a start or a repair, a durable consumer's create and delete (the listener's
+// start, Dispatch's take-over of a held durable), and a health check's read of a consumer. It is
+// the one path for those: the client's own JetStream context is one (install,
+// ensureConnWithContext), and OpenKeyValueAtStart, OpenKeyValue and the stream's subject read take
+// one over the context their caller hands them. A context already wrapped is returned as it is.
+// Every other method is js's own: ConsumerNames, since its list reports no error a refusal could
+// answer; Publish and the asynchronous publishes, which the bus makes for every message it stores
+// and whose refusal they read off the same record themselves, as the refusal arrives (sendStored,
+// window.acknowledged); and GetLastMsg, a read of one key that GetFromLeader reads the record for
+// after the read (refusedAfter). No serving program makes or changes a stream or a bucket, so no
+// such request has a method here. On a connection no client owns, every method sends as js does.
 func readsRefusals(conn *nats.Conn, js nats.JetStreamContext) nats.JetStreamContext {
 	if _, ok := js.(refusalReads); ok {
 		return js
@@ -58,10 +56,8 @@ func readsRefusals(conn *nats.Conn, js nats.JetStreamContext) nats.JetStreamCont
 }
 
 // readsOwnRefusals is readsRefusals with c named as the client whose record is read, for c's own
-// JetStream context on conn and its stream ensure: the constructor ensures the stream on the
-// connection it is installing before c owns it (install), when clientOwning cannot find c yet. A
-// call that has already looked up the client owning conn (EnsureKeyValue, SetKeyValueMaxAge,
-// EnsureNotificationStream) names it here too, nil for none, so it scans the live clients once.
+// JetStream context on conn. A call that has already looked up the client owning conn
+// (OpenKeyValueAtStart) names it here too, nil for none, so it scans the live clients once.
 func (c *Client) readsOwnRefusals(conn *nats.Conn, js nats.JetStreamContext) nats.JetStreamContext {
 	if wrapped, ok := js.(refusalReads); ok {
 		js = wrapped.JetStreamContext
@@ -87,18 +83,6 @@ func refusedVia[T any](r refusalReads, subjects []string, send func() (T, error)
 func (r refusalReads) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
 	return refusedVia(r, []string{jsAPI("STREAM.INFO", stream)}, func() (*nats.StreamInfo, error) {
 		return r.JetStreamContext.StreamInfo(stream, opts...)
-	})
-}
-
-func (r refusalReads) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-	return refusedVia(r, []string{jsAPI("STREAM.CREATE", cfg.Name)}, func() (*nats.StreamInfo, error) {
-		return r.JetStreamContext.AddStream(cfg, opts...)
-	})
-}
-
-func (r refusalReads) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-	return refusedVia(r, []string{jsAPI("STREAM.UPDATE", cfg.Name)}, func() (*nats.StreamInfo, error) {
-		return r.JetStreamContext.UpdateStream(cfg, opts...)
 	})
 }
 
@@ -159,7 +143,7 @@ func consumerCreateSubject(serverVersion, stream string, cfg *nats.ConsumerConfi
 // natsVersionPattern, natsVersionComponents and natsServerMinVersion copy nats.go's semVerRe,
 // versionComponents and serverMinVersion (nats.go@v1.55.0 nats.go:2788-2817), which it does not
 // export, by which nats.go picks a consumer create's subject (consumerCreateSubject) and a bucket
-// stream's discard policy (bucketStreamConfig). A version with no number at its start, the empty
+// stream's discard policy (streamset's bucket create). A version with no number at its start, the empty
 // one among them, reads as 0.0.0, and one that misses its minor or its patch as -1.-1.-1: each is
 // older than any minimum.
 var natsVersionPattern = regexp.MustCompile(`\Av?([0-9]+)\.?([0-9]+)?\.?([0-9]+)?`)
@@ -241,8 +225,7 @@ func (r refusalReads) KeyValue(bucket string) (nats.KeyValue, error) {
 	})
 }
 
-// AccountInfo is one request, the account's JetStream info (nats.go@v1.55.0 jsm.go:400-430): the
-// first request of a bucket's create (createBucketStream).
+// AccountInfo is one request, the account's JetStream info (nats.go@v1.55.0 jsm.go:400-430).
 func (r refusalReads) AccountInfo(opts ...nats.JSOpt) (*nats.AccountInfo, error) {
 	return refusedVia(r, []string{jsAPI("INFO")}, func() (*nats.AccountInfo, error) {
 		return r.JetStreamContext.AccountInfo(opts...)

@@ -8,6 +8,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
@@ -64,12 +65,7 @@ func TestApplyMakesTheListenerStateBucketAsItsListenerOpensIt(t *testing.T) {
 	if err := watch.FlushWithContext(ctx); err != nil {
 		t.Fatalf("start the stream write watch: %v", err)
 	}
-	// Once #2404 merges, this open becomes ensureAgedBucket(ctx, conn, js,
-	// bus.ListenerStateBucket, 3, listenerStateMaxAge).
-	if _, err := bus.EnsureKeyValue(ctx, conn, js, &natsgo.KeyValueConfig{
-		Bucket: bus.ListenerStateBucket, History: 1, TTL: 20 * time.Minute,
-		Storage: natsgo.FileStorage, Replicas: 3,
-	}); err != nil {
+	if _, err := bus.OpenKeyValueAtStart(ctx, conn, js, bus.ListenerStateBucket); err != nil {
 		t.Fatalf("open the bucket as the listener does: %v", err)
 	}
 	// Both connections use the same member. It queues the watch's copy of a request before

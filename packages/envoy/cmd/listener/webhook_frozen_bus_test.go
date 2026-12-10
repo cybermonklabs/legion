@@ -49,7 +49,7 @@ func newFrozenWebhookBus(t *testing.T, opts ...bus.ConnectOption) *frozenWebhook
 
 func connectWebhookBus(t *testing.T, uri string, opts ...bus.ConnectOption) *bus.Client {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{uri}, append([]bus.ConnectOption{bus.WithReplicas(1)}, opts...)...)
+	client, err := bustest.ConnectOwningStream([]string{uri}, append([]bus.ConnectOption{bus.WithReplicas(1)}, opts...)...)
 	if err != nil {
 		t.Fatalf("connect the listener's bus: %v", err)
 	}
@@ -148,7 +148,7 @@ func TestAGitHubCIDeliveryAnswersAFrozenBusInsideTheRecordWait(t *testing.T) {
 	}
 	clk := clocktest.New(time.Unix(0, 0))
 	frozen := newFrozenWebhookBus(t)
-	store, err := cistore.Open(testwait.Context(t), frozen.client.Conn, logging.New("test"), cistore.WithReplicas(1), cistore.WithClock(clk))
+	store, err := cistore.Open(testwait.Context(t), frozen.client.Conn, logging.New("test"), cistore.WithClock(clk))
 	if err != nil {
 		t.Fatalf("open the CI store: %v", err)
 	}

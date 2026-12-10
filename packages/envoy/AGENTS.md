@@ -33,9 +33,10 @@ Start with `docs/architecture.md`; `.dispatch/architecture/` at the repository r
 - `infra/` imports packages of this module (`internal/bus` and `internal/contracts` among them) but builds apart from it:
   check a change to one of them in `infra/` too.
 
-- No listener creates a bucket it copies (`bus.CopiedBuckets`): a bucket deleted under a running writer and created again loses every write its stream acknowledged, so a listener that finds one missing answers each write that needs it 503 and names it on `/healthz`, and creates nothing.
-  `envoy-infra buckets` makes a copied bucket, and a bucket delete, a hub whose storage is replaced and a clustered hub's restore each go through it (`infra/README.md`, "envoy-infra buckets").
-  The known-session bucket is the one a listener serves without; code opens a copied bucket with `bus.EnsureKeyValue` and creates it only on a test fixture's connection (`internal/bus/bustest`).
+- No serving program makes, changes or deletes a stream, a bucket or an object store: the provisioning step does (`envoy-infra topology apply`, `internal/topology`'s `Apply`), and `internal/topology`'s `TestNoServingPackageChangesAStreamOrBucketConfiguration` fails on any such call or `$JS.API.STREAM.CREATE`-style subject in `cmd/listener`, `cmd/dispatch` or `internal/...`.
+  A serving program connects with `bus.Connect`, checks the stream at its start with `bus.StreamPresent`, and opens a bucket it needs at its start with `bus.OpenKeyValueAtStart`, which answers `bus.ErrBucketMissing` for one the server lacks.
+  A bucket deleted under a running writer and created again loses every write its stream acknowledged, so a listener that finds a copied bucket (`bus.CopiedBuckets`) missing answers each write that needs it 503 and names it on `/healthz`; a bucket delete, a hub whose storage is replaced and a clustered hub's restore each go through `envoy-infra buckets` (`infra/README.md`, "envoy-infra buckets").
+  The known-session bucket is the one a listener serves without. A test provisions its own server first (`internal/bus/bustest`, `testnats.Provisioned`).
 
 - Compare a topic through `contracts.TopicForms`, never as one string: issue, agent and role subjects have an old and a project form.
 

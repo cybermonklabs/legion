@@ -1,9 +1,10 @@
 // Package streamset is the set of JetStream streams Envoy declares: every row of topology's table
 // (topology.DeclaredFor), each with the table's configuration at the deployment's copies, and the
-// writer hold's barrier (natsgrant.HoldBarrierStream). Beside the auth service no program but the
-// operator makes or changes a stream (natsgrant.ForCallout, bus.StreamsOperatorMadeEnvVar): the
-// operator makes and raises every stream from this set at deploy time, and reads each against it
-// (packages/envoy/infra/streams, envoy-infra streams).
+// writer hold's barrier (natsgrant.HoldBarrierStream). No serving program makes or changes a
+// stream: the operator makes and raises every stream from this set inside a hold, and reads each
+// against it (packages/envoy/infra/streams, envoy-infra streams). It is the held operator's
+// package, which no serving program links (internal/topology's
+// TestNoServingPackageChangesAStreamOrBucketConfiguration holds both to that).
 package streamset
 
 import (
@@ -12,11 +13,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nuid"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/legiontasks"
@@ -484,7 +487,7 @@ func limitDrift(s Stream, got nats.StreamConfig) ([]Difference, nats.StreamConfi
 	return drift, raised
 }
 
-// notificationDrift is what a start reconciles on the notification stream (ensureStreamWithConfig)
+// notificationDrift is what the operator's update raises on the notification stream (raise, notificationRaise)
 // beside its limits, each a raise: a subject the build carries that the stream lacks, its
 // duplicate window and discard, a consumer cap below the build's, and a missing stream id.
 func notificationDrift(want, got nats.StreamConfig) []Difference {
@@ -552,48 +555,44 @@ func sourceNames(sources []*nats.StreamSource) []string {
 }
 
 // Ensure makes stream on conn, through js, with the build's configuration, the metadata its row
-// declares among it, when the server has none, or raises the one it has: the notification stream
-// by a start's create and reconcile (bus.EnsureNotificationStream: subjects only added, its id
-// kept), a bucket by its program's own open (bus.EnsureKeyValue, which makes a missing one or
-// raises its copies), and a stream that is neither by a create when it is missing; then, for a
-// store it found, one update of its deployed configuration, every other setting and its metadata
-// kept, with each raise Drift finds in its copies and its age, byte, message and per-subject
-// message limits set to the build's value, on every kind of store (raise). It lowers no limit
-// itself, but the notification stream's legacy reconcile sets its age and raises an unlimited byte
-// limit to the deployment's: a caller that must not lower a store refuses Lowerings first, as the
-// operator's update does. A copied bucket (Stream.Copied) it only opens and raises:
-// bus.EnsureKeyValue makes none, but on a connection a test fixture marked as its own
-// (bus.CreateCopiedBucketsOn), and answers a missing one bus.ErrBucketMissing, so the caller makes
-// it first, as `envoy-infra buckets` does in a deployment (BucketConfig). conn must be a
-// connection no client beside the auth service owns (bus.StreamsOperatorMadeEnvVar), whose grant
-// holds the creates and updates: the operator's inside a hold (envoy-infra streams update), or a
-// test's or a dev stack's own admin user. A transient stream is the hold's own to make, and is
-// refused.
+// declares among it, when the server has none, or raises the one it has: make and raise, nothing
+// else. The notification stream is made under a fresh stream id (bus.StreamIDMetadataKey); a
+// bucket no listener copies is made by CreateBucket; and any other stream by a create. For a store
+// it found, or a bucket it has just made, it sends one update of the deployed configuration,
+// every other setting and its metadata kept, with each raise Drift finds in its copies and its
+// age, byte, message and per-subject message limits set to the build's value, on every kind of
+// store, and on the notification stream each raise notificationDrift finds as well: each subject
+// the row declares that the stream lacks added, its duplicate window and discard, its consumer cap
+// and a stream id where it has none (raise). It lowers no limit, and removes and replaces no
+// subject: a caller that must not lower a store refuses Lowerings first, as the operator's update
+// does. A copied bucket (Stream.Copied) it never makes: a missing one is bus.ErrBucketMissing, so
+// the caller makes it first, as `envoy-infra buckets` does in a deployment (BucketConfig). conn
+// must be a connection whose grant holds the creates and updates: the operator's inside a hold
+// (envoy-infra streams update), or a test's or a dev stack's own admin user; no serving program's
+// grant does. A transient stream is the hold's own to make, and is refused.
 func Ensure(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, stream Stream) error {
-	switch {
-	case stream.Transient:
+	if stream.Transient {
 		return fmt.Errorf("%s is the writer hold's to make", stream.Name)
-	case stream.Name == bus.Stream:
-		if _, err := bus.EnsureNotificationStream(ctx, conn, js, stream.Config); err != nil {
-			return err
-		}
-	case stream.Bucket != nil:
-		if _, err := bus.EnsureKeyValue(ctx, conn, js, stream.Bucket); err != nil {
-			return err
-		}
-	default:
-		info, err := js.StreamInfo(stream.Name, nats.Context(ctx))
-		if errors.Is(err, nats.ErrStreamNotFound) {
+	}
+	info, err := js.StreamInfo(stream.Name, nats.Context(ctx))
+	if errors.Is(err, nats.ErrStreamNotFound) {
+		switch {
+		case stream.Copied:
+			return fmt.Errorf("%s: %w", stream.Name, bus.ErrBucketMissing)
+		case stream.Bucket != nil:
+			if err := CreateBucket(ctx, conn, js, *stream.Bucket); err != nil {
+				return err
+			}
+			info, err = js.StreamInfo(stream.Name, nats.Context(ctx))
+		default:
 			config := stream.Config
+			if stream.Name == bus.Stream {
+				config.Metadata = withStreamID(config.Metadata)
+			}
 			_, err = js.AddStream(&config, nats.Context(ctx))
 			return err
 		}
-		if err != nil {
-			return err
-		}
-		return raise(ctx, js, stream, info.Config)
 	}
-	info, err := js.StreamInfo(stream.Name, nats.Context(ctx))
 	if err != nil {
 		return err
 	}
@@ -601,13 +600,18 @@ func Ensure(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, stre
 }
 
 // raise sends one update of got, stream's deployed configuration, with its copies raised to the
-// deployment's count, each raise of its limits set (limitDrift) and the per-message TTL its row
-// declares turned on, and nothing when it raises nothing. It lowers nothing, and keeps every other
-// setting and the metadata got holds.
+// deployment's count, each raise of its limits set (limitDrift), the per-message TTL its row
+// declares turned on and, on the notification stream, each raise of notificationRaise, and nothing
+// when it raises nothing. It lowers nothing, and keeps every other setting and the metadata got
+// holds.
 func raise(ctx context.Context, js nats.JetStreamContext, stream Stream, got nats.StreamConfig) error {
 	limits, raised := limitDrift(stream, got)
-	ttl := stream.Config.AllowMsgTTL && !got.AllowMsgTTL
-	if got.Replicas >= stream.Config.Replicas && !ttl && !slices.ContainsFunc(limits, func(d Difference) bool { return d.Raise }) {
+	changed := slices.ContainsFunc(limits, func(d Difference) bool { return d.Raise }) ||
+		(stream.Config.AllowMsgTTL && !got.AllowMsgTTL)
+	if stream.Name == bus.Stream && notificationRaise(stream.Config, &raised) {
+		changed = true
+	}
+	if got.Replicas >= stream.Config.Replicas && !changed {
 		return nil
 	}
 	raised.Replicas = max(got.Replicas, stream.Config.Replicas)
@@ -616,12 +620,133 @@ func raise(ctx context.Context, js nats.JetStreamContext, stream Stream, got nat
 	return err
 }
 
+// notificationRaise sets on raised, the notification stream's deployed configuration, each raise
+// notificationDrift reports against want, the declared one: each subject want carries that raised
+// lacks and that overlaps none raised carries, added after them, since subjects are only added and
+// a subject that overlaps one the stream carries cannot be added without removing that one; want's
+// duplicate window and discard; want's consumer cap where raised's is positive and below it; and a
+// stream id where raised carries none. It reports whether it set anything, and shares no slice or
+// map with the configuration raised was copied from.
+func notificationRaise(want nats.StreamConfig, raised *nats.StreamConfig) bool {
+	changed := false
+	subjects := slices.Clone(raised.Subjects)
+	for _, subject := range want.Subjects {
+		if slices.ContainsFunc(subjects, func(carried string) bool { return topology.SubjectsOverlap(subject, carried) }) {
+			continue
+		}
+		subjects = append(subjects, subject)
+		changed = true
+	}
+	raised.Subjects = subjects
+	if raised.Duplicates != want.Duplicates {
+		raised.Duplicates = want.Duplicates
+		changed = true
+	}
+	if raised.Discard != want.Discard {
+		raised.Discard = want.Discard
+		changed = true
+	}
+	if want.MaxConsumers > 0 && raised.MaxConsumers > 0 && raised.MaxConsumers < want.MaxConsumers {
+		raised.MaxConsumers = want.MaxConsumers
+		changed = true
+	}
+	if raised.Metadata[bus.StreamIDMetadataKey] == "" {
+		raised.Metadata = withStreamID(raised.Metadata)
+		changed = true
+	} else {
+		raised.Metadata = maps.Clone(raised.Metadata)
+	}
+	return changed
+}
+
+// withStreamID is a copy of metadata carrying a fresh stream id (bus.StreamIDMetadataKey), as
+// internal/topology's Apply stamps one on a notification stream it makes, unless metadata carries
+// one already. The id is set once and never changed after: every relay frame carries it, so a
+// session can tell a cursor of its own apart from one belonging to a stream that was restored.
+func withStreamID(metadata map[string]string) map[string]string {
+	stamped := maps.Clone(metadata)
+	if stamped == nil {
+		stamped = map[string]string{}
+	}
+	if stamped[bus.StreamIDMetadataKey] == "" {
+		stamped[bus.StreamIDMetadataKey] = nuid.Next()
+	}
+	return stamped
+}
+
+// CreateBucket makes the bucket config names with config, or leaves one the server holds as it
+// is, and returns once the member conn reaches holds the bucket and its stream has a leader that
+// takes writes: the operator's make of a bucket, `envoy-infra buckets create` (with its row,
+// BucketConfig) and Ensure's of a bucket no listener copies. The lookups go through
+// bus.OpenKeyValueAtStart, which sends a lookup the server leaves unanswered again and waits for a
+// stream with no leader, so the make waits on the cluster as a start's open does, until ctx ends or
+// the start's hang guard passes. The create is nats.go's (js.CreateKeyValue), sent again while the
+// server leaves it unanswered: a second identical create is answered as the first, so no second
+// send can contradict the one before it. A create the server answers "stream name already in use"
+// is another writer's make of the same bucket, and is taken as made. A clustered create is answered
+// from the metadata group before every member has applied it, so the bucket is looked up again,
+// every bucketMadeInterval, while the member answers that it is missing. conn must be a connection
+// whose grant holds the bucket's create: the operator's, or a test's or a dev stack's own admin
+// user; no serving program's grant does.
+func CreateBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config nats.KeyValueConfig) error {
+	stream := "KV_" + config.Bucket
+	_, err := bus.OpenKeyValueAtStart(ctx, conn, js, config.Bucket)
+	if !errors.Is(err, bus.ErrBucketMissing) {
+		return err
+	}
+	for {
+		_, err = js.CreateKeyValue(&config)
+		if !unanswered(err) {
+			break
+		}
+		if ended := pause(ctx, bucketMadeInterval); ended != nil {
+			return fmt.Errorf("make %s: no answer when the wait ended: %w (the last send: %w)", stream, ended, err)
+		}
+	}
+	if err != nil && !errors.Is(err, nats.ErrStreamNameAlreadyInUse) {
+		return fmt.Errorf("make %s: %w", stream, err)
+	}
+	for {
+		_, err = bus.OpenKeyValueAtStart(ctx, conn, js, config.Bucket)
+		if !errors.Is(err, bus.ErrBucketMissing) {
+			return err
+		}
+		if ended := pause(ctx, bucketMadeInterval); ended != nil {
+			return fmt.Errorf("make %s: the member had not applied the create when the wait ended: %w (the last lookup: %w)", stream, ended, err)
+		}
+	}
+}
+
+// bucketMadeInterval is the pause between two sends of a bucket's create the server left
+// unanswered, and between two lookups of a bucket the member has not applied the create of yet
+// (CreateBucket): short against the 206 ms the slowest member took to apply a create in a probe of
+// fresh three-member clusters, and each lookup is one STREAM.INFO a member answers from memory.
+const bucketMadeInterval = 25 * time.Millisecond
+
+// unanswered reports whether err is a JetStream request that drew no answer, rather than the
+// server's refusal: its wait ran out.
+func unanswered(err error) bool {
+	return errors.Is(err, nats.ErrTimeout) || errors.Is(err, context.DeadlineExceeded)
+}
+
+// pause waits d out and reports nil, or reports ctx's cause when ctx ends first.
+func pause(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	}
+}
+
 // EnsureStreams makes or raises every protected stream of the declared set under settings on conn
 // (Ensure), in Declared's order, and stops at the first that fails, naming it. It is how a test's
-// fixture and a dev stack make their streams as their own admin user before any program connects
-// beside the auth service, which makes none (bus.StreamsOperatorMadeEnvVar); in a deployment the
-// operator's update makes them (envoy-infra streams update). It makes no copied bucket (Ensure):
-// its caller makes those first, and a missing one stops it with bus.ErrBucketMissing.
+// fixture and a dev stack make their streams as their own admin user before any program connects,
+// since no program makes one; in a deployment the provisioning step makes them (envoy-infra
+// topology apply, and envoy-infra streams update inside a hold). It makes no copied bucket
+// (Ensure): its caller makes those first, and a missing one stops it with bus.ErrBucketMissing.
 func EnsureStreams(ctx context.Context, conn *nats.Conn, settings Settings) error {
 	js, err := conn.JetStream(nats.MaxWait(10 * time.Second))
 	if err != nil {

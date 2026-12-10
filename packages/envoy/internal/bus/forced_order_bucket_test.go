@@ -89,9 +89,9 @@ func TestForcedOrderASelectionBucketIsReadOnlyOnceTheMetaLeaderHasAppliedIt(t *t
 		parkedAtSentinel.Store(!meta.Released())
 		time.AfterFunc(forcedMetaParked, release)
 	})
-	// The create's own read of the sentinel (createBucket) goes to every member's API, and the parked
-	// meta leader answers it "stream not found" too, racing the bucket's leader. createBucket reads
-	// again on that answer, but the meta leader stays parked until the sentinel is written, so a
+	// The create's own read of the sentinel (this package's test path, EnsureKeyValue) goes to every
+	// member's API, and the parked meta leader answers it "stream not found" too, racing the bucket's
+	// leader. The create reads again on that answer, but the meta leader stays parked until the sentinel is written, so a
 	// meta leader that wins every race leaves the create waiting out its 30 s bound: CI's run
 	// 45007471119 failed so ("envoy_session_consumers did not answer after its create: ... 10059
 	// stream not found"), the rig's connection then on the meta leader. So the meta leader's API

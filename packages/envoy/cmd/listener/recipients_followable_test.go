@@ -87,7 +87,7 @@ func TestTheCountAndTheFilterJudgeAStoredTopicByOneRule(t *testing.T) {
 		for _, store := range []string{"interest row", "known-session record"} {
 			t.Run(row.name+", in its "+store, func(t *testing.T) {
 				url := testnats.URL(t)
-				client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), bus.WithStreamSubjectsRefresh(100*time.Millisecond))
+				client, err := bustest.ConnectOwningStream([]string{url}, bus.WithReplicas(1), bus.WithStreamSubjectsRefresh(100*time.Millisecond))
 				if err != nil {
 					t.Fatalf("connect the listener: %v", err)
 				}
@@ -236,8 +236,8 @@ func retireStreamSubject(t *testing.T, js natsgo.JetStreamContext, subject strin
 // and the stream holds nothing on the topic. The row pins the helpers only: it drives them in the
 // route's order with one decision handed to both, so a route that decided twice would pass it;
 // TestThePublishRouteCountsAndSendsOnItsOneDecisionOfTheTransport drives the route itself. The
-// client holds off its periodic reads of the subjects (bus.WithStreamSubjectsRefresh,
-// bus.WithKeepInterval), so the row's own reads are the only ones.
+// client holds off its periodic reads of the subjects (bus.WithStreamSubjectsRefresh), so the
+// row's own reads are the only ones.
 //
 // A count that judged the transport again on the subjects the client last held
 // (bus.Client.UsesCoreTransport) counted the session that follows the topic, recipients 1 for a
@@ -253,8 +253,7 @@ func TestAPublishCountsItsRecipientsByTheTransportItsSendTakes(t *testing.T) {
 		t.Fatalf("UNKNOWN: this build compiles a subject capturing %s; the row needs a topic only %s captures", topic, rollNewerSubject)
 	}
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1),
-		bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld))
+	client, err := bustest.ConnectOwningStream([]string{url}, bus.WithReplicas(1), bus.WithStreamSubjectsRefresh(backgroundReadsHeld))
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -356,8 +355,7 @@ func TestThePublishRouteCountsAndSendsOnItsOneDecisionOfTheTransport(t *testing.
 		captured = !client.AskDeployedSubjects().Uncaptured(t.Context(), topic) && !client.UsesCoreTransport(topic)
 		retireStreamSubject(t, js, rollNewerSubject)
 	}
-	client, err = bus.ConnectOwningStream([]string{relay.URL()}, bus.WithReplicas(1),
-		bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld),
+	client, err = bustest.ConnectOwningStream([]string{relay.URL()}, bus.WithReplicas(1), bus.WithStreamSubjectsRefresh(backgroundReadsHeld),
 		bus.WithAfterPublishTransport(between))
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)

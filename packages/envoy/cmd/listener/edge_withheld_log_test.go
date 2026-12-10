@@ -8,6 +8,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -116,7 +117,7 @@ func TestAWithheldFrameIsLoggedWithItsSubjectAndReasonAndCounted(t *testing.T) {
 
 	t.Run("the relay socket", func(t *testing.T) {
 		_, uri := testnats.Start(t)
-		client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+		client, err := bustest.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 		if err != nil {
 			t.Fatalf("connect bus: %v", err)
 		}
