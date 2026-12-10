@@ -926,9 +926,7 @@ export class ViewportAnchor extends Component<
    *  holds the rows in view as content above the view changes height, as the Inbox's columns do. */
   private keepPlace(named: NamedPlace | null): void {
     const place =
-      named === null || this.placesOff() || this.boxClaimed()
-        ? null
-        : this.placeToKeep(named);
+      named === null || this.placesOff() || this.boxClaimed() ? null : this.placeToKeep(named);
     this.held = place;
     this.anchorIn(place);
   }
