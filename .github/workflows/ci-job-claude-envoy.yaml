@@ -112,7 +112,9 @@ jobs:
       # a run that did not reach it changed none of the bytes the check reads.
       # .github/actions/private-names-packed-plugin lays the tarball out in a directory of its own
       # and runs the check there, so it reads the tarball, not this checkout's build tree. This
-      # file is a pull request's own, so the check holds no secret and runs public-only;
+      # file is a pull request's own, so the check holds no private-name terms and no release
+      # credential (the job receives only the three cache secrets, which setup-bazel alone reads),
+      # and runs public-only;
       # release.yaml's claude_envoy_names runs the same action, with the deployment's term list
       # from the release Environment, over the tarball the release publishes.
       - name: Check the packed plugin's dist/ and legion/ name nothing private

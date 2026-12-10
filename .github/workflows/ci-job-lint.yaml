@@ -743,9 +743,10 @@ jobs:
           job-status: ${{ job.status }}
 
   # The repository's private-name check, in a job of its own, which runs that shell script alone:
-  # this file is a pull request's own, so the job holds no secret and runs the rules the script
-  # spells (PRIVATE_NAME_PUBLIC_ONLY). .github/workflows/private-names.yaml checks the head with the
-  # deployment's term list, from main's copy of the script.
+  # this file is a pull request's own, so the job holds no private-name terms and no release
+  # credential, and receives only the three cache secrets, which it does not read; it runs the rules
+  # the script spells (PRIVATE_NAME_PUBLIC_ONLY). .github/workflows/private-names.yaml checks the
+  # head with the deployment's term list, from main's copy of the script.
   private-names:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
