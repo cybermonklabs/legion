@@ -87,7 +87,12 @@ import {
   dispatchFirstSkillFile,
   readDispatchFirstContext,
 } from "@legion/envoy-client/dispatch-first";
-import { DispatchServiceError, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http";
+import {
+  DispatchServiceError,
+  DispatchWriteLandedError,
+  stillRunningText,
+  writeStillRunning,
+} from "@legion/envoy-client/dispatch-http";
 import { forgetShownPictures, shownPictures } from "@legion/envoy-client/dispatch-picture-tools";
 import { pictureAddresses } from "@legion/envoy-client/dispatch-pictures";
 import {
@@ -342,6 +347,11 @@ import {
   type GateEntry,
   type GateRecordEntry,
 } from "./askgate/askgate-core";
+import {
+  type RecordStillRunning,
+  recordErrorText,
+  unconfirmedRecordText,
+} from "./askgate/decision-record";
 import { registerEnvoyMessageRenderer } from "./envoy-message-renderer";
 import { registerEnvoyWhoamiCommand } from "./envoy-whoami-command";
 
@@ -3318,6 +3328,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               await postDispatchReply(delivery, { body: reply.replyText }, session);
               await taken();
             } catch (error) {
+              if (writeStillRunning(error)) {
+                // A reply Dispatch holds settles this attempt when it finishes. A new error
+                // reply could settle it first with a false failure, so only release the claim.
+                logger.warn(
+                  `envoy: a BTW's reply ${stillRunningText(error.running.told)} on Dispatch`,
+                  { eventID: envelope?.event_id, key: error.key }
+                );
+                held.release();
+                relayed.done();
+                return;
+              }
               await refuse(delivery, messageFor(error));
             }
           });
@@ -7562,27 +7583,25 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         } satisfies GateEntry);
         if (recorder === undefined) continue;
         void (async () => {
-          let recordError: string | undefined;
+          let answer: string | RecordStillRunning | undefined;
           try {
-            recordError = await recorder.recordUnmarked({
+            answer = await recorder.recordUnmarked({
               entry: { ...entry, asksCarried },
               sessionId: context.sessionManager.getSessionId(),
               directory: context.cwd,
               id: recordId,
             });
           } catch (error) {
-            recordError = messageFor(error);
+            answer = messageFor(error);
           }
-          if (recordError === undefined) return;
-          logger.warn(
-            `envoy: AskGate did not record the unmarked ${entry.path} on Dispatch: ${recordError}`
-          );
+          if (answer === undefined) return;
+          logger.warn(`envoy: ${unconfirmedRecordText(`the unmarked ${entry.path}`, answer)}`);
           try {
             pi.appendEntry(ADVISOR_GATE_RECORD_ENTRY_TYPE, {
               toolCallId: entry.toolCallId,
               tool: entry.tool,
               recordId,
-              recordError,
+              recordError: recordErrorText(answer),
             } satisfies GateRecordEntry);
           } catch {
             // The session is sealed or its file is gone: there is nothing left to tell, and the

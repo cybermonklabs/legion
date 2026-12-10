@@ -31,6 +31,7 @@ import {
   LegionCapabilityReport,
   type LegionCapabilityReportBody,
   type LegionControllerRegistration,
+  LegionIssueRecordResponse,
 } from "@legion/contracts/legion-api";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
@@ -441,9 +442,8 @@ const temporaryPaths: string[] = [];
 const paneStateDirectory = temporaryDirectories("legion-pane-state");
 const controllerStateDirectory = temporaryDirectories("legion-controller");
 /** The working directory of every pane and context a test makes, and its `LEGION_WORKSPACE`: one
- * of the test's own, removed after it, since the capability report's disk row reads a pane's
- * repository and the jj overlay resolves its workspace, and a fixed path is one another row or
- * another run can write. */
+ * of the test's own, removed after it, since the jj overlay resolves its workspace, and a fixed
+ * path is one another row or another run can write. */
 const paneWorkspaceDirectory = temporaryDirectories("legion-pane-workspace");
 
 /** The home the suite's one `jj git init` runs under, so no configuration of the developer's
@@ -872,8 +872,9 @@ interface DaemonRequest {
 }
 
 /** A capability host where every check passes: `oracle` and `deep-worker` resolve, the search
- * provider answers, no MCP server is configured, nothing is on disk to discover, and both commands
- * exit 0. `overrides` replace members. */
+ * provider answers, no MCP server is configured, the workspace holds nothing to discover, and both
+ * commands exit 0. Every member answers from memory, so no row of a measurement waits on the
+ * machine's disk. `overrides` replace members. */
 function fakeCapabilityHost(overrides: Partial<CapabilityHost> = {}): CapabilityHost {
   return {
     discoverAgents: async () => ({ agents: [{ name: "oracle" }, { name: "deep-worker" }] }),
@@ -888,6 +889,8 @@ function fakeCapabilityHost(overrides: Partial<CapabilityHost> = {}): Capability
     },
     discoverExtensionPaths: async () => [],
     loadSkills: async () => ({ skills: [] }),
+    namesIn: async () => [],
+    kindOf: async () => undefined,
     run: async (command) =>
       command === "gh"
         ? { code: 0, stdout: "legion-reviewer[bot]\n", stderr: "" }
@@ -1102,8 +1105,9 @@ async function claimPane(options: {
     exits.push(code);
     throw new Error("process would exit");
   });
-  // The pane measures its six capability rows through this host, never the production one, which
-  // reaches Oh My Pi's own modules and runs the pane's `gh` and `dispatch`.
+  // The pane measures its six capability rows through this host, never the production one
+  // (`ompCapabilityHost`), since that one reaches modules that exist only inside Oh My Pi's bundle
+  // and runs the pane's commands.
   setLegionCapabilityHostForTests(options.capabilityHost ?? (() => fakeCapabilityHost()));
   const intervals: (() => void)[] = [];
   const timers: { readonly callback: () => void | Promise<void>; readonly delayMs: number }[] = [];
@@ -4558,7 +4562,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
      * resolve. `capabilityHost` replaces the recording host the pane measures through, called
      * once per measurement and handed the session's own `calls`: a host that throws on its first
      * call is how a measurement that fails outright is made. `workspace` is the session's working
-     * directory, the repository its disk row reads.
+     * directory.
      */
     const capabilitySession = async (
       options: {
@@ -4738,18 +4742,17 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     // the row holds the clock they run on (Bun's fake timers), and which row fails its budget is
     // the row's own choice, not the machine's speed: the first measurement's clock moves past the
     // check budget once every row but the search has answered, and the second's never moves.
-    // Every row but the disk row answers from memory. The session's repository carries one
-    // skill, so the disk row reads the disk and then asks the host for the skills it loaded:
-    // that call is the moment its reading is done. The waits for what happens on the real
+    // Every row answers from memory. The host's reads of the session's repository hold one skill,
+    // so the repository-extensions row walks them and then asks the host for the skills it
+    // loaded: that call is the moment its reading is done. The waits for what happens on the real
     // clock begin before the fake one starts, on the real clock, whose deadlines they keep.
     test("a row that failed on its budget is measured again, and the second report is a measurement of its own", async () => {
       const budgets = { checkMs: 250, reportMs: 2000 };
       setLegionCapabilityBudgetsForTests(budgets);
       const measuredFrom = Date.UTC(2026, 10, 14, 9, 30);
       const workspace = paneWorkspaceDirectory();
-      const skill = path.join(workspace, ".omp", "skills", "probe", "SKILL.md");
-      await mkdir(path.dirname(skill), { recursive: true });
-      await writeFile(skill, "---\nname: probe\ndescription: a skill the disk row finds\n---\n");
+      const skills = path.join(workspace, ".omp", "skills");
+      const skill = path.join(skills, "probe", "SKILL.md");
       const skillsAsked = Promise.withResolvers<void>();
       let searches = 0;
       const session = await capabilitySession({
@@ -4757,13 +4760,17 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         workspace,
         host: {
           // The first measurement's search never answers, so that row fails on its budget; the
-          // second's answers.
+          // second's answers. Every other row settles in microtasks, the host answering from
+          // memory, and they run before any timer can fire: on any machine, only this row meets
+          // the check budget.
           runSearchQuery: () => {
             searches += 1;
             return searches === 1
               ? Promise.withResolvers<SearchQueryResult>().promise
               : Promise.resolve(searchAnswer);
           },
+          namesIn: async (directory) => (directory === skills ? ["probe"] : []),
+          kindOf: async (file) => (file === skill ? "file" : undefined),
           loadSkills: async () => {
             skillsAsked.resolve();
             return { skills: [{ filePath: skill }] };
@@ -4772,14 +4779,14 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       });
 
       await ticks(session.pane, IMPLEMENTER_DUE_TICK - 1);
-      const diskRead = settled(
-        "the first measurement's disk row to ask for the skills",
+      const skillsRead = settled(
+        "the first measurement's repository-extensions row to ask for the skills",
         skillsAsked.promise
       );
       jest.useFakeTimers({ now: measuredFrom });
       try {
         await ticks(session.pane, 1);
-        await diskRead;
+        await skillsRead;
         // The host answers from memory, so every row but the search has answered once the
         // microtasks queued so far have run; then the check budget runs out, and the measurement
         // ends and its report is sent on the clock it started on.
@@ -10285,15 +10292,15 @@ describe("the lazy schemas a Legion pane's start uses", () => {
    */
   const usedByStart = async (role: LegionRole, issue: IssueKey): Promise<readonly string[]> => {
     const sessionId = `ses_lazy_start_${role}`;
-    const record = {
-      key: issue,
-      generation: 2,
-      phase: "implement",
-      status: "in_progress",
-      repo: "acme/widgets",
-      defaultBranch: "main",
-      workers: {},
-    };
+    // The daemon's own golden of the record route (`TestIssueRecordGolden`), served for this
+    // pane's issue: the architect's stop pass reads the record whole, as it reads a live one.
+    const golden = JSON.parse(
+      await readFile(
+        path.join(import.meta.dir, "../../contracts/fixtures/daemon-api/issue-record.json"),
+        "utf8"
+      )
+    ) as Record<string, unknown>;
+    const record = { ...golden, key: issue, tree: issue };
     const { used } = await usedBy(async () => {
       const pane = await claimPane({
         role,
@@ -10378,6 +10385,12 @@ describe("the lazy schemas a Legion pane's start uses", () => {
         role === "architect" ? `/legion/v1/issues/${issue}/record` : "/legion/v1/claims/owed"
       );
     });
+    // The stop pass counts a record read that fails as no acceptance and says nothing
+    // (`readOwnerAccepting`), so a record the client refused would pass the rows below unread.
+    // The record served parses through the schema the client reads it with, so the read the
+    // start drove is the one that succeeds. It runs after the watch, so this parse is no use of
+    // the start's.
+    expect(LegionIssueRecordResponse.safeParse(record).error?.issues).toBeUndefined();
     return used;
   };
 

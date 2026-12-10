@@ -418,10 +418,8 @@ type inboxQuery struct {
 	AsOf string `query:"as_of"`
 }
 
-// myAnswersQuery is the offset page GET /api/v1/me/answers and
-// GET /api/v1/people/{login}/nodes each answer: the page, and nothing else. Neither route
-// takes a kind, a filter or a traversal from its caller, so this struct is the whole of what
-// either reads (answers.go's parseMyAnswersPage, which both parse their page with).
+// myAnswersQuery is GET /api/v1/people/{login}/nodes's offset page.
+// That route takes no history filters or traversal from its caller.
 type myAnswersQuery struct {
 	// Limit is the page size, 1 to 200, default 50.
 	Limit int `query:"limit"`

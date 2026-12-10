@@ -112,9 +112,9 @@ beforeAll(async () => {
   envoyEntry.setNatsConnectForTests(natsStandInConnect);
   const legionEntry = await import("./legion.ts?legion-entry");
   legionExtension = legionEntry.default;
-  // The boot's capability report measures through this host rather than the production one, which
-  // reaches Oh My Pi's own modules and runs the pane's `gh` and `dispatch`; what the rows say is
-  // `legion.test.ts`'s to pin.
+  // The boot's capability report measures through this host rather than the production one
+  // (`ompCapabilityHost`), since that one reaches modules that exist only inside Oh My Pi's bundle
+  // and runs the pane's commands; what the rows say is `legion.test.ts`'s to pin.
   legionEntry.setLegionCapabilityHostForTests(() => ({
     discoverAgents: async () => ({ agents: [] }),
     disabledAgents: async () => [],
@@ -125,6 +125,8 @@ beforeAll(async () => {
     },
     discoverExtensionPaths: async () => [],
     loadSkills: async () => ({ skills: [] }),
+    namesIn: async () => [],
+    kindOf: async () => undefined,
     run: async () => ({ code: 1, stdout: "", stderr: "no command runs in this test" }),
   }));
 });
