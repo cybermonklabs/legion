@@ -43,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -454,6 +455,15 @@ func (a apiAssets) DashboardAsset(ctx context.Context, key string) ([]byte, erro
 // routes hold, the roots of The Spec among them.
 func (ctx *AppContext) APIDeps() api.Deps {
 	return ctx.apiDeps
+}
+
+// AskCIHeadsThrough hands the API Dispatch's one sender of intake's read request, which a results
+// read asks intake through for a head the copy of intake's CI record holds no revision of
+// (api.Deps.CIHeadReads). The boot builds the sender once the CI revisions reader's connection is
+// open, after BuildAppContext, and calls this before New, which registers the routes on the deps it
+// holds then; a call after New reaches no route.
+func (ctx *AppContext) AskCIHeadsThrough(reads *delivery.CIHeadReads) {
+	ctx.apiDeps.CIHeadReads = reads
 }
 
 // Architecture is the shared architecture importer the HTTP routes use, so

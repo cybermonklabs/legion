@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
 // serverResultsState holds what the check and results routes keep across requests: their
@@ -48,7 +49,8 @@ type serverResultsState struct {
 	// caller's results read takes no claim here and only reads the writers' (Refuses), so it asks
 	// GitHub where a writer's read at that moment would and leaves the claims as it found them.
 	commitPulls delivery.CommitPullReads
-	// ciParity is what the results reads' comparison of their CI answer with Dispatch's copy of
-	// intake's CI evidence keeps for the life of the process (results_ci_parity.go).
-	ciParity ciParityState
+	// ciHeadAsks is the one ask of intake each head may have in each delivery.ReconcileInterval
+	// from this process's results reads (newCIHeadAsks, askForCIHeads), keyed by the head's key in
+	// the copy of intake's CI record. register makes it.
+	ciHeadAsks *ratelimit.Keyed
 }

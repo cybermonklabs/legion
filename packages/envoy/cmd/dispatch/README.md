@@ -444,7 +444,7 @@ The broker also narrows any trade that asks for `read`, but a result entry's, wh
 A `read-person` token that names its person holds the `person` scope alone, never `approve` or `p0`, and every other read-only broker token holds no OAuth scope.
 A personal token minted with `read` is read-only too (`/api/v1/me/agent-tokens`, below).
 Dispatch serves a read-only token on the reads of its read class and on no other route.
-Every GET route's declaration states one read class (`routeDecl.Read`, `internal/dispatch/api/read_classes.go` for what a class is): a read, which writes only the closed list of proof records, caches, search records and CI comparison records that `readWritesNothing` permits, or a GET that writes.
+Every GET route's declaration states one read class (`routeDecl.Read`, `internal/dispatch/api/read_classes.go` for what a class is): a read, which writes only the closed list of proof records, caches, search records and results-read enrollments of CI heads that `readWritesNothing` permits, or a GET that writes.
 `register` refuses to mount a table with a GET row that has no class.
 Every other route of the table, and `GET /ws/live`, answers a read-only token `403 READ_ONLY_TOKEN` (`contracts.DispatchReadOnlyToken`, generated from `packages/contracts`) with no `WWW-Authenticate` challenge (`refuseLimitedToken`).
 A read-only token that carries a cut reads at that cut (Reads at a past time, below).
@@ -455,26 +455,26 @@ Both refusals come before the route's scopes, the sign-in check, the `Idempotenc
 It stores none of the answers its request learns about those heads: it reads the writer's claims and settles of a commit's pull requests, the unseen holds and the default-branch cache without writing any of them, and each of its reads of the stored heads runs the writer's own statement over the stored rows with that request's own answers laid on.
 What it changes in the process is what a writer's read changes there the same way: the GitHub client's installation and token caches fill (`githubapp.Client.RepositoryToken`), a lapsed unseen hold is deleted when it is read (`delivery.Branches.unseenHeld`), and a rate limit GitHub answers is recorded in `github_rate_limits` for every process (`githubapp.Client.request`).
 
-Both results routes, `GET /api/v1/issues/{key}/results` and `GET /api/v2/issues/{key}/checks`, compare each CI-derived answer with Dispatch's copy of intake's CI evidence (`results_ci_parity.go`).
-They read the copy for the selected heads and check names in one database statement beside their GitHub reads, under the same deadline, and use the same run selection and answer derivation for both.
-They still serve GitHub's answer; a failed read of the copy changes no answer and fails no request.
-Each comparison counts one outcome on `envoy_dispatch_ci_parity_total{outcome}`: `match`, `mismatch`, `copy_behind`, `head_absent`, `incomplete`, `unresolved`, `copy_unreadable` or `github_unreadable`.
-The compared fields are the CI answer's state, case and result id, the derived result's verdict, observed text, App slug and completion time, and the run's URL.
-A comparison that finds a difference records both values in `ci_parity_mismatches`, and a head with no copied revision is enrolled in `ci_heads`.
-Those writes run together in a detached transaction bounded at 5 seconds (`githubapp.LimitRecordTimeout`); the request does not wait for them, and a read-only credential makes the same comparison and records the same differences.
-Each new or changed difference logs an INFO line `ci_parity_mismatch` with its issue, check, repository, head, field and both values, each logged value cut to 2,000 runes.
-Each process logs the counts by outcome in `ci_parity_hour`; failure to record a comparison logs a warning without changing the served answer.
-A read at a cut derives no CI answer, makes no comparison and writes neither table here.
+Both results routes, `GET /api/v1/issues/{key}/results` and `GET /api/v2/issues/{key}/checks`, derive each check CI proves from Dispatch's copy of intake's CI record alone (`deriveCIResults`, `internal/dispatch/api/results_ci.go`) and send GitHub no request for it.
+They read the copy of every selected head and check name in one database statement (`delivery.ReadCIHeadCopies`, the read the merge window and the settler use too) and keep the run of the highest check-run id of each name, whichever App made it.
+A derived result takes its App slug, completion time, URL, and output title and summary (cut together to 2,000 runes) from the copy.
+A check with no run at a head is `absent` where the copy's record of that head is complete, and `unread` with the case `read_failed` where it is not; a run intake holds unresolved is `unread` with `read_failed` too, and so is every check at a head the copy holds no revision of.
+For such a head the read enrolls the head in `ci_heads` and asks intake to read it through Dispatch's one sender of the read request (`delivery.CIHeadReads`, a key under `ci.ask.` in the CI store), at most once each 5 minutes for one head in one process (`delivery.ReconcileInterval`); the CI head backfill asks again for an enrolled head whose ask was lost.
+Both run detached on the server's background work, which shutdown waits for: the enrollment is bounded at 5 seconds (`githubapp.LimitRecordTimeout`) and each ask by the sender's own 5-second bound; the request waits for neither, and a failure logs a warning naming the head and changes no answer.
+A read-only credential enrolls and asks the same way, and a process with no NATS enrolls and asks nothing.
+A merged head of any age is answered from the copy.
+No read of this build answers the case `github_unreadable`; clients still accept it, since a process of the release before answers it during a roll.
+A read at a cut derives no CI answer and writes nothing here.
 
 So every read at the present time asks GitHub what a writer's read at that moment asks.
 For each result commit that no stored head and no writer's claim or settle covers, it makes one pulls read (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`), and for each pull request that read names whose title, body, branch and links name no issue Dispatch holds, it reads the commit messages, one to five pages of 100 (`GET /repos/{owner}/{repo}/pulls/{number}/commits`, `delivery.fetchCommitMessagesWithToken`).
-It makes one compare read for each step of an `after_merge` or `default_branch` walk that no fresh stored branch row and no unseen hold answers, the check-runs read of a check CI proves at the issue's newest pull request head (one page of 100, and the next while a page comes full) on every read, and the repository's default-branch read wherever the process's cache entry is older than five minutes.
+It makes one compare read for each step of an `after_merge` or `default_branch` walk that no fresh stored branch row and no unseen hold answers, and the repository's default-branch read wherever the process's cache entry is older than five minutes.
 A read at a cut, by `as_of` or by a token that carries one, asks GitHub nothing: it answers the results as they stood at the cut and refuses `?at=` with `400 AS_OF_NOT_SERVED` (Reads at a past time, below).
-A read at the present time that names a commit with `?at=` makes only the reads of GitHub for a check CI proves: its check runs, and, where the issue has no open pull request, the read of a merged one Dispatch holds no time of merge for (`fillMergeTimes`), which orders the merged heads.
+A read at the present time that names a commit with `?at=` makes only one read of GitHub, for a check CI proves where the issue has no open pull request: the read of a merged one Dispatch holds no time of merge for (`fillMergeTimes`), which orders the merged heads.
 Those reads spend the GitHub App installation's rate limit, the one the writers' reads and both reconciles spend; GitHub gives an installation at least 5,000 REST requests an hour (its `X-RateLimit-Limit`, which Dispatch does not read).
 A poll every N seconds of an issue whose read makes R of those reads costs R × 3600 / N of them an hour: an issue with one uncovered result commit whose pull request's title names it (`TestAReadOnlyResultsReadAnswersAsAWriterInEveryState`, rows 2 and 3) makes two, the pulls read and the default-branch read, so a poll every 10 seconds spends 720 an hour, and a read whose issue has 300 uncovered result commits makes at least 300 pulls reads, one for each, so 17 such reads spend 5,000.
 When GitHub answers a request as rate-limited, the client records the limit until `Retry-After`, else `X-RateLimit-Reset` where no request is left, else a minute, and at most an hour (`githubapp.Client.request`), and until then it sends no request on that installation's token for any caller in any process (`githubapp.Client.send`; the App's own installation lookups and token mints are not held).
-While it holds, a writer's read-through finds the repository unreadable, an answer the process then keeps for five minutes, or, where the process's answer for the repository is fresh, is refused after its claim, which then holds the commit off for five minutes (`delivery.CommitPullReadStaleAfter`); a check CI proves answers `unread` (`github_unreadable`); the CI reconcile's pass ends at the limit; and each step of the delivery reconcile is refused.
+While it holds, a writer's read-through finds the repository unreadable, an answer the process then keeps for five minutes, or, where the process's answer for the repository is fresh, is refused after its claim, which then holds the commit off for five minutes (`delivery.CommitPullReadStaleAfter`); the CI reconcile's pass ends at the limit; and each step of the delivery reconcile is refused.
 No cap bounds a read-only caller's reads.
 The undo is to end the poll, or to end the read-only token, by its kind:
 
@@ -5123,7 +5123,8 @@ Migration `20261209213309_ci_head_checks` creates four tables for Dispatch's cop
 - `ci_head_statuses`, keyed by repository, head SHA and context, stores the status's state, target URL, description, GitHub creation time and status id, creator login and id, and revision.
 
 - `ci_parity_mismatches`, keyed by issue, check block, repository, head SHA and field, stores both values, first and last seen times and a count.
-  Repeated reads update that row rather than adding another one; a missing-head or incomplete comparison records its outcome as the field.
+  Repeated reads updated that row rather than adding another one; a missing-head or incomplete comparison recorded its outcome as the field.
+  This build writes no row of it: the results read answers from the copy and compares nothing, and the table stays until a later release's migration drops it.
 
 Both evidence tables reference `ci_heads` with `on delete cascade`, so deleting a head removes its check and status rows in the same transaction.
 The backfill's pending-head listing uses `ci_heads_unheld`, and retention's age filter uses `ci_heads_revision_at`.
@@ -10123,9 +10124,10 @@ Each item below names a path with its method and identity, then its purpose.
     A check that carries `ci_repo` is read at that commit in its own repository alone, so a run of another repository there neither decides it nor keeps it from `yes`.
     `state` is `pass`, `fail`, `no_result` or `unread`.
     `case` is the conclusion that decided it — `success` passes, and `failure`, `timed_out`, `action_required`, `startup_failure`, `stale` and a conclusion this list does not name, as GitHub wrote it, fail — or one of the cases of no result:
-    `neutral`, `skipped`, `cancelled`, `not_completed`, `absent` (no run of that name at the head), `no_head` (Dispatch holds no open or merged pull request head of the issue, or none in the repository the check's `ci_repo` names, which its `repo` then names) and `not_derived_at` (above), each `no_result`, and `github_unreadable` (`unread`: no App key, a token GitHub would not mint, an HTTP error, a rate limit or the deadline).
+    `neutral`, `skipped`, `cancelled`, `not_completed`, `absent` (no run of that name at the head, whose record in Dispatch's copy of intake's CI record is complete), `no_head` (Dispatch holds no open or merged pull request head of the issue, or none in the repository the check's `ci_repo` names, which its `repo` then names) and `not_derived_at` (above), each `no_result`, and `read_failed` (`unread`: the merges cannot be ordered, as above; the copy holds no revision of the head, which the read then enrolls and asks intake to read; the copy's record of the head is not complete and holds no run of that name; or intake holds that run unresolved).
+    Each run is read from the copy, never from GitHub; a process of the release before can answer `github_unreadable` (`unread`) during a roll, and clients still accept it.
     The read classes a conclusion (`delivery.ProofOfCheckRun`) as the measures do (`measures.OutcomeOf`), by `cievidence.Conclusion.Class`, which gives each of the 11 conclusions GitHub documents for a check run, a check suite, a job and a workflow run one class: pass, fail, no result, cancelled or not completed.
-    `detail` is one sentence naming the case, at most 2,000 runes; for `github_unreadable` it names GitHub's own answer, a refusal by its status and the `message` of its JSON body, never the body itself and never a token.
+    `detail` is one sentence naming the case, at most 2,000 runes.
     `line` is the pull-request body line for the check: `- Check <id> (before_merge): <verdict> at <sha>, from CI run <name>. <the check's words>` for a pass or a fail, and `- Check <id> (before_merge): CI run <name> has no result (<case>)` for every other state; the check's words are kept, and the words cut, as a recorded line's reading is (POST below), so `text` keeps an issue key the line leaves out.
     The run's name is written word for word, its blanks as one, only when the line keeps every word of it; a name holding a word the line drops, such as an issue key or a word holding `_`, reads `the CI run the check names`, and `ci_check` and `run` keep it whole.
 

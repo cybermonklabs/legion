@@ -162,8 +162,8 @@ func (b *CIHeadBackfill) Run(ctx context.Context, leases duty.Leases, beside Lea
 // heads held, the heads asked, the heads that wait for a revision more than CIHeadLateAfter and the
 // heads deleted. The line is the pass's record, logged whatever the pass found, which a reader with
 // no read of the database reads to see whether the backfill has caught up, and no fault, so it logs
-// at the level of the parity run's other lines (ci_parity_hour). The counts are read after the
-// retention, so they are of the copy the pass leaves.
+// at INFO, as the revisions reader's hour line is (ciRevisionsHourLine). The counts are read after
+// the retention, so they are of the copy the pass leaves.
 //
 // A step that fails is logged and the steps after it still run: a failed list asks nothing, and a
 // failed deletion or count leaves its fields out of the line, which never holds a count it did not

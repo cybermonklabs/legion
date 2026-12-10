@@ -32,11 +32,11 @@ const (
 	//   - a compaction's rewrite and delete in doc_updates and doc_compaction_owed;
 	//   - a search's record, the insert into search_records each search the search routes serve
 	//     makes once it has answered (storeSearchRecord), so a read-only token still searches;
-	//   - the record of a results read's comparison of its CI answer with the copy of intake's CI
-	//     evidence, the upsert into ci_parity_mismatches of each difference and the insert into
-	//     ci_heads of each head the copy holds no revision of, which each results read that
-	//     derives a CI answer makes once it has its answer (recordCIParity), so a read-only
-	//     token's read is compared too.
+	//   - a results read's enrollment, the insert into ci_heads of each head Dispatch's copy of
+	//     intake's CI record holds no revision of, which each results read that derives a CI answer
+	//     makes once it has its answer (askForCIHeads), beside its ask of intake to read that head,
+	//     a read request it puts in intake's CI store, no table of Dispatch's, so the copy's backfill
+	//     and intake learn of the head whoever read it, a read-only token included.
 	//
 	// A read that writes any of them on the server's context carries a WriteNote saying so. Every
 	// other GET route is a GET that writes (readWritesState), which no read-only credential may

@@ -152,7 +152,7 @@ func TestADeployWriteRefusesAProjectScopedTokenBeforeItsBody(t *testing.T) {
 func TestADeployRouteRefusesACommitGitHubSaysTheRepositoryDoesNotHold(t *testing.T) {
 	t.Parallel()
 	options := resultsGitHubOptions(t, map[string]bool{"acme/widgets": true}, map[string]bool{afterMergeC1: true}, "main",
-		func(string, string) (int, string) { return http.StatusOK, "ahead" }, nil)
+		func(string, string) (int, string) { return http.StatusOK, "ahead" })
 	handler, database, _ := newTestServer(t, options)
 	refused := dispatchRequest(t, handler, http.MethodPost, "/api/v1/deploys", deployBody("worker", afterMergeC2), "alice")
 	if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), "DEPLOY_COMMIT_UNKNOWN") {

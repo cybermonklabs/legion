@@ -240,7 +240,7 @@ var ErrNotGitHubRepo = errors.New("not an owner/name GitHub allows")
 // person put the canonical form they store to it and refuse a name it refuses, each through
 // ParseGitHubRepo (api's parseSourceRepo, and parseIssueRepo, which an issue's own repository
 // and a project's default repository are read by). Delivery, wherever it turns a stored name into a
-// GitHub path, cireconcile's splitRepo, the architecture importer's resolve and api's readCIRuns
+// GitHub path, cireconcile's splitRepo and the architecture importer's resolve
 // each refuse one there, so a name stored before the routes held it to the rule, or by direct
 // SQL, reaches GitHub through none of them. Delivery's linked pull requests
 // (linkedPullRequestTerms) read a link's owner and name in SQL by the same patterns

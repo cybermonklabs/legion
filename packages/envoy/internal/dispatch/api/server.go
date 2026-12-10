@@ -160,6 +160,13 @@ type Deps struct {
 	// builds it of Renames and MergeWindowRepos, so it attributes by the same pairs renamedRepo and
 	// resolveIssueRef read, and owes the merge window the reads the process's own Attributor does.
 	Attributor *delivery.Attributor
+	// CIHeadReads is Dispatch's one sender of intake's read request (delivery.CIHeadReads), on the
+	// CI revisions reader's connection, which the backfill asks through too. A results read asks
+	// intake through it for each head the copy of intake's CI record holds no revision of
+	// (askForCIHeads). Nil, a deployment with no NATS, asks nothing, and the read still enrolls
+	// the head for the backfill. NewDeps leaves it nil: the boot sets it once the sender exists,
+	// before the routes are registered (routes.AppContext.AskCIHeadsThrough).
+	CIHeadReads *delivery.CIHeadReads
 	// MergeWindowRepos is the repositories the merge window runs for in this process, as DepsInput
 	// names them, and none where it does not run; MergeWindowQueueCaps is each one's queue cap
 	// (DepsInput.MergeWindowQueueCaps). GET /api/v1/merge-window/repos/{owner}/{name}/tail plans
@@ -786,9 +793,9 @@ type Background struct {
 
 // waitBackground waits for every keyed handler and every delivery a request left running past
 // its client, then for every live socket and the subscriptions it ran, serving none that opens from
-// then on (liveSocketSet.wait), then for the hub's goroutines, the relay's, the mention sender's,
-// the loop of the results reads' hour line (ciParityState.runHours) and the test hooks'
-// listener. The detached work comes first because it is the only work lifetime does not stop: a
+// then on (liveSocketSet.wait), then for the hub's goroutines, the relay's, the mention sender's
+// and the test hooks' listener. The detached work, a results read's enrollment and asks of intake
+// among it (askForCIHeads), comes first because it is the only work lifetime does not stop: a
 // keyed handler is bounded by IdempotencyRunLimit, and each delivery's listener calls have a
 // receipt timeout. Queued publishes also have the NATS exit deadline, if supplied; no such
 // deadline changes the database work this wait holds the pool open for.
@@ -801,7 +808,6 @@ func (s *server) waitBackground() {
 	s.deliveryHub.wait()
 	s.eventRelay.wait()
 	s.mentions.wait()
-	s.ciParity.wait()
 	if s.testHooks != nil {
 		s.testHooks.wait()
 	}
@@ -1022,8 +1028,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.unguardedFileReplacements = registerUnguardedFileReplacements(deps.Metrics)
 	s.resultRolesNamed = registerResultRolesNamed(deps.Metrics)
 	s.searchRecordFailures = registerSearchRecordFailures(deps.Metrics)
-	s.ciParity.total = registerCIParity(deps.Metrics)
-	s.ciParity.startHours(lifetime, ciParityHourClock())
+	s.ciHeadAsks = newCIHeadAsks()
 	s.deliveryAcceptLatency = registerDeliveryAcceptLatency(deps.Metrics)
 	s.agentFrameRelayLatency = registerAgentFrameRelayLatency(deps.Metrics)
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})

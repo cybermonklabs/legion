@@ -69,14 +69,14 @@ func (p passRoles) any() bool {
 // without subjects, so a read at one commit (`?at=`) gives the same answer.
 //
 // A `before_merge` check read at one commit a reader named (`?at=`) answers as a subject at that
-// commit does (namedCommitStands), a check CI proves from its check runs read at that commit. So
+// commit does (namedCommitStands), a check CI proves from its runs read at that commit. So
 // a reader of one head, such as a read of an issue at its newest merge's final head, tells a fail
 // there from no result there.
 //
 // A check whose repository Dispatch could not read answers unknown, since it could compare
 // nothing at all. So does a check CI proves with no subjects, on a read that names no commit,
-// whose check runs GitHub could not be read for, for model.PassStandsReasonReadFailed: it holds
-// no result, and the read that would have made one failed. A check CI proves with subjects asks
+// whose run Dispatch could not tell, for model.PassStandsReasonReadFailed: it holds no result,
+// and the read that would have made one could not. A check CI proves with subjects asks
 // that of each subject alone, at its own head (subjectState). So does a check whose standing pass
 // is held up only by a commit Dispatch could not place. A `before_merge` check of an issue whose
 // merged pull requests Dispatch cannot order (comparison.unordered) answers unknown for

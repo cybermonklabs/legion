@@ -5,8 +5,10 @@
 // a CI read that name its head and the result it derived (model.CheckCI: commit, repo, result),
 // and R3: a check that names the repository its CI runs in (`ci_repo`) is read at the heads of
 // that repository alone, its letter case aside, while a check that names none is read at every
-// repository's (R4). The tests read the route's answer as JSON into the types of this file, so
-// they build at a commit before the rule and fail there on their own assertions.
+// repository's (R4). Each run is seeded in Dispatch's copy of intake's CI record (writeCIRecord),
+// and GitHub is asked for no check run (resultsGitHubOptions). The tests read the route's answer as
+// JSON into the types of this file, so they build at a commit before the rule and fail there on
+// their own assertions.
 package api
 
 import (
@@ -15,7 +17,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -67,16 +71,21 @@ type ciRepositoryResult struct {
 
 // ciRepositoryRig is a Dispatch whose issue lives in acme/widgets and links pull requests of
 // acme/infra, whose Verification document is ciEachHeadVerification (c1, ci_check go-checks) or
-// c1 naming a repository in ci_repo (ciRepoVerification), and whose GitHub lists check runs by
-// repository and commit (ciEachHeadGitHub). write stores an open pull request of the issue, and
-// database is the rig's store, for the tests that store merged ones (writeHead,
-// writeKnownMergeOnBase).
+// c1 naming a repository in ci_repo (ciRepoVerification). record seeds the copy of intake's CI
+// record of a head, write stores an open pull request of the issue, and database is the rig's
+// store, for the tests that store merged ones (writeHead, writeKnownMergeOnBase).
 type ciRepositoryRig struct {
 	handler  http.Handler
-	github   *ciEachHeadGitHub
 	database *store.Store
 	issue    string
 	write    func(repo string, number int, sha string)
+}
+
+// record makes the copy of intake's CI record hold runs at sha in repo, settled and complete
+// (writeCIRecord).
+func (r ciRepositoryRig) record(t *testing.T, repo, sha string, runs ...delivery.CopiedCheck) {
+	t.Helper()
+	writeCIRecord(t, r.database, repo, sha, runs...)
 }
 
 func newCIRepositoryRig(t *testing.T) ciRepositoryRig {
@@ -92,9 +101,8 @@ func newCIRepositoryRig(t *testing.T) ciRepositoryRig {
 // Acme/Widgets as well as acme/widgets and acme/infra, for the test of a row stored with capitals.
 func newCIRepositoryRigOf(t *testing.T, ciRepo string) ciRepositoryRig {
 	t.Helper()
-	github := newCIEachHeadGitHub()
 	handler, database, _ := resultsGitHubServed(t, map[string]bool{"acme/widgets": true, "Acme/Widgets": true, "acme/infra": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	issue := issueInRepository(t, handler, "RESRP", "acme/widgets", "A check CI proves in two repositories")
 	if ciRepo == "" {
 		uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciEachHeadVerification)
@@ -103,7 +111,7 @@ func newCIRepositoryRigOf(t *testing.T, ciRepo string) ciRepositoryRig {
 		uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciRepoVerification(ciRepo))
 		restore()
 	}
-	return ciRepositoryRig{handler: handler, github: github, database: database, issue: issue.Key, write: func(repo string, number int, sha string) {
+	return ciRepositoryRig{handler: handler, database: database, issue: issue.Key, write: func(repo string, number int, sha string) {
 		writeHead(t, database, repo, number, sha, "open", issue.Key)
 	}}
 }
@@ -176,13 +184,10 @@ func TestEachRepositoryAtOneCommitDerivesItsOwnCIResult(t *testing.T) {
 	rig := newCIRepositoryRig(t)
 	rig.write("acme/widgets", 70, ciRepositoryShared)
 	rig.write("acme/infra", 9, ciRepositoryShared)
-	rig.github.set("acme/widgets", ciRepositoryShared, completedRun(61, "go-checks", "success"))
-	rig.github.set("acme/infra", ciRepositoryShared, completedRun(62, "go-checks", "failure"))
+	rig.record(t, "acme/widgets", ciRepositoryShared, completedRun(61, "go-checks", "success"))
+	rig.record(t, "acme/infra", ciRepositoryShared, completedRun(62, "go-checks", "failure"))
 	read := rig.read(t)
 
-	if widgets, infra := rig.github.requests("acme/widgets", ciRepositoryShared), rig.github.requests("acme/infra", ciRepositoryShared); widgets != 1 || infra != 1 {
-		t.Fatalf("the commit was read %d times in acme/widgets and %d in acme/infra, want once in each", widgets, infra)
-	}
 	verdicts := map[string]string{}
 	for _, result := range read.Results {
 		if result.CommitSHA == ciRepositoryShared && result.NotCounted == "" {
@@ -234,9 +239,9 @@ func TestEachHeadAtOneCommitNamesTheResultItsOwnRunDerived(t *testing.T) {
 			rig.write("acme/widgets", 70, ciRepositoryShared)
 			rig.write("acme/infra", 9, ciRepositoryShared)
 			widgets, infra := completedRun(71, "go-checks", each.conclusion), completedRun(72, "go-checks", each.conclusion)
-			widgets["completed_at"], infra["completed_at"] = "2026-11-12T11:00:00Z", "2026-11-12T10:00:00Z"
-			rig.github.set("acme/widgets", ciRepositoryShared, widgets)
-			rig.github.set("acme/infra", ciRepositoryShared, infra)
+			widgets.CompletedAt = widgets.CompletedAt.Add(time.Hour)
+			rig.record(t, "acme/widgets", ciRepositoryShared, widgets)
+			rig.record(t, "acme/infra", ciRepositoryShared, infra)
 			read := rig.read(t)
 
 			own := map[string]string{"acme/widgets": "ci-run:71", "acme/infra": "ci-run:72"}
@@ -274,16 +279,16 @@ func TestEachHeadAtOneCommitNamesTheResultItsOwnRunDerived(t *testing.T) {
 // TestTheCIReadNamesItsHeadAndTheResultItDerived: each CI read names the head it is of, its commit
 // and its repository, and the read whose run passed or failed names the result it derived, so a
 // reader finds that result by its id. #70 of acme/widgets passed, #71 of acme/widgets has a run
-// still going, and #9 of acme/infra GitHub cannot be read for: the three name their heads, and
-// only #70's names a result. An issue with no pull request names no head at all.
+// still going, and #9 of acme/infra is a head the copy holds no revision of: the three name their
+// heads, and only #70's names a result. An issue with no pull request names no head at all.
 func TestTheCIReadNamesItsHeadAndTheResultItDerived(t *testing.T) {
 	t.Parallel()
 	rig := newCIRepositoryRig(t)
 	rig.write("acme/widgets", 70, ciEachHeadH1)
 	rig.write("acme/widgets", 71, ciEachHeadH2)
 	rig.write("acme/infra", 9, ciEachHeadH3)
-	rig.github.set("acme/widgets", ciEachHeadH1, completedRun(63, "go-checks", "success"))
-	rig.github.set("acme/widgets", ciEachHeadH2, map[string]any{"id": 64, "name": "go-checks", "status": "in_progress", "conclusion": nil})
+	rig.record(t, "acme/widgets", ciEachHeadH1, completedRun(63, "go-checks", "success"))
+	rig.record(t, "acme/widgets", ciEachHeadH2, pendingRun(64, "go-checks", "in_progress"))
 	read := rig.read(t)
 
 	if !slices.ContainsFunc(read.Results, func(result ciRepositoryResult) bool {
@@ -353,16 +358,15 @@ func writeWidgetsMergedLastAtTheLowerNumber(t *testing.T, rig ciRepositoryRig) {
 // TestACheckNamingItsRepositoryStandsOnThatRepositorysHeadAlone: R3. c1 names acme/widgets in
 // ci_repo; #70 of acme/widgets is open at ciEachHeadH1, where go-checks passed, and #9 of
 // acme/infra is open at ciEachHeadH3, which holds no run of that name. c1's one subject is #70's
-// head, a pass of c1 stands there, and GitHub is asked nothing for #9's head. The read serves
-// ci_repo as written.
+// head and a pass of c1 stands there. The read serves ci_repo as written.
 func TestACheckNamingItsRepositoryStandsOnThatRepositorysHeadAlone(t *testing.T) {
 	// Not parallel: it writes c1 under the next release's manifest (newCIRepositoryRigOf), which
 	// every test of the package reads.
 	rig := newCIRepositoryRigOf(t, "acme/widgets")
 	rig.write("acme/widgets", 70, ciEachHeadH1)
 	rig.write("acme/infra", 9, ciEachHeadH3)
-	rig.github.set("acme/widgets", ciEachHeadH1, completedRun(81, "go-checks", "success"))
-	rig.github.set("acme/infra", ciEachHeadH3, completedRun(82, "lint", "success"))
+	rig.record(t, "acme/widgets", ciEachHeadH1, completedRun(81, "go-checks", "success"))
+	rig.record(t, "acme/infra", ciEachHeadH3, completedRun(82, "lint", "success"))
 	read := rig.read(t)
 
 	if read.PassStands.Answer != "yes" {
@@ -371,9 +375,6 @@ func TestACheckNamingItsRepositoryStandsOnThatRepositorysHeadAlone(t *testing.T)
 	}
 	if subjects := ciSubjectCommits(read); !slices.Equal(subjects, []string{ciEachHeadH1}) {
 		t.Errorf("c1's subjects are at %v, want the head of #70 of acme/widgets (%s) alone", subjects, ciEachHeadH1)
-	}
-	if asked := rig.github.requests("acme/infra", ciEachHeadH3); asked != 0 {
-		t.Errorf("GitHub was asked %d times for the check runs at the head of #9 of acme/infra, want never: it is no head of c1", asked)
 	}
 	requireCheckMember(t, servedCheckMembers(t, rig.handler, rig.issue), "c1", "ci_repo", `"acme/widgets"`)
 }
@@ -387,8 +388,8 @@ func TestACheckNamingItsRepositoryReadsNoOnAFailThere(t *testing.T) {
 	rig := newCIRepositoryRigOf(t, "acme/widgets")
 	rig.write("acme/widgets", 70, ciEachHeadH1)
 	rig.write("acme/infra", 9, ciEachHeadH3)
-	rig.github.set("acme/widgets", ciEachHeadH1, completedRun(81, "go-checks", "failure"))
-	rig.github.set("acme/infra", ciEachHeadH3, completedRun(82, "lint", "success"))
+	rig.record(t, "acme/widgets", ciEachHeadH1, completedRun(81, "go-checks", "failure"))
+	rig.record(t, "acme/infra", ciEachHeadH3, completedRun(82, "lint", "success"))
 	read := rig.read(t)
 
 	if read.PassStands.Answer != "no" {
@@ -409,8 +410,8 @@ func TestACheckNamingItsRepositoryDerivesNothingFromAnotherRepositorysRun(t *tes
 	rig := newCIRepositoryRigOf(t, "acme/widgets")
 	rig.write("acme/widgets", 70, ciEachHeadH1)
 	rig.write("acme/infra", 9, ciEachHeadH3)
-	rig.github.set("acme/widgets", ciEachHeadH1, completedRun(83, "go-checks", "success"))
-	rig.github.set("acme/infra", ciEachHeadH3, completedRun(84, "go-checks", "failure"))
+	rig.record(t, "acme/widgets", ciEachHeadH1, completedRun(83, "go-checks", "success"))
+	rig.record(t, "acme/infra", ciEachHeadH3, completedRun(84, "go-checks", "failure"))
 	read := rig.read(t)
 
 	for _, result := range read.Results {
@@ -434,8 +435,8 @@ func TestACheckNamingItsRepositoryReadsItsOwnOpenHeadOfALowerNumber(t *testing.T
 	rig := newCIRepositoryRigOf(t, "acme/widgets")
 	rig.write("acme/widgets", 5, ciEachHeadH1)
 	rig.write("acme/infra", 9, ciEachHeadH3)
-	rig.github.set("acme/widgets", ciEachHeadH1, completedRun(85, "go-checks", "success"))
-	rig.github.set("acme/infra", ciEachHeadH3, completedRun(86, "go-checks", "success"))
+	rig.record(t, "acme/widgets", ciEachHeadH1, completedRun(85, "go-checks", "success"))
+	rig.record(t, "acme/infra", ciEachHeadH3, completedRun(86, "go-checks", "success"))
 	read := rig.read(t)
 
 	ciReadWants(t, "c1's own read", read.CI, map[string]any{"state": "pass", "repo": "acme/widgets", "commit": ciEachHeadH1, "result": "ci-run:85"})
@@ -451,8 +452,8 @@ func TestAReadAtAnotherRepositorysHeadIsNotDerivedThere(t *testing.T) {
 	rig := newCIRepositoryRigOf(t, "acme/widgets")
 	rig.write("acme/widgets", 70, ciEachHeadH1)
 	rig.write("acme/infra", 9, ciEachHeadH3)
-	rig.github.set("acme/widgets", ciEachHeadH1, completedRun(81, "go-checks", "success"))
-	rig.github.set("acme/infra", ciEachHeadH3, completedRun(82, "go-checks", "success"))
+	rig.record(t, "acme/widgets", ciEachHeadH1, completedRun(81, "go-checks", "success"))
+	rig.record(t, "acme/infra", ciEachHeadH3, completedRun(82, "go-checks", "success"))
 	read := rig.readAt(t, ciEachHeadH3)
 
 	ciReadWants(t, "c1's read at the head of acme/infra", read.CI, map[string]any{"state": "no_result", "case": "not_derived_at", "commit": ciEachHeadH3, "repo": nil})
@@ -479,8 +480,8 @@ func TestACheckNamingItsRepositoryReadsItsRowsWhateverTheirCase(t *testing.T) {
 			rig := newCIRepositoryRigOf(t, each.ciRepo)
 			rig.write(each.row, 70, ciEachHeadH1)
 			rig.write("acme/infra", 9, ciEachHeadH3)
-			rig.github.set(each.row, ciEachHeadH1, completedRun(81, "go-checks", "success"))
-			rig.github.set("acme/infra", ciEachHeadH3, completedRun(82, "go-checks", "failure"))
+			rig.record(t, each.row, ciEachHeadH1, completedRun(81, "go-checks", "success"))
+			rig.record(t, "acme/infra", ciEachHeadH3, completedRun(82, "go-checks", "failure"))
 			read := rig.read(t)
 
 			if read.PassStands.Answer != "yes" {
@@ -499,25 +500,22 @@ func TestACheckNamingItsRepositoryReadsItsRowsWhateverTheirCase(t *testing.T) {
 // TestACheckNamingItsRepositoryReadsTheHeadThatMergedLastThere: only #9 of acme/infra is open, and
 // acme/widgets, which c1 names, holds two merged pull requests, #69, which merged last, and #70,
 // which merged before it. c1 is read at #69's final head alone: its read names that head of
-// acme/widgets, it is c1's one subject, and GitHub is asked nothing at #70's final head, which an
-// order by number would read, nor at #9's head.
+// acme/widgets and it is c1's one subject, never #70's final head, which an order by number would
+// read, nor #9's head.
 func TestACheckNamingItsRepositoryReadsTheHeadThatMergedLastThere(t *testing.T) {
 	// Not parallel: it writes c1 under the next release's manifest (newCIRepositoryRigOf), which
 	// every test of the package reads.
 	rig := newCIRepositoryRigOf(t, "acme/widgets")
 	rig.write("acme/infra", 9, ciEachHeadH3)
 	writeWidgetsMergedLastAtTheLowerNumber(t, rig)
-	rig.github.set("acme/widgets", ciRepoWidgetsNewest, completedRun(87, "go-checks", "success"))
-	rig.github.set("acme/widgets", ciRepoWidgetsOlder, completedRun(88, "go-checks", "success"))
-	rig.github.set("acme/infra", ciEachHeadH3, completedRun(89, "go-checks", "success"))
+	rig.record(t, "acme/widgets", ciRepoWidgetsNewest, completedRun(87, "go-checks", "success"))
+	rig.record(t, "acme/widgets", ciRepoWidgetsOlder, completedRun(88, "go-checks", "success"))
+	rig.record(t, "acme/infra", ciEachHeadH3, completedRun(89, "go-checks", "success"))
 	read := rig.read(t)
 
 	ciReadWants(t, "c1's own read", read.CI, map[string]any{"state": "pass", "repo": "acme/widgets", "commit": ciRepoWidgetsNewest, "result": "ci-run:87"})
 	if subjects := ciSubjectCommits(read); !slices.Equal(subjects, []string{ciRepoWidgetsNewest}) {
 		t.Errorf("c1's subjects are at %v, want the final head of #69 of acme/widgets (%s) alone", subjects, ciRepoWidgetsNewest)
-	}
-	if older, infra := rig.github.requests("acme/widgets", ciRepoWidgetsOlder), rig.github.requests("acme/infra", ciEachHeadH3); older != 0 || infra != 0 {
-		t.Errorf("GitHub was asked for the check runs at #70 of acme/widgets %d times and at #9 of acme/infra %d times, want neither", older, infra)
 	}
 }
 
@@ -526,17 +524,17 @@ func TestACheckNamingItsRepositoryReadsTheHeadThatMergedLastThere(t *testing.T) 
 // acme/infra is open at #70's final head, ciRepoWidgetsOlder. go-checks passed at both final heads
 // in acme/widgets and failed at ciRepoWidgetsOlder in acme/infra. A read at that commit (?at=)
 // reads c1 there in acme/widgets alone: its `ci` is the pass of #70's final head, c1 holds the
-// pass derived from that run and neither a result of acme/infra's run nor any fail, a pass of it
-// stands there, and GitHub is asked nothing for acme/infra's runs.
+// pass derived from that run and neither a result of acme/infra's run nor any fail, and a pass of
+// it stands there.
 func TestACheckNamingItsRepositoryReadAtAnOlderMergeThereReadsItsOwnRunAlone(t *testing.T) {
 	// Not parallel: it writes c1 under the next release's manifest (newCIRepositoryRigOf), which
 	// every test of the package reads.
 	rig := newCIRepositoryRigOf(t, "acme/widgets")
 	writeWidgetsMergedLastAtTheLowerNumber(t, rig)
 	rig.write("acme/infra", 9, ciRepoWidgetsOlder)
-	rig.github.set("acme/widgets", ciRepoWidgetsNewest, completedRun(101, "go-checks", "success"))
-	rig.github.set("acme/widgets", ciRepoWidgetsOlder, completedRun(102, "go-checks", "success"))
-	rig.github.set("acme/infra", ciRepoWidgetsOlder, completedRun(103, "go-checks", "failure"))
+	rig.record(t, "acme/widgets", ciRepoWidgetsNewest, completedRun(101, "go-checks", "success"))
+	rig.record(t, "acme/widgets", ciRepoWidgetsOlder, completedRun(102, "go-checks", "success"))
+	rig.record(t, "acme/infra", ciRepoWidgetsOlder, completedRun(103, "go-checks", "failure"))
 	read := rig.readAt(t, ciRepoWidgetsOlder)
 
 	ciReadWants(t, "c1's read at the final head of #70 of acme/widgets", read.CI, map[string]any{"state": "pass", "repo": "acme/widgets", "commit": ciRepoWidgetsOlder, "result": "ci-run:102"})
@@ -554,9 +552,6 @@ func TestACheckNamingItsRepositoryReadAtAnOlderMergeThereReadsItsOwnRunAlone(t *
 	if read.PassStands.Answer != "yes" {
 		t.Errorf("c1 at %s reads %q (reason %q), want yes: go-checks passed there in acme/widgets, and the fail of acme/infra there is no answer of c1",
 			ciRepoWidgetsOlder, read.PassStands.Answer, read.PassStands.Reason)
-	}
-	if asked := rig.github.requests("acme/infra", ciRepoWidgetsOlder); asked != 0 {
-		t.Errorf("GitHub was asked %d times for the check runs of acme/infra at %s, want never: acme/infra is no repository of c1", asked, ciRepoWidgetsOlder)
 	}
 }
 
@@ -579,7 +574,7 @@ func TestACheckNamingItsRepositoryIsNotHeldByAnotherRepositorysUnorderedMerges(t
 		`update pull_request_heads set merged_at = null where repo = 'acme/infra' and number = 10`); err != nil {
 		t.Fatalf("leave acme/infra#10 with no time of merge: %v", err)
 	}
-	rig.github.set("acme/widgets", ciRepoWidgetsNewest, completedRun(87, "go-checks", "success"))
+	rig.record(t, "acme/widgets", ciRepoWidgetsNewest, completedRun(87, "go-checks", "success"))
 	read := rig.read(t)
 
 	if read.CI["case"] == "read_failed" {
@@ -599,12 +594,12 @@ func TestACheckNamingItsRepositoryIsNotHeldByAnotherRepositorysUnorderedMerges(t
 // holds no time of its merge though the rule this build judges by has offered it, so no read gives
 // it one and acme/widgets' merges cannot be ordered. go-checks passed at each of the four final
 // heads. c1 reads read_failed, as an issue reads that case: its `ci` is unread and names no head,
-// its detail names the issue in acme/widgets, no pass of it is known to stand (read_failed), and
-// GitHub is asked nothing at any of the four heads. c1 is compared with the final heads of #69 and
-// #70 of acme/widgets alone, and with no basis of acme/infra (R3): a check that names acme/widgets
-// is compared with that repository's pull request heads alone. c1 naming no repository, over the
-// same rows, reads them as the issue's: their merges, across both repositories, cannot be ordered,
-// so it reads read_failed too, and its detail names the issue alone.
+// its detail names the issue in acme/widgets, and no pass of it is known to stand (read_failed).
+// c1 is compared with the final heads of #69 and #70 of acme/widgets alone, and with no basis of
+// acme/infra (R3): a check that names acme/widgets is compared with that repository's pull request
+// heads alone. c1 naming no repository, over the same rows, reads them as the issue's: their
+// merges, across both repositories, cannot be ordered, so it reads read_failed too, and its detail
+// names the issue alone.
 func TestACheckNamingItsRepositoryReadsReadFailedWhereItsOwnMergesCannotBeOrdered(t *testing.T) {
 	// Not parallel: it writes c1 under the next release's manifest (newCIRepositoryRigOf), which
 	// every test of the package reads.
@@ -619,10 +614,10 @@ func TestACheckNamingItsRepositoryReadsReadFailedWhereItsOwnMergesCannotBeOrdere
 			`update pull_request_heads set merged_at = null where repo = 'acme/widgets' and number = 70`); err != nil {
 			t.Fatalf("leave acme/widgets#70 with no time of merge: %v", err)
 		}
-		rig.github.set("acme/widgets", ciRepoWidgetsNewest, completedRun(104, "go-checks", "success"))
-		rig.github.set("acme/widgets", ciRepoWidgetsOlder, completedRun(105, "go-checks", "success"))
-		rig.github.set("acme/infra", ciRepoInfraTimed, completedRun(106, "go-checks", "success"))
-		rig.github.set("acme/infra", ciRepoInfraUntimed, completedRun(107, "go-checks", "success"))
+		rig.record(t, "acme/widgets", ciRepoWidgetsNewest, completedRun(104, "go-checks", "success"))
+		rig.record(t, "acme/widgets", ciRepoWidgetsOlder, completedRun(105, "go-checks", "success"))
+		rig.record(t, "acme/infra", ciRepoInfraTimed, completedRun(106, "go-checks", "success"))
+		rig.record(t, "acme/infra", ciRepoInfraUntimed, completedRun(107, "go-checks", "success"))
 	}
 
 	rig := newCIRepositoryRigOf(t, "acme/widgets")
@@ -636,15 +631,6 @@ func TestACheckNamingItsRepositoryReadsReadFailedWhereItsOwnMergesCannotBeOrdere
 	if read.PassStands.Answer != "unknown" || read.PassStands.Reason != "read_failed" {
 		t.Errorf("c1 reads %q (reason %q), want unknown for read_failed: Dispatch cannot tell which merge of acme/widgets, the repository c1 names, is the newest",
 			read.PassStands.Answer, read.PassStands.Reason)
-	}
-	for _, head := range []struct{ repo, sha string }{
-		{"acme/widgets", ciRepoWidgetsNewest}, {"acme/widgets", ciRepoWidgetsOlder},
-		{"acme/infra", ciRepoInfraTimed}, {"acme/infra", ciRepoInfraUntimed},
-	} {
-		if asked := rig.github.requests(head.repo, head.sha); asked != 0 {
-			t.Errorf("GitHub was asked %d times for the check runs of %s at %s, want never: c1 reads no head where it cannot order the merges of acme/widgets",
-				asked, head.repo, head.sha)
-		}
 	}
 	commits := make([]string, 0, len(read.ComparedWith))
 	for _, basis := range read.ComparedWith {
@@ -676,14 +662,14 @@ func TestACheckNamingItsRepositoryReadsReadFailedWhereItsOwnMergesCannotBeOrdere
 // TestACheckNamingNoRepositoryReadsEveryRepositorysOpenHead: R4. c1 names no repository; #70 of
 // acme/widgets is open at ciEachHeadH1, where go-checks passed, and #9 of acme/infra at
 // ciEachHeadH3, where it failed. c1's subjects are both heads, each carrying the read of its own
-// repository, GitHub is asked once at each, and c1 reads no.
+// repository, and c1 reads no.
 func TestACheckNamingNoRepositoryReadsEveryRepositorysOpenHead(t *testing.T) {
 	t.Parallel()
 	rig := newCIRepositoryRig(t)
 	rig.write("acme/widgets", 70, ciEachHeadH1)
 	rig.write("acme/infra", 9, ciEachHeadH3)
-	rig.github.set("acme/widgets", ciEachHeadH1, completedRun(91, "go-checks", "success"))
-	rig.github.set("acme/infra", ciEachHeadH3, completedRun(92, "go-checks", "failure"))
+	rig.record(t, "acme/widgets", ciEachHeadH1, completedRun(91, "go-checks", "success"))
+	rig.record(t, "acme/infra", ciEachHeadH3, completedRun(92, "go-checks", "failure"))
 	read := rig.read(t)
 
 	want := map[string]map[string]any{
@@ -701,9 +687,6 @@ func TestACheckNamingNoRepositoryReadsEveryRepositorysOpenHead(t *testing.T) {
 	if len(want) != 0 {
 		t.Errorf("c1 names no subject at %v", want)
 	}
-	if widgets, infra := rig.github.requests("acme/widgets", ciEachHeadH1), rig.github.requests("acme/infra", ciEachHeadH3); widgets != 1 || infra != 1 {
-		t.Errorf("GitHub was asked %d times at the head of acme/widgets and %d at the head of acme/infra, want once at each", widgets, infra)
-	}
 	if read.PassStands.Answer != "no" {
 		t.Errorf("c1 reads %q (reason %q), want no: go-checks failed at the head of acme/infra", read.PassStands.Answer, read.PassStands.Reason)
 	}
@@ -711,20 +694,16 @@ func TestACheckNamingNoRepositoryReadsEveryRepositorysOpenHead(t *testing.T) {
 
 // TestACheckNamingARepositoryWithNoPullRequestReadsNoHead: c1 names acme/other, in which the issue
 // has no pull request, while #70 of acme/widgets is open at ciEachHeadH1, where go-checks passed.
-// c1's read is no_result for the case no_head, naming acme/other and no commit, GitHub is asked
-// nothing at #70's head, and c1 reads no.
+// c1's read is no_result for the case no_head, naming acme/other and no commit, and c1 reads no.
 func TestACheckNamingARepositoryWithNoPullRequestReadsNoHead(t *testing.T) {
 	// Not parallel: it writes c1 under the next release's manifest (newCIRepositoryRigOf), which
 	// every test of the package reads.
 	rig := newCIRepositoryRigOf(t, "acme/other")
 	rig.write("acme/widgets", 70, ciEachHeadH1)
-	rig.github.set("acme/widgets", ciEachHeadH1, completedRun(93, "go-checks", "success"))
+	rig.record(t, "acme/widgets", ciEachHeadH1, completedRun(93, "go-checks", "success"))
 	read := rig.read(t)
 
 	ciReadWants(t, "c1's own read", read.CI, map[string]any{"state": "no_result", "case": "no_head", "repo": "acme/other", "commit": nil, "result": nil})
-	if asked := rig.github.requests("acme/widgets", ciEachHeadH1); asked != 0 {
-		t.Errorf("GitHub was asked %d times for the check runs at the head of #70 of acme/widgets, want never: it is no head of c1", asked)
-	}
 	if read.PassStands.Answer != "no" {
 		t.Errorf("c1 reads %q (reason %q), want no: the issue has no pull request in acme/other", read.PassStands.Answer, read.PassStands.Reason)
 	}
@@ -739,9 +718,8 @@ func TestACheckNamingARepositoryWithNoPullRequestReadsNoHead(t *testing.T) {
 func TestACheckNamingARenamedRepositorysOldNameReadsItsRows(t *testing.T) {
 	// Not parallel: it writes c1 under the next release's manifest, which every test of the
 	// package reads.
-	github := newCIEachHeadGitHub()
 	options := resultsGitHubOptions(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	options.store, options.renames = renamedRepositoryStore(t, "RESRN", "oldco/widgets", "acme/widgets")
 	handler, database, _ := newTestServer(t, options)
 	setDefaultRepository(t, handler, "RESRN", "acme/widgets")
@@ -754,13 +732,13 @@ func TestACheckNamingARenamedRepositorysOldNameReadsItsRows(t *testing.T) {
 	restore := useTheNextReleasesManifest(t)
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciRepoVerification("oldco/widgets"))
 	restore()
-	rig := ciRepositoryRig{handler: handler, github: github, database: database, issue: issue.Key, write: func(repo string, number int, sha string) {
+	rig := ciRepositoryRig{handler: handler, database: database, issue: issue.Key, write: func(repo string, number int, sha string) {
 		writeHead(t, database, repo, number, sha, "open", issue.Key)
 	}}
 	rig.write("acme/widgets", 70, ciEachHeadH1)
 	rig.write("acme/infra", 9, ciEachHeadH3)
-	rig.github.set("acme/widgets", ciEachHeadH1, completedRun(95, "go-checks", "success"))
-	rig.github.set("acme/infra", ciEachHeadH3, completedRun(96, "lint", "success"))
+	rig.record(t, "acme/widgets", ciEachHeadH1, completedRun(95, "go-checks", "success"))
+	rig.record(t, "acme/infra", ciEachHeadH3, completedRun(96, "lint", "success"))
 	read := rig.read(t)
 
 	if read.PassStands.Answer != "yes" {
@@ -769,9 +747,6 @@ func TestACheckNamingARenamedRepositorysOldNameReadsItsRows(t *testing.T) {
 	}
 	if subjects := ciSubjectCommits(read); !slices.Equal(subjects, []string{ciEachHeadH1}) {
 		t.Errorf("c1's subjects are at %v, want the head of #70 of acme/widgets (%s) alone", subjects, ciEachHeadH1)
-	}
-	if asked := rig.github.requests("acme/infra", ciEachHeadH3); asked != 0 {
-		t.Errorf("GitHub was asked %d times for the check runs at the head of #9 of acme/infra, want never: it is no head of c1", asked)
 	}
 	requireCheckMember(t, servedCheckMembers(t, handler, issue.Key), "c1", "ci_repo", `"oldco/widgets"`)
 }
@@ -787,8 +762,8 @@ func TestACheckNamingItsRepositoryWithAGitSuffixReadsItsRows(t *testing.T) {
 	rig := newCIRepositoryRigOf(t, "acme/widgets.git")
 	rig.write("acme/widgets", 70, ciEachHeadH1)
 	rig.write("acme/infra", 9, ciEachHeadH3)
-	rig.github.set("acme/widgets", ciEachHeadH1, completedRun(97, "go-checks", "success"))
-	rig.github.set("acme/infra", ciEachHeadH3, completedRun(98, "lint", "success"))
+	rig.record(t, "acme/widgets", ciEachHeadH1, completedRun(97, "go-checks", "success"))
+	rig.record(t, "acme/infra", ciEachHeadH3, completedRun(98, "lint", "success"))
 	read := rig.read(t)
 
 	if read.PassStands.Answer != "yes" {
@@ -799,8 +774,5 @@ func TestACheckNamingItsRepositoryWithAGitSuffixReadsItsRows(t *testing.T) {
 		t.Errorf("c1's subjects are at %v, want the head of #70 of acme/widgets (%s) alone", subjects, ciEachHeadH1)
 	}
 	ciReadWants(t, "c1's own read", read.CI, map[string]any{"state": "pass", "repo": "acme/widgets", "commit": ciEachHeadH1, "result": "ci-run:97"})
-	if asked := rig.github.requests("acme/infra", ciEachHeadH3); asked != 0 {
-		t.Errorf("GitHub was asked %d times for the check runs at the head of #9 of acme/infra, want never: it is no head of c1", asked)
-	}
 	requireCheckMember(t, servedCheckMembers(t, rig.handler, rig.issue), "c1", "ci_repo", `"acme/widgets.git"`)
 }

@@ -177,7 +177,7 @@ func TestAHeadTheResultsReadCannotReadIsDeletedSevenDaysAfterItsNewestRevision(t
 	writeCIHeadRevision(t, ctx, pool, old, ciRetentionNow.Add(-8*24*time.Hour))
 	writeCIHeadRevision(t, ctx, pool, recent, ciRetentionNow.Add(-6*24*time.Hour))
 	enrolled := CIHeadOf("acme/widgets", ciEnrolledHead)
-	if _, err := RecordCIParity(ctx, pool, nil, []CIHead{enrolled}, ciRetentionNow.Add(-30*24*time.Hour)); err != nil {
+	if err := EnrollCIHeads(ctx, pool, []CIHead{enrolled}, ciRetentionNow.Add(-30*24*time.Hour)); err != nil {
 		t.Fatalf("enroll %s@%s: %v", enrolled.Repo, enrolled.HeadSHA, err)
 	}
 
@@ -203,10 +203,10 @@ func ciBackfillHead(n int) CIHead {
 }
 
 // enrollCIHeads enrolls heads at enrolledAt, as a results read that found the copy holds no
-// revision of them does (RecordCIParity).
+// revision of them does (EnrollCIHeads).
 func enrollCIHeads(t *testing.T, ctx context.Context, pool *store.Pool, enrolledAt time.Time, heads ...CIHead) {
 	t.Helper()
-	if _, err := RecordCIParity(ctx, pool, nil, heads, enrolledAt); err != nil {
+	if err := EnrollCIHeads(ctx, pool, heads, enrolledAt); err != nil {
 		t.Fatalf("enroll %d heads: %v", len(heads), err)
 	}
 }

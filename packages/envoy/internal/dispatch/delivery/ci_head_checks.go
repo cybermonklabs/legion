@@ -470,7 +470,7 @@ func (r *CIRevisions) done(msg *natsgo.Msg, streamSeq uint64, outcome ciRevision
 
 // runHours logs one line ciRevisionsHourLine at the end of each hour on the reader's clock, from
 // the moment it started, with that hour's count of each outcome, every outcome named, zeros
-// included, at INFO, as the parity run's ci_parity_hour is. The hours tick on a clock.Ticker, so
+// included, at INFO, since the line is a record and no fault. The hours tick on a clock.Ticker, so
 // the next hour's end is armed once the line of the hour before it is logged. When ctx ends it logs
 // the part of the hour since its last line where that part counted any message, so a stop loses no
 // count.

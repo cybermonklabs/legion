@@ -17,13 +17,13 @@ import (
 
 // ci_head_copy.go is the store of Dispatch's copy of the CI evidence that Envoy's webhook intake
 // publishes as revisions (migration 20261209213309_ci_head_checks): a row for each head
-// (ci_heads), its check runs (ci_head_checks) and its commit statuses (ci_head_statuses), and the
-// record of each difference a results read finds between its CI answer from GitHub and the
-// answer from the copy (ci_parity_mismatches). The revisions' consumer writes a head through
-// ApplyCIHeadRevision, a results read reads the copy (ReadCIHeadCopies) and records what differs
-// and the heads the copy lacks (RecordCIParity), and the backfill asks intake for each enrolled
-// head that holds no revision (CIHeadsToAsk, MarkCIHeadsAsked, CIBackfillCounts). This file holds
-// no order of two observations: the consumer passes intake's contract's order, its one source.
+// (ci_heads), its check runs (ci_head_checks) and its commit statuses (ci_head_statuses). The
+// revisions' consumer writes a head through ApplyCIHeadRevision, a results read reads the copy
+// (ReadCIHeadCopies) and enrolls each head the copy holds no revision of (EnrollCIHeads), and the
+// backfill asks intake for each enrolled head that holds no revision (CIHeadsToAsk,
+// MarkCIHeadsAsked, CIBackfillCounts). The migration's table ci_parity_mismatches stays, and
+// nothing writes it. This file holds no order of two observations: the consumer passes intake's
+// contract's order, its one source.
 
 // CIHeadAskAgainAfter is how long the backfill waits after its ask of intake for a head before it
 // asks for it again: intake answers asynchronously, and the hour bounds the asks for one missing
@@ -222,59 +222,10 @@ func (CopiedCIRecords) Head(ctx context.Context, q store.Queryer, head CIHead) (
 	return copies[head], nil
 }
 
-// CIParityRow is one difference a results read found between its CI answer from GitHub and the
-// answer from the copy, for the check block CheckBlockID of the issue IssueKey at Head: Field names
-// the compared field, or the comparison's outcome where the copy could not be compared, and
-// CopyValue and GitHubValue are the two values. The issue, the block, the head and the field are
-// its key in ci_parity_mismatches.
-type CIParityRow struct {
-	IssueKey, CheckBlockID string
-	Head                   CIHead
-	Field                  string
-	CopyValue, GitHubValue string
-}
-
-// compareCIParityKeys orders two rows by their key, the order RecordCIParity writes them in.
-func compareCIParityKeys(a, b CIParityRow) int {
-	return cmp.Or(strings.Compare(a.IssueKey, b.IssueKey), strings.Compare(a.CheckBlockID, b.CheckBlockID),
-		strings.Compare(a.Head.Repo, b.Head.Repo), strings.Compare(a.Head.HeadSHA, b.Head.HeadSHA),
-		strings.Compare(a.Field, b.Field))
-}
-
 // compareCIHeads orders two heads by repository, then head SHA.
 func compareCIHeads(a, b CIHead) int {
 	return cmp.Or(strings.Compare(a.Repo, b.Repo), strings.Compare(a.HeadSHA, b.HeadSHA))
 }
-
-// recordCIParityStatement upserts each row of $1..$7 into ci_parity_mismatches at $8, in the
-// order of the arrays: a new key with count 1 and first and last seen at $8, a key already there
-// with its two values, last seen at $8 and count + 1. It answers the ordinal of each row whose key
-// was new, or whose values differ from what the statement's snapshot held (prior), or whose count
-// is not that snapshot's count + 1: another writer wrote the key between the snapshot and the
-// upsert, which waited for it, so the values this write replaced are not known and the row is
-// answered. PostgreSQL before 18 cannot return a replaced row's values from the upsert itself.
-const recordCIParityStatement = `
-	with given as (
-		select * from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[])
-			with ordinality as g(issue_key, check_block_id, repo, head_sha, field, copy_value, github_value, n)
-	), prior as (
-		select m.issue_key, m.check_block_id, m.repo, m.head_sha, m.field, m.copy_value, m.github_value, m.count
-		from ci_parity_mismatches m join given g using (issue_key, check_block_id, repo, head_sha, field)
-	), written as (
-		insert into ci_parity_mismatches as m
-			(issue_key, check_block_id, repo, head_sha, field, copy_value, github_value, first_seen, last_seen, count)
-		select issue_key, check_block_id, repo, head_sha, field, copy_value, github_value, $8::timestamptz, $8::timestamptz, 1
-		from given order by n
-		on conflict (issue_key, check_block_id, repo, head_sha, field) do update set
-			copy_value = excluded.copy_value, github_value = excluded.github_value,
-			last_seen = excluded.last_seen, count = m.count + 1
-		returning m.issue_key, m.check_block_id, m.repo, m.head_sha, m.field, m.copy_value, m.github_value, m.count
-	)
-	select g.n from written w
-	join given g using (issue_key, check_block_id, repo, head_sha, field)
-	left join prior p using (issue_key, check_block_id, repo, head_sha, field)
-	where p.count is null or w.count <> p.count + 1 or w.copy_value <> p.copy_value or w.github_value <> p.github_value
-	order by g.n`
 
 // enrollCIHeadsStatement makes the row of each head of $1 and $2 that the copy has none of,
 // enrolled at $3, in the order of the arrays, and leaves each row that exists as it is.
@@ -284,81 +235,24 @@ const enrollCIHeadsStatement = `
 	order by n
 	on conflict (repo, head_sha) do nothing`
 
-// RecordCIParity records what one results read found at now, in one transaction on pool of at
-// most two statements: each of rows in ci_parity_mismatches (recordCIParityStatement), and each of
-// enroll, the heads the copy holds no revision of, in ci_heads (enrollCIHeadsStatement), each
-// statement skipped where its list is empty. It answers the rows whose key was new or whose
-// values changed, in the order of their keys, so the caller logs one line for each. A key given
-// twice is written once, with its last values, and a head given twice is enrolled once. Each
-// statement writes its rows in the order of their keys, so two reads that record the same keys at
-// once wait for each other in one order and never deadlock. Of two reads that record one key at
-// once, the second answers it too where it cannot read the values the first wrote: a line twice,
-// never a line lost. Its input is the rows and heads of one read.
-func RecordCIParity(ctx context.Context, pool *store.Pool, rows []CIParityRow, enroll []CIHead, now time.Time) ([]CIParityRow, error) {
-	rows = slices.Clone(rows)
-	slices.SortStableFunc(rows, compareCIParityKeys)
-	rows = lastOfEachKey(rows)
-	enroll = slices.Clone(enroll)
-	slices.SortFunc(enroll, compareCIHeads)
-	enroll = slices.Compact(enroll)
-	if len(rows) == 0 && len(enroll) == 0 {
-		return nil, nil
+// EnrollCIHeads enrolls each of heads, heads a results read found the copy holds no revision of,
+// in ci_heads at now, in one statement on pool (enrollCIHeadsStatement), so the backfill asks
+// intake for each (CIHeadsToAsk); a head the copy has a row of keeps it as it is. It sends nothing
+// where heads is empty. A head given twice is enrolled once, and the heads are written in the
+// order of their keys, so two reads that enroll the same heads at once wait for each other in one
+// order and never deadlock.
+func EnrollCIHeads(ctx context.Context, pool *store.Pool, heads []CIHead, now time.Time) error {
+	heads = slices.Clone(heads)
+	slices.SortFunc(heads, compareCIHeads)
+	heads = slices.Compact(heads)
+	if len(heads) == 0 {
+		return nil
 	}
-	batch := &pgx.Batch{}
-	var answered []CIParityRow
-	if len(rows) > 0 {
-		columns := [7][]string{}
-		for i := range columns {
-			columns[i] = make([]string, len(rows))
-		}
-		for i, row := range rows {
-			columns[0][i], columns[1][i], columns[2][i], columns[3][i] = row.IssueKey, row.CheckBlockID, row.Head.Repo, row.Head.HeadSHA
-			columns[4][i], columns[5][i], columns[6][i] = row.Field, row.CopyValue, row.GitHubValue
-		}
-		batch.Queue(recordCIParityStatement, columns[0], columns[1], columns[2], columns[3], columns[4], columns[5], columns[6], now).
-			Query(func(result pgx.Rows) error {
-				for result.Next() {
-					var n int
-					if err := result.Scan(&n); err != nil {
-						return fmt.Errorf("upsert the mismatches: %w", err)
-					}
-					answered = append(answered, rows[n-1])
-				}
-				if err := result.Err(); err != nil {
-					return fmt.Errorf("upsert the mismatches: %w", err)
-				}
-				return nil
-			})
+	repos, shas := ciHeadColumns(heads)
+	if _, err := pool.Exec(ctx, enrollCIHeadsStatement, repos, shas, now); err != nil {
+		return fmt.Errorf("enroll %d heads the copy holds no revision of: %w", len(heads), err)
 	}
-	if len(enroll) > 0 {
-		repos, shas := ciHeadColumns(enroll)
-		store.QueueExec(batch, "enroll the heads", enrollCIHeadsStatement, repos, shas, now)
-	}
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("begin the record of a results read's CI parity: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-		return nil, fmt.Errorf("record a results read's CI parity, %d mismatches and %d heads: %w", len(rows), len(enroll), err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, fmt.Errorf("commit the record of a results read's CI parity: %w", err)
-	}
-	return answered, nil
-}
-
-// lastOfEachKey is rows, sorted by key with each key's rows in their given order, with the last
-// row of each key alone.
-func lastOfEachKey(rows []CIParityRow) []CIParityRow {
-	kept := rows[:0]
-	for i, row := range rows {
-		if i+1 < len(rows) && compareCIParityKeys(row, rows[i+1]) == 0 {
-			continue
-		}
-		kept = append(kept, row)
-	}
-	return kept
+	return nil
 }
 
 // ciHeadColumns is heads as the two arrays a statement unnests: their repositories and their SHAs.

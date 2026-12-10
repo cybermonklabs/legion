@@ -27,10 +27,10 @@ import (
 // branch_commits row and no event, and no claim, hold, seen mark or default branch in this
 // process's caches, so it keeps nothing it learned after its request (plan D32). Two things of the
 // process change as they do for any read, since neither changes an answer or a GitHub call: the
-// GitHub client's token cache fills as its calls mint installation tokens
-// (githubapp.Client.RepositoryToken), and a lapsed hold it reads is deleted, as a writer's read
-// deletes it (delivery.Branches' unseenHeld and isDefaultBranch). It reads the writer's claims and
-// settles of a commit (server.commitPulls.Refuses) without taking one, and what GitHub answered
+// GitHub client's token cache fills as its calls mint installation tokens, and a lapsed hold it
+// reads is deleted, as a writer's read deletes it (delivery.Branches' unseenHeld and
+// isDefaultBranch). It reads the writer's claims and settles of a commit
+// (server.commitPulls.Refuses) without taking one, and what GitHub answered
 // its own read-throughs it passes to the rest of its own request: each read of the stored heads
 // runs the writer's own statement over the stored rows with that request's answers laid on
 // (comparisonReader.answers), and its branch reads carry the default branch and the pairs refused

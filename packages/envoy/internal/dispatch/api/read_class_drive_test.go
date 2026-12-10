@@ -191,10 +191,10 @@ var readRowDrives = map[string]rowDrive{
 		fromMemory: "it lists the listener's interests and sessions, and reads no row"},
 	"GET /api/v1/issues/{key}/artifacts": {target: "/api/v1/issues/$issue/artifacts", statement: statementOf(`\bfrom\s+artifacts\s+where\s+issue_key\s*=\s*\$1\s+and\s+not\s+exists\s*\(\s*select\s+1\s+from\s+artifact_retirements\b`)},
 	// The after_merge and default_branch checks' read of whether a commit is on their branch, and
-	// the record of check k6's CI answer differing from the copy's (recordCIParity), which the
-	// /api/v2 row takes with the rest of this drive.
+	// the enrollment of the head of check k6 the copy of intake's CI record holds no revision of
+	// (askForCIHeads), which the /api/v2 row takes with the rest of this drive.
 	"GET /api/v1/issues/{key}/results": {target: "/api/v1/issues/$issue/results", statement: statementOf(`\bfrom\s+branch_commits\s+where\s+repo\b`),
-		alsoStatement: statementOf(`\binsert\s+into\s+ci_parity_mismatches\b`),
+		alsoStatement: statementOf(`\binsert\s+into\s+ci_heads\b`),
 		volatile: []volatileMember{
 			{"checks.*.compared_with.*.learned_at.at", "the moment the read learned a pull request's head from GitHub, its own clock: the read-only read stores nothing and keeps nothing after its request, so its writer's read asks GitHub again"},
 			{"checks.*.results.*.commit_stands.basis.learned_at.at", "the same moment, on the basis each result stands at"},

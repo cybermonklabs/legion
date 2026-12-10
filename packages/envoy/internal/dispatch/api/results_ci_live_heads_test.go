@@ -315,7 +315,7 @@ func TestTheRetentionKeepsExactlyTheHeadsTheResultsReadReads(t *testing.T) {
 	t.Parallel()
 	handler, database, served := resultsGitHubServed(t,
 		map[string]bool{liveHeadsWidgets: true, liveHeadsInfra: true, liveHeadsTools: true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	world := liveHeadsWorld{handler: handler, database: database}
 	cases := liveHeadsCases()
 	issues := make([]string, len(cases))
