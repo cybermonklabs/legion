@@ -1983,7 +1983,9 @@ export class ViewportAnchor extends Component<
   private measure(previousProps: Readonly<ViewportAnchorProps>): Snapshot | PressedRow | null {
     const { enabled } = this.props;
     if (enabled !== undefined && !enabled()) {
-      if (this.placesOff()) this.keepPlace(null);
+      // `placesOff`, with `enabled` already read false: `enabled()`, which may read the
+      // layout, runs once a commit.
+      if (this.owns === "document") this.keepPlace(null);
       return null;
     }
     // While another keeper claims the box, a commit moves it for nothing (`claimBox`).

@@ -516,9 +516,9 @@ async function readsOfOneScroll(cards: number): Promise<{ focused: Element; read
       ? new DOMRect()
       : new DOMRect(0, index * STACKED_CARD_HEIGHT - window.scrollY, 100, STACKED_CARD_HEIGHT);
   });
-  const scrollTo = (y: number) =>
+  const setScrollY = (y: number) =>
     Object.defineProperty(window, "scrollY", { configurable: true, value: y, writable: true });
-  scrollTo(0);
+  setScrollY(0);
   const queryClient = newQueryClient();
   queryClient.setQueryData<UserState>(["user-state"], { "CORE-1": issueState() });
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
@@ -528,9 +528,9 @@ async function readsOfOneScroll(cards: number): Promise<{ focused: Element; read
     await waitFor(() => expect(document.querySelectorAll("[data-turn]")).toHaveLength(cards));
     const drawn = [...document.querySelectorAll<HTMLElement>("[data-turn]")];
     for (const [index, card] of drawn.entries()) order.set(card, index);
-    const focused = drawn[0] as HTMLElement;
+    const focused = drawn[0];
     const at = (cards - 10) * STACKED_CARD_HEIGHT + STACKED_CARD_HEIGHT / 2;
-    scrollTo(at);
+    setScrollY(at);
     // The browser's scroll event for the page at the last ten cards, which user-event has no
     // form for: the tab reads that the reader has left the newest card.
     fireEvent.scroll(document);
@@ -541,7 +541,7 @@ async function readsOfOneScroll(cards: number): Promise<{ focused: Element; read
     // The reader turns the wheel, which makes the scroll that follows theirs; user-event has no
     // wheel.
     fireEvent.wheel(document, { deltaY: STACKED_CARD_HEIGHT });
-    scrollTo(at + STACKED_CARD_HEIGHT);
+    setScrollY(at + STACKED_CARD_HEIGHT);
     rects.mockClear();
     // The browser's scroll event for the reader's scroll, which user-event has no form for.
     fireEvent.scroll(document);
@@ -556,14 +556,14 @@ async function readsOfOneScroll(cards: number): Promise<{ focused: Element; read
 test(
   "a reader's scroll with the focus above the view reads rects by the cards in view, not by the cards above it",
   withScrollY(async () => {
-    const short = await readsOfOneScroll(100);
-    const long = await readsOfOneScroll(400);
+    const short = await readsOfOneScroll(25);
+    const long = await readsOfOneScroll(100);
     // The scroll read the focus's card, which it names, and so looked for the card to keep in
     // its stead.
     expect(short.read).toContain(short.focused);
     expect(long.read).toContain(long.focused);
-    // Four times the cards above the view cost a binary search over their tops two reads more,
-    // where a walk down every card above the view would read 300 more.
+    // Four times the cards, 90 above the view against 15, cost a binary search over their tops
+    // about two reads more, where a walk down every card above the view would read about 75 more.
     expect(long.read.length).toBeLessThanOrEqual(short.read.length + 4);
   })
 );

@@ -1096,14 +1096,15 @@ function drawFrameByFrame(
     () => request.mockRestore(),
     () => cancel.mockRestore()
   );
-  const view = render(
+  const draw = (rows: string[]) => (
     <List
       enabled={enabled}
       ownsScrollAnchoring={ownsScrollAnchoring}
-      rows={drawn}
+      rows={rows}
       scroller={scrollerRef}
     />
   );
+  const view = render(draw(drawn));
   const scroller = scrollerRef.current;
   if (scroller === null) throw new Error("scroller missing");
   Object.defineProperty(scroller, "clientHeight", { configurable: true, value: VIEWPORT_HEIGHT });
@@ -1117,15 +1118,7 @@ function drawFrameByFrame(
       asked.clear();
       for (const callback of due) callback(performance.now());
     },
-    rerender: (next: string[]) =>
-      view.rerender(
-        <List
-          enabled={enabled}
-          ownsScrollAnchoring={ownsScrollAnchoring}
-          rows={next}
-          scroller={scrollerRef}
-        />
-      ),
+    rerender: (next: string[]) => view.rerender(draw(next)),
     resized: () => {
       for (const callback of observers) callback([], undefined as unknown as ResizeObserver);
     },
@@ -1146,6 +1139,22 @@ function readerOnR10(scroller: HTMLElement): void {
   control.focus();
   expect(viewportTop("r10")).toBe(250);
   expect(controlTop("r10")).toBe(280);
+}
+
+/** The reader's pointer in the cases below: the box set to 300 px, and the pointer at rest on
+ *  r10, a few pixels on from the point it reached the row at, r10 standing 250 px down the view.
+ *  Returns r10's row. */
+function pointerRestsOnR10(scroller: HTMLElement): HTMLElement {
+  scroller.scrollTop = 300;
+  const row = rowOf("r10");
+  // The pointer reaches r10 at a point of its own, and comes to rest a few pixels on inside
+  // it: user-event's hover sets no point, and sends no move inside the row it is on.
+  fireEvent.pointerOver(row, { clientX: 20, clientY: 262 });
+  fireEvent.pointerMove(row, { clientX: 20, clientY: 262 });
+  fireEvent.pointerMove(row, { clientX: 23, clientY: 263 });
+  expect(chosen()).toEqual({ id: "r10", via: "pointer" });
+  expect(viewportTop("r10")).toBe(250);
+  return row;
 }
 
 // The focus is on a control in the view, and a commit adds a row above it, which the anchor
@@ -2006,16 +2015,8 @@ for (const then of [
 test("a row moved from under a pointer resting where its last move left it keeps its place, and so does every row in view", () => {
   const box = drawFrameByFrame(ids(30), { ownsScrollAnchoring: true });
   try {
-    box.scroller.scrollTop = 300;
-    const row = rowOf("r10");
-    // The pointer reaches r10 at a point of its own, and comes to rest a few pixels on inside
-    // it: user-event's hover sets no point, and sends no move inside the row it is on.
-    fireEvent.pointerOver(row, { clientX: 20, clientY: 262 });
-    fireEvent.pointerMove(row, { clientX: 20, clientY: 262 });
-    fireEvent.pointerMove(row, { clientX: 23, clientY: 263 });
-    expect(chosen()).toEqual({ id: "r10", via: "pointer" });
+    const row = pointerRestsOnR10(box.scroller);
     const seen = rowsInView();
-    expect(seen.r10).toBe(250);
 
     // Content above the rows grows by 300 px, which leaves r4 under the pointer.
     listTop += 300;
@@ -3912,15 +3913,7 @@ test("an initially disabled document owner neither holds a focused place nor tak
 test("a host that takes only its box over and answers enabled false keeps the row under the pointer through a commit of its own, and a row above it that grows then moves it not", () => {
   const box = drawFrameByFrame(ids(30), { enabled: () => false, ownsScrollAnchoring: true });
   try {
-    box.scroller.scrollTop = 300;
-    const row = rowOf("r10");
-    // The pointer reaches r10 at a point of its own, and comes to rest a few pixels on inside
-    // it: user-event's hover sets no point, and sends no move inside the row it is on.
-    fireEvent.pointerOver(row, { clientX: 20, clientY: 262 });
-    fireEvent.pointerMove(row, { clientX: 20, clientY: 262 });
-    fireEvent.pointerMove(row, { clientX: 23, clientY: 263 });
-    expect(chosen()).toEqual({ id: "r10", via: "pointer" });
-    expect(viewportTop("r10")).toBe(250);
+    pointerRestsOnR10(box.scroller);
     expect(box.scroller.style.getPropertyValue("overflow-anchor")).toBe("none");
 
     box.rerender(ids(30));
