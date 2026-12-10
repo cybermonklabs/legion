@@ -189,15 +189,16 @@ test("a focused row scrolled out of the window is no loss of focus", async ({ br
           const at = target instanceof Element ? target.scrollTop : window.scrollY;
           log(`scroll event ${describe(target)} at ${at} ${listState()}`);
           if (snap !== null && target instanceof Element && target.matches('[data-testid="inbox-drawer"]')) {
+            // Each element's place in the drawer's content, not on the screen: the element the
+            // browser's anchor follows moved in the content, and the scroll followed it.
+            const drawerTop = target.getBoundingClientRect().top;
             const changed: string[] = [];
             for (const [el, top, height] of snap.rects) {
-              if (!el.isConnected) {
-                if (height > 0) changed.push(`gone ${describe(el)} top=${top} h=${height}`);
-                continue;
-              }
+              if (!el.isConnected) continue;
               const rect = el.getBoundingClientRect();
-              if (Math.abs(rect.height - height) > 1)
-                changed.push(`${describe(el)} h ${height} -> ${rect.height} top ${top} -> ${rect.top}`);
+              const contentTop = rect.top - drawerTop + target.scrollTop;
+              if (Math.abs(contentTop - top) > 1 || Math.abs(rect.height - height) > 1)
+                changed.push(`${describe(el)} top ${top} -> ${contentTop} h ${height} -> ${rect.height} pos=${getComputedStyle(el).position}`);
             }
             log(`after fallback: scrollTop ${snap.top} -> ${at}; ${changed.length} changed:\n  ${changed.slice(0, 60).join("\n  ")}\n mutations:\n  ${mutations.join("\n  ")}`);
             snap = null;
@@ -212,13 +213,12 @@ test("a focused row scrolled out of the window is no loss of focus", async ({ br
           log(`focusin ${describe(event.target)} ${listState()}`);
           const target = event.target;
           if (target instanceof Element && target.matches('[data-testid="inbox-drawer"]')) {
+            const drawerRect = target.getBoundingClientRect();
             snap = {
               rects: [...target.querySelectorAll("*")]
-                .slice(0, 6000)
-                .map((el) => {
-                  const rect = el.getBoundingClientRect();
-                  return [el, rect.top, rect.height] as [Element, number, number];
-                }),
+                .map((el) => [el, el.getBoundingClientRect()] as const)
+                .filter(([, rect]) => rect.bottom > drawerRect.top && rect.top < drawerRect.bottom)
+                .map(([el, rect]) => [el, rect.top - drawerRect.top + target.scrollTop, rect.height] as [Element, number, number]),
               top: target.scrollTop,
             };
             mutations.length = 0;
