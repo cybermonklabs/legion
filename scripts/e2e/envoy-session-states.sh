@@ -82,11 +82,22 @@
 # and the setup checks that both listeners read that age. Only in check 8 does a listener of the
 # run's own write the age: the older 5m, the raise back to 2h, and the rollback to 5m.
 #
+# Check 9 holds a quiet window of 11 minutes (quiet_window), longer than the interest row's
+# five-minute refresh age (store.InterestRefreshAge) and the known record's ten-minute one
+# (session.KnownSessionRefreshAge), so a heartbeat path that rewrote either record at its age would
+# move that record's revision inside the window. At ENVOY_HEARTBEAT_MS=5000 a session heartbeats
+# about 132 times in it, and the check asks for 100 unchanged registrations of each session: the
+# margin is for a host's own timer, never for a heartbeat that took the full path, which the full
+# count shows by itself. It runs at whatever maximum age the session bucket carries when it starts,
+# 5m once check 8 has run, because each heartbeat writes the session's entry far inside either age.
+#
 # ---- the named checks ---------------------------------------------------------------------------
 # Each prints `PASS <name>` or `FAIL <name>: <reason>`, every selected check runs whatever the one
 # before it did, and the last line says how many ran and how many passed. The eight requirements of
 # this issue's proof map onto ten names, because requirement 3 holds separate things whose needs
-# differ and a reader has to be told which of them held:
+# differ and a reader has to be told which of them held; an eleventh name, 9, proves that every
+# heartbeat of a real session whose registration did not change takes the listener's unchanged
+# registration path, which writes the session's entry and neither of its records:
 #   1  stalled-session-reads-unresponsive     (3) -> 3a send-to-stalled-session-is-stored
 #   2  bus-outage-keeps-claims                       3b stored-deliveries-arrive-once
 #   4  role-claim-survives-lookups                   3c role-route-reaches-its-holder
@@ -94,6 +105,7 @@
 #   6  gone-only-past-the-horizon
 #   7  every-plugin-shows-the-state
 #   8  max-age-change-reaches-both-listeners
+#   9  unchanged-heartbeats
 #
 # ---- what the run starts, and what stops it ------------------------------------------------------
 # A NATS server (internal/testnats/cmd/natsd), two Envoy listeners on ports held from the kernel's
@@ -149,6 +161,7 @@ checks=(
   "gone-only-past-the-horizon omp claude model"
   "every-plugin-shows-the-state omp claude model"
   "max-age-change-reaches-both-listeners"
+  "unchanged-heartbeats omp claude"
 )
 
 usage() {
@@ -311,6 +324,22 @@ max_age_shown=2h0m0s
 # bucket at 2h.
 older_bucket_max_age=5m
 older_bucket_max_age_shown=5m0s
+# Check 9's quiet window in seconds, the unchanged registrations it asks of each session over it,
+# and how far a session's last_seen may stand behind the window's end read: three heartbeats. The
+# header says why the window is this long.
+quiet_window=660
+unchanged_per_session=100
+fresh_bound_ms=15000
+# What the last read of listener A's /metrics carried of envoy_listener_registrations_total
+# (registrations), what check 9's wait for its sessions to settle last saw (registrations_settled),
+# and the last heartbeat and state the last registry_last_seen read answered.
+reg_full=
+reg_unchanged=
+settled_full=
+settled_unchanged=
+settled_at=
+seen_last=
+seen_state=
 
 # own_session PIDFILE COMMAND… runs COMMAND in a session of its own and writes its pid and its start
 # time to PIDFILE (record_pid_sh, lib/process-tree.sh, before it execs COMMAND, so both are
@@ -533,6 +562,37 @@ last_seen() {
   jq -er '.last_seen' "$answer"
 }
 
+# registry_last_seen PORT SESSION sets seen_last and seen_state to the last heartbeat and the state
+# that GET /v1/registry/<id>?include=unresponsive,stopped answers for the session. A session whose
+# entry is not gone answers its entry's own, live or unresponsive; one with no entry answers its
+# known record's, state stopped, whose last_seen the session reaper sets to the last heartbeat of
+# the entry it deleted (sessionEntryHandler, cmd/listener/api.go). It fails, both left empty, for
+# an answer that carries no last_seen, as the 404 for a session the listener holds no record of
+# does. It sets globals, as session_state does, so the answer it leaves in $answer stays readable.
+registry_last_seen() {
+  seen_last=
+  seen_state=
+  api "$1" GET "/v1/registry/$2?include=unresponsive,stopped" || return 1
+  seen_last=$(jq -er '.last_seen | numbers' "$answer") || {
+    seen_last=
+    return 1
+  }
+  seen_state=$(jq -r '.state // empty' "$answer")
+}
+
+# registrations PORT reads envoy_listener_registrations_total off that listener's /metrics, through
+# api like every other read (the listener serves /metrics to any caller, so the token api sends
+# changes nothing), and sets reg_full and reg_unchanged to its {path="full"} and
+# {path="unchanged"} series. A counter's series appears at its first count (internal/metrics), so a
+# series the listener has not counted yet leaves its variable empty, which no caller reads as 0.
+registrations() {
+  reg_full=
+  reg_unchanged=
+  api "$1" GET /metrics || return 1
+  reg_full=$(sed -n 's/^envoy_listener_registrations_total{path="full"} \([0-9][0-9]*\)$/\1/p' "$answer")
+  reg_unchanged=$(sed -n 's/^envoy_listener_registrations_total{path="unchanged"} \([0-9][0-9]*\)$/\1/p' "$answer")
+}
+
 # healthz_max_age_is PORT WANT: that listener's /healthz says the session bucket carries WANT.
 healthz_max_age_is() {
   api "$1" GET /healthz || return 1
@@ -553,9 +613,10 @@ topics_hold() {
 }
 
 # ---- NATS, straight ------------------------------------------------------------------------------
-# Two reads this proof cannot make over HTTP: a publish onto a role's topic that never asks the
-# listener at all, and the role claim as the `envoy_roles` bucket really holds it. Both run the
-# NATS client this repository already depends on, from the checkout, so neither needs a `nats` CLI.
+# Three reads this proof cannot make over HTTP: a publish onto a role's topic that never asks the
+# listener at all, the role claim as the `envoy_roles` bucket really holds it, and the revision of a
+# session's interest row and known record. Each runs the NATS client this repository already
+# depends on, from the checkout, so none needs a `nats` CLI.
 nats_publish() {
   (cd "$root" && ESS_NATS_URL=$nats_url ESS_TOPIC=$1 ESS_BODY=$2 bun -e '
     import { connect } from "nats";
@@ -577,6 +638,22 @@ role_record() {
     if (entry !== null) process.stdout.write(new TextDecoder().decode(entry.value));
     await nc.close();
   ')
+}
+
+# kv_revision BUCKET KEY prints the revision of KEY's last write in BUCKET, read for that key alone,
+# and nothing when the bucket holds no value for it: no key, or a delete as its last write. Both
+# records it is asked of are kept under the session's own id. A store that keeps a record in chunks
+# (internal/kvchunk) keeps the record's manifest under that key and writes it last on every write of
+# the record, so the head key's revision moves with every write, chunked or whole.
+kv_revision() {
+  (cd "$root" && ESS_NATS_URL=$nats_url ESS_BUCKET=$1 ESS_KEY=$2 bun -e '
+    import { connect } from "nats";
+    const nc = await connect({ servers: process.env.ESS_NATS_URL });
+    const kv = await nc.jetstream().views.kv(process.env.ESS_BUCKET, { bindOnly: true });
+    const entry = await kv.get(process.env.ESS_KEY);
+    if (entry !== null && entry.operation === "PUT") process.stdout.write(String(entry.revision));
+    await nc.close();
+  ') 2>>"$evidence/logs/kv-revision.log"
 }
 
 # watch_exceptions starts the run's one subscriber of notifications.envoy.exceptions.>, whose file
@@ -904,14 +981,15 @@ write_omp_profile() {
   natives=$(omp_natives_dir)
   mkdir -p "$natives" "$work/home/.omp" "$work/agent"
   ln -sfT "$natives" "$work/home/.omp/natives"
-  # A selection with no check that needs a model turn needs no model route, and still needs a
-  # session: the profile then names a provider on a loopback port nothing listens on, so Oh My Pi
-  # starts, registers and heartbeats as it always does, and the one thing it cannot do is take a
-  # turn — which no check of that selection asks it to.
+  # A selection with no check that needs a model turn needs no model route, and the run copies no
+  # model key for it even where one is named; it still needs a session. The profile then names a
+  # provider on a loopback port nothing listens on, so Oh My Pi starts, registers and heartbeats as
+  # it always does, and the one thing it cannot do is take a turn — which no check of that
+  # selection asks it to.
   url=$model_base_url
   id=${model_id#*/}
   key="'!cat $work/model-key'"
-  if [ -z "$url" ]; then
+  if [ -z "$needs_model" ]; then
     url=http://127.0.0.1:1
     id=rig-unreachable-model
     key=rig-unreachable-key
@@ -975,6 +1053,18 @@ omp_start() {
   omp_launch omp omp_pid omp_fd
   wait_until 240 "Oh My Pi to print ready" grep -q '"type":"ready"' "$work/omp.out" ||
     refuse "Oh My Pi did not print ready$(running "$omp_pid" || printf ' and has gone'): $(tail -c 400 "$evidence/logs/omp-omp.stderr.log" 2>/dev/null)"
+}
+
+# omp_stop ends the run's Oh My Pi session as claude_stop ends Claude Code's: its stdin closed, the
+# agent stopped (stop_agent), and its pid, descriptor and session id cleared, so the next check that
+# needs a session starts one of its own.
+omp_stop() {
+  [ -n "$omp_fd" ] || return 0
+  exec {omp_fd}>&-
+  omp_fd=
+  stop_agent "$omp_pid"
+  omp_pid=
+  omp_session=
 }
 
 # omp_ask TYPE EXTRA SECONDS sends one RPC request and prints its answer. EXTRA is a JSON object
@@ -1057,15 +1147,26 @@ shows_state() {
 # (claudelaunch.Argv), with this checkout's claude-envoy as its one MCP server, and that server
 # told the plugin data directory Claude Code gives this plugin's hooks (see the build above).
 claude_start() { # claude_start SESSION [--resume]
-  local session=$1 flag=--session-id
+  local session=$1 flag=--session-id url=$model_base_url model=$claude_model key
   [ "${2:-}" != --resume ] || flag=--resume
+  # As write_omp_profile does for Oh My Pi: a selection with no check that needs a model turn copies
+  # no model key, and its Claude Code is pointed at a loopback port nothing listens on, so it
+  # starts, registers and heartbeats as it always does and cannot take a turn, which no check of
+  # that selection asks of it.
+  if [ -n "$needs_model" ]; then
+    key=$(cat "$work/model-key")
+  else
+    url=http://127.0.0.1:1
+    model=rig-unreachable-model
+    key=rig-unreachable-key
+  fi
   rm -f "$work/claude.in" "$work/claude.pid"
   mkfifo "$work/claude.in"
   touch "$work/claude.out"
   own_session "$work/claude.pid" \
     env -i PATH="$PATH" HOME="$work/home" TMPDIR="$work/tmp" CLAUDE_CONFIG_DIR="$work/claude-config" LEGION_E2E_RUN="$work" \
-    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 ANTHROPIC_BASE_URL="$model_base_url" \
-    ANTHROPIC_MODEL="$claude_model" ANTHROPIC_API_KEY="$(cat "$work/model-key")" \
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 ANTHROPIC_BASE_URL="$url" \
+    ANTHROPIC_MODEL="$model" ANTHROPIC_API_KEY="$key" \
     DISPATCH_URL="$dispatch_url" DISPATCH_TOKEN_FILE="$work/dispatch-token" \
     ENVOY_URL="http://127.0.0.1:$port_a" ENVOY_TOKEN_FILE="$work/envoy-token" \
     ENVOY_NATS_URL="$nats_url" ENVOY_HEARTBEAT_MS="$heartbeat_ms" \
@@ -1808,6 +1909,223 @@ check_max_age_change_reaches_both_listeners() {
     state_is "$port_a" "$late" unresponsive gone || return 1
   wait_until 120 "listener B to read it gone too" state_is "$port_b" "$late" unresponsive gone || return 1
   note "the rollback to $older_bucket_max_age reached both listeners, and the session stalled past it then reads gone"
+}
+
+# ---- 9. an unchanged heartbeat writes the session's entry alone -------------------------------------------
+# A real session of each host, started and left alone: no prompt, no user turn, and nothing the
+# script starts, stops or changes from the window's first read to its last. Neither host needs a
+# turn to register: pi-envoy registers its session and starts its heartbeat on Oh My Pi's
+# session_start (packages/pi-envoy/extensions/envoy.ts), and claude-envoy's channel server does
+# both as it starts (startChannelSession, packages/claude-envoy/src/envoy-channel-server.ts), which
+# is when Claude Code spawns its MCP servers, before any line reaches its stdin.
+#
+# Each heartbeat of a session whose registration did not change takes the listener's unchanged
+# path, which writes the session's entry and neither its interest row nor its known record. So over
+# the quiet window, whose length the header explains, listener A counts no full registration and at
+# least unchanged_per_session unchanged ones for each session, each session's last_seen at the end
+# read is at most three heartbeats old, and neither record of either session moves its revision on
+# the run's own NATS server. A plugin whose registration changed from one heartbeat to the next
+# would show as a full registration. The counter has no session label and both hosts register
+# through listener A, so its counts are the two sessions' together; an agent an earlier check left
+# running is stopped first, so that no third session heartbeats into them. Both reads are kept as
+# JSON under answers/, each value beside the time it was read at.
+check_unchanged_heartbeats() {
+  local status=0
+  omp_stop
+  claude_stop
+  unchanged_heartbeats_window || status=$?
+  # Whatever the window came to, both sessions end here, and a later check starts its own.
+  omp_stop
+  claude_stop
+  return "$status"
+}
+
+# unchanged_heartbeats_window is check 9 from its two starts to its verdict, which
+# check_unchanged_heartbeats wraps so that a refusal at any step still stops both sessions.
+unchanged_heartbeats_window() {
+  local before start=$evidence/answers/$check.start.json end=$evidence/answers/$check.end.json
+  local full_start full_end unchanged_start unchanged_end want host session record was now
+  local seen seen_at age joined settle_note failed=()
+  # Each session's first registration takes the full path, so the full count before either session
+  # starts is what tells the wait below that both have made theirs. A listener that has registered
+  # nothing yet has no series, which is none made.
+  registrations "$port_a" ||
+    refuse "listener A's /metrics answered $api_status before the sessions started: $(head -c 200 "$answer")" || return 1
+  before=${reg_full:-0}
+  omp_start || return 1
+  omp_session=$(omp_session_id) || refuse "Oh My Pi named no session id" || return 1
+  claude_session=$(python3 -c 'import uuid; print(uuid.uuid4())')
+  claude_start "$claude_session" || refuse "Claude Code wrote no pid for its session" || return 1
+  wait_until 180 "the Oh My Pi session to register live" state_is "$port_a" "$omp_session" '' live || return 1
+  wait_until 240 "the Claude Code session to register live" state_is "$port_a" "$claude_session" '' live ||
+    refuse "$reason with no turn: the session's registration and heartbeat are claude-envoy's channel server's (startChannelSession), which runs once Claude Code spawns its MCP servers$(running "$claude_pid" || printf ', and Claude Code has gone'): $(tail -c 400 "$evidence/logs/claude.stderr.log" 2>/dev/null)" || return 1
+  wait_until 60 "both sessions' first registrations to count on the full path" \
+    full_count_at_least "$((before + 2))" || return 1
+  # The settle wait opens the window on a start that is over. A count that has not settled when its
+  # bound ends fails nothing here: the start read's file says so, and the window is held and judged
+  # all the same, so heartbeats that keep taking the full path fail on the full count's rise inside
+  # the window, as a correct build that kept registering again would too.
+  settled_full=
+  settled_unchanged=
+  settled_at=
+  settle_note=
+  if ! wait_until 120 "both sessions' heartbeats to settle on the unchanged path" registrations_settled 2; then
+    settle_note="the full count did not settle before the window"
+    reason=
+    note "$settle_note: its last read was full ${reg_full:-none}, unchanged ${reg_unchanged:-none}"
+  fi
+  # A read either observation could not make is one failure among the rest. The window is held
+  # whatever the start read found, and the verdict judges every condition its values allow: a
+  # series a listener has never counted, as the unchanged path's is where no heartbeat takes it, is
+  # missing at the start and does not keep the window from showing what the full path did in it.
+  observe_heartbeats start "$start" "$settle_note" || failed+=("$reason")
+  if ! hold_quiet_window "$quiet_window"; then
+    failed+=("$reason")
+    joined=$(printf '%s; ' "${failed[@]}")
+    refuse "${joined%; }"
+    return 1
+  fi
+  observe_heartbeats end "$end" || failed+=("$reason")
+  # The verdict is read out of the two files the evidence keeps, so what was judged and what a
+  # reader finds are one thing. Every condition is judged, and the refusal names each that failed.
+  # A value a read could not make is null in its file, which no condition below compares.
+  full_start=$(jq -r .registrations.full "$start")
+  full_end=$(jq -r .registrations.full "$end")
+  unchanged_start=$(jq -r .registrations.unchanged "$start")
+  unchanged_end=$(jq -r .registrations.unchanged "$end")
+  want=$((2 * unchanged_per_session))
+  if counted "$full_start" && counted "$full_end" && [ "$full_end" -ne "$full_start" ]; then
+    failed+=("envoy_listener_registrations_total{path=\"full\"} read $full_start at the window's start and $full_end at its end, where no registration of the ${quiet_window}s window may take the full path")
+  fi
+  if counted "$unchanged_start" && counted "$unchanged_end" &&
+    [ "$((unchanged_end - unchanged_start))" -lt "$want" ]; then
+    failed+=("envoy_listener_registrations_total{path=\"unchanged\"} rose by $((unchanged_end - unchanged_start)), from $unchanged_start to $unchanged_end, over the ${quiet_window}s window, under the $want of $unchanged_per_session for each of the two sessions")
+  fi
+  for host in omp claude; do
+    session=$(observed "$end" "$host" session_id)
+    seen=$(observed "$end" "$host" last_seen)
+    seen_at=$(observed "$end" "$host" last_seen_read_at_ms)
+    if counted "$seen"; then
+      age=$((seen_at - seen))
+      [ "$age" -le "$fresh_bound_ms" ] ||
+        failed+=("the $host session $session's last_seen $seen, answered with state $(observed "$end" "$host" last_seen_state), was ${age}ms older than the end read at $seen_at, past ${fresh_bound_ms}ms")
+    fi
+    for record in interest known; do
+      was=$(observed "$start" "$host" "${record}_revision")
+      now=$(observed "$end" "$host" "${record}_revision")
+      if counted "$was" && counted "$now" && [ "$now" != "$was" ]; then
+        failed+=("the $host session $session's $(record_name "$record") moved from revision $was to $now over the window")
+      fi
+    done
+  done
+  joined=$(printf '%s; ' "${failed[@]}")
+  [ "${#failed[@]}" -eq 0 ] || refuse "${joined%; }" || return 1
+  note "over ${quiet_window}s: no full registration, $((unchanged_end - unchanged_start)) unchanged ones, both sessions fresh at the end read, and neither session's interest row nor known record written"
+}
+
+# counted VALUE: VALUE is a whole number, not the null an observation writes for a read it could
+# not make.
+counted() { [[ $1 =~ ^[0-9]+$ ]]; }
+
+# full_count_at_least N: listener A's /metrics counts at least N full registrations.
+full_count_at_least() { registrations "$port_a" && [ -n "$reg_full" ] && [ "$reg_full" -ge "$1" ]; }
+
+# registrations_settled SESSIONS: listener A's full count has stood still for three heartbeats, over
+# which its unchanged count rose by at least two heartbeats of each of SESSIONS sessions. A
+# registration that follows a change takes the full path as it should, and a host can make one as it
+# finishes starting, so the window opens on heartbeats that have settled on the unchanged path, not
+# on a start still under way. settled_full, settled_unchanged and settled_at hold the full count it
+# last saw move, the unchanged count then, and when.
+registrations_settled() {
+  local now
+  registrations "$port_a" && [ -n "$reg_full" ] && [ -n "$reg_unchanged" ] || return 1
+  now=$(date +%s%3N)
+  if [ "$reg_full" != "$settled_full" ]; then
+    settled_full=$reg_full
+    settled_unchanged=$reg_unchanged
+    settled_at=$now
+    return 1
+  fi
+  [ "$((now - settled_at))" -ge "$((3 * heartbeat_ms))" ] &&
+    [ "$((reg_unchanged - settled_unchanged))" -ge "$((2 * $1))" ]
+}
+
+# observe_heartbeats LABEL FILE [NOTE] writes one read of check 9's window to FILE as JSON, each
+# value beside the epoch milliseconds it was read at, with NOTE, when given, as its `note`:
+# listener A's two registration counts, whose /metrics body it keeps beside FILE, and for each
+# session its last_seen and the state it was answered with (registry_last_seen, so a session whose
+# entry is gone answers the last heartbeat its known record keeps) and the revision of its interest
+# row (envoy_interests) and of its known record (envoy_known_sessions), each key read on its own. A
+# series, a last_seen or a revision it cannot read is written as null and refuses the check once
+# the file is written, naming each: what is not there is no 0 and no revision to compare, and the
+# file still holds every value that was there.
+observe_heartbeats() {
+  local label=$1 out=$2 note_text=${3:-} metrics_at row host session seen_at interest interest_at
+  local known known_at sessions joined rows=() missing=()
+  if registrations "$port_a"; then
+    [ -n "$reg_full" ] || missing+=("the envoy_listener_registrations_total{path=\"full\"} series on listener A's /metrics")
+    [ -n "$reg_unchanged" ] || missing+=("the envoy_listener_registrations_total{path=\"unchanged\"} series on listener A's /metrics")
+  else
+    missing+=("listener A's /metrics, which answered $api_status")
+  fi
+  metrics_at=$(date +%s%3N)
+  [ ! -e "$answer" ] || cp -f "$answer" "${out%.json}.metrics.txt"
+  for row in "omp $omp_session" "claude $claude_session"; do
+    read -r host session <<<"$row"
+    registry_last_seen "$port_a" "$session" ||
+      missing+=("the $host session $session's last_seen, which listener A answered $api_status: $(head -c 200 "$answer" 2>/dev/null)")
+    seen_at=$(date +%s%3N)
+    interest=$(kv_revision envoy_interests "$session") || interest=
+    interest_at=$(date +%s%3N)
+    [ -n "$interest" ] ||
+      missing+=("the $host session $session's interest row in envoy_interests (kv-revision.log has any error)")
+    known=$(kv_revision envoy_known_sessions "$session") || known=
+    known_at=$(date +%s%3N)
+    [ -n "$known" ] ||
+      missing+=("the $host session $session's known record in envoy_known_sessions (kv-revision.log has any error)")
+    rows+=("$(jq -cn --arg host "$host" --arg session "$session" --argjson seen "${seen_last:-null}" \
+      --arg seen_state "$seen_state" --argjson seen_at "$seen_at" --argjson interest "${interest:-null}" \
+      --argjson interest_at "$interest_at" --argjson known "${known:-null}" --argjson known_at "$known_at" \
+      '{host:$host,session_id:$session,last_seen:$seen,
+        last_seen_state:(if $seen_state == "" then null else $seen_state end),last_seen_read_at_ms:$seen_at,
+        interest_revision:$interest,interest_read_at_ms:$interest_at,
+        known_revision:$known,known_read_at_ms:$known_at}')")
+  done
+  sessions=$(printf '%s\n' "${rows[@]}" | jq -cs .)
+  jq -n --arg label "$label" --arg note "$note_text" --arg listener "http://127.0.0.1:$port_a" \
+    --arg nats "$nats_url" --argjson at "$metrics_at" --argjson full "${reg_full:-null}" \
+    --argjson unchanged "${reg_unchanged:-null}" --argjson sessions "$sessions" \
+    '{observation:$label,note:(if $note == "" then null else $note end),listener:$listener,nats:$nats,
+      registrations:{read_at_ms:$at,full:$full,unchanged:$unchanged},sessions:$sessions}' >"$out"
+  note "$label read: full ${reg_full:-none}, unchanged ${reg_unchanged:-none}; $(jq -r '[.sessions[] | "\(.host) last_seen \(.last_seen) (\(.last_seen_state)), interest row revision \(.interest_revision), known record revision \(.known_revision)"] | join("; ")' "$out")"
+  joined=$(printf '%s; ' "${missing[@]}")
+  [ "${#missing[@]}" -eq 0 ] || refuse "the $label read is missing ${joined%; }; see $out" || return 1
+}
+
+# observed FILE HOST FIELD prints FIELD of HOST's session out of one of observe_heartbeats' files.
+observed() { jq -r --arg host "$2" --arg field "$3" '.sessions[] | select(.host == $host) | .[$field]' "$1"; }
+
+# record_name RECORD names the record whose revision observe_heartbeats keeps as RECORD_revision.
+record_name() {
+  case $1 in
+    interest) echo "interest row (envoy_interests)" ;;
+    known) echo "known record (envoy_known_sessions)" ;;
+  esac
+}
+
+# hold_quiet_window SECONDS is check 9's one wait: a single sleep, under which the script starts,
+# stops and changes no session and touches no service. A sleep that ends early or by a signal to it
+# alone fails the check, naming how long the window held, and the checks after it still run; a
+# signal to this script ends the run through its traps, as it does anywhere else.
+hold_quiet_window() {
+  local from held status=0
+  from=$(date +%s%3N)
+  note "holding the quiet window: ${1}s with nothing started, stopped or changed"
+  sleep "$1" || status=$?
+  held=$((($(date +%s%3N) - from) / 1000))
+  [ "$status" -eq 0 ] ||
+    refuse "the quiet window's wait was interrupted, status $status, after ${held}s of ${1}s" || return 1
+  [ "$held" -ge "$1" ] || refuse "the quiet window's wait ended after ${held}s of ${1}s" || return 1
 }
 
 # ---- the run -----------------------------------------------------------------------------------------
