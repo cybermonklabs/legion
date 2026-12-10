@@ -101,6 +101,7 @@ go_library(
         "inbox_dismiss.go",
         "inbox_queries.go",
         "inbox_read.go",
+        "inbox_scope.go",
         "issue_advances.go",
         "issue_as_of.go",
         "issue_ask_lifecycle.go",
