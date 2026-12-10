@@ -161,6 +161,7 @@ GROUPS = [
         "TestARelaunchedRoleHolderReclaimsItsRoleAndItsOwnStopFreesIt",
         "TestARelayBackoffAfterAHealthyRunStartsAgainFromTheFirst",
         "TestARelayBackoffAfterARunWhosePullStalledKeepsItsDoubledWait",
+        "TestARelayBacksOffAQuickSecondInjectedLoss",
         "TestARelayHandsOverALapsedSessionsMessagesToTheConsumerThatStands",
         "TestARelayReplyTokenCannotBeGuessed",
         "TestARelayRestartKeepsTheTopicARegistrationOnAnotherListenerAddedUnderItsRead",

@@ -146,8 +146,8 @@ filegroup(
 filegroup(
     name = "reads_daemon_textcheck",
     srcs = [
-        # guide_and_skill_texts_test.go and operator_guides_code_test.go read these two, and
-        # way_back_doc_test.go reads the rollback index and its per-section pages.
+        # guide_and_skill_texts_test.go reads the example; operator_guides_code_test.go reads the README.
+        # way_back_doc_test.go and plan_guidance_rollback_doc_test.go read rollback and section-only pages.
         "deploy/kubernetes/daemon/legion.yaml.example",
         "deploy/kubernetes/operator-route/README.md",
     ] + glob(["docs/rollbacks/**/*.md"]),
@@ -676,6 +676,7 @@ filegroup(
         "//packages/daemon/internal/credential:all_files",
         "//packages/daemon/internal/daemon:all_files",
         "//packages/daemon/internal/dispatch:all_files",
+        "//packages/daemon/internal/dispatch/dispatchtest:all_files",
         "//packages/daemon/internal/envlisting:all_files",
         "//packages/daemon/internal/execfile:all_files",
         "//packages/daemon/internal/experiment:all_files",

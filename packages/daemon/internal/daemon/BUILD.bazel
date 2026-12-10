@@ -199,6 +199,7 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/contracts:fixtures/capability-redaction.json",  # keep
     "//packages/daemon/internal/api:state_golden_test.go",  # keep
     "//packages/daemon/internal/dispatch:testdata/issue-row/no-route-status-writes-v2.json",  # keep
+    "//packages/daemon/internal/intake:files_testdata_dispatch_readback_any",  # keep
     "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
     "//packages/daemon/internal/intake:testdata/github/pr-opened.json",  # keep
     "//packages/daemon/internal/runtime/sandbox:all_files",  # keep
@@ -252,6 +253,7 @@ go_test(
         "basis_gate_scratch_dispatch_test.go",
         "basis_opening_told_test.go",
         "basis_seed_test.go",
+        "basis_seed_who_approved_test.go",
         "basis_stays_scratch_dispatch_test.go",
         "behind_entry_fence_live_test.go",
         "blockers_scratch_dispatch_test.go",
@@ -284,6 +286,7 @@ go_test(
         "carried_child_stop_test.go",
         "catch_up_delivery_test.go",
         "catch_up_settling_test.go",
+        "catchup_duplicate_bus_test.go",
         "changes_request_delivery_test.go",
         "check_wake_test.go",
         "child_adoption_live_test.go",
@@ -693,6 +696,10 @@ go_test(
         "queued_root_entry_test.go",
         "rate_reading_boot_test.go",
         "rate_reading_test.go",
+        "readback_bus_rig_test.go",
+        "readback_forged_bus_test.go",
+        "readback_rank_bus_test.go",
+        "readback_stored_bus_test.go",
         "readiness_test.go",
         "readmission_failure_window_test.go",
         "reads_by_branch_test.go",
@@ -868,6 +875,10 @@ go_test(
         "wake_wave_refresh_test.go",
         "wake_wave_test.go",
         "wake_write_retry_test.go",
+        "who_approved_basis_bus_test.go",
+        "who_approved_bus_test.go",
+        "who_approved_readers_test.go",
+        "who_approved_register_test.go",
         "workflow_start_after_stop_test.go",
         "workflow_test.go",
         "workspace_dir_test.go",
@@ -908,6 +919,7 @@ go_test(
         "//packages/daemon/internal/controller",
         "//packages/daemon/internal/credential",
         "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/dispatch/dispatchtest",
         "//packages/daemon/internal/envlisting",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/experiment",
