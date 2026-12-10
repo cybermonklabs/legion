@@ -74,11 +74,11 @@
 # SKILL_SCENARIOS_POSTGRES_URL and SKILL_SCENARIOS_NATS_URL, so the batch starts no container, and
 # its Oh My Pi (LEGION_TEST_OMP) as SKILL_SCENARIOS_OMP, each unless the variable of the rig's own
 # is set; the model route; with RT_STORE, the runs an earlier pod of the Job stored (rig.sh
-# restore-stored); `bun install --frozen-lockfile`; for owner-walk, the capture of a real
+# restore-stored); `bun install --frozen-lockfile --ignore-scripts`; for owner-walk, the capture of a real
 # plans read at the label checkout (rig.sh plans-capture), whose answer every owner-walk proxy
 # serves, its keys mapped to the run's; each label's tree (none for the head label of
 # separate-pod, controller-p0, forward-only or forward-owner, which is the checkout itself), its
-# `bun install --frozen-lockfile`, and its profile; each case's or world's batch; then the rows,
+# `bun install --frozen-lockfile --ignore-scripts`, and its profile; each case's or world's batch; then the rows,
 # the reach lines and the cells.
 #
 # The model: SKILL_SCENARIOS_MODEL=standin runs every turn on the model stand-in (model-standin.ts),
@@ -148,8 +148,8 @@ select_checkout() {
 
 install_label_tree() {
   local label=$1 tree=$2
-  (cd "$tree" && bun install --frozen-lockfile) >>"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
-    refuse "bun install --frozen-lockfile in the label tree $label failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
+  (cd "$tree" && bun install --frozen-lockfile --ignore-scripts) >>"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
+    refuse "bun install --frozen-lockfile --ignore-scripts in the label tree $label failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
 }
 
 [ $# -ge 2 ] || refuse "$usage"
@@ -254,13 +254,13 @@ model_route() {
   say "the model: $provider/$SKILL_SCENARIOS_MODEL_ID"
 }
 
-# bun_install runs `bun install --frozen-lockfile` in this checkout and in the label checkout.
+# bun_install runs `bun install --frozen-lockfile --ignore-scripts` in this checkout and in the label checkout.
 bun_install() {
-  say "bun install --frozen-lockfile"
-  (cd "$root" && bun install --frozen-lockfile) >"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
-    refuse "bun install --frozen-lockfile failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
-  [ "$checkout" = "$root" ] || (cd "$checkout" && bun install --frozen-lockfile) >>"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
-    refuse "bun install --frozen-lockfile in $checkout failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
+  say "bun install --frozen-lockfile --ignore-scripts"
+  (cd "$root" && bun install --frozen-lockfile --ignore-scripts) >"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
+    refuse "bun install --frozen-lockfile --ignore-scripts failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
+  [ "$checkout" = "$root" ] || (cd "$checkout" && bun install --frozen-lockfile --ignore-scripts) >>"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
+    refuse "bun install --frozen-lockfile --ignore-scripts in $checkout failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
 }
 
 # rig_error_tails SCENARIO: a run the rig failed keeps its logs in the pod alone, and the pod keeps
