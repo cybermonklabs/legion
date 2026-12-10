@@ -60,9 +60,17 @@ func baseRunnerMigrate(ctx context.Context, s *Store, set fs.FS) error {
 	})
 }
 
-// numberedMigrations is the embedded set's numbered files, the ones the base's runner applied:
-// every migration at or below the version that closed the numbered series (migrationid.ClosedAt).
+// numberedMigrations is the embedded set's numbered files, the ones the base's runner applied
+// (numberedSeries).
 func numberedMigrations(t *testing.T) fstest.MapFS {
+	t.Helper()
+	numbered, _ := numberedSeries(t)
+	return numbered
+}
+
+// numberedSeries is the embedded set's numbered files, every migration at or below the version
+// that closed the numbered series, and that version (migrationid.ClosedAt).
+func numberedSeries(t *testing.T) (fstest.MapFS, int) {
 	t.Helper()
 	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
 	if err != nil {
@@ -82,13 +90,13 @@ func numberedMigrations(t *testing.T) fstest.MapFS {
 			numbered["migrations/"+migration.Name] = &fstest.MapFile{Data: []byte(migration.SQL)}
 		}
 	}
-	return numbered
+	return numbered, closedAt
 }
 
-func TestMigrateWidensTheBaseRunners57VersionsWithoutChangingTheirHistory(t *testing.T) {
+func TestMigrateWidensTheBaseRunnersNumberedVersionsWithoutChangingTheirHistory(t *testing.T) {
 	ctx := context.Background()
 	s := emptySchemaStore(t)
-	numbered := numberedMigrations(t)
+	numbered, closedAt := numberedSeries(t)
 	if err := baseRunnerMigrate(ctx, s, numbered); err != nil {
 		t.Fatalf("base runner: %v", err)
 	}
@@ -110,8 +118,8 @@ func TestMigrateWidensTheBaseRunners57VersionsWithoutChangingTheirHistory(t *tes
 		return got
 	}
 	before := read()
-	if len(before) != 57 {
-		t.Fatalf("base fixture records %d versions, want the 57 shipped numbered files", len(before))
+	if len(before) != closedAt {
+		t.Fatalf("base fixture records %d versions, want the %d numbered files", len(before), closedAt)
 	}
 	for i, row := range before {
 		if row.Version != int64(i+1) {
@@ -138,7 +146,7 @@ func TestMigrateWidensTheBaseRunners57VersionsWithoutChangingTheirHistory(t *tes
 	if err := baseRunnerMigrate(ctx, s, numbered); err != nil {
 		t.Fatalf("base runner boot over widened, expanded schema: %v", err)
 	}
-	if after := read(); len(after) != 58 || !reflect.DeepEqual(before, after[:57]) {
+	if after := read(); len(after) != closedAt+1 || !reflect.DeepEqual(before, after[:closedAt]) {
 		t.Fatal("base runner changed numbered history or lost the new version")
 	}
 }

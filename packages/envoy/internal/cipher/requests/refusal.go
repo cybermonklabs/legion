@@ -69,7 +69,7 @@ var errDecisionInputsChanged = errors.New("broker: the SQL inputs changed before
 func enrollmentFromDecision(e store.EnrollmentDecision) enrollmentRow {
 	return enrollmentRow{
 		ID: e.ID, Kind: e.Kind, Thumbprint: e.Thumbprint, Operator: e.Operator, Service: e.Service,
-		Subject: e.Subject, Host: e.Host, RuntimeID: e.RuntimeID, Slot: e.Slot, SessionID: e.SessionID,
+		Subject: e.Subject, Issuer: e.Issuer, Host: e.Host, RuntimeID: e.RuntimeID, Slot: e.Slot, SessionID: e.SessionID,
 		Projects: e.Projects, Claim: e.Claim,
 	}
 }

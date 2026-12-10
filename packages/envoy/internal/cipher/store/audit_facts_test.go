@@ -462,7 +462,7 @@ const appendAuditAtBase = `insert into audit (kind, enrollment_id, request_id, g
 		with ordinality as r(kind, enrollment_id, request_id, grant_id, actor, detail, times, n)
 	order by r.n`
 
-// TestARowFromBeforeTheExpansionHasNoFacts applies the 57 numbered migrations as the base's runner
+// TestARowFromBeforeTheExpansionHasNoFacts applies the numbered migrations as the base's runner
 // did, appends rows as the previous release did, and then applies every embedded migration. The
 // table keeps its relation and every row its tuple, id and detail; the old rows read NULL facts
 // and a NULL xact_id and belong to the initial generation, which has no predecessor; the sequence

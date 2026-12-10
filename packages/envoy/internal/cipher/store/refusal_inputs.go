@@ -21,9 +21,11 @@ type DecisionReader interface {
 
 // EnrollmentDecision is the enrollment and withheld-name input to a credential
 // decision. Live is read at the decision point, not treated as an immutable fact.
+// Issuer is enrollments.issuer, the URL of the issuer whose token proved a pod's
+// subject, which a pod's project mapping reads.
 type EnrollmentDecision struct {
 	ID, Kind, Thumbprint, RuntimeID, Slot, SessionID, Claim string
-	Operator, Service, Subject, Host                        *string
+	Operator, Service, Subject, Issuer, Host                *string
 	Projects, Withheld                                      []string
 	Live                                                    bool
 }
@@ -34,12 +36,12 @@ type EnrollmentDecision struct {
 // final release must leave a claim's pod available for hand-over.
 func ReadEnrollmentDecision(ctx context.Context, q DecisionReader, id string) (EnrollmentDecision, error) {
 	var e EnrollmentDecision
-	err := q.QueryRow(ctx, `select e.id, e.kind, e.operator, c.service, c.host, e.subject, e.thumbprint,
+	err := q.QueryRow(ctx, `select e.id, e.kind, e.operator, c.service, c.host, e.subject, e.issuer, e.thumbprint,
 		e.runtime_id, e.slot, coalesce(e.session_id, ''), coalesce(e.projects, '{}'), coalesce(e.claim, ''),
 		e.revoked_at is null and enrollment_lease_live(e.lease_expires_at),
 		coalesce((select array_agg(w.name order by w.name) from withheld_secrets w where w.enrollment_id=e.id), '{}')
 		from enrollments e left join launcher_credentials c on c.id=e.launcher_credential_id where e.id=$1`, id).
-		Scan(&e.ID, &e.Kind, &e.Operator, &e.Service, &e.Host, &e.Subject, &e.Thumbprint,
+		Scan(&e.ID, &e.Kind, &e.Operator, &e.Service, &e.Host, &e.Subject, &e.Issuer, &e.Thumbprint,
 			&e.RuntimeID, &e.Slot, &e.SessionID, &e.Projects, &e.Claim, &e.Live, &e.Withheld)
 	return e, err
 }
@@ -50,7 +52,8 @@ func (e EnrollmentDecision) SameInputs(other EnrollmentDecision) bool {
 	return e.ID == other.ID && e.Kind == other.Kind && e.Thumbprint == other.Thumbprint &&
 		e.RuntimeID == other.RuntimeID && e.Slot == other.Slot && e.SessionID == other.SessionID && e.Claim == other.Claim &&
 		sameDecisionPointer(e.Operator, other.Operator) && sameDecisionPointer(e.Service, other.Service) &&
-		sameDecisionPointer(e.Subject, other.Subject) && sameDecisionPointer(e.Host, other.Host) &&
+		sameDecisionPointer(e.Subject, other.Subject) && sameDecisionPointer(e.Issuer, other.Issuer) &&
+		sameDecisionPointer(e.Host, other.Host) &&
 		slices.Equal(e.Projects, other.Projects) && slices.Equal(e.Withheld, other.Withheld)
 }
 
@@ -95,7 +98,7 @@ func ReadReleaseDecision(ctx context.Context, q DecisionReader, grantID string) 
 	err := q.QueryRow(ctx, `select g.enrollment_id, g.expires_at,
 		g.revoked_at is null and (g.expires_at is null or g.expires_at > clock_timestamp()),
 		r.id, r.reason, r.rules_version, r.state, coalesce(r.decided_by, ''), r.lifetime_seconds, r.record_id,
-		coalesce(cr.kind, ''), coalesce(asked.kind, ''), asked.operator, asked.subject, coalesce(asked.projects, '{}'),
+		coalesce(cr.kind, ''), coalesce(asked.kind, ''), asked.operator, asked.subject, asked.issuer, coalesce(asked.projects, '{}'),
 		case when cr.kind=$2 then cr.body else '' end,
 		coalesce(case when cr.kind=$2 then cr.created_at end, '0001-01-01 00:00:00+00'::timestamptz),
 		coalesce(cr.kind=$2, false)
@@ -104,7 +107,7 @@ func ReadReleaseDecision(ctx context.Context, q DecisionReader, grantID string) 
 		left join enrollments asked on asked.id=cr.enrollment_id where g.id=$1`, grantID, record.KindAgentSecret).
 		Scan(&enrollmentID, &in.Expires, &in.Live, &in.RequestID, &in.Reason, &in.PolicyVersion,
 			&in.State, &in.DecidedBy, &in.Lifetime, &in.RecordID, &in.RecordKind,
-			&in.AskedEnrollment.Kind, &in.AskedEnrollment.Operator, &in.AskedEnrollment.Subject, &in.AskedEnrollment.Projects,
+			&in.AskedEnrollment.Kind, &in.AskedEnrollment.Operator, &in.AskedEnrollment.Subject, &in.AskedEnrollment.Issuer, &in.AskedEnrollment.Projects,
 			&in.RecordBody, &in.RecordCreated, &in.RecordFound)
 	if err != nil {
 		return in, err

@@ -521,13 +521,30 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if holdsPlaceholder && secret.GitHubValue == githubname.ValueApp &&
-		(request.ConnectHost != s.gitHubAPIHost ||
-			(request.Method != http.MethodGet && request.Method != http.MethodHead) ||
-			!proxyrules.PathUnder("/app", request)) {
-		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeAppTokenRefused,
-			"the App's JSON Web Token goes into GET and HEAD under /app on "+s.gitHubAPIHost+" alone")
-		return
+	if holdsPlaceholder && secret.GitHubValue == githubname.ValueApp {
+		allowed := request.ConnectHost == s.gitHubAPIHost
+		var reason string
+		switch secret.GitHubOperations {
+		case "":
+			allowed = allowed &&
+				(request.Method == http.MethodGet || request.Method == http.MethodHead) &&
+				proxyrules.PathUnder("/app", request)
+			if !allowed {
+				reason = "the App's JSON Web Token goes into GET and HEAD under /app on " + s.gitHubAPIHost + " alone"
+			}
+		case githubname.OperationsWebhookDeliveries:
+			allowed = allowed && webhookDeliveryAllowed(r, request)
+			if !allowed {
+				reason = "the App's JSON Web Token with operations " + githubname.OperationsWebhookDeliveries + " goes only into GET /app/hook/deliveries with per_page, cursor and status query keys, or bodyless POST /app/hook/deliveries/<decimal-id>/attempts with no query on " + s.gitHubAPIHost
+			}
+		default:
+			allowed = false
+			reason = "the App's JSON Web Token has unsupported operations " + secret.GitHubOperations
+		}
+		if !allowed {
+			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeAppTokenRefused, reason)
+			return
+		}
 	}
 	if secret.Limited && way != proxyrules.WaySwap {
 		// A Limited name is spent only on a Slack post, which is a header swap. A binding of
@@ -811,6 +828,52 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	line := s.airlockCall(id, info.callFor(chosen), r, served.status, "")
 	line.UpstreamStatus, line.Cache = result.upstreamStatus, result.cache
 	s.logCall(callMessage, line)
+}
+
+// webhookDeliveryAllowed checks the webhook operations selected in place of the default App scope.
+// POST bodies are refused by their actual HTTP framing, including unknown-length chunked bodies.
+// No body is read or buffered.
+func webhookDeliveryAllowed(r *http.Request, request *proxyrules.Request) bool {
+	const deliveries = "/app/hook/deliveries"
+	if !proxyrules.PathUnder(deliveries, request) {
+		return false
+	}
+	switch request.Method {
+	case http.MethodGet:
+		if request.Path != deliveries {
+			return false
+		}
+		query, err := url.ParseQuery(request.Query)
+		if err != nil {
+			return false
+		}
+		for key := range query {
+			if key != "per_page" && key != "cursor" && key != "status" {
+				return false
+			}
+		}
+		return true
+	case http.MethodPost:
+		if request.Query != "" || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+			return false
+		}
+		id, found := strings.CutPrefix(request.Path, deliveries+"/")
+		if !found {
+			return false
+		}
+		id, found = strings.CutSuffix(id, "/attempts")
+		if !found || id == "" {
+			return false
+		}
+		for i := range len(id) {
+			if id[i] < '0' || id[i] > '9' {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
 }
 
 // commandSide is the command's side of one carried call, which the call's watcher ends as well
