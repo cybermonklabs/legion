@@ -217,9 +217,8 @@ for (const [markdown, written, emptied] of emptySubItemRows) {
 // preset writes it, though no Markdown reads the emptied task back as a task:
 // `nonInterruptingSublistJoin` and `withSpreadSubItemsOnMarkerLine` (src/empty-list-paragraph.ts)
 // both leave a task as the preset writes it, so each writer gives the preset's exact bytes. The
-// first six rows are the six tight documents of compare-writers.ts's
-// `emptied-task-items-before-a-block` entry: three tasks as a task list's second item and three as
-// the first sub-item under words. The last three rows leave the nested task spread, so they also
+// first six rows are tight documents: three tasks as a task list's second item and three as the
+// first sub-item under words. The last three rows leave the nested task spread, so they also
 // fail if a writer drops the task's empty paragraph. In them the preset puts a blank line after
 // that paragraph, then inserts the task box after the marker's newline: the box's line ends in a
 // space, and the block starts on the following line.

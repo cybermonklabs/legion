@@ -619,12 +619,17 @@ test("dispatchMarkHandler's stateless proofMarkHandler call writes clean nested 
   }
 });
 
-test("the comparison fixtures hold every case's, shape's and context's control and six marks, plus unchanged plain/code/ask shapes", async () => {
+test("the comparison fixtures hold every case's, shape's and context's control and six marks, unchanged plain/code/ask shapes, width-sized table and setext shapes and two authors' adjacent spans", async () => {
   const controls = [
     "span-escape-plain-marked",
     "span-escape-code-in-mark",
     "span-escape-ask-in-comment",
   ] as const;
+  const setext = [
+    "span-escape-setext-underline",
+    "span-escape-setext-underline-alpha-bravo",
+    "span-escape-setext-underline-short-last-line",
+  ];
   expect(fixture.comparisonFixtures.map((entry) => entry.name)).toEqual([
     ...fixture.cases.map((row) => `span-escape-${row.name}`),
     ...controls,
@@ -632,7 +637,25 @@ test("the comparison fixtures hold every case's, shape's and context's control a
     ...fixture.contexts.map((row) => `span-escape-${row.name}`),
     "span-escape-nested-link-title",
     "span-escape-nested-code-edge-spaces",
+    "span-escape-table-column",
+    ...setext,
+    "span-escape-adjacent-authors",
   ]);
+  // The bytes outside a span that the writer sizes from the span's written width: a table padded
+  // to its widest cell, the span's row, and setext underlines as long as their heading's last line.
+  const written = (name: string) =>
+    fixture.comparisonFixtures.find((entry) => entry.name === name)?.rendered_by_milkdown ?? "";
+  const table = written("span-escape-table-column").split("\n");
+  expect(table).toHaveLength(5);
+  expect(table[1]).toMatch(/^\| -+ \|$/);
+  expect(table[2]).toEndWith("</span> |");
+  expect(new Set(table.slice(0, 4).map((row) => row.length)).size).toBe(1);
+  for (const name of setext) {
+    const lines = written(name).split("\n");
+    expect(lines.at(-1)).toBe("");
+    expect(lines.at(-2)).toMatch(/^=+$/);
+    expect(lines.at(-2)?.length).toBe(lines.at(-3)?.length);
+  }
   for (const row of [...fixture.cases, ...fixture.contexts]) {
     const entry = fixture.comparisonFixtures.find(
       (item) => item.name === `span-escape-${row.name}`

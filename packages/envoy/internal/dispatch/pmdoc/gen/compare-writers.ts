@@ -11,8 +11,12 @@
 // editor writes as a span, holding each character its writer escapes; a link, a code span and a
 // strong under each such mark, in forms the base writes otherwise inside a span than outside it;
 // three controls: marked text that holds no such character, a code span under each mark, and an
-// ask inside a comment; and marked text after text that ends in a character escaped only by the
-// character after it (`AT&` before `T*`, `see p:` before `/Zed*`, `a <` before `b*`).
+// ask inside a comment; marked text after text that ends in a character escaped only by the
+// character after it (`AT&` before `T*`, `see p:` before `/Zed*`, `a <` before `b*`); a span
+// whose words set the width of bytes outside it: a comment over `**Zed**` in the middle row of a
+// one-column table, and a comment over `**Z**` in a setext heading, on its last line after `A`
+// or `Alpha Bravo` and a hard break, or on its first line, after `Alpha` and before a hard break
+// and `Bravo`; and two authors' spans side by side, over `**AT&` and over `T`.
 // --fixtures names one file to compare in their place: a list in fixtures.json's shape, or an
 // object whose `comparisonFixtures` is one. Only each entry's name and pm_json are read. Each
 // top-level block of each entry's pm_json is put in a document of its own, and each of those
@@ -26,44 +30,63 @@
 //             what a person's browser stores.
 // Each checkout's Proof editor is imported by absolute path, so it resolves its own dependencies.
 //
-// How it classifies. The head may change how the words under a span mark are written, and make
-// no other edit. The span marks are the six marks the Proof editor writes as a `<span>` around
-// their words (SPAN_MARKS: Proof's authorship, flag, approval, comment and suggestion, and
-// Dispatch's ask). The head writes those words, their text and each mark in them, in the bytes it
-// writes them in at the same place without the mark, with one exception: a backslash that ends
-// them, and so would escape the closing tag's `<`, is written as two (writeSpanMark,
-// packages/proof-editor/src/proof-mark-writer.ts). Every byte outside the spans keeps the base's
+// How it classifies. The head may change how the words under a span mark are written, and the
+// bytes the writer sizes from their written width, and make no other edit. The span marks are the
+// six marks the Proof editor writes as a `<span>` around their words (SPAN_MARKS: Proof's
+// authorship, flag, approval, comment and suggestion, and Dispatch's ask). The head writes the
+// words of each span, their text and each mark in them, in the bytes it writes them in at the
+// same place with that span's own mark taken off and every other mark kept, with one exception: a
+// backslash that ends them, and so would escape the closing tag's `<`, is written as two
+// (writeSpanMark, packages/proof-editor/src/proof-mark-writer.ts). A Proof mark writes an ask
+// inside it as the ask's words alone (withoutAsks there), so its words may instead take the bytes
+// they take with that ask taken off them too. Every byte outside the spans keeps the base's
 // writing, the text right before a span included: that text sees the span's opening tag after it,
 // not the span's words, so an escape that rests on the next character, as of `&` before `T`, may
-// differ from the block's writing without the marks. A block whose writing differs between base
-// and head is, for each writer:
+// differ from the block's writing without the mark. The one exception is the bytes the writer
+// sizes from the written width of the words (sizedByWidth). The GFM table writer (markdown-table,
+// called by mdast-util-gfm-table with the defaults the Proof editor keeps) pads every cell of a
+// column, the delimiter row's included, to the column's widest written cell, the padding standing
+// after the cell's words, before them in a right-aligned column and around them in a centred one
+// (the odd space before); the delimiter cell is its alignment's colons around at least one dash.
+// mdast-util-to-markdown writes a setext heading's underline as long as the heading's last
+// written line (lib/handle/heading.js).
+// Each table or setext heading that the head writes otherwise than the base must be written at the
+// head's own width: its rows exactly the rows markdown-table pads its cells to, or its underline
+// exactly as long as its last line. Every other comparison then leaves those bytes out: each cell
+// with one space each side, each delimiter cell one dash between its colons, each underline one
+// character. A block whose writing differs between base and head is, for each writer:
 //   span-content  when the block holds a span mark, on any node inside it, and these hold of the
-//                 two writings cut at their span tags (cutAtSpanTags). Base and head write the
-//                 same span tags in the same order, and the same bytes outside every span. Read
-//                 beside the head's writing of a copy of the block with the span marks taken off
-//                 (neutralized), each stretch inside a span is that copy's bytes at the same place,
-//                 but that one right before a closing tag may end in one more backslash, and each
-//                 stretch outside the spans stands for the same characters as that copy's bytes
-//                 there, each unit read as the character it stands for (insideAsNeutral). The
-//                 head's own reader reads each span of the head's writing over the characters the
-//                 block's span mark covers, so no span, an inner one included, moved over other
-//                 words, whatever bytes the words beside it take at the base (spansKept). No
-//                 closing tag of the head's writing stands right after an odd run of backslashes,
-//                 which escapes it (escapesAClosingTag); with insideAsNeutral, this puts the one
-//                 more backslash exactly where the neutralized writing's words end in an odd run
-//                 of backslashes before a closing tag and nowhere else, since one more where that
-//                 run is even makes it odd. And base and head write the neutralized copy alike, so
-//                 that the head changed nothing but the words inside the spans;
+//                 two writings, those bytes left out, cut at their span tags (cutAtSpanTags). Base
+//                 and head write the same span tags in the same order, and the same bytes outside
+//                 every span. Each span of the head's writing is read beside the head's writing,
+//                 those bytes left out too, of a copy of the block with that span's own mark taken
+//                 off (withoutEachSpanMark): the stretch inside the span, any inner span's tags
+//                 included, is that copy's bytes at the same place, but may end in one backslash
+//                 more; every other span tag is that copy's tag there; and each stretch
+//                 outside the span stands for the same characters as that copy's bytes there,
+//                 each unit read as the character it stands for (ownInside). The head's own reader
+//                 reads each span of the head's writing over the characters the block's span mark
+//                 covers, so no span, an inner one included, moved over other words, whatever bytes
+//                 the words beside it take at the base (spansKept). No closing tag of the head's
+//                 writing stands right after an odd run of backslashes, which escapes it
+//                 (escapesAClosingTag); with ownInside, this puts the one more backslash exactly
+//                 where the copy's words end in an odd run of backslashes before the span's closing
+//                 tag and nowhere else, since one more where that run is even makes it odd. And
+//                 base and head write a copy of the block with every span mark taken off
+//                 (neutralized) alike, so that the head changed nothing but the words inside the
+//                 spans;
 //   other         for anything else, which is what the comparison is there to catch: a change to
 //                 a block that holds no span mark, a span tag added, dropped, changed or moved
 //                 over other words (an ask inside a comment is written without a span of its own,
-//                 at base and head alike), a byte outside the spans changed, a closing tag escaped
-//                 by a backslash, a mark inside a span written in other bytes than outside one, an
-//                 error at one side only.
+//                 at base and head alike), a byte outside the spans changed, a table's padding or
+//                 delimiter row or a setext underline of another width than the head's written
+//                 one, a closing tag escaped by a backslash, a span's words written in other bytes
+//                 than without its own mark, a mark inside a span written in other bytes than
+//                 outside one, an error at one side only.
 // A block written alone does not show a writer's choice that rests on the block before it (the
 // marker of a list after a list, the lines between two blocks), so each entry's whole document is
-// compared too, by the same rules, through a neutralized copy of the whole document when it holds
-// a span mark: a whole writing that fails them is listed as block "whole", class other.
+// compared too, by the same rules, through copies of the whole document when it holds a span
+// mark: a whole writing that fails them is listed as block "whole", class other.
 //
 // It prints one line per differing block, then a count per writer and class. When any block is
 // other, it then lists each such block and exits 1. Otherwise its last lines list each entry and
@@ -80,7 +103,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type * as Live from "@legion/proof-editor";
 import type * as DocumentJSONModule from "@legion/proof-editor/document-json";
-import type { DocumentJSON } from "@legion/proof-editor/document-json";
+import type { DocumentJSON, DocumentMarkJSON } from "@legion/proof-editor/document-json";
 import type * as Headless from "@legion/proof-editor/headless";
 import { Window } from "happy-dom";
 import type * as YProsemirror from "y-prosemirror";
@@ -104,11 +127,11 @@ type Writer = "go" | "headless" | "live";
 type Class = "span-content" | "other";
 const writers: Writer[] = ["go", "headless", "live"];
 const classes: Class[] = ["span-content", "other"];
-/** The blocks whose writing the head may change, and the one change it may make to them, as the
+/** The blocks whose writing the head may change, and the changes it may make to them, as the
  *  run's closing lines name them. */
 const spanMarked = "a mark written as a span (Proof's five marks and Dispatch's ask)";
 const spanContentEdit =
-  "a rewrite of the words inside spans to the bytes the head writes for them in place without the span marks, but for one more backslash before each closing tag that an odd run of backslashes would otherwise escape, every byte outside the spans and every span tag as at the base";
+  "a rewrite of the words inside each span to the bytes the head writes for them in place with that span's own mark taken off, but for one more backslash before each closing tag that an odd run of backslashes would otherwise escape, and of each table's padding and delimiter row and each setext underline to the head's written width; every other byte outside the spans and every span tag as at the base";
 
 const pmdocPath = (checkout: string, ...path: string[]) =>
   join(checkout, "packages", "envoy", "internal", "dispatch", "pmdoc", ...path);
@@ -281,19 +304,82 @@ function holdsSpanMark(node: DocumentJSON): boolean {
   );
 }
 
-/**
- * `node` with the span marks taken off each node that carries one, and every other mark kept. The
- * head writes the words of a span in the bytes it writes for this copy, which writes no span, and
- * may change nothing else, so this copy must be written alike at base and head.
- */
-function neutralized(node: DocumentJSON): DocumentJSON {
+/** `node` with each mark that `drop` picks, given the node that carries it, taken off that node,
+ *  and every other mark kept. */
+function withoutMarks(
+  node: DocumentJSON,
+  drop: (mark: DocumentMarkJSON, carrier: DocumentJSON) => boolean
+): DocumentJSON {
   const { marks, content, ...rest } = node;
-  const kept = marks?.filter((mark) => !SPAN_MARKS.has(mark.type)) ?? [];
+  const kept = marks?.filter((mark) => !drop(mark, node)) ?? [];
   return {
     ...rest,
     ...(kept.length > 0 ? { marks: kept } : {}),
-    ...(content === undefined ? {} : { content: content.map(neutralized) }),
+    ...(content === undefined
+      ? {}
+      : { content: content.map((child) => withoutMarks(child, drop)) }),
   };
+}
+
+/**
+ * `node` with the span marks taken off each node that carries one, and every other mark kept. It
+ * writes no span, and the head may change nothing but the words of a span and the bytes their width
+ * sizes, so this copy must be written alike at base and head.
+ */
+const neutralized = (node: DocumentJSON) => withoutMarks(node, (mark) => SPAN_MARKS.has(mark.type));
+
+/** A mark as one key: its type and attributes. */
+const markKey = (mark: DocumentMarkJSON) => `${mark.type} ${JSON.stringify(mark.attrs ?? {})}`;
+
+/** Each run of a span mark in `node`: the mark's key (markKey) and the inline nodes side by side
+ *  in one textblock that carry it, which the writer writes as one span. */
+function spanMarkRuns(
+  node: DocumentJSON,
+  runs: { key: string; nodes: Set<DocumentJSON> }[] = []
+): { key: string; nodes: Set<DocumentJSON> }[] {
+  const open = new Map<string, Set<DocumentJSON>>();
+  for (const child of node.content ?? []) {
+    const keys = new Set(
+      (child.marks ?? []).filter((mark) => SPAN_MARKS.has(mark.type)).map(markKey)
+    );
+    for (const key of open.keys()) if (!keys.has(key)) open.delete(key);
+    for (const key of keys) {
+      let nodes = open.get(key);
+      if (nodes === undefined) {
+        nodes = new Set();
+        open.set(key, nodes);
+        runs.push({ key, nodes });
+      }
+      nodes.add(child);
+    }
+    spanMarkRuns(child, runs);
+  }
+  return runs;
+}
+
+/**
+ * For each run of a span mark in `node` (spanMarkRuns), a copy of `node` with that mark taken off
+ * that run and every other mark kept: the head writes the words of each span in the bytes it writes
+ * for them in the copy without the span's own mark. A Proof mark writes an ask inside it as the
+ * ask's words alone (withoutAsks, packages/proof-editor/src/proof-mark-writer.ts), so a Proof
+ * mark's run has a second copy, with each ask on that run's nodes taken off them too.
+ */
+function withoutEachSpanMark(node: DocumentJSON): DocumentJSON[] {
+  return spanMarkRuns(node).flatMap(({ key, nodes }) => {
+    const own = (mark: DocumentMarkJSON, carrier: DocumentJSON) =>
+      nodes.has(carrier) && markKey(mark) === key;
+    const copies = [withoutMarks(node, own)];
+    if (key.startsWith("proof")) {
+      copies.push(
+        withoutMarks(
+          node,
+          (mark, carrier) =>
+            own(mark, carrier) || (mark.type === "dispatchAsk" && nodes.has(carrier))
+        )
+      );
+    }
+    return copies;
+  });
 }
 
 /** A character of a textblock: the span marks over it, each its type and attributes, and every
@@ -452,13 +538,13 @@ function textOf(markdown: string): string {
   return text;
 }
 
-/** Where the units of `neutral` from `at` that stand for `text` end, or undefined where they stand
+/** Where the units of `copy` from `at` that stand for `text` end, or undefined where they stand
  *  for other characters. */
-function pastText(neutral: string, at: number, text: string): number | undefined {
+function pastText(copy: string, at: number, text: string): number | undefined {
   let end = at;
   for (let read = 0; read < text.length; ) {
-    if (end >= neutral.length) return undefined;
-    const unit = unitAt(neutral, end);
+    if (end >= copy.length) return undefined;
+    const unit = unitAt(copy, end);
     if (!text.startsWith(unit.char, read)) return undefined;
     read += unit.char.length;
     end += unit.length;
@@ -467,39 +553,49 @@ function pastText(neutral: string, at: number, text: string): number | undefined
 }
 
 /**
- * Whether `head`, the head's writing of a block cut at its span tags, writes each span's words in
- * the bytes that `neutral`, the head's writing of the block's neutralized copy, writes for them at
- * the same place. Both are read from their starts, stretch by stretch. A stretch inside a span must
- * be `neutral`'s next bytes, but that one right before a closing tag may end in one backslash more:
- * the one writeSpanMark adds to a backslash that ends a span's words, so that it does not escape
- * the closing tag. A stretch outside every span holds the base's bytes, which saw a span tag next
- * to them where `neutral` has the span's words, so an escape that rests on the next character may
- * differ: it must stand for the same characters as `neutral`'s next bytes. Where both readings of a
- * stretch fit (a run of backslashes), both are followed, and one must read all of `neutral`.
+ * Whether `head`, the head's writing of a block cut at its span tags, writes the words of the span
+ * whose opening tag is `head.tags[open]` in the bytes that `copy`, the head's writing of the block
+ * with that span's own mark taken off, writes for them at the same place. Both are read from their
+ * starts, stretch by stretch and tag by tag. A stretch inside the span, at any depth, must be
+ * `copy`'s next bytes, but the one right before the span's closing tag may end in one backslash
+ * more: the one writeSpanMark adds to a backslash that ends a span's words, so that it does not
+ * escape the closing tag. Every span tag but the span's own two must be `copy`'s next bytes, since
+ * `copy` writes every other span. A stretch outside the span saw the span's tag next to it where
+ * `copy` has the span's words, so an escape that rests on the next character may differ: it must
+ * stand for the same characters as `copy`'s next bytes. Where both readings of a stretch fit (a run
+ * of backslashes), both are followed, and one must read all of `copy`.
  */
-function insideAsNeutral(head: Cut, neutral: string): boolean {
+function ownInside(head: Cut, open: number, copy: string): boolean {
+  let close = open;
+  for (let depth = 0; ; close++) {
+    depth += head.tags[close] === closingTag ? -1 : 1;
+    if (depth === 0) break;
+  }
   let reached = new Set([0]);
   head.stretches.forEach((stretch, index) => {
-    const next = new Set<number>();
+    const ends = new Set<number>();
     for (const at of reached) {
-      if (head.depths[index] === 0) {
-        const end = pastText(neutral, at, textOf(stretch));
-        if (end !== undefined) next.add(end);
+      if (index <= open || index > close) {
+        const end = pastText(copy, at, textOf(stretch));
+        if (end !== undefined) ends.add(end);
         continue;
       }
-      if (neutral.startsWith(stretch, at)) next.add(at + stretch.length);
+      if (copy.startsWith(stretch, at)) ends.add(at + stretch.length);
       const shorter = stretch.slice(0, -1);
-      if (
-        head.tags[index] === closingTag &&
-        stretch.endsWith("\\") &&
-        neutral.startsWith(shorter, at)
-      ) {
-        next.add(at + shorter.length);
+      if (index === close && stretch.endsWith("\\") && copy.startsWith(shorter, at)) {
+        ends.add(at + shorter.length);
       }
     }
-    reached = next;
+    // The tag after this stretch: the span's own, which `copy` does not write, or another span's.
+    const tag = head.tags[index];
+    reached =
+      tag === undefined || index === open || index === close
+        ? ends
+        : new Set(
+            [...ends].filter((end) => copy.startsWith(tag, end)).map((end) => end + tag.length)
+          );
   });
-  return reached.has(neutral.length);
+  return reached.has(copy.length);
 }
 
 /**
@@ -517,31 +613,209 @@ function escapesAClosingTag(markdown: string): boolean {
   return false;
 }
 
+const spanTagAt = new RegExp(spanTag.source, "y");
+
+/** The cells of a line written as a table row: the bytes before its first `|` (the markers of the
+ *  quotes and list items around the table), and the bytes between each two pipes; undefined where
+ *  the line does not end in the pipe after its last cell. A pipe escaped by a backslash, as the
+ *  writer escapes one inside a cell, or inside a span tag separates no cells. */
+function tableRow(line: string): { prefix: string; cells: string[] } | undefined {
+  const start = line.indexOf("|");
+  if (start < 0) return undefined;
+  const cells: string[] = [];
+  let from = start + 1;
+  for (let at = from; at < line.length; at++) {
+    spanTagAt.lastIndex = at;
+    const tag = spanTagAt.exec(line);
+    if (tag) at += tag[0].length - 1;
+    else if (line[at] === "\\") at++;
+    else if (line[at] === "|") {
+      cells.push(line.slice(from, at));
+      from = at + 1;
+    }
+  }
+  return cells.length > 0 && from === line.length
+    ? { prefix: line.slice(0, start), cells }
+    : undefined;
+}
+
+/** A table column's alignment, as its delimiter cell's colons give it. */
+type Alignment = { left: boolean; right: boolean };
+
+/** `cell`'s written words: the cell without the space each side and the spaces that pad it to its
+ *  column's width, which stand after the words, before them in a right-aligned column and around
+ *  them in a centred one. Spaces of the words' own at that edge go with them, as a GFM reader drops
+ *  them from the cell too. */
+function cellWords(cell: string, { left, right }: Alignment): string {
+  const inner = cell.slice(1, -1);
+  if (!right) return inner.replace(/ +$/, "");
+  return left ? inner.replace(/^ +| +$/g, "") : inner.replace(/^ +/, "");
+}
+
+/**
+ * The rows of a table whose cells' written words are `rows`, header first, as markdown-table writes
+ * them with the settings mdast-util-gfm-table passes it when `tablePipeAlign`, `tableCellPadding`
+ * and `stringLength` are left unset, as the Proof editor leaves them: the header row, then the
+ * delimiter row, then the others. Every cell of a column, the delimiter cell included, is padded to
+ * the column's widest cell, measured in UTF-16 units: after the words, before them where the column
+ * is right-aligned, and around them where it is centred, the odd space before. The delimiter cell
+ * holds its alignment's colons around as many dashes as fill that width, and at least one.
+ */
+function alignedTable(rows: string[][], alignments: Alignment[]): string[] {
+  const colons = alignments.map(({ left, right }) => Number(left) + Number(right));
+  const widths = alignments.map((_, column) =>
+    Math.max(colons[column] + 1, ...rows.map((row) => row[column].length))
+  );
+  const delimiter = alignments.map(
+    ({ left, right }, column) =>
+      `${left ? ":" : ""}${"-".repeat(widths[column] - colons[column])}${right ? ":" : ""}`
+  );
+  const line = (cells: string[]) =>
+    `|${cells
+      .map((cell, column) => {
+        const room = widths[column] - cell.length;
+        const { left, right } = alignments[column];
+        const before = right ? (left ? Math.ceil(room / 2) : room) : 0;
+        return ` ${" ".repeat(before)}${cell}${" ".repeat(room - before)} `;
+      })
+      .join("|")}|`;
+  return [line(rows[0]), line(delimiter), ...rows.slice(1).map(line)];
+}
+
+/** A table or setext heading of a writing: its lines as written, and whether the bytes the writer
+ *  sizes by the written width of its words are exactly that width. */
+type Sized = { text: string; fits: boolean };
+
+// A blank line, inside the quotes around it too; the start of a list item.
+const blank = /^[ >]*$/;
+const listItemStart = /^(?:[*+-]|\d{1,9}[.)])(?: |$)/;
+
+/**
+ * The tables and setext headings of `markdown` (Sized), and `markdown` with the bytes the writer
+ * sizes from the written width of their words left out: each table cell as its words with one
+ * space each side, each delimiter cell as one dash between its alignment's colons, and each setext
+ * underline as one `=` or `-`.
+ *
+ * A table is a delimiter row (its cells `-` runs, each with a colon or none at either end, written
+ * with a space each side) under a header row of as many cells, and every row after it of as many
+ * cells behind the same markers; it fits when its rows are alignedTable's for its cells' words. A
+ * setext underline is a run of `=` or of `-` right under a line behind the same markers that is not
+ * blank and starts no list item (an empty item `-` under another item is no underline); it fits
+ * when it is as long as that line, the heading's last, without the markers. The heading's lines run
+ * up from it to the first blank line.
+ */
+function sizedByWidth(markdown: string): { rest: string; sized: Sized[] } {
+  const lines = markdown.split("\n");
+  const rest = [...lines];
+  const sized: Sized[] = [];
+  // The first line after the last table found: a table's rows are no heading's lines.
+  let free = 0;
+  for (let at = 1; at < lines.length; at++) {
+    const delimiter = tableRow(lines[at]);
+    const header = at > free ? tableRow(lines[at - 1]) : undefined;
+    if (
+      delimiter &&
+      header &&
+      blank.test(delimiter.prefix) &&
+      delimiter.cells.every((cell) => /^ :?-+:? $/.test(cell)) &&
+      header.prefix.length === delimiter.prefix.length &&
+      header.cells.length === delimiter.cells.length
+    ) {
+      const rows = [header];
+      let end = at + 1;
+      for (; end < lines.length; end++) {
+        const row = tableRow(lines[end]);
+        if (row?.prefix !== delimiter.prefix || row.cells.length !== header.cells.length) break;
+        rows.push(row);
+      }
+      const padded = rows.every((row) =>
+        row.cells.every((cell) => cell.length > 1 && cell.startsWith(" ") && cell.endsWith(" "))
+      );
+      if (padded) {
+        const alignments = delimiter.cells.map((cell) => ({
+          left: cell[1] === ":",
+          right: cell[cell.length - 2] === ":",
+        }));
+        const words = rows.map((row) =>
+          row.cells.map((cell, column) => cellWords(cell, alignments[column]))
+        );
+        const written = lines.slice(at - 1, end);
+        const markers = written.map((line) => line.slice(0, delimiter.prefix.length));
+        const aligned = alignedTable(words, alignments);
+        sized.push({
+          text: written.join("\n"),
+          fits: aligned.every((row, index) => markers[index] + row === written[index]),
+        });
+        const unpadded = (cells: string[]) => `|${cells.map((cell) => ` ${cell} `).join("|")}|`;
+        const dashes = alignments.map(
+          ({ left, right }) => `${left ? ":" : ""}-${right ? ":" : ""}`
+        );
+        [unpadded(words[0]), unpadded(dashes), ...words.slice(1).map(unpadded)].forEach(
+          (row, index) => {
+            rest[at - 1 + index] = markers[index] + row;
+          }
+        );
+        free = end;
+        at = end - 1;
+        continue;
+      }
+    }
+    const underline = /^([ >]*)(=+|-+)$/.exec(lines[at]);
+    const last = lines[at - 1];
+    if (
+      underline &&
+      at > free &&
+      last.startsWith(underline[1]) &&
+      !blank.test(last) &&
+      !listItemStart.test(last.slice(underline[1].length))
+    ) {
+      const [, markers, run] = underline;
+      let first = at - 1;
+      while (first > free && !blank.test(lines[first - 1])) first--;
+      sized.push({
+        text: lines.slice(first, at + 1).join("\n"),
+        fits: run.length === last.length - markers.length,
+      });
+      rest[at] = markers + run[0];
+    }
+  }
+  return { rest: rest.join("\n"), sized };
+}
+
 const show = (rendering: Rendering) =>
   "error" in rendering
     ? `error ${JSON.stringify(rendering.error)}`
     : JSON.stringify(rendering.markdown);
 
 /**
- * The class of a writing that differs between base and head, given the writings of its
- * neutralized copy where it holds a span mark, and `spansIn`, which answers whether the head's
- * reader reads each span of the block over the words it covers in the block (spansKept).
- * insideAsNeutral allows one more backslash before each closing tag and escapesAClosingTag refuses
- * an odd run there, so that backslash must stand exactly where the neutralized writing's words end
- * in an odd run before a closing tag.
+ * The class of a writing that differs between base and head, given, where the block holds a span
+ * mark, the writings of its neutralized copy and the head's writings of its copies each without
+ * one span mark (withoutEachSpanMark), and `spansIn`, which answers whether the head's reader reads
+ * each span of the block over the words it covers in the block (spansKept). ownInside allows one
+ * more backslash before a span's closing tag and escapesAClosingTag refuses an odd run there, so
+ * that backslash must stand exactly where the copy's words end in an odd run before that tag.
  */
 function classify(
   base: Rendering,
   head: Rendering,
-  neutral: { base: Rendering; head: Rendering } | undefined,
+  copies: { neutral: { base: Rendering; head: Rendering }; ownMarkOff: Rendering[] } | undefined,
   spansIn: (markdown: string) => boolean
 ): Class {
-  if (neutral === undefined || show(neutral.base) !== show(neutral.head)) return "other";
-  const unmarked = neutral.head;
-  if (!("markdown" in base && "markdown" in head && "markdown" in unmarked)) return "other";
+  if (copies === undefined) return "other";
+  const { neutral } = copies;
+  if (show(neutral.base) !== show(neutral.head)) return "other";
+  if (!("markdown" in base && "markdown" in head && "markdown" in neutral.head)) return "other";
   if (escapesAClosingTag(head.markdown)) return "other";
-  const before = cutAtSpanTags(base.markdown);
-  const after = cutAtSpanTags(head.markdown);
+  // Each table and setext heading the head writes otherwise is at the head's written width, and
+  // the bytes so sized are left out of what follows.
+  const was = sizedByWidth(base.markdown);
+  const is = sizedByWidth(head.markdown);
+  if (was.sized.length !== is.sized.length) return "other";
+  if (is.sized.some(({ text, fits }, index) => !fits && text !== was.sized[index].text)) {
+    return "other";
+  }
+  const before = cutAtSpanTags(was.rest);
+  const after = cutAtSpanTags(is.rest);
   if (before === undefined || after === undefined) return "other";
   if (JSON.stringify(before.tags) !== JSON.stringify(after.tags)) return "other";
   // Outside every span: the base's bytes, the text right before a span included.
@@ -549,9 +823,13 @@ function classify(
     (stretch, index) => after.depths[index] === 0 && stretch !== before.stretches[index]
   );
   if (outsideChanged) return "other";
-  return insideAsNeutral(after, unmarked.markdown) && spansIn(head.markdown)
-    ? "span-content"
-    : "other";
+  const ownMarkOff = copies.ownMarkOff.flatMap((copy) =>
+    "markdown" in copy ? [sizedByWidth(copy.markdown).rest] : []
+  );
+  const eachSpanOwn = after.tags.every(
+    (tag, open) => tag === closingTag || ownMarkOff.some((copy) => ownInside(after, open, copy))
+  );
+  return eachSpanOwn && spansIn(head.markdown) ? "span-content" : "other";
 }
 
 // One happy-dom window serves every editor of both checkouts; it is the global one, as
@@ -585,36 +863,55 @@ const fixtures = values.fixtures
     ];
 
 // Every document written, in one list each writer takes whole: per entry its whole document, then
-// each of its blocks alone, and after them all the neutralized copy of each whole document and
-// each block holding a span mark (`neutral`, its index in that list). Every block of every entry
-// is written, not only the blocks of an entry whose whole writing differs: a run writes about
-// 2,900 documents per checkout in about a minute, most of it in the live editor (a fresh editor
-// for each), and each checkout's `go test` takes 1.5 s with its build cached (9 s without).
-type Unit = { entry: string; block: number | "whole"; doc: DocumentJSON; neutral?: number };
+// each of its blocks alone, then the neutralized copy of each whole document and each block holding
+// a span mark (`neutral`, its index in that list), then each one's copies without one span mark
+// (`ownMarkOff`), which only the head writes. A copy that another unit's copy already is takes that
+// one's index. Every block of every entry is written, not only the blocks of an entry whose whole
+// writing differs: a run writes about 3,000 documents at the base and 3,300 at the head, in under
+// a minute each, most of it in the live editor (a fresh editor for each), and each checkout's
+// `go test` takes 1.5 to 3 s with its build cached (9 s without).
+type Unit = {
+  entry: string;
+  block: number | "whole";
+  doc: DocumentJSON;
+  neutral?: number;
+  ownMarkOff: number[];
+};
 const units: Unit[] = fixtures.flatMap(({ name, pm_json }) => [
-  { entry: name, block: "whole" as const, doc: pm_json },
+  { entry: name, block: "whole" as const, doc: pm_json, ownMarkOff: [] },
   ...(pm_json.content ?? []).map((block, index) => ({
     entry: name,
     block: index,
     doc: { type: "doc", content: [block] },
+    ownMarkOff: [],
   })),
 ]);
 const documents = units.map((unit) => unit.doc);
-for (const unit of units) {
-  if (holdsSpanMark(unit.doc)) unit.neutral = documents.push(neutralized(unit.doc)) - 1;
-}
+const listedCopies = new Map<string, number>();
+const listed = (copy: DocumentJSON) => {
+  const key = JSON.stringify(copy);
+  const index = listedCopies.get(key) ?? documents.push(copy) - 1;
+  listedCopies.set(key, index);
+  return index;
+};
+const marked = units.filter((unit) => holdsSpanMark(unit.doc));
+for (const unit of marked) unit.neutral = listed(neutralized(unit.doc));
+// The documents both checkouts write.
+const atBoth = documents.length;
+for (const unit of marked) unit.ownMarkOff = withoutEachSpanMark(unit.doc).map(listed);
 
 const renderings = {} as Record<Writer, { base: Rendering[]; head: Rendering[] }>;
 for (const writer of writers) {
   const sides = {} as { base: Rendering[]; head: Rendering[] };
   for (const side of ["base", "head"] as const) {
     const started = performance.now();
+    const written = side === "base" ? documents.slice(0, atBoth) : documents;
     sides[side] =
       writer === "go"
-        ? await renderWithGo(checkouts[side], documents)
-        : await proof[side][writer](documents);
+        ? await renderWithGo(checkouts[side], written)
+        : await proof[side][writer](written);
     const seconds = ((performance.now() - started) / 1000).toFixed(1);
-    console.error(`${writer} ${side}: ${documents.length} documents in ${seconds} s`);
+    console.error(`${writer} ${side}: ${written.length} documents in ${seconds} s`);
   }
   renderings[writer] = sides;
 }
@@ -643,7 +940,12 @@ for (const writer of writers) {
     const kind = classify(
       base[index],
       head[index],
-      neutral === undefined ? undefined : { base: base[neutral], head: head[neutral] },
+      neutral === undefined
+        ? undefined
+        : {
+            neutral: { base: base[neutral], head: head[neutral] },
+            ownMarkOff: unit.ownMarkOff.map((copy) => head[copy]),
+          },
       (markdown) => {
         try {
           return spansKept(proof.head.charactersOf(unit.doc), proof.head.charactersRead(markdown));
@@ -655,14 +957,15 @@ for (const writer of writers) {
     // A whole document is listed only when it fails: each of its blocks that changed is listed.
     if (unit.block === "whole" && kind !== "other") continue;
     counts[writer][kind]++;
-    // A failing block that holds a span mark shows its neutralized copy's writings too: the head's
-    // is the one its writing without span tags is held to.
-    const neutralChange =
+    // A failing block that holds a span mark shows its copies' writings too: its neutralized copy's
+    // at base and head, and the head's of each copy without one span mark, which the words of a
+    // span are held to.
+    const copiesWritten =
       neutral !== undefined && kind === "other"
-        ? ` neutralized base ${show(base[neutral])} head ${show(head[neutral])}`
+        ? ` neutralized base ${show(base[neutral])} head ${show(head[neutral])} each without its own mark ${unit.ownMarkOff.map((copy) => show(head[copy])).join(" ")}`
         : "";
     console.log(
-      `${unit.entry} block ${unit.block} ${writer} ${kind} base ${show(base[index])} head ${show(head[index])}${neutralChange}`
+      `${unit.entry} block ${unit.block} ${writer} ${kind} base ${show(base[index])} head ${show(head[index])}${copiesWritten}`
     );
     if (kind === "other") failures.push(`${unit.entry} block ${unit.block} (${writer})`);
     else {

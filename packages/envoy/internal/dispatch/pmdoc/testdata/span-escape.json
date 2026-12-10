@@ -13565,6 +13565,305 @@
         ]
       },
       "rendered_by_milkdown": "<span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">see `  Zed  ` then <span data-proof=\"authored\" data-by=\"human:alice\">\\*\\*Zed\\*\\*</span> here</span>\n\n<span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">see `  Zed  ` then <span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">\\*\\*Zed\\*\\*</span> here</span>\n"
+    },
+    {
+      "name": "span-escape-table-column",
+      "pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "table",
+            "attrs": {
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "table_header_row",
+                "attrs": {
+                  "blockId": "b-000002"
+                },
+                "content": [
+                  {
+                    "type": "table_header",
+                    "attrs": {
+                      "colspan": 1,
+                      "rowspan": 1,
+                      "colwidth": null,
+                      "alignment": null,
+                      "blockId": "b-000003"
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "attrs": {
+                          "blockId": "b-000004"
+                        },
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Head"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "table_row",
+                "attrs": {
+                  "blockId": "b-000005"
+                },
+                "content": [
+                  {
+                    "type": "table_cell",
+                    "attrs": {
+                      "colspan": 1,
+                      "rowspan": 1,
+                      "colwidth": null,
+                      "alignment": null,
+                      "blockId": "b-000006"
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "attrs": {
+                          "blockId": "b-000007"
+                        },
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "x "
+                          },
+                          {
+                            "type": "text",
+                            "marks": [
+                              {
+                                "type": "proofComment",
+                                "attrs": {
+                                  "id": "c1",
+                                  "by": "human:alice"
+                                }
+                              }
+                            ],
+                            "text": "**Zed**"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "table_row",
+                "attrs": {
+                  "blockId": "b-000008"
+                },
+                "content": [
+                  {
+                    "type": "table_cell",
+                    "attrs": {
+                      "colspan": 1,
+                      "rowspan": 1,
+                      "colwidth": null,
+                      "alignment": null,
+                      "blockId": "b-000009"
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "attrs": {
+                          "blockId": "b-000010"
+                        },
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "y"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "rendered_by_milkdown": "| Head                                                                               |\n| ---------------------------------------------------------------------------------- |\n| x <span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">\\*\\*Zed\\*\\*</span> |\n| y                                                                                  |\n"
+    },
+    {
+      "name": "span-escape-setext-underline",
+      "pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "heading",
+            "attrs": {
+              "id": "",
+              "level": 1,
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "A"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofComment",
+                    "attrs": {
+                      "id": "c1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "**Z**"
+              }
+            ]
+          }
+        ]
+      },
+      "rendered_by_milkdown": "A\\\n<span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">\\*\\*Z\\*\\*</span>\n==============================================================================\n"
+    },
+    {
+      "name": "span-escape-setext-underline-alpha-bravo",
+      "pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "heading",
+            "attrs": {
+              "id": "",
+              "level": 1,
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha Bravo"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofComment",
+                    "attrs": {
+                      "id": "c1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "**Z**"
+              }
+            ]
+          }
+        ]
+      },
+      "rendered_by_milkdown": "Alpha Bravo\\\n<span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">\\*\\*Z\\*\\*</span>\n==============================================================================\n"
+    },
+    {
+      "name": "span-escape-setext-underline-short-last-line",
+      "pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "heading",
+            "attrs": {
+              "id": "",
+              "level": 1,
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "Alpha "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofComment",
+                    "attrs": {
+                      "id": "c1",
+                      "by": "human:alice"
+                    }
+                  }
+                ],
+                "text": "**Z**"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "text",
+                "text": "Bravo"
+              }
+            ]
+          }
+        ]
+      },
+      "rendered_by_milkdown": "Alpha <span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">\\*\\*Z\\*\\*</span>\\\nBravo\n=====\n"
+    },
+    {
+      "name": "span-escape-adjacent-authors",
+      "pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofAuthored",
+                    "attrs": {
+                      "by": "human:alice",
+                      "id": null
+                    }
+                  }
+                ],
+                "text": "**AT&"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofAuthored",
+                    "attrs": {
+                      "by": "human:bob",
+                      "id": null
+                    }
+                  }
+                ],
+                "text": "T"
+              }
+            ]
+          }
+        ]
+      },
+      "rendered_by_milkdown": "<span data-proof=\"authored\" data-by=\"human:alice\">\\*\\*AT&</span><span data-proof=\"authored\" data-by=\"human:bob\">T</span>\n"
     }
   ]
 }
