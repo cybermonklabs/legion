@@ -12,6 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/nats-io/nuid"
 )
 
 // The stream census reads every message the notification stream stores, once, through one durable
@@ -294,6 +295,97 @@ func storedHeaders(header nats.Header) (pin string, size int) {
 		size += len("NATS/1.0\r\n") + len("\r\n")
 	}
 	return pin, size
+}
+
+// storedSubjectsPrefix begins the name of each consumer StoredSubjects makes, and storedSubjectsIdle
+// is how long the server keeps one that nothing pulls: a read that could not delete its consumer
+// leaves it to the server for that long.
+const (
+	storedSubjectsPrefix = "envoy-stored-subjects-"
+	storedSubjectsIdle   = 30 * time.Second
+)
+
+// storedSubjectsBatch is the most messages one pull of StoredSubjects asks for.
+const storedSubjectsBatch = 1024
+
+// StoredSubjects hands each the stream sequence and subject of every message the stream stores at a
+// sequence from from through through, in stream order: the floor counting's reader of the stream
+// (docs/architecture.md, "Service durables"). It reads headers only, through a consumer of its own
+// with a name and no durable name, so no service durable (IsServiceDurable), no acknowledgement and
+// one copy in memory, which it makes to start at from and deletes once the read is done; the
+// server removes one it could not delete once nothing has pulled it for storedSubjectsIdle. A
+// sequence the stream does not hold is handed nothing, so a caller tells a removed message by its
+// absence. Each pull asks for what the server holds now and waits for nothing (FetchNoWait), so
+// the read ends at the first pull handed no message, at a message past through, or at the stream's
+// last message. Its calls are the session consumers' create, pull and delete, which the listener's
+// grant holds on any consumer of the stream.
+func (s *SessionConsumers) StoredSubjects(ctx context.Context, from, through uint64, each func(sequence uint64, subject string)) error {
+	from = max(from, 1)
+	if from > through {
+		return nil
+	}
+	if err := s.client.ensureConnWithContext(ctx); err != nil {
+		return err
+	}
+	streams, err := jetstream.New(s.client.Connection())
+	if err != nil {
+		return fmt.Errorf("bus: read the stored subjects from %d: %w", from, err)
+	}
+	consumer, err := streams.CreateConsumer(ctx, Stream, jetstream.ConsumerConfig{
+		Name:              storedSubjectsPrefix + nuid.Next(),
+		DeliverPolicy:     jetstream.DeliverByStartSequencePolicy,
+		OptStartSeq:       from,
+		AckPolicy:         jetstream.AckNonePolicy,
+		HeadersOnly:       true,
+		MemoryStorage:     true,
+		Replicas:          1,
+		InactiveThreshold: storedSubjectsIdle,
+	})
+	if err != nil {
+		return fmt.Errorf("bus: read the stored subjects from %d: %w", from, Reconnecting(err))
+	}
+	name := consumer.CachedInfo().Name
+	defer func() {
+		deleteCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), RequestTimeout)
+		defer cancel()
+		_ = streams.DeleteConsumer(deleteCtx, Stream, name)
+	}()
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		batch, err := consumer.FetchNoWait(storedSubjectsBatch)
+		if err != nil {
+			return fmt.Errorf("bus: read the stored subjects from %d: %w", from, Reconnecting(err))
+		}
+		handed, done := 0, false
+		var unread error
+		for msg := range batch.Messages() {
+			handed++
+			metadata, err := msg.Metadata()
+			if err != nil {
+				unread = err
+				continue
+			}
+			sequence := metadata.Sequence.Stream
+			if sequence > through {
+				done = true
+				continue
+			}
+			each(sequence, msg.Subject())
+			if sequence == through || metadata.NumPending == 0 {
+				done = true
+			}
+		}
+		switch err := batch.Error(); {
+		case err != nil:
+			return fmt.Errorf("bus: read the stored subjects from %d: %w", from, Reconnecting(err))
+		case unread != nil:
+			return fmt.Errorf("bus: read a stored message's metadata: %w", unread)
+		case handed == 0 || done:
+			return nil
+		}
+	}
 }
 
 // ConsumerList is the stream's consumers as one paged read of the consumer list gave them

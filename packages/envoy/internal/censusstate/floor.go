@@ -47,7 +47,9 @@ type FloorProposal struct {
 // FloorCommit is what a commit of the floor checkpoint came to, as FrontierCommit says for the
 // census record: Committed at Revision as Record, or not, with Current the leader's read after it,
 // whose Owner tells a holder whether another took the checkpoint; or an error wrapping
-// ErrUnresolved, with Record the candidate to resolve (ResolveFloor).
+// ErrUnresolved, with Record the candidate to resolve (ResolveFloor). A commit that landed answers
+// in Current the read of the checkpoint it wrote, its layout included, which the holder's next
+// commit is fenced on, so that commit deletes the chunks of this one once it replaces it.
 type FloorCommit struct {
 	Committed bool
 	Revision  uint64
@@ -146,7 +148,8 @@ func (s *Store) CommitFloor(ctx context.Context, at FloorRead, next FloorProposa
 	switch {
 	case err == nil && written.Stored:
 		s.put(w, epoch, FloorKey, row{epoch: epoch, revision: written.Revision, floor: &candidate, layout: written.Layout})
-		return FloorCommit{Committed: true, Revision: written.Revision, Record: candidate}, nil
+		landed := FloorRead{Epoch: epoch, Revision: written.Revision, Record: &candidate, layout: written.Layout}
+		return FloorCommit{Committed: true, Revision: written.Revision, Record: candidate, Current: landed}, nil
 	case err == nil:
 		return s.floorRefused(ctx, candidate)
 	}
@@ -179,7 +182,7 @@ func (s *Store) ResolveFloor(ctx context.Context, candidate Floor) (FloorCommit,
 		if w := s.watch(); w != nil {
 			s.put(w, current.Epoch, FloorKey, row{epoch: current.Epoch, revision: current.Revision, floor: &landed, layout: current.layout})
 		}
-		return FloorCommit{Committed: true, Revision: current.Revision, Record: landed}, nil
+		return FloorCommit{Committed: true, Revision: current.Revision, Record: landed, Current: current}, nil
 	}
 	return FloorCommit{Record: candidate, Current: current}, nil
 }

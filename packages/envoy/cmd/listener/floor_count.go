@@ -1,0 +1,925 @@
+package main
+
+// The floor counting of the service durables whose programs serve no metrics of their own: the
+// daemon's, OSS Verify's and each durable outside the list in code (docs/architecture.md, "Service
+// durables", "The census bucket"). Only the census holder counts, at each of its reads of the
+// stream's consumer list, in the census's batch loop and between two batches: it reads each such
+// durable's acknowledgement floor, counts the stored messages matching the durable's filter that
+// each advance passed, and commits that count, the durables' generations and frontiers and the
+// cumulative totals together in the floor checkpoint (censusstate.FloorKey). Every listener that
+// runs the census serves the totals of the newest committed checkpoint it holds. It only
+// measures: it reads the stream and the consumer list and writes the checkpoint, and nothing here
+// delivers, acknowledges or changes a consumer.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"maps"
+	"slices"
+	"strconv"
+	"sync/atomic"
+	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/censusstate"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/servicedurables"
+)
+
+// floorPendingBound is the most matching sequences the census holder keeps pending for the floor
+// counting, across every floor-counted durable: at 8 bytes a sequence, 8 MB.
+const floorPendingBound = 1_000_000
+
+// floorResolveRounds bounds the reads back of a commit of the checkpoint whose answer was lost and
+// whose first read back did not answer either.
+const floorResolveRounds = 3
+
+// floorReadBound is the most stream sequences one read of the stream for the floor counting spans,
+// headers only: the read runs from the lowest sequence a durable needs read, and stops where it
+// reaches this many past it, short of the stream's last sequence where the stream holds more. That
+// sequence is then the read frontier, and the next read of the consumer list goes on from it, so
+// the first read over a long retained stream classifies it over several reads, each sequence once,
+// and drops none.
+const floorReadBound = 100_000
+
+// floorReadWait bounds one read of the stream for the floor counting: a read that has not ended by
+// then commits nothing, and the next read of the consumer list reads again.
+const floorReadWait = time.Minute
+
+// floorPendingBoundBuild is a test build's lower pending bound, a count from 1 to
+// floorPendingBound, which a test that runs the listener's binary sets with
+// -ldflags "-X main.floorPendingBoundBuild=<n>". It is empty in every other build, which keeps
+// floorPendingBound.
+var floorPendingBoundBuild string
+
+// listenerFloorPendingBound is the pending bound this binary's floor counting runs with
+// (floorPendingBoundOf).
+var listenerFloorPendingBound = floorPendingBoundOf(floorPendingBoundBuild)
+
+// floorPendingBoundOf is the pending bound value names, floorPendingBound where it is empty. A
+// value that is no count from 1 to floorPendingBound stops the build's start.
+func floorPendingBoundOf(value string) int {
+	if value == "" {
+		return floorPendingBound
+	}
+	n, err := strconv.Atoi(value)
+	if err != nil || n < 1 || n > floorPendingBound {
+		panic("main.floorPendingBoundBuild is " + strconv.Quote(value) + ", which is no count from 1 to " + strconv.Itoa(floorPendingBound))
+	}
+	return n
+}
+
+// The floor counting's series (docs/architecture.md, "Delivery and traffic series").
+const (
+	floorPassedMetric    = "envoy_service_durable_floor_passed_messages_total"
+	floorUncountedMetric = "envoy_service_durable_uncounted_total"
+	floorPendingMetric   = "envoy_service_durable_pending_sequences"
+	floorPositionMetric  = "envoy_service_durable_ack_floor"
+)
+
+// The reasons a message the floor counting could not count is uncounted for, the values of
+// envoy_service_durable_uncounted_total's reason label beside metrics.Other.
+const (
+	// floorUncountedUnread: a sequence known to match that the stream removed before a floor
+	// passed it, or a hole whose subject the holder never read, as an upper bound.
+	floorUncountedUnread = "unread"
+	// floorUncountedBound: a pending sequence the bound evicted (floorPendingBound).
+	floorUncountedBound = "bound"
+	// floorUncountedRecreated: a matching message between the old generation's frontier and the
+	// first floor of the durable made again.
+	floorUncountedRecreated = "recreated"
+)
+
+// floorUncountedReasons is every reason, in the order the docs list them.
+var floorUncountedReasons = []string{floorUncountedUnread, floorUncountedBound, floorUncountedRecreated}
+
+// acknowledgementCountedValues are the `durable` values whose acknowledgements their own programs
+// count where they send them (bus.DurableAcks): Dispatch's three durables and the listeners'
+// machine durables. Every other value is floor-counted.
+var acknowledgementCountedValues = []string{
+	servicedurables.Label(bus.DispatchDeliveryDurable),
+	servicedurables.Label(bus.DispatchJobDurable),
+	servicedurables.Label(bus.DispatchLegionStateDurable),
+	servicedurables.Label(bus.ListenerDurable("machine")),
+}
+
+// floorCountedValue reports whether the census holder counts the floors of the durables of value.
+func floorCountedValue(value string) bool {
+	return !slices.Contains(acknowledgementCountedValues, value)
+}
+
+// floorCountedValues is every floor-counted value, in servicedurables.Values' order, other last.
+func floorCountedValues() []string {
+	return slices.DeleteFunc(servicedurables.Values(), func(value string) bool { return !floorCountedValue(value) })
+}
+
+// floorSeries is the floor counting's series on one listener: the committed totals, which the
+// listener serves from the newest committed checkpoint its census store holds, the position
+// samples and the pending count, which only the census holder serves.
+type floorSeries struct {
+	store                       *censusstate.Store
+	passed, uncounted, position *metrics.SnapshotFamily
+	pending                     *metrics.FixedGauge
+	// withheld, while set, is what the listener serves in place of the store's newest committed
+	// checkpoint: the census holder sets it before a commit and clears it once it publishes the
+	// commit, so a commit made and not yet published changes no sample.
+	withheld atomic.Pointer[floorServed]
+	// decoded is the totals of the checkpoint the last scrape decoded, by its incarnation and
+	// revision, so a scrape decodes a checkpoint once.
+	decoded atomic.Pointer[floorDecoded]
+	// positions is each floor-counted and acknowledgement-counted value's position, nil on a
+	// listener that does not hold the count.
+	positions atomic.Pointer[map[string]uint64]
+}
+
+// floorServed is the totals a listener serves while the holder withholds a commit: nil for none.
+type floorServed struct{ totals *floorTotals }
+
+// floorDecoded is the totals of the checkpoint stored at revision of the bucket incarnation epoch.
+type floorDecoded struct {
+	epoch, revision uint64
+	totals          *floorTotals
+}
+
+// floorTotals are the cumulative totals of one committed checkpoint, read and never changed.
+type floorTotals struct {
+	passed    map[string]uint64
+	uncounted map[string]map[string]uint64
+}
+
+// registerFloorSeries registers on met the floor counting's series of docs/architecture.md's
+// "Delivery and traffic series" over store, the census store whose checkpoint they serve: the two
+// committed totals from one snapshot each scrape (metrics.NewSnapshotCollector), the position from
+// the holder's last list read, and the pending count. A scrape sends no request, and a listener
+// that holds no checkpoint it reads, or no count, writes those series' HELP and TYPE lines and no
+// sample.
+func registerFloorSeries(met *metrics.Registry, store *censusstate.Store) *floorSeries {
+	durable := metrics.Label{Name: "durable", Values: servicedurables.Values()}
+	s := &floorSeries{
+		store: store,
+		passed: metrics.NewSnapshotCounter(floorPassedMetric,
+			"The committed total of stored messages matching a service durable's filter that the advances of its acknowledgement floor passed, by the durable's value; a reading takes its largest value across the listeners, never the sum", durable),
+		uncounted: metrics.NewSnapshotCounter(floorUncountedMetric,
+			"The committed total of messages the floor counting could not count, by the durable's value and the reason; a reading takes its largest value across the listeners, never the sum",
+			durable, metrics.Label{Name: "reason", Values: floorUncountedReasons}),
+		position: metrics.NewSnapshotGauge(floorPositionMetric,
+			"The lowest acknowledgement floor (AckFloor.Stream) among the service durables of a value, from the census holder's last read of the consumer list", durable),
+		pending: met.NewFixedGauge(floorPendingMetric,
+			"The matching sequences the census holder keeps pending for the floor counting"),
+	}
+	met.NewSnapshotCollector(func(samples *metrics.SnapshotSamples) {
+		totals := s.totals()
+		if totals == nil {
+			return
+		}
+		for _, value := range floorCountedValues() {
+			samples.Uint(s.passed, totals.passed[value], value)
+			for _, reason := range floorUncountedReasons {
+				samples.Uint(s.uncounted, totals.uncounted[value][reason], value, reason)
+			}
+		}
+	}, s.passed, s.uncounted)
+	met.NewSnapshotCollector(func(samples *metrics.SnapshotSamples) {
+		positions := s.positions.Load()
+		if positions == nil {
+			return
+		}
+		for value, floor := range *positions {
+			samples.Uint(s.position, floor, value)
+		}
+	}, s.position)
+	return s
+}
+
+// totals is the totals the listener serves now: the withheld ones while the holder withholds a
+// commit, else those of the newest committed checkpoint its store serves; nil where it serves no
+// checkpoint, or one whose state this build does not read.
+func (s *floorSeries) totals() *floorTotals {
+	if held := s.withheld.Load(); held != nil {
+		return held.totals
+	}
+	snapshot, ok := s.store.Snapshot()
+	if !ok || snapshot.Floor == nil {
+		return nil
+	}
+	if cached := s.decoded.Load(); cached != nil && cached.epoch == snapshot.Epoch && cached.revision == snapshot.Floor.Revision {
+		return cached.totals
+	}
+	totals, err := decodeFloorTotals(snapshot.Floor.Floor.State)
+	if err != nil {
+		return nil
+	}
+	s.decoded.Store(&floorDecoded{epoch: snapshot.Epoch, revision: snapshot.Floor.Revision, totals: totals})
+	return totals
+}
+
+// decodeFloorTotals reads the totals alone of a checkpoint's state, of this build's format.
+func decodeFloorTotals(raw json.RawMessage) (*floorTotals, error) {
+	var state struct {
+		Version     int                          `json:"version"`
+		FloorPassed map[string]uint64            `json:"floor_passed"`
+		Uncounted   map[string]map[string]uint64 `json:"uncounted"`
+	}
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return nil, err
+	}
+	if state.Version != floorStateVersion {
+		return nil, errFloorStateUnsupported
+	}
+	return &floorTotals{passed: state.FloorPassed, uncounted: state.Uncounted}, nil
+}
+
+// withhold has the listener serve the totals it serves now until publish or unwithhold.
+func (s *floorSeries) withhold() {
+	if s == nil {
+		return
+	}
+	s.withheld.Store(&floorServed{totals: s.totals()})
+}
+
+// unwithhold ends a withhold that published nothing: the listener serves its store's newest
+// committed checkpoint again.
+func (s *floorSeries) unwithhold() {
+	if s == nil {
+		return
+	}
+	s.withheld.Store(nil)
+}
+
+// publish ends a withhold once the holder's commit landed, so the listener serves the committed
+// checkpoint its store now holds, and sets the pending count that checkpoint holds.
+func (s *floorSeries) publish(pending int) {
+	if s == nil {
+		return
+	}
+	s.withheld.Store(nil)
+	s.pending.Set(float64(pending))
+}
+
+// setPositions sets the position samples, nil for none.
+func (s *floorSeries) setPositions(positions map[string]uint64) {
+	if s == nil {
+		return
+	}
+	if positions == nil {
+		s.positions.Store(nil)
+		return
+	}
+	s.positions.Store(&positions)
+}
+
+// release is a listener that no longer holds the count: it serves no position and nothing
+// pending.
+func (s *floorSeries) release() {
+	if s == nil {
+		return
+	}
+	s.positions.Store(nil)
+	s.pending.Set(0)
+}
+
+// floorConfig is what a floor counter is built over.
+type floorConfig struct {
+	// store is the census store the counter reads and commits the checkpoint through.
+	store *censusstate.Store
+	// consumers proves a durable's deletion (ConsumerGone) and reads the stream's stored
+	// subjects (StoredSubjects); client reads the stream's identity and last sequence.
+	consumers *bus.SessionConsumers
+	client    *bus.Client
+	logger    *logging.Logger
+	// bound is the most sequences the counter keeps pending (listenerFloorPendingBound), and
+	// readBound the most stream sequences one read of the stream spans (floorReadBound).
+	bound, readBound int
+	// requestWait bounds each request the counter makes but the read of the stream's subjects,
+	// which floorReadWait bounds.
+	requestWait time.Duration
+}
+
+// floorCounter is the census holder's floor counting (tick). The census's batch loop runs it at
+// each read of the consumer list, so one goroutine reads and writes every field: one goroutine
+// owns each checkpoint proposal.
+type floorCounter struct {
+	cfg floorConfig
+	// series is the listener's floor series, which the census store registers before the census
+	// runs; nil writes no sample.
+	series *floorSeries
+	// observe is where the counter reports each of its commit's boundaries: the observation
+	// build's barriers (observeFloor), which every other build passes at once.
+	observe func(ctx context.Context, boundary string, floor observedFloor)
+
+	// pin is the census pin id under which the counter claimed the checkpoint, with owner its
+	// owner token for that hold, and claimed says a commit of the checkpoint under owner landed.
+	// stopped is a pin id under which a commit was refused over another owner's checkpoint: the
+	// counter counts no floor until it holds the count under another pin id.
+	pin, owner, stopped string
+	claimed             bool
+	// at is the checkpoint the counter last read or committed, which its next commit is fenced on;
+	// state is the floor counting's state it counts from, of the stream stream: at's, or a new
+	// epoch's where at holds no checkpoint of that stream.
+	at     censusstate.FloorRead
+	state  *floorState
+	stream string
+	// outstanding is the nonce of each commit whose answer was lost and that can still land: a
+	// later read of the checkpoint carrying one of them is that commit, landed.
+	outstanding map[string]bool
+	// positions is the acknowledgement floor of each service durable by its consumer name, as the
+	// last list read that read it gave it.
+	positions map[string]uint64
+	// warned is each step whose failure the counter has logged since it last committed.
+	warned map[string]bool
+}
+
+// newFloorCounter is a floor counter over cfg that holds nothing.
+func newFloorCounter(cfg floorConfig) *floorCounter {
+	return &floorCounter{cfg: cfg, observe: observeFloor, outstanding: map[string]bool{}, positions: map[string]uint64{}, warned: map[string]bool{}}
+}
+
+// warn logs, once until the counter next commits, that step failed with err; the counter tries
+// again at its next tick.
+func (f *floorCounter) warn(step string, err error) {
+	if f.warned[step] {
+		return
+	}
+	f.warned[step] = true
+	f.cfg.logger.Warn("the floor counting could not "+step+"; it tries again at the next read of the consumer list", slog.String("error", err.Error()))
+}
+
+// within is ctx bounded by the counter's request wait.
+func (f *floorCounter) within(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, f.cfg.requestWait)
+}
+
+// censusPinnedTo reports whether list's entry of the census durable names pin as the pinned client
+// of its group: the listener whose census messages carry pin holds the count. A list that names the
+// census missing gives no entry, and so names no holder.
+func censusPinnedTo(list bus.ConsumerList, pin string) bool {
+	if pin == "" {
+		return false
+	}
+	for _, info := range list.Consumers {
+		if info.Name != bus.CensusDurable {
+			continue
+		}
+		for _, group := range info.PriorityGroups {
+			if group.Group == bus.CensusPriorityGroup {
+				return group.PinnedClientID == pin
+			}
+		}
+	}
+	return false
+}
+
+// tick is the floor counting at one read of the consumer list, list, by a listener whose census
+// messages carry pin, empty while it holds none. A listener that the list does not name as the
+// census's pinned client counts nothing and serves no position.
+func (f *floorCounter) tick(ctx context.Context, pin string, list bus.ConsumerList) {
+	if !censusPinnedTo(list, pin) {
+		f.release()
+		return
+	}
+	f.count(ctx, pin, list)
+}
+
+// release forgets the hold: the next hold claims the checkpoint anew, with a new owner token.
+func (f *floorCounter) release() {
+	f.series.release()
+	f.pin, f.owner, f.stopped, f.claimed, f.state, f.stream = "", "", "", false, nil, ""
+	f.at = censusstate.FloorRead{}
+	clear(f.outstanding)
+	clear(f.positions)
+}
+
+// count is the holder's floor counting at list, under pin: the position samples from the list;
+// then, under a pin id whose checkpoint no other owner took, a claim of the checkpoint where the
+// counter holds none under pin, the proposal of the durables' floors since the checkpoint, and one
+// commit of it, published once it lands (commit).
+func (f *floorCounter) count(ctx context.Context, pin string, list bus.ConsumerList) {
+	missing := map[string]bool{}
+	for _, name := range list.Missing {
+		missing[name] = true
+	}
+	for name := range list.Offline {
+		missing[name] = true
+	}
+	listed := map[string]*jetstream.ConsumerInfo{}
+	for _, info := range list.Consumers {
+		if bus.IsServiceDurable(info) {
+			listed[info.Name] = info
+		}
+	}
+	gone := map[string]bool{}
+	isGone := func(name string) bool {
+		if listed[name] != nil || missing[name] {
+			return false
+		}
+		if known, ok := gone[name]; ok {
+			return known
+		}
+		goneCtx, cancel := f.within(ctx)
+		answer, err := f.cfg.consumers.ConsumerGone(goneCtx, name)
+		cancel()
+		gone[name] = err == nil && answer
+		return gone[name]
+	}
+	f.readPositions(listed, isGone)
+
+	if pin == f.stopped {
+		return
+	}
+	streamCtx, cancel := f.within(ctx)
+	stream, last, err := f.cfg.client.StreamIDAndLastSequence(streamCtx)
+	cancel()
+	if err != nil {
+		f.warn("read the stream's identity and last sequence", err)
+		return
+	}
+	if pin != f.pin || f.state == nil {
+		if !f.claim(ctx, pin) {
+			return
+		}
+	} else if len(f.outstanding) > 0 && !f.settle(ctx) {
+		return
+	}
+	if f.stream != stream {
+		f.state, f.stream = newFloorState(), stream
+	}
+	next, err := f.propose(ctx, listed, missing, isGone, last)
+	if err != nil {
+		f.warn("read the stream's stored subjects", err)
+		return
+	}
+	if len(next.Durables) == 0 && f.at.Record == nil {
+		return
+	}
+	if f.claimed && f.at.Record != nil && f.at.Record.Stream == stream && sameFloorState(next, f.state) {
+		return
+	}
+	f.commit(ctx, next)
+}
+
+// readPositions takes each listed service durable's acknowledgement floor into the positions, keeps
+// a durable the list names missing or offline, or leaves out, at its last known floor until isGone
+// proves it gone, and serves the lowest floor of each value.
+func (f *floorCounter) readPositions(listed map[string]*jetstream.ConsumerInfo, isGone func(name string) bool) {
+	for name, info := range listed {
+		f.positions[name] = info.AckFloor.Stream
+	}
+	for name := range f.positions {
+		if listed[name] == nil && isGone(name) {
+			delete(f.positions, name)
+		}
+	}
+	positions := map[string]uint64{}
+	for name, floor := range f.positions {
+		value := servicedurables.Label(name)
+		if lowest, ok := positions[value]; !ok || floor < lowest {
+			positions[value] = floor
+		}
+	}
+	f.series.setPositions(positions)
+}
+
+// claim reads the checkpoint from the bucket's leader for a hold under pin and takes it as what the
+// counter counts from, with a new owner token that its first commit writes. A checkpoint of a later
+// format refuses the floor counting: nothing is counted over it. One that is no checkpoint of any
+// format, or whose state is none, is counted over as a new epoch at its revision.
+func (f *floorCounter) claim(ctx context.Context, pin string) bool {
+	readCtx, cancel := f.within(ctx)
+	read, err := f.cfg.store.ReadFloor(readCtx)
+	cancel()
+	switch {
+	case errors.Is(err, censusstate.ErrUnsupportedVersion):
+		f.warn("read the floor checkpoint, which is of a later format", err)
+		return false
+	case errors.Is(err, censusstate.ErrMalformed):
+		f.warn("read the floor checkpoint, which is no checkpoint; a new epoch is counted over it", err)
+	case err != nil:
+		f.warn("read the floor checkpoint", err)
+		return false
+	}
+	state, stream, ok := f.stateOf(read)
+	if !ok {
+		return false
+	}
+	f.pin, f.owner, f.claimed, f.at, f.state, f.stream = pin, newFloorOwner(), false, read, state, stream
+	clear(f.outstanding)
+	return true
+}
+
+// stateOf is the state read's checkpoint holds and the stream it counts: a new epoch's where read
+// holds no checkpoint, or one whose state is no state of any format. It reports false where the
+// state is of a later format, which refuses the floor counting.
+func (f *floorCounter) stateOf(read censusstate.FloorRead) (*floorState, string, bool) {
+	if read.Record == nil {
+		return newFloorState(), "", true
+	}
+	state, err := decodeFloorState(read.Record.State)
+	switch {
+	case errors.Is(err, errFloorStateUnsupported):
+		f.warn("read the floor checkpoint's state, which is of a later format", err)
+		return nil, "", false
+	case err != nil:
+		f.warn("read the floor checkpoint's state, which is no state; a new epoch is counted over it", err)
+		return newFloorState(), "", true
+	}
+	return state, read.Record.Stream, true
+}
+
+// settle reads the checkpoint from the bucket's leader where a commit of the counter's could still
+// land: a checkpoint carrying an outstanding nonce is that commit, landed, and is published; one
+// another owner wrote stops the counting under this pin id; and any other is what the next commit
+// is fenced on. It reports whether the counting goes on.
+func (f *floorCounter) settle(ctx context.Context) bool {
+	readCtx, cancel := f.within(ctx)
+	read, err := f.cfg.store.ReadFloor(readCtx)
+	cancel()
+	if err != nil && !errors.Is(err, censusstate.ErrMalformed) {
+		f.warn("read the floor checkpoint back", err)
+		return false
+	}
+	return f.refused(ctx, read)
+}
+
+// refused takes current, the leader's checkpoint after a commit of the counter's that did not land
+// or whose answer was lost, and reports whether the counting goes on under this pin id: current
+// carrying a nonce of the counter's own outstanding commits is that commit, landed, which it takes
+// and publishes; a checkpoint whose owner is neither the one the counter's commit was fenced on
+// nor its own was claimed by another holder, so the counter stops, never taking that revision as
+// its own; and any other, a write of the same owner's or of none, is what the next commit is
+// fenced on, counted from again, and publishes nothing.
+func (f *floorCounter) refused(ctx context.Context, current censusstate.FloorRead) bool {
+	if current.Record != nil && f.outstanding[current.Record.Nonce] {
+		state, err := decodeFloorState(current.Record.State)
+		if err == nil {
+			f.landed(ctx, current, state)
+			return true
+		}
+	}
+	fencedOwner := ""
+	if f.at.Record != nil {
+		fencedOwner = f.at.Record.Owner
+	}
+	if current.Record != nil && current.Record.Owner != f.owner && current.Record.Owner != fencedOwner {
+		f.cfg.logger.Info("another census holder claimed the floor checkpoint; this listener counts no floor until it holds the count again",
+			slog.String("pin_id", f.pin), slog.Uint64("revision", current.Revision))
+		f.stopped, f.state, f.claimed = f.pin, nil, false
+		clear(f.outstanding)
+		return false
+	}
+	state, stream, ok := f.stateOf(current)
+	if !ok {
+		return false
+	}
+	if current.Record != nil && current.Record.Owner != f.owner {
+		f.claimed = false
+	}
+	f.at, f.state, f.stream = current, state, stream
+	return true
+}
+
+// commit writes next as the checkpoint over the one the counter last read or committed, with the
+// counter's owner token, through floor-before-commit, floor-after-commit-before-publish and
+// floor-after-publish: the listener serves the totals it served until the commit has landed and
+// is published, and a commit that did not land publishes nothing. A commit whose answer was lost
+// is read back by its nonce (censusstate.Store.ResolveFloor), with a wait of its own for each of
+// floorResolveRounds reads; a commit that did not land is kept outstanding, since a write still in
+// flight can land later, and a later read carrying its nonce is taken as it (refused, settle).
+func (f *floorCounter) commit(ctx context.Context, next *floorState) {
+	raw, err := encodeFloorState(next)
+	if err != nil {
+		f.warn("encode the floor checkpoint", err)
+		return
+	}
+	f.series.withhold()
+	f.observe(ctx, barrierFloorBeforeCommit, f.report(f.at))
+	commitCtx, cancel := f.within(ctx)
+	commit, err := f.cfg.store.CommitFloor(commitCtx, f.at, censusstate.FloorProposal{Stream: f.stream, Owner: f.owner, State: raw})
+	cancel()
+	for round := 1; errors.Is(err, censusstate.ErrUnresolved) && round <= floorResolveRounds; round++ {
+		resolveCtx, cancel := f.within(ctx)
+		commit, err = f.cfg.store.ResolveFloor(resolveCtx, commit.Record)
+		cancel()
+	}
+	if commit.Committed && err == nil {
+		f.landed(ctx, commit.Current, next)
+		return
+	}
+	f.series.unwithhold()
+	if commit.Record.Nonce != "" {
+		f.outstanding[commit.Record.Nonce] = true
+	}
+	if err != nil {
+		f.warn("commit the floor checkpoint", err)
+		return
+	}
+	f.refused(ctx, commit.Current)
+}
+
+// landed takes read, the checkpoint a commit of the counter's wrote, with state its state, as what
+// the counter counts from, and publishes it.
+func (f *floorCounter) landed(ctx context.Context, read censusstate.FloorRead, state *floorState) {
+	f.at, f.state, f.stream, f.claimed = read, state, read.Record.Stream, true
+	clear(f.outstanding)
+	clear(f.warned)
+	report := f.report(read)
+	f.observe(ctx, barrierFloorAfterCommitBeforePublish, report)
+	f.series.publish(state.pending())
+	f.observe(ctx, barrierFloorAfterPublish, report)
+}
+
+// report is the floor boundaries' report of read's checkpoint.
+func (f *floorCounter) report(read censusstate.FloorRead) observedFloor {
+	report := observedFloor{Revision: read.Revision}
+	if read.Record != nil {
+		report.Nonce = read.Record.Nonce
+	}
+	return report
+}
+
+// sameFloorState reports whether a and b hold the same state.
+func sameFloorState(a, b *floorState) bool {
+	encodedA, errA := encodeFloorState(a)
+	encodedB, errB := encodeFloorState(b)
+	return errA == nil && errB == nil && string(encodedA) == string(encodedB)
+}
+
+// floorFilters are the filter subjects of a consumer's configuration, none for one that takes the
+// whole stream.
+func floorFilters(config jetstream.ConsumerConfig) []string {
+	if config.FilterSubject != "" {
+		return []string{config.FilterSubject}
+	}
+	return slices.Clone(config.FilterSubjects)
+}
+
+// floorMatches reports whether a durable whose filter subjects are filters is handed a message
+// stored on subject: one filter that matches it under NATS wildcard rules (bus.SubjectContains), or
+// no filter at all.
+func floorMatches(filters []string, subject string) bool {
+	return len(filters) == 0 || slices.ContainsFunc(filters, func(filter string) bool { return bus.SubjectContains(filter, subject) })
+}
+
+// floorPlan is what one tick does with one tracked durable: the interval (from, through] its
+// floor advance classifies, by classifyFilters and against pending, the pending sequences it held
+// above from; and the sequences above observeAfter it observes, by observeFilters, while
+// observing. A sequence above observedBefore was never read for it, so a hole there is unread.
+type floorPlan struct {
+	durable *floorDurable
+	value   string
+	// recreated says the classification is of a generation the durable left: what it counts is
+	// recreated, and the pending sequences above through are the old generation's, dropped.
+	recreated bool
+
+	from, through   uint64
+	classifyFilters []string
+	pending         floorRuns
+	next            int
+
+	observing      bool
+	observeAfter   uint64
+	observedBefore uint64
+	observeFilters []string
+	observed       floorRuns
+
+	matched, removed, unread uint64
+}
+
+// classifies reports whether the plan classifies an interval.
+func (p *floorPlan) classifies() bool { return p.through > p.from }
+
+// scanFrom is the lowest sequence the plan needs read, or 0 where it needs none.
+func (p *floorPlan) scanFrom(last uint64) uint64 {
+	var from uint64
+	if p.classifies() {
+		from = p.from + 1
+	}
+	if p.observing && p.observeAfter < last && (from == 0 || p.observeAfter+1 < from) {
+		from = p.observeAfter + 1
+	}
+	return from
+}
+
+// stored is one stored message the read handed over.
+func (p *floorPlan) stored(sequence uint64, subject string) {
+	if sequence > p.from && sequence <= p.through {
+		if sequence > p.observedBefore {
+			if floorMatches(p.classifyFilters, subject) {
+				p.matched++
+			}
+			return
+		}
+		for p.next < len(p.pending) && p.pending[p.next] < sequence {
+			p.removed++
+			p.next++
+		}
+		if p.next < len(p.pending) && p.pending[p.next] == sequence {
+			p.matched++
+			p.next++
+		}
+		return
+	}
+	if p.observing && sequence > p.observeAfter && floorMatches(p.observeFilters, subject) {
+		p.observed = append(p.observed, sequence)
+	}
+}
+
+// holes is the read's holes [first, last]: each hole above from and observedBefore was never read
+// for the durable, so its subject is unknown, and it is unread.
+func (p *floorPlan) holes(first, last uint64) {
+	first = max(first, p.from+1, p.observedBefore+1)
+	if last >= first && (p.observing || p.classifies()) {
+		p.unread += last - first + 1
+	}
+}
+
+// finish ends the classification once the read is done: each pending sequence at or below through
+// that the read did not hand over was removed.
+func (p *floorPlan) finish() {
+	for p.next < len(p.pending) && p.pending[p.next] <= p.through {
+		p.removed++
+		p.next++
+	}
+}
+
+// propose is the next state from the counter's state and the list read: the plans of each tracked
+// durable (plan), one read of the stream from the lowest sequence a plan needs read through last,
+// or through floorReadBound sequences past that sequence where last is further (the plans are then
+// made again to that frontier, which the next read goes on from), and the counts each plan made of
+// what the read handed over. Past the pending bound, the oldest pending sequence of the durable
+// that holds the most is uncounted as bound, in the same state.
+func (f *floorCounter) propose(ctx context.Context, listed map[string]*jetstream.ConsumerInfo, missing map[string]bool, isGone func(string) bool, last uint64) (*floorState, error) {
+	next, plans := f.plan(listed, missing, isGone, last)
+	from := floorScanFrom(plans, last)
+	if from != 0 && f.cfg.readBound > 0 && last-from >= uint64(f.cfg.readBound) {
+		last = from + uint64(f.cfg.readBound) - 1
+		next, plans = f.plan(listed, missing, isGone, last)
+		from = floorScanFrom(plans, last)
+	}
+	if from != 0 {
+		previous := from - 1
+		readCtx, cancel := context.WithTimeout(ctx, floorReadWait)
+		err := f.cfg.consumers.StoredSubjects(readCtx, from, last, func(sequence uint64, subject string) {
+			if sequence <= previous {
+				return
+			}
+			for _, plan := range plans {
+				if sequence > previous+1 {
+					plan.holes(previous+1, sequence-1)
+				}
+				plan.stored(sequence, subject)
+			}
+			previous = sequence
+		})
+		cancel()
+		if err != nil {
+			return nil, err
+		}
+		for _, plan := range plans {
+			if last > previous {
+				plan.holes(previous+1, last)
+			}
+			plan.finish()
+		}
+	}
+	return f.counted(next, plans, last), nil
+}
+
+// floorScanFrom is the lowest sequence a plan of plans needs read through last, or 0 where none
+// needs a read.
+func floorScanFrom(plans []*floorPlan, last uint64) uint64 {
+	var from uint64
+	for _, plan := range plans {
+		if start := plan.scanFrom(last); start != 0 && (from == 0 || start < from) {
+			from = start
+		}
+	}
+	return from
+}
+
+// plan is a copy of the counter's state with a plan for each tracked durable, for a read of the
+// stream through last: each floor-counted durable listed is tracked from its first read on, at its
+// floor; one the list names missing or offline, or leaves out while isGone does not prove it gone,
+// keeps its generation and frontier and is observed on; one proved gone keeps its generation and
+// frontier and is observed no more. A durable whose Created changed is a generation made again:
+// the matching messages between the old generation's frontier and the new one's first floor count
+// as recreated, by the old filters, and the old generation stays the one the state keeps until a
+// read reaches that first floor. A durable whose floor advanced counts the matching messages its
+// floor passed above its frontier, through last: a pending sequence the stream still holds as floor
+// passed, and one it removed as unread, as is a hole never read.
+func (f *floorCounter) plan(listed map[string]*jetstream.ConsumerInfo, missing map[string]bool, isGone func(string) bool, last uint64) (*floorState, []*floorPlan) {
+	next := f.state.clone()
+	var plans []*floorPlan
+	for _, name := range slices.Sorted(maps.Keys(listed)) {
+		info := listed[name]
+		value := servicedurables.Label(name)
+		if !floorCountedValue(value) {
+			continue
+		}
+		floor, filters := info.AckFloor.Stream, floorFilters(info.Config)
+		through := min(floor, last)
+		prev := next.Durables[name]
+		switch {
+		case prev == nil:
+			durable := &floorDurable{Created: info.Created, Filters: filters, Frontier: floor, Floor: floor, Observed: floor}
+			next.Durables[name] = durable
+			plans = append(plans, &floorPlan{durable: durable, value: value, from: floor, through: floor,
+				observing: true, observeAfter: floor, observedBefore: floor, observeFilters: filters})
+		case prev.Replacement != nil || (!prev.Created.IsZero() && !info.Created.Equal(prev.Created)):
+			if prev.Replacement == nil || !info.Created.Equal(prev.Replacement.Created) {
+				first := floor
+				if prev.Replacement != nil {
+					first = max(first, prev.Replacement.FirstFloor)
+				}
+				prev.Replacement = &floorReplacement{Created: info.Created, Filters: filters, FirstFloor: first}
+			}
+			replacement := *prev.Replacement
+			reached := min(replacement.FirstFloor, last)
+			plan := &floorPlan{durable: prev, value: value, recreated: true, from: prev.Frontier, through: max(reached, prev.Frontier),
+				classifyFilters: prev.Filters, pending: prev.Pending, observedBefore: prev.Observed}
+			if replacement.FirstFloor <= last {
+				plan.observing, plan.observeAfter, plan.observeFilters = true, replacement.FirstFloor, replacement.Filters
+				prev.Created, prev.Filters, prev.Frontier, prev.Replacement = replacement.Created, replacement.Filters, replacement.FirstFloor, nil
+			} else {
+				prev.Frontier = plan.through
+			}
+			plans = append(plans, plan)
+			prev.Floor, prev.Gone = floor, false
+		default:
+			plan := &floorPlan{durable: prev, value: value, from: prev.Frontier, through: max(prev.Frontier, through),
+				classifyFilters: filters, pending: prev.Pending, observedBefore: prev.Observed,
+				observing: true, observeAfter: max(prev.Observed, through), observeFilters: filters}
+			plans = append(plans, plan)
+			if prev.Created.IsZero() {
+				prev.Created = info.Created
+			}
+			prev.Filters, prev.Floor, prev.Gone = filters, floor, false
+			prev.Frontier = plan.through
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(next.Durables)) {
+		durable := next.Durables[name]
+		if listed[name] != nil || durable.Gone {
+			continue
+		}
+		if !missing[name] && isGone(name) {
+			durable.Gone = true
+			continue
+		}
+		plans = append(plans, &floorPlan{durable: durable, value: servicedurables.Label(name), from: durable.Frontier, through: durable.Frontier,
+			pending: durable.Pending, observedBefore: durable.Observed, observing: true, observeAfter: durable.Observed, observeFilters: durable.Filters})
+	}
+	return next, plans
+}
+
+// counted is next with what each of plans counted of the read through last, the state's read
+// frontier at last, and the pending bound applied.
+func (f *floorCounter) counted(next *floorState, plans []*floorPlan, last uint64) *floorState {
+	for _, plan := range plans {
+		durable := plan.durable
+		retired := plan.recreated && plan.observing
+		kept := durable.Pending
+		if plan.classifies() || retired {
+			kept = slices.DeleteFunc(slices.Clone(kept), func(sequence uint64) bool { return sequence <= plan.through || retired })
+		}
+		durable.Pending = append(kept, plan.observed...)
+		if retired {
+			durable.Observed = last
+		} else {
+			durable.Observed = max(durable.Observed, last)
+		}
+		if plan.recreated {
+			next.addUncounted(plan.value, floorUncountedRecreated, plan.matched+plan.removed)
+		} else {
+			next.addFloorPassed(plan.value, plan.matched)
+			next.addUncounted(plan.value, floorUncountedUnread, plan.removed)
+		}
+		next.addUncounted(plan.value, floorUncountedUnread, plan.unread)
+	}
+	next.ReadFrontier = last
+	f.bound(next)
+	return next
+}
+
+// bound evicts pending sequences past the counter's bound: while the durables hold more, the oldest
+// pending sequence of the durable that holds the most, the first of them by name where several
+// hold as many, leaves its list and counts as uncounted for bound.
+func (f *floorCounter) bound(state *floorState) {
+	excess := state.pending() - f.cfg.bound
+	names := slices.Sorted(maps.Keys(state.Durables))
+	for ; excess > 0; excess-- {
+		most := ""
+		for _, name := range names {
+			if most == "" || len(state.Durables[name].Pending) > len(state.Durables[most].Pending) {
+				most = name
+			}
+		}
+		durable := state.Durables[most]
+		durable.Pending = durable.Pending[1:]
+		state.addUncounted(servicedurables.Label(most), floorUncountedBound, 1)
+	}
+}
