@@ -48,6 +48,7 @@ go_test(
         "plan_ratings_way_back_doc_test.go",
         "production_checks_way_back_doc_test.go",
         "project_pause_way_back_doc_test.go",
+        "pull_request_readers_test.go",
         "reclaim_doc_test.go",
         "role_for_readers_test.go",
         "rollback_sections_doc_test.go",
