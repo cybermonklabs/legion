@@ -36,7 +36,9 @@ import { isTheDocumentsOwn } from "./progressive-build";
  * the commit it takes back the editor's own steps and puts the committed text in, joined to the
  * composition's undo event. A collaborator's change that came in meanwhile stays: the steps taken
  * back are mapped over it, as prosemirror-history maps an undo over remote changes. Where a step
- * taken back no longer applies, the plugin leaves the document as it stands.
+ * taken back no longer applies, the plugin leaves the document as it stands. Chromium can lose
+ * such a composition when ProseMirror draws its blocks again, and then commits the text as a plain
+ * `insertText` with no `compositionend`; the plugin takes that insert as the commit.
  */
 
 /** A line break as a text holds it: CR LF, CR or LF. Each is one line break. */
@@ -212,6 +214,8 @@ function repair(view: EditorView, recording: Recording, text: string): void {
     insert = view.state.tr;
   }
   putWholeText(insert, from, to, text, before.storedMarks);
+  // ProseMirror's own transaction flag, as the insert of the `beforeinput` path below sets it: the
+  // editor keeps the caret in sight on the text the reader has just composed, as a typed key does.
   view.dispatch(insert.setMeta("composition", meta).scrollIntoView());
 }
 
@@ -219,6 +223,21 @@ export const wholeTextInputPlugin = $prose(() => {
   // The composition being recorded: the token its `compositionstart` made, until the recording
   // ends. A recording of an earlier composition, one that never ended, carries another token.
   let composition: object | null = null;
+  // The composition this plugin ends itself, while the `compositionend` it sends ProseMirror for
+  // it is dispatched: this plugin's own handler leaves that event alone.
+  let endedHere: object | null = null;
+  /** Ends the recording of the composition `ending` a task later and repairs it with `text`, the
+   *  text it committed. ProseMirror reads a commit's last edit after its `compositionend`, in a
+   *  microtask (`editHandlers.compositionend`), with the composition's meta: the recording goes on
+   *  until then, so that read is in it. */
+  const commit = (view: EditorView, ending: object, text: string): void => {
+    setTimeout(() => {
+      if (composition === ending) composition = null;
+      if (view.isDestroyed || view.composing) return;
+      const recording = wholeTextInputKey.getState(view.state);
+      if (recording?.composition === ending) repair(view, recording, text);
+    });
+  };
   return new Plugin<Recording | null>({
     key: wholeTextInputKey,
     state: {
@@ -240,8 +259,30 @@ export const wholeTextInputPlugin = $prose(() => {
       handleDOMEvents: {
         beforeinput(view, event) {
           const { data } = event;
-          if (event.inputType !== "insertText" || view.composing || !data) return false;
-          if (!LINE_BREAK.test(data)) return false;
+          if (event.inputType !== "insertText" || !data || !LINE_BREAK.test(data)) return false;
+          if (view.composing) {
+            // Chromium loses a composition whose text holds a line break once ProseMirror draws
+            // the blocks it split again, and then commits that text as this plain insert, with no
+            // `compositionend`: ProseMirror would stay composing, and the browser's edit would put
+            // the text in a second time beside the composition's own reads. So, for a composition
+            // this plugin records, the insert is its commit: the plugin prevents the browser's
+            // edit, repairs the composition as at its end, and sends ProseMirror the
+            // `compositionend` the browser did not.
+            const ending = composition;
+            if (ending === null || wholeTextInputKey.getState(view.state)?.composition !== ending)
+              return false;
+            event.preventDefault();
+            commit(view, ending, data);
+            const { ownerDocument } = view.dom;
+            const Ended = ownerDocument.defaultView?.CompositionEvent ?? CompositionEvent;
+            endedHere = ending;
+            try {
+              view.dom.dispatchEvent(new Ended("compositionend", { data }));
+            } finally {
+              endedHere = null;
+            }
+            return true;
+          }
           const { $from, $to, from, to } = view.state.selection;
           if (!$from.parent.isTextblock || !$from.sameParent($to)) return false;
           const { text } = lineFeedText(data);
@@ -263,20 +304,13 @@ export const wholeTextInputPlugin = $prose(() => {
         },
         compositionend(view, event) {
           const ending = composition;
+          if (ending !== null && ending === endedHere) return false;
           const { data } = event;
           if (ending === null || !data || !LINE_BREAK.test(data)) {
             composition = null;
             return false;
           }
-          // ProseMirror reads the commit's last edit after this event, in a microtask
-          // (`editHandlers.compositionend`), with the composition's meta: the recording goes on
-          // until a task later, so that read is in it, and ends there.
-          setTimeout(() => {
-            if (composition === ending) composition = null;
-            if (view.isDestroyed || view.composing) return;
-            const recording = wholeTextInputKey.getState(view.state);
-            if (recording?.composition === ending) repair(view, recording, data);
-          });
+          commit(view, ending, data);
           return false;
         },
       },

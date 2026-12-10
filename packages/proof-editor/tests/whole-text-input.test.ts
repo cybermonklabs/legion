@@ -9,7 +9,8 @@
  * A text that holds a line break the editor puts in itself (`src/whole-text-input.ts`): one the
  * browser would insert, offered here as the `beforeinput` the browser sends first, and one an input
  * method's composition commits, offered as the composition's events and the reads ProseMirror
- * makes of the page between them.
+ * makes of the page between them, or, as Chromium commits a composition it lost, as the plain
+ * insert the browser sends in place of its `compositionend`.
  */
 import { expect, test } from "bun:test";
 import { customInputRulesKey } from "@milkdown/kit/prose";
@@ -357,6 +358,36 @@ for (const block of OTHER_BLOCKS) {
       expect(blocks(view.state.doc)).toEqual(block.put);
       press("Mod-z");
       expect(blocks(view.state.doc)).toEqual(seed);
+    });
+  });
+}
+
+/**
+ * Chromium loses a composition of `Zed\nMore` once ProseMirror draws again the blocks the one read
+ * of it split, and then commits it as a plain `beforeinput` of `insertText` while ProseMirror is
+ * still composing, with no `compositionend`; the browser's edit would put the words in a second
+ * time. The composition starts as a page's does, through ProseMirror's own listener, so ProseMirror
+ * composes until a `compositionend` reaches that listener.
+ */
+for (const place of PLACES) {
+  test(`a composition of "Zed\\nMore" ${place.name} that the browser commits as a plain insert, with no compositionend, is the words with a hard break, and one undo takes it back`, async () => {
+    await withMarksEditor(place.seed, async ({ press, view }) => {
+      const caret = place.caret(view.state.doc);
+      placeCaret(view, caret);
+      const seed = view.state.doc;
+      view.dom.dispatchEvent(new window.CompositionEvent("compositionstart"));
+      expect(view.composing).toBe(true);
+      const tr = view.state.tr.insertText("Zed", caret).split(caret + 3);
+      view.dispatch(tr.insertText("More", caret + 5).setMeta("composition", 1));
+      const commit = insertText(view, "Zed\nMore");
+      expect(commit.defaultPrevented, "the browser's edit is prevented").toBe(true);
+      expect(view.composing, "ProseMirror's composition has ended").toBe(false);
+      // Waits for the repair, which runs in a `setTimeout`, as at a composition's end.
+      await endOfTask();
+      expect(blocks(view.state.doc)).toEqual(blocksWith(seed, caret, "Zed\nMore"));
+      expect(view.state.selection.head, "the caret is after the words").toBe(caret + 8);
+      press("Mod-z");
+      expect(view.state.doc.toJSON()).toEqual(seed.toJSON());
     });
   });
 }
