@@ -21,7 +21,7 @@ func TestStagingChangedLowerHeadConsumesTheEmptyHalfAndMakesProgress(t *testing.
 	if len(all) != 3 || len(all[1].Members) != 2 || all[1].Members[0].Number != 3 || len(all[2].Members) != 4 {
 		t.Fatalf("empty stacked half blocked later half/latest group: %+v; %s", all, r.logs.String())
 	}
-	source, half, ok, err := r.s.NextHalf(t.Context(), stagingRepo)
+	source, half, ok, err := r.s.NextHalf(t.Context(), stagingRepo, nil)
 	if err != nil || ok {
 		t.Fatalf("a consumed half returned again: %s %v %v %v", source.ID, half, ok, err)
 	}
@@ -99,15 +99,24 @@ func TestStagingHalfRetirementsRespectTheStepBoundAndResume(t *testing.T) {
 	}
 	newer := seedSelectionEnding(t, r, []mergebot.Member{{Number: 10, Head: "head-10"}, {Number: 11, Head: "head-11"}}, "newer", mergebot.StagingSplits, [][]int{{10}, {11}})
 	seedSelectionEnding(t, r, r.group.Members[:1], r.group.BaseSHA, mergebot.StagingUnknown, nil)
-	if _, _, _, err := r.s.NextHalf(t.Context(), stagingRepo); err != mergebot.ErrStagingHalfSelectionBudget {
+	if _, _, _, err := r.s.NextHalf(t.Context(), stagingRepo, nil); err != mergebot.ErrStagingHalfSelectionBudget {
 		t.Fatalf("retirements exceeded their per-step bound: %v", err)
 	}
 	var consumed int
-	if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_stagings where 1=any(consumed_halves)`).Scan(&consumed); err != nil || consumed != mergebot.StagingTransitionsPerStep {
+	if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_stagings where 1=any(consumed_halves)`).Scan(&consumed); err != nil || consumed < 1 || consumed > mergebot.StagingTransitionsPerStep {
 		t.Fatalf("retirement writes = %d %v", consumed, err)
 	}
-	split, half, ok, err := r.s.NextHalf(t.Context(), stagingRepo)
-	if err != nil || !ok || split.ID != newer.ID || len(half) != 1 || half[0] != 10 {
-		t.Fatalf("bounded selection did not resume past retired work: %s %v %v %v", split.ID, half, ok, err)
+	for range 8 {
+		split, half, ok, err := r.s.NextHalf(t.Context(), stagingRepo, nil)
+		if err == mergebot.ErrStagingHalfSelectionBudget {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok && split.ID == newer.ID && len(half) == 1 && half[0] == 10 {
+			return
+		}
 	}
+	t.Fatal("bounded paginated selection did not resume past retained/retired work")
 }

@@ -4,69 +4,127 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-const pendingHalvesQuery = `select s.id,h.ordinality::int,h.members,s.members
+const pendingHalvesQuery = `select s.id,h.ordinality::int,h.members,s.members,s.ended_at
  from merge_bot_stagings s
  cross join lateral jsonb_array_elements(case when jsonb_typeof(s.halves)='array' then s.halves else '[]'::jsonb end) with ordinality h(members,ordinality)
  where s.repo=$1 and s.ended_at is not null and s.verdict='splits'
  and cardinality(s.consumed_halves)<case when jsonb_typeof(s.halves)='array' then jsonb_array_length(s.halves) else 0 end
  and not h.ordinality::int=any(s.consumed_halves)
- order by s.ended_at,s.id,h.ordinality`
+ and ($2::timestamptz is null or (s.ended_at,s.id,h.ordinality)>($2::timestamptz,$3::uuid,$4::bigint))
+ order by s.ended_at,s.id,h.ordinality limit $5`
 
 type pendingHalf struct {
 	id         uuid.UUID
 	ordinal    int
 	numbers    []int
 	candidates []mergebot.Member
+	at         time.Time
 }
 
-func (s *Store) NextHalf(ctx context.Context, repo string) (mergebot.Staging, []int, bool, error) {
-	rows, err := s.pool.Query(ctx, pendingHalvesQuery, repo)
-	if err != nil {
-		return mergebot.Staging{}, nil, false, err
-	}
-	pending, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (pendingHalf, error) {
-		var p pendingHalf
-		var members []memberRow
-		if err := row.Scan(&p.id, &p.ordinal, &p.numbers, &members); err != nil {
-			return p, err
-		}
-		all := make([]mergebot.Member, len(members))
-		for i, m := range members {
-			all[i] = mergebot.Member{Number: m.Number, Head: m.Head, Lower: m.Lower, Rank: m.Rank.rank()}
-		}
-		p.candidates = mergebot.StagingHalfMembers(all, p.numbers)
-		return p, nil
-	})
-	if err != nil || len(pending) == 0 {
-		return mergebot.Staging{}, nil, false, err
+func (s *Store) NextHalf(ctx context.Context, repo string, inspect mergebot.StagingPullReader) (mergebot.Staging, []int, bool, error) {
+	return s.nextHalfPage(ctx, repo, inspect, mergebot.StagingTransitionsPerStep, false)
+}
+
+func (s *Store) nextHalfPage(ctx context.Context, repo string, inspect mergebot.StagingPullReader, remaining int, wrapped bool) (mergebot.Staging, []int, bool, error) {
+	if remaining <= 0 {
+		return mergebot.Staging{}, nil, false, mergebot.ErrStagingHalfSelectionBudget
 	}
 	group, found, err := s.LastGroup(ctx, repo)
 	if err != nil || !found {
 		return mergebot.Staging{}, nil, false, err
 	}
-	steps := 0
-	for _, p := range pending {
-		if steps >= mergebot.StagingTransitionsPerStep {
-			return mergebot.Staging{}, nil, false, mergebot.ErrStagingHalfSelectionBudget
+	cursor, err := s.readHalfCursor(ctx, repo)
+	if err != nil {
+		return mergebot.Staging{}, nil, false, err
+	}
+	initial := cursor
+	load := func() ([]pendingHalf, error) {
+		rows, err := s.pool.Query(ctx, pendingHalvesQuery, repo, cursor.at, cursor.id, cursor.ordinal, remaining+1)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (pendingHalf, error) {
+			var p pendingHalf
+			var members []memberRow
+			if err := row.Scan(&p.id, &p.ordinal, &p.numbers, &members, &p.at); err != nil {
+				return p, err
+			}
+			all := make([]mergebot.Member, len(members))
+			for i, m := range members {
+				all[i] = mergebot.Member{Number: m.Number, Head: m.Head, Lower: m.Lower, Rank: m.Rank.rank()}
+			}
+			p.candidates = mergebot.StagingHalfMembers(all, p.numbers)
+			return p, nil
+		})
+	}
+	pending, err := load()
+	if err != nil {
+		return mergebot.Staging{}, nil, false, err
+	}
+	if len(pending) == 0 && cursor.at != nil && !wrapped {
+		if err := s.saveHalfCursor(ctx, repo, initial, halfCursor{}); err != nil {
+			return mergebot.Staging{}, nil, false, err
+		}
+		cursor = halfCursor{}
+		initial = cursor
+		wrapped = true
+		pending, err = load()
+		if err != nil {
+			return mergebot.Staging{}, nil, false, err
+		}
+	}
+	progress := false
+	for i, p := range pending {
+		if i >= remaining {
+			break
+		}
+		next := halfCursor{at: &p.at, id: &p.id, ordinal: &p.ordinal}
+		facts := make([]mergebot.StagingPullFact, 0, len(p.candidates))
+		for _, member := range p.candidates {
+			var fact mergebot.StagingPullFact
+			var readErr error
+			if inspect != nil {
+				fact, readErr = inspect(ctx, member.Number)
+			} else {
+				fact, readErr = s.RecordedStagingPull(ctx, repo, member.Number)
+			}
+			if readErr != nil {
+				facts = nil
+				break
+			}
+			facts = append(facts, fact)
+		}
+		if mergebot.StagingHalfObsolete(p.candidates, facts) {
+			changed, err := s.RetireStagingHalf(ctx, repo, p.id, p.numbers, facts)
+			if err != nil {
+				return mergebot.Staging{}, nil, false, err
+			}
+			progress = progress || changed
+			cursor = next
+			continue
 		}
 		selected, err := mergebot.ReadStagingSelection(ctx, s, repo, p.candidates, group)
 		if err != nil {
 			return mergebot.Staging{}, nil, false, err
 		}
 		if !selected.Matched {
+			cursor = next
 			continue
 		}
-		steps++
 		if len(selected.Members) == 0 {
-			if _, err := s.ConsumeStagingHalf(ctx, repo, p.id, p.numbers); err != nil {
+			changed, err := s.ConsumeStagingHalf(ctx, repo, p.id, p.numbers)
+			if err != nil {
 				return mergebot.Staging{}, nil, false, err
 			}
+			progress = progress || changed
+			cursor = next
 			continue
 		}
 		current, err := s.stagings(ctx, `where s.repo=$1 and s.id=$2`, repo, p.id)
@@ -74,9 +132,25 @@ func (s *Store) NextHalf(ctx context.Context, repo string) (mergebot.Staging, []
 			return mergebot.Staging{}, nil, false, err
 		}
 		if len(current) == 0 || slices.Contains(current[0].staging.ConsumedHalves, p.ordinal) {
+			cursor = next
 			continue
 		}
+		if err := s.saveHalfCursor(ctx, repo, initial, next); err != nil {
+			return mergebot.Staging{}, nil, false, err
+		}
 		return current[0].staging, p.numbers, true, nil
+	}
+	if err := s.saveHalfCursor(ctx, repo, initial, cursor); err != nil {
+		return mergebot.Staging{}, nil, false, err
+	}
+	if len(pending) > remaining && progress {
+		return mergebot.Staging{}, nil, false, mergebot.ErrStagingHalfSelectionBudget
+	}
+	if len(pending) > 0 && len(pending) <= remaining && initial.at != nil && !wrapped {
+		if err := s.saveHalfCursor(ctx, repo, cursor, halfCursor{}); err != nil {
+			return mergebot.Staging{}, nil, false, err
+		}
+		return s.nextHalfPage(ctx, repo, inspect, remaining-len(pending), true)
 	}
 	return mergebot.Staging{}, nil, false, nil
 }

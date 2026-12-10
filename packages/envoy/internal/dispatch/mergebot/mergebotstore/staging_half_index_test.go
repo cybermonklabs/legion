@@ -23,7 +23,7 @@ func TestPendingHalfReaderDoesNotReadConsumedHistory(t *testing.T) {
 	}
 	count := func() int {
 		var n int
-		if err := pool.QueryRow(t.Context(), `select count(*) from (`+pendingHalvesQuery+`) q`, "acme/widgets").Scan(&n); err != nil {
+		if err := pool.QueryRow(t.Context(), `select count(*) from (`+pendingHalvesQuery+`) q`, "acme/widgets", nil, nil, nil, 9).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n
@@ -46,7 +46,7 @@ func TestPendingHalfReaderDoesNotReadConsumedHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	explain := func(q stagingQuerier) string {
-		rows, err := q.Query(t.Context(), "explain "+pendingHalvesQuery, "acme/widgets")
+		rows, err := q.Query(t.Context(), "explain "+pendingHalvesQuery, "acme/widgets", nil, nil, nil, 9)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -76,4 +76,10 @@ func TestPendingHalfReaderDoesNotReadConsumedHistory(t *testing.T) {
 		t.Fatalf("pending reader did not use its sparse index: %s", plan)
 	}
 	t.Logf("actual pending-half plan:\n%s", plan)
+	if _, err := pool.Exec(t.Context(), `update merge_bot_stagings set consumed_halves='{}' where id<>$1`, pending); err != nil {
+		t.Fatal(err)
+	}
+	if got := count(); got != 9 {
+		t.Fatalf("retained backlog escaped the page limit: %d rows", got)
+	}
 }

@@ -53,7 +53,7 @@ func TestStagingHalfConsumptionIsAtomicAndNeverReadAgain(t *testing.T) {
 	if ok, err := s.StartStaging(t.Context(), stale); err != nil || ok {
 		t.Fatalf("a retired half started again: %v %v", ok, err)
 	}
-	if split, half, ok, err := s.NextHalf(t.Context(), g.Repo); err != nil || ok {
+	if split, half, ok, err := s.NextHalf(t.Context(), g.Repo, nil); err != nil || ok {
 		t.Fatalf("consumed/staged half was read again: %s %v %v %v", split.ID, half, ok, err)
 	}
 }
