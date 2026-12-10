@@ -16,6 +16,7 @@ import {
   primaryButtonEnabledHoverBg,
   secondaryButton,
   secondaryButtonCompact,
+  secondaryButtonCompactShape,
   textSecondaryOnSurface,
 } from "../theme/shell-classes";
 import { dsControlBox } from "./design-controls";
@@ -53,7 +54,7 @@ const PAGE_LOOKS: Record<keyof typeof LOOKS, string> = {
   "page-send": pageSend,
   primary: `rounded-lg px-3 py-2 text-sm font-semibold ${PAGE_FILLED}`,
   secondary: `min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${pageLineBorder} ${pagePaperBg} ${pageMutedText} refused:text-page-quiet`,
-  "secondary-compact": `min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap layout-sm:min-h-7 layout-sm:px-2 ${pageLineBorder} ${pagePaperBg} ${pageMutedText} refused:text-page-quiet`,
+  "secondary-compact": `${secondaryButtonCompactShape} ${pageLineBorder} ${pagePaperBg} ${pageMutedText} refused:text-page-quiet`,
 };
 
 /** A look's classes in the palette the page draws: `LOOKS` outside `NoTooltips`, `PAGE_LOOKS`

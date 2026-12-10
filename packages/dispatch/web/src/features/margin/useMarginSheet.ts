@@ -21,6 +21,7 @@ import { useMarginDrawer } from "../issue-page/margin-slot";
 import { parseIssuePath, parseProjectPath, unknownToShell } from "../refs/page-routes";
 import { COMPACT_VIEWPORT_QUERY, PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import type { MarginComposer } from "./CommentsTab";
+import { DETAILS_SHEET_QUERY } from "./details-sheet-query";
 import type { MarginSheetModel } from "./MarginSheet";
 import {
   MARGIN_REPLY_SEND_KEY,
@@ -358,6 +359,11 @@ export function useMarginSheet(): MarginSheetModel {
     }
   }, [ownerId]);
   const selectedBlockFocus = useRef<string | undefined>(undefined);
+  // A thread opens in the Thread dialog at the widths where the sheet that draws that dialog
+  // does (`MarginSheet`'s `isPhoneViewport`): in the new issue page's Details at Details' sheet
+  // width (`DETAILS_SHEET_QUERY`), above which Details stands beside the page, and at the
+  // phone's width everywhere else.
+  const inDrawer = drawer !== undefined;
   // `openPhoneThread`: a mark click or card tap opens the thread in the phone's dialog; a
   // route-driven selection (a comment or ask deep link) only highlights the card — on a phone
   // the link's destination is the Conversation turn, which a modal dialog would cover.
@@ -372,7 +378,10 @@ export function useMarginSheet(): MarginSheetModel {
       if (thread.resolved) {
         setShowResolved(true);
       }
-      if (ownerId !== undefined && window.matchMedia(PHONE_VIEWPORT_QUERY).matches) {
+      if (
+        ownerId !== undefined &&
+        window.matchMedia(inDrawer ? DETAILS_SHEET_QUERY : PHONE_VIEWPORT_QUERY).matches
+      ) {
         // A phone thread lives in the Thread dialog, never expanded inline (`onToggleThread`
         // keeps the same rule). A document item URL opens the review panel so the highlighted
         // card is reachable, but leaves the thread collapsed.
@@ -387,7 +396,7 @@ export function useMarginSheet(): MarginSheetModel {
       }
       setExpandedThreadKey(thread.key);
     },
-    [owner, ownerId, selectItem, threadsByKey]
+    [inDrawer, owner, ownerId, selectItem, threadsByKey]
   );
   const onToggleThread = useCallback(
     (key: string) => {
@@ -410,14 +419,17 @@ export function useMarginSheet(): MarginSheetModel {
           documentBridge?.focusMark(markId);
         }
       }
-      if (ownerId !== undefined && window.matchMedia(PHONE_VIEWPORT_QUERY).matches) {
+      if (
+        ownerId !== undefined &&
+        window.matchMedia(inDrawer ? DETAILS_SHEET_QUERY : PHONE_VIEWPORT_QUERY).matches
+      ) {
         setExpandedOwnerId(ownerId);
         setSheetThreadKey(key);
         return;
       }
       setExpandedThreadKey((current) => (current === key ? undefined : key));
     },
-    [documentBridge, focusBlock, ownerId, selectItem, threadsByKey]
+    [documentBridge, focusBlock, inDrawer, ownerId, selectItem, threadsByKey]
   );
   const sheetExpanded = ownerId !== undefined && expandedOwnerId === ownerId;
   const toggleSheet = useCallback(

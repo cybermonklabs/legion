@@ -108,8 +108,9 @@ export function briefCounts(
  * matters, done when (R1) - and under them two rows, each a control that turns a filter on: "How
  * it gets done" the Plan filter, "What you will be shown" the Verification filter. The two rows
  * are drawn under the sentences in the Contents slot, which the page's frame draws at the head of
- * the Contents pane from 1024 px up and in the Outline sheet below that (`look="contents"`,
- * `slots/contents.tsx`), and in the Spec view's first group (`look="spec"`, `spec-filter/`).
+ * the Contents pane where the pane stands beside the body and in the Outline sheet elsewhere
+ * (`useContentsPaneFit`; `look="contents"`, `slots/contents.tsx`), and in the Spec view's first
+ * group (`look="spec"`, `spec-filter/`).
  *
  * The sentences are the spec's summary as its author wrote them, read from the server's reading
  * of the summary node's whole text (`TreeNode.tree`, the batched reference read's `text_tree`)

@@ -341,9 +341,11 @@ export interface BoxPage {
 export function drawBoxPage(
   client: QueryClient,
   reads: BoxReads,
-  place: Place = {},
-  root: TreeNode = outline(),
-  frame?: FrameFixture
+  {
+    frame,
+    place = {},
+    root = outline(),
+  }: { readonly frame?: FrameFixture; readonly place?: Place; readonly root?: TreeNode } = {}
 ): BoxPage {
   client.setQueryData(["asks", KEY], reads.asks);
   // The threaded asks a question's card is drawn from (`AskRowCard.tsx`), answered with none,

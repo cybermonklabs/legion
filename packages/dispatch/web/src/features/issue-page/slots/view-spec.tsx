@@ -89,7 +89,8 @@ export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotPro
   const { onEditing, panels } = useOutlineEditing(issue);
   return (
     <NoTooltips>
-      {/* On a narrow frame the view uses the same margins as the outline. */}
+      {/* Below a 761 px frame the view reaches 10 px into the page's inset on the left and 4 px
+          on the right. */}
       <div className="flex w-full min-w-0 flex-col @max-[761px]/frame:-mr-1 @max-[761px]/frame:-ml-2.5 @max-[761px]/frame:w-auto">
         <SpecFilterBody
           // The reader's acts since the address was followed, which the stage watches and the

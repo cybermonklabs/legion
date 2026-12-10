@@ -71,7 +71,6 @@ test("frame queries track container resizing without a window resize", () => {
       () => ({
         narrow: useFrameQuery(HEADER_SCROLLS_QUERY),
         paned: useFrameQuery(FROM_64REM),
-        zoomed: useFrameQuery(`not all and ${FROM_64REM}`),
       }),
       {
         wrapper: ({ children }: { children: ReactNode }) => (
@@ -82,13 +81,13 @@ test("frame queries track container resizing without a window resize", () => {
     expect(observed).toBeDefined();
     expect(observed).toBe(document.querySelector("[data-page-frame]") ?? undefined);
     act(() => resize?.(760));
-    expect(view.result.current).toEqual({ narrow: true, paned: false, zoomed: true });
+    expect(view.result.current).toEqual({ narrow: true, paned: false });
     act(() => resize?.(761));
     expect(view.result.current.narrow).toBe(false);
     act(() => resize?.(1279));
     expect(view.result.current.paned).toBe(false);
     act(() => resize?.(1280));
-    expect(view.result.current).toEqual({ narrow: false, paned: true, zoomed: false });
+    expect(view.result.current).toEqual({ narrow: false, paned: true });
     view.unmount();
     expect(disconnected).toBe(true);
   } finally {
@@ -140,6 +139,17 @@ function observeBoxes() {
   };
 }
 
+/** P's answer to `FROM_64REM`, drawn by a reader whose nearest frame is P: inside the page frame
+ *  and beside the body frame, not in it. */
+function PageAnswer(): ReactNode {
+  return <output data-page-answer="">{String(useFrameQuery(FROM_64REM))}</output>;
+}
+
+/** What `PageAnswer` drew. */
+function pageAnswer(): boolean {
+  return document.querySelector("[data-page-answer]")?.textContent === "true";
+}
+
 test("the body frame measures B beside the sidebar, and P, B and its rail resize apart", () => {
   const boxes = observeBoxes();
   // The laid-out boxes before the first paint: a 1440 px page frame, and the body frame the
@@ -169,10 +179,9 @@ test("the body frame measures B beside the sidebar, and P, B and its rail resize
           () => sizes?.rail.read().width
         );
         return {
-          // The nearest frame inside the body frame is B; P is read from its own source.
+          // The nearest frame inside the body frame is B; `PageAnswer` reads P beside it.
           body: useFrameQuery(FROM_64REM),
           fit: useContentsPaneFit(),
-          page: useFrameQuery(FROM_64REM, sizes?.page),
           rail,
           sizes,
         };
@@ -180,6 +189,7 @@ test("the body frame measures B beside the sidebar, and P, B and its rail resize
       {
         wrapper: ({ children }: { children: ReactNode }) => (
           <PageFrame readInitialWidth={() => 1440}>
+            <PageAnswer />
             <BodyFrameSizeProvider sidebarRem={22}>
               <BodyFrame>{children}</BodyFrame>
             </BodyFrameSizeProvider>
@@ -192,7 +202,7 @@ test("the body frame measures B beside the sidebar, and P, B and its rail resize
     // Before the first paint both are the laid-out boxes: B below 64rem, P above it. The Contents
     // pane's fit reads B, so the pane gives way and the body frame's row does not turn.
     const sizes = view.result.current.sizes;
-    expect(view.result.current).toMatchObject({
+    expect({ ...view.result.current, page: pageAnswer() }).toMatchObject({
       body: false,
       fit: { stands: false, width: 280 },
       page: true,
@@ -204,7 +214,7 @@ test("the body frame measures B beside the sidebar, and P, B and its rail resize
     expect(row?.classList.contains("flex-col"), "the row turned with no pane beside it").toBe(true);
     // B alone crosses 64rem: P's answer stays, and the pane stands with the row turned for it.
     boxes.resize(body, 1088);
-    expect(view.result.current).toMatchObject({
+    expect({ ...view.result.current, page: pageAnswer() }).toMatchObject({
       body: true,
       fit: { stands: true, width: 280 },
       page: true,
@@ -212,7 +222,10 @@ test("the body frame measures B beside the sidebar, and P, B and its rail resize
     expect(row?.classList.contains("flex-row"), "the row did not turn for the pane").toBe(true);
     // P alone narrows across it: B's answer stays.
     boxes.resize(frame, 1000);
-    expect(view.result.current).toMatchObject({ body: true, page: false });
+    expect({ ...view.result.current, page: pageAnswer() }).toMatchObject({
+      body: true,
+      page: false,
+    });
     // The rail's room alone changes: B's box is as it was, its row's content box is narrower.
     const measured = sizes?.body.read();
     if (row === null) throw new Error("the body frame draws no row");

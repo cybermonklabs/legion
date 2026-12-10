@@ -854,9 +854,8 @@ export function RowMargin({
               </>
             )}
             {/* A post its author edited says so after its time, as its byline does on every
-                surface (`EditedMark`, INFRA-1523, R2): here at the right of the row, so a branch
-                folded to one line keeps it. The mark is the page's own word
-                (`CONTROL_LABELS.post_edited`). */}
+                surface (`EditedMark`): here at the right of the row, so a branch folded to one
+                line keeps it. The mark is the page's own word (`CONTROL_LABELS.post_edited`). */}
             <EditedMark
               at={node.editedAt}
               className="whitespace-nowrap"

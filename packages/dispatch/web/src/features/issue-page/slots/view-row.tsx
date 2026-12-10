@@ -20,9 +20,9 @@ import { useIssueKeymap } from "../useIssueKeymap";
 /**
  * The view row (R2, R11): the view controls - Dashboard first, Conversation with no count, the
  * four filter controls with signals from the issue's tree, and Threads with a count of its own -
- * and Keys (`IssuePresets.tsx`). Below 1024 px, with no view on, the Outline control stands
- * beside the one control (`contents-frame.tsx`). The row binds the views' chords
- * (`useIssueKeymap.ts`).
+ * and Keys (`IssuePresets.tsx`). With no view on, the Outline control stands in the row wherever
+ * the Contents pane does not stand beside the body (`contents-frame.tsx`). The row binds the
+ * views' chords (`useIssueKeymap.ts`).
  *
  * The filter signals wait for the tree's reads (`readsHeld`): a read still out or failed leaves
  * nodes missing from the counts. They also wait for the reader's login: `tree-drafts.ts` marks no

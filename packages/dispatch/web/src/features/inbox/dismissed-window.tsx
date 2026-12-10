@@ -346,9 +346,9 @@ function DismissedRows({
   return (
     // The window places its own rows: the spacers above and below them stand for the rows it does
     // not draw. So the browser's scroll anchoring takes no part in it (`[overflow-anchor:none]`,
-    // the sidebar's precedent in `app.tsx`): a commit that swaps the rows it draws would
-    // otherwise move the scroller by itself, as it moved the drawer's from 1200 to 1032 px when
-    // the focus fell back to the drawer (`inbox-dismissed-window.e2e.ts`).
+    // the sidebar's precedent in `app.tsx`): a commit that swaps the rows it draws, such as the
+    // one when the focus falls back to the drawer, would otherwise move the scroller by itself
+    // (`inbox-dismissed-window.e2e.ts`).
     <ul
       className="flex flex-col [overflow-anchor:none]"
       onBlur={(event) => {

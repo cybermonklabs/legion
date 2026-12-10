@@ -36,7 +36,7 @@ function withProperty(target: object, name: string, value: number): () => void {
 
 // A window that draws a classic scrollbar (Chromium on Linux and Windows) gives the page its
 // client width, 15 px less than its inner width. Details' widest still leaves the page beside it
-// 48rem (768 px) wide, so a drag never takes the page's inset down to 14 px (plan task B3).
+// 48rem (768 px) wide, so a drag never takes the page's inset down to 14 px.
 test.each([1280, 1440])(
   "at %i px with a scrollbar, the widest Details leaves the page beside it 768 px wide",
   (width) => {

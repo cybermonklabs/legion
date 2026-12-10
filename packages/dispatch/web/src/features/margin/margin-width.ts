@@ -13,7 +13,7 @@ export function maxMarginWidth(viewportWidth = window.innerWidth): number {
   return Math.max(MIN_MARGIN_WIDTH, Math.floor(viewportWidth * 0.6));
 }
 
-export function clampMarginWidth(width: number, maxWidth = maxMarginWidth()): number {
+export function clampMarginWidth(width: number, maxWidth: number): number {
   return Math.min(Math.max(width, MIN_MARGIN_WIDTH), maxWidth);
 }
 

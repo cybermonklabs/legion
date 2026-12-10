@@ -35,9 +35,9 @@ import { useShortcutHelpOpener } from "./shortcut-help-opener";
  * The view row (R2, R11, R20, and the prototype's view tabs): seven controls, Dashboard - the
  * page's opening view, which draws no signal (dispatch://INFRA-5702/spec#b-r-new-page) - and
  * Conversation - the page with no view on - then Spec, Verification, Plan, Decisions and Threads;
- * the four filters draw signals, Threads draws its count where it has one
- * (dispatch://INFRA-5704/spec#b-r-control), and Dashboard and Conversation draw none. The Outline
- * control follows them wherever the caller draws it (`outline`), and Keys sits at the right end.
+ * the four filters draw signals, Threads draws its count where it has one, and Dashboard and
+ * Conversation draw none. The Outline control follows them wherever the caller draws it
+ * (`outline`), and Keys sits at the right end.
  *
  * The row is one line at every width (the architect's ruling 5, the 1440 and 390 px pictures).
  * At 760 px and below the row is the one control and Outline,

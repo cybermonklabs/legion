@@ -203,8 +203,8 @@ const SLOT_TREE = '[role="tree"]';
  * (`focusUnplaced`): the row does not place itself on screen while it holds it, until the
  * reader's first act, the focus leaving it or the view leaving the page, as the outline's first
  * row does not (`IssueTree.tsx`'s `openingRow`). The row's body opens with the focus, and the
- * page's rule for placing a focused row scrolled the page as the view opened: the Spec view at
- * 1279 px opened 16 px down, its header condensed. Where the address names a node (`named`), the
+ * page's rule for placing a focused row would scroll the page down as the view opens, which
+ * condenses its header. Where the address names a node (`named`), the
  * tab-stop row the focus goes to is that node's where the view draws it (`SpecFilterBody.tsx`,
  * `PlanFilterBody.tsx`), which the view's landing brings on screen, so its focus is placed as
  * every row's is; and a take the tree's focus started again brings what it focuses on screen.

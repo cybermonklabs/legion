@@ -1,3 +1,4 @@
+import { focusNoScroll } from "../../components/focus-place";
 import { focusOnDocument } from "../shell/roving";
 import { abortOnReaderAct } from "./reader-acts";
 
@@ -50,8 +51,7 @@ export function focusUnplaced(to: HTMLElement): AbortController {
   const hold = abortOnReaderAct();
   UNPLACED.set(to, hold.signal);
   to.addEventListener("focusout", () => hold.abort(), { signal: hold.signal });
-  to.focus({ preventScroll: true });
-  if (document.activeElement !== to) hold.abort();
+  if (!focusNoScroll(to)) hold.abort();
   return hold;
 }
 

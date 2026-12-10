@@ -292,11 +292,15 @@ afterEach(() => {
  * Stop trying does, so the page arrives showing it. `keptOnIssue`, when given, is a comment the
  * box keeps for the issue (`AwayDraft`), as a Reply the reader pressed over it leaves it.
  */
-async function openBox(
-  stopped?: { readonly key: MutationKey; readonly request: SentRequest },
-  keptOnIssue?: string,
-  frame?: FrameFixture
-): Promise<Box> {
+async function openBox({
+  frame,
+  keptOnIssue,
+  stopped,
+}: {
+  readonly frame?: FrameFixture;
+  readonly keptOnIssue?: string;
+  readonly stopped?: { readonly key: MutationKey; readonly request: SentRequest };
+} = {}): Promise<Box> {
   const user = userEvent.setup();
   let client = signedInAsReader(newQueryClient());
   if (stopped !== undefined) {
@@ -311,11 +315,11 @@ async function openBox(
       replyTo: null,
     });
   }
-  let page = drawBoxPage(client, BOX_READS, undefined, undefined, frame);
+  let page = drawBoxPage(client, BOX_READS, { frame });
   return {
     client: () => client,
     comeBack: () => {
-      page = drawBoxPage(client, BOX_READS, undefined, undefined, frame);
+      page = drawBoxPage(client, BOX_READS, { frame });
     },
     leave: () => page.view.unmount(),
     press: async (nodeId, key) => {
@@ -327,7 +331,7 @@ async function openBox(
     reload: () => {
       endAsAReload(() => page.view.unmount());
       client = signedInAsReader(newQueryClient());
-      page = drawBoxPage(client, BOX_READS, undefined, undefined, frame);
+      page = drawBoxPage(client, BOX_READS, { frame });
     },
     user,
     writer: () => page.writer(),
@@ -462,7 +466,7 @@ for (const held of HELD) {
         </FrameSizeContext.Provider>
       ),
     };
-    const box = await openBox(seeded(held, STOPPED_ON_ISSUE), undefined, frame);
+    const box = await openBox({ frame, stopped: seeded(held, STOPPED_ON_ISSUE) });
     await holdOnIssue(box, held);
     const field = writeField();
     const row = document.querySelector("[data-body-frame] > div");
@@ -482,7 +486,7 @@ for (const held of HELD) {
 // writer's `redirectedReplyTarget`), so its draft and its note never leave.
 for (const held of HELD) {
   test(`${HOST} · Reply on another row, then back · ${held}`, async () => {
-    const box = await openBox(seeded(held, STOPPED_REPLY));
+    const box = await openBox({ stopped: seeded(held, STOPPED_REPLY) });
     await holdAimedAt(box, "comment-1", held);
     await box.press("ask-2", "r");
     await waitFor(() => expect(writeField()).toHaveFocus());
@@ -506,7 +510,7 @@ for (const held of HELD) {
 // the cell calls what the issue's row's Reply calls (`RowActs`).
 for (const held of ["refused", "stopped"] as const) {
   test(`${HOST} · host moves it over a refusal (elsewhere), then back · ${held}`, async () => {
-    const box = await openBox(seeded(held, STOPPED_ON_ISSUE));
+    const box = await openBox({ stopped: seeded(held, STOPPED_ON_ISSUE) });
     await holdOnIssue(box, held);
     await box.press("comment-1", "r");
     await waitFor(() => expect(aimedAt(box)).toBe("comment-1"));
@@ -533,7 +537,7 @@ for (const held of ["refused", "stopped"] as const) {
 // the box on it (the writer's `keptOnStatement`), its note and its Retry at home there.
 for (const held of HELD) {
   test(`${HOST} · a comment on a statement, Reply on another row, then back · ${held}`, async () => {
-    const box = await openBox(seeded(held, STOPPED_ON_STATEMENT));
+    const box = await openBox({ stopped: seeded(held, STOPPED_ON_STATEMENT) });
     await holdAimedAt(box, STATEMENT_ROW, held);
     await box.press("comment-1", "r");
     await waitFor(() => expect(writeField()).toHaveFocus());
@@ -628,7 +632,7 @@ function noteOf(): Held | "moved" | "none" {
 for (const { end, name } of OWN_ENDS) {
   for (const held of HELD) {
     test(`${HOST} · ${name} · ${held}`, async () => {
-      const box = await openBox(seeded(held, STOPPED_REPLY));
+      const box = await openBox({ stopped: seeded(held, STOPPED_REPLY) });
       await holdAimedAt(box, "comment-1", held);
       await endTarget(box, end);
       expect({
@@ -670,7 +674,7 @@ const ISSUE_WORDS = "A comment kept for the issue";
 // it, and the comment is kept for the issue again.
 for (const held of HELD) {
   test(`${HOST} · Write on the issue instead, the issue keeping a comment of its own · ${held}`, async () => {
-    const box = await openBox(seeded(held, STOPPED_REPLY), ISSUE_WORDS);
+    const box = await openBox({ keptOnIssue: ISSUE_WORDS, stopped: seeded(held, STOPPED_REPLY) });
     await holdAimedAt(box, "comment-1", held);
     expect(keptLines()).toEqual([KEPT_FOR_ISSUE]);
     await endTarget(box, "control");
@@ -729,7 +733,7 @@ for (const held of HELD) {
 // The Edit is pressed where the comment is drawn, so the focus is on its row as the edit opens.
 for (const held of HELD) {
   test(`${HOST} · an edit opened, then ended · ${held}`, async () => {
-    const box = await openBox(seeded(held, STOPPED_ON_ISSUE));
+    const box = await openBox({ stopped: seeded(held, STOPPED_ON_ISSUE) });
     await holdOnIssue(box, held);
     await act(async () => rowOf("comment-2").focus());
     await openEdit(box);
@@ -754,7 +758,7 @@ const AWAY_PLACES = [
 for (const { name, place } of AWAY_PLACES) {
   for (const held of HELD) {
     test(`${HOST} · ${name} · ${held}`, async () => {
-      const box = await openBox(seeded(held, STOPPED_ON_ISSUE));
+      const box = await openBox({ stopped: seeded(held, STOPPED_ON_ISSUE) });
       await holdOnIssue(box, held);
       box.redraw(place);
       const away = composerBox().hasAttribute("hidden");
@@ -771,7 +775,7 @@ for (const { name, place } of AWAY_PLACES) {
 // other address, so opening it again finds the draft and its note where they were.
 for (const held of HELD) {
   test(`${HOST} · the issue closed, then open again · ${held}`, async () => {
-    const box = await openBox(seeded(held, STOPPED_ON_ISSUE));
+    const box = await openBox({ stopped: seeded(held, STOPPED_ON_ISSUE) });
     await holdOnIssue(box, held);
     box.redraw({ closed: true });
     const away = writeHeld();
@@ -787,7 +791,7 @@ for (const held of HELD) {
 // note stay through Question and Comment again.
 for (const held of HELD) {
   test(`${HOST} · Question, then Comment again · ${held}`, async () => {
-    const box = await openBox(seeded(held, STOPPED_ON_ISSUE));
+    const box = await openBox({ stopped: seeded(held, STOPPED_ON_ISSUE) });
     await holdOnIssue(box, held);
     for (const kind of ["ask", "comment"] as const) {
       const chip = composerBox().querySelector<HTMLElement>(`[data-composer-kind="${kind}"]`);
@@ -805,7 +809,7 @@ for (const held of HELD) {
 // stopped one in its held send.
 for (const held of HELD) {
   test(`${HOST} · issue left, then back · ${held}`, async () => {
-    const box = await openBox(seeded(held, STOPPED_ON_ISSUE));
+    const box = await openBox({ stopped: seeded(held, STOPPED_ON_ISSUE) });
     await holdOnIssue(box, held);
     box.leave();
     box.comeBack();
@@ -817,7 +821,7 @@ for (const held of HELD) {
 // the tab kept as the page went (`pagehide`) is what the box shows again.
 for (const held of HELD) {
   test(`${HOST} · the page reloaded, then back · ${held}`, async () => {
-    const box = await openBox(seeded(held, STOPPED_ON_ISSUE));
+    const box = await openBox({ stopped: seeded(held, STOPPED_ON_ISSUE) });
     await holdOnIssue(box, held);
     box.reload();
     await waitFor(() => expect(writeHeld()).toEqual(expectedBack(held)));
@@ -833,7 +837,7 @@ for (const held of HELD) {
 // either again.
 for (const held of HELD) {
   test(`${EDITING} · a Reply on another row, then Edit again · ${held}`, async () => {
-    const box = await openBox(seeded(held, STOPPED_EDIT));
+    const box = await openBox({ stopped: seeded(held, STOPPED_EDIT) });
     await holdInEdit(box, held);
     await box.press("comment-1", "r");
     await waitFor(() => expect(box.writer().editing).toBeUndefined());
@@ -846,7 +850,7 @@ for (const held of HELD) {
 // which takes the edit line off the page: its draft and its note wait for the comment's Edit.
 for (const held of HELD) {
   test(`${EDITING} · Escape, then Edit again · ${held}`, async () => {
-    const box = await openBox(seeded(held, STOPPED_EDIT));
+    const box = await openBox({ stopped: seeded(held, STOPPED_EDIT) });
     await holdInEdit(box, held);
     await box.user.click(editField());
     await box.user.keyboard("{Escape}");
@@ -861,7 +865,7 @@ for (const held of HELD) {
 // and the first comment's Edit finds its edit and its note again.
 for (const held of HELD) {
   test(`${EDITING} · Edit on another comment, then back · ${held}`, async () => {
-    const box = await openBox(seeded(held, STOPPED_EDIT));
+    const box = await openBox({ stopped: seeded(held, STOPPED_EDIT) });
     await holdInEdit(box, held);
     await openEdit(box, "comment-4", OTHER_OWN_WORDS);
     const away = editHeld();
@@ -875,7 +879,7 @@ for (const held of HELD) {
 // return edits nothing: the comment's Edit finds the edit and its note again.
 for (const held of HELD) {
   test(`${EDITING} · issue left, then Edit again · ${held}`, async () => {
-    const box = await openBox(seeded(held, STOPPED_EDIT));
+    const box = await openBox({ stopped: seeded(held, STOPPED_EDIT) });
     await holdInEdit(box, held);
     box.leave();
     box.comeBack();
@@ -889,7 +893,7 @@ for (const held of HELD) {
 // comment's Edit finds what the tab kept of the edit.
 for (const held of HELD) {
   test(`${EDITING} · the page reloaded, then Edit again · ${held}`, async () => {
-    const box = await openBox(seeded(held, STOPPED_EDIT));
+    const box = await openBox({ stopped: seeded(held, STOPPED_EDIT) });
     await holdInEdit(box, held);
     box.reload();
     await openEdit(box);

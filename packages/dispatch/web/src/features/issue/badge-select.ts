@@ -17,14 +17,14 @@ export const badgeSelectWrapper = `${badgeSelectFrame} layout-md:min-h-8 has-foc
 
 /** The same wrapper in this part's own look, on the surfaces its design draws (the ask card's
  *  "Asked of" line and its Snooze): the design language's one control height (Part 3, 15.1),
- *  28 px from 768 px up and 36 px below it, with `ds-control`'s 44 px press square under a
+ *  28 px from `layout-md` and 36 px below it, with `ds-control`'s 44 px press square under a
  *  finger (`badgeSelectDesignTrigger`), and the keyboard focus ring. */
-export const badgeSelectDesignWrapper = `relative inline-flex h-7 shrink-0 items-center rounded-sm max-md:h-9 has-focus-visible:ring-2 ${hasFocusVisibleRing}`;
+export const badgeSelectDesignWrapper = `relative inline-flex h-9 shrink-0 items-center rounded-sm layout-md:h-7 has-focus-visible:ring-2 ${hasFocusVisibleRing}`;
 /** The same wrapper in the new issue page's header properties line and its sidebar's rows, at
- *  the design language's one control height: 28 px from 768 px up and 36 px below it (the
+ *  the design language's one control height: 28 px from `layout-md` and 36 px below it (the
  *  design's Part 3, 15.1). It holds a value - a person, a priority - so it narrows to its line
  *  rather than keep its width, and the value inside breaks anywhere (`min-w-0 max-w-full`). */
-export const badgeSelectHeaderWrapper = `relative inline-flex h-7 min-w-0 max-w-full items-center rounded-sm max-md:h-9 has-focus-visible:ring-2 ${hasFocusVisibleRing}`;
+export const badgeSelectHeaderWrapper = `relative inline-flex h-9 min-w-0 max-w-full items-center rounded-sm layout-md:h-7 has-focus-visible:ring-2 ${hasFocusVisibleRing}`;
 /** The visible badge; the caller appends its tone's `bg` and `text`. */
 export const badgeSelectBadge =
   "inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-semibold";
@@ -49,7 +49,7 @@ export const badgeSelectTruncatedBadge =
  *  there the badge ends a long name in an ellipsis (`badgeSelectTruncatedBadge`), with the whole
  *  name as its title, rather than wrap, since a `title` can give back what it cut. */
 const badgeSelectPageFrame =
-  "relative inline-flex min-h-7 min-w-0 max-w-full items-center rounded-sm max-md:min-h-9";
+  "relative inline-flex min-h-9 min-w-0 max-w-full items-center rounded-sm layout-md:min-h-7";
 export const badgeSelectPageWrapper = `${badgeSelectPageFrame} has-focus-visible:ring-2 ${hasFocusVisibleRing}`;
 export const badgeSelectPageBadge = `${badgeSelectBadge} max-w-full [overflow-wrap:anywhere]`;
 /** The trigger of a list laid over the badge, filling its wrapper's tap target and leaving the
@@ -67,9 +67,9 @@ const badgeSelectTriggerFrame =
 export const badgeSelectTrigger = `${badgeSelectTriggerFrame} layout-md:max-xl:-my-1.5`;
 /** The same trigger in this part's own look, on the surfaces its design draws: the trigger is
  *  the button itself, so `ds-control` is on it, and below 1280 px with a finger the 44 px floor
- *  every button takes gives way to the design language's one control height, 28 px from `md`
- *  and 36 px below it, which it takes from the wrapper it stretches to; the 44 px press square
- *  is its `::after`, which takes no room in the line (`styles.css`, and the audit of every
+ *  every button takes gives way to the design language's one control height, 28 px from
+ *  `layout-md` and 36 px below it, which it takes from the wrapper it stretches to; the 44 px press
+ *  square is its `::after`, which takes no room in the line (`styles.css`, and the audit of every
  *  control's height). It drew 44 px tall before, overhanging its own line by 8 px. */
 export const badgeSelectDesignTrigger = `ds-control ${badgeSelectTriggerFrame}`;
 /** The same trigger in `badgeSelectPageWrapper` and in `badgeSelectHeaderWrapper`, each of

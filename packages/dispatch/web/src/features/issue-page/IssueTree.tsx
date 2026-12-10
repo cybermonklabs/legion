@@ -112,10 +112,11 @@ import { moveToRow, useTreeKeymap } from "./useTreeKeymap";
  * line at the foot takes the reader to what they wrote once its read has drawn it, its branch
  * unfolded (`outline-writer-context.ts`'s `Landing`).
  *
- * Below 1024 px the page with no filter on is read one node at a time: the path down to the node
- * the reader is on is a breadcrumb, and the outline draws that node and one level below it, and
- * every path the frontier holds open whatever its depth; a branch's fold control there zooms
- * into it. From 1024 px up the outline draws three levels below the node it is rooted at.
+ * Where the Contents pane does not stand beside the body (`useContentsPaneFit`), the page with no
+ * filter on is read one node at a time: the path down to the node the reader is on is a
+ * breadcrumb, and the outline draws that node and one level below it, and every path the frontier
+ * holds open whatever its depth; a branch's fold control there zooms into it. Elsewhere the
+ * outline draws three levels below the node it is rooted at.
  */
 export function IssueTree({
   addressActs,
@@ -364,8 +365,9 @@ export function IssueTree({
   // node opens it on that node's parent, so the node the address named is one of the rows.
   const on = zoom ?? (target === undefined ? root.id : (reveal?.at(-2) ?? root).id);
   // A reader who zoomed into a node reads the tree from there: the node is the tree's root,
-  // the path above it the breadcrumb, and everything below it folded as it was. Below 1024 px
-  // the tree is always rooted somewhere, the issue itself until the reader zooms (`on`).
+  // the path above it the breadcrumb, and everything below it folded as it was. Where the tree is
+  // read one node at a time (`zoomed`) it is always rooted somewhere, the issue itself until the
+  // reader zooms (`on`).
   const rootedAt = zoomed ? on : zoom;
   const rootedPath = (rootedAt === undefined || rootedAt === root.id
     ? undefined

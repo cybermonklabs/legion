@@ -21,7 +21,6 @@ import type { RefusedRow } from "../issue/IssueSidebar";
 import { IssueStatusNotes } from "../issue/parent-status/IssueStatusNotes";
 import { pageChrome } from "../issue/text-marks";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
-import { useMediaQuery } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { stoppedNote } from "../writes/useKeyedWrite";
 import { type FocusFallback, useFocusKeeper } from "./focus-keeper";
@@ -31,6 +30,7 @@ import { IssueIdentityRow } from "./IssueIdentityRow";
 import { IssuePropertiesRow } from "./IssuePropertiesRow";
 import { EDIT_TITLE_BUTTON, IssueTitleRow } from "./IssueTitleRow";
 import { HEADER_SCROLLS_QUERY, useIdentityBlock } from "./identity-block";
+import { useFrameQuery } from "./page-frame";
 import { PROPERTY_LABELS } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { openSidebarRow } from "./sidebar-reach";
@@ -114,7 +114,7 @@ export function IssueHeader({
   const { condensed, scrolled, slim } = useIdentityBlock(block);
   // Whether the header draws the phone's order, the status before the title (the design's 11.1,
   // "Order"): the one width the header already reads, the width it scrolls away at.
-  const narrowHeader = useMediaQuery(HEADER_SCROLLS_QUERY);
+  const narrowHeader = useFrameQuery(HEADER_SCROLLS_QUERY);
   // Whether this header is the slim band and nothing else: the page has scrolled past the
   // block and the band stays, which it does from 761 px up alone (`HEADER_SCROLLS_QUERY`). At
   // 760 px and below the whole header scrolls away, so the band never stands there and the
@@ -217,7 +217,7 @@ export function IssueHeader({
   // too once it is stuck. The comments over the two boxes below say why.
   const flowRoom = bandOnly ? "@min-[761px]/frame:min-h-[var(--issue-identity-whole,0px)]" : "";
   const bandLine = bandOnly
-    ? "min-[761px]:flex-row min-[761px]:items-baseline min-[761px]:gap-x-3"
+    ? "@min-[761px]/frame:flex-row @min-[761px]/frame:items-baseline @min-[761px]/frame:gap-x-3"
     : "";
   const edge = condensed
     ? "shadow-[0_1px_0_var(--color-page-line),0_6px_14px_var(--color-header-shadow)]"
@@ -264,7 +264,7 @@ export function IssueHeader({
         className={`pointer-events-none z-20 @min-[761px]/frame:sticky @min-[761px]/frame:top-0 ${flowRoom}`}
       >
         <div
-          className={`pointer-events-auto flex min-w-0 flex-col pt-2 @min-[761px]/frame:sticky @min-[761px]/frame:top-0 @min-[761px]/frame:pt-2 ${frameRailOffset} ${framePageInset} ${pagePaperBg} ${pageInkText} ${bandLine} ${edge}`}
+          className={`pointer-events-auto flex min-w-0 flex-col pt-2 @min-[761px]/frame:sticky @min-[761px]/frame:top-0 ${frameRailOffset} ${framePageInset} ${pagePaperBg} ${pageInkText} ${bandLine} ${edge}`}
           data-identity-block=""
           ref={block}
         >

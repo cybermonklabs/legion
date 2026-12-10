@@ -340,7 +340,7 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[9] }
   ),
   ...answers(
-    "useMarginSheet | - | form | if (ownerId !== undefined && window.matchMedia(PHONE_VIEWPORT_QUERY).matches) return …",
+    "useMarginSheet | - | form | if (ownerId !== undefined && window.matchMedia(inDrawer ? DETAILS_SHEET_QUERY : PHONE_VIEWPORT_QUERY).matches) return …",
     { reason: REASONS[10] }
   ),
   ...answers("useMarginSheet | - | form | (nextExpanded) ? …", { reason: REASONS[9] }),

@@ -60,7 +60,6 @@ test("the gate follows the root font size: 64rem is 1280 px at a 20 px root", ()
 test("where the gate is open the pane stands only while the column keeps 600 px", () => {
   // At a 15 px root the gate opens at 960 px, so at 984 and 983 px the floor alone decides: the
   // 280 px pane leaves 984 - 56 - 2 * 24 - 280 = 600 px, and one pixel less at 983 px.
-  expect(984 >= 64 * 15 && 983 >= 64 * 15, "the gate is open at both widths").toBe(true);
   expect(fitOn(984, 15)).toEqual({ stands: true, width: 280 });
   expect(fitOn(983, 15)).toEqual({ stands: false, width: 280 });
 });

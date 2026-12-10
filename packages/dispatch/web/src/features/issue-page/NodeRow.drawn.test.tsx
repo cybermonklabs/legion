@@ -2723,8 +2723,8 @@ test("a role in words whose read sent no reading reads as its token and links to
 });
 
 /** Lays every element out `height` px tall until restored. An element's words run `height` px,
- *  or what `words` gives for it. A restored height cut must fail the whole-text assertions even
- *  though the test DOM lays out no boxes of its own. */
+ *  or what `words` gives for it. So a row that cut its words by height fails the whole-text
+ *  assertions, though the test DOM lays out no boxes of its own. */
 function layOut(
   height: number,
   words: (element: HTMLElement) => number = () => height
@@ -2876,8 +2876,8 @@ test("a row stays whole after resizing and a later read draws the same words ane
   expect(drawn.text).toContain("word3000");
 });
 
-// A late reference name can run much longer than its written address. Naming still resolves
-// before paint, and the row's text stays whole without a cut-only redraw callback.
+// A reference's name can come after the row is drawn and run much longer than its written
+// address. The name resolves before paint, and the row's text stays whole with no cut to redraw.
 test("a row whose reference takes its name later keeps its last words whole", async () => {
   const address = "dispatch://CORE-1/spec#b-r1";
   const text = `${LONG_WORDS} Read ${address} first.`;

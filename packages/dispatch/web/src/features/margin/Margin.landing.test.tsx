@@ -1094,6 +1094,43 @@ test("on a phone, a press on a mark of the staged Verification document opens it
   }
 });
 
+/** A window above Details' sheet (`DETAILS_SHEET_QUERY`, 761 px and below), where Details stands
+ *  beside the page, and still under the phone's 767 px (`PHONE_VIEWPORT_QUERY`). */
+const DETAILS_BESIDE_PAGE_PHONE_WIDTH = 764;
+
+// From 762 to 767 px the shell's phone query holds, but Details stands beside the page rather than
+// covering it as a sheet, and draws no Thread view: a tap on a thread's card in Details opens the
+// thread in its card, with its Reply, as it does at a desktop width.
+test("beside the page at a phone's width, a tap on a thread's card in Details opens its thread", async () => {
+  const user = userEvent.setup();
+  const restoreMatchMedia = stubViewport(DETAILS_BESIDE_PAGE_PHONE_WIDTH);
+  const scrollTo = stubScrollTo();
+  const view = render(
+    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
+      <QueryClientProvider client={landingClient([comment])}>
+        <MarginProvider>
+          <Details fills open>
+            <Margin />
+          </Details>
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const card = await screen.findByTestId(`margin-comment-${comment.id}`);
+    await user.click(within(card).getByRole("button", { expanded: false }));
+    await waitFor(() => {
+      const opened = screen.getByTestId(`margin-comment-${comment.id}`);
+      expect(opened, "the tap left the thread closed").toHaveAttribute("aria-expanded", "true");
+      expect(within(opened).getByRole("textbox", { name: "Reply" })).toBeInTheDocument();
+    });
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+    scrollTo.mockRestore();
+  }
+});
+
 /** Details on a desktop, a drawer beside the page, as the reader finds it; null while it is
  *  closed. */
 function desktopDetails(): HTMLElement | null {

@@ -214,21 +214,18 @@ export function BodyFrame({ children }: { children: ReactNode }): ReactNode {
   );
 }
 
-/** Only the named frame is observed. A resize rerenders a reader only if its answer changes. A
- *  reader reads its nearest frame, or the one it names: P or B from `BodyFrameSizeContext`
- *  where its nearest frame is the other. */
-export function useFrameQuery(query: string, named?: FrameSizeSource): boolean {
-  const nearest = useContext(FrameSizeContext);
-  const frame = named ?? nearest;
-  const [, negated, bound, length, unit] =
-    /^(not all and )?\((min|max)-width: (\d+(?:\.\d+)?)(px|rem)\)$/.exec(query) ?? [];
+/** A reader reads its nearest frame, and only that frame is observed. A resize rerenders a reader
+ *  only if its answer changes. */
+export function useFrameQuery(query: string): boolean {
+  const frame = useContext(FrameSizeContext);
+  const [, bound, length, unit] =
+    /^\((min|max)-width: (\d+(?:\.\d+)?)(px|rem)\)$/.exec(query) ?? [];
   if (length === undefined) throw new Error(`Unsupported frame query: ${query}`);
   return useSyncExternalStore(frame?.subscribe ?? noSubscription, () => {
     const size = frame?.read();
     if (size === undefined) return false;
     const limit = Number(length) * (unit === "rem" ? size.rem : 1);
-    const matches = bound === "min" ? size.width >= limit : size.width <= limit;
-    return negated === undefined ? matches : !matches;
+    return bound === "min" ? size.width >= limit : size.width <= limit;
   });
 }
 
