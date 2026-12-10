@@ -14,8 +14,9 @@ body: |-
   (0.25) and `DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND` (2 MiB), and records each set's progress
   in `meaning_codes_sets`. On a deployment whose vectors predate the deploy the fill starts paused,
   and its row refuses to unpause until a backup is recorded (`cmd/dispatch/README.md`, "Meaning
-  codes"). The migrations refuse a database whose `vector` extension is older than 0.7.0, and three
-  more build `document_search_created_at`, `comments_written_at` and `issues_status_project`
+  codes"). The migrations require PostgreSQL 17 or later and a `vector` extension at least 0.7.0;
+  upgrade a PostgreSQL 16 database before deploying this image. Three more migrations build
+  `document_search_created_at`, `comments_written_at` and `issues_status_project`
   concurrently (`20261210033018` to `20261210033020`), for the scan's filters.
 time: 2026-12-10T04:29:29Z
 custom:
