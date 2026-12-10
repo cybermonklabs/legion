@@ -1278,61 +1278,72 @@ CLI outside the form the gate reads and carried an ask for a person (`outcome: "
 - **Which project.** `OMP_ASKGATE_RECORD_PROJECT`, else `LEGION_PROJECT` (a Legion pod has no
   envoy.json, so its environment is the only setting it can carry), else no record at all and no
   Dispatch call.
-- **When.** Once the call has been answered: the gate appends the call's `advisor-gate` entry,
+
+- **When.**
+  Once the call has been answered: the gate appends the call's `advisor-gate` entry,
   returns, and then hands the record to the session's recorder, so no review is ever cut short to
-  pay for it. It never changes the decision. The write runs until Dispatch has answered it or the
-  session's shutdown cuts it — the client asks again under the call's own `Idempotency-Key`, and
-  nothing retries it from outside — so a Dispatch that is slow under load is waited
-  out rather than given up. A record that fails or that the shutdown cuts writes one line to the
-  host's log and appends one `advisor-gate-record` entry, carrying `toolCallId`, `tool`,
-  `recordError` and, for an unmarked write, the record's own `recordId`; the decision's own entry
-  stands as written. Once the session is shutting down, the one `session_shutdown` handler the
+  pay for it.
+  It never changes the decision.
+  Each record's client has a named minute (`DISPATCH_IN_PROCESS_DEADLINE_MS`) for its read, create and append, unless the session's shutdown cuts it first: within that minute the client asks again under the call's own `Idempotency-Key`, and nothing retries it from outside.
+  Dispatch may keep running a write after that minute, and the record then answers `RecordStillRunning`, naming the write and its key, rather than holding the session's later records for the whole server run.
+  An append still running needs no resend; a create still running leaves this record unwritten, and the session's next record collects that create under the document's same key.
+  A record that fails, that is still running at its minute or that the shutdown cuts writes one line to the host's log and appends one `advisor-gate-record` entry, carrying `toolCallId`, `tool`, `recordError` and, for an unmarked write, the record's own `recordId`; the decision's own entry stands as written.
+  Once the session is shutting down, the one `session_shutdown` handler the
   gate binds gives the records 1.25 s from that moment and then cuts them, whether or not the
   gate loaded, and the gate's own handler waits for what is still pending inside the 1.5 s it
   holds shutdown for, so a record still lands, and the entry of one that could not, before the
-  session is sealed; a record cut that way says the shutdown cut it. An unmarked write's record is
+  session is sealed; a record cut that way says the shutdown cut it.
+  An unmarked write's record is
   started from the `tool_result` the CLI's line reached, after that write's `advisor-gate` entry
   is appended and awaited by nothing of the tool result, which returns while the record is still
   in flight: the records of a session are written one at a time and each has the client's own
-  deadline, so a Dispatch that does not answer would otherwise stall every such write. It goes
-  through the one recorder the gate's own records use.
-- **One document per session, written once and appended to.** The document's create carries a
+  deadline, so a Dispatch that does not answer would otherwise stall every such write.
+  It goes through the one recorder the gate's own records use.
+
+- **One document per session, written once and appended to.**
+  The document's create carries a
   header paragraph and no record; every record, the session's first included, is a fenced JSON
-  line appended through `docEdit`. That rule is what keeps a record safe, because an upload of a
+  line appended through `docEdit`.
+  That rule is what keeps a record safe, because an upload of a
   name Dispatch already holds stores a new version of that document and the reader reads the
-  latest version alone, so a second upload would erase every record appended since the first. A
-  process holding no id for the session — a fresh process serving it, or one whose create was cut
+  latest version alone, so a second upload would erase every record appended since the first.
+  A process holding no id for the session — a fresh process serving it, or one whose create was cut
   — reads the document by its name, one request of a few bytes, and appends to that; it creates
-  one only where that read answers 404. The create carries an `Idempotency-Key` of the document's
+  one only where that read answers 404.
+  The create carries an `Idempotency-Key` of the document's
   own, `askgate-doc.` and the sha256 of the project and the name, and a body fixed for the
   session — the header alone, with no record, no time and no plugin version in it — so every
   attempt of it, in this process or another, is one intent Dispatch runs once: it replays a key
   that finished, answers `409 KEY_IN_FLIGHT` while the first run lives, `409 KEY_COMMITTED` where
   that run landed and lost its answer, and `422 KEY_REUSED` for a different body, and the last two
-  send the recorder back to the read and then to the append. Each append carries a key of its own,
+  send the recorder back to the read and then to the append.
+  Each append carries a key of its own,
   the sha256 of the session and the record's id, so an append Dispatch ran late is replayed to its
   next attempt rather than written twice; the same record sent again with another time in its body
-  gets `422 KEY_REUSED`, is not written, and is counted as not confirmed. An append Dispatch made
+  gets `422 KEY_REUSED`, is not written, and is counted as not confirmed.
+  An append Dispatch made
   and gave no copy of its answer for (`409 KEY_COMMITTED`, or a replay of an answer it kept none
-  of) is in the document, so the record is written and counted nowhere as not confirmed. Keys
-  belong to the login that sent them, and every Legion pod writes under the shared agent token,
+  of) is in the document, so the record is written and counted nowhere as not confirmed.
+  Keys belong to the login that sent them, and every Legion pod writes under the shared agent token,
   which is one login for all of them (`requestKeyLogin`,
   `packages/envoy/internal/dispatch/api/request_keys.go`); Dispatch keeps a key 24 h
   (`IdempotencyKeyTTL`), well past the 10 minutes a create's run can hold it
-  (`keyedHandlerLimit`). The records of one session are written one at a time, each sent once the
+  (`IDEMPOTENCY_RUN_LIMIT_MS` in `@legion/contracts`, `contracts.IdempotencyRunLimit` in Go).
+  The records of one session are written one at a time, each sent once the
   one before it has settled, and each carries the time the gate made it, which is what the reader
   counts and sorts by: a write given up on this side may still be running on Dispatch's while the
   next is sent, so the order they land in is not the order they were made.
-- **What is lost, and what is counted.** A session killed between a decision and its write loses
-  that one record, and a session that never reached a gated call writes no document. A record
-  that fails, or that the shutdown cuts, is unconfirmed too — and one given up that way may have
-  landed all the same, so a record the session could not confirm can still be in the document,
-  where the reader counts it once by its `id` and counts the second copy as a duplicate. What no
-  longer happens: a create given up here and committed on Dispatch after later records were
+
+- **What is lost, and what is counted.**
+  A session killed between a decision and its write loses
+  that one record, and a session that never reached a gated call writes no document.
+  A record that fails, that is still running on Dispatch at its named minute, or that the shutdown cuts, is unconfirmed too — and one given up that way may have landed all the same, so a record the session could not confirm can still be in the document, where the reader counts it once by its `id` and counts the second copy as a duplicate.
+  A create still running at its minute leaves its own record unwritten, and the session's next record collects that create under the same key.
+  What no longer happens: a create given up here and committed on Dispatch after later records were
   written cannot replace them, since every create of that document is the one keyed create, and
   two processes writing one session's first record at the same moment make that same one create
-  between them. What the
-  machine could not get Dispatch to confirm is counted on the machine's own side: `--sessions`
+  between them.
+  What the machine could not get Dispatch to confirm is counted on the machine's own side: `--sessions`
   counts the entries carrying a `recordError` as **decision records not confirmed**, an upper
   bound on what the day's `--dispatch-project` counts cannot hold.
 
