@@ -17,10 +17,10 @@ import { waitFor } from "./channel-session-harness"
 import type { FakeMod } from "./fake-mod"
 import {
   count,
-  PROCESS_WAIT_MS,
   type ReopenServer,
   type ReopenServerOptions,
   ROW_TIMEOUT_MS,
+  serverExit,
   sessionBroker,
   startReopenServer,
   startSessionMod,
@@ -203,12 +203,9 @@ test(
       const registered = run.deliveries.length
 
       server.kill("SIGTERM")
-      // Bounded, so a server the stop does not end fails here by name rather than at the row's
-      // timeout.
-      const exited = await Promise.race([
-        server.exited,
-        Bun.sleep(PROCESS_WAIT_MS).then(() => "still running"),
-      ])
+      // Waits to the row's deadline: a server the stop does not end fails here, naming its exit,
+      // with its stderr, before the runner's timeout would.
+      const exited = await serverExit(run, "the server's exit after SIGTERM")
       expect(exited).toBe(0)
       // Everything it wrote, before reading what it did not write.
       await run.stderrEnded

@@ -14,10 +14,10 @@ import { waitFor } from "./channel-session-harness"
 import {
   codexSession,
   count,
-  PROCESS_WAIT_MS,
   type ReopenServer,
   type ReopenServerOptions,
   ROW_TIMEOUT_MS,
+  serverExit,
   startReopenServer,
 } from "./reopen-server"
 
@@ -210,13 +210,10 @@ for (const host of HOSTS) {
         })
 
         server.kill("SIGTERM")
-        // Bounded, so a server the stop does not end fails here by name rather than at the row's
-        // timeout.
-        const exited = await Promise.race([
-          server.exited,
-          Bun.sleep(PROCESS_WAIT_MS).then(() => "still running" as const),
-        ])
-        if (exited !== "still running") await run.stderrEnded
+        // Waits to the row's deadline: a server the stop does not end fails here, naming its exit,
+        // with its stderr, before the runner's timeout would.
+        const exited = await serverExit(run, "the server's exit after SIGTERM")
+        await run.stderrEnded
         expect({ exited, stderr: stderr() }).toMatchObject({ exited: 0 })
         expect(stderr()).not.toContain("channel server failed")
         expect(run.sessions).toEqual([])
