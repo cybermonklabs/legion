@@ -1262,9 +1262,12 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 // Block i of the live text is block i of the version when the live text is the version's bytes,
 // whose ranges the live blocks then index, or the version's tree spelled in the live grammar,
 // whose render gives the live text and the ranges the live blocks must hold. Either way the live
-// blocks must line up with that rendering's blocks in type, range and typed id, and each block of
-// the version takes the id of the live block at its place, since the untyped ids of a fresh parse
-// name no live block, and a typed block keeps the id its opening line names on both sides.
+// blocks must line up with that rendering's blocks in type, range and typed id, and the version's
+// own rendering holds the same blocks in type and id: it is that rendering where the live text is
+// the version's bytes, and otherwise the renderer writes one offset of the same type and id for
+// each block of the one tree in either grammar. Each block of the version takes the id of the live
+// block at its place, since the untyped ids of a fresh parse name no live block, and a typed block
+// keeps the id its opening line names on both sides.
 // Otherwise the version is indexed as stored text with no blocks, as an unreadable document is.
 func (s *Service) storedVersionBlocks(artifactID, stored string, stamp *int, live string, liveMath bool, liveBlocks []model.ArtifactBlock) ([]model.ArtifactBlock, *pmdoc.Node) {
 	const unread = "dispatch: block index cannot read back a document version; its latest version is indexed with no blocks"
@@ -1293,14 +1296,14 @@ func (s *Service) storedVersionBlocks(artifactID, stored string, stamp *int, liv
 			return nil, nil
 		}
 	}
-	if len(liveOffsets) != len(liveBlocks) || len(offsets) != len(liveBlocks) {
+	if len(liveOffsets) != len(liveBlocks) {
 		return nil, nil
 	}
 	for index, block := range liveBlocks {
 		typed := pmdoc.IsTypedBlock(block.Type)
-		liveOffset, offset := liveOffsets[index], offsets[index]
+		liveOffset := liveOffsets[index]
 		if liveOffset.Type != block.Type || liveOffset.From != block.From || liveOffset.To != block.To ||
-			typed && liveOffset.ID != block.ID || offset.Type != block.Type || typed && offset.ID != block.ID {
+			typed && liveOffset.ID != block.ID {
 			return nil, nil
 		}
 	}

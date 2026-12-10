@@ -478,6 +478,38 @@ func requireDollarTree(t *testing.T, tree json.RawMessage, formula bool) {
 	}
 }
 
+// requireCodeSpanTree checks the tree a consumer receives, not another read of its markdown: it
+// holds no formula, and holds a text node whose text is code alone carrying the code span's mark,
+// inlineCode, so a tree whose span lost its mark or whose dollar became a formula fails.
+func requireCodeSpanTree(t *testing.T, tree json.RawMessage, code string) {
+	t.Helper()
+	var root footnotedTreeNode
+	if err := json.Unmarshal(tree, &root); err != nil {
+		t.Fatalf("decode the code span's tree: %v: %s", err, tree)
+	}
+	var formulas, spans int
+	var walk func(footnotedTreeNode)
+	walk = func(node footnotedTreeNode) {
+		if node.Type == "math_inline" {
+			formulas++
+		}
+		if node.Type == "text" && node.Text == code {
+			for _, mark := range node.Marks {
+				if mark.Type == "inlineCode" {
+					spans++
+				}
+			}
+		}
+		for _, child := range node.Content {
+			walk(child)
+		}
+	}
+	walk(root)
+	if formulas != 0 || spans == 0 {
+		t.Fatalf("the tree holds %d formulas and %d code spans of %q, want the code span and no formula: %s", formulas, spans, code, tree)
+	}
+}
+
 func TestAVersionDisplayAndBlocksReadByTheStoredStampDespiteACachedInputTree(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process's creation policy.
 	_, handler, database, served := browserDocumentServer(t)

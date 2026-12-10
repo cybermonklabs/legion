@@ -773,152 +773,155 @@ func TestARequirementOfASpecRebuildRefsMarkedAnswersFromItsIndex(t *testing.T) {
 	}
 }
 
-// The references read of a block whose block index is owed reads the owed version's stored
-// markdown by that version's renderer stamp, and keeps an earlier changed version by the rule the
-// block-index reconciliation records it by: only where the bytes are the earlier row's and the two
-// versions' stamps read them as one tree. The decision d0 holds the same bytes in version 1 and in
-// the owed version, each stamped by a base renderer or a math renderer:
+// owedDollarRow is one row of owedDollarRows.
+type owedDollarRow struct {
+	name, words       string
+	first, owedStamp  int
+	formula, codeSpan bool
+	keepsFirst        bool
+}
+
+// owedDollarRows are the rows of the two references reads of an owed block below: the words of the
+// decision d0, which version 1 and the owed version both hold, the renderer stamps of version 1
+// (first) and of the owed version (owedStamp), each a base or a math renderer's, what the owed
+// version's d0 reads as (formula, codeSpan), and whether d0 was last changed at version 1
+// (keepsFirst). A stored version is cut in the grammar its stamp reads on every build, and d0
+// keeps version 1 as its last change by the rule the block-index reconciliation records it by:
+// only where the owed version's bytes are version 1's and the two stamps cannot read them apart,
+// as bytes holding a `$` can wherever the stamps read two grammars (pmdoc.ReadsApart):
 //   - `$x$` stamped base in both reads as text, and d0 was last changed at version 1;
 //   - `$x$` stamped math in the owed version is the formula x there, another tree, so d0 was last
 //     changed at the owed version;
-//   - "use `$x` here" holds no formula, so this build renders the math-stamped owed version in the
-//     base grammar; its dollar still decides by the stamps, so d0 was last changed at the owed
-//     version where version 1 is stamped base, and at version 1 where both are stamped math.
-//
-// Each read answers the same changed_version once a reconciliation pass indexes the owed version,
-// so the block's last change does not move when the index lands. The stamps are written over
-// versions this build stored, so the room still holds this build's base-grammar tree, which reads
-// apart from the math-stamped markdown; the room's settlement mark is taken off, as a settled
-// room has none, so the pass indexes the owed version from its stored markdown by its stamp
-// rather than wait for a settlement.
+//   - "use `$x` here" reads as the code span `$x` in either grammar, but its dollar still decides
+//     by the stamps, so d0 was last changed at the owed version where version 1 is stamped base,
+//     and at version 1 where both are stamped math.
+var owedDollarRows = []owedDollarRow{
+	{name: "text stamped base", words: "Costs $x$ here.", first: pmdoc.RendererVersion, owedStamp: pmdoc.RendererVersion, keepsFirst: true},
+	{name: "a formula stamped math", words: "Costs $x$ here.", first: pmdoc.RendererVersion, owedStamp: pmdoc.MathRendererVersion, formula: true},
+	{name: "a code span stamped math after base", words: "use `$x` here", first: pmdoc.RendererVersion, owedStamp: pmdoc.MathRendererVersion, codeSpan: true},
+	{name: "a code span stamped math after math", words: "use `$x` here", first: pmdoc.MathRendererVersion, owedStamp: pmdoc.MathRendererVersion, codeSpan: true, keepsFirst: true},
+}
+
+// owedDollarSpec is the spec newOwedDollarSpec wrote: specID is its artifacts row, block the
+// address of its decision d0, owed the number of its version whose block index is owed, and want
+// the changed_version every read of d0 answers, while owed and once indexed.
+type owedDollarSpec struct {
+	specID, block string
+	owed, want    int
+}
+
+// newOwedDollarSpec creates an issue on handler whose spec's version 1 holds d0 of row's words,
+// uploads over it a version holding a list of itemsOverTheBlockBound items and d0 again, which
+// leaves its blocks to the block-index reconciliation, and stamps version 1 row.first and the owed
+// version row.owedStamp. The stamps are written over versions this build stored, so the spec's
+// room still holds this build's base-grammar tree, which reads apart from math-stamped markdown.
+func newOwedDollarSpec(t *testing.T, handler http.Handler, database *store.Store, row owedDollarRow) owedDollarSpec {
+	t.Helper()
+	decision := ":::decision{#d0}\n" + row.words + "\n:::\n"
+	issue := createInteractionIssue(t, handler, "OWED", "An owed spec whose decision holds dollars", decision)
+	var heavy strings.Builder
+	for range itemsOverTheBlockBound {
+		heavy.WriteString("- x\n")
+	}
+	heavy.WriteString("\n" + decision)
+	owed := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "spec.md", heavy.String()).Version.Number
+	if indexed := blockIndexVersion(t, database, issue.PrimaryArtifactID); indexed != nil {
+		t.Fatalf("version %d of the spec is indexed at %d, want its block index owed", owed, *indexed)
+	}
+	stampVersion(t, database, issue.PrimaryArtifactID, 1, &row.first)
+	stampVersion(t, database, issue.PrimaryArtifactID, owed, &row.owedStamp)
+	spec := owedDollarSpec{specID: issue.PrimaryArtifactID, block: refs.BlockRef("dispatch://"+issue.Key+"/spec", "d0"), owed: owed, want: owed}
+	if row.keepsFirst {
+		spec.want = 1
+	}
+	return spec
+}
+
+// indexOwedDollarSpec takes the settlement mark off spec's room, as a settled room has none, so
+// that one pass of the block-index reconciliation indexes the owed version from its stored
+// markdown by its stamp rather than wait for a settlement, runs that pass, and fails unless it
+// indexed the owed version and the index holds one row of d0: cut in its stamp's grammar, the owed
+// version still holds the block.
+func indexOwedDollarSpec(t *testing.T, database *store.Store, deps Deps, spec owedDollarSpec) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, `delete from doc_settlements_pending where artifact_id = $1`, spec.specID); err != nil {
+		t.Fatalf("take the spec's settlement mark off: %v", err)
+	}
+	reconcileBlockIndexPass(t, deps)
+	if indexed := blockIndexVersion(t, database, spec.specID); indexed == nil || *indexed != spec.owed {
+		t.Fatalf("one pass of the block-index reconciliation left the spec indexed at %v, want version %d", indexed, spec.owed)
+	}
+	var rows int
+	if err := database.Pool.QueryRow(ctx,
+		`select count(*) from document_blocks where artifact_id = $1 and block_id = 'd0'`, spec.specID).Scan(&rows); err != nil {
+		t.Fatalf("read d0's index row: %v", err)
+	}
+	if rows != 1 {
+		t.Fatalf("the index of the owed version %d holds %d rows of d0, want 1", spec.owed, rows)
+	}
+}
+
+// The references read of a block whose block index is owed draws the owed version's d0 by that
+// version's renderer stamp and answers the last change owedDollarRows names, and answers the same
+// changed_version once a reconciliation pass indexes the owed version, so the block's last change
+// does not move when the index lands.
 func TestTheReferencesReadOfAnOwedBlockReadsItByItsVersionsStamp(t *testing.T) {
 	t.Parallel()
-	base, math := pmdoc.RendererVersion, pmdoc.MathRendererVersion
-	for _, row := range []struct {
-		name, words       string
-		first, owedStamp  int
-		formula, codeSpan bool
-		keepsFirst        bool
-	}{
-		{name: "text stamped base", words: "Costs $x$ here.", first: base, owedStamp: base, keepsFirst: true},
-		{name: "a formula stamped math", words: "Costs $x$ here.", first: base, owedStamp: math, formula: true},
-		{name: "a code span stamped math after base", words: "use `$x` here", first: base, owedStamp: math, codeSpan: true},
-		{name: "a code span stamped math after math", words: "use `$x` here", first: math, owedStamp: math, codeSpan: true, keepsFirst: true},
-	} {
+	for _, row := range owedDollarRows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
-			decision := ":::decision{#d0}\n" + row.words + "\n:::\n"
-			issue := createInteractionIssue(t, handler, "OWED", "An owed spec whose decision holds dollars", decision)
-			var heavy strings.Builder
-			for range itemsOverTheBlockBound {
-				heavy.WriteString("- x\n")
-			}
-			heavy.WriteString("\n" + decision)
-			owed := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "spec.md", heavy.String()).Version.Number
-			if indexed := blockIndexVersion(t, database, issue.PrimaryArtifactID); indexed != nil {
-				t.Fatalf("version %d of the spec is indexed at %d, want its block index owed", owed, *indexed)
-			}
-			stampVersion(t, database, issue.PrimaryArtifactID, 1, &row.first)
-			stampVersion(t, database, issue.PrimaryArtifactID, owed, &row.owedStamp)
-			want := owed
-			if row.keepsFirst {
-				want = 1
-			}
-			block := refs.BlockRef("dispatch://"+issue.Key+"/spec", "d0")
-			read := graphTreesRead(t, handler, block).Node
+			spec := newOwedDollarSpec(t, handler, database, row)
+			read := graphTreesRead(t, handler, spec.block).Node
 			tree := json.RawMessage(read.TextTree)
 			if row.codeSpan {
-				if strings.Contains(string(tree), `"math_inline"`) || !strings.Contains(string(tree), "$x") {
-					t.Fatalf("?to= d0 draws %s, want the code span `$x` and no formula", tree)
-				}
+				requireCodeSpanTree(t, tree, "$x")
 			} else {
 				requireDollarTree(t, tree, row.formula)
 			}
-			if read.ChangedVersion != want {
+			if read.ChangedVersion != spec.want {
 				t.Fatalf("?to= d0 of version %d stamped %d, after version 1 stamped %d, answers changed_version %d while owed, want %d",
-					owed, row.owedStamp, row.first, read.ChangedVersion, want)
+					spec.owed, row.owedStamp, row.first, read.ChangedVersion, spec.want)
 			}
-			if _, err := database.Pool.Exec(context.Background(),
-				`delete from doc_settlements_pending where artifact_id = $1`, issue.PrimaryArtifactID); err != nil {
-				t.Fatalf("take the spec's settlement mark off: %v", err)
-			}
-			reconcileBlockIndexPass(t, deps)
-			if indexed := blockIndexVersion(t, database, issue.PrimaryArtifactID); indexed == nil || *indexed != owed {
-				t.Fatalf("one pass of the block-index reconciliation left the spec indexed at %v, want version %d", indexed, owed)
-			}
-			if after := graphTreesRead(t, handler, block).Node; after.ChangedVersion != read.ChangedVersion {
-				t.Fatalf("?to= d0 answers changed_version %d while owed and %d once indexed, want one version", read.ChangedVersion, after.ChangedVersion)
+			indexOwedDollarSpec(t, database, deps, spec)
+			if after := graphTreesRead(t, handler, spec.block).Node; after.ChangedVersion != spec.want {
+				t.Fatalf("?to= d0 answers changed_version %d once indexed, want %d, as while owed", after.ChangedVersion, spec.want)
 			}
 		})
 	}
 }
 
-// The references read of a block whose block index is owed, and the read once a reconciliation
-// pass indexed that version, answer the same last change on a build that creates math as on one
-// that does not: the change is decided by the two versions' renderer stamps, which the reader's
-// build does not move. The versions are written by a build that creates no math and stamped as
-// in TestTheReferencesReadOfAnOwedBlockReadsItByItsVersionsStamp; the reads and the pass then run
-// on a build that creates math, as a server of the release that creates the math nodes reads and
-// indexes what an earlier build wrote. "Costs $x$ here." stamped base in both versions is the same
-// text in both, so d0 was last changed at version 1, and the index of version 2 still holds d0.
+// The references read of an owed block, and the read once a reconciliation pass indexed that
+// version, draw the same tree and answer the same last change on a build that creates math as on
+// one that does not (TestTheReferencesReadOfAnOwedBlockReadsItByItsVersionsStamp): the change is
+// decided by the two versions' renderer stamps, which the reader's build does not move. The
+// versions are written by a build that creates no math; the reads and the pass then run on a build
+// that creates math, as a server of the release that creates the math nodes reads and indexes what
+// an earlier build wrote.
 func TestTheReferencesReadOfAnOwedBlockOnABuildThatCreatesMathReadsItByItsVersionsStamp(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process's creation policy.
-	base, math := pmdoc.RendererVersion, pmdoc.MathRendererVersion
-	for _, row := range []struct {
-		name, words      string
-		first, owedStamp int
-		keepsFirst       bool
-	}{
-		{name: "text stamped base", words: "Costs $x$ here.", first: base, owedStamp: base, keepsFirst: true},
-		{name: "a formula stamped math", words: "Costs $x$ here.", first: base, owedStamp: math},
-		{name: "a code span stamped math after base", words: "use `$x` here", first: base, owedStamp: math},
-		{name: "a code span stamped math after math", words: "use `$x` here", first: math, owedStamp: math, keepsFirst: true},
-	} {
+	for _, row := range owedDollarRows {
 		t.Run(row.name, func(t *testing.T) {
 			handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
-			decision := ":::decision{#d0}\n" + row.words + "\n:::\n"
-			issue := createInteractionIssue(t, handler, "OWED", "An owed spec whose decision holds dollars", decision)
-			var heavy strings.Builder
-			for range itemsOverTheBlockBound {
-				heavy.WriteString("- x\n")
-			}
-			heavy.WriteString("\n" + decision)
-			owed := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "spec.md", heavy.String()).Version.Number
-			if indexed := blockIndexVersion(t, database, issue.PrimaryArtifactID); indexed != nil {
-				t.Fatalf("version %d of the spec is indexed at %d, want its block index owed", owed, *indexed)
-			}
-			stampVersion(t, database, issue.PrimaryArtifactID, 1, &row.first)
-			stampVersion(t, database, issue.PrimaryArtifactID, owed, &row.owedStamp)
-			want := owed
-			if row.keepsFirst {
-				want = 1
-			}
+			spec := newOwedDollarSpec(t, handler, database, row)
 			defer pmdoc.CreateStagedForTest()()
-			block := refs.BlockRef("dispatch://"+issue.Key+"/spec", "d0")
-			read := graphTreesRead(t, handler, block).Node
-			if read.ChangedVersion != want {
+			read := graphTreesRead(t, handler, spec.block).Node
+			tree := json.RawMessage(read.TextTree)
+			if read.ChangedVersion != spec.want {
 				t.Errorf("on a build that creates math, ?to= d0 of version %d stamped %d, after version 1 stamped %d, answers changed_version %d while owed, want %d (tree %s)",
-					owed, row.owedStamp, row.first, read.ChangedVersion, want, json.RawMessage(read.TextTree))
+					spec.owed, row.owedStamp, row.first, read.ChangedVersion, spec.want, tree)
 			}
-			if _, err := database.Pool.Exec(context.Background(),
-				`delete from doc_settlements_pending where artifact_id = $1`, issue.PrimaryArtifactID); err != nil {
-				t.Fatalf("take the spec's settlement mark off: %v", err)
+			indexOwedDollarSpec(t, database, deps, spec)
+			if after := graphTreesRead(t, handler, spec.block).Node; after.ChangedVersion != spec.want {
+				t.Errorf("on a build that creates math, ?to= d0 answers changed_version %d once indexed, want %d", after.ChangedVersion, spec.want)
 			}
-			reconcileBlockIndexPass(t, deps)
-			if indexed := blockIndexVersion(t, database, issue.PrimaryArtifactID); indexed == nil || *indexed != owed {
-				t.Fatalf("one pass of the block-index reconciliation left the spec indexed at %v, want version %d", indexed, owed)
-			}
-			var rows int
-			if err := database.Pool.QueryRow(context.Background(),
-				`select count(*) from document_blocks where artifact_id = $1 and block_id = 'd0'`, issue.PrimaryArtifactID).Scan(&rows); err != nil {
-				t.Fatalf("read d0's index row: %v", err)
-			}
-			if rows != 1 {
-				t.Fatalf("on a build that creates math, the index of version %d stamped %d holds %d rows of d0, want 1", owed, row.owedStamp, rows)
-			}
-			if after := graphTreesRead(t, handler, block).Node; after.ChangedVersion != want {
-				t.Errorf("on a build that creates math, ?to= d0 answers changed_version %d once indexed, want %d", after.ChangedVersion, want)
+			// The owed read's tree is checked last: its check ends the test, and the checks above
+			// report each last change and the index whatever the tree.
+			if row.codeSpan {
+				requireCodeSpanTree(t, tree, "$x")
+			} else {
+				requireDollarTree(t, tree, row.formula)
 			}
 		})
 	}
