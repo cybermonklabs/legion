@@ -90,7 +90,9 @@ type DaemonRefusal = { readonly status: number; readonly code: string; readonly 
  * that carries `planRating`, and `report` what the pane reports for the phase it finds: `REPORT`,
  * or the commit alone that a phase with no handoff record reports (handoff-record's
  * standingReport). Each lookup is recorded as the issue's phase and the role, and the phase the
- * daemon named for the claim's completion after `of` where it named one. */
+ * daemon named for the claim's completion after `of` where it named one. The pane's environment
+ * names the claim's own issue and that issue's working copy in the daemon's layout
+ * (`task-dirs.json`), so the claim's step finds its copy without the process's environment. */
 function runtime(
   claim: ClaimCapability = implementer,
   state: Record<string, unknown> = daemonFixture("state.json"),
@@ -155,6 +157,10 @@ function runtime(
     }),
     claim,
     build: BUILD,
+    env: {
+      LEGION_ISSUE: claim.issue,
+      LEGION_WORKSPACE: `/state/workspaces/acme/widgets/${claim.issue.toLowerCase()}`,
+    },
     handoffReport: async (issue, role) => {
       lookups.push(
         issue.completionPhase === undefined
@@ -588,10 +594,16 @@ test("handoff_complete reads the issue's phase, finds the record and commit for 
 // rule), so the completion reaches the daemon at that head.
 test("handoff_complete posts the merged head an implementer stands on once GitHub deleted its branch, from the pull request the issue's record holds", async () => {
   const head = "d".repeat(40);
+  // The record holds the merged pull request on the issue and on the task of the claim's step,
+  // whose own pull request the pane reads.
+  const pullRequest = { repo: "acme/widgets", number: 1247, head, state: "merged" };
+  const issues = daemonFixture("state.json").issues as Record<string, Record<string, unknown>>;
+  const tasks = issues["LEGION-208"].tasks as Record<string, unknown>[];
   const { ops, posted } = runtime(
     implementer,
     stateAtPhase("implementing", {
-      pullRequest: { repo: "acme/widgets", number: 1247, head, state: "merged" },
+      pullRequest,
+      tasks: tasks.map((task) => ({ ...task, pullRequest })),
     })
   );
   // The pane's jj: the workspace stands on the merged head, and `legion/LEGION-208` is not on
@@ -602,10 +614,15 @@ test("handoff_complete posts the merged head an implementer stands on once GitHu
     version: REPORT.handoffVersion,
     body: JSON.stringify({ schemaVersion: 1, issue: "LEGION-208", head }),
   }));
-  const env = { LEGION_WORKSPACE: "/workspaces/LEGION-208", LEGION_ISSUE: "LEGION-208" };
+  // The pane's own environment, which finds the step's working copy and reads its report there.
+  const env = {
+    LEGION_WORKSPACE: "/state/workspaces/acme/widgets/legion-208",
+    LEGION_ISSUE: "LEGION-208",
+  };
   await executePhaseOp(
     {
       ...ops,
+      env,
       handoffReport: (issue, role) => findHandoffReport({ ...issue, role, env, jj, latestHandoff }),
     },
     { op: "handoff_complete", summary: "Done." }
