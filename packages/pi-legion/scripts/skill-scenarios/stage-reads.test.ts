@@ -246,6 +246,7 @@ test("a staged blocks read names Dispatch's blocks and an edit anchored on those
   const writes = new ReplayWrites(bundle.dispatch, { at }, parser);
   const directory = fresh();
   const server = await dispatchReplayStandIn(directory, {
+    issueReadCounts: true,
     reads: bundle.dispatch,
     withheld: [],
     at,

@@ -34,6 +34,7 @@ import {
   KEPT_PARSERS,
   keptDispatchBlocks,
 } from "./dispatch-blocks";
+import { issueReadCounts } from "./dispatch-blocks-glue";
 import {
   captureDispatch,
   captureMode,
@@ -717,7 +718,11 @@ export function keptParsers(directory: string): CaseParser {
  * fails the run with the build's error, and a parser that names another commit than the one
  * asked for, wherever `parse` took it from (a build kept,
  * SKILL_SCENARIOS_DISPATCH_BLOCKS, a test's), fails the run naming both before the owner starts, a
- * rig error, never a fall back to another commit's parser.
+ * rig error, never a fall back to another commit's parser. The source of that same commit, in that
+ * same checkout, says whether its Dispatch reads an issue read's `referenced_by_count`
+ * (dispatch-blocks-glue.ts issueReadCounts), which the Dispatch stand-in answers as it does
+ * (dispatch-replay.ts issueReadForm): a case whose writes are not answered checks out the commit
+ * its world names as `world.served` for that alone, and reads the case's checkout otherwise.
  * rebuilt-from.json names the commit the parser was built from as `parser`, the form of its glue
  * as `glue`, the form of its docs glue as `docsGlue` and what that commit's api and model packages
  * declare (ParserDeclarations) as `declares` (ParserBuilt), which the run answers too (undefined
@@ -767,15 +772,20 @@ export async function runStagedCase(
     // The parser's commit is the one production Dispatch served at the case's time where the world
     // names it, built in a checkout of its own that goes once the parser is built, so the owner's
     // TMPDIR holds the case's checkout alone; else the case's own, in its checkout before the patch.
+    // That commit's source also says how the stand-in answers an issue read that names
+    // referenced_by_count (issueReadCounts), for a case whose writes are not answered too.
     const served = servedCommit(staged.world);
     const parsedAt = served ?? staged.commit;
     let parser: DispatchBlocks | undefined;
-    if (writes === "answered" && parsedAt === staged.commit) {
-      parser = parse(cwd, parsedAt);
-    } else if (writes === "answered") {
+    let servedReadCounts: boolean;
+    if (parsedAt === staged.commit) {
+      servedReadCounts = issueReadCounts(path.join(cwd, "packages", "envoy"));
+      if (writes === "answered") parser = parse(cwd, parsedAt);
+    } else {
       const servedCheckout = path.join(scratch, "served");
       await checkout(parsedAt, servedCheckout);
-      parser = parse(servedCheckout, parsedAt);
+      servedReadCounts = issueReadCounts(path.join(servedCheckout, "packages", "envoy"));
+      if (writes === "answered") parser = parse(servedCheckout, parsedAt);
       await rm(servedCheckout, { recursive: true, force: true });
     }
     if (parser !== undefined && parser.commit !== parsedAt) {
@@ -826,6 +836,7 @@ export async function runStagedCase(
         at: staged.at,
         session,
         sessions,
+        issueReadCounts: servedReadCounts,
         ...(parser === undefined
           ? {}
           : { writes: new ReplayWrites(reads, { at: staged.at, filed, spareKeys }, parser) }),

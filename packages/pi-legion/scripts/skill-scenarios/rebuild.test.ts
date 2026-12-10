@@ -2751,7 +2751,7 @@ test("rebuild gives a planning case's filings the keys its real turn got, then i
   const reads = await readRows(run);
   expect(reads).toContainEqual(
     expect.objectContaining({
-      path: `/api/v1/issues/DEMO-31?${atTheCut}`,
+      path: `/api/v1/issues/DEMO-31?referenced_by_count=none&${atTheCut}`,
       status: 200,
       captured: true,
       from: "writes",
@@ -3064,6 +3064,7 @@ test.skipIf(!holdsWithoutRenderingsCases)(
 
     const directory = fresh();
     const server = await dispatchReplayStandIn(directory, {
+      issueReadCounts: false,
       reads: [],
       withheld: [],
       at: answeredKase.at,
@@ -3192,7 +3193,7 @@ test("rebuild answers a filed issue's plan upload and its later versions as Disp
   const reads = await readRows(run);
   expect(reads.filter((read) => !read.captured)).toEqual([]);
   expect(reads.filter((read) => read.from === "writes").map((read) => read.path)).toContain(
-    `/api/v1/issues/DEMO-30?${atTheCut}`
+    `/api/v1/issues/DEMO-30?referenced_by_count=none&${atTheCut}`
   );
 });
 

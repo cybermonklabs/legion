@@ -623,6 +623,7 @@ test(
     const { writes, reads } = fixture();
     const directory = fresh();
     const server = await dispatchReplayStandIn(directory, {
+      issueReadCounts: true,
       at,
       reads,
       withheld: [],

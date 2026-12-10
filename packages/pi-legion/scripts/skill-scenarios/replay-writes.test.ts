@@ -467,6 +467,7 @@ test("a read of what the run wrote answers each query as Dispatch's route reads 
 
   const directory = fresh();
   const server = await dispatchReplayStandIn(directory, {
+    issueReadCounts: true,
     reads: capture,
     withheld: [],
     at,
@@ -514,6 +515,7 @@ test("an issue asks read keeps the capture and the run's own approval asks, or a
   const writes = replay(reads, { at });
   const directory = fresh();
   const server = await dispatchReplayStandIn(directory, {
+    issueReadCounts: true,
     reads,
     withheld: [],
     at,
@@ -689,6 +691,7 @@ test("the stand-in records only the canonical task blocks beside fenced examples
 test("stored upload lines keep each document's canonical plan tasks for scoring", async () => {
   const directory = fresh();
   const server = await dispatchReplayStandIn(directory, {
+    issueReadCounts: true,
     reads: capture,
     withheld: [],
     at,
@@ -769,6 +772,7 @@ test("owner-cases scores each plan's final stored state across the replay's uplo
   async function written(content: string, edits: readonly unknown[][]) {
     const directory = fresh();
     const server = await dispatchReplayStandIn(directory, {
+      issueReadCounts: true,
       reads: capture,
       withheld: [],
       at,
@@ -1354,6 +1358,7 @@ for (const [era, build, list, written] of [
 test("own-session answers accept command outcomes without capturing malformed or other-session reads", async () => {
   const directory = fresh();
   const server = await dispatchReplayStandIn(directory, {
+    issueReadCounts: true,
     reads: [],
     withheld: [],
     at,
@@ -1498,6 +1503,7 @@ test("a block a read of a captured document's blocks named is the block a later 
 test("the stand-in answers a read of a captured document's blocks through the parser and names it so on its read line", async () => {
   const directory = fresh();
   const server = await dispatchReplayStandIn(directory, {
+    issueReadCounts: true,
     reads: capture,
     withheld: [],
     at,
@@ -1531,6 +1537,7 @@ test("the stand-in answers a read of a captured document's blocks through the pa
 async function roundTripped(path: string, body: unknown) {
   const directory = fresh();
   const server = await dispatchReplayStandIn(directory, {
+    issueReadCounts: true,
     reads: capture,
     withheld: [],
     at,
@@ -3177,6 +3184,7 @@ test("a write refused or answered as not captured leaves each later read as a st
     paths: readonly string[]
   ) => {
     const server = await dispatchReplayStandIn(fresh(), {
+      issueReadCounts: true,
       reads,
       withheld: [],
       at,
@@ -3257,6 +3265,7 @@ test("a write refused or answered as not captured leaves each later read as a st
 test("the stand-in keeps a write whose object no captured read holds on its line of dispatch-writes.jsonl as not captured", async () => {
   const directory = fresh();
   const server = await dispatchReplayStandIn(directory, {
+    issueReadCounts: true,
     reads: capture,
     withheld: [],
     at,
@@ -3875,6 +3884,7 @@ test("a request path net/http cannot unescape is answered 400 as net/http answer
   for (const answered of [true, false]) {
     const directory = fresh();
     const server = await dispatchReplayStandIn(directory, {
+      issueReadCounts: true,
       reads: capture,
       withheld: [],
       at,
@@ -4005,6 +4015,7 @@ test("a case that builds no parser keeps a round trip it cannot read and a fault
   const faults: StandInFault[] = [];
   const faulted = Promise.withResolvers<void>();
   const server = await dispatchReplayStandIn(directory, {
+    issueReadCounts: true,
     reads: capture,
     withheld: [],
     at,
@@ -4068,6 +4079,7 @@ test("a case that builds no parser keeps a round trip it cannot read and a fault
 test("the stand-in keeps the pointers an answered write named on its line of dispatch-writes.jsonl", async () => {
   const directory = fresh();
   const server = await dispatchReplayStandIn(directory, {
+    issueReadCounts: true,
     reads: pointerCapture,
     withheld: [],
     at,
@@ -4244,6 +4256,7 @@ test("the answered writes refuse reads that hold no block schema, and the parser
 test("the stand-in names on a write's line of dispatch-writes.jsonl the refusal Dispatch's own code made", async () => {
   const directory = fresh();
   const server = await dispatchReplayStandIn(directory, {
+    issueReadCounts: true,
     reads: capture,
     withheld: [],
     at,

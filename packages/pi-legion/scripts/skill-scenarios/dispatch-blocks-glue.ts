@@ -1046,6 +1046,15 @@ export function parserDeclarations(module: string): ParserDeclarations {
   return declarationsOf(module, goSources(apiPackage(module)));
 }
 
+/** Whether the Dispatch of `module`, a checkout's envoy module, reads the `referenced_by_count`
+ *  of `GET /api/v1/issues/{key}`: its api package's own Go files, never a test's, declare
+ *  `issueReadCountsBacklinks` (api/issue_queries.go), which answers `none` with a null count and
+ *  refuses another value. A Dispatch whose api package declares none ignores the member and
+ *  counts, as envoy-client's `DispatchClient.getIssue` says (dispatch-replay.ts issueReadForm). */
+export function issueReadCounts(module: string): boolean {
+  return declaresFunction(goSources(apiPackage(module)), "issueReadCountsBacklinks");
+}
+
 /** parserDeclarations of `module`, whose api package's files (goSources) are `api`. */
 function declarationsOf(module: string, api: readonly GoCode[]): ParserDeclarations {
   const model = goSources(path.join(module, "internal", "dispatch", "model"));

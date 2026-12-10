@@ -262,6 +262,7 @@ test("register_plan of a plan the run wrote through the replay's Dispatch is ans
   mkdirSync(replayDir);
   const faults: StandInFault[] = [];
   const replay = await dispatchReplayStandIn(replayDir, {
+    issueReadCounts: true,
     reads,
     withheld: [],
     at,

@@ -81,6 +81,7 @@ const UploadAnswer = z.looseObject({ artifact: z.looseObject({ id: z.string() })
 async function rig(reads = capture()) {
   const directory = fresh();
   const server = await dispatchReplayStandIn(directory, {
+    issueReadCounts: true,
     reads,
     withheld: [],
     at,

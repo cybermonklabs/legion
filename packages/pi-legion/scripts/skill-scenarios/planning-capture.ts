@@ -153,11 +153,14 @@ function carriedBodyReads(read: CapturedRead | undefined): string[] {
  * The fixed reads of a planning case (dispatch-capture.ts `FollowReads`): what every owner may read
  * at the case's cut, for each planned issue, for each issue its turn wrote
  * to and for the owner's issue (caseKeys), each path as the dispatch CLI of this repository sends
- * it, from the answers captured so far, by path (`byPath`).
+ * it, but the issue read's, from the answers captured so far, by path (`byPath`).
  *
  * - `dispatch read --issue <KEY>` at a cut (`readCommand`, envoy-client's dispatch-commands/read.ts):
  *   the issue, the page of its newest DEFAULT_ISSUE_READ_EVENTS events (`DispatchClient.read`), and
- *   the whole of each comment or message an event carries in part (`carriedBodyReads`);
+ *   the whole of each comment or message an event carries in part (`carriedBodyReads`); the CLI
+ *   reads every issue with `referenced_by_count=none` (`DispatchClient.getIssue`), and the capture
+ *   reads it without, the read every other reader of the bundle takes, from which the replay
+ *   answers the CLI's (dispatch-replay.ts `issueReadForm`);
  * - its comments, as `dispatch read --ref dispatch://<KEY>/comments` reads them (`getComments`);
  * - its asks, as `dispatch request-approval` reads them over a document that holds an ask block
  *   (`listIssueAsks`, dispatch-commands/open-decision-blocks.ts);

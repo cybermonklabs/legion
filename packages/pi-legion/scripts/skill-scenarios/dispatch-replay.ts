@@ -24,6 +24,7 @@ import type {
   StandInFault,
 } from "./owner-cases-contracts";
 import { parseInstant } from "./production-dispatch";
+import { isJson } from "./replay-values";
 import type { ReplayWrites } from "./replay-writes";
 import {
   jsonRead,
@@ -91,6 +92,10 @@ export type DispatchReplay = {
   session: string;
   sessions?: ReadonlySet<string>;
   writes?: ReplayWrites;
+  /** Whether the Dispatch served at the case's time reads an issue read's `referenced_by_count`
+   *  (dispatch-blocks-glue.ts issueReadCounts, read from that commit's source): it decides how the
+   *  stand-in answers an issue read that names it (`issueReadForm`). */
+  issueReadCounts: boolean;
   /** Called at each fault of the stand-in's, after its line is kept (StandInFault), or with what
    *  kept it from keeping that line: the run stops there (runStagedCase), since the stand-in
    *  answers that request nothing. */
@@ -285,13 +290,67 @@ function servedByTheRun(
 }
 
 /**
+ * The query member of `GET /api/v1/issues/{key}` that asks Dispatch to count none of the issue's
+ * backlinks. The dispatch CLI reads every issue with `referenced_by_count=none`
+ * (`DispatchClient.getIssue`, envoy-client's dispatch-http.ts). A Dispatch whose api package
+ * declares `issueReadCountsBacklinks` (packages/envoy/internal/dispatch/api/issue_queries.go)
+ * answers that read as the read without it, with `referenced_by_count` null, and refuses any other
+ * value, an empty one, or the key given twice, 400 INVALID_QUERY; an older Dispatch ignores the
+ * member and answers the read without it. The capture holds the issue read without it
+ * (planning-capture.ts planningReads), so the stand-in answers either form from that read
+ * (`issueReadForm`), as the Dispatch served at the case's time does (DispatchReplay
+ * `issueReadCounts`).
+ */
+const REFERENCED_BY_COUNT = "referenced_by_count";
+
+/** How the stand-in answers the read of `route`, its path with the query (no `as_of` at the cut),
+ *  where the served Dispatch reads `referenced_by_count` (`counts`) or ignores it: for an issue
+ *  read that names the member, the route without it, with `uncounted` true where the served
+ *  Dispatch reads it and it is named once as `none`, or that Dispatch's refusal (`refusal`) where
+ *  it reads it and it is named otherwise; for any other read, the route as it is. */
+function issueReadForm(
+  route: string,
+  counts: boolean
+): { readonly route: string; readonly uncounted: boolean } | { readonly refusal: ServedRead } {
+  const [api, v1, kind, key, ...rest] = goPathSegments(route.split("?")[0] ?? "") ?? [];
+  if (api !== "api" || v1 !== "v1" || kind !== "issues" || key === undefined || rest.length > 0)
+    return { route, uncounted: false };
+  const counted = withoutQueryMember(route, REFERENCED_BY_COUNT);
+  if (counted.values.length === 0) return { route, uncounted: false };
+  if (!counts) return { route: counted.route, uncounted: false };
+  if (counted.values.length === 1 && counted.values[0] === "none")
+    return { route: counted.route, uncounted: true };
+  return {
+    refusal: jsonRead(
+      { error: "referenced_by_count must be given once, as none", code: "INVALID_QUERY" },
+      400
+    ),
+  };
+}
+
+/** `body`, the answer of an issue read Dispatch answered 2xx, as Dispatch answers the read with
+ *  `referenced_by_count=none`: the same issue with `referenced_by_count` null. A body that holds
+ *  no issue object is a fault of the stand-in's, since its capture or its writes answered the
+ *  read 2xx. */
+function uncountedIssue(route: string, body: string | Uint8Array): string {
+  const issue = parsedJson(typeof body === "string" ? body : Buffer.from(body).toString("utf8"));
+  if (!isJson(issue))
+    throw new Error(`the answer of GET ${route} holds no issue to answer without its count`);
+  return JSON.stringify({ ...issue, [REFERENCED_BY_COUNT]: null });
+}
+
+/**
  * The Dispatch replay stand-in of `replay` on loopback, its records in `directory`. It keeps each
  * read in `dispatch-reads.jsonl`: a read the run's writes answer with `from: "writes"`, a read of a
  * captured document's text or blocks the case's parser answers with `from: "parser"`, a read of the run's
  * own session it answers (`ownSessionRead`) with `from: "session"`, and a read the stage
  * withheld, a page of events among them, which it answers 404 REBUILD_NOT_CAPTURED as any read the
  * capture holds no answer of, with `withheld: true`. A read at no cut is answered at the case's cut
- * run on by the time the run has taken, as the answered writes' made-up times are. The case's
+ * run on by the time the run has taken, as the answered writes' made-up times are. An issue read
+ * that names `referenced_by_count`, as each of the dispatch CLI's does, is answered as the
+ * Dispatch served at the case's time answers it (`issueReadForm`): where that Dispatch reads the
+ * member, as the read without it with a null `referenced_by_count` for `none` and 400
+ * INVALID_QUERY for any other value; where it does not, as the read without it. The case's
  * block schema, which the stage holds among the reads (block-schema.ts), answers a read of
  * `GET /api/v1/schema/blocks` as any captured read. It keeps each write in `dispatch-writes.jsonl`:
  * for a case whose writes are answered, each is answered as Dispatch answers it (replay-writes.ts)
@@ -368,7 +427,22 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
       const asOf = withoutQueryMember(route, "as_of");
       const [named] = asOf.values;
       const atCut = asOf.values.length === 1 && named !== undefined && parseInstant(named) === cut;
-      const capturedRoute = atCut ? asOf.route : route;
+      // The CLI's issue read names `referenced_by_count=none`: the captured read is the route
+      // without it, answered as the served Dispatch answers that member (issueReadForm).
+      const form = issueReadForm(atCut ? asOf.route : route, replay.issueReadCounts);
+      if ("refusal" in form) {
+        await recordRead(form.refusal.status, true);
+        return new Response(request.method === "HEAD" ? null : form.refusal.body, {
+          status: form.refusal.status,
+          headers: { "content-type": form.refusal.contentType },
+        });
+      }
+      const capturedRoute = form.route;
+      // The answer of `capturedRoute`, `body`, as the request asked it, given its status.
+      const asAsked = (status: number, body: string | Uint8Array) =>
+        form.uncounted && status >= 200 && status < 300
+          ? uncountedIssue(capturedRoute, body)
+          : body;
       // A read of what the run wrote is answered from its writes, and a read of the run's own
       // session as Dispatch answers a session with no ask and no answer, at the cut as at none.
       const asked = new URL(capturedRoute, request.url);
@@ -387,9 +461,10 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
           await recordRead(404, false);
           return notCapturedAnswer("dispatch", "for this route");
         }
+        const answeredBody = request.method === "HEAD" ? null : asAsked(served.status, served.body);
         await recordRead(served.status, true, served.marks);
         const answered = served.status >= 200 && served.status < 300;
-        return new Response(request.method === "HEAD" ? null : served.body, {
+        return new Response(answeredBody, {
           status: served.status,
           headers: {
             "content-type": served.contentType,
@@ -403,24 +478,24 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
         await recordRead(404, false, withheld ? { withheld } : {});
         return notCapturedAnswer("dispatch", "for this route");
       }
-      await recordRead(answer.status, true);
       const noBody = answer.status === 204 || answer.status === 205 || answer.status === 304;
-      // An answer at a cut names it, as Dispatch's does (DISPATCH_AS_OF_HEADER).
-      const namesCut = atCut && (noBody || (answer.status >= 200 && answer.status < 300));
-      return new Response(
+      const answeredBody =
         request.method === "HEAD" || noBody
           ? null
-          : "body" in answer
-            ? answer.body
-            : Buffer.from(answer.bodyBase64, "base64"),
-        {
-          status: answer.status,
-          headers: {
-            "content-type": answer.contentType,
-            ...(namesCut ? { [DISPATCH_AS_OF_HEADER]: replay.at } : {}),
-          },
-        }
-      );
+          : asAsked(
+              answer.status,
+              "body" in answer ? answer.body : Buffer.from(answer.bodyBase64, "base64")
+            );
+      await recordRead(answer.status, true);
+      // An answer at a cut names it, as Dispatch's does (DISPATCH_AS_OF_HEADER).
+      const namesCut = atCut && (noBody || (answer.status >= 200 && answer.status < 300));
+      return new Response(answeredBody, {
+        status: answer.status,
+        headers: {
+          "content-type": answer.contentType,
+          ...(namesCut ? { [DISPATCH_AS_OF_HEADER]: replay.at } : {}),
+        },
+      });
     }
     // Dispatch's keyed layer names the request's key back on each answer of a write route, and
     // the CLI takes no answer that names none (`#writePayload`, dispatch-http.ts).
