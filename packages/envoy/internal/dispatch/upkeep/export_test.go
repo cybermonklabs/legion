@@ -12,7 +12,7 @@ import (
 )
 
 // The activation's batch reads that the plan tests explain.
-const (
+var (
 	AgeFillBatch     = ageFillBatch
 	ReconcilePending = reconcilePending
 )
@@ -50,6 +50,10 @@ func (w *TestWorker) ReconcileBatchSize(n int) { w.reconcileBatchSize = n }
 func (w *TestWorker) AfterPendingBatch(fn func(ctx context.Context, at pgtype.Timestamptz, kind, id string) error) {
 	w.afterPendingBatch = fn
 }
+
+// ReadActivityFrom has the activation's wait set read backends from relation, a relation with
+// pg_stat_activity's pid, datname, usesysid and backend_type, in place of pg_stat_activity.
+func (w *TestWorker) ReadActivityFrom(relation string) { w.activity = relation }
 
 // ApplyIssue is the worker's application of a batch, for one issue.
 func (w *TestWorker) ApplyIssue(ctx context.Context, tx pgx.Tx, key string) error {

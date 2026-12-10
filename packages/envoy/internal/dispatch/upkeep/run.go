@@ -67,6 +67,10 @@ type runner struct {
 	// test seams, unset outside tests.
 	afterPendingBatch  func(ctx context.Context, at pgtype.Timestamptz, kind, id string) error
 	reconcileBatchSize int
+	// activity is the relation the activation's wait set reads backends from in place of
+	// pg_catalog.pg_stat_activity, with its pid, datname, usesysid and backend_type: a test seam
+	// that stands in a backend of another type, unset outside tests.
+	activity string
 }
 
 // Run runs search upkeep until ctx ends. Start it after the process begins serving.

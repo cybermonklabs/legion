@@ -20,8 +20,9 @@ type Gate struct {
 	canStart bool
 }
 
-const keptTrigger = `exists (select from pg_catalog.pg_trigger
-	where tgrelid = 'public.issues'::regclass and tgname = 'issues_embeddings_enqueue')`
+// keptTrigger reads whether the release before's issue enqueue trigger still stands, through the
+// one probe of pg_trigger the window writes make too (migration 20261202065246).
+const keptTrigger = `public.search_upkeep_kept_triggers_stand()`
 
 // KeptTriggers reports whether the issue enqueue trigger of the release before still stands.
 func KeptTriggers(ctx context.Context, tx pgx.Tx) (bool, error) {

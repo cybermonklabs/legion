@@ -10,11 +10,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type identityDB interface {
 	duty.Holds
-	coverageReader
+	store.Queryer
 }
 
 // activeIdentity returns the embedder identity the embedding queue of every server process works

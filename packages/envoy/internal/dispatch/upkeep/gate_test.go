@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	osexec "os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -257,6 +258,42 @@ func TestSearchUpkeepGate(t *testing.T) {
 		logtest.AwaitLogged(t, &output, "the unsupported process warning",
 			"an older process registered without the kept triggers")
 	})
+}
+
+// The activation waits for each client transaction open when marking began, and for no backend of
+// another type. Two transactions are open as it starts, and the activity its wait set reads
+// (TestWorker.ReadActivityFrom) shows their two backends alone, the second relabelled an
+// autovacuum worker, a backend that holds its virtual xid through the whole run of a table and
+// writes no source row. The activation logs that it waits for one transaction, finishes once the
+// client commits while the other transaction stays open, and logs that it waited for one.
+func TestTheActivationWaitsForClientTransactionsAlone(t *testing.T) {
+	f := openFixture(t, false)
+	w, _ := f.worker(t)
+	var output logtest.Buffer
+	w.Logger = slog.New(slog.NewTextHandler(&output, nil))
+	client, autovacuum := begin(t, f, pgx.ReadCommitted), begin(t, f, pgx.ReadCommitted)
+	exec(t, client, `select 1`)
+	exec(t, autovacuum, `select 1`)
+	w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid,
+			case when pid = %[2]d then 'autovacuum worker' else backend_type end as backend_type
+		from pg_catalog.pg_stat_activity where pid in (%[1]d, %[2]d))`, txPID(t, client), txPID(t, autovacuum)))
+
+	activation := async(func() error { return w.Activate(t.Context()) })
+	waits := testwait.Next(t, "the activation to log its wait", output.Stream(), func(line string) bool {
+		return strings.Contains(line, "activation waits for")
+	})
+	if !strings.HasSuffix(waits, " transactions=1") {
+		t.Fatalf("the activation logged %q, want a wait for the client transaction alone", waits)
+	}
+	must(t, client.Commit(t.Context()))
+	must(t, testwait.Receive(t, "the activation to finish beside the autovacuum worker's open transaction", activation))
+	waited := testwait.Next(t, "the activation to log its wait's end", output.Stream(), func(line string) bool {
+		return strings.Contains(line, "activation waited for")
+	})
+	if !strings.Contains(waited, " transactions=1 waited=") {
+		t.Fatalf("the activation logged %q, want the end of a wait for one transaction and its span", waited)
+	}
+	gate(t, f, true, true)
 }
 
 const oldRegister = `insert into server_processes (instance, commit, owner_lock_protocol) values ($1, 'earlier', 1)`

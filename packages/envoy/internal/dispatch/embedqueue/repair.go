@@ -154,11 +154,7 @@ func coverDeadBlank(ctx context.Context, deps Deps) (int64, error) {
 	}
 }
 
-type coverageReader interface {
-	Query(context.Context, string, ...any) (pgx.Rows, error)
-}
-
-func coverageItems(ctx context.Context, db coverageReader, query string, args ...any) ([]pendingRow, error) {
+func coverageItems(ctx context.Context, db store.Queryer, query string, args ...any) ([]pendingRow, error) {
 	result, err := db.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err

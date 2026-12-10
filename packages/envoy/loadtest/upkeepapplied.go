@@ -1,8 +1,8 @@
 package main
 
-// loadgen upkeep-applied: the sums of one step's "dispatch upkeep: applied" lines, the line the
-// search upkeep worker logs for each batch it commits (internal/dispatch/upkeep, batch.go). The
-// comparison reports them for the head, a report and not a gate: of the batches' issue_text
+// loadgen upkeep-applied: the sums of one step's applied lines (upkeep.AppliedMessage), the line
+// the search upkeep worker logs for each batch it commits (internal/dispatch/upkeep, batch.go).
+// The comparison reports them for the head, a report and not a gate: of the batches' issue_text
 // marks, those a later mark of the same issue followed within the batch, and the bytes of
 // markdown the worker read for them. A base build has no such worker, so its step reports no
 // batch.
@@ -17,14 +17,17 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
 const (
 	upkeepAppliedFileName = "upkeep-applied.json"
 	// upkeepAppliedLog is the step's Dispatch log, which the report reads.
 	upkeepAppliedLog = "dispatch.log"
-	// upkeepAppliedMessage is the worker's line as Dispatch's text logger writes it.
-	upkeepAppliedMessage = `msg="dispatch upkeep: applied"`
+	// upkeepAppliedMessage is the worker's line as Dispatch's text logger writes it: the message
+	// holds spaces, so the logger quotes it.
+	upkeepAppliedMessage = `msg="` + upkeep.AppliedMessage + `"`
 )
 
 // upkeepAppliedReport is a step's upkeep-applied.json: the count of applied lines in the step's

@@ -55,10 +55,11 @@
 //
 // Activation can start once no older process is live and `older_seen_at` is absent or at least
 // 150 s old.
-// The holder enables marking, then waits for the virtual transactions it finds open in the
-// Dispatch database, including transactions that read at REPEATABLE READ without yet taking a
-// write transaction ID.
-// Other databases on the same PostgreSQL server do not delay activation.
+// The holder enables marking, then waits for the virtual transactions of client backends it finds
+// open in the Dispatch database, including transactions that read at REPEATABLE READ without yet
+// taking a write transaction ID, and logs how many as it starts and how long once they end.
+// No other backend writes a source row, so an autovacuum worker does not delay activation, and
+// neither do other databases on the same PostgreSQL server.
 // With the kept triggers installed it reconciles the queue against the old pending and dead rows
 // without replacing issue text that has an outstanding text mark.
 // It reads the old pending rows first, in batches through `embeddings_pending` in

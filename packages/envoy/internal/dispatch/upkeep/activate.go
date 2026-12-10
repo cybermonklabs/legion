@@ -55,18 +55,27 @@ func (r *runner) activate(ctx context.Context) error {
 	return r.fillCounts(ctx)
 }
 
+// awaitWriters waits for each client transaction of this database that was open when marking
+// began, and then until the database holds no prepared transaction. It logs how many open
+// transactions it waits for as it starts, and how long it waited once it is done.
 func (r *runner) awaitWriters(ctx context.Context) error {
 	// The cluster's snapshot xmin includes transactions in other databases and
 	// can miss a local writer that took a repeatable-read snapshot without an xid.
 	// Capture virtual transactions after enabling marking; a backend's next
 	// transaction has a different virtual xid and does not extend this wait.
+	// Only a client backend writes a source row (store.ClientBackend): an autovacuum
+	// worker, which holds its virtual xid through the whole run of a table, is not waited for.
 	var writers []string
 	if err := r.Leases.QueryRow(ctx, `select coalesce(array_agg(l.virtualxid), '{}')
-		from pg_locks l join pg_stat_activity a on a.pid = l.pid
+		from pg_catalog.pg_locks l join `+cmp.Or(r.activity, "pg_catalog.pg_stat_activity")+` a on a.pid = l.pid
 		where a.datname = current_database() and l.pid <> pg_backend_pid()
-		  and l.locktype = 'virtualxid' and l.granted and l.mode = 'ExclusiveLock'`).Scan(&writers); err != nil {
+		  and l.locktype = 'virtualxid' and l.granted and l.mode = 'ExclusiveLock'
+		  and `+store.ClientBackend).Scan(&writers); err != nil {
 		return fmt.Errorf("read transactions open when marking began: %w", err)
 	}
+	started := time.Now()
+	r.Logger.Info("dispatch upkeep: activation waits for the transactions open when marking began",
+		"transactions", len(writers))
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -86,6 +95,8 @@ func (r *runner) awaitWriters(ctx context.Context) error {
 			return errGateChanged
 		}
 		if done {
+			r.Logger.Info("dispatch upkeep: activation waited for the transactions open when marking began",
+				"transactions", len(writers), "waited", time.Since(started))
 			return nil
 		}
 		select {
@@ -119,15 +130,21 @@ type pendingKey struct {
 	item
 }
 
-// windowKindAlternation is refs.WindowKinds as a regex alternation, kept here for statements
-// whose index condition must not take `kind = ANY (...)`.
-const windowKindAlternation = "document_block|comment_block|message_block|ask_part"
+// windowKindAlternation is refs.WindowKinds, a literal SQL list of quoted kinds, as a regex
+// alternation, for statements whose index condition must not take `kind = ANY (...)`.
+var windowKindAlternation = func() string {
+	kinds := strings.Split(strings.Trim(refs.WindowKinds, "()"), ",")
+	for i, kind := range kinds {
+		kinds[i] = strings.Trim(strings.TrimSpace(kind), "'")
+	}
+	return strings.Join(kinds, "|")
+}()
 
 // reconcilePending reads the next batch of the old shape's pending issues and windows after the
 // cursor ($1, $2, $3), through embeddings_pending in that index's key order. The kind test is a
 // filter: Postgres does not start a scan at a row comparison that it holds beside
 // `kind = ANY (...)` in the index condition, which `kind in (...)` would join.
-const reconcilePending = `select next_attempt_at, kind, id from embeddings
+var reconcilePending = `select next_attempt_at, kind, id from embeddings
 	where (next_attempt_at, kind, id) > ($1, $2, $3)
 	  and kind ~ '^(issue|` + windowKindAlternation + `)$'
 	  and embedded_hash is distinct from content_hash and not dead
@@ -135,7 +152,7 @@ const reconcilePending = `select next_attempt_at, kind, id from embeddings
 
 // reconcileItems reads the next batch after the cursor ($1, $2) of the old shape's dead windows,
 // its dead issues and the queue's rows, in (kind, id) order.
-const reconcileItems = `with dead_windows as (
+var reconcileItems = `with dead_windows as (
 	select kind, id from embeddings
 	where (kind, id) > ($1, $2)
 	  and kind ~ '^(` + windowKindAlternation + `)$'
@@ -368,7 +385,7 @@ func reconcileOwners(ctx context.Context, tx pgx.Tx, kinds, ids []string) ([]sto
 // embeddings_pkey's order. The kind test is a filter: Postgres does not start a scan at a row
 // comparison that it holds beside `kind = ANY (...)` in the index condition, so with
 // `kind in (...)` each batch would read every key before its cursor.
-const ageFillBatch = `select kind, id from embeddings
+var ageFillBatch = `select kind, id from embeddings
 	where (kind, id) > ($1, $2) and kind ~ '^(` + windowKindAlternation + `)$'
 	order by kind, id limit $3`
 

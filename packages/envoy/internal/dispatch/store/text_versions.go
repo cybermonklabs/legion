@@ -235,6 +235,16 @@ func (s *Store) TextVersionsReach(ctx context.Context) (reach time.Time, reached
 	}
 }
 
+// ClientBackend is the test a row of pg_stat_activity, named a, meets to be a client backend: a
+// session a login opened, the one kind of backend whose transaction writes Dispatch's rows.
+// Postgres shows such a backend as a client backend, and, to a role without pg_read_all_stats,
+// another role's backend with backend_type, state and xact_start null and usesysid shown. Every
+// other backend this role can see fails it (an autovacuum worker, a WAL sender, a parallel worker
+// of its own login), and so does a hidden row with usesysid null, which is no client: only client
+// backends, WAL senders and background workers record a user, and a client of another role shows
+// its role. A parallel worker of another login is hidden with its usesysid shown, so it passes.
+const ClientBackend = `(a.backend_type = 'client backend' or a.backend_type is null and a.usesysid is not null)`
+
 // textVersionsOpenWritersQuery reads, over the other backends of this database that can write an
 // event, the oldest start of a transaction whose start it can read, and whether one is in a
 // transaction whose start it cannot read.
@@ -242,11 +252,8 @@ func (s *Store) TextVersionsReach(ctx context.Context) (reach time.Time, reached
 // A backend can write an event when its login is a superuser, or is a member of a role with
 // INSERT on public.events (its login included: SET ROLE works for a member whatever INHERIT
 // says, which has_table_privilege on the login alone misses for a NOINHERIT member), or when its
-// usesysid names a role this query cannot resolve. Only client backends are read: those
-// Postgres shows as such, and, to a role without pg_read_all_stats, another role's backend, which
-// Postgres shows with backend_type, state and xact_start null and usesysid shown. A row with
-// usesysid null too is no client (only client backends, WAL senders and background workers record
-// a user, and a client of another role shows its role), so it counts in neither answer.
+// usesysid names a role this query cannot resolve. Only client backends are read (ClientBackend),
+// so a row with usesysid null counts in neither answer.
 //
 // The second answer is the census's test (pgmigrate.Census's long transactions): a backend in a
 // transaction locks its virtual transaction id, so one that shows no xact_start yet holds that lock
@@ -264,7 +271,7 @@ select min(a.xact_start) filter (where a.backend_type = 'client backend'),
   left join pg_roles u on u.oid = a.usesysid
   left join in_transaction x on x.pid = a.pid
  where a.datname = current_database() and a.pid <> pg_backend_pid()
-   and (a.backend_type = 'client backend' or a.backend_type is null and a.usesysid is not null)
+   and ` + ClientBackend + `
    and case when u.oid is null then true
             when u.rolsuper then true
             else exists (select from inserters r where pg_has_role(a.usesysid, r.oid, 'MEMBER'))

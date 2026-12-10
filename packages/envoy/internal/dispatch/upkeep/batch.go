@@ -12,6 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// AppliedMessage is the message of the line the worker logs for each batch it commits, which
+// loadgen upkeep-applied sums.
+const AppliedMessage = "dispatch upkeep: applied"
+
 type mark struct {
 	id     int64
 	source string
@@ -144,7 +148,7 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 	// a mark whose kept markdown won): the load test's comparison reports them (loadgen
 	// upkeep-applied).
 	if err == nil && selected != 0 {
-		r.Logger.Info("dispatch upkeep: applied", "first_id", first, "last_id", last,
+		r.Logger.Info(AppliedMessage, "first_id", first, "last_id", last,
 			"numeric_marks", numeric, "issues", issues, "queued", applied.queued,
 			"satisfied", applied.satisfied, "repairs", applied.repairs,
 			"issue_text_marks", applied.textMarks, "superseded_marks", applied.superseded,

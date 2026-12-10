@@ -212,7 +212,7 @@ func TestOneBatchAppliesManyIssuesAsEachAlone(t *testing.T) {
 
 	var applied []slog.Record
 	for _, record := range logged.Records() {
-		if record.Message == "dispatch upkeep: applied" {
+		if record.Message == upkeep.AppliedMessage {
 			applied = append(applied, record)
 		}
 	}
@@ -270,7 +270,7 @@ func TestTheBatchLogCountsSupersededMarks(t *testing.T) {
 		requireNoMarkLeft(t, f)
 		var lines []map[string]int64
 		for _, record := range logged.Records() {
-			if record.Message != "dispatch upkeep: applied" {
+			if record.Message != upkeep.AppliedMessage {
 				continue
 			}
 			counts := map[string]int64{}
