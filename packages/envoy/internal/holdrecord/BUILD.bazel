@@ -25,6 +25,7 @@ go_test(
     srcs = [
         "barrier_test.go",
         "client_test.go",
+        "export_test.go",
         "journal_answers_test.go",
         "journal_bind_test.go",
         "journal_clock_test.go",
@@ -47,6 +48,7 @@ go_test(
         "model_state_test.go",
         "model_test.go",
         "model_transitions_test.go",
+        "streams_lower_test.go",
         "table_test.go",
     ],
     data = [

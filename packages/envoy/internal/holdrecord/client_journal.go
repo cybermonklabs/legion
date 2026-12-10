@@ -73,7 +73,7 @@ func (c *Client) Admit(ctx context.Context, holdID string, req Request, inputs m
 			return "", err
 		}
 		req.RowReleased = released
-		if err := Decide(d, req); err != nil {
+		if err := c.decide(d, req); err != nil {
 			return d.Workflow, fmt.Errorf("holdrecord: %s in %s: %w", req.Command, d.Workflow, err)
 		}
 		if req.Command == CommandAbort {
@@ -88,6 +88,15 @@ func (c *Client) Admit(ctx context.Context, holdID string, req Request, inputs m
 			return d.Workflow, err
 		}
 	}
+}
+
+// decide is Decide by the client's workflow table: the package's own, unless a test gave the
+// client an earlier version's (Client.table).
+func (c *Client) decide(d Done, req Request) error {
+	if c.table != nil {
+		return c.table.Decide(d, modelRequest{Request: req})
+	}
+	return Decide(d, req)
 }
 
 // AppendDone writes the command's `done` entry, with outputs, after the command's own checks

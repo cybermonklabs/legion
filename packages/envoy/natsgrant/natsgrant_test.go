@@ -1234,19 +1234,23 @@ func operatorReleased() []string {
 	)
 }
 
-// operatorPrepare is Operator(OperatorPhasePrepare)'s publish list as the plan writes it.
+// operatorPrepare is Operator(OperatorPhasePrepare)'s publish list as the plan writes it, with the
+// exact infos of ENVOY_CI_REVISIONS and KV_envoy_listener and no create or update.
 func operatorPrepare() []string {
 	return append(operatorReleased(),
 		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*",
 		"$JS.API.STREAM.INFO.KV_legion_agents",
 		"$JS.API.STREAM.INFO.KV_envoy_dpop_proofs",
 		"$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery",
+		"$JS.API.STREAM.INFO.ENVOY_CI_REVISIONS",
+		"$JS.API.STREAM.INFO.KV_envoy_listener",
 	)
 }
 
 // operatorHeld is Operator(OperatorPhaseHeld)'s publish list as the plan writes it, with every
-// snapshot and the create of ENVOY_MEASURE, which released held before, and the Legion task
-// bucket's info, create and update, which envoy-infra streams update makes and raises.
+// snapshot, and the info, create and update of every store topology.Declared() names by exact
+// name (ENVOY_CI_REVISIONS, KV_envoy_listener, ENVOY_MEASURE and the Legion task bucket), each info
+// an earlier phase does not hold already.
 func operatorHeld() []string {
 	publish := append(operatorPrepare(),
 		"$JS.API.STREAM.CREATE.ENVOY_HOLD_BARRIER",
@@ -1255,9 +1259,6 @@ func operatorHeld() []string {
 		"$JS.API.STREAM.NAMES",
 		"$JS.API.CONSUMER.LIST.*",
 		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*",
-		"$JS.API.STREAM.CREATE.ENVOY_MEASURE",
-		"$JS.API.STREAM.INFO.KV_legion_tasks",
-		"$JS.API.STREAM.CREATE.KV_legion_tasks",
 		"$KV.envoy_session_consumers.>",
 		"$JS.API.STREAM.CREATE.KV_envoy_session_consumers",
 		"$JS.API.STREAM.SNAPSHOT.KV_envoy_session_consumers",
@@ -1286,7 +1287,14 @@ func operatorHeld() []string {
 		"$JS.API.STREAM.UPDATE.KV_legion_agents",
 		"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs",
 		"$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery",
+		"$JS.API.STREAM.CREATE.ENVOY_CI_REVISIONS",
+		"$JS.API.STREAM.UPDATE.ENVOY_CI_REVISIONS",
+		"$JS.API.STREAM.CREATE.KV_envoy_listener",
+		"$JS.API.STREAM.UPDATE.KV_envoy_listener",
+		"$JS.API.STREAM.CREATE.ENVOY_MEASURE",
 		measureUpdate,
+		"$JS.API.STREAM.INFO.KV_legion_tasks",
+		"$JS.API.STREAM.CREATE.KV_legion_tasks",
 		taskBucketUpdate,
 		"$JS.API.STREAM.DELETE.*",
 		"$JS.API.CONSUMER.DELETE.*.*",
@@ -1496,5 +1504,106 @@ func TestNoGrantSubscribesAKeySubject(t *testing.T) {
 	}
 	for _, pattern := range []string{"_INBOX.>", "notifications.>", "$KV", "KV.envoy_roles.>"} {
 		require.False(t, natsserver.SubjectsCollide(pattern, keys), "the rule refuses %q, which no key subject matches", pattern)
+	}
+}
+
+// storeCalls are the three stream calls the held operator names by each store's exact backing
+// stream: its info, its create and its update.
+var storeCalls = []string{"STREAM.INFO", "STREAM.CREATE", "STREAM.UPDATE"}
+
+// wildcardStoreCalls are the entries of publish that reach the info, create or update of some
+// stream (natsserver.SubjectsCollide with $JS.API.<call>.*) and are not one exact call: a
+// wildcard over the stream token, or wider.
+func wildcardStoreCalls(publish []string) []string {
+	var found []string
+	for _, entry := range publish {
+		for _, call := range storeCalls {
+			if natsserver.SubjectsCollide(entry, "$JS.API."+call+".*") && strings.ContainsAny(entry, "*>") {
+				found = append(found, entry)
+				break
+			}
+		}
+	}
+	return found
+}
+
+// The held operator names the info, create and update of every store topology.Declared() holds by
+// its exact backing stream (topology.Store.Name: KV_<bucket> for a bucket, and an object store's
+// OBJ_<store>, topology.ObjectStoreStream), ENVOY_CI_REVISIONS, KV_envoy_listener, ENVOY_MEASURE and
+// KV_legion_tasks among them, and no phase's list holds a wildcard that reaches one of those
+// calls. The control is the reader: a wildcard over the stream token, or over the whole API,
+// counts; an exact call does not.
+func TestTheHeldOperatorCoversEveryDeclaredStoreByExactName(t *testing.T) {
+	held := natsgrant.Operator(natsgrant.OperatorPhaseHeld).Publish
+	var names []string
+	for _, store := range topology.Declared() {
+		names = append(names, store.Name())
+		for _, call := range storeCalls {
+			require.Contains(t, held, "$JS.API."+call+"."+store.Name(), "the held operator does not name %s of %s exactly", call, store.Name())
+		}
+	}
+	for _, want := range []string{"ENVOY_CI_REVISIONS", "KV_envoy_listener", "ENVOY_MEASURE", "KV_legion_tasks"} {
+		require.Contains(t, names, want, "topology.Declared() does not hold %s", want)
+	}
+	for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare, natsgrant.OperatorPhaseHeld} {
+		require.Empty(t, wildcardStoreCalls(natsgrant.Operator(phase).Publish), "Operator(%s) reaches a stream's info, create or update through a wildcard", phase)
+	}
+	require.Equal(t, "OBJ_evidence", topology.ObjectStoreStream("evidence"))
+	t.Run("control: the reader", func(t *testing.T) {
+		require.Equal(t, []string{"$JS.API.STREAM.UPDATE.*", "$JS.API.>", "$JS.API.STREAM.INFO.>"}, wildcardStoreCalls([]string{
+			"$JS.API.STREAM.UPDATE.*",
+			"$JS.API.>",
+			"$JS.API.STREAM.INFO.ENVOY_CI_REVISIONS",
+			"$JS.API.STREAM.INFO.>",
+			"$JS.API.STREAM.DELETE.*",
+		}))
+	})
+}
+
+// declaredBackingStreams are the backing streams of every declared store: topology.Declared()'s
+// rows and the legacy stores the table does not hold yet (the notification stream, each listener
+// bucket and the webhook redelivery bucket), each once.
+func declaredBackingStreams() []string {
+	var names []string
+	for _, store := range topology.Declared() {
+		names = append(names, store.Name())
+	}
+	legacy := []string{bus.Stream, "KV_" + bus.WebhookRedeliveryBucket}
+	for _, bucket := range bus.ListenerBuckets() {
+		legacy = append(legacy, "KV_"+bucket)
+	}
+	for _, name := range legacy {
+		if !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// The held store boundary covers every declared store: held names the info, create and update of
+// each declared backing stream exactly; released and prepare hold no stream create or update of
+// any stream; prepare reads the infos of ENVOY_CI_REVISIONS and KV_envoy_listener exactly, which
+// released does not; and neither released nor prepare reads ENVOY_CI_EVENTS' info, which only held
+// reads first.
+func TestTheHeldStoreBoundaryCoversEveryDeclaredStore(t *testing.T) {
+	held := natsgrant.Operator(natsgrant.OperatorPhaseHeld).Publish
+	for _, name := range declaredBackingStreams() {
+		for _, call := range storeCalls {
+			require.Contains(t, held, "$JS.API."+call+"."+name, "the held operator does not name %s of the declared store %s", call, name)
+		}
+	}
+	released := natsgrant.Operator(natsgrant.OperatorPhaseReleased).Publish
+	prepare := natsgrant.Operator(natsgrant.OperatorPhasePrepare).Publish
+	for phase, publish := range map[natsgrant.OperatorPhase][]string{natsgrant.OperatorPhaseReleased: released, natsgrant.OperatorPhasePrepare: prepare} {
+		for _, entry := range publish {
+			for _, call := range []string{"$JS.API.STREAM.CREATE.*", "$JS.API.STREAM.UPDATE.*"} {
+				require.False(t, natsserver.SubjectsCollide(entry, call), "Operator(%s) holds %q, which reaches %s", phase, entry, call)
+			}
+		}
+		require.False(t, admits(publish, "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS"), "Operator(%s) reads ENVOY_CI_EVENTS' info", phase)
+	}
+	for _, info := range []string{"$JS.API.STREAM.INFO.ENVOY_CI_REVISIONS", "$JS.API.STREAM.INFO.KV_envoy_listener"} {
+		require.Contains(t, prepare, info, "prepare does not read %s", info)
+		require.NotContains(t, released, info, "released reads %s", info)
 	}
 }

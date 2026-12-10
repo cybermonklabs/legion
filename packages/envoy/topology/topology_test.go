@@ -280,3 +280,50 @@ func TestEveryDeclaredRowLeavesSubjectDeleteMarkerTTLUnset(t *testing.T) {
 		t.Fatalf("fault control: with subject_delete_marker_ttl set on %s the check names %v, want %v", faulted[0].Name(), got, want)
 	}
 }
+
+// historyRows are the names of the bucket rows of stores whose history, as nats.go renders the
+// bucket's stream (Config: the history, 1 when unset, as the per-subject limit), is above 1.
+func historyRows(stores []topology.Store) []string {
+	var names []string
+	for _, store := range stores {
+		if store.Bucket != nil && store.Config().MaxMsgsPerSubject > 1 {
+			names = append(names, store.Name())
+		}
+	}
+	return names
+}
+
+// Every bucket row keeps one record per key: its history is 1, so a repeated put of the hold's
+// barrier key ($KV.<bucket>.hold.barrier) replaces the stored record, and the barrier reserve a
+// lowering keeps room for counts one record per key. A row with a history above 1 needs a reserve
+// reviewed for it from the barrier's actual resend behaviour, so this fails naming it. The fault
+// control sets a history of 2 on one bucket row of a copy of the table, and the check names that
+// row.
+func TestEveryDeclaredBucketKeepsOneRecordPerKey(t *testing.T) {
+	t.Parallel()
+	stores := topology.Declared()
+	if kept := historyRows(stores); len(kept) > 0 {
+		t.Fatalf("the bucket rows %v keep more than one record per key, which needs a barrier reserve reviewed for them", kept)
+	}
+	bucket := -1
+	for i, store := range stores {
+		if store.Bucket == nil {
+			continue
+		}
+		if got := store.Config().MaxMsgsPerSubject; got != 1 {
+			t.Errorf("the bucket row %s renders a per-subject limit of %d, want 1", store.Name(), got)
+		}
+		bucket = i
+	}
+	if bucket < 0 {
+		t.Fatal("the table holds no bucket row, so the check read nothing")
+	}
+
+	faulted := topology.Declared()
+	kept := *faulted[bucket].Bucket
+	kept.History = 2
+	faulted[bucket].Bucket = &kept
+	if got, want := historyRows(faulted), []string{faulted[bucket].Name()}; !slices.Equal(got, want) {
+		t.Fatalf("fault control: with history 2 on %s the check names %v, want %v", faulted[bucket].Name(), got, want)
+	}
+}

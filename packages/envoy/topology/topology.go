@@ -241,6 +241,15 @@ func (s Store) Name() string {
 	return s.Stream.Name
 }
 
+// ObjectStoreStreamPrefix begins the stream behind every object store: object store O is the
+// stream OBJ_O (nats.go v1.55.0's object.go), as bucket B is KV_B (Name). A grant or a check
+// that names a store's backing stream expands an object store's name with it.
+const ObjectStoreStreamPrefix = "OBJ_"
+
+// ObjectStoreStream is the stream behind the object store store, OBJ_<store>. No row of the
+// table declares an object store yet; a row that does names its stream through this.
+func ObjectStoreStream(store string) string { return ObjectStoreStreamPrefix + store }
+
 // Config is the stream configuration the row declares: Stream, or for a bucket the stream nats.go
 // makes for it (bucketStream).
 func (s Store) Config() nats.StreamConfig {

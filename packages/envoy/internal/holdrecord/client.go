@@ -81,6 +81,10 @@ type Config struct {
 // write with the configuration's SigningKey and verifies its answer against VerifyKeys.
 type Client struct {
 	cfg Config
+	// table is the workflow table Admit decides by: nil for the package's own (Decide), and an
+	// earlier version's only in a test that shows how a client built before a change of the table
+	// answers (export_test.go).
+	table *table
 	// seenMu guards seenGen, the highest gen of a hold row this client has verified, read or
 	// written: the row floor it has seen, which bounds the restore_gen RestoreRow follows.
 	seenMu  sync.Mutex

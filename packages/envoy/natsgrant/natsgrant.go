@@ -1315,29 +1315,45 @@ func operatorReleased() []string {
 }
 
 // operatorPrepare is released's list, then the consumer update the hold's threshold raise sends on
-// the notification stream, and the infos of every other protected bucket, which the hold's
-// preflight reads before the row turns held. nats-server has one subject for a consumer's create
-// and its update, so this admits a named consumer's create too: consumer-names prepare sends only
-// updates, which the server refuses for a consumer that does not exist, and the hold's approval
-// states the residual.
+// the notification stream, the infos of every other protected bucket, which the hold's preflight
+// reads before the row turns held, and the infos of the revisions stream and the listener state
+// bucket (topology.CIRevisionsStream, topology.ListenerStateBucket), by exact name. It holds no
+// stream create or update. nats-server has one subject for a consumer's create and its update, so
+// this admits a named consumer's create too: consumer-names prepare sends only updates, which the
+// server refuses for a consumer that does not exist, and the hold's approval states the residual.
 func operatorPrepare() []string {
 	publish := append(operatorReleased(), jsAPI+"CONSUMER.CREATE."+bus.Stream+".*")
 	for _, stream := range otherProtectedBuckets() {
 		publish = append(publish, jsAPI+"STREAM.INFO."+stream)
 	}
-	return publish
+	return append(publish, jsAPI+"STREAM.INFO."+topology.CIRevisionsStream, jsAPI+"STREAM.INFO."+kvStream+topology.ListenerStateBucket)
+}
+
+// declaredStoreCalls are the info, create and update of every store topology.Declared() names, by
+// its exact backing stream (topology.Store.Name: a stream's name, KV_<bucket> for a bucket, and
+// OBJ_<store> for an object store, topology.ObjectStoreStream), in the table's order. None is a
+// wildcard: a create or an update carries a configuration of the caller's choosing.
+func declaredStoreCalls() []string {
+	var calls []string
+	for _, store := range topology.Declared() {
+		stream := store.Name()
+		calls = append(calls, jsAPI+"STREAM.INFO."+stream, jsAPI+"STREAM.CREATE."+stream, jsAPI+"STREAM.UPDATE."+stream)
+	}
+	return calls
 }
 
 // operatorHeld is prepare's list, then the writes the hold makes while every other client is
 // refused: the barrier stream's create and delete; the stream and consumer lists the writer census
-// reads; the retired consumer names' delete; the create of ENVOY_MEASURE (envoy-infra streams
-// update); the info, create and update of the Legion task bucket (legiontasks.Stream), a declared
-// stream that envoy-infra streams update makes and raises and the hold does not protect; the
-// session consumers' records, their bucket's create, snapshot and restore; each copied bucket's
-// create, update, delete, snapshot and restore with its chunks, and its per-bucket barrier key;
-// envoy-infra streams update's creates and updates of every protected stream; the census's
-// removals of every undeclared stream and consumer; and the snapshot and restore of every other
-// protected stream. Every snapshot is here, since its requester chooses where its chunks go.
+// reads; the retired consumer names' delete; the session consumers' records, their bucket's
+// create, snapshot and restore; each copied bucket's create, update, delete, snapshot and restore
+// with its chunks, and its per-bucket barrier key; envoy-infra streams update's creates and
+// updates of every protected stream; the info, create and update of every store topology.Declared()
+// names, by exact name, each info an earlier phase does not hold already (declaredStoreCalls: the
+// revisions stream, the listener state bucket, ENVOY_MEASURE and the Legion task bucket, which
+// envoy-infra streams update makes and raises); the census's removals of every undeclared stream
+// and consumer; and the snapshot and restore of every other protected stream. Every snapshot is
+// here, since its requester chooses where its chunks go. The legacy stores outside
+// topology.Declared() are listed here by their internal/bus names until the table holds them.
 func operatorHeld() []string {
 	publish := append(operatorPrepare(),
 		jsAPI+"STREAM.CREATE."+HoldBarrierStream,
@@ -1346,9 +1362,6 @@ func operatorHeld() []string {
 		jsAPI+"STREAM.NAMES",
 		jsAPI+"CONSUMER.LIST.*",
 		jsAPI+"CONSUMER.DELETE."+bus.Stream+".*",
-		jsAPI+"STREAM.CREATE."+MeasureStream,
-		jsAPI+"STREAM.INFO."+legiontasks.Stream,
-		jsAPI+"STREAM.CREATE."+legiontasks.Stream,
 		kvSubjects+bus.SessionConsumersBucket+".>",
 		jsAPI+"STREAM.CREATE."+kvStream+bus.SessionConsumersBucket,
 		jsAPI+"STREAM.SNAPSHOT."+kvStream+bus.SessionConsumersBucket,
@@ -1375,10 +1388,9 @@ func operatorHeld() []string {
 	for _, stream := range otherDeclaredStreams() {
 		publish = append(publish, jsAPI+"STREAM.UPDATE."+stream)
 	}
-	// ENVOY_MEASURE's and the Legion task bucket's updates, which envoy-infra streams update sends
-	// to raise their copies: no grant outside a hold holds a stream update, whose republish could
-	// write any subject.
-	publish = append(publish, jsAPI+"STREAM.UPDATE."+MeasureStream, jsAPI+"STREAM.UPDATE."+legiontasks.Stream)
+	// Every declared store's info, create and update by exact name: no grant outside a hold holds a
+	// stream create or update, whose republish could write any subject.
+	publish = union(publish, declaredStoreCalls())
 	publish = append(publish, jsAPI+"STREAM.DELETE.*", jsAPI+"CONSUMER.DELETE.*.*")
 	for _, stream := range otherDeclaredStreams() {
 		publish = append(publish,

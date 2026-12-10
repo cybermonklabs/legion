@@ -82,22 +82,34 @@ type rules struct {
 	// cohort-delete route admits there, and writes no entry, since there is no journal. Without it
 	// nothing deletes that cohort.
 	ReleasedNoJournalAbort bool
+	// StreamsLower: `envoy-infra streams lower`, the lowering of byte and message-count limits, runs
+	// in a streams-update hold before its final `streams update`: non-final, so a lower-only
+	// success does not complete the workflow, and Stoppable like every other command. The update
+	// requires no lower, so the update-only route is admitted as before. A table without it, the
+	// one a command client or a broker built before it carries, refuses a lower intent
+	// ErrNotAdmitted, and reads a journal that holds a lower entry by rows that lack it; so the
+	// route runs only once the broker that serves the hold routes carries this table.
+	StreamsLower bool
 }
 
 // currentRules are the hold's rules as its design stands: the frozen model's v62 (every fix, with
 // no account move) and the rules added since, WayOut, EveryCommandStoppable, EndIsFinal,
-// BackupCommand, HubAbortAfterStop, AbortAfterOwnStop, ReleasedPrepareAbort and
-// ReleasedNoJournalAbort.
+// BackupCommand, HubAbortAfterStop, AbortAfterOwnStop, ReleasedPrepareAbort,
+// ReleasedNoJournalAbort and StreamsLower.
 var currentRules = rules{ProveEpochs: true, AfterCompleteStrict: true, SelRecFinalRepeatable: true, RestoreKeyInTable: true,
 	Serialize: true, StopEntries: true, SetCommand: true, ConvertStoppable: true, WayOut: true, EveryCommandStoppable: true,
 	EndIsFinal: true, BackupCommand: true, HubAbortAfterStop: true, AbortAfterOwnStop: true, ReleasedPrepareAbort: true,
-	ReleasedNoJournalAbort: true}
+	ReleasedNoJournalAbort: true, StreamsLower: true}
 
 var current = tableFor(currentRules)
 
 // commandBackup is `envoy-infra buckets backup` (BackupCommand). Its stop records LeftUnchanged:
 // it writes only the archive and its manifest, outside the hub.
 const commandBackup = "buckets backup"
+
+// commandStreamsLower is `envoy-infra streams lower` (StreamsLower), which runs before the final
+// `streams update` of a streams-update hold.
+const commandStreamsLower = "streams lower"
 
 type entry struct {
 	name       string
@@ -172,6 +184,10 @@ func tableFor(r rules) table {
 		recreate = append([]entry{backup}, recreate...)
 		restore = append([]entry{backup}, restore...)
 	}
+	update := []entry{{name: "streams update", final: true}}
+	if r.StreamsLower {
+		update = append([]entry{{name: commandStreamsLower, stoppable: stop}}, update...)
+	}
 	rows := map[Workflow][]entry{
 		WorkflowCutover:           cut,
 		WorkflowRollback:          rb,
@@ -179,7 +195,7 @@ func tableFor(r rules) table {
 		WorkflowBucketsCreate:     buckets("buckets create"),
 		WorkflowBucketsRecreate:   recreate,
 		WorkflowBucketsRestore:    restore,
-		WorkflowStreamsUpdate:     {{name: "streams update", final: true}},
+		WorkflowStreamsUpdate:     update,
 		WorkflowStreamsCensus:     {{name: "streams census", final: true}},
 		WorkflowHubRestore:        hub,
 	}
