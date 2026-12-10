@@ -1284,7 +1284,7 @@ def check_pr_disk_cache_saves(disk_paths: set, problems: list) -> None:
                 if not isinstance(call, dict):
                     continue
                 reported = set()
-                for chain, step in local_action_steps(call, lambda _: True):
+                for chain, step in local_action_steps(call):
                     if step is None or not is_save(step):
                         continue
                     runs = chain[-1][1].get("runs")
@@ -2013,12 +2013,12 @@ def action_document(action: str):
     return load_repository_yaml(REPO / action / names[0]) if names else None
 
 
-def local_action_steps(step: dict, follow, seen: frozenset = frozenset()):
+def local_action_steps(step: dict, seen: frozenset = frozenset()):
     """Each step that a call of a local action (`uses: ./<dir>`, read from <dir>'s action.yml or
     action.yaml) reaches, at any depth, in the order they stand: (the calls from `step` down, each
-    a (directory, document, calling step) triple, the step reached). A reached step is followed
-    where follow(step) holds; an action among `seen`, or already on the way down, is not entered.
-    An action that cannot be read ends its chain with document None, and the step is None."""
+    a (directory, document, calling step) triple, the step reached). An action among `seen`, or
+    already on the way down, is not entered; an action that cannot be read ends its chain with
+    document None, and the step is None."""
     action = clean_dir(str(step.get("uses", "")).split("@")[0]) if step.get("uses") else ""
     if not str(step.get("uses", "")).startswith("./") or action in seen:
         return
@@ -2029,24 +2029,23 @@ def local_action_steps(step: dict, follow, seen: frozenset = frozenset()):
     runs = document.get("runs") if isinstance(document, dict) else None
     for inner in results_steps(runs if isinstance(runs, dict) else {}):
         yield ((action, document, step),), inner
-        if follow(inner):
-            for chain, reached in local_action_steps(inner, follow, seen | {action}):
-                yield ((action, document, step),) + chain, reached
+        for chain, reached in local_action_steps(inner, seen | {action}):
+            yield ((action, document, step),) + chain, reached
 
 
-def own_cache_save(step: dict) -> tuple:
-    """(Whether a step's own uses: says how it saves a cache, how it does, or None where it saves
-    none), its action read as action_of names it: actions/cache, whose post step saves;
-    actions/cache/save; and actions/setup-go with any cache input but false, whose post step saves
-    the Go caches. A local action's uses: starts with `./`, so it is none of them."""
+def own_cache_save(step: dict) -> str | None:
+    """How a step's own uses:, its action read as action_of names it, saves a cache, or None where
+    it saves none: actions/cache, whose post step saves; actions/cache/save; and actions/setup-go
+    with any cache input but false, whose post step saves the Go caches. A local action's uses:
+    starts with `./`, so it is none of them."""
     action = action_of(step)
     given = step.get("with") if isinstance(step.get("with"), dict) else {}
     if action in ("actions/cache", "actions/cache/save"):
-        return True, action if action.endswith("/save") else f"{action}, whose post step saves"
+        return action if action.endswith("/save") else f"{action}, whose post step saves"
     if action == "actions/setup-go":
-        return True, (None if spelt(given.get("cache", True)) == "false"
-                      else "actions/setup-go, whose cache input is not false")
-    return False, None
+        return (None if spelt(given.get("cache", True)) == "false"
+                else "actions/setup-go, whose cache input is not false")
+    return None
 
 
 def cache_save(step: dict) -> str | None:
@@ -2056,14 +2055,14 @@ def cache_save(step: dict) -> str | None:
     read as action_of names it, its owner and repository in any case, as GitHub reads them; a local
     action's path keeps its case, since the runner reads it from the checkout's file system. A
     local action this rule cannot read may save one, so it is named as one."""
-    decided, found = own_cache_save(step)
-    if decided:
+    found = own_cache_save(step)
+    if found is not None:
         return found
-    for chain, inner in local_action_steps(step, lambda inner: not own_cache_save(inner)[0]):
+    for chain, inner in local_action_steps(step):
         if inner is None:
             found = f"./{chain[-1][0]}, which this rule cannot read, so it may save one"
         else:
-            found = own_cache_save(inner)[1]
+            found = own_cache_save(inner)
         if found:
             # Each action on the way down names the step of its own that led there.
             below = [calling for _, _, calling in chain[1:]] + ([] if inner is None else [inner])
