@@ -35,14 +35,31 @@ import (
 // stops, suspends, retires or releases it, names it in the row it builds, or, for the workspace
 // removal, waits while it is not retired.
 //
-// The walks are split by the package that owns each, and this test holds the rows of this
-// package's walks:
+// The walks are split by the package that owns each, and each package's walks are the rows of a
+// table of this name in that package's every_claim_walk_test.go:
 //
-//   - this package (daemon): stopElsewhere, removeWorkspace's guard (daemon/outbox.go), the idle
-//     release's role stops and the left pod close's stops (idleReleaseRows, leftPodStopRows,
-//     daemon/idle.go), the whole idle release through the executor (release), the pause's stop
-//     (pause.StopRow) and the production check's look retirement (retireLook, driven through the
-//     exported RetireOpenLook).
+//   - this package (daemon): stopElsewhere, removeWorkspace's guard and a workflow start's
+//     retirement of the claims no start has run against of an issue that has left the workflow
+//     (retireUnstartedOfLeftIssue, daemon/outbox.go), the idle release's role stops and the left
+//     pod close's stops (idleReleaseRows, leftPodStopRows, daemon/idle.go), the whole idle release
+//     through the executor (release), the pause's stop (pause.StopRow) and the production check's
+//     look retirement (retireLook, driven through the exported RetireOpenLook).
+//   - internal/workflow: Engine.suspend, the admission pass's retire_task and the re-admission its
+//     hold keeps (StopForChildren, queuedReadmission), step_stop (stopTask), the production check's
+//     look start, look retirement and close (lookStart, retireLook, closeCheck), the retro's end
+//     after the issue's close (stopIssueAfterRetro), the old tree's suspend of a left issue
+//     (StopLeftTree), a leaving issue's close (leave), a lingering tree's member suspend
+//     (beginLinger) and the tree's close at its linger's expiry (closeTreeRows), the boot's resume
+//     by rule and the cutover's repair of a released merger (booted, cutoverMergerRepair, over
+//     suspendedPhaseOwners and suspendedRuns), and the review cap's prompts (capAgents).
+//   - internal/store: the cancel of a release that did not finish (CancelIssueRelease: its resumes,
+//     stillReleasedClaims; its read of a release row that names no claim, unrecordedStops; and its
+//     retell of the wakes taken under the mark, retellWakesOf), the wake that brings one claim back
+//     (TakePodWake), the slot holders' read (HolderClaims), the finish of a replacement that took a
+//     pod a pause held (endTakenPodHold), and a project pause's stops (Pause, AskPauseStops and
+//     AskLivePauseStops, over liveClaimsOf and askPauseStopsTx).
+//   - internal/admit: admission's promotion of a re-admitted tree's mid-phase member
+//     (startMidPhaseMembers, over workflow.OpenStepWorkers and record.Store.IssueClaims).
 //
 // Each row's control narrows that walk's read of the claim to the role's own token (claim.NewToken
 // of the role, in place of the row's ClaimOf), which leaves the second claim untouched, so that row
@@ -58,6 +75,7 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 		{"leftPodStopRows names the second claim of a role in its suspend row", leftPodStopRowsReachesSecondClaim},
 		{"pause.StopRow names the second claim of a role in its pause_stop row", pauseStopRowReachesSecondClaim},
 		{"retireLook names the claim that works the check's step in its retire_look row", retireLookReachesSecondClaim},
+		{"retireUnstartedOfLeftIssue retires the second unstarted claim of a role of a left issue", retireUnstartedReachesSecondClaim},
 		{"removeWorkspace waits while the second claim of a role is not retired", removeWorkspaceWaitsForSecondClaim},
 		{"the idle release suspends the second claim of a role as released", releaseReachesSecondClaim},
 	} {
@@ -386,6 +404,59 @@ func removeWorkspaceWaitsForSecondClaim(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), string(second)) {
 		t.Fatalf("removeWorkspace waits on %v, want it to name the second claim %s", err, second)
+	}
+}
+
+// retireUnstartedReachesSecondClaim stores two claims of the implementer of an issue that has left
+// the workflow, done, before any start ran against either — the role's own and a numbered agent's,
+// each unstarted (supervise.Claim.Unstarted) — and runs a workflow start of another role of the
+// issue, as TestAStartOfALeftIssueLeavesARetrosUnstartedClaimAlone does. The start's fence retires
+// each claim no start has run against of an issue that no longer stands
+// (retireUnstartedOfLeftIssue), as a tree close retires it, so both claims are retired. A read of
+// the issue's unstarted claims narrowed to the role's own token retires the own claim alone: the
+// numbered agent's claim, stored after the leave read the claims it closes, is left queued, and
+// the tree's cleanup waits for it.
+func retireUnstartedReachesSecondClaim(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "done"}
+	putOutboxIssue(t, pool, records, issue)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	own := mustClaimToken(t, issue.Key, claim.RoleImplementer)
+	second := secondAgentToken(t, issue.Key, claim.RoleImplementer)
+	machines := make(map[claim.Token]*supervise.Machine, 2)
+	for _, token := range []claim.Token{own, second} {
+		machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+			Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+		if err != nil {
+			t.Fatalf("create the claim %s: %v", token, err)
+		}
+		if !machine.Claim().Unstarted() {
+			t.Fatalf("the fresh claim %s is not unstarted: %+v", token, machine.Claim())
+		}
+		machines[token] = machine
+	}
+	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, notices: &outboxPublisher{},
+		trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
+		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+		}}
+	row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleReviewer, Phase: phase.Reviewing,
+		Entry: 1, Task: "Review.", Generation: 1, Agent: earlierAgent}, time.Now())
+	row.ID = 90
+	if err := runner.execute(ctx, row); err != nil {
+		t.Fatalf("the reviewer start of the left issue %s = %v, want it finished without acting", issue.Key, err)
+	}
+	if got := machines[own].Claim(); got.State != supervise.StateRetired {
+		t.Fatalf("the role's own unstarted claim %s of the left issue %s is %s, want retired: the start's fence retires each claim no start has run against",
+			own, issue.Key, got.State)
+	}
+	if got := machines[second].Claim(); got.State != supervise.StateRetired {
+		t.Fatalf("the second unstarted claim %s of the left issue %s is %s, want retired: retireUnstartedOfLeftIssue must retire every unstarted claim of the role",
+			second, issue.Key, got.State)
 	}
 }
 
