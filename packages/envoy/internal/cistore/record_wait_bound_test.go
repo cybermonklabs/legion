@@ -20,20 +20,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Each read and request of the CI store and its writer that RecordWait bounds arms that bound, 4 s,
-// on the store's clock, and on no other: it is still pending a nanosecond before 4 s, and at 4 s
-// its call takes its timeout path. The subtests are the nine such waits: a held line's read of its
-// record (storedAt), the authorization's read of the bucket's stream (ClaimStillHeld), the
-// listings of the read and verify requests (Writer.ReadRequests, Writer.VerifyRequests), an
-// answer's read of the stream (Writer.MarkVerified), and the summary loop's writes of a read
-// request and a verify request, its delete of one and its read of whether the bucket still holds
-// one (askOwedReads, ask, dropRequest, requestHeld). Each runs on a writer's store, which has no
-// watcher of its own, on a clocktest.Fake, which arms a deadline at its moment plus the duration it
-// is given and moves only when the row moves it; the writer reaches NATS through a proxy
-// (testnats.Proxy), which holds the site's request in flight, so only the bound can end the call. A
-// bound on the real clock, or none, arms nothing on the fake; one of another span arms another
-// deadline; and either fails the subtest at its first reading of what is armed, with its call still
-// held.
+// The nine read and request sites besides update arm RecordWait on the store's clock. Each call
+// stays pending a nanosecond before four seconds and takes its timeout path at four seconds.
+// The proxy holds the site's request in flight. Bus-owned request limits use a separate fake
+// which never advances, and ReadRequests reports the test's deadline to its legacy watch, so
+// those subordinate limits cannot end the held call before its store-clock bound is inspected.
+// A missing bound or a real-clock bound arms nothing on the store fake; a different duration
+// arms a different deadline. Each fails the armed-duration assertion while the request is held.
 func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(t *testing.T) {
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	ciHead := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
@@ -89,7 +82,7 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 				return out, out > sent
 			})
 		}, func() error {
-			_, err := r.writer.ReadRequests(context.Background())
+			_, err := r.writer.ReadRequests(testnats.Context(t))
 			return err
 		})
 	})
@@ -169,10 +162,9 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 	})
 }
 
-// boundRig is one subtest's writer of the CI bucket (TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock):
-// its store runs on fake, which stands at start until the subtest moves it, and logs to logs, and
-// it reaches NATS only through proxy, on conn. listener is the store that made the bucket, on a
-// connection of its own, through which the subtest writes what its call reads.
+// boundRig's writer reaches NATS through proxy on conn. Its store runs on fake, which stands at
+// start until the subtest moves it, and logs to logs. listener made the bucket on a connection
+// of its own, through which the subtest writes what its held call reads.
 type boundRig struct {
 	t        *testing.T
 	fake     *clocktest.Fake
@@ -191,18 +183,31 @@ func newBoundRig(t *testing.T) *boundRig {
 	t.Cleanup(direct.Close)
 	listener := openStore(t, direct)
 	proxy := testnats.StartProxy(t, url)
-	conn := testnats.Connect(t, proxy.URL())
-	t.Cleanup(conn.Close)
+	start := time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC)
+	// The owning client's bucket-read limits and life checks stay on this separate, unmoved
+	// fake. Park subject refreshes too, so they cannot supply the listing's in-flight witness.
+	busClock := clocktest.New(start)
+	client, err := bus.Connect([]string{proxy.URL()}, bus.WithName(t.Name()), bus.WithClock(busClock),
+		bus.WithStreamSubjectsRefresh(time.Duration(1<<63-1)))
+	if err != nil {
+		t.Fatalf("connect the writer's bus client: %v", err)
+	}
+	t.Cleanup(client.Close)
+	conn := client.Connection()
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	start := time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC)
 	fake := clocktest.New(start)
 	logs := &logtest.Buffer{}
 	writer, err := OpenWriter(conn, js, logging.NewWithWriter("writer", logs), newVerifyWatch(t), WithWriterClock(fake))
 	if err != nil {
 		t.Fatalf("open the writer: %v", err)
+	}
+	// Connect finishes its initial subject read; flush the writer's setup before a subtest
+	// freezes the proxy or takes the outbound message count.
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the writer's startup: %v", err)
 	}
 	return &boundRig{t: t, fake: fake, start: start, proxy: proxy, conn: conn, writer: writer, logs: logs, listener: listener}
 }

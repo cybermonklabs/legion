@@ -2,14 +2,9 @@
 // for cmd/cipherd's tests and for internal/cipher/ciphertest/requestseed, the command Dispatch's
 // browser suite seeds its pending requests with.
 //
-// It is a package of its own, apart from internal/cipher/ciphertest, so that the command links no
-// testcontainers: that package's rig imports cipher/store/storetest, which imports
-// internal/testpg, which imports testcontainers-go, and testcontainers-go's package init reads
-// every process on the machine at each start of a binary that links it. The browser suite starts
-// requestseed several times per row, so a row paid that read each time. This package therefore
-// imports nothing that reaches the rig or testcontainers, and nothing added here may: ci.yaml's
-// ci-filters job fails a command that links testcontainers, naming its import chain
-// (.github/scripts/testcontainers_links.py).
+// It stays separate from internal/cipher/ciphertest so command consumers need not link the
+// broker's test rigs. Keep this command-support boundary lightweight: ci.yaml's ci-filters job
+// refuses commands that link testcontainers (.github/scripts/testcontainers_links.py).
 package podclient
 
 import (
@@ -47,11 +42,11 @@ type Pods struct {
 	// tokens for (one BROKER_K8S_OIDC_AUDIENCE lists), bound to the pod podUID, or to no pod when
 	// podUID is empty: IssuerTokens for an issuer in the test's own process.
 	Token func(account, podUID string) string
-	// Context is what each request is sent under. A test gives testwait.Context, which ends where
-	// its waits give up, so a request the broker never answers fails the test by name, naming its
-	// path, before the binary's deadline, where go test's alarm names no failed test. Nil sends
-	// each request under context.Background(), with no end, as a command does.
+	// Context bounds each request, including its response body. Nil uses context.Background()
+	// for program consumers; tests supply testwait.Context.
 	Context context.Context
+	// HTTP sends each request. Nil uses http.DefaultClient.
+	HTTP *http.Client
 }
 
 // IssuerTokens is a Pods' Token, minted by issuer with key for audience.
@@ -249,9 +244,9 @@ func (b Pods) signed(p Pod, method, path string, body any) (int, []byte) {
 	return b.send(method, path, map[string]string{"Proof": proofHeader}, body)
 }
 
-// send sends body as JSON to path with the auth headers, under b.Context, logs the exchange with
-// neither the headers nor the body, since each can carry a credential, and returns the status and
-// the response body.
+// send sends body as JSON to path with the auth headers under b.Context, and returns the status
+// and response body. Its log omits request headers and the request body, which can carry
+// credentials; it includes the response body.
 func (b Pods) send(method, path string, auth map[string]string, body any) (int, []byte) {
 	b.T.Helper()
 	var payload []byte
@@ -273,7 +268,11 @@ func (b Pods) send(method, path string, auth map[string]string, body any) (int, 
 	for name, value := range auth {
 		request.Header.Set(name, value)
 	}
-	response, err := http.DefaultClient.Do(request)
+	client := b.HTTP
+	if client == nil {
+		client = http.DefaultClient
+	}
+	response, err := client.Do(request)
 	if err != nil {
 		b.T.Fatalf("%s %s: %v", method, path, err)
 	}

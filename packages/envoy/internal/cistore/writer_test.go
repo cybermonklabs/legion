@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -23,13 +24,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// openListener opens the listener's own store, which creates the CI bucket and starts the cache
-// watcher a writer has not got, with options after the listener's own, and waits for its cache.
-// The listener's own clock is cistore.UntilGiveUp's, the real clock with its record wait ending
-// where t's waits give up, which a WithClock among options replaces.
+// openListener creates the CI bucket and its cache with the test's IO timeout clock, then applies
+// the caller's options. An explicit WithClock replaces the default for tests that move time.
 func openListener(t *testing.T, conn *natsgo.Conn, options ...cistore.Option) *cistore.Store {
 	t.Helper()
-	defaults := []cistore.Option{cistore.WithReplicas(1), cistore.WithTTL(time.Hour), cistore.WithClock(cistore.UntilGiveUp(t, clock.Real()))}
+	defaults := []cistore.Option{cistore.WithReplicas(1), cistore.WithTTL(time.Hour), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))}
 	store, err := cistore.Open(t.Context(), conn, logging.New("listener"), append(defaults, options...)...)
 	if err != nil {
 		t.Fatalf("open the listener's cistore: %v", err)
@@ -38,13 +37,6 @@ func openListener(t *testing.T, conn *natsgo.Conn, options ...cistore.Option) *c
 		t.Fatalf("the listener's cache is not ready: %v", err)
 	}
 	return store
-}
-
-// recordsUntilGiveUp is the clock of a writer whose row does not measure its record wait
-// (cistore.WithWriterClock): the real clock, with the record wait ending where t's waits give up
-// (cistore.UntilGiveUp), so a KV call a loaded machine holds past RecordWait fails no such row.
-func recordsUntilGiveUp(t *testing.T) cistore.WriterOption {
-	return cistore.WithWriterClock(cistore.UntilGiveUp(t, clock.Real()))
 }
 
 // writerJS is the legacy JetStream context a row hands a writer it opens on conn
@@ -211,7 +203,7 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 	}
 	defer client.Close()
 	store := openListener(t, client.Conn)
-	writer, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")), recordsUntilGiveUp(t))
+	writer, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")), cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the writer: %v", err)
 	}
@@ -322,7 +314,7 @@ func TestAWriterReportsWhetherTheObservationChangedTheRecord(t *testing.T) {
 	// The listener's store makes the bucket a writer only binds; no cache of this test's own is
 	// read, since the writer answers from what it wrote.
 	openListener(t, client.Conn)
-	writer, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")), recordsUntilGiveUp(t))
+	writer, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")), cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the writer: %v", err)
 	}
@@ -390,7 +382,7 @@ func TestConcurrentCallersOfOneHeadEachReportTheirOwnChange(t *testing.T) {
 	// The listener's store makes the bucket a writer only binds; the record itself is read out of
 	// that bucket below, since a writer keeps no cache to read it from.
 	openListener(t, client.Conn)
-	writer, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")), recordsUntilGiveUp(t))
+	writer, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")), cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the writer: %v", err)
 	}

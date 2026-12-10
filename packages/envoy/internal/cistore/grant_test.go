@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -51,9 +52,7 @@ func TestTheHeldLineUnderTheWebhookListenersGrantNamesWhatHoldsTheHead(t *testin
 		t.Fatalf("connect as the webhook listener's user: %v", err)
 	}
 	t.Cleanup(conn.Close)
-	// The store's record wait ends where t's waits give up (testStoreClock): the row records its
-	// running check only to set up the held line it tests.
-	s, err := Open(t.Context(), conn, logging.New("test"), WithReplicas(1), WithTTL(time.Hour), WithClock(UntilGiveUp(t, clock.Real())))
+	s, err := Open(t.Context(), conn, logging.New("test"), WithReplicas(1), WithTTL(time.Hour), WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the CI store under the webhook listener's grant: %v", err)
 	}

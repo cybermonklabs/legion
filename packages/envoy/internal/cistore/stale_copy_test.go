@@ -86,9 +86,9 @@ func passMinutes(z *summarizer, pub Publisher, logger *logging.Logger, fake *clo
 // yet. On a replicated bucket every Get is a direct get, which any copy near enough to current
 // answers. A mark that declines on such a copy's answer leaves the claim standing; a later pass
 // reclaims it, which bumps the generation, and publishes the same snapshot again at the next
-// generation. In production that was 37 heads published twice on 2026-11-22. Passes run a minute
-// apart on the store's fake (passMinutes), past the claim's 2*debounce, so a claim left standing is
-// reclaimed. Control: with the mark's read answered by a current copy, the head is published once;
+// generation. Passes run a minute apart on the store's fake (passMinutes), past the claim's
+// 2*debounce, so a claim left standing is reclaimed. Control: with the mark's read answered by a
+// current copy, the head is published once;
 // and the stale copy must answer exactly the mark's read, or the row tested nothing.
 func TestASettlementWhoseMarkReadsACopyBehindIsPublishedOnce(t *testing.T) {
 	for _, tc := range []struct {
@@ -101,10 +101,8 @@ func TestASettlementWhoseMarkReadsACopyBehindIsPublishedOnce(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
-			// The store stamps on a fake the passes move (stampsOn), and waits on the real clock:
-			// a write over the stale copy's revision would lose its compare-and-swap and back off.
-			// Its RecordWaits end where t's waits give up (stampsOn): the row records only to set
-			// up the settlement it tests.
+			// stampsOn keeps fake stamps and test-give-up IO timeouts, with real backoffs for a
+			// write over the stale copy's revision that loses its compare-and-swap.
 			fake := standingFake()
 			store := openStore(t, conn, WithClock(stampsOn(t, fake)))
 			const (
@@ -225,10 +223,8 @@ func TestASettlementAReArmReplacedAfterItsClaimIsNotPublishedWhileTheCopyIsBehin
 		t.Run(tc.name, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
-			// Both stores stamp on one fake the passes move (stampsOn), and wait on the real
-			// clock: the reclaim over the copy behind loses its compare-and-swap and backs off.
-			// Their RecordWaits end where t's waits give up (stampsOn): the row records only to set
-			// up the settlement and the re-arm it tests.
+			// Both stores use one fake for stamps and the test give-up for IO timeouts. Their
+			// backoffs stay real: a reclaim over the copy behind loses its compare-and-swap.
 			fake := standingFake()
 			store := openStore(t, conn, WithClock(stampsOn(t, fake)))
 			rearming := openStore(t, conn, WithClock(stampsOn(t, fake)))

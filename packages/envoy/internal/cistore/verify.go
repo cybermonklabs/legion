@@ -185,7 +185,7 @@ func (s *Store) requestVerify(ctx context.Context, head contracts.CIHead, genera
 
 // dropRequest deletes the verify request of the record under key where the bucket still holds it
 // at revision, the summary loop's own: a request written since is another listener's, or a later
-// one, and stays. The delete is bounded by RecordWait on the store's clock (Store.clock).
+// one, and stays.
 func (s *Store) dropRequest(key string, revision uint64) {
 	ctx, cancel := s.clock.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
@@ -202,8 +202,7 @@ func (s *Store) dropRequest(key string, revision uint64) {
 // the stream's leader answers (bus.KeyValue.GetFromLeader): the summary loop gives an episode up
 // on a request gone, and a copy of the bucket behind the request's write could answer it gone. A
 // request another listener wrote since is held too, and an answer to it reaches the older one; a
-// request Dispatch deleted, or one the bucket's MaxAge expired, is not. The read is bounded by
-// RecordWait on the store's clock (Store.clock).
+// request Dispatch deleted, or one the bucket's MaxAge expired, is not.
 func (s *Store) requestHeld(key string) (bool, error) {
 	read, cancel := s.clock.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
@@ -274,12 +273,11 @@ func streamIdentity(ctx context.Context, kv bus.KeyValue) (int64, error) {
 // it holds it at, the episode it asks for, and the identity of the stream it was read in: what an
 // answer to it carries (MarkVerified). It lists them from the process's one watch of them
 // (VerifyWatch), which the first listing makes and every later one reads, within ctx and
-// RecordWait on the writer's clock (WithWriterClock). A listing waits, within both, for any read of
-// the bucket whole under way to follow it: the watch's first read, or one a repair or a re-read
-// began. If the listing cannot read a copy that follows the stream within those bounds, it returns
-// an error, not a partial list.
-// The watch follows the bucket a moment behind its writes, so a request written as a listing
-// runs may be listed only by the next one.
+// RecordWait on the writer's clock. A listing waits, within both, for any read of the bucket whole
+// under way to follow it: the watch's first read, or one a repair or a re-read began. If the listing
+// cannot read a copy that follows the stream within those bounds, it returns an error, not a
+// partial list. The watch follows the bucket a moment behind its writes, so a request written as a
+// listing runs may be listed only by the next one.
 func (w *Writer) VerifyRequests(ctx context.Context) ([]contracts.CIVerifyRequest, error) {
 	ctx, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
@@ -298,8 +296,7 @@ var errStreamChanged = errors.New("cistore: the CI bucket was created again sinc
 // it is past revision, and this answer does not reach it.
 //
 // It refuses (errStreamChanged) when the bucket is held in another stream than stream: the bucket
-// was deleted and created again since the request was read, and revision is of the old numbering;
-// the read of the bucket's stream is bounded by ctx and RecordWait on the writer's clock.
+// was deleted and created again since the request was read, and revision is of the old numbering.
 // Within one stream the record's VerifiedRev only grows; an answer of another stream than the one
 // the record's VerifiedStream names replaces it whatever its revision, since the two do not
 // compare, and the listener takes only an answer of the stream it reads (ClaimStillHeld). A record
@@ -397,8 +394,7 @@ func claimHeldFor(r cachedRecord, wait verifyWait) bool {
 // ask writes the one verify request of the claim wait stands for, of head, and keeps the wait with
 // the revision the write got, the one an answer must reach. A write that fails keeps the wait
 // unwritten, and the next pass writes it; the claim holds the head meanwhile. A request that
-// landed is never written again under its claim (checkVerify). The write is bounded by RecordWait
-// on the store's clock (Store.clock).
+// landed is never written again under its claim (checkVerify).
 func (z *summarizer) ask(logger *logging.Logger, key string, head contracts.CIHead, now int64, wait verifyWait) {
 	ctx, cancel := z.store.clock.WithTimeout(context.Background(), RecordWait)
 	defer cancel()

@@ -236,18 +236,21 @@ func TestTheBrokerStartsWithNoVerifiedRow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := http.NewRequest(http.MethodPost, base+"/v1/nats-hold/restore", bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, base+"/v1/nats-hold/restore", bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
 	request.Header.Set("Authorization", "Bearer "+natsToken(operatorAccount))
 	request.Header.Set("Content-Type", "application/json")
-	response, err := http.DefaultClient.Do(request)
+	response, err := brokerHTTP.Do(request)
 	if err != nil {
 		t.Fatal(err)
 	}
-	answer, _ := io.ReadAll(response.Body)
-	response.Body.Close()
+	defer response.Body.Close()
+	answer, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("read POST /v1/nats-hold/restore: %v", err)
+	}
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("POST /v1/nats-hold/restore = %d %s, want 200", response.StatusCode, answer)
 	}

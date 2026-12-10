@@ -90,9 +90,6 @@ func TestOneServicesTwoAccountsEachGetItsSecret(t *testing.T) {
 	}
 }
 
-// testPods is the podclient.Pods of t on the broker at base, minting each pod's token with token:
-// each request goes under testwait.Context(t), so a request the broker never answers fails t by
-// name before the binary's deadline.
 func testPods(t *testing.T, base string, token func(account, podUID string) string) podclient.Pods {
-	return podclient.Pods{T: t, Base: base, Token: token, Context: testwait.Context(t)}
+	return podclient.Pods{T: t, Base: base, Token: token, Context: testwait.Context(t), HTTP: brokerHTTP}
 }

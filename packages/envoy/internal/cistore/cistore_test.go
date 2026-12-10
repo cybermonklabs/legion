@@ -32,9 +32,8 @@ func connectNATS(t testing.TB) (*natsgo.Conn, func()) {
 	return conn, conn.Close
 }
 
-// openStore opens the store on conn with the package's own options, a test clock among them
-// (testStoreClock), then the caller's, whose WithClock replaces that clock, and waits for its cache
-// to be ready.
+// openStore opens with the test's IO timeout clock, then the caller's options, and waits for its
+// cache. An explicit WithClock replaces that default for tests that measure the store's bounds.
 func openStore(t testing.TB, conn *natsgo.Conn, options ...Option) *Store {
 	t.Helper()
 	return openStoreWithTTL(t, conn, time.Hour, options...)
@@ -43,7 +42,7 @@ func openStore(t testing.TB, conn *natsgo.Conn, options ...Option) *Store {
 // openStoreWithTTL is openStore with the bucket's expiry ttl.
 func openStoreWithTTL(t testing.TB, conn *natsgo.Conn, ttl time.Duration, options ...Option) *Store {
 	t.Helper()
-	defaults := []Option{WithReplicas(1), WithTTL(ttl), WithClock(UntilGiveUp(t, clock.Real()))}
+	defaults := []Option{WithReplicas(1), WithTTL(ttl), WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))}
 	st, err := Open(t.Context(), conn, logging.New("test"), append(defaults, options...)...)
 	if err != nil {
 		t.Fatalf("open cistore: %v", err)
@@ -55,56 +54,19 @@ func openStoreWithTTL(t testing.TB, conn *natsgo.Conn, ttl time.Duration, option
 	return st
 }
 
-// testStoreClock is the clock openStore gives a store whose row hands it none, on the real clock,
-// the one stampsOn gives a row's stores and dispatchWriter its writer, each on its own Clock, the
-// one the grant row's store opens with, and the one UntilGiveUp gives a listener's store or a
-// writer of the package's external tests: its Clock, but for every wait a store or a writer arms
-// with WithTimeout, each a RecordWait, which ends only where t's waits give up
-// (testwait.BoundArm), and never under -timeout 0. Those are a Record's or RecordSuite's record
-// wait (update), the bound of each verify or read request's read or write (verify.go,
-// read_requests.go, ClaimStillHeld) and of a held line's read of its record (storedAt). Each
-// bounds a call against a bus that never answers in production; a row that records or reads to
-// set up what it tests does not measure it, and the time a KV call takes there is the loaded
-// machine's, which a 4 s wait would fail the row for. A record a broken hand-over leaves waiting
-// still fails its row, at that give-up (recordFor). The store's other waits stay on its Clock: a
-// write's budget and the backoff between its attempts (write, casState), and the summary loop's
-// grid. A row about the store's own waits hands the store its own WithClock, which replaces this
-// one (record_wait_bound_test.go).
-type testStoreClock struct {
-	clock.Clock
-	t testing.TB
-}
-
-// WithTimeout is ctx ended where t's waits give up, whatever d is.
-func (c testStoreClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
-	return testwait.BoundArm(c.t)(ctx, d)
-}
-
-// UntilGiveUp is the clock of a store or a writer (WithClock, WithWriterClock) that an external
-// test of the package opens without measuring its waits: c, but for its RecordWaits, which end
-// where t's waits give up (testStoreClock).
-func UntilGiveUp(t testing.TB, c clock.Clock) clock.Clock {
-	return testStoreClock{Clock: c, t: t}
-}
-
 // standingFake is a fake clock for a row's stores (WithClock) that stands until the row moves it:
 // the stores stamp every record and claim at its moment, runSummaryTick runs each pass there, and
 // the row takes each moment it writes or judges from it, so no verdict reads the wall clock. A
-// store's own waits run on it too (a write's budget and backoff, each RecordWait), and none
+// store's own waits run on it too (a write's budget and backoff, a caller's RecordWait), and none
 // of them ends while it stands: a row whose store loses a compare-and-swap takes stampsOn instead.
 func standingFake() *clocktest.Fake {
 	return clocktest.New(time.Date(2026, 9, 7, 4, 0, 0, 0, time.UTC))
 }
 
-// stampsOn is a store's clock whose moments read fake and whose waits run on the real clock, but
-// for its RecordWaits, which end where t's waits give up (testStoreClock): the moments the store
-// stamps (a record's LastEventAt, a claim's ClaimedAt, a refreshed claim's) and the moment
-// runSummaryTick runs a pass at are fake's, which the row moves, while the backoff after a lost
-// compare-and-swap is a pause of the call that makes it, which on fake, moved only between the
-// row's calls, would never end. It is for a row whose store loses a compare-and-swap, by design or
-// on a defect: a stale copy's read, another writer's write.
+// stampsOn keeps fake timestamps and real compare-and-swap backoffs, while IO timeouts use the
+// test's wall-clock give-up. Moving the stamp clock must not end a pending IO call.
 func stampsOn(t testing.TB, fake *clocktest.Fake) clock.Clock {
-	return UntilGiveUp(t, clocktest.WithNow(clock.Real(), fake.Now))
+	return clocktest.TimeoutsAtGiveUp(t, clocktest.WithNow(clock.Real(), fake.Now))
 }
 
 // recordFor returns f's error, or an error once the shared wait gives up on f's return: a record
