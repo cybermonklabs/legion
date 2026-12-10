@@ -1,7 +1,9 @@
 name: CI
 
 # The INFRA-8352 proof carrier: a scratch branch's ci.yaml that runs only the c-pins,
-# c-native-tools and c-no-fetch proofs, each on the commit its head input names, so the carrier
+# c-native-tools and c-no-fetch proofs, c-shellcheck's measured full-class run on
+# ubuntu-24.04-arm, and the retired check-shellcheck.test.sh assertions as disposable proof data
+# under each host's /bin/bash, each on the commit its head input names, so the carrier
 # commit C, the source head H and the graph input G stay separate identities in the evidence.
 # Every job copies the carrier's .github/proof scripts aside, checks out H, fetches the full
 # history of H and B by commit id alone, bootstraps Bazel for its host, and keeps its raw logs,

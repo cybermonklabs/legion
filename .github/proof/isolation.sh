@@ -5,11 +5,15 @@
 #   host  Before setup-bazel, as platform.sh's.
 #   run   After it:
 #         1. Fill: H's lint facts, the eight native checks and the four checkers' resolution
-#            online, through ci-fault-proxy.py as a logging proxy, with the kernel logging every
-#            other new connection of this uid. api.github.com in a proxy or downloader host, or
-#            one of its resolved addresses among the kernel's direct destinations, is a finding;
-#            an observation whose logging, counters, build events or DNS samples are incomplete
-#            proves nothing.
+#            online, through ci-fault-proxy.py as a logging proxy, run in a cgroup v2 group of
+#            the fill's own, whose every new non-loopback flow the kernel logs; the runner's
+#            background traffic and the proxy's are outside that group. First a proxy that ended
+#            before its observation must not count as observed. api.github.com in a proxy or
+#            downloader host, or one of its resolved addresses among the fill's direct
+#            destinations, is a finding, and so is any direct flow of the fill no sampled
+#            declared host's address accounts for. An observation whose proxy, logging,
+#            counters, calibration, outside control, build events, DNS samples or cgroup
+#            membership are incomplete proves nothing.
 #         2. Network denied (a fresh --batch Bazel and output root each, in a user and network
 #            namespace with only loopback, proven by failing curls first), one prepared item
 #            removed per control: the host's ShellCheck asset in the repository cache, Bun's
@@ -19,9 +23,10 @@
 #         3. Corrupt bytes of that ShellCheck asset, network denied, and a wrong hash of one
 #            registry file in MODULE.bazel.lock, online: each must be refused.
 #         4. The synthetic canary in the step's environment, with synthetic values of the cache
-#            transport's credential variables: exposed to one test with --test_env, the
-#            inspection must find both its value and its key in an executed receipt spawn's
-#            environment.
+#            transport's credential variables. First a synthetic value in a complete failed
+#            build's stream and in a cut stream must be counted. Then, exposed to one test with
+#            --test_env, the inspection must find both the canary's value and its key in an
+#            executed receipt spawn's environment.
 #         5. The complete prepared population network-denied, no disk or remote cache: it must
 #            pass with every checker build action and every test executed, the boundary's check,
 #            prove, patterns and golangci-lint parts among them. It is also the unexposed canary
@@ -50,33 +55,60 @@ PROOF_GID=$(id -g)
 export PROOF_UID PROOF_GID
 ASIDE=/tmp/legion-bazel/.proof-aside
 BUN_CACHE=/tmp/legion-bazel/bun-cache
-CREDENTIAL_KEY_PATTERN='^(ACTIONS_(RUNTIME_TOKEN|RUNTIME_URL|CACHE_URL|RESULTS_URL|ID_TOKEN_REQUEST_TOKEN|ID_TOKEN_REQUEST_URL)|GITHUB_TOKEN|GH_TOKEN|AWS_[A-Z0-9_]+|LEGION_CACHE_[A-Z0-9_]+|BAZEL_REMOTE_[A-Z0-9_]+|LEGION_PROOF_CANARY)$'
 SYNTHETIC_KEYS="AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN LEGION_CACHE_BUCKET LEGION_CACHE_REGION LEGION_CACHE_READER_ROLE"
 
 config_of() { if catalog_has lint "$1"; then echo lint; else echo lint-base; fi; }
 
 # The logging proxy: ci-fault-proxy.py in recover mode with no recovery window passes every
-# request on and logs each one ("pass CONNECT <host>:<port>"). It runs as nobody, so the kernel
-# log of this uid's own connections below holds only clients that bypass it.
-proxy_start() {
+# request on and logs each one ("pass CONNECT <host>:<port>"). It runs as nobody and is started
+# before the shell enters the fill's cgroup, so the kernel log of that cgroup below holds only
+# the fill's clients that bypass it.
+# proxy_launch <log>: the proxy, logging into <log>, a file of this uid that this shell opens and
+# hands it as its output; PROXY_PID is its sudo, and PROXY_PORT stays empty if it never listened.
+# The proxy writes its port file before the log line that names its pid, so both are awaited.
+proxy_launch() {
   local dir tries=0
   dir=$(mktemp -d /tmp/legion-proof-proxy.XXXXXX)
   chmod 0777 "$dir"
   cp .github/scripts/ci-fault-proxy.py "$dir/ci-fault-proxy.py"
   chmod 0644 "$dir/ci-fault-proxy.py"
-  PROXY_LOG=$(case_dir fill-proxy)/proxy.log
   set_command sudo -n -u nobody python3 "$dir/ci-fault-proxy.py" --mode recover --recover-after 0 --port 0 --port-file "$dir/port"
-  # The log is this uid's file, opened here and handed to the proxy as its output.
-  exec 3> "$PROXY_LOG"
+  exec 3> "$1"
   sudo -n -u nobody python3 "$dir/ci-fault-proxy.py" --mode recover --recover-after 0 --port 0 \
     --port-file "$dir/port" >&3 2>&3 < /dev/null &
   PROXY_PID=$!
   exec 3>&-
-  while [ ! -s "$dir/port" ] && [ "$tries" -lt 60 ]; do
+  while { [ ! -s "$dir/port" ] || ! grep -q -E '^ci-fault-proxy: mode=.* pid=[0-9]+$' "$1"; } && [ "$tries" -lt 60 ]; do
     sleep 0.5
     tries=$((tries + 1))
   done
   PROXY_PORT=$(cat "$dir/port" 2> /dev/null)
+}
+
+# proxy_control: before the fill's proxy, the same proxy launched, observed while it runs, ended,
+# and observed again: proxy_observe sees the running proxy and not the one that ended before it.
+# The runner uid's own unprivileged kill -0 of the running sudo is recorded beside them.
+proxy_control() {
+  local log running ended unprivileged=false ok=false
+  log=$(case_dir fill-proxy-control)/proxy.log
+  proxy_launch "$log"
+  if kill -0 "$PROXY_PID" 2> /dev/null; then unprivileged=true; fi
+  proxy_observe "$PROXY_PID" "$log"
+  running=$PROXY_OBSERVATION
+  sudo -n kill -TERM "$PROXY_PID" 2> /dev/null
+  wait "$PROXY_PID" 2> /dev/null
+  proxy_observe "$PROXY_PID" "$log"
+  ended=$PROXY_OBSERVATION
+  if [ -n "$PROXY_PORT" ] && printf '%s' "$running" | jq -e '.observed == true' > /dev/null &&
+    printf '%s' "$ended" | jq -e '.observed == false' > /dev/null; then ok=true; fi
+  emit_case fill-proxy-control null "the running proxy observed, and the proxy that ended before its observation not observed" - \
+    "$ok" "$ok" 0 "$log" "$(jq -cn --argjson running "$running" --argjson ended "$ended" --argjson unprivileged "$unprivileged" \
+      '{running: $running, ended: $ended, unprivileged_kill0_of_running_sudo: $unprivileged}')"
+}
+
+proxy_start() {
+  PROXY_LOG=$(case_dir fill-proxy)/proxy.log
+  proxy_launch "$PROXY_LOG"
   if [ -n "$PROXY_PORT" ]; then
     export HTTPS_PROXY=http://127.0.0.1:$PROXY_PORT HTTP_PROXY=http://127.0.0.1:$PROXY_PORT
     export https_proxy=$HTTPS_PROXY http_proxy=$HTTP_PROXY NO_PROXY=localhost,127.0.0.1,::1 no_proxy=localhost,127.0.0.1,::1
@@ -86,22 +118,35 @@ proxy_start() {
   fi
 }
 
+# proxy_stop: the proxy observed at the end of the fill (PROXY_OBSERVED), then stopped.
 proxy_stop() {
-  PROXY_OBSERVED=false
-  if kill -0 "$PROXY_PID" 2> /dev/null && [ -s "$PROXY_LOG" ]; then PROXY_OBSERVED=true; fi
+  proxy_observe "$PROXY_PID" "$PROXY_LOG"
   unset HTTPS_PROXY HTTP_PROXY https_proxy http_proxy NO_PROXY no_proxy
   sudo -n kill -TERM "$PROXY_PID" 2> /dev/null
   wait "$PROXY_PID" 2> /dev/null
 }
 
-# Unique prefix and exact packet/log counts expose missing/rate-limited kernel
-# records. A direct synthetic endpoint is a detection control, never the API.
+# The fill's identity boundary: a cgroup v2 group of its own, which this shell enters for the fill
+# alone. Every process the fill starts (each Bazel client and server, each action, each
+# calibration curl) inherits it; the runner's own processes, whose cgroup the step's shell keeps,
+# and the proxy, started before this shell enters, stay outside it. Each socket carries the
+# cgroup of the process that made it, so the kernel's cgroup match logs every new non-loopback
+# flow of the fill, of any protocol and uid, and nothing of the runner's background traffic or
+# the proxy's. A unique prefix and exact packet/log counts expose missing or rate-limited kernel
+# records; the calibration flows from inside and the outside control prove what the rule logs
+# and what it does not. A direct synthetic endpoint is a detection control, never the API.
+CGROUP_ROOT=/sys/fs/cgroup
+FILL_CGROUP=legion-proof-fill-$$
 KLOG_PREFIX="legion-pf-$$ "
-KLOG_RULE=(-p tcp -m owner --uid-owner "$PROOF_UID" -m conntrack --ctstate NEW ! -o lo -j LOG --log-prefix "$KLOG_PREFIX" --log-uid)
+KLOG_RULE=(-m cgroup --path "$FILL_CGROUP" -m conntrack --ctstate NEW ! -o lo -j LOG --log-prefix "$KLOG_PREFIX" --log-uid)
 KLOG=
 KLOG_ACTIVE=true
 KLOG_READ=false
 API_DNS_OK=true
+ORIGINAL_CGROUP=
+FILL_ENTERED=false
+FILL_SERVER_INSIDE=false
+FILL_LEFT=false
 
 api_addresses() {
   python3 -c 'import ipaddress,socket
@@ -112,28 +157,55 @@ for a in sorted(answers, key=lambda a:(a.version,int(a))):
     print(str(a.version) + "\t" + str(a))'
 }
 
+# own_cgroup <pid>: the cgroup v2 path of the process.
+own_cgroup() { sed -n 's/^0:://p' "/proc/$1/cgroup" 2> /dev/null; }
+
+# cgroup_move <path>: this shell, and so what it starts from now on, into the cgroup at <path>.
+cgroup_move() { sudo -n sh -c 'printf "%s\n" "$1" > "$2/cgroup.procs"' proof-cgroup "$$" "$CGROUP_ROOT$1"; }
+
+# klog_control before|after|outside: a direct flow the judgment knows. before and after run inside
+# the fill's cgroup, to 1.1.1.1 and 1.0.0.1 on 443; outside runs before this shell enters it, to
+# 1.1.1.1 on 80, and must not be logged. Even a TLS refusal can produce observable SYN packets;
+# curl success is not the logging verdict. Calibration plus counter equality is.
 klog_control() {
-  local phase=$1 address=1.1.1.1
-  if [ "$phase" = after ]; then address=1.0.0.1; fi
-  # Even a TLS refusal can produce observable SYN packets; curl success is not
-  # the logging verdict. Before/after calibration plus counter equality is.
-  curl --noproxy '*' --ipv4 -sS -o /dev/null --connect-timeout 5 --max-time 10 "https://$address/" \
-    > "$(case_dir fill-contacts)/kernel-control-$phase.log" 2>&1
+  local url=https://1.1.1.1/
+  case $1 in
+    after) url=https://1.0.0.1/ ;;
+    outside) url=http://1.1.1.1/ ;;
+  esac
+  curl --noproxy '*' --ipv4 -sS -o /dev/null --connect-timeout 5 --max-time 10 "$url" \
+    > "$(case_dir fill-contacts)/kernel-control-$1.log" 2>&1
 }
 
 klog_start() {
   local dir
   dir=$(case_dir fill-contacts)
   api_addresses > "$dir/api-addresses-before.tsv" 2> "$dir/api-dns-before.log" || API_DNS_OK=false
-  if sudo -n iptables -w -I OUTPUT 1 "${KLOG_RULE[@]}" > "$dir/iptables4-install.log" 2>&1; then KLOG="$KLOG 4"; fi
-  if sudo -n ip6tables -w -I OUTPUT 1 "${KLOG_RULE[@]}" > "$dir/iptables6-install.log" 2>&1; then KLOG="$KLOG 6"; fi
+  ORIGINAL_CGROUP=$(own_cgroup "$$")
+  printf '%s\n' "$ORIGINAL_CGROUP" > "$dir/cgroup-original.txt"
+  if sudo -n mkdir "$CGROUP_ROOT/$FILL_CGROUP" > "$dir/cgroup-create.log" 2>&1; then
+    if sudo -n iptables -w -I OUTPUT 1 "${KLOG_RULE[@]}" > "$dir/iptables4-install.log" 2>&1; then KLOG="$KLOG 4"; fi
+    if sudo -n ip6tables -w -I OUTPUT 1 "${KLOG_RULE[@]}" > "$dir/iptables6-install.log" 2>&1; then KLOG="$KLOG 6"; fi
+  fi
+  klog_control outside
+  if [ -n "$ORIGINAL_CGROUP" ] && cgroup_move "/$FILL_CGROUP" 2> "$dir/cgroup-enter.log" &&
+    [ "$(own_cgroup "$$")" = "/$FILL_CGROUP" ]; then FILL_ENTERED=true; fi
+  own_cgroup "$$" > "$dir/cgroup-fill.txt"
   klog_control before
 }
 
 klog_stop() {
-  local dir
+  local dir pid
   dir=$(case_dir fill-contacts)
   klog_control after
+  pid=$(cat "$(output_base "$FILL")/server/server.pid.txt" 2> /dev/null)
+  if [ -n "$pid" ] && [ "$(own_cgroup "$pid")" = "/$FILL_CGROUP" ]; then FILL_SERVER_INSIDE=true; fi
+  printf 'fill Bazel server pid %s, cgroup %s\n' "$pid" "$(own_cgroup "$pid")" > "$dir/cgroup-fill-server.txt"
+  while IFS= read -r pid; do
+    ps -o pid=,user=,comm= -p "$pid"
+  done < "$CGROUP_ROOT/$FILL_CGROUP/cgroup.procs" > "$dir/cgroup-fill-processes.txt" 2>&1
+  if [ -n "$ORIGINAL_CGROUP" ] && cgroup_move "$ORIGINAL_CGROUP" 2> "$dir/cgroup-leave.log" &&
+    [ "$(own_cgroup "$$")" = "$ORIGINAL_CGROUP" ]; then FILL_LEFT=true; fi
   api_addresses > "$dir/api-addresses-after.tsv" 2> "$dir/api-dns-after.log" || API_DNS_OK=false
   case $KLOG in
     *4*)
@@ -156,7 +228,8 @@ klog_stop() {
 }
 
 # contacts_case: every host the fill reached, through the proxy, Bazel's downloader (its build
-# events) or directly (the kernel log, by address); none may be api.github.com.
+# events) or directly (the kernel log of the fill's cgroup, by address); none may be
+# api.github.com, and no direct flow may be unattributed.
 contacts_case() {
   local dir found=false ok=false invocation host evidence_valid=true kernel='{"complete":false}' file
   dir=$(case_dir fill-contacts)
@@ -182,69 +255,30 @@ contacts_case() {
     awk '{ print $2 }' "$dir/proxy-hosts.txt"
     cut -f 1 "$dir/bep-fetches.tsv" | sed -n -E 's#^[a-z]+://([^/:]+).*#\1#p'
   } | sort -u > "$dir/hosts.txt"
-  sed -n -E 's/.* DST=([^ ]+) .* DPT=([0-9]+) .*/\1 \2/p' "$dir/kernel-connections.log" |
-    sort | uniq -c | sort -rn > "$dir/direct-destinations.txt"
+  sed -n -E 's/.* DST=([^ ]+) .* PROTO=([A-Za-z0-9]+)( SPT=[0-9]+ DPT=([0-9]+))?.*/\2 \1 \4/p' \
+    "$dir/kernel-connections.log" | sort | uniq -c | sort -rn > "$dir/direct-destinations.txt"
   while IFS= read -r host; do
     getent ahosts "$host" | awk -v h="$host" '{ print $1 "\t" h }'
   done < "$WORK/denied-hosts.txt" | sort -u > "$dir/denied-host-addresses.tsv"
-  if python3 - "$dir" "$KLOG_PREFIX" "$KLOG" > "$dir/kernel-judgment.json" <<'PY'
-import collections
-import ipaddress
-import json
-import pathlib
-import re
-import sys
-
-root, prefix, installed = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3].split()
-before = {ipaddress.ip_address(line.split()[1]) for line in (root / "api-addresses-before.tsv").read_text().splitlines()}
-after = {ipaddress.ip_address(line.split()[1]) for line in (root / "api-addresses-after.tsv").read_text().splitlines()}
-# The third sample: getent's answers for the denied hosts, taken after the fill.
-sampled = {ipaddress.ip_address(line.split("\t")[0]) for line in (root / "denied-host-addresses.tsv").read_text().splitlines()
-           if line.split("\t")[1:] == ["api.github.com"]}
-addresses = before | after | sampled
-records = []
-for line in (root / "kernel-connections.log").read_text().splitlines():
-    match = re.search(r"\bDST=(\S+).*?\bDPT=(\d+)", line)
-    if not match:
-        raise ValueError("unparseable kernel connection record")
-    records.append((ipaddress.ip_address(match[1]), int(match[2])))
-counts = collections.Counter(str(a.version) for a, _ in records)
-counters = {}
-for family in installed:
-    rows = [line.split()[0] for line in (root / ("iptables" + family + "-counters.txt")).read_text().splitlines() if prefix in line]
-    if len(rows) != 1:
-        raise ValueError("missing/ambiguous kernel rule counter")
-    counters[family] = int(rows[0])
-required = {"4"} | {str(a.version) for a in addresses}
-hits = sorted({str(a) for a, _ in records if a in addresses})
-calibration = {ip: sum(str(a) == ip and p == 443 for a, p in records) for ip in ("1.1.1.1", "1.0.0.1")}
-complete = bool(before and after) and required <= set(installed) and all(calibration.values())
-complete = complete and all(counts[f] == n for f, n in counters.items())
-print(json.dumps({"complete": complete, "api_destinations": hits, "rule_packet_counts": counters,
-                  "logged_packet_counts": dict(counts), "calibration_packets": calibration,
-                  "api_addresses": sorted(str(a) for a in addresses)}))
-PY
-  then kernel=$(cat "$dir/kernel-judgment.json"); else evidence_valid=false; fi
+  if kernel_judgment "$dir" "$KLOG_PREFIX" "$KLOG"; then kernel=$(cat "$dir/kernel-judgment.json"); else evidence_valid=false; fi
   if grep -q -x -F api.github.com "$dir/hosts.txt" ||
     printf '%s' "$kernel" | jq -e '.api_destinations | length > 0' > /dev/null; then found=true; fi
   if [ "$found" = false ] && [ "$evidence_valid" = true ] && [ "${PROXY_OBSERVED:-false}" = true ] &&
     [ "$KLOG_ACTIVE" = true ] && [ "$KLOG_READ" = true ] && [ "$API_DNS_OK" = true ] &&
-    printf '%s' "$kernel" | jq -e '.complete == true' > /dev/null; then ok=true; fi
-  set_command python3 "<compare normalized kernel destinations with before/after api.github.com addresses and packet counters>"
-  emit_case fill-no-github-api null "complete proxy/BEP/kernel observation, with no API host or resolved API destination" \
+    [ "$FILL_ENTERED" = true ] && [ "$FILL_SERVER_INSIDE" = true ] &&
+    printf '%s' "$kernel" | direct_traffic_ok; then ok=true; fi
+  set_command python3 "<classify the fill cgroup's kernel records against the api.github.com and declared-host address samples, the calibration, the outside control and the packet counters>"
+  emit_case fill-no-github-api null "complete proxy/BEP/kernel observation of the fill's own cgroup, with no API host, no resolved API destination and no unattributed direct flow" \
     'api\.github\.com' "$found" "$ok" 0 "$dir/kernel-judgment.json" \
     "$(printf '%s' "$kernel" | jq -c --argjson events "$evidence_valid" \
       --argjson dns "$API_DNS_OK" --argjson active "$KLOG_ACTIVE" --argjson readable "$KLOG_READ" \
-      '. + {build_events_complete: $events, dns_complete: $dns, rules_active: $active, kernel_readable: $readable}')"
-}
-
-producer_path() {
-  local execroot relative
-  set_startup "$1"
-  execroot=$(bazel "${STARTUP[@]}" info execution_root 2> /dev/null | tail -n 1)
-  relative=$(bazel "${STARTUP[@]}" cquery --config=ci "--repository_cache=$RC" "--repo_contents_cache=$RCC" \
-    --output=files //tools/bazelci/cmd/lint-inputs 2> /dev/null | tail -n 1)
-  if [ -n "$execroot" ] && [ -n "$relative" ] && [ -x "$execroot/$relative" ]; then printf '%s/%s\n' "$execroot" "$relative"; fi
+      --argjson observed "${PROXY_OBSERVED:-false}" --argjson proxy "${PROXY_OBSERVATION:-null}" \
+      --arg cgroup "$FILL_CGROUP" --arg original "$ORIGINAL_CGROUP" --argjson entered "$FILL_ENTERED" \
+      --argjson server "$FILL_SERVER_INSIDE" --argjson left "$FILL_LEFT" \
+      '. + {build_events_complete: $events, dns_complete: $dns, rules_active: $active, kernel_readable: $readable,
+            proxy_observed: $observed, proxy: $proxy,
+            fill_identity: {cgroup: ("/" + $cgroup), runner_cgroup: $original, shell_entered: $entered,
+              bazel_server_inside: $server, shell_left: $left}}')"
 }
 
 # denied_check <case> <needle> <facts> <label> [flag...]: one target, network denied, in a fresh
@@ -293,140 +327,6 @@ canary_stop() {
   rm -f "$SECRET_VALUES"
 }
 
-# count_files <list> <directory...>: how many files under the directories hold a synthetic
-# value; their paths, never the values, go to the list.
-count_files() {
-  local list=$1 found status
-  shift
-  found=$(grep -r -l -F -f "$SECRET_VALUES" "$@" 2> /dev/null)
-  status=$?
-  if [ -n "$found" ]; then printf '%s\n' "$found" >> "$list"; fi
-  if [ -n "$found" ]; then printf '%s\n' "$found" | wc -l | tr -d ' '; else echo 0; fi
-  [ "$status" -le 1 ]
-}
-
-# inspect_secrets <case> <present|absent> <root> <invocation-dir...>
-inspect_secrets() {
-  local name=$1 want=$2 root=$3 dir ob invocation n label matches evidence ok=false command_line=false complete=true
-  local exec_hits=0 canary_hits=0 checker_canary=0 receipt_canary=0 event_hits=0 command_line_hits=0
-  local log_files=0 output_files=0 repository_files=0 keys
-  local split=$WORK/bep-split.json
-  local command_line_events='["started", "unstructuredCommandLine", "structuredCommandLine", "optionsParsed"]'
-  shift 3
-  dir=$(case_dir "$name")
-  ob=$(output_base "$root")
-  : > "$dir/credential-keys.txt"
-  : > "$dir/files-holding-a-value.txt"
-  if [ "$#" -eq 0 ] || [ ! -s "$SECRET_VALUES" ] || [ -z "$LEGION_PROOF_CANARY" ]; then complete=false; fi
-  for invocation in "$@"; do
-    if [ -s "$invocation/exec.json" ] && jq -es '
-      length > 0 and all(.[]; type == "object" and (.environmentVariables | type) == "array")
-    ' "$invocation/exec.json" > /dev/null 2>&1; then
-      n=$(grep -c -F -f "$SECRET_VALUES" "$invocation/exec.json")
-      exec_hits=$((exec_hits + n))
-      n=$(jq -s --arg c "$LEGION_PROOF_CANARY" '
-        [.[] | select(any(.environmentVariables[]?; .name == "LEGION_PROOF_CANARY" and .value == $c))] | length
-      ' "$invocation/exec.json")
-      canary_hits=$((canary_hits + n))
-      n=$(jq -s --arg c "$LEGION_PROOF_CANARY" '
-        [.[] | select(.mnemonic != "TestRunner")
-         | select(any(.environmentVariables[]?; .name == "LEGION_PROOF_CANARY" and .value == $c))] | length
-      ' "$invocation/exec.json")
-      checker_canary=$((checker_canary + n))
-      n=$(jq -s --arg c "$LEGION_PROOF_CANARY" '
-        [.[] | select(.mnemonic == "TestRunner" and .cacheHit == false and .exitCode == 0 and (.status // "") == "")
-         | select(any(.listedOutputs[]?; endswith("/test.exited_prematurely")))
-         | select(any(.environmentVariables[]?; .name == "LEGION_PROOF_CANARY" and .value == $c))] | length
-      ' "$invocation/exec.json")
-      receipt_canary=$((receipt_canary + n))
-      jq -r '.environmentVariables[]?.name' "$invocation/exec.json" |
-        grep -E "$CREDENTIAL_KEY_PATTERN" >> "$dir/credential-keys.txt"
-    else
-      complete=false
-    fi
-    if [ -s "$invocation/bep.json" ] && jq -es '
-      any(.[]; .finished.overallSuccess? == true and .finished.exitCode.name? == "SUCCESS")
-      and any(.[]; .lastMessage? == true)' "$invocation/bep.json" > /dev/null 2>&1; then
-      jq -c --argjson c "$command_line_events" 'select((.id | keys[0]) as $k | $c | index($k) | not)' \
-        "$invocation/bep.json" > "$split" || complete=false
-      n=$(grep -c -F -f "$SECRET_VALUES" "$split")
-      event_hits=$((event_hits + n))
-      jq -c --argjson c "$command_line_events" 'select((.id | keys[0]) as $k | $c | index($k))' \
-        "$invocation/bep.json" > "$split" || complete=false
-      n=$(grep -c -F -f "$SECRET_VALUES" "$split")
-      command_line_hits=$((command_line_hits + n))
-      rm -f "$split"
-    else
-      complete=false
-    fi
-    if ! jq -es --arg n "$(basename "$invocation")" \
-      'any(.[]; .case == $n and .ok == true and .exit == 0 and .detail.terminal == true)' \
-      "$RESULTS_FILE" > /dev/null 2>&1; then complete=false; fi
-    if [ -d "$invocation/testlogs" ]; then
-      n=$(count_files "$dir/files-holding-a-value.txt" "$invocation/testlogs") || complete=false
-      log_files=$((log_files + n))
-    else
-      complete=false
-    fi
-  done
-  # Every one of the eight labels needs its own checker build actions, successful
-  # executed receipt and test.log. An empty/failed/cached-only population proves nothing.
-  if [ "$want" = absent ]; then
-    for label in "${EIGHT_TARGETS[@]}"; do
-      matches=0
-      for invocation in "$@"; do
-        if jq -e --arg l "$label" 'any(.[]; .label == $l)' "$invocation/expected-actions.json" > /dev/null 2>&1; then
-          matches=$((matches + 1))
-          evidence=$(native_label_evidence "$invocation" "$label")
-          printf '%s\n' "$evidence" > "$dir/native-$(safe_name "$label").json"
-          printf '%s' "$evidence" | jq -e '.ok == true' > /dev/null 2>&1 || complete=false
-        fi
-      done
-      if [ "$matches" -ne 1 ]; then complete=false; fi
-    done
-  fi
-  if [ -n "$ob" ] && [ -d "$ob/execroot/_main/bazel-out" ]; then
-    output_files=$(count_files "$dir/files-holding-a-value.txt" "$ob/execroot/_main/bazel-out") || complete=false
-  else
-    complete=false
-  fi
-  if [ -n "$ob" ] && [ -d "$ob/external" ]; then
-    repository_files=$(count_files "$dir/files-holding-a-value.txt" "$ob/external") || complete=false
-  else
-    complete=false
-  fi
-  sort -u -o "$dir/credential-keys.txt" "$dir/credential-keys.txt"
-  keys=$(jq -R . < "$dir/credential-keys.txt" | jq -cs .)
-  if [ "$want" = present ]; then
-    if [ "$complete" = true ] && [ "$receipt_canary" -gt 0 ] &&
-      grep -q -x -F LEGION_PROOF_CANARY "$dir/credential-keys.txt"; then ok=true; fi
-  elif [ "$complete" = true ] && [ "$exec_hits" -eq 0 ] && [ "$event_hits" -eq 0 ] &&
-    [ "$log_files" -eq 0 ] && [ "$output_files" -eq 0 ] && [ "$repository_files" -eq 0 ] && [ "$keys" = '[]' ]; then
-    ok=true
-  fi
-  jq -n --argjson exec "$exec_hits" --argjson canary "$canary_hits" --argjson events "$event_hits" \
-    --argjson checker "$checker_canary" --argjson receipt "$receipt_canary" --argjson complete "$complete" \
-    --argjson command_line "$command_line_hits" --argjson logs "$log_files" --argjson outputs "$output_files" \
-    --argjson repositories "$repository_files" --argjson keys "$keys" --arg base "$ob" '{
-      evidence_complete: $complete, execution_log_lines_with_a_value: $exec, spawn_environments_with_the_canary: $canary,
-      checker_spawn_environments_with_the_canary: $checker, receipt_spawn_environments_with_the_canary: $receipt,
-      build_event_lines_with_a_value: $events, command_line_event_lines_with_a_value: $command_line,
-      test_log_files_with_a_value: $logs, output_tree_files_with_a_value: $outputs,
-      repository_files_with_a_value: $repositories, credential_keys_in_action_environments: $keys,
-      output_base: $base}' > "$dir/inspection.json"
-  set_command jq "<spawn environment key/value pairs and complete native evidence; synthetic values only>"
-  if [ "$want" = present ]; then
-    emit_case "$name" null "the canary value AND key in a successful executed receipt spawn environment, not the client command line" \
-      - "$ok" "$ok" 0 "$dir/inspection.json" "$(jq -c . "$dir/inspection.json")"
-  else
-    emit_case "$name" null "complete executed eight-label evidence, no synthetic value and no credential key in any action environment" \
-      - "$ok" "$ok" 0 "$dir/inspection.json" "$(jq -c . "$dir/inspection.json")"
-  fi
-  if [ "$command_line_hits" -gt 0 ]; then command_line=true; fi
-  emit_case "$name:bep-command-line" null "recorded only: the client's own command line and environment events" - \
-    "$command_line" true 0 "$dir/inspection.json"
-}
-
 record_identity
 catalog_case
 run_case userns-allowed pass - 120 bash -c \
@@ -436,6 +336,7 @@ run_case userns-allowed pass - 120 bash -c \
 FILL=$WORK/roots/fill
 FACTS=$WORK/facts
 bazel_server on
+proxy_control
 proxy_start
 klog_start
 collect_case fill-collect "$FILL" "$FACTS"
@@ -568,7 +469,8 @@ restored=false
 if git diff --quiet -- MODULE.bazel.lock; then restored=true; fi
 emit_check invalid-lock-entry:restored "$restored" "MODULE.bazel.lock as H holds it" null git diff --exit-code -- MODULE.bazel.lock
 
-# 4. The canary exposure control.
+# 4. The scan of failed and cut streams, then the canary exposure control.
+secret_scan_control canary-scan-control
 canary_start
 EXPOSED=$WORK/roots/canary-exposed
 deny_network

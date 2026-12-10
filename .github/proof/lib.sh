@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# The helpers of the INFRA-8352 proof carrier, which platform.sh and isolation.sh source.
+# The helpers of the INFRA-8352 proof carrier, which platform.sh and isolation.sh source, with the
+# observers' judgments, which observer-fixtures.sh also runs over synthetic and retained fixtures.
 # Run as a script, it is the two stages of a network-denied command (netns-inner, netns-proof).
 #
 # Each case appends one JSON line to $RESULTS/results.jsonl: case, command, exit, expected, needle,
@@ -39,6 +40,43 @@ checker_version() {
 
 # The runner's and the cache transport's credential variables. Only their names are recorded.
 CREDENTIAL_KEYS="ACTIONS_RUNTIME_TOKEN ACTIONS_RUNTIME_URL ACTIONS_CACHE_URL ACTIONS_RESULTS_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL GITHUB_TOKEN GH_TOKEN AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN LEGION_CACHE_BUCKET LEGION_CACHE_REGION LEGION_CACHE_READER_ROLE"
+# The keys whose presence in an action's environment the secret inspection reports.
+CREDENTIAL_KEY_PATTERN='^(ACTIONS_(RUNTIME_TOKEN|RUNTIME_URL|CACHE_URL|RESULTS_URL|ID_TOKEN_REQUEST_TOKEN|ID_TOKEN_REQUEST_URL)|GITHUB_TOKEN|GH_TOKEN|AWS_[A-Z0-9_]+|LEGION_CACHE_[A-Z0-9_]+|BAZEL_REMOTE_[A-Z0-9_]+|LEGION_PROOF_CANARY)$'
+# The client's own command-line and environment events, which hold what the client was given.
+BEP_COMMAND_LINE_EVENTS='["started", "unstructuredCommandLine", "structuredCommandLine", "optionsParsed"]'
+
+# The prefix run_case puts before a measured case's command (measure_under), else empty.
+RUN_UNDER=()
+
+# measure_under <file>: RUN_UNDER for one measured case, into <file>: GNU time -v, or where the
+# host has no /usr/bin/time, python3 writing the same fields from the same wait4 resource usage.
+# Either way the wall clock and the summed user and system CPU are of the whole command and every
+# descendant it waited for, and the maximum resident set size is that of the largest single one
+# of those processes (Linux ru_maxrss of RUSAGE_CHILDREN), never a sum.
+MEASURE_PY='import resource, subprocess, sys, time
+start = time.monotonic()
+status = subprocess.call(sys.argv[2:])
+wall = time.monotonic() - start
+status = status if status >= 0 else 128 - status
+usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+with open(sys.argv[1], "w") as out:
+    out.write("\tMeasured by: python3 resource.getrusage(RUSAGE_CHILDREN)\n")
+    out.write("\tUser time (seconds): %.2f\n" % usage.ru_utime)
+    out.write("\tSystem time (seconds): %.2f\n" % usage.ru_stime)
+    out.write("\tElapsed (wall clock) time (h:mm:ss or m:ss): %d:%05.2f\n" % (wall // 60, wall % 60))
+    out.write("\tMaximum resident set size (kbytes): %d\n" % usage.ru_maxrss)
+    out.write("\tExit status: %d\n" % status)
+sys.exit(status)'
+measure_under() {
+  if [ -x /usr/bin/time ]; then
+    RUN_UNDER=(/usr/bin/time -v -o "$1")
+  else
+    RUN_UNDER=(python3 -c "$MEASURE_PY" "$1")
+  fi
+}
+
+# time_field <file> <name>: one field of a measure_under file.
+time_field() { sed -n "s/^[[:space:]]*$2: //p" "$1" 2> /dev/null | head -n 1; }
 
 proof_init() {
   PROOF_JOB=$1
@@ -258,12 +296,14 @@ judge() {
 # run_case <case> <expected> <needle|-> <limit-seconds> <command...>
 # After deny_network the command runs in a new user and network namespace that has only loopback
 # (netns-inner, netns-proof below); the denial proof of that same namespace is a case of its own,
-# written before the command's.
+# written before the command's. RUN_UNDER, empty except while measure_under holds it for one
+# measured case, is a prefix of the command.
 run_case() {
   local name=$1 expected=$2 needle=$3 limit=$4 dir log proof=
   shift 4
   dir=$(case_dir "$name")
   log=$dir/command.log
+  if [ "${#RUN_UNDER[@]}" -gt 0 ]; then set -- "${RUN_UNDER[@]}" "$@"; fi
   if [ "$DENIED" = 1 ]; then
     proof=$dir/denial.log
     rm -f "$proof"
@@ -564,31 +604,107 @@ bep_fetches() {
     > "$1/fetches.tsv" 2> /dev/null
 }
 
-# outage_fetch_case <case> <bep.json>: no successful downloader event of the outage invocation
-# reached a network address. In Bazel 8.9.0 (bazelbuild/bazel 8.9.0: downloader/DownloadManager.java,
-# downloader/HttpDownloader.java, cache/DownloadCacheHitEvent.java, buildeventstream/FetchEvent.java)
-# only HttpDownloader posts the BEP fetch event, once per URL it tries, file: URLs included;
-# a repository cache hit returns before it and posts DownloadCacheHitEvent, which is not a build
-# event. So success=true means bytes came from that URL: a local file: copy is accounted for, any
-# other success is an upstream fetch during the outage and fails. Registry files read through
-# downloadAndReadOneUrl post no fetch event; under the outage a missed one fails the build. A
-# missing or cut stream, or another Bazel version, is incomplete, never a pass.
-outage_fetch_case() {
-  local name=$1 file=$2 dir ok=false
-  dir=$(case_dir "$name")
-  if [ "$(tr -d '[:space:]' < .bazelversion)" = 8.9.0 ] && [ -s "$file" ] && jq -es '
-    any(.[]; .finished.overallSuccess? == true and .finished.exitCode.name? == "SUCCESS")
-    and any(.[]; .lastMessage? == true)' "$file" > /dev/null 2>&1; then
-    if jq -s '
-      [.[] | select(.id.fetch) | {url: .id.fetch.url, downloader: (.id.fetch.downloader // "UNKNOWN"),
-        success: (.fetch.success // false)}
-       | select(.success and ((.url | type) != "string" or (.url | test("^file:/([^/]|//)") | not)))]
-    ' "$file" > "$dir/unaccounted-successes.json" &&
-      jq -e 'length == 0' "$dir/unaccounted-successes.json" > /dev/null; then ok=true; fi
+# bep_stream_facts <bep.json>: whether the stream is there and parses, whether it is complete
+# (Bazel writes the lastMessage event last), whether the build succeeded (the overallSuccess and
+# SUCCESS pair every other reading requires) and its exit code name. A missing, empty, cut or
+# unparseable stream is never complete.
+bep_stream_facts() {
+  local facts present=false
+  if [ -s "$1" ] && facts=$(jq -cs '{present: true, parses: true,
+      stream_complete: any(.[]; .lastMessage? == true),
+      succeeded: any(.[]; .finished.overallSuccess? == true and .finished.exitCode.name? == "SUCCESS"),
+      exit_code: ([.[] | .finished.exitCode.name? // empty] | first)}' "$1" 2> /dev/null); then
+    printf '%s\n' "$facts"
+    return
   fi
-  emit_check "$name" "$ok" "complete pinned-Bazel fetch evidence with no successful non-file downloader event" \
-    '{"scope":"Bazel 8.9.0 FetchEvent; repository-cache hits emit no such event; file: copies are local"}' \
-    jq -s "judge successful fetch events" "$file"
+  if [ -s "$1" ]; then present=true; fi
+  jq -cn --argjson present "$present" \
+    '{present: $present, parses: false, stream_complete: false, succeeded: false, exit_code: null}'
+}
+
+# fetch_judgment <bep.json> <dir>: FETCH_OK and FETCH_DETAIL of one stream: no successful
+# downloader event reached a network address. In Bazel 8.9.0 (bazelbuild/bazel 8.9.0:
+# downloader/DownloadManager.java, downloader/HttpDownloader.java, cache/DownloadCacheHitEvent.java,
+# buildeventstream/FetchEvent.java) only HttpDownloader posts the BEP fetch event, once per URL it
+# tries, file: URLs included; a repository cache hit returns before it and posts
+# DownloadCacheHitEvent, which is not a build event. So success=true means bytes came from that
+# URL: a local file: copy is accounted for, any other success is an upstream fetch during the
+# outage. Registry files read through downloadAndReadOneUrl post no fetch event; under the outage
+# a missed one fails the build. Every complete stream of the pinned Bazel keeps its judgment in
+# <dir>/unaccounted-successes.json, a failed build's included, and <dir>/stream.json says what the
+# stream is; only a successful build with no unaccounted success passes. A missing or cut stream,
+# or another Bazel version, is never judged and never passes.
+fetch_judgment() {
+  local file=$1 dir=$2 version facts judged=false unaccounted=null events=null successes=null
+  FETCH_OK=false
+  version=$(tr -d '[:space:]' < .bazelversion 2> /dev/null)
+  facts=$(bep_stream_facts "$file")
+  printf '%s\n' "$facts" > "$dir/stream.json"
+  rm -f "$dir/unaccounted-successes.json"
+  if [ "$version" = 8.9.0 ] && printf '%s' "$facts" | jq -e '.stream_complete' > /dev/null && jq -s '
+    [.[] | select(.id.fetch) | {url: .id.fetch.url, downloader: (.id.fetch.downloader // "UNKNOWN"),
+      success: (.fetch.success // false)}
+     | select(.success and ((.url | type) != "string" or (.url | test("^file:/([^/]|//)") | not)))]
+  ' "$file" > "$dir/unaccounted-successes.json"; then
+    judged=true
+    unaccounted=$(jq length "$dir/unaccounted-successes.json")
+    events=$(jq -s '[.[] | select(.id.fetch)] | length' "$file")
+    successes=$(jq -s '[.[] | select(.id.fetch) | select(.fetch.success // false)] | length' "$file")
+    if [ "$unaccounted" = 0 ] && printf '%s' "$facts" | jq -e '.succeeded' > /dev/null; then FETCH_OK=true; fi
+  else
+    rm -f "$dir/unaccounted-successes.json"
+  fi
+  FETCH_DETAIL=$(jq -cn --arg v "$version" --argjson stream "$facts" --argjson judged "$judged" \
+    --argjson unaccounted "$unaccounted" --argjson events "$events" --argjson successes "$successes" '{
+      scope: "Bazel 8.9.0 FetchEvent; repository-cache hits emit no such event; file: copies are local",
+      bazel_version: $v, stream: $stream, judged: $judged, fetch_events: $events,
+      successful_fetch_events: $successes, unaccounted_successes: $unaccounted}')
+}
+
+# outage_fetch_case <case> <bep.json>: fetch_judgment of an outage invocation's stream.
+outage_fetch_case() {
+  local name=$1 file=$2
+  fetch_judgment "$file" "$(case_dir "$name")"
+  emit_check "$name" "$FETCH_OK" "complete pinned-Bazel fetch evidence of a successful build with no successful non-file downloader event" \
+    "$FETCH_DETAIL" jq -s "judge successful fetch events" "$file"
+}
+
+# fetch_judgment_controls <prefix>: before the real judgments, fetch_judgment of four synthetic
+# streams in the schema of the real Bazel 8.9.0 ones: a successful https fetch in a successful
+# build is refused; a successful file: copy in a successful build is accounted for and passes; a
+# complete failed build keeps its judgment, its https success counted, and is refused; and a
+# successful build's stream without lastMessage is never judged and never passes.
+fetch_judgment_controls() {
+  local prefix=$1 dir started https copy success failure last
+  dir=$(case_dir "$prefix-fetch-controls")
+  started='{"id":{"started":{"uuid":"legion-proof-fetch-control"}},"started":{"command":"test"}}'
+  https='{"id":{"fetch":{"url":"https://github.com/legion-proof/control/releases/download/v0/asset.tar.gz","downloader":"HTTP"}},"fetch":{"success":true}}'
+  copy='{"id":{"fetch":{"url":"file:///tmp/legion-bazel/legion-proof-control/asset.tar.gz","downloader":"HTTP"}},"fetch":{"success":true}}'
+  success='{"id":{"buildFinished":{}},"finished":{"overallSuccess":true,"exitCode":{"name":"SUCCESS"}}}'
+  failure='{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}}}'
+  last='{"id":{"buildMetrics":{}},"lastMessage":true}'
+  printf '%s\n' "$started" "$https" "$success" "$last" > "$dir/https-success.json"
+  printf '%s\n' "$started" "$copy" "$success" "$last" > "$dir/file-copy.json"
+  printf '%s\n' "$started" "$https" "$failure" "$last" > "$dir/failed-build.json"
+  printf '%s\n' "$started" "$success" > "$dir/no-last-message.json"
+  fetch_control "$prefix-fetch-control:https-success" "$dir/https-success.json" false true 1
+  fetch_control "$prefix-fetch-control:file-copy" "$dir/file-copy.json" true true 0
+  fetch_control "$prefix-fetch-control:failed-build" "$dir/failed-build.json" false true 1
+  fetch_control "$prefix-fetch-control:no-last-message" "$dir/no-last-message.json" false false null
+}
+
+# fetch_control <case> <stream> <passes> <judged> <unaccounted|null>: fetch_judgment's verdict on
+# a synthetic stream is the one named, and its judgment file is kept exactly when it judged.
+fetch_control() {
+  local name=$1 file=$2 dir kept=false ok=false
+  dir=$(case_dir "$name")
+  fetch_judgment "$file" "$dir"
+  if [ -s "$dir/unaccounted-successes.json" ]; then kept=true; fi
+  if [ "$FETCH_OK" = "$3" ] && [ "$kept" = "$4" ] && printf '%s' "$FETCH_DETAIL" |
+    jq -e --argjson judged "$4" --argjson unaccounted "$5" \
+      '.judged == $judged and .unaccounted_successes == $unaccounted' > /dev/null; then ok=true; fi
+  emit_check "$name" "$ok" "fetch_judgment of $(basename "$file"): passes $3, judged $4, unaccounted successes $5" \
+    "$FETCH_DETAIL" jq -s "judge successful fetch events" "$file"
 }
 
 outage_cache_state() {
@@ -657,12 +773,22 @@ target_cases() {
   done
 }
 
-# collect_case <case> <root> <out>: the facts of H against B, as ci-lint-inputs.sh collects them
-# for a local event.
+# collect_case <case> <root> <out> [<event>]: the facts of H against B, as ci-lint-inputs.sh
+# collects them for a local event, or for the event named (schedule: the full scope).
 collect_case() {
   bazel_case "$1" pass - 1800 "$2" "$DISK" run //tools/bazelci/cmd/lint-inputs -- collect \
-    --head "$HEAD_SHA" --base "$BASE_SHA" --event local \
+    --head "$HEAD_SHA" --base "$BASE_SHA" --event "${4:-local}" \
     --mode-helper "$WS/.github/scripts/dispatch-modules-mode.sh" --out "$3"
+}
+
+# producer_path <root>: the lint-inputs entry that root's Bazel built, with its runfiles beside it.
+producer_path() {
+  local execroot relative
+  set_startup "$1"
+  execroot=$(bazel "${STARTUP[@]}" info execution_root 2> /dev/null | tail -n 1)
+  relative=$(bazel "${STARTUP[@]}" cquery --config=ci "--repository_cache=$RC" "--repo_contents_cache=$RCC" \
+    --output=files //tools/bazelci/cmd/lint-inputs 2> /dev/null | tail -n 1)
+  if [ -n "$execroot" ] && [ -n "$relative" ] && [ -x "$execroot/$relative" ]; then printf '%s/%s\n' "$execroot" "$relative"; fi
 }
 
 # resolution_cases <prefix> <root> <disk-cache|""> [<compare-prefix>]: build the four checkers'
@@ -873,6 +999,332 @@ worktree_case() {
   printf '%s\n' "$changed" > "$RESULTS/worktree-status.txt"
   if [ -z "$changed" ]; then ok=true; fi
   emit_check worktree-unchanged "$ok" "no tracked file of H changed by any run" null git status --porcelain --untracked-files=no
+}
+
+# count_files <values> <list> <directory...>: how many files under the directories hold a value;
+# their paths, never the values, go to the list.
+count_files() {
+  local values=$1 list=$2 found status
+  shift 2
+  found=$(grep -r -l -F -f "$values" "$@" 2> /dev/null)
+  status=$?
+  if [ -n "$found" ]; then printf '%s\n' "$found" >> "$list"; fi
+  if [ -n "$found" ]; then printf '%s\n' "$found" | wc -l | tr -d ' '; else echo 0; fi
+  [ "$status" -le 1 ]
+}
+
+# bep_value_counts <bep.json> <values>: the stream's lines holding a value, every present line
+# counted whether the build failed or the stream was cut; of them, the lines of the client's own
+# command-line events, which are recorded apart. A line that does not parse is no command-line
+# event, so its value stays counted among the others.
+bep_value_counts() {
+  local all command_line split=$WORK/bep-split.json
+  all=$(grep -c -F -f "$2" "$1")
+  [ "$?" -le 1 ] || return 1
+  if ! jq -c -R --argjson c "$BEP_COMMAND_LINE_EVENTS" 'fromjson? | select(type == "object")
+    | select(((.id // {}) | keys | .[0]) as $k | any($c[]; . == $k))' "$1" > "$split"; then
+    rm -f "$split"
+    return 1
+  fi
+  command_line=$(grep -c -F -f "$2" "$split")
+  rm -f "$split"
+  jq -cn --argjson all "${all:-0}" --argjson command_line "${command_line:-0}" \
+    '{lines_with_a_value: $all, command_line_event_lines_with_a_value: $command_line,
+      event_lines_with_a_value: ($all - $command_line)}'
+}
+
+# scan_invocation <invocation-dir> <values> <canary> <keys-list> <files-list>: one invocation's
+# facts and counts, one JSON object. Every present execution log, build event stream and test log
+# is scanned, a failed build's or a cut one's included, so no value one of them holds is omitted;
+# credential key names go to <keys-list>, paths of test logs holding a value to <files-list>.
+# complete says whether a verdict may rest on the invocation: a valid execution log, a complete
+# stream of a successful build, a successful terminal result row of its own, its test logs, and
+# every scan finished.
+scan_invocation() {
+  local dir=$1 values=$2 canary=$3 keys=$4 files=$5 stream row scanned=true exec_valid=false logs=false
+  local exec_lines=0 canary_spawns=0 checker=0 receipt=0 log_files=0
+  local none='{"lines_with_a_value":0,"command_line_event_lines_with_a_value":0,"event_lines_with_a_value":0}' events
+  events=$none
+  if [ -s "$dir/exec.json" ]; then
+    exec_lines=$(grep -c -F -f "$values" "$dir/exec.json")
+    [ "$?" -le 1 ] || scanned=false
+    exec_lines=${exec_lines:-0}
+    if jq -es 'length > 0 and all(.[]; type == "object" and (.environmentVariables | type) == "array")' \
+      "$dir/exec.json" > /dev/null 2>&1; then
+      exec_valid=true
+      canary_spawns=$(jq -s --arg c "$canary" '
+        [.[] | select(any(.environmentVariables[]?; .name == "LEGION_PROOF_CANARY" and .value == $c))] | length
+      ' "$dir/exec.json")
+      checker=$(jq -s --arg c "$canary" '
+        [.[] | select(.mnemonic != "TestRunner")
+         | select(any(.environmentVariables[]?; .name == "LEGION_PROOF_CANARY" and .value == $c))] | length
+      ' "$dir/exec.json")
+      receipt=$(jq -s --arg c "$canary" '
+        [.[] | select(.mnemonic == "TestRunner" and .cacheHit == false and .exitCode == 0 and (.status // "") == "")
+         | select(any(.listedOutputs[]?; endswith("/test.exited_prematurely")))
+         | select(any(.environmentVariables[]?; .name == "LEGION_PROOF_CANARY" and .value == $c))] | length
+      ' "$dir/exec.json")
+      jq -r '.environmentVariables[]?.name' "$dir/exec.json" | grep -E "$CREDENTIAL_KEY_PATTERN" >> "$keys"
+    fi
+  fi
+  stream=$(bep_stream_facts "$dir/bep.json")
+  if [ -s "$dir/bep.json" ] && ! events=$(bep_value_counts "$dir/bep.json" "$values"); then
+    events=$none
+    scanned=false
+  fi
+  row=$(jq -cs --arg n "$(basename "$dir")" '[.[] | select(.case == $n)]
+    | {rows: length, exits: map(.exit),
+       successful_terminal: any(.[]; .ok == true and .exit == 0 and .detail.terminal == true)}' "$RESULTS_FILE" 2> /dev/null)
+  [ -n "$row" ] || row='{"rows":0,"exits":[],"successful_terminal":false}'
+  if [ -d "$dir/testlogs" ]; then
+    logs=true
+    log_files=$(count_files "$values" "$files" "$dir/testlogs") || scanned=false
+  fi
+  jq -cn --arg n "$(basename "$dir")" --argjson exec_valid "$exec_valid" --argjson stream "$stream" \
+    --argjson row "$row" --argjson logs "$logs" --argjson scanned "$scanned" --argjson exec_lines "$exec_lines" \
+    --argjson canary_spawns "$canary_spawns" --argjson checker "$checker" --argjson receipt "$receipt" \
+    --argjson events "$events" --argjson log_files "$log_files" '{
+      invocation: $n, execution_log_valid: $exec_valid, stream: $stream, result_row: $row,
+      test_logs_present: $logs, scan_complete: $scanned, execution_log_lines_with_a_value: $exec_lines,
+      spawn_environments_with_the_canary: $canary_spawns, checker_spawn_environments_with_the_canary: $checker,
+      receipt_spawn_environments_with_the_canary: $receipt,
+      event_lines_with_a_value: $events.event_lines_with_a_value,
+      command_line_event_lines_with_a_value: $events.command_line_event_lines_with_a_value,
+      test_log_files_with_a_value: $log_files,
+      complete: ($exec_valid and $stream.stream_complete and $stream.succeeded and $row.successful_terminal
+        and $logs and $scanned)}'
+}
+
+# secret_scan_control <case>: before the real inspections, scan_invocation of two synthetic
+# invocations that hold a fresh synthetic control value, never a canary or a credential: a
+# complete stream of a failed build with the value in one progress event and in one command-line
+# event, and a cut stream with it in a progress event and in its cut last line. Each value is
+# counted, the command-line line apart, and neither invocation is complete evidence.
+secret_scan_control() {
+  local name=$1 dir value failed cut ok=false
+  dir=$(case_dir "$name")
+  value=legion-proof-control-$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
+  printf '%s\n' "$value" > "$dir/control-values"
+  mkdir -p "$dir/failed" "$dir/cut"
+  {
+    printf '%s\n' '{"id":{"started":{"uuid":"legion-proof-scan-control"}},"started":{"command":"test"}}'
+    printf '{"id":{"unstructuredCommandLine":{}},"unstructuredCommandLine":{"args":["bazel","test","--client_env=LEGION_PROOF_CONTROL=%s"]}}\n' "$value"
+    printf '{"id":{"progress":{"opaqueCount":1}},"progress":{"stderr":"control value %s\\n"}}\n' "$value"
+    printf '%s\n' '{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}}}'
+    printf '%s\n' '{"id":{"buildMetrics":{}},"lastMessage":true}'
+  } > "$dir/failed/bep.json"
+  {
+    printf '%s\n' '{"id":{"started":{"uuid":"legion-proof-scan-control"}},"started":{"command":"test"}}'
+    printf '{"id":{"progress":{"opaqueCount":1}},"progress":{"stderr":"control value %s\\n"}}\n' "$value"
+    printf '{"id":{"progress":{"opaqueCount":2}},"progress":{"stderr":"cut %s' "$value"
+  } > "$dir/cut/bep.json"
+  : > "$dir/keys.txt"
+  : > "$dir/files.txt"
+  failed=$(scan_invocation "$dir/failed" "$dir/control-values" "" "$dir/keys.txt" "$dir/files.txt")
+  cut=$(scan_invocation "$dir/cut" "$dir/control-values" "" "$dir/keys.txt" "$dir/files.txt")
+  if jq -en --argjson f "${failed:-null}" --argjson c "${cut:-null}" '
+    $f.stream.stream_complete and ($f.stream.succeeded | not) and $f.stream.exit_code == "BUILD_FAILURE"
+    and $f.event_lines_with_a_value == 1 and $f.command_line_event_lines_with_a_value == 1
+    and $f.scan_complete and ($f.complete | not)
+    and ($c.stream.stream_complete | not) and $c.event_lines_with_a_value == 2
+    and $c.command_line_event_lines_with_a_value == 0 and $c.scan_complete and ($c.complete | not)
+  ' > /dev/null 2>&1; then ok=true; fi
+  emit_check "$name" "$ok" "a synthetic value in a complete failed build's stream and in a cut stream is counted, and neither is complete evidence" \
+    "$(jq -cn --argjson failed "${failed:-null}" --argjson cut "${cut:-null}" '{failed: $failed, cut: $cut}')" \
+    scan_invocation "$dir/failed" "$dir/cut"
+}
+
+# inspect_secrets <case> <present|absent> <root> <invocation-dir...>: scan_invocation of each
+# invocation, and of <root>'s output tree and repositories, for the synthetic values of
+# $SECRET_VALUES; the per-invocation facts go to <case>/invocations.json and inspection.json.
+inspect_secrets() {
+  local name=$1 want=$2 root=$3 dir ob invocation facts label evidence labels ok=false command_line=false
+  local complete=true output_files=0 repository_files=0 keys invocations='[]' targets
+  shift 3
+  dir=$(case_dir "$name")
+  ob=$(output_base "$root")
+  : > "$dir/credential-keys.txt"
+  : > "$dir/files-holding-a-value.txt"
+  if [ "$#" -eq 0 ] || [ ! -s "$SECRET_VALUES" ] || [ -z "$LEGION_PROOF_CANARY" ]; then complete=false; fi
+  for invocation in "$@"; do
+    facts=$(scan_invocation "$invocation" "$SECRET_VALUES" "$LEGION_PROOF_CANARY" "$dir/credential-keys.txt" \
+      "$dir/files-holding-a-value.txt")
+    [ -n "$facts" ] || facts=$(jq -cn --arg n "$(basename "$invocation")" '{invocation: $n, complete: false}')
+    # Every one of the eight labels needs its own checker build actions, successful
+    # executed receipt and test.log. An empty/failed/cached-only population proves nothing.
+    if [ "$want" = absent ]; then
+      labels='{}'
+      for label in "${EIGHT_TARGETS[@]}"; do
+        if jq -e --arg l "$label" 'any(.[]; .label == $l)' "$invocation/expected-actions.json" > /dev/null 2>&1; then
+          evidence=$(native_label_evidence "$invocation" "$label")
+          printf '%s\n' "$evidence" > "$dir/native-$(safe_name "$label").json"
+          labels=$(printf '%s' "$labels" | jq -c --arg l "$label" --argjson e "${evidence:-null}" \
+            '. + {($l): ($e.ok? == true)}' 2> /dev/null || printf '%s' "$labels" | jq -c --arg l "$label" '. + {($l): false}')
+        fi
+      done
+      facts=$(printf '%s' "$facts" | jq -c --argjson labels "$labels" '. + {labels: $labels}')
+    fi
+    printf '%s' "$facts" | jq -e '.complete == true' > /dev/null || complete=false
+    invocations=$(printf '%s' "$invocations" | jq -c --argjson f "$facts" '. + [$f]')
+  done
+  printf '%s\n' "$invocations" | jq . > "$dir/invocations.json"
+  if [ "$want" = absent ]; then
+    targets=$(printf '%s\n' "${EIGHT_TARGETS[@]}" | jq -R . | jq -cs .)
+    jq -e --argjson targets "$targets" '
+      [$targets[] as $l | [.[] | .labels[$l]? | select(. != null)] | (length == 1 and all(.[]; .))] | all
+    ' "$dir/invocations.json" > /dev/null || complete=false
+  fi
+  if [ -n "$ob" ] && [ -d "$ob/execroot/_main/bazel-out" ]; then
+    output_files=$(count_files "$SECRET_VALUES" "$dir/files-holding-a-value.txt" "$ob/execroot/_main/bazel-out") || complete=false
+  else
+    complete=false
+  fi
+  if [ -n "$ob" ] && [ -d "$ob/external" ]; then
+    repository_files=$(count_files "$SECRET_VALUES" "$dir/files-holding-a-value.txt" "$ob/external") || complete=false
+  else
+    complete=false
+  fi
+  sort -u -o "$dir/credential-keys.txt" "$dir/credential-keys.txt"
+  keys=$(jq -R . < "$dir/credential-keys.txt" | jq -cs .)
+  jq -n --slurpfile inv "$dir/invocations.json" --argjson complete "$complete" --argjson outputs "$output_files" \
+    --argjson repositories "$repository_files" --argjson keys "$keys" --arg base "$ob" '
+    def total(f): [$inv[0][] | f // 0] | add // 0;
+    {evidence_complete: $complete, execution_log_lines_with_a_value: total(.execution_log_lines_with_a_value),
+     spawn_environments_with_the_canary: total(.spawn_environments_with_the_canary),
+     checker_spawn_environments_with_the_canary: total(.checker_spawn_environments_with_the_canary),
+     receipt_spawn_environments_with_the_canary: total(.receipt_spawn_environments_with_the_canary),
+     build_event_lines_with_a_value: total(.event_lines_with_a_value),
+     command_line_event_lines_with_a_value: total(.command_line_event_lines_with_a_value),
+     test_log_files_with_a_value: total(.test_log_files_with_a_value), output_tree_files_with_a_value: $outputs,
+     repository_files_with_a_value: $repositories, credential_keys_in_action_environments: $keys,
+     output_base: $base, invocations: $inv[0]}' > "$dir/inspection.json"
+  if [ "$want" = present ]; then
+    if [ "$complete" = true ] && jq -e '.receipt_spawn_environments_with_the_canary > 0' "$dir/inspection.json" > /dev/null &&
+      grep -q -x -F LEGION_PROOF_CANARY "$dir/credential-keys.txt"; then ok=true; fi
+  elif [ "$complete" = true ] && jq -e '
+    .execution_log_lines_with_a_value == 0 and .build_event_lines_with_a_value == 0
+    and .test_log_files_with_a_value == 0 and .output_tree_files_with_a_value == 0
+    and .repository_files_with_a_value == 0 and .credential_keys_in_action_environments == []
+  ' "$dir/inspection.json" > /dev/null; then
+    ok=true
+  fi
+  set_command jq "<spawn environment key/value pairs and complete native evidence; synthetic values only>"
+  if [ "$want" = present ]; then
+    emit_case "$name" null "the canary value AND key in a successful executed receipt spawn environment, not the client command line" \
+      - "$ok" "$ok" 0 "$dir/inspection.json" "$(jq -c . "$dir/inspection.json")"
+  else
+    emit_case "$name" null "complete executed eight-label evidence, no synthetic value and no credential key in any action environment" \
+      - "$ok" "$ok" 0 "$dir/inspection.json" "$(jq -c . "$dir/inspection.json")"
+  fi
+  if jq -e '.command_line_event_lines_with_a_value > 0' "$dir/inspection.json" > /dev/null; then command_line=true; fi
+  emit_case "$name:bep-command-line" null "recorded only: the client's own command line and environment events" - \
+    "$command_line" true 0 "$dir/inspection.json"
+}
+
+# proxy_observe <sudo-pid> <log>: PROXY_OBSERVED and PROXY_OBSERVATION. The logging proxy runs as
+# nobody under a root sudo, and the runner uid's kill -0 answers EPERM for a live root process
+# as it does for none, so liveness is sudo's kill -0, of both the sudo (<sudo-pid>) and the
+# proxy's own pid, which its first log line names. Observed means both live and a nonempty log;
+# a proxy that ended before the observation is not observed.
+proxy_observe() {
+  local pid=$1 log=$2 own sudo_alive=false own_alive=false bytes=0
+  PROXY_OBSERVED=false
+  own=$(sed -n 's/^ci-fault-proxy: mode=.* pid=\([0-9][0-9]*\)$/\1/p' "$log" 2> /dev/null | head -n 1)
+  if [ -f "$log" ]; then bytes=$(wc -c < "$log" | tr -d ' '); fi
+  if [ -n "$pid" ] && sudo -n kill -0 "$pid" 2> /dev/null; then sudo_alive=true; fi
+  if [ -n "$own" ] && sudo -n kill -0 "$own" 2> /dev/null; then own_alive=true; fi
+  if [ "$sudo_alive" = true ] && [ "$own_alive" = true ] && [ "$bytes" -gt 0 ]; then PROXY_OBSERVED=true; fi
+  # PROXY_OBSERVATION is this function's output, which isolation.sh and observer-fixtures.sh read.
+  # shellcheck disable=SC2034
+  PROXY_OBSERVATION=$(jq -cn --arg pid "$pid" --arg own "$own" --argjson sudo "$sudo_alive" --argjson alive "$own_alive" \
+    --argjson bytes "$bytes" --argjson observed "$PROXY_OBSERVED" \
+    '{sudo_pid: $pid, proxy_pid: $own, sudo_alive: $sudo, proxy_alive: $alive, log_bytes: $bytes, observed: $observed}')
+}
+
+# kernel_judgment <dir> <log-prefix> <families>: <dir>/kernel-judgment.json from the files
+# isolation.sh's klog_start, klog_stop and contacts_case keep there. Each record is one new
+# non-loopback flow of the fill's own cgroup, of any protocol. The calibration flows (TCP 443 to
+# 1.1.1.1 before the fill and to 1.0.0.1 after it, from inside the cgroup) must be logged, and the
+# outside control (TCP 80 to 1.1.1.1, from outside it) must not be. Every other record is direct
+# traffic: at an address of api.github.com's samples it is an API destination; at a sampled
+# address of another declared host it is attributed to that host; at any other address it is
+# unattributed. No address range is guessed and no record is attributed by its time. Complete
+# means both API samples, a rule for IPv4 and for each family of an API address, the calibration,
+# no outside record, and each rule's packet counter equal to its family's logged records.
+kernel_judgment() {
+  python3 - "$1" "$2" "$3" > "$1/kernel-judgment.json" << 'PY'
+import collections
+import ipaddress
+import json
+import pathlib
+import re
+import sys
+
+root, prefix, installed = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3].split()
+
+
+def sampled(name):
+    return {ipaddress.ip_address(line.split()[1]) for line in (root / name).read_text().splitlines()}
+
+
+before, after = sampled("api-addresses-before.tsv"), sampled("api-addresses-after.tsv")
+# The third sample: getent's answers for the declared hosts, taken after the fill.
+declared = collections.defaultdict(set)
+for line in (root / "denied-host-addresses.tsv").read_text().splitlines():
+    address, host = line.split("\t")
+    declared[ipaddress.ip_address(address)].add(host)
+api = before | after | {a for a, hosts in declared.items() if "api.github.com" in hosts}
+records = []
+for line in (root / "kernel-connections.log").read_text().splitlines():
+    destination = re.search(r"\bDST=(\S+)", line)
+    protocol = re.search(r"\bPROTO=(\S+)", line)
+    if not destination or not protocol:
+        raise ValueError("unparseable kernel connection record")
+    port = re.search(r"\bDPT=(\d+)", line)
+    uid = re.search(r"\bUID=(\d+)", line)
+    records.append({"protocol": protocol[1], "destination": ipaddress.ip_address(destination[1]),
+                    "port": int(port[1]) if port else None, "uid": int(uid[1]) if uid else None})
+
+
+def flow(r):
+    return (r["protocol"], str(r["destination"]), r["port"])
+
+
+def shown(r, **extra):
+    return dict({"protocol": r["protocol"], "destination": str(r["destination"]), "port": r["port"],
+                 "uid": r["uid"]}, **extra)
+
+
+calibration = {ip: sum(flow(r) == ("TCP", ip, 443) for r in records) for ip in ("1.1.1.1", "1.0.0.1")}
+outside = sum(flow(r) == ("TCP", "1.1.1.1", 80) for r in records)
+controls = {("TCP", "1.1.1.1", 443), ("TCP", "1.0.0.1", 443), ("TCP", "1.1.1.1", 80)}
+direct = [r for r in records if flow(r) not in controls]
+counts = collections.Counter(str(r["destination"].version) for r in records)
+counters = {}
+for family in installed:
+    rows = [line.split()[0] for line in (root / ("iptables" + family + "-counters.txt")).read_text().splitlines()
+            if prefix in line]
+    if len(rows) != 1:
+        raise ValueError("missing/ambiguous kernel rule counter")
+    counters[family] = int(rows[0])
+required = {"4"} | {str(a.version) for a in api}
+complete = (bool(before and after) and required <= set(installed) and all(calibration.values()) and outside == 0
+            and all(counts[f] == n for f, n in counters.items()))
+print(json.dumps({
+    "complete": complete,
+    "api_destinations": sorted({str(r["destination"]) for r in records if r["destination"] in api}),
+    "attributed_direct": [shown(r, hosts=sorted(declared[r["destination"]])) for r in direct
+                          if r["destination"] not in api and r["destination"] in declared],
+    "unattributed_direct": [shown(r) for r in direct if r["destination"] not in api and r["destination"] not in declared],
+    "rule_packet_counts": counters, "logged_packet_counts": dict(counts), "calibration_packets": calibration,
+    "outside_control_packets": outside, "api_addresses": sorted(str(a) for a in api)}))
+PY
+}
+
+# direct_traffic_ok: the kernel judgment on stdin is complete, with no API destination and no
+# unattributed direct flow.
+direct_traffic_ok() {
+  jq -e '.complete == true and (.api_destinations | length) == 0 and (.unattributed_direct | length) == 0' > /dev/null
 }
 
 proof_finish() {

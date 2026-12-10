@@ -7,10 +7,15 @@
 #         on macOS of a Linux-only ci_tool, and of an unusable extraction destination before its
 #         usable-destination control; then H's lint facts against B, the eight native checks with
 #         their catalog configurations, the four checkers' resolution, version and bytes, and
-#         Bun, Node, the Biome pin, patch and patched launcher, and the Go SDK; then, with every
-#         declared upstream host denied in /etc/hosts, the same checks, resolution and language
-#         readings in a fresh output root with no disk or remote action cache, each checker build
-#         action executed, and every successful downloader event judged.
+#         Bun, Node, the Biome pin, patch and patched launcher, and the Go SDK; the retired
+#         check-shellcheck.test.sh assertions, disposable proof data, under the host's /bin/bash;
+#         on ubuntu-24.04-arm alone, the full shell class of a scheduled run read by the native
+#         ShellCheck check, measured; then the downloader judgment's synthetic controls; then,
+#         with every declared upstream host denied in /etc/hosts, the same checks, resolution and
+#         language readings in a fresh output root with no disk or remote action cache, each
+#         checker build action executed, and every successful downloader event judged. The
+#         /etc/hosts denial is a host-denial observation of the declared hosts, not a proof that
+#         nothing used the network.
 
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
@@ -239,6 +244,123 @@ language_cases() {
     "$(first_match "$ob"/external/rules_go++go_sdk+*/bin/go)" version
 }
 
+# The retired ShellCheck harness: shellcheck_harness_cases <prefix> <root> runs
+# check-shellcheck.test.sh, a retired check kept beside these scripts as disposable proof data;
+# no result of it is a permanent check's pass. The host's /bin/bash runs it
+# against H with the lint-inputs entry the root built, whose runfiles hold the declared Conftest;
+# that entry runs under its own #!/usr/bin/env bash. Its 47 assertions include the failed jq
+# listing and the failed symlink preparation. The first case names the Bash that runs them: on
+# macOS it must be /bin/bash 3.2, the stock one; on Linux its version is recorded, never 3.2.
+shellcheck_harness_cases() {
+  local prefix=$1 root=$2 entry version banner stock=false ok=false
+  entry=$(producer_path "$root")
+  version=$(/bin/bash -c 'printf "%s\n" "$BASH_VERSION"' 2> /dev/null)
+  banner=$(/bin/bash --version 2> /dev/null | head -n 1)
+  case "$(uname -s)/$version" in
+    Darwin/3.2.*) stock=true ;;
+  esac
+  if [ "$(uname -s)" = Darwin ]; then
+    ok=$stock
+  elif [ -n "$version" ]; then
+    ok=true
+  fi
+  emit_check "$prefix-shellcheck-harness-bash" "$ok" "the /bin/bash that runs the retired ShellCheck assertions, named; on macOS the stock 3.2" \
+    "$(jq -cn --arg v "$version" --arg b "$banner" --argjson stock "$stock" --arg os "$(uname -s)" \
+      --arg sum "$(sha256_of "$PROOF_DIR/check-shellcheck.test.sh" 2> /dev/null)" --arg entry "$entry" \
+      '{bash: "/bin/bash", version: $v, banner: $b, os: $os, stock_macos_bash_3_2: $stock,
+        harness_sha256: $sum, lint_inputs_entry: $entry}')" /bin/bash --version
+  if [ -z "$entry" ]; then
+    emit_check "$prefix-shellcheck-harness" false "Results: 47 passed, 0 failed" '{"reason":"no built lint-inputs entry in the output root"}' \
+      bazel cquery --output=files //tools/bazelci/cmd/lint-inputs
+    return
+  fi
+  run_case "$prefix-shellcheck-harness" pass \
+    '^Results: 47 passed, 0 failed$ && ^PASS: committed ShellCheck projections and process statuses$' 900 \
+    env "LEGION_CHECKOUT=$WS" "LINT_INPUTS_BIN=$entry" /bin/bash "$PROOF_DIR/check-shellcheck.test.sh"
+}
+
+# The ShellCheck full class: shellcheck_full_class_cases <collect-root> is c-shellcheck's full-class
+# run, on the ARM Linux host alone. H's facts as a scheduled CI run collects them (--event schedule
+# against B: scope full; every other case keeps its local event), the selection kept by name; then
+# the actual native //.github/scripts:shellcheck_check over them in a fresh --batch output root
+# with no disk or remote action cache, so its checker action and receipt test execute, its
+# expectations derived first. measure_under measures that one test invocation: the wall clock and
+# summed user and system CPU of the whole invocation and every process it waited for (Bazel's JVM,
+# the tools it built, the checker action, the receipt test), and the maximum resident set size of
+# the largest single one of them, not a sum. The checker action's own wall time is the execution
+# log's, and the launcher's read count, scope, highest status and each status above 1 it names
+# are from its output; it names no file's status 0 or 1 apart, so those are folded into the
+# highest status.
+shellcheck_full_class_cases() {
+  local root=$1 label=//.github/scripts:shellcheck_check facts=$WORK/facts-full-class measured=$WORK/roots/full-class
+  local dir projection selection config invocation resources by spawns lines report ok=false
+  collect_case full-class-collect "$root" "$facts" schedule
+  projection=$facts/shellcheck.json
+  dir=$(case_dir full-class-selection)
+  jq -r '.selected[].path' "$projection" > "$dir/selected-files.txt" 2> "$dir/selection-error.log"
+  selection=$(jq -c '{event, scope, sweep_reason, membership: (.membership | length), selected: (.selected | length)}' \
+    "$projection" 2> /dev/null)
+  if jq -e '.event == "schedule" and .scope == "full" and (.membership | length) > 0
+    and ([.selected[].path] | sort) == (.membership | sort)' "$projection" > /dev/null 2>&1; then ok=true; fi
+  emit_check full-class-selection "$ok" "the scheduled event's full scope: every shell-class file of H selected, each named" \
+    "${selection:-null}" jq '{event, scope, membership, selected}' "$projection"
+  config=lint-base
+  if catalog_has lint "$label"; then config=lint; fi
+  bazel_server off
+  action_expectations full-class "$measured" "$config" "$facts" "$label"
+  invocation=$(case_dir full-class)
+  resources=$invocation/resources.txt
+  rm -f "$resources"
+  measure_under "$resources"
+  by=${RUN_UNDER[0]}
+  check_case full-class pass - "$measured" "$config" "$facts" "" \
+    --remote_cache= --noremote_accept_cached --nocache_test_results -- "$label"
+  RUN_UNDER=()
+  target_cases full-class "$invocation" EXECUTED "$label"
+  native_target_cases full-class "$invocation" "$label"
+  lines=$invocation/launcher-lines.txt
+  grep -E '^(ShellCheck reads [0-9]+ shell-class file|check-shellcheck: ShellCheck read [0-9]+ file|ShellCheck exited [0-9]+ on )|no process status was recorded' \
+    "$invocation/command.log" > "$lines" 2> /dev/null
+  spawns=$(jq -cs --arg l "$label" '[.[] | select(.targetLabel == $l)
+    | {mnemonic, runner, cacheHit, exitCode, execution_wall_time: .metrics.executionWallTime}]' "$invocation/exec.json" 2> /dev/null)
+  report=$(jq -cn --rawfile lines "$lines" --argjson spawns "${spawns:-null}" \
+    --argjson selected "$(wc -l < "$dir/selected-files.txt" | tr -d ' ')" --arg by "$by" \
+    --arg user "$(time_field "$resources" 'User time (seconds)')" \
+    --arg system "$(time_field "$resources" 'System time (seconds)')" \
+    --arg wall "$(time_field "$resources" 'Elapsed (wall clock) time (h:mm:ss or m:ss)')" \
+    --arg rss "$(time_field "$resources" 'Maximum resident set size (kbytes)')" \
+    --arg status "$(time_field "$resources" 'Exit status')" '
+    def number: if . == "" then null else tonumber end;
+    def seconds: if . == "" then null else split(":") | map(tonumber) | reduce .[] as $x (0; . * 60 + $x) end;
+    ($lines | split("\n") | map(select(length > 0))) as $l
+    | {measured_by: $by, selected_files: $selected,
+       invocation: {scope: "the whole bazel --batch test invocation and every process it waited for",
+         wall_clock_seconds: ($wall | seconds), user_cpu_seconds_summed: ($user | number),
+         system_cpu_seconds_summed: ($system | number),
+         max_rss_kbytes_of_the_largest_single_process: ($rss | number), exit_status: ($status | number)},
+       checker_spawns: $spawns,
+       launcher: {
+         reads: ([$l[] | capture("^ShellCheck reads (?<files>[0-9]+) shell-class file\\(s\\), scope=(?<scope>[a-z]+)$")] | first),
+         summary: ([$l[] | capture("^check-shellcheck: ShellCheck read (?<files>[0-9]+) file\\(s\\), and the highest status it exited with is (?<highest>[0-9]+)$")] | first),
+         error_statuses: [$l[] | select(test("^ShellCheck exited [0-9]+ on |no process status was recorded"))]}}' 2> /dev/null)
+  printf '%s\n' "${report:-null}" > "$invocation/resources.json"
+  ok=false
+  if printf '%s' "${report:-null}" | jq -e '
+    .invocation.wall_clock_seconds != null and .invocation.user_cpu_seconds_summed != null
+    and .invocation.system_cpu_seconds_summed != null
+    and (.invocation.max_rss_kbytes_of_the_largest_single_process // 0) > 0 and .invocation.exit_status == 0
+    and .selected_files > 0 and .launcher.reads.scope == "full"
+    and (.launcher.reads.files | tonumber) == .selected_files and (.launcher.summary.files | tonumber) == .selected_files
+    and .launcher.summary.highest == "0" and (.launcher.error_statuses | length) == 0
+    and ([.checker_spawns[] | select(.mnemonic != "TestRunner")] | length > 0
+      and all(.[]; .cacheHit == false and .exitCode == 0))
+  ' > /dev/null 2>&1; then ok=true; fi
+  emit_check full-class-resources "$ok" "the measured full-class invocation (wall clock and summed CPU of it and every process it waited for; maximum resident set size of its largest single process, not a sum), the executed checker action's own wall time, and the launcher reading every selected file, scope full, highest status 0, no error status" \
+    "${report:-null}" "$by" bazel test "$label"
+  rm_root "$measured"
+  bazel_server on
+}
+
 record_identity
 catalog_case
 FACTS=$WORK/facts
@@ -271,8 +393,13 @@ run_eight fill PASSED "$FILL" "$FACTS" "$DISK"
 resolution_cases fill "$FILL" "$DISK"
 fill_base=$(output_base "$FILL")
 language_cases fill "$fill_base"
+shellcheck_harness_cases fill "$FILL"
+if [ "$HOST_PLATFORM" = linux-arm64 ]; then shellcheck_full_class_cases "$FILL"; fi
 derive_hosts "$fill_base"
 rm_root "$FILL"
+
+# The downloader judgment, refusing and accepting synthetic streams before it judges the outage's.
+fetch_judgment_controls outage
 
 # The upstream outage: a fresh output root that reads the filled repository, repository contents
 # and Bun install caches, and no disk or remote action result, so every checker build action and
