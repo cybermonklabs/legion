@@ -88,6 +88,16 @@ switch).
 It starts `e2e/fake-model.ts`, the stand-in model, which the server's model groups call through `DISPATCH_TEST_MODEL_URL`, and tests script its answers and read the requests it got with `setModelRules` and `modelRequests` from `e2e/fake-model-helpers.ts`.
 The server sets one group, Rewrite and Define's (deployment `stand-in-rewrite-define`), so a person's Rewrite and Define answer; a caller that sets its own `DISPATCH_REWRITE_DEFINE_MODEL_KIND` gives the server its own `DISPATCH_REWRITE_DEFINE_MODEL_*` group in place of the stand-in's, which works for an `anthropic` group: an `azure` group also needs the keyless Azure sign-in, which `e2e/run-server.sh` removes, so the server refuses it.
 It also starts `e2e/plain-http-proxy.ts` for the plain-HTTP project.
+Beside the fake broker, a one-process run that can reach `e2e/broker-approval.e2e.ts` also
+starts the real secrets broker and its dev OIDC issuer (`e2e/run-broker.sh`), which builds
+them unless `DISPATCH_E2E_BROKER_BIN_DIR` names the directory of their prebuilt binaries. A
+Playwright run whose file filters all miss that spec, or whose every `--project` is a wall-clock,
+bus or stub project, starts neither, so a run of `e2e/rich-list-tab.e2e.ts` alone builds no
+broker. The runner decides once, from its own command line, and hands the answer to its workers
+and listeners as `DISPATCH_E2E_REAL_BROKER` (`e2e/harness-real-broker.ts`). A start with no
+`playwright test` command line, such as `e2e/harness-up.ts` or `bun run dispatch:local`, starts
+both unless `DISPATCH_E2E_REAL_BROKER` is `0`. `e2e/visual-run.sh` starts its harness with it at
+`0`, since the `visual` and `visual-phone` projects it runs select `e2e/visual.e2e.ts` alone.
 
 `DISPATCH_E2E_EMBEDDER=fake` starts one listener more, `e2e/fake-embedder.ts`, and points the
 server's meaning search at it: the server calls it as it calls Bedrock, and it counts the calls
@@ -351,6 +361,14 @@ git fetch origin '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/legion-
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous"
 ```
 
+`e2e/live-socket.e2e.ts` also exercises a real historical web bundle that predates build attribution.
+The pinned commit, `03f954138111f057bddf7dec881eeadbc4a57966`, opens `/ws/live` without `web_build`.
+Set `DISPATCH_E2E_LEGACY_WEB_DIST=<dir>/web` (with sibling `COMMIT` holding that commit SHA) to reuse a prebuilt web dist built with `packages/envoy/scripts/build-dispatch-build.sh --web-only --commit 03f954138111f057bddf7dec881eeadbc4a57966 --out <dir>`.
+For a manual prebuild on a shallow checkout, first fetch that SHA into a scratch bare repository with `git -C <git-dir> fetch --depth=1 --no-tags https://github.com/cybermonklabs/legion.git 03f954138111f057bddf7dec881eeadbc4a57966`, then add `--repo <git-dir>` to the build command.
+`--repo` requires `--web-only` and bypasses the ancestor-of-`HEAD` check.
+`COMMIT` marks a complete build in the requested mode; a full build can supply web-only output, but a full request refuses a web-only directory.
+When unset, `e2e/legacy-web-dist.ts` reuses or builds it under `$TMPDIR` with `--web-only` (fetching that commit from the public repository into a private scratch repository under `$TMPDIR` on a shallow checkout).
+
 To run one build's page against another build's server, give B the whole build, as CI's `dispatch-two-builds` job does:
 
 ```bash
@@ -398,6 +416,40 @@ DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password
 
 It needs `DISPATCH_E2E_PROCESSES=2`, which `e2e:multiprocess:run` sets and `e2e:multiprocess`
 reaches through it; any value other than `oidc` or unset is refused.
+
+`e2e/settled.ts` keeps Playwright's normal actionability wait with a trial click before it bounds the real click.
+While the trial click waits, the helper asks the page to answer `page.evaluate(() => 1 + 1)` after each second.
+A probe normally waits for the suite's expect timeout (`e2e/expect-timeout.ts`, 15 s) before reporting that the renderer stopped answering.
+Before the trial passes, that full silence bound applies to the first state read and to probes during actionability.
+
+When the trial passes, the helper takes one deadline 40 s later.
+Every real click, retry, renderer probe and expected-state wait is capped by its own bound and the time remaining before that deadline.
+A probe or a retry with less than one 1 s probe window left does not start, and that time counts as spent: a probe with a few milliseconds measures no silence, so it may not report a stopped renderer.
+An expected-state read measures what it reads in any time, so it takes whatever time is left, down to 1 ms: a control that reaches its state in the last second passes.
+At the deadline it reports the cause the newest probe with a full window measured, leaving 5 s under the suite's 45 s action timeout (`actionTimeout` in `e2e/playwright.config.ts`) to report the failure.
+
+The real click also gets 15 s, with 250 ms for Playwright to report its own timeout before the watchdog ends the wait; a click capped by the deadline keeps those 250 ms.
+A click that finishes inside that bound passes even if its renderer was busy for several seconds.
+`clickExpandedControl` judges a click that may have sent its input by its expected `aria-expanded` state.
+It starts its 15 s state-judgment budget after the bounded click attempt and any post-click probe return, and reads the state in windows of 1 s, the last one cut to the time left before the deadline.
+After each window that misses the state, it probes the renderer again while a full probe window is left, so the last window and its probe can end after that judgment budget, but never beyond the shared 40 s deadline.
+
+`setExpanded` clicks only when the control does not already show the requested state.
+Its first read of that state uses the same windows and silence bound as the trial click.
+Both click helpers retry once, and only when Playwright's call log confirms that no input was dispatched.
+The normal actionability trial runs only before the first attempt.
+The retry uses the real click's 15 s bound, capped by the remaining shared time, instead of starting another 45 s trial wait.
+`clickWithRendererDiagnosis` checks click completion alone, so callers keep their own waits for results.
+
+`e2e/issue-details.diagnostic.stub.e2e.ts` tests these helpers.
+From the repository root, build the prerequisites, then run that file:
+
+```bash
+cd packages/dispatch
+bun run build:contracts
+bun run build:web
+bunx playwright test --config e2e/playwright.config.ts --project=stub e2e/issue-details.diagnostic.stub.e2e.ts
+```
 
 ## Projects
 
@@ -730,9 +782,10 @@ delivery the outbox makes over a bus is in a file of its own that this project's
 WebKit runs the rows a WebKit decision can change, and nothing else: it selects by the
 `@webkit` tag, so each row it runs carries that tag and a comment naming the clause below it
 exercises. Every clause here names one engine behaviour and the rows that exercise it.
-Intrinsic widths of capped paragraphs in auto table layout: `markdown-table-width`'s wide row.
+Auto table layout over each column's narrowest and one-line widths, and a reference's cap in a
+cell: `markdown-table-width`'s wide-places rows.
 Collapsed borders and cell alignment: `markdown-table-width`'s looks row.
-Scroll containment in each host: `markdown-table-width`'s each-place rows.
+Column widths and scroll containment in each host: `markdown-table-width`'s each-place rows.
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
 Where a caret lands beside a collaborator's own caret: `collab-cursor`'s three rows.
 A closed select's `change` dispatched inside the key's own task, which the live header
@@ -918,9 +971,10 @@ fragment is written, and the paragraph of `webkitPhoneDeliveryRow` says why the 
 Firefox runs the rows a Firefox decision can change, and nothing else: it selects by the
 `@firefox` tag, so each row it runs carries that tag and a comment naming the clause below it
 exercises. Every clause here names one engine behaviour and the rows that exercise it.
-Intrinsic widths of capped paragraphs in auto table layout: `markdown-table-width`'s wide row.
+Auto table layout over each column's narrowest and one-line widths, and a reference's cap in a
+cell: `markdown-table-width`'s wide-places rows.
 Collapsed borders and cell alignment: `markdown-table-width`'s looks row.
-Scroll containment in each host: `markdown-table-width`'s each-place rows.
+Column widths and scroll containment in each host: `markdown-table-width`'s each-place rows.
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
 Native editing over what follows a block's last line break, which this engine mishandles:
 `code-line-replace`'s two rows.

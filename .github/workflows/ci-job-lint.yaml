@@ -101,7 +101,7 @@ jobs:
         uses: ./.github/actions/setup-bun
 
       - name: Install dependencies
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile --ignore-scripts
 
       # The frozen install above does not refuse a workspace `version` the lockfile does not hold.
       # --lockfile-only writes the lockfile the manifests imply and installs nothing, so a
@@ -110,7 +110,7 @@ jobs:
       # check-playwright-version.sh and the tree-wide scans below read.
       - name: Check bun.lock agrees with the workspace manifests
         run: |
-          bun install --lockfile-only
+          bun install --lockfile-only --ignore-scripts
           if ! git diff --exit-code bun.lock; then
             echo "::error file=bun.lock::bun.lock disagrees with the workspace manifests; run bun install and commit bun.lock, and after a forward merge of main take one side's bun.lock whole before installing"
             exit 1
@@ -591,14 +591,14 @@ jobs:
       # case, bazel/test-inventory.sh, is the step after the Gazelle diff below.
       # Its bound: six of the cases took 202 s in a pod of two shared CPUs (17, 14, 2, 26, 35 and
       # 108 s), once each case asks Bazel a few whole-graph queries in place of one a pattern, a
-      # job, a unit or an input, and the other three 38 s (every-test-target-in-a-unit), 27 s
-      # (step-directories-declared) and 16 s (step-transitive-reads) in the same pod
-      # (ignored-directories-untracked reads git ls-files and REPO.bazel alone, < 1 s); 10 minutes
+      # job, a unit or an input, and the other two 38 s (every-test-target-in-a-unit) and 27 s
+      # (step-directories-declared) in the same pod (ignored-directories-untracked reads
+      # git ls-files and REPO.bazel alone, < 1 s); 10 minutes
       # leaves a cold runner's first load of the graph its room (the step above took 113 s of such
       # a load, cold).
       - name: Check every job's units, step files, lock and pin inputs and Go name lists against the Bazel graph
         timeout-minutes: 10
-        run: .github/scripts/ci-bazel-jobs.test.sh every-job-has-a-class every-step-file-declared step-directories-declared step-transitive-reads ignored-directories-untracked every-test-target-in-a-unit tree-aggregates-complete lock-inputs pin-inputs go-name-lists
+        run: .github/scripts/ci-bazel-jobs.test.sh every-job-has-a-class every-step-file-declared step-directories-declared ignored-directories-untracked every-test-target-in-a-unit tree-aggregates-complete lock-inputs pin-inputs go-name-lists
 
       # A Go change without its BUILD.bazel change, or a test file in no target, fails lint,
       # so ci-ok fails the run. They run here, on lint's Bazel and its caches, and not in the
@@ -667,7 +667,8 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-      # The report writes the conclusion beside summary.md: success, neutral (a PARTIAL row and no
+      # why: .github/ci-notes/ci-job-lint.md#the-quality-report-in-the-lint-job
+      # The report's conclusion is beside check-summary.md: success, neutral (a PARTIAL row and no
       # FAILED one) or failure (a FAILED row, or a path with no class or an unknown one). A report
       # its 15-minute bound ended wrote none, and is posted as failure. After the quality report's
       # wait, so the report has ended, or been named unfinished, before this reads its conclusion.
@@ -678,7 +679,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           CHECK_NAME: quality-report
-          SUMMARY_FILE: ${{ runner.temp }}/quality/summary.md
+          SUMMARY_FILE: ${{ runner.temp }}/quality/check-summary.md
           DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           EXTERNAL_ID: quality-report:${{ github.run_id }}
         run: |

@@ -1056,7 +1056,7 @@ jobs:
       - browser-image
       - pgvector-textsearch-image
       - merge-window-image
-    if: ${{ always() }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 189 # 10 min verdict + 175 min hold + 4 min other steps; reconcile replaces hold.
     env:
@@ -1108,7 +1108,7 @@ jobs:
 
       - name: Hold a failing verdict until this group is the front of the queue
         if: ${{ !cancelled() && steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1' }}
-        timeout-minutes: 175
+        timeout-minutes: 175 # 170 min hold age + last 30 s poll pause + three 30 s read attempts and their 10 s and 20 s pauses (150 s)
         env:
           STEP_TIMEOUT_MINUTES: 175 # this step's timeout-minutes, for gh-read.sh's wait
           GH_TOKEN: ${{ github.token }}

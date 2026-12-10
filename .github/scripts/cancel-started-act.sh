@@ -33,10 +33,9 @@ remote_url() { echo "${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY
 # It takes no argument and reads three variables its step's own `env:` map sets: GH_TOKEN, the
 # run's own token, for `gh`; and HEAD_BRANCH and RUN_ID, this run's queue branch and id, which
 # merge-group-cancels.sh reads beside the RUNS this act exports. The
-# list goes through gh-read.sh's gh_read, its three-attempt ladder over gh_wait_reset, so one
-# refusal GitHub lifts by itself is read again rather than failing the merge group: merge-group run
-# 45467602844 (pull request #5331's second group) went red whole when the list answered HTTP 500
-# once, in job 138706588845. A list still refused after the three attempts fails the step. Each
+# list goes through gh-read.sh's gh_read, with up to three attempts for transient failures.
+# A known permanent answer ends the read at once. A list still refused when the helper stops
+# fails the step. Each
 # cancel goes through gh_wait_reset alone, which waits out a spent API budget within the step's
 # JOB_TIMEOUT_MINUTES and fails by name past it, and a cancel that fails leaves a warning and not a
 # red job: the run it names may have completed between the list and the call.

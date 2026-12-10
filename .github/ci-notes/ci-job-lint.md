@@ -37,6 +37,46 @@ command is queued, they run one after another while both pools work.
 Both waits come after them, before the quality-report upload and check-run post, and before
 "Keep the bun test reports".
 
+## The quality report in the lint job
+
+The step "Post the quality-report check on the pull request's head" cites this section for what the report writes and when its check fails.
+The report writes summary.md, the job summary, within 1,000,000 bytes, and check-summary.md within 65,000 bytes: GitHub refuses a check run's summary longer than 65,535 characters.
+Both come from `tools/quality/internal/report/report.go#Summaries`: one past its budget stops at a whole line, closes an open details block, and after a blank line, outside the table, says that it stops there and how many rows of the tool table and findings it left out; report.json keeps every row and finding.
+.github/scripts/post-check-run.sh cuts any summary it posts at 65,000 characters, a cut that changes nothing for check-summary.md, which the report keeps within 65,000 bytes.
+On a runner (`GITHUB_ACTIONS=true`) the report leaves its worktrees and files for GitHub to discard, except for the tsc twins described below, which the adapter removes before returning.
+No cleanup runs between the summary and its 15-minute bound.
+
+The FAILED row of a side that a deadline ended names the report's deadline once the report's deadline has passed, and the side's own (`did not end within 6m0s`) otherwise.
+Where a deadline stopped a command, the row names that command and its directory (`tools/quality/internal/tools/exec.go#ended`) when the tool returns within the wait that follows the deadline: up to 75 s after a side's own deadline, and up to 10 s after the report's.
+The row retains the last 20 lines available from standard error and, when non-empty, standard output.
+
+The report writes the conclusion into `conclusion` beside check-summary.md, and the post step (after the quality pool's wait) posts failure when the file is missing, as it is when the 15-minute bound ended the report.
+Before reading the change, the report writes "The report did not finish." into both summary files, so an early failure or unfinished report still supplies the check summary.
+
+The TypeScript adapter (`tools/quality/internal/tools/tsc.go#Run`) checks each side again at a
+fresh sibling root with the same head compiler.
+The snapshot (`tools/quality/internal/tools/tsc_identity.go#tscSnapshot`) copies the prepared
+filesystem, including dirty, untracked and generated inputs and relative workspace links, but
+omits `.git` and `.jj` administration.
+It reuses the installed dependencies without another install.
+The copy is a POSIX `cp -R -P -p`, which copies each symbolic link as a link with its text and
+keeps mode and times; it makes no hard link that compiler writes
+could follow back into the original.
+Both roots run the same clean, declaration build and checks within the side's six-minute bound,
+without increasing its four-process limit.
+Their final cleans and twin removal share one independent minute
+(`tools/quality/internal/tools/tsc.go#tscCleanTimeout`).
+The declaration clean deletes files and compiles nothing, which takes seconds, so one minute is
+ample.
+The checks report their reached files with `--listFiles`, and the row compares their paths and
+SHA-256 digests before pairing diagnostics and deduplicating them.
+Only a root that changes to the corresponding twin root in that same-side output becomes
+relative; literal and property values that contain the original root stay verbatim.
+The compiler's own string escaping supplies the candidate path forms, and `--noErrorTruncation`
+prevents ordinary type-message shortening from depending on root length.
+A snapshot failure, changed input or unexplained diagnostic difference fails the row with its
+cause rather than dropping a diagnostic or guessing its identity.
+
 ## Why the quality report reads a worktree of HEAD
 
 The quality report's tools write the tree they read: on a change that reaches the dashboard's
@@ -52,9 +92,11 @@ queued, and the report reads it through `--repo`. The report takes the worktree 
 its HEAD is the head, and reads its base, the head's first parent, from the object store the two
 trees share. The step writes the worktree and `.git/worktrees/quality-head`, which no pooled command
 reads. The cost is the worktree's checkout of the tree, in that step, and, when tsc,
-dependency-cruiser or Knip run, an install into the worktree, in the report's pool. An order that
-held the report behind the Bazel steps would cover only the readers named today, and
-`.github/scripts/harness-pool.sh` holds no entry behind another.
+dependency-cruiser or Knip run, an install into the worktree, in the report's pool.
+When tsc runs, it also copies each prepared side, including installed dependencies, into a sibling
+twin (`tools/quality/internal/tools/tsc_identity.go#tscSnapshot`).
+An order that held the report behind the Bazel steps would cover only the readers named today,
+and `.github/scripts/harness-pool.sh` holds no entry behind another.
 
 ## Why the boundary step ends before the quality report starts
 

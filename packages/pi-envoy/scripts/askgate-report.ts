@@ -14,11 +14,14 @@
 //     `abandoned` and `shutdown` (the two causes of a call given up with no verdict) and
 //     `unmarked` (a gated write the dispatch CLI found no marker for) — and every `unreadable`,
 //     `unmarked` or `load-failed` entry, whatever its mode.
-//   - refusal: a write that did not post. Every sent-back entry of a session in block mode,
-//     plus `no-model-role` and `load-failed` in warn mode too, since neither gate can review
-//     anything and a gate that cannot review is no off switch, and every entry with a `rule`,
-//     since the rules check refuses in either mode. A warn-mode `unreadable` or `unmarked` is
-//     sent back and no refusal: its write posted.
+//   - refusal: a sent-back entry whose `verdictMode` is `block`, whose outcome is `no-model-role`
+//     or `load-failed`, or that has a `rule`. A gate with no model role, or one that did not load,
+//     can review nothing, and a gate that cannot review is no off switch. The rules check refuses
+//     in either mode. An `unmarked` entry's `verdictMode` is the CLI's check mode, so it counts
+//     only when the CLI refused the write. An `unreadable` entry's `verdictMode` is the verdict's
+//     mode, not the mode of the checks it ran under. So an `unreadable` call whose checks ran in
+//     warn mode posted, yet counts as a refusal in a session whose verdicts block. The refusal
+//     count alone does not prove that a write did not post.
 //   - unreviewed: a write that posted with no review behind it. Every `allow` whose outcome is
 //     not `verdict`: timeout, error, no-verdict, halted, skipped, rebuttal, breaker, and in
 //     warn mode `unreadable`, `unmarked`, `abandoned` and `shutdown`. A warn-mode `abandoned` or
@@ -218,8 +221,7 @@ export function parseSessionText(text: string, session: string): GateRecord[] {
   /**
    * The same for an unmarked write, by its record's own id: one tool call can log several
    * unmarked writes and be a gated call itself, since an unmarked entry takes the id of the tool
-   * result that read the CLI's ledger line, so a tool call id names none of them on its own
-   * (#2161, reviewer round 17).
+   * result that read the CLI's ledger line, so a tool call id names none of them on its own.
    */
   const unmarkedLost = new Map<string, string>();
   const records: GateRecord[] = [];
@@ -329,9 +331,10 @@ export function isReview(record: GateRecord): boolean {
 
 /**
  * The gate did not pass the write as sent: a revise (a charter revise or a rules refusal), a
- * literal call whose file was missing or not a regular file when the gate read it, or a gated
- * write the CLI found no matching marker for (each of which warn mode lets post, so its decision
- * is `allow`), or a gate that did not load.
+ * literal call with a file, or a URL in one of its arguments, that the gate could not read
+ * (`unreadable`), a gated write the CLI found no matching marker for (`unmarked`), or a gate that
+ * did not load. Where the check mode (`checkMode`) is warn, an `unreadable` or `unmarked` write
+ * posts, so its decision is `allow`.
  */
 export function isSentBack(record: GateRecord): boolean {
   return (
@@ -343,10 +346,11 @@ export function isSentBack(record: GateRecord): boolean {
 }
 
 /**
- * A write that did not post: sent back in block mode, or refused in every mode. `no-model-role`
- * and `load-failed` mean the gate can review nothing, so each refuses in warn mode too, and a
- * rules refusal (an entry with a `rule`) refuses in either mode; an `unreadable` call is one
- * call's form, which warn mode lets through, as it lets an `unmarked` write post.
+ * A sent-back entry that the report counts as a refusal: its `verdictMode` is `block`, its
+ * outcome is `no-model-role` or `load-failed`, or it has a `rule`. An `unreadable` entry records
+ * the verdict's mode, not the mode of the checks it ran under. So a warn-mode `unreadable` call in
+ * a session whose verdicts block counts as a refusal although it posted. The refusal count alone
+ * does not prove that a write did not post.
  */
 export function isRefusal(record: GateRecord): boolean {
   return (
@@ -478,11 +482,11 @@ export function formatReport(stats: Stats, seed: number): string[] {
     "Sent back means the gate did not pass the write as sent: every revise (a revise verdict,",
     "a rules refusal, no-model-role, and in block mode abandoned, shutdown and unmarked), and",
     "every unreadable, unmarked or load-failed entry in any mode. It is counted over every",
-    "gated call, since most of those never reach a review. A refusal is a write that did not",
-    "post: one sent back in block mode, no-model-role and load-failed, which refuse in warn",
-    "mode too, and a rules refusal, which refuses in either mode. Unreviewed is a write that",
-    "posted with no review behind it: every allow whose outcome is no verdict, a rebuttal, a",
-    "breaker trip, and warn mode's unreadable, unmarked, abandoned and shutdown among them.",
+    "gated call, including those that never reach a review. A refusal counts a sent-back entry with",
+    "verdictMode block, outcome no-model-role or load-failed, or a rules refusal, which refuses",
+    "in either mode. An unreadable call can count although warn checks let it post.",
+    "Unreviewed counts every allow whose outcome is not verdict: a rebuttal, a breaker trip, and",
+    "warn mode's unreadable, unmarked, abandoned and shutdown among them.",
     "A session named below had at least one such write, with each outcome's count.",
     "A rules call is an entry with a ruleOutcome. A rules refusal is an entry with a rule.",
     "A rules refusal was overridden when the next entry on its target, in its session, is a rebuttal or a breaker.",
@@ -581,8 +585,8 @@ function nonNegativeInt(flag: string, value: string): number {
 
 /**
  * Every flag, each read as a list so that a flag given twice is refused by name rather than read
- * as its last value alone: `--sessions <run 1> … --sessions <run 22>` printed one directory's
- * counts as the whole (tester round 6 at a3fc5c94).
+ * as its last value alone: `--sessions <run 1> … --sessions <run 22>` would otherwise print one
+ * directory's counts as the whole.
  */
 const OPTIONS = {
   sessions: { type: "string", multiple: true },

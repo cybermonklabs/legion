@@ -94,7 +94,7 @@
 #   GITHUB_SHA         the run's commit: a pull request's test merge, or a merge group's head.
 #   GH_TOKEN           the job's github.token, with `pull-requests: read`: the label read, through
 #                      gh-read.sh's gh_read, which waits out a spent budget within the job's
-#                      JOB_TIMEOUT_MINUTES and tries twice more after any other refusal.
+#                      JOB_TIMEOUT_MINUTES and retries only transient or unclassified failures.
 #   GITHUB_REPOSITORY, GITHUB_SERVER_URL  as Actions sets them: the repository read and fetched.
 #   RUNNER_TEMP        where the fetch's repository is made.
 #
