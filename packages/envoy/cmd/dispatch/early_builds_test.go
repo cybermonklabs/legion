@@ -14,10 +14,11 @@ import (
 // for TestAnOlderBuildServesOverANewerStoreSchema, then the stamped build shared by
 // TestAProcessStartedWhileNATSIsDownServesAndConnectsLater and
 // TestNativeReceiptServerEmissionAndReaderSmoke, then the stamped build for
-// TestMergeGroupCancelInTwoDispatchProcesses, so the builds can run beside the serial tests but
-// not beside each other. Each test takes its binary from cmdtest's memo, waits there for a build
-// still in flight, or builds it itself if it asks first. It also starts the shared App-key fixture
-// when one of the merge-group cancel's three process tests is selected.
+// TestMergeGroupCancelInTwoDispatchProcesses, then the native-receipt reader when that smoke is
+// selected, so the builds can run beside the serial tests but not beside each other. Each test
+// takes its binary from cmdtest's memo, waits there for a build still in flight, or builds it
+// itself if it asks first. It also starts the shared App-key fixture when one of the merge-group
+// cancel's three process tests is selected.
 // The returned function waits for every started build and the key generation to finish.
 func startDispatchEarlyBuilds() func() {
 	// Without a database URL, these tests skip at storetest.Open before they ask for a binary.
@@ -45,15 +46,18 @@ func startDispatchEarlyBuilds() func() {
 			waitNewer = cmdtest.StartBuild(command)
 		}
 	}
-	var stamped []cmdtest.Command
-	if selectedTopLevel("TestAProcessStartedWhileNATSIsDownServesAndConnectsLater") ||
-		selectedTopLevel("TestNativeReceiptServerEmissionAndReaderSmoke") {
-		stamped = append(stamped, cmdtest.StampedCommand("envoy-dispatch-nats-down", natsDownCommit))
+	receiptSmoke := selectedTopLevel("TestNativeReceiptServerEmissionAndReaderSmoke")
+	var builds []cmdtest.Command
+	if selectedTopLevel("TestAProcessStartedWhileNATSIsDownServesAndConnectsLater") || receiptSmoke {
+		builds = append(builds, cmdtest.StampedCommand("envoy-dispatch-nats-down", natsDownCommit))
 	}
 	if selectedTopLevel("TestMergeGroupCancelInTwoDispatchProcesses") {
-		stamped = append(stamped, cmdtest.StampedCommand("envoy-dispatch-merge-group-cancel", groupCancelCommit))
+		builds = append(builds, cmdtest.StampedCommand("envoy-dispatch-merge-group-cancel", groupCancelCommit))
 	}
-	if len(stamped) == 0 {
+	if receiptSmoke {
+		builds = append(builds, nativeReceiptReaderCommand())
+	}
+	if len(builds) == 0 {
 		return func() {
 			waitNewer()
 			waitKeys()
@@ -63,14 +67,14 @@ func startDispatchEarlyBuilds() func() {
 	// Capture the environment before any test, so parallel callers name the same memoised build
 	// after the serial tests restore it.
 	env := os.Environ()
-	for i := range stamped {
-		stamped[i].Env = env
+	for i := range builds {
+		builds[i].Env = env
 	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		waitNewer()
-		for _, command := range stamped {
+		for _, command := range builds {
 			cmdtest.StartBuild(command)()
 		}
 	}()
