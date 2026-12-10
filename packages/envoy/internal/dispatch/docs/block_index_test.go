@@ -272,6 +272,101 @@ func TestBlockIndexIndexesAnOwedDocument(t *testing.T) {
 	}
 }
 
+// A first index whose new link names a target another block of the document already holds takes
+// no position from the document's own reference in its plan: the tuple it states for the link
+// takes the pass's own publication event (graphstore.LatestEvent), while the row the insert writes
+// copies the position of the document's refs row. The pass leaves no row of the document without
+// a source_seq, so it appends its publication event for that tuple alone: one
+// references.published event for the document, whose id the tuple carries as its
+// legacy_source_seq, and the row of the block that held the target before the pass stands as it
+// was.
+func TestAFirstIndexOfATargetAnotherBlockHeldPublishesItsTupleAtItsOwnEvent(t *testing.T) {
+	t.Parallel()
+	database, service := blockIndexService(t)
+	ctx := context.Background()
+	spec := createOwedDocument(t, database, service, "CORE-1", "", "held",
+		"First cites dispatch://CORE-2.\n\nSecond cites dispatch://CORE-2.\n", "")
+	settle(t, database, spec)
+	held := holderOf(t, service, spec, "First cites")
+	linked := holderOf(t, service, spec, "Second cites")
+	if held == linked {
+		t.Fatalf("both mentions of CORE-2 are in block %s, so this test proves nothing", held)
+	}
+	// The state the pass meets: the version's blocks have no document_blocks row, so its index is
+	// a first one; the first paragraph's block_refs row already holds CORE-2; and the document's
+	// own reference to CORE-2 carries a position.
+	written := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	position := appendIssueEvent(t, database)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into refs (from_kind, from_id, to_kind, to_id, created_at, source_seq) values ('artifact', $1, 'issue', 'CORE-2', $2, $3)
+	`, spec, written, position); err != nil {
+		t.Fatalf("write the document's reference: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, created_at, source_seq)
+		select $1::uuid, $2, a.ref_key || '#' || $2, 'issue', 'CORE-2', 'mentions', 1, $3, $4 from artifacts a where a.id = $1::uuid
+	`, spec, held, written, position); err != nil {
+		t.Fatalf("write the first paragraph's mention: %v", err)
+	}
+	if blocks := countRows(t, database, "document_blocks", spec); blocks != 0 {
+		t.Fatalf("the document holds %d document_blocks row(s) before the pass, want none: this test proves nothing", blocks)
+	}
+	if version := blockIndexAt(t, database, spec); version != nil {
+		t.Fatalf("the document's blocks stand at %d before the pass, want it owed: this test proves nothing", *version)
+	}
+	heldRow := func() string {
+		t.Helper()
+		var row string
+		if err := database.Pool.QueryRow(ctx, `
+			select to_jsonb(r)::text from block_refs r
+			where r.artifact_id = $1 and r.block_id = $2 and r.kind = 'mentions' and r.to_kind = 'issue' and r.to_id = 'CORE-2'
+		`, spec, held).Scan(&row); err != nil {
+			t.Fatalf("read the first paragraph's mention: %v", err)
+		}
+		return row
+	}
+	before := heldRow()
+
+	tick := reconcileBlockIndex(t, service, "")
+	rows, err := database.Pool.Query(ctx, `
+		select id from events where type = 'references.published' and payload->>'artifact_id' = $1 order by id
+	`, spec)
+	if err != nil {
+		t.Fatalf("read the publications of %s: %v", spec, err)
+	}
+	published, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		t.Fatalf("scan the publications of %s: %v", spec, err)
+	}
+	if len(published) != 1 {
+		t.Fatalf("the late pass appended %d references.published event(s) %v for %s, want one, which the tuple of block %s's mention names (tick %#v)",
+			len(published), published, spec, linked, tick)
+	}
+	var legacy *int64
+	if err := database.Pool.QueryRow(ctx, `
+		select newest.legacy_source_seq from block_refs b
+		cross join lateral (
+			select t.legacy_source_seq from graph_tuples t
+			where t.from_kind = b.node_kind and t.from_id = b.node_address and t.kind = b.kind and t.to_kind = b.to_kind and t.to_id = b.to_id
+			order by t.seq desc limit 1
+		) newest
+		where b.artifact_id = $1 and b.block_id = $2 and b.kind = 'mentions' and b.to_kind = 'issue' and b.to_id = 'CORE-2'
+	`, spec, linked).Scan(&legacy); err != nil {
+		t.Fatalf("read the tuple of block %s's mention: %v", linked, err)
+	}
+	if legacy == nil || *legacy != published[0] {
+		got := "null"
+		if legacy != nil {
+			got = fmt.Sprint(*legacy)
+		}
+		t.Fatalf("the tuple of block %s's mention has legacy_source_seq %s, want the pass's references.published %d",
+			linked, got, published[0])
+	}
+	if after := heldRow(); after != before {
+		t.Fatalf("the late pass changed the first paragraph's mention from %s to %s, want it unchanged", before, after)
+	}
+}
+
 // A document owed a settlement whose live text differs from its latest version is ahead of it:
 // indexing the live text at that version would date the later edit's blocks to it. It is skipped,
 // counted, and left owed.

@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The event feed recognizes references.published without refreshing page data or
-  asking for a reload. Late document indexes use this event to make previously
-  unlisted mentions visible to incremental references readers.
-time: 2026-12-09T23:55:00Z
-custom:
-    Issue: late-reference-publication

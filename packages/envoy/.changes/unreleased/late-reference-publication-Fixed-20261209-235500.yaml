@@ -3,7 +3,9 @@ body: |-
   Late document block indexes publish previously unlisted mentions at their own
   references.published event, so incremental references readers do not miss them.
   Published mentions keep their positions, and graph tuples retain the indexed
-  version's cause independently of the publication position.
+  version's cause independently of the publication position. The web app's event
+  feed recognizes references.published without refreshing page data or asking for
+  a reload.
 time: 2026-12-09T23:55:00Z
 custom:
     Issue: late-reference-publication
