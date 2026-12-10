@@ -86,6 +86,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -133,7 +134,7 @@ const (
 
 // The bounds of the proof's waits, each a span the fact it waits for may take.
 const (
-	// staleOldBootWithin bounds the old daemon's boot wave: up to six seeded launches through a
+	// staleOldBootWithin bounds the old daemon's boot wave: up to seven seeded launches through a
 	// pacing of one wake a minute, each pane starting Oh My Pi, taking its task and starting its
 	// child.
 	staleOldBootWithin = 15 * time.Minute
@@ -164,11 +165,22 @@ const (
 // starts, "" for none.
 type staleWorkerSpec struct{ name, child string }
 
-// The workers of each run. The main run's W, R, D and H each run a child under the old daemon, M
-// runs none, and I's start is held; the failed-read run's F runs child F1, as W does.
+// The workers of each run, in the order the old daemon launches them. The main run's W, R, D and
+// H each run a child under the old daemon, I's start is held, and M runs none; the failed-read
+// run's F runs child F1, as W does.
+//
+// B, in both runs, is the sweep's beacon: its child B0 is never let end, so B is held background
+// at every pass of the fixed daemon and posted uncredited, and every pass writes its pass line.
+// A pass writes that line only where it posts a claim (daemon's refreshStalePlugins), so a wait
+// for "N more pass lines" after the last other stale claim has refreshed would wait for a line no
+// sweep writes; the beacon makes every sweep a fact the waits can count.
+//
+// M is launched last, so the phase reminder its start turn earns, five minutes later, comes well
+// after missing-report's two passes: the report that reminder's turn ends with is what ends M's
+// unreported hold.
 var (
-	staleMainWorkers  = []staleWorkerSpec{{"W", "W"}, {"R", "R0"}, {"D", "D0"}, {"M", ""}, {"H", "H1"}, {"I", ""}}
-	staleFaultWorkers = []staleWorkerSpec{{"F", "F1"}}
+	staleMainWorkers  = []staleWorkerSpec{{"B", "B0"}, {"W", "W"}, {"R", "R0"}, {"D", "D0"}, {"H", "H1"}, {"I", ""}, {"M", ""}}
+	staleFaultWorkers = []staleWorkerSpec{{"B", "B0"}, {"F", "F1"}}
 )
 
 // staleWorker is one seeded worker claim: the issue it is the only role of, its token, the
@@ -408,7 +420,10 @@ func newStaleBackgroundLive(t *testing.T, specs []staleWorkerSpec, fault bool) *
 		"NO_PROXY=127.0.0.0/8,localhost,::1", "no_proxy=", "SSL_CERT_FILE=" + ca, "GIT_SSL_CAINFO=" + ca,
 	}
 	r.holdSocket()
-	r.tmuxDir = shortTempDir(t)
+	// The daemon's tmux server binds its socket at $TMUX_TMPDIR/tmux-<uid>/legion-<project>, which
+	// is longer than the worker stream's socket shortTempDir budgets for: the directory is measured
+	// against that name, and testtmp.Dir falls back to /tmp, saying so, where TMPDIR leaves no room.
+	r.tmuxDir = testtmp.Dir(t, filepath.Join(fmt.Sprintf("tmux-%d", os.Getuid()), "legion-"+strings.ToLower(r.cfg.Project)))
 	r.configPath = r.writeConfig(overlays)
 	r.seed()
 	t.Cleanup(r.takeDown)
@@ -786,6 +801,13 @@ func (r *staleBackgroundLive) underTheOldDaemon() {
 	}
 	if m, seeded := r.byName["M"]; seeded {
 		m.served.await(&r.liveAgentProof, string(m.token)+"'s start task to reach the model", staleOldBootWithin)
+		// M is launched last, close to the swap: its start turn's own settled report reaches the old
+		// daemon before the swap clears it, so nothing of M's reports again before its reminder.
+		r.await(string(m.token)+"'s start turn to end on its settled report", staleReportWithin, func() bool {
+			row := r.row(m.token)
+			return row.State == string(supervise.StateIdle) && row.LastTurnStart != nil && row.ActivityAt != nil &&
+				!row.ActivityBackground && !row.ActivityAt.Before(row.LastTurnStart.Truncate(time.Microsecond))
+		})
 	}
 	if i, seeded := r.byName["I"]; seeded {
 		r.await(string(i.token)+"'s pane to connect its shim, its Oh My Pi held", staleOldBootWithin, func() bool {
