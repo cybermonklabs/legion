@@ -113,85 +113,86 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 	if err != nil || !ok {
 		return false, err
 	}
-	split, half, hasHalf, err := b.Store.NextHalf(ctx, repo)
-	if err != nil {
-		return false, err
-	}
-	var members []Member
-	if hasHalf {
-		readBeyondSize := false
-		for _, m := range split.Members {
-			if !slices.Contains(half, m.Number) {
-				continue
-			}
-			if current, ok := memberNumber(group.Members, m.Number); ok {
-				if current.Head == m.Head {
-					members = append(members, current)
-				}
-				continue
-			}
-			if !slices.ContainsFunc(group.LeftOut, func(l LeftOut) bool { return l.Number == m.Number && l.Reason == LeftOutBeyondSize }) {
-				continue
-			}
-			readBeyondSize = true
-			current, err := readOutcome(ctx, budget, func(ctx context.Context) (PullRequestState, error) { return b.GitHub.PullRequest(ctx, repo, m.Number) })
-			if err == nil && current.Head == m.Head {
-				members = append(members, m)
-			}
+	for range StagingTransitionsPerStep {
+		split, half, hasHalf, err := b.Store.NextHalf(ctx, repo)
+		if err != nil {
+			return false, err
 		}
-		if len(members) == 0 && readBeyondSize {
-			b.log().Warn("dispatch: merge bot: pending half has no current readable members; staging latest group", "repo", repo, "split", split.ID)
-			members = slices.Clone(group.Members)
-			hasHalf = false
+		candidates := group.Members
+		if hasHalf {
+			candidates = StagingHalfMembers(split.Members, half)
 		}
-	} else {
-		members = slices.Clone(group.Members)
-	}
-	excluded, err := b.Store.ExcludedHeads(ctx, repo, members)
-	if err != nil {
-		return false, err
-	}
-	members = slices.DeleteFunc(members, func(m Member) bool { return slices.Contains(excluded[m.Number], m.Head) })
-	// An upper layer never starts without the lower layer whose change it needs.
-	kept := members[:0]
-	for _, m := range members {
-		if m.Lower != 0 && !slices.ContainsFunc(kept, func(lower Member) bool { return lower.Number == m.Lower }) {
+		selected, err := ReadStagingSelection(ctx, b.Store, repo, candidates, group)
+		if err != nil {
+			return false, err
+		}
+		if !selected.Matched {
+			return false, nil
+		}
+		if hasHalf && len(selected.Members) == 0 {
+			if _, err := b.Store.ConsumeStagingHalf(ctx, repo, split.ID, half); err != nil {
+				return false, err
+			}
 			continue
 		}
-		kept = append(kept, m)
+		if hasHalf && len(selected.ReadHeads) > 0 {
+			verified := make([]Member, 0, len(selected.Members))
+			readFailed := false
+			for _, m := range selected.Members {
+				if slices.Contains(selected.ReadHeads, m.Number) {
+					current, err := readOutcome(ctx, budget, func(ctx context.Context) (PullRequestState, error) { return b.GitHub.PullRequest(ctx, repo, m.Number) })
+					if err != nil || current.Head != m.Head {
+						readFailed = true
+						continue
+					}
+				}
+				verified = append(verified, m)
+			}
+			selected, err = ReadStagingSelection(ctx, b.Store, repo, verified, group)
+			if err != nil {
+				return false, err
+			}
+			if len(selected.Members) == 0 {
+				if !readFailed {
+					if _, err := b.Store.ConsumeStagingHalf(ctx, repo, split.ID, half); err != nil {
+						return false, err
+					}
+					continue
+				}
+				b.log().Warn("dispatch: merge bot: pending half has no current readable members; staging latest group", "repo", repo, "split", split.ID)
+				selected, err = ReadStagingSelection(ctx, b.Store, repo, group.Members, group)
+				if err != nil {
+					return false, err
+				}
+				hasHalf = false
+			}
+		}
+		members := selected.Members
+		if len(members) == 0 {
+			return false, nil
+		}
+		last, found, err := b.Store.LastAuthoritativeStaging(ctx, repo)
+		if err != nil {
+			return false, err
+		}
+		if found && last.BaseSHA == group.BaseSHA && sameStagingMembers(last.Members, members) {
+			return false, nil
+		}
+		if _, err := b.Tokens.ContentsWriteToken(ctx, repo); err != nil {
+			b.logTokenRefusal(repo, err)
+			return false, nil
+		}
+		id, err := uuid.NewV7()
+		if err != nil {
+			return false, err
+		}
+		staging := Staging{Repo: repo, ID: id, Group: group.ID, BaseSHA: group.BaseSHA, Members: members}
+		if hasHalf {
+			staging.HalfOf = split.ID
+		}
+		return b.Store.StartStaging(ctx, staging)
 	}
-	members = kept
-	if len(members) == 0 {
-		return false, nil
-	}
-	holds, err := ReadStagingHolds(ctx, b.Store, repo, members)
-	if err != nil {
-		return false, err
-	}
-	members = EligibleAfterStagingHolds(members, group.BaseSHA, holds)
-	if len(members) == 0 {
-		return false, nil
-	}
-	last, found, err := b.Store.LastAuthoritativeStaging(ctx, repo)
-	if err != nil {
-		return false, err
-	}
-	if found && last.BaseSHA == group.BaseSHA && sameStagingMembers(last.Members, members) {
-		return false, nil
-	}
-	if _, err := b.Tokens.ContentsWriteToken(ctx, repo); err != nil {
-		b.logTokenRefusal(repo, err)
-		return false, nil
-	}
-	id, err := uuid.NewV7()
-	if err != nil {
-		return false, err
-	}
-	staging := Staging{Repo: repo, ID: id, Group: group.ID, BaseSHA: group.BaseSHA, Members: members}
-	if hasHalf {
-		staging.HalfOf = split.ID
-	}
-	return b.Store.StartStaging(ctx, staging)
+	return false, ErrStagingHalfSelectionBudget
 }
 func memberNumber(members []Member, number int) (Member, bool) {
 	for _, m := range members {

@@ -83,3 +83,16 @@ func (s failGroupRecords) EndStalledStaging(context.Context, string, uuid.UUID, 
 func (s *failCauseOnce) EndStalledStaging(context.Context, string, uuid.UUID, int, int64, string) (bool, error) {
 	return false, errors.ErrUnsupported
 }
+
+func (s *failGroupOnce) ConsumeStagingHalf(context.Context, string, uuid.UUID, []int) (bool, error) {
+	return false, errors.ErrUnsupported
+}
+func (s *outcomeWriteFailure) ConsumeStagingHalf(context.Context, string, uuid.UUID, []int) (bool, error) {
+	return false, errors.ErrUnsupported
+}
+func (s failGroupRecords) ConsumeStagingHalf(context.Context, string, uuid.UUID, []int) (bool, error) {
+	return false, errors.ErrUnsupported
+}
+func (s *failCauseOnce) ConsumeStagingHalf(context.Context, string, uuid.UUID, []int) (bool, error) {
+	return false, errors.ErrUnsupported
+}

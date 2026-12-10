@@ -280,23 +280,24 @@ const (
 
 // Staging keeps the built chain, pushes, recovery and verdict of one selected group.
 type Staging struct {
-	Repo          string
-	ID            uuid.UUID // UUIDv7, the staging component of each ref
-	Group         uuid.UUID
-	HalfOf        uuid.UUID // uuid.Nil for none
-	BaseSHA       string
-	Members       []Member
-	SHA, Tree     string         // empty until built
-	Commits       []string       // one per member, in order
-	Pushes        []StagingPush  // ascending by N
-	Cancels       map[string]int // observed cancels by work
-	Retried       []string       // targets retried once
-	Verdict       StagingVerdict
-	Halves        [][]int        // split halves by member number
-	FirstFailure  FailureContext // written once, unchanged across retries
-	StartedAt     time.Time      // database time
-	EndedAt       time.Time      // database time; zero while in flight
-	RefsDeletedAt time.Time
+	Repo           string
+	ID             uuid.UUID // UUIDv7, the staging component of each ref
+	Group          uuid.UUID
+	HalfOf         uuid.UUID // uuid.Nil for none
+	BaseSHA        string
+	Members        []Member
+	SHA, Tree      string         // empty until built
+	Commits        []string       // one per member, in order
+	Pushes         []StagingPush  // ascending by N
+	Cancels        map[string]int // observed cancels by work
+	Retried        []string       // targets retried once
+	Verdict        StagingVerdict
+	Halves         [][]int        // split halves by member number
+	ConsumedHalves []int          // one-based half ordinals retired or staged, persisted atomically
+	FirstFailure   FailureContext // written once, unchanged across retries
+	StartedAt      time.Time      // database time
+	EndedAt        time.Time      // database time; zero while in flight
+	RefsDeletedAt  time.Time
 }
 
 // StagingHold is the bounded history of unknown results for one unit's exact heads.

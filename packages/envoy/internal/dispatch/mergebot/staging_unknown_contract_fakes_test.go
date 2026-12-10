@@ -28,3 +28,7 @@ func (s *finalReviewStore) LastAuthoritativeStaging(context.Context, string) (St
 func (s *finalReviewStore) EndStalledStaging(context.Context, string, uuid.UUID, int, int64, string) (bool, error) {
 	return false, errors.ErrUnsupported
 }
+
+func (s *finalReviewStore) ConsumeStagingHalf(context.Context, string, uuid.UUID, []int) (bool, error) {
+	return false, errors.ErrUnsupported
+}

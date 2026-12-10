@@ -1,0 +1,113 @@
+package mergebot_test
+
+import (
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"testing"
+)
+
+func TestStagingChangedLowerHeadConsumesTheEmptyHalfAndMakesProgress(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.group.Members[1].Lower = 1
+	r.recordGroup(t)
+	split := seedStagingSplit(t, r, [][]int{{1, 2}, {3, 4}})
+	r.group.Members[0].Head = "new-lower-head"
+	r.recordGroup(t)
+	for range 3 {
+		r.step(t)
+	}
+	all := r.all(t)
+	if len(all) != 3 || len(all[1].Members) != 2 || all[1].Members[0].Number != 3 || len(all[2].Members) != 4 {
+		t.Fatalf("empty stacked half blocked later half/latest group: %+v; %s", all, r.logs.String())
+	}
+	source, half, ok, err := r.s.NextHalf(t.Context(), stagingRepo)
+	if err != nil || ok {
+		t.Fatalf("a consumed half returned again: %s %v %v %v", source.ID, half, ok, err)
+	}
+	var consumed []int
+	if err := r.p.QueryRow(t.Context(), `select consumed_halves from merge_bot_stagings where id=$1`, split.ID).Scan(&consumed); err != nil || len(consumed) != 2 {
+		t.Fatalf("split did not record both retirements: %v %v", consumed, err)
+	}
+}
+
+func seedSelectionEnding(t *testing.T, r *stagingRig, members []mergebot.Member, base string, verdict mergebot.StagingVerdict, halves [][]int) mergebot.Staging {
+	t.Helper()
+	s := mergebot.Staging{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), Group: r.group.ID, BaseSHA: base, Members: members}
+	if ok, err := r.s.StartStaging(t.Context(), s); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if verdict == mergebot.StagingUnknown {
+		if ok, err := r.s.EndUnknownStaging(t.Context(), stagingRepo, s.ID, 0, 0, "selection fixture: unknown cause"); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+	} else {
+		if ok, err := r.s.EndStaging(t.Context(), stagingRepo, s.ID, 0, 0, verdict, nil, halves); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+	}
+	return s
+}
+
+func TestStagingStoredHoldConsumesAHalfEvenWithoutFallbackCI(t *testing.T) {
+	t.Parallel()
+	for _, emptyFallback := range []bool{false, true} {
+		t.Run(map[bool]string{false: "fallback_already_tested", true: "fallback_empty"}[emptyFallback], func(t *testing.T) {
+			r := newStagingRig(t)
+			r.group.Members = []mergebot.Member{{Number: 1, Head: "head-1"}, {Number: 7, Head: "head-7"}, {Number: 8, Head: "head-8"}, {Number: 9, Head: "head-9"}}
+			r.group.LeftOut = []mergebot.LeftOut{{Number: 10, Reason: mergebot.LeftOutBeyondSize}}
+			r.recordGroup(t)
+			old := seedSelectionEnding(t, r, []mergebot.Member{{Number: 1, Head: "head-1"}, {Number: 2, Head: "head-2"}}, "old-source", mergebot.StagingSplits, [][]int{{1}, {2}})
+			seedSelectionEnding(t, r, []mergebot.Member{{Number: 10, Head: "head-10"}, {Number: 11, Head: "head-11"}}, "newer-source", mergebot.StagingSplits, [][]int{{10}, {11}})
+			seedSelectionEnding(t, r, r.group.Members[1:], r.group.BaseSHA, mergebot.StagingPassed, nil)
+			seedSelectionEnding(t, r, r.group.Members[:1], r.group.BaseSHA, mergebot.StagingUnknown, nil)
+			if emptyFallback {
+				for _, m := range r.group.Members[1:] {
+					seedSelectionEnding(t, r, []mergebot.Member{m}, r.group.BaseSHA, mergebot.StagingUnknown, nil)
+				}
+			}
+			r.g.pull[10] = mergebot.PullRequestState{Head: "head-10"}
+			var before int
+			if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_stagings`).Scan(&before); err != nil {
+				t.Fatal(err)
+			}
+			r.step(t)
+			var after int
+			if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_stagings`).Scan(&after); err != nil {
+				t.Fatal(err)
+			}
+			last := stagingForTimeout(t, r)
+			if after != before+1 || len(last.Members) != 1 || last.Members[0].Number != 10 || len(r.builder.sent) != 1 {
+				t.Fatalf("stored hold blocked the newer half or started fallback CI: %+v, before=%d after=%d pushes=%d; %s", last, before, after, len(r.builder.sent), r.logs.String())
+			}
+			var consumed []int
+			if err := r.p.QueryRow(t.Context(), `select consumed_halves from merge_bot_stagings where id=$1`, old.ID).Scan(&consumed); err != nil || len(consumed) != 1 || consumed[0] != 1 {
+				t.Fatalf("the impossible half was not retired without fallback: %v %v", consumed, err)
+			}
+		})
+	}
+}
+
+func TestStagingHalfRetirementsRespectTheStepBoundAndResume(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.group.Members = []mergebot.Member{{Number: 1, Head: "head-1"}, {Number: 7, Head: "head-7"}, {Number: 8, Head: "head-8"}, {Number: 9, Head: "head-9"}}
+	r.group.LeftOut = []mergebot.LeftOut{{Number: 10, Reason: mergebot.LeftOutBeyondSize}}
+	r.recordGroup(t)
+	for n := range 9 {
+		seedSelectionEnding(t, r, []mergebot.Member{{Number: 1, Head: "head-1"}, {Number: 2, Head: "head-2"}}, string(rune('a'+n)), mergebot.StagingSplits, [][]int{{1}, {2}})
+	}
+	newer := seedSelectionEnding(t, r, []mergebot.Member{{Number: 10, Head: "head-10"}, {Number: 11, Head: "head-11"}}, "newer", mergebot.StagingSplits, [][]int{{10}, {11}})
+	seedSelectionEnding(t, r, r.group.Members[:1], r.group.BaseSHA, mergebot.StagingUnknown, nil)
+	if _, _, _, err := r.s.NextHalf(t.Context(), stagingRepo); err != mergebot.ErrStagingHalfSelectionBudget {
+		t.Fatalf("retirements exceeded their per-step bound: %v", err)
+	}
+	var consumed int
+	if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_stagings where 1=any(consumed_halves)`).Scan(&consumed); err != nil || consumed != mergebot.StagingTransitionsPerStep {
+		t.Fatalf("retirement writes = %d %v", consumed, err)
+	}
+	split, half, ok, err := r.s.NextHalf(t.Context(), stagingRepo)
+	if err != nil || !ok || split.ID != newer.ID || len(half) != 1 || half[0] != 10 {
+		t.Fatalf("bounded selection did not resume past retired work: %s %v %v %v", split.ID, half, ok, err)
+	}
+}
