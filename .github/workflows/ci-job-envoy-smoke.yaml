@@ -16,6 +16,14 @@ name: CI job envoy-smoke
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
+    # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
+    secrets:
+      LEGION_CACHE_BUCKET:
+        required: false
+      LEGION_CACHE_REGION:
+        required: false
+      LEGION_CACHE_READER_ROLE:
+        required: false
     inputs:
       ci-ok-changes:
         description: >-
@@ -106,9 +114,14 @@ jobs:
           consts: packages/envoy/internal/testnats/nats.go HubImage
           images: ${{ steps.base-images.outputs.images }}
       - name: Set up Bazel
+        id: bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-smoke
+          check-run-id: ${{ job.check_run_id }}
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
           export-go-env: 'true'
       # Build the smoke image first: both the smoke test and the held-port image read
       # ENVOY_SMOKE_IMAGE from Docker. When smoke-image itself was reached, run it through
@@ -125,7 +138,14 @@ jobs:
           flags: --test_timeout=1200 --test_env=ENVOY_SMOKE_IMAGE
       - name: Build the listener image for downstream reached tests
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['smoke-image'] == null
-        run: bazel test --config=ci --test_timeout=1200 --test_env=ENVOY_SMOKE_IMAGE //packages/envoy:smoke_image
+        run: .github/actions/bazel-test/invocation/run.sh "$RUNNER_TEMP/bazel-invocation/smoke-image" test --config=ci --test_timeout=1200 --test_env=ENVOY_SMOKE_IMAGE //packages/envoy:smoke_image
+      # why: .github/ci-notes/ci-caches.md#the-invocation-artifacts
+      - name: Collect the smoke image's test for the cache upload
+        if: always()
+        uses: ./.github/actions/bazel-test/invocation
+        with:
+          dir: ${{ runner.temp }}/bazel-invocation/smoke-image
+          command: test
       # The image's notices (packages/envoy/docker/Dockerfile): the build fails when a license cannot
       # be determined, and the listing shows the image ships both files. The grep prints the
       # section of the notices that holds ce-noslop's MIT license, which ships because
@@ -162,7 +182,13 @@ jobs:
           flags: --test_timeout=900 --test_env=ENVOY_SMOKE_IMAGE --test_env=ENVOY_SMOKE_HELD_PORT_IMAGE
       - name: Build the held-port listener image for reached pulumi-host tests
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['heldport-image'] == null && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['pulumi-host'] != null
-        run: bazel test --config=ci --test_timeout=900 --test_env=ENVOY_SMOKE_IMAGE --test_env=ENVOY_SMOKE_HELD_PORT_IMAGE //packages/envoy/infra/host/heldportwrapper:heldport_image
+        run: .github/actions/bazel-test/invocation/run.sh "$RUNNER_TEMP/bazel-invocation/heldport-image" test --config=ci --test_timeout=900 --test_env=ENVOY_SMOKE_IMAGE --test_env=ENVOY_SMOKE_HELD_PORT_IMAGE //packages/envoy/infra/host/heldportwrapper:heldport_image
+      - name: Collect the held-port image's test for the cache upload
+        if: always()
+        uses: ./.github/actions/bazel-test/invocation
+        with:
+          dir: ${{ runner.temp }}/bazel-invocation/heldport-image
+          command: test
       # YAML programs with the pinned Pulumi CLI (.github/actions/install-pulumi) against this
       # runner's Docker, on the held-port image built above and on the docker provider the plugin's
       # first consumer pins. Each download is checked against its SHA-256 before it is unpacked or
@@ -220,6 +246,17 @@ jobs:
           # shellcheck disable=SC2016 # ${VERSION} is Pulumi's placeholder, not a shell expansion
           pulumi package get-schema "$RUNNER_TEMP/pr" | jq -e '.version == "1.2.3" and .pluginDownloadURL == "https://github.com/cybermonklabs/legion/releases/download/envoy-infra-v${VERSION}"'
         working-directory: packages/envoy/infra
+      # why: .github/ci-notes/ci-caches.md#the-daily-audit-run
+      - name: Compare the daily test results with the cache
+        if: always()
+        uses: ./.github/actions/bazel-test/daily
+        with:
+          audit: ${{ steps.bazel.outputs.audit }}
+          bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          region: ${{ secrets.LEGION_CACHE_REGION }}
+          aws-access-key-id: ${{ steps.bazel.outputs.aws-access-key-id }}
+          aws-secret-access-key: ${{ steps.bazel.outputs.aws-secret-access-key }}
+          aws-session-token: ${{ steps.bazel.outputs.aws-session-token }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

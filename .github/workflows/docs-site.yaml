@@ -33,6 +33,14 @@ name: Docs site
 # each job whose own workflow changed); a merge group that changes it runs every job whole.
 on:
   workflow_call:
+    # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
+    secrets:
+      LEGION_CACHE_BUCKET:
+        required: false
+      LEGION_CACHE_REGION:
+        required: false
+      LEGION_CACHE_READER_ROLE:
+        required: false
     inputs:
       upload-pages-artifact:
         description: >-
@@ -173,9 +181,15 @@ jobs:
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Set up Bazel
+        id: bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: docs
+          check-run-id: ${{ job.check_run_id }}
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
+          reader-trust: pending
           # The generator's builds of six Go commands are the host go's, outside the sandbox: they
           # read the go-docs entry restored above (only needed when the site unit runs).
           export-go-env: ${{ fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == '' }}
@@ -208,7 +222,13 @@ jobs:
       # runs both targets whole.
       - name: Typecheck and build the docs site with Bazel for the caller's deploy
         if: inputs.ci-ok-changes == ''
-        run: bazel test --config=ci --test_env=HOME --test_env=DATABASE_URL //docs/site:typecheck //docs/site:build
+        run: .github/actions/bazel-test/invocation/run.sh "$RUNNER_TEMP/bazel-invocation/site" test --config=ci --test_env=HOME --test_env=DATABASE_URL //docs/site:typecheck //docs/site:build
+      - name: Collect the site invocation for the cache upload
+        if: always()
+        uses: ./.github/actions/bazel-test/invocation
+        with:
+          dir: ${{ runner.temp }}/bazel-invocation/site
+          command: test
       # Every shot this run took, on every run and not on a failure alone, with the time
       # elements of each beside it. The pages' images are made rather than committed, so nothing
       # else in this repository can say whether two builds render them the same; and the
@@ -281,6 +301,18 @@ jobs:
       # ci.yaml's call only: on a merge-group run whose group this job's own result decides it
       # posts the failing ci-ok at once, and on every other run it posts nothing, the verdict
       # being `.github/workflows/ci.yaml#ci-ok` job's own check run (.github/actions/ci-ok-report says how).
+      # why: .github/ci-notes/ci-caches.md#the-daily-audit-run
+      - name: Compare the daily results and stop the cache reader
+        if: always()
+        uses: ./.github/actions/bazel-test/daily
+        with:
+          audit: ${{ steps.bazel.outputs.audit }}
+          bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          region: ${{ secrets.LEGION_CACHE_REGION }}
+          aws-access-key-id: ${{ steps.bazel.outputs.aws-access-key-id }}
+          aws-secret-access-key: ${{ steps.bazel.outputs.aws-secret-access-key }}
+          aws-session-token: ${{ steps.bazel.outputs.aws-session-token }}
+
       # ci.yaml's docs job runs on a pull request and on a merge group alike, so the step is live
       # here; docs-pages.yaml's call passes no `ci-ok-changes`, and the step skips.
       - name: Report ci-ok when this job decides a merge-group run

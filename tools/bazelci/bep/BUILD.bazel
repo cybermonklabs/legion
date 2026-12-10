@@ -15,6 +15,7 @@ go_test(
     ],
     deps = [
         ":bep",
+        "//tools/bazelci/bucket",
         "//tools/bazelci/execlog",
         "//tools/internal/testcheckout",
     ],
@@ -29,5 +30,8 @@ go_library(
     ],
     importpath = "github.com/sjawhar/legion/tools/bazelci/bep",
     visibility = ["//visibility:public"],
-    deps = ["//tools/bazelci/execlog"],
+    deps = [
+        "//tools/bazelci/bucket",
+        "//tools/bazelci/execlog",
+    ],
 )

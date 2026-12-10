@@ -23,6 +23,11 @@ on:
         description: Run every job on a branch too, as a run on main does.
         type: boolean
         default: false
+      # why: .github/ci-notes/ci-caches.md#the-daily-audit-run
+      audit:
+        description: Run every job uncached and compare its test results with the cache, as the daily run does.
+        type: boolean
+        default: false
       # why: .github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone
       two-builds-previous:
         description: >-
@@ -60,6 +65,14 @@ on:
         options: [default, plain, delay-0.5ms, delay-1ms, sample-alone]
         default: default
   workflow_call:
+    # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
+    secrets:
+      LEGION_CACHE_BUCKET:
+        required: false
+      LEGION_CACHE_REGION:
+        required: false
+      LEGION_CACHE_READER_ROLE:
+        required: false
   # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
   schedule:
     - cron: "37 16 * * *"
@@ -114,7 +127,7 @@ jobs:
       sessions_script: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.sessions_script }}
       # why: .github/ci-notes/ci.md#why-the-docs-output-is-selected-like-any-other
       docs: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.docs }}
-      worker_image: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.worker_image }}
+      worker_image: ${{ steps.scope.outputs.every_job && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && (inputs.every-job || inputs.audit)) && 'true' || github.event_name == 'merge_group' && steps.select.outputs.worker_image || 'false' }}
       # Native image admission excludes specialized alone dispatches, not unreached targets.
       browser_image: ${{ steps.scope.outputs.every_job && 'true' || !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
       pgvector_textsearch_image: ${{ steps.scope.outputs.every_job && 'true' || !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
@@ -191,7 +204,7 @@ jobs:
         timeout-minutes: 1
         env:
           IS_MAIN: ${{ steps.ref.outputs.is_main }}
-          EVERY_JOB: ${{ inputs.every-job }}
+          EVERY_JOB: ${{ inputs.every-job || inputs.audit }}
           TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
           FORMAL_MODELS_DEEP: ${{ inputs.formal-models-deep }}
         run: |
@@ -319,10 +332,16 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/ci.md#why-the-lint-job-holds-each-of-its-scopes
-    permissions:
+    permissions: &bazel-reader
       contents: read
       actions: read
       checks: write
+      # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
+      id-token: write
+    secrets: &cache-reader
+      LEGION_CACHE_BUCKET: ${{ secrets.LEGION_CACHE_BUCKET }}
+      LEGION_CACHE_REGION: ${{ secrets.LEGION_CACHE_REGION }}
+      LEGION_CACHE_READER_ROLE: ${{ secrets.LEGION_CACHE_READER_ROLE }}
     uses: ./.github/workflows/ci-job-lint.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -371,6 +390,8 @@ jobs:
       packages: write
       actions: read
       checks: write
+      id-token: write
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-ci-images.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -405,10 +426,8 @@ jobs:
   typecheck:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.typecheck == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-typecheck.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -432,10 +451,8 @@ jobs:
   tooling-checks:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.tooling_checks == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-test.yaml
     with:
       # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
@@ -446,10 +463,8 @@ jobs:
   daemon-go:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.daemon_go_tests == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-daemon-go.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -458,10 +473,8 @@ jobs:
   plugin-pack:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.plugin_pack == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-plugin-pack.yaml
     with:
       # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
@@ -472,10 +485,8 @@ jobs:
   step-models-chain:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.step_models_chain == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-plugin-pack.yaml
     with:
       # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
@@ -486,10 +497,8 @@ jobs:
   private-names-port:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.private_names_port == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-private-names-port.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -499,10 +508,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.docs == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     # why: .github/ci-notes/ci.md#why-the-docs-job-declares-the-scopes-the-called-workflow-needs
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/docs-site.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -510,10 +517,8 @@ jobs:
   contracts:
     needs: changes
     if: needs.changes.outputs.contracts == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-contracts.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -522,10 +527,8 @@ jobs:
   test-fixtures:
     needs: changes
     if: needs.changes.outputs.test_fixtures == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-test-fixtures.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -533,10 +536,8 @@ jobs:
   conflicts-script:
     needs: changes
     if: needs.changes.outputs.conflicts_script == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-conflicts-script.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -545,10 +546,8 @@ jobs:
   sessions-script:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.sessions_script == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-sessions-script.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -557,10 +556,8 @@ jobs:
   broker-client:
     needs: changes
     if: needs.changes.outputs.broker_client == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-broker-client.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -568,10 +565,8 @@ jobs:
   envoy-client:
     needs: changes
     if: needs.changes.outputs.envoy_client == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-envoy-client.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -579,10 +574,8 @@ jobs:
   pi-shared:
     needs: changes
     if: needs.changes.outputs.pi_shared == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-pi-shared.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -590,10 +583,8 @@ jobs:
   pi-envoy:
     needs: changes
     if: needs.changes.outputs.pi_envoy == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-pi-envoy.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -602,10 +593,8 @@ jobs:
   pi-legion:
     needs: changes
     if: needs.changes.outputs.pi_legion == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-pi-legion.yaml
     with:
       # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
@@ -616,10 +605,8 @@ jobs:
   pi-legion-build:
     needs: changes
     if: needs.changes.outputs.pi_legion_build == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-pi-legion.yaml
     with:
       # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
@@ -630,10 +617,8 @@ jobs:
   dispatch-ui:
     needs: changes
     if: needs.changes.outputs.dispatch_ui == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-dispatch-ui.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -643,10 +628,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.dispatch_browser == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     # why: .github/ci-notes/ci.md#why-the-dispatch-browser-job-declares-the-scopes-the-called-workflow-needs
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/dispatch-browser.yaml
     with:
       # why: .github/ci-notes/ci.md#what-the-lane-input-reads
@@ -660,10 +643,8 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && needs.changes.outputs.pull_request == 'true' && needs.changes.outputs.dispatch_browser_pr == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/ci.md#why-the-dispatch-browser-job-declares-the-scopes-the-called-workflow-needs
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/dispatch-browser.yaml
     with:
       # why: .github/ci-notes/ci.md#what-the-lane-input-reads
@@ -674,10 +655,8 @@ jobs:
   claude-envoy:
     needs: changes
     if: needs.changes.outputs.claude_envoy == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-claude-envoy.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -686,10 +665,8 @@ jobs:
   envoy-go-build:
     needs: changes
     if: needs.changes.outputs.envoy_go_build == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-envoy-go-build.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -699,10 +676,8 @@ jobs:
   envoy-go-checks:
     needs: changes
     if: needs.changes.outputs.envoy_go_checks == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-envoy-go-checks.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -711,10 +686,8 @@ jobs:
   envoy-go:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.envoy_go == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-envoy-go.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -725,10 +698,8 @@ jobs:
     needs: changes
     # why: .github/ci-notes/ci.md#what-the-changes-job-selects-and-the-two-terms-every-job-carries
     if: needs.changes.outputs.envoy_infra_go == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-envoy-infra-go.yaml
     with:
       # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
@@ -739,10 +710,8 @@ jobs:
   envoy-infra-build:
     needs: changes
     if: needs.changes.outputs.envoy_infra_build == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-envoy-infra-go.yaml
     with:
       # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
@@ -753,10 +722,8 @@ jobs:
   text-checks:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.text_checks == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-text-checks.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -766,10 +733,8 @@ jobs:
   envoy-go-race:
     needs: changes
     if: needs.changes.outputs.envoy_go_race == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-envoy-go-race.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -778,10 +743,8 @@ jobs:
   envoy-go-race-api:
     needs: changes
     if: needs.changes.outputs.envoy_go_race_api == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-envoy-go-race-api.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -790,10 +753,8 @@ jobs:
   envoy-go-claim-model:
     needs: changes
     if: needs.changes.outputs.envoy_go_claim_model == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-envoy-go-claim-model.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -814,10 +775,8 @@ jobs:
   dispatch-memory:
     needs: changes
     if: needs.changes.outputs.dispatch_memory == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-dispatch-memory.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -826,10 +785,8 @@ jobs:
   dispatch-multiprocess:
     needs: changes
     if: needs.changes.outputs.dispatch_multiprocess == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-dispatch-multiprocess.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -838,10 +795,8 @@ jobs:
   dispatch-two-builds:
     needs: changes
     if: needs.changes.outputs.dispatch_two_builds == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-dispatch-two-builds.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -852,10 +807,8 @@ jobs:
   listener-server-change:
     needs: changes
     if: needs.changes.outputs.listener_server_change == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-listener-server-change.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -864,10 +817,8 @@ jobs:
   broker-multiprocess:
     needs: changes
     if: needs.changes.outputs.broker_multiprocess == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-broker-multiprocess.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -890,10 +841,8 @@ jobs:
   envoy-smoke:
     needs: changes
     if: needs.changes.outputs.envoy_smoke == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-envoy-smoke.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -902,10 +851,8 @@ jobs:
   envoy-e2e-local:
     needs: changes
     if: needs.changes.outputs.envoy_e2e_local == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-envoy-e2e-local.yaml
     with:
       # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
@@ -916,10 +863,8 @@ jobs:
   envoy-session-stall:
     needs: changes
     if: needs.changes.outputs.envoy_session_stall == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-envoy-session-stall.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -928,10 +873,8 @@ jobs:
   envoy-refill:
     needs: changes
     if: needs.changes.outputs.envoy_refill == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-envoy-e2e-local.yaml
     with:
       # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
@@ -942,10 +885,8 @@ jobs:
   ci-filters:
     needs: changes
     if: needs.changes.outputs.ci_filters == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-ci-filters.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -962,10 +903,10 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: .github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only
+  # why: .github/ci-notes/ci-caches.md#the-daily-audit-run
   worker-image:
     needs: changes
-    if: github.event_name == 'merge_group' && github.run_attempt == '1' && needs.changes.outputs.worker_image == 'true'
+    if: needs.changes.outputs.worker_image == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     uses: ./.github/workflows/worker-image.yaml
     # why: .github/ci-notes/ci.md#why-the-worker-image-job-grants-every-scope-the-called-workflow-declares
     permissions:
@@ -975,6 +916,7 @@ jobs:
       checks: write
       id-token: write
       attestations: write
+    secrets: *cache-reader
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -1014,10 +956,8 @@ jobs:
   merge-window-image:
     needs: changes
     if: needs.changes.outputs.merge_window_image == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-reader
+    secrets: *cache-reader
     uses: ./.github/workflows/ci-job-merge-window-image.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}

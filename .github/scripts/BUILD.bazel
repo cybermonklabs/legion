@@ -217,7 +217,7 @@ harness_test(
     ],
 )
 
-# Job test: the image trigger path check.
+# Job test: the image trigger path check. One case reads the real ci.yaml and worker-image.yaml.
 harness_test(
     name = "check_image_trigger_paths_test",
     src = "check-image-trigger-paths.test.sh",
@@ -225,6 +225,7 @@ harness_test(
         "check-image-trigger-paths.sh",
         "test-lib.sh",
         "workflow_paths.py",
+        "//:github_workflows",
         "//bazel:bazel_patterns.py",
     ],
 )

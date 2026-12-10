@@ -323,16 +323,17 @@ resources:
     options:
       provider: ${aws}
 
-  # The jobs of ci.yaml, and of the ci-job-*.yaml workflows it calls, read on this repository's pull
-  # requests, merge groups, main, scratch/ branches and the merge bot's automation/merge-bot/
-  # staging branches. A job inside a called workflow carries the called file's job_workflow_ref,
-  # and ci.yaml keeps its shards in called files to stay under GitHub's size limit for a workflow
-  # file. A fork's run gets no OIDC token.
+  # The jobs of ci.yaml, and of the workflows it calls (the ci-job-*.yaml files, docs-site.yaml,
+  # dispatch-browser.yaml and worker-image.yaml), read on this repository's pull requests, merge
+  # groups, main, scratch/ branches and the merge bot's automation/merge-bot/ staging branches.
+  # A job inside a called workflow carries the called file's job_workflow_ref, and ci.yaml keeps
+  # its shards in called files to stay under GitHub's size limit for a workflow file.
+  # A fork's run gets no OIDC token.
   reader:
     type: aws:iam:Role
     properties:
       name: ${unpublished.readerRole}
-      maxSessionDuration: 4560
+      maxSessionDuration: 3600
       assumeRolePolicy:
         fn::toJSON:
           Version: "2012-10-17"
@@ -356,6 +357,9 @@ resources:
                   "token.actions.githubusercontent.com:job_workflow_ref":
                     - cybermonklabs/legion/.github/workflows/ci.yaml@*
                     - cybermonklabs/legion/.github/workflows/ci-job-*.yaml@*
+                    - cybermonklabs/legion/.github/workflows/docs-site.yaml@*
+                    - cybermonklabs/legion/.github/workflows/dispatch-browser.yaml@*
+                    - cybermonklabs/legion/.github/workflows/worker-image.yaml@*
     options:
       provider: ${aws}
 

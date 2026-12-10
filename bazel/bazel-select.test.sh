@@ -1193,7 +1193,8 @@ every=""
 for leg in 1 2 3; do
   run_action_step "$run" "$FAILED" "$leg" false failure
   check "changes failed and left no artifact, leg $leg of 3: exits 0" "$(is "$action_status" 0)"
-  check "  runs bazel test once" "$(is "$(grep -c '^test --config=ci ' "$run/ran.log" || true)" 1)"
+  check "  runs bazel test once" "$(is "$(grep -c '^test ' "$run/ran.log" || true)" 1)"
+  check "  retains the CI configuration" "$(contains "$(cat "$run/ran.log")" ' --config=ci ')"
   check "  on the leg's share of the unit whole, as a whole file of the answer gives it" "$(is "$ran" "$(whole_share "$leg")")"
   [ "$leg" != 1 ] || no_artifact_out=$action_out
   every="$every$ran"$'\n'

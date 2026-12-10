@@ -29,6 +29,14 @@ name: CI job envoy-infra-go
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
+    # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
+    secrets:
+      LEGION_CACHE_BUCKET:
+        required: false
+      LEGION_CACHE_REGION:
+        required: false
+      LEGION_CACHE_READER_ROLE:
+        required: false
     inputs:
       job:
         description: >-
@@ -108,9 +116,14 @@ jobs:
             packages/envoy/internal/testnats/nats.go HubImage
             packages/envoy/internal/testpg/testpg.go Image
       - name: Set up Bazel
+        id: bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-infra-go
+          check-run-id: ${{ job.check_run_id }}
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
           export-go-env: 'true'
       # Only what the natslive tag adds: envoy-infra-build runs core, seed and gcp's untagged tests
       # under -race, so the filter comes from go-tagged-tests.sh at run time.
@@ -130,6 +143,18 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-infra-go
           flags: --config=natslive --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1500 --test_env=TESTCONTAINERS_RYUK_DISABLED
+      # why: .github/ci-notes/ci-caches.md#the-daily-audit-run
+      - &daily_comparison
+        name: Compare the daily test results with the cache
+        if: always()
+        uses: ./.github/actions/bazel-test/daily
+        with:
+          audit: ${{ steps.bazel.outputs.audit }}
+          bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          region: ${{ secrets.LEGION_CACHE_REGION }}
+          aws-access-key-id: ${{ steps.bazel.outputs.aws-access-key-id }}
+          aws-secret-access-key: ${{ steps.bazel.outputs.aws-secret-access-key }}
+          aws-session-token: ${{ steps.bazel.outputs.aws-session-token }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -180,9 +205,14 @@ jobs:
           key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum') }}
           restore-keys: ${{ format('go-envoy-infra-{0}-{1}-', runner.os, runner.arch) }}
       - name: Set up Bazel
+        id: bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-infra-build
+          check-run-id: ${{ job.check_run_id }}
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
           export-go-env: 'true'
       # setup-go's gofmt, on PATH: go.mod's version, which is go.work's, the one rules_go's SDK is.
       - name: Check Go formatting
@@ -220,6 +250,7 @@ jobs:
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+      - *daily_comparison
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

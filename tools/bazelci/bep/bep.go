@@ -41,6 +41,10 @@ type Stream struct {
 	ActionsStart *time.Duration
 	// LastMessage says the stream holds the event Bazel marks as its last.
 	LastMessage bool
+	// The population's native child graph is retained in the same decoding pass. Partial
+	// streams remain readable; consumers such as the daily audit opt into Complete.
+	announced map[string]bool
+	observed  map[string]bool
 }
 
 // Started is BuildStarted.
@@ -259,33 +263,58 @@ func (c *configurationJSON) id() string {
 	return c.ID
 }
 
+type targetIDJSON struct {
+	Label         string             `json:"label"`
+	Configuration *configurationJSON `json:"configuration"`
+	Aspect        string             `json:"aspect"`
+}
+
+type resultIDJSON struct {
+	Label         string             `json:"label"`
+	Configuration *configurationJSON `json:"configuration"`
+	Run           int32              `json:"run"`
+	Shard         int32              `json:"shard"`
+	Attempt       int32              `json:"attempt"`
+}
+
+type eventIDJSON struct {
+	Started          *struct{}     `json:"started"`
+	TargetConfigured *targetIDJSON `json:"targetConfigured"`
+	TargetCompleted  *targetIDJSON `json:"targetCompleted"`
+	TestResult       *resultIDJSON `json:"testResult"`
+	TestSummary      *targetIDJSON `json:"testSummary"`
+	BuildFinished    *struct{}     `json:"buildFinished"`
+	BuildMetrics     *struct{}     `json:"buildMetrics"`
+	Pattern          *struct {
+		Patterns []string `json:"pattern"`
+	} `json:"pattern"`
+}
+
+// populationKey names events that establish the requested/configured test population.
+func (id eventIDJSON) populationKey() string {
+	switch {
+	case id.Pattern != nil:
+		patterns, _ := json.Marshal(id.Pattern.Patterns)
+		return "pattern " + string(patterns)
+	case id.TargetConfigured != nil:
+		return "configured " + id.TargetConfigured.Label + " " + id.TargetConfigured.Aspect
+	case id.TargetCompleted != nil:
+		c := id.TargetCompleted
+		return "completed " + c.Label + " " + c.Configuration.id() + " " + c.Aspect
+	case id.TestSummary != nil:
+		c := id.TestSummary
+		return "summary " + c.Label + " " + c.Configuration.id()
+	case id.TestResult != nil:
+		r := id.TestResult
+		return fmt.Sprintf("result %s %s run %d shard %d attempt %d", r.Label, r.Configuration.id(), r.Run, r.Shard, r.Attempt)
+	}
+	return ""
+}
+
 type eventJSON struct {
-	ID struct {
-		Started          *struct{} `json:"started"`
-		TargetConfigured *struct {
-			Label  string `json:"label"`
-			Aspect string `json:"aspect"`
-		} `json:"targetConfigured"`
-		TargetCompleted *struct {
-			Label         string             `json:"label"`
-			Configuration *configurationJSON `json:"configuration"`
-			Aspect        string             `json:"aspect"`
-		} `json:"targetCompleted"`
-		TestResult *struct {
-			Label         string             `json:"label"`
-			Configuration *configurationJSON `json:"configuration"`
-			Run           int32              `json:"run"`
-			Shard         int32              `json:"shard"`
-			Attempt       int32              `json:"attempt"`
-		} `json:"testResult"`
-		TestSummary *struct {
-			Label         string             `json:"label"`
-			Configuration *configurationJSON `json:"configuration"`
-		} `json:"testSummary"`
-		BuildFinished *struct{} `json:"buildFinished"`
-		BuildMetrics  *struct{} `json:"buildMetrics"`
-	} `json:"id"`
-	Started *struct {
+	ID       eventIDJSON   `json:"id"`
+	Children []eventIDJSON `json:"children"`
+	Started  *struct {
 		UUID             string `json:"uuid"`
 		Command          string `json:"command"`
 		BuildToolVersion string `json:"buildToolVersion"`
@@ -359,7 +388,7 @@ func ReadFile(path string) (*Stream, error) {
 
 // Read reads a build-event stream: one JSON event per line.
 func Read(r io.Reader) (*Stream, error) {
-	s := &Stream{}
+	s := &Stream{announced: map[string]bool{}, observed: map[string]bool{}}
 	in := bufio.NewReader(r)
 	for {
 		line, err := in.ReadBytes('\n')
@@ -386,6 +415,14 @@ func (s *Stream) event(line []byte) error {
 	n := s.Events
 	if e.LastMessage {
 		s.LastMessage = true
+	}
+	if key := e.ID.populationKey(); key != "" {
+		s.observed[key] = true
+	}
+	for _, child := range e.Children {
+		if key := child.populationKey(); key != "" {
+			s.announced[key] = true
+		}
 	}
 	id := e.ID
 	switch {
@@ -457,6 +494,29 @@ func (s *Stream) event(line []byte) error {
 			d := time.Duration(millis) * time.Millisecond
 			s.ActionsStart = &d
 		}
+	}
+	return nil
+}
+
+// Complete rejects an incomplete test population without making partial streams unreadable.
+// It checks native child announcements, BuildFinished and lastMessage, not the build's success.
+// Consumers must still establish that the posted test results came from real executed tries.
+func (s *Stream) Complete() error {
+	var missing []string
+	if s.Finished == nil {
+		missing = append(missing, "BuildFinished")
+	}
+	if !s.LastMessage {
+		missing = append(missing, "lastMessage")
+	}
+	for key := range s.announced {
+		if !s.observed[key] {
+			missing = append(missing, key)
+		}
+	}
+	if len(missing) > 0 {
+		slices.Sort(missing)
+		return fmt.Errorf("incomplete build-event stream: missing %s", strings.Join(missing, "; "))
 	}
 	return nil
 }

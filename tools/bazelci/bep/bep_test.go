@@ -2,6 +2,7 @@ package bep_test
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -272,5 +273,109 @@ func TestInvocationSetupAcceptsZeroAndLargestRepresentableMilliseconds(t *testin
 				t.Fatalf("valid setup %s: got %v, want %v", encoded, s.ActionsStart, tc.want)
 			}
 		}
+	}
+}
+
+// Completeness is independent of a build's success and of where its test results were served.
+func TestCompleteAcceptsCapturedTestPopulations(t *testing.T) {
+	t.Parallel()
+	for _, shape := range []string{"cold", "disk-hit", "remote-hit", "failure", "timeout", "sharded", "flaky", "audit", "action-cache-hit", "expanded"} {
+		t.Run(shape, func(t *testing.T) {
+			if err := readShape(t, shape).Complete(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// Removing an announced native event must not make the remaining sibling establish completeness.
+// Reading the partial capture still succeeds; only the opt-in completeness check rejects it.
+func TestCompleteRefusesMissingNativeChildrenAndEnd(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile(filepath.Join(shapeDir("sharded"), "bep.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, prefix string
+	}{
+		{"configured", `{"id":{"targetConfigured":`},
+		{"completed", `{"id":{"targetCompleted":`},
+		{"summary", `{"id":{"testSummary":`},
+		{"second shard", `{"id":{"testResult":{"label":"//:sharded_test","run":1,"shard":2,`},
+		{"finished", `{"id":{"buildFinished":`},
+		{"last message", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			text := string(data)
+			if c.prefix == "" {
+				if strings.Count(text, `"lastMessage":true`) != 1 {
+					t.Fatal("the captured stream does not have one lastMessage")
+				}
+				text = strings.Replace(text, `"lastMessage":true`, `"lastMessage":false`, 1)
+			} else {
+				var kept []string
+				removed := 0
+				for _, line := range strings.Split(text, "\n") {
+					if strings.HasPrefix(line, c.prefix) {
+						removed++
+					} else {
+						kept = append(kept, line)
+					}
+				}
+				if removed != 1 {
+					t.Fatalf("removed %d native events, want one", removed)
+				}
+				text = strings.Join(kept, "\n")
+			}
+			s, err := bep.Read(strings.NewReader(text))
+			if err != nil {
+				t.Fatalf("partial stream became unreadable: %v", err)
+			}
+			first, second := s.Complete(), s.Complete()
+			if first == nil || second == nil || first.Error() != second.Error() {
+				t.Fatalf("completeness checks are %v and %v, want the same refusal", first, second)
+			}
+			if c.name == "second shard" && (len(s.TestResults) != 1 || s.TestResults[0].ID.Shard != 1) {
+				t.Fatalf("remaining native results: %+v; want the first shard", s.TestResults)
+			}
+		})
+	}
+}
+
+func TestCompleteKeepsAnnouncedResultIdentity(t *testing.T) {
+	t.Parallel()
+	base := bep.ResultID{Label: "//:test", Configuration: "configuration-a", Run: 1, Shard: 1, Attempt: 1}
+	for _, field := range []string{"same", "configuration", "run", "shard", "attempt"} {
+		t.Run(field, func(t *testing.T) {
+			expected := base
+			switch field {
+			case "configuration":
+				expected.Configuration = "configuration-b"
+			case "run":
+				expected.Run++
+			case "shard":
+				expected.Shard++
+			case "attempt":
+				expected.Attempt++
+			}
+			native := func(id bep.ResultID) string {
+				return fmt.Sprintf(`{"label":%q,"configuration":{"id":%q},"run":%d,"shard":%d,"attempt":%d}`,
+					id.Label, id.Configuration, id.Run, id.Shard, id.Attempt)
+			}
+			text := `{"id":{"targetCompleted":{"label":"//:test","configuration":{"id":"configuration-a"}}},"children":[{"testResult":` + native(expected) + `}],"completed":{"success":true}}` + "\n" +
+				`{"id":{"testResult":` + native(base) + `},"testResult":{"status":"PASSED"}}` + "\n" +
+				`{"id":{"buildFinished":{}},"finished":{},"lastMessage":true}` + "\n"
+			s, err := bep.Read(strings.NewReader(text))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(s.TestResults) != 1 || s.TestResults[0].ID != base {
+				t.Fatalf("posted native identities changed: %+v", s.TestResults)
+			}
+			if err := s.Complete(); (err == nil) != (field == "same") {
+				t.Fatalf("announced %+v, posted %+v: completeness error %v", expected, base, err)
+			}
+		})
 	}
 }

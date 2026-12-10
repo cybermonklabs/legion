@@ -1,0 +1,48 @@
+name: Compare the daily results and stop the cache reader
+description: >-
+  The daily run's comparison of one runner job, after its last collected invocation: bazel-cache
+  daily reads the results of each invocation the job collected with
+  .github/actions/bazel-test/invocation and compares each test spawn with the entry the cache
+  holds for its inputs, and the step fails on a difference or a missing comparison, so the
+  scheduled run fails. A calling job runs it after its last collected invocation, with `always()`,
+  and passes setup-bazel's output `audit`: only the daily comparison receives the reader session.
+  It then stops the owned cache reader even when the comparison failed. No Bazel command reads
+  the session's credentials
+  (.github/ci-notes/ci-caches.md#the-daily-audit-run).
+inputs:
+  audit:
+    description: setup-bazel's output audit, true only for the daily audit run.
+    required: true
+  bucket:
+    description: The cache bucket's name, the secret LEGION_CACHE_BUCKET.
+    required: true
+  region:
+    description: The bucket's AWS region, the secret LEGION_CACHE_REGION.
+    required: true
+  aws-access-key-id:
+    description: setup-bazel's output aws-access-key-id.
+    required: true
+  aws-secret-access-key:
+    description: setup-bazel's output aws-secret-access-key.
+    required: true
+  aws-session-token:
+    description: setup-bazel's output aws-session-token.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Compare each collected invocation's test results with the cache
+      if: always() && inputs.audit == 'true'
+      shell: bash
+      env:
+        LEGION_CACHE_BUCKET: ${{ inputs.bucket }}
+        LEGION_CACHE_REGION: ${{ inputs.region }}
+        AWS_ACCESS_KEY_ID: ${{ inputs.aws-access-key-id }}
+        AWS_SECRET_ACCESS_KEY: ${{ inputs.aws-secret-access-key }}
+        AWS_SESSION_TOKEN: ${{ inputs.aws-session-token }}
+      run: bash "$GITHUB_ACTION_PATH/daily.sh"
+
+    - name: Stop the owned cache reader
+      if: always()
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/../../setup-bazel/remote-cache.sh" stop

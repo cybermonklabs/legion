@@ -21,12 +21,71 @@ description: >-
   request, and ci.yaml's bazel-disk-superseded deletes the entries its newer saves supersede.
   Forks and merge groups restore only. Bazel still runs on every invocation and decides which
   builds and sandboxed test results have matching inputs; external tests always execute.
+
+  In a job that builds or tests (neither `restore-cache` nor `restore-disk-cache` is 'false') and
+  names its `check-run-id`, it exports LEGION_BAZEL_RUNNER, `<job>-<check-run-id>`, the runner
+  job's own identity, which names the artifacts of each invocation
+  .github/actions/bazel-test/invocation collects, and builds that collector
+  (.github/actions/bazel-test/invocation/collector.sh) after the reader started. It reads
+  the remote cache in S3 when its three cache inputs (`cache-bucket`, `cache-region` and
+  `cache-reader-role`) are set, the run is not from a fork and the cache reader role's trust
+  admits the run's event and ref: it signs in with the job's OIDC token, exports neither the
+  region nor the session's credentials to the job's environment, and starts bazel-remote, which
+  reads the bucket straight over HTTPS and which Bazel reads on 127.0.0.1:9092, read only, with
+  outage settings that make every later action run once the bucket stops answering. A sign-in
+  failure fails the job unless this caller explicitly declares its new reader trust pending.
+  A pending refusal warns and reads no remote cache. An unadmitted ref, missing input or fork
+  starts no reader; the job still runs its requested targets.
+  The session's three credentials reach only the start step and this action's outputs, which the
+  calling job hands to its daily comparison step alone
+  (.github/ci-notes/ci-caches.md#the-remote-cache-reader).
+
+  In the daily run (a `schedule` run of CI, or a manual CI run with `audit`) it makes every Bazel
+  command of the job read no cached result: no disk cache and no cached test result, and no
+  reader started, though the job still signs in for its daily comparison. Each invocation run
+  through .github/actions/bazel-test/invocation/run.sh then cleans the output base first. A
+  caller with pending reader trust whose sign-in is refused still does all of that, but reports
+  that its daily comparison is not run and gives `audit` false; every other daily job keeps
+  `audit` true, and its comparison fails where the job holds no reader session
+  (.github/ci-notes/ci-caches.md#the-daily-audit-run).
 inputs:
   job:
     description: >-
       The id of the job of .github/workflows/ci.yaml this step runs in: the disk cache is kept per
       job and per architecture, so the restore asks for this job's. Required unless
       `restore-cache` or `restore-disk-cache` is 'false'.
+    required: false
+    default: ""
+  check-run-id:
+    description: >-
+      `job.check_run_id` of the calling job: with `job`, it names the artifacts of each Bazel
+      invocation the job collects, and the collector is built. Empty for a job that collects no
+      invocation (the fills of .github/workflows/ci-caches.yaml), where a collect step fails.
+    required: false
+    default: ""
+  cache-bucket:
+    description: >-
+      The cache bucket's name, the secret LEGION_CACHE_BUCKET. With cache-region and
+      cache-reader-role set, a job that builds or tests reads the remote cache; empty, it reads
+      none. Only the reader decision and the reader's start receive it.
+    required: false
+    default: ""
+  cache-region:
+    description: >-
+      The bucket's AWS region, the secret LEGION_CACHE_REGION. Only the reader decision, the role
+      sign-in and the reader's start receive it.
+    required: false
+    default: ""
+  cache-reader-role:
+    description: >-
+      The role the reader assumes, the secret LEGION_CACHE_READER_ROLE. Only the reader decision
+      and the role sign-in receive it.
+    required: false
+    default: ""
+  reader-trust:
+    description: >-
+      'pending' only for a caller whose new reader workflow trust has not been applied: a refused
+      sign-in warns and reads no remote cache. Empty makes every refused sign-in fail setup.
     required: false
     default: ""
   bazel-diff:
@@ -52,6 +111,30 @@ inputs:
       only bazel query and bazel mod and execute no build or test actions).
     required: false
     default: "true"
+outputs:
+  remote-cache-read:
+    description: Whether the job actually started the remote cache reader (false in audit mode).
+    value: ${{ steps.reader.outputs.read == 'true' }}
+  audit:
+    description: >-
+      'true' in the daily run, where every Bazel command of the job reads no cached result and the
+      job's daily comparison step runs, failing where the job holds no reader session. 'false'
+      outside the daily run, and in a daily run whose call passes `reader-trust: pending` and whose
+      sign-in was actually refused: that job still runs every command uncached
+      (LEGION_BAZEL_AUDIT stays set) and reports that its daily comparison was not run, which is no
+      comparison pass.
+    value: ${{ steps.audit.outputs.audit == 'true' && steps.uncompared.outputs.uncompared != 'true' }}
+  # The reader session's credentials, which the sign-in masks, for the calling job's daily
+  # comparison step alone.
+  aws-access-key-id:
+    description: The reader session's access key id, empty where this job did not sign in.
+    value: ${{ steps.aws.outputs.aws-access-key-id }}
+  aws-secret-access-key:
+    description: The reader session's secret access key, empty where this job did not sign in.
+    value: ${{ steps.aws.outputs.aws-secret-access-key }}
+  aws-session-token:
+    description: The reader session's session token, empty where this job did not sign in.
+    value: ${{ steps.aws.outputs.aws-session-token }}
 runs:
   using: composite
   steps:
@@ -61,6 +144,7 @@ runs:
         WITH_BAZEL_DIFF: ${{ inputs.bazel-diff }}
         EXPORT_GO_ENV: ${{ inputs.export-go-env }}
         JOB: ${{ inputs.job }}
+        CHECK_RUN_ID: ${{ inputs.check-run-id }}
         RESTORE_CACHE: ${{ inputs.restore-cache }}
         RESTORE_DISK_CACHE: ${{ inputs.restore-disk-cache }}
       run: |
@@ -68,6 +152,12 @@ runs:
         if [ "$RESTORE_CACHE" != false ] && [ "$RESTORE_DISK_CACHE" != false ] && [ -z "$JOB" ]; then
           echo "::error::setup-bazel: inputs.job is required when restoring the disk cache" >&2
           exit 1
+        fi
+        if [ "$RESTORE_CACHE" != false ] && [ "$RESTORE_DISK_CACHE" != false ] && [ -n "$CHECK_RUN_ID" ]; then
+          # The runner job's identity, for the artifacts of the invocations it collects: GitHub
+          # gives each job of each attempt, each leg of a matrix among them, a check run of its own.
+          echo "LEGION_BAZEL_RUNNER=$JOB-$CHECK_RUN_ID" >> "$GITHUB_ENV"
+          echo "LEGION_BAZEL_DISK_CACHE=/tmp/legion-bazel/disk-cache" >> "$GITHUB_ENV"
         fi
         # shellcheck source=.github/scripts/ci-tools.sh
         . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
@@ -177,3 +267,139 @@ runs:
         path: /tmp/legion-bazel/disk-cache
         key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-${{ github.sha }}
         restore-keys: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-
+
+    # The daily run, scheduled or requested with the manual audit input of CI (whose github
+    # context every workflow it calls shares): every build or test reads no cached result, from the
+    # disk cache or as a cached test result, and starts no reader, so each target the cache could
+    # serve runs again. run.sh, which runs each collected invocation, also cleans the output base
+    # first, since an earlier command of the job leaves its actions up to date there.
+    # why: .github/ci-notes/ci-caches.md#the-daily-audit-run
+    - if: inputs.restore-cache != 'false' && inputs.restore-disk-cache != 'false' && github.workflow == 'CI' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && github.event.inputs.audit == 'true')
+      id: audit
+      name: Run every Bazel command of the daily run uncached
+      shell: bash
+      run: |
+        set -euo pipefail
+        {
+          echo "build --disk_cache="
+          echo "test --nocache_test_results"
+        } >> "$HOME/.bazelrc"
+        echo "LEGION_BAZEL_AUDIT=true" >> "$GITHUB_ENV"
+        echo "LEGION_BAZEL_DISK_CACHE=" >> "$GITHUB_ENV"
+        echo "audit=true" >> "$GITHUB_OUTPUT"
+        echo "setup-bazel: the daily run: no disk cache, no cached test result, a clean output base before each collected invocation"
+
+    # The reader needs all three cache inputs, and a run the reader role's trust admits. A fork, an
+    # empty input or a ref the trust does not admit starts no reader and fails no step for that
+    # absence, and the last prints a warning that names the event and the ref. This step and the
+    # start step below are the only ones that receive the bucket; the region reaches the sign-in
+    # between them as well.
+    # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
+    - id: remote-cache
+      name: Decide whether this job reads the remote cache
+      shell: bash
+      env:
+        BUILDS: ${{ inputs.restore-cache != 'false' && inputs.restore-disk-cache != 'false' }}
+        HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+        REPOSITORY: ${{ github.repository }}
+        LEGION_CACHE_BUCKET: ${{ inputs.cache-bucket }}
+        LEGION_CACHE_REGION: ${{ inputs.cache-region }}
+        LEGION_CACHE_READER_ROLE: ${{ inputs.cache-reader-role }}
+      run: bash "$GITHUB_ACTION_PATH/remote-cache.sh" decide
+
+    # The pinned action exports neither the region nor the session's credentials to the job's
+    # environment, where every later step, each Bazel command among them, would read them: the
+    # start step below takes the credentials from its outputs, and the calling job's daily
+    # comparison step from this action's outputs, which pass them on.
+    # A sign-in that fails fails setup, except for the three callers whose new workflow trust is
+    # explicitly pending application. They warn and read no remote cache until sign-in succeeds.
+    - if: steps.remote-cache.outputs.read == 'true'
+      id: aws
+      name: Assume the cache reader role with the job's OIDC token
+      uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+      continue-on-error: ${{ inputs.reader-trust == 'pending' }}
+      with:
+        role-to-assume: ${{ inputs.cache-reader-role }}
+        aws-region: ${{ inputs.cache-region }}
+        role-duration-seconds: 3600
+        mask-aws-account-id: true
+        output-env-credentials: false
+        output-credentials: true
+
+    - if: always() && steps.remote-cache.outputs.read == 'true'
+      id: signed-in
+      name: Record the actual cache reader sign-in outcome
+      shell: bash
+      env:
+        SIGN_IN_OUTCOME: ${{ steps.aws.outcome }}
+        READER_TRUST: ${{ inputs.reader-trust }}
+      run: bash "$GITHUB_ACTION_PATH/remote-cache.sh" signed-in
+
+    # The daily run of a call whose reader trust is pending, where the credential action actually
+    # failed: the job still runs every command uncached, but holds no session to compare its
+    # results with the cache, so this step reports that on an ordinary line beside the one
+    # pending-trust warning of the sign-in and makes the output audit false, and the
+    # calling job's daily step compares nothing rather than failing on trust not yet applied.
+    # Every other daily job without a session (a missing input, an unadmitted ref, or a refused
+    # sign-in of any other call, which has already failed setup) keeps audit true and fails there.
+    # why: .github/ci-notes/ci-caches.md#the-daily-audit-run
+    - if: steps.audit.outputs.audit == 'true' && inputs.reader-trust == 'pending' && steps.aws.outcome == 'failure'
+      id: uncompared
+      name: Report that the refused pending sign-in leaves the daily comparison not run
+      shell: bash
+      env:
+        JOB: ${{ inputs.job }}
+      run: |
+        set -euo pipefail
+        echo "setup-bazel: daily comparison not run for job $JOB: its reader trust is pending and its sign-in was refused, so its commands run uncached but none of its results is compared with the cache; this is no comparison pass"
+        echo "uncompared=true" >> "$GITHUB_OUTPUT"
+
+    - if: steps.signed-in.outputs.read == 'true' && steps.audit.outputs.audit != 'true'
+      id: reader
+      name: Start bazel-remote for the bucket
+      shell: bash
+      env:
+        BAZEL_REMOTE_GRPC_ADDRESS: 127.0.0.1:9092
+        BAZEL_REMOTE_HTTP_ADDRESS: 127.0.0.1:9093
+        BAZEL_REMOTE_WAIT_SECONDS: "30"
+        LEGION_CACHE_BUCKET: ${{ inputs.cache-bucket }}
+        LEGION_CACHE_REGION: ${{ inputs.cache-region }}
+        AWS_ACCESS_KEY_ID: ${{ steps.aws.outputs.aws-access-key-id }}
+        AWS_SECRET_ACCESS_KEY: ${{ steps.aws.outputs.aws-secret-access-key }}
+        AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
+      run: |
+        set -euo pipefail
+        # shellcheck source=.github/scripts/ci-tools.sh
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
+        machine=$(uname -m)
+        case "$machine" in
+          x86_64) bazel_remote_row=bazel-remote ;;
+          aarch64 | arm64) bazel_remote_row=bazel-remote-aarch64 ;;
+          *)
+            echo "::error::setup-bazel: .github/ci-tools.yaml holds no bazel-remote row for a $machine runner" >&2
+            exit 1
+            ;;
+        esac
+        # Not under $RUNNER_TEMP/bazel-remote, the directory bazel-remote keeps its entries in.
+        binary="$RUNNER_TEMP/bazel-remote-bin/bazel-remote"
+        mkdir -p "${binary%/*}"
+        ci_tools_fetch "$bazel_remote_row" "$binary"
+        chmod +x "$binary"
+        bash "$GITHUB_ACTION_PATH/remote-cache.sh" start "$binary" "$(ci_tools_field "$bazel_remote_row" version)"
+        echo "read=true" >> "$GITHUB_OUTPUT"
+
+    - name: Report whether the job actually reads the remote cache
+      if: always()
+      shell: bash
+      env:
+        READ: ${{ steps.reader.outputs.read == 'true' }}
+      run: printf 'setup-bazel remote-cache-read=%s\n' "$READ"
+
+    # The collector each collect step of the job runs, built once, after the reader started, so it
+    # reads what the bucket holds of it, and before any invocation of the job, so no later build
+    # can clean or replace what an invocation left before it is collected.
+    # why: .github/ci-notes/ci-caches.md#the-invocation-artifacts
+    - if: inputs.restore-cache != 'false' && inputs.restore-disk-cache != 'false' && inputs.check-run-id != ''
+      name: Build the collector of the job's Bazel invocations
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/../bazel-test/invocation/collector.sh"

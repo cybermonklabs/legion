@@ -13,6 +13,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/legion/tools/bazelci/bucket"
+	"github.com/sjawhar/legion/tools/bazelci/execlog"
 )
 
 // BundleInput is what Bundle reads and where it writes, after one invocation.
@@ -22,8 +25,9 @@ type BundleInput struct {
 	// (--nobuild_event_json_file_path_conversion), so each names a file on the runner.
 	BEP     string
 	ExecLog string
-	// DiskCache is the job's --disk_cache directory, whose ac/ and cas/ go to cache/bazel-new/;
-	// empty for a run with no disk cache, whose cache artifact holds invocation-id.txt alone.
+	// DiskCache is the job's --disk_cache directory. Of it, the entry of each spawn the compact log
+	// shows executed, and each blob that entry names, go to cache/bazel-new/ (copyExecuted); empty
+	// for a run with no disk cache, whose cache artifact holds invocation-id.txt alone.
 	DiskCache string
 	// Origin is the run's; Bundle sets its BazelUUID from the build events.
 	Origin Origin
@@ -58,10 +62,10 @@ type plannedDir struct {
 // copies the two native files unchanged, copies each report a TestResult references and each
 // testlogs directory that holds a test.log it references (each source once, a symlink kept as a
 // symlink and not followed, inline contents written as a file), writes manifest.json, and
-// writes invocation-id.txt and the disk cache's ac/ and cas/. It reads no action digest, so a
-// result whose spawn has none (the uncached audit) is collected like any other. A compact log cut
-// short, and a reference whose file is unavailable, are errors, after which no manifest.json is
-// written.
+// writes invocation-id.txt and, of the disk cache, the entries of the spawns the compact log shows
+// executed and the blobs they name. It reads no action digest of a result, so a result whose spawn
+// has none (the uncached audit) is collected like any other. A compact log cut short, and a
+// reference whose file is unavailable, are errors, after which no manifest.json is written.
 func Bundle(in BundleInput) (*Manifest, error) {
 	stream, err := ReadFile(in.BEP)
 	if err != nil {
@@ -148,18 +152,107 @@ func Bundle(in BundleInput) (*Manifest, error) {
 		return nil, err
 	}
 	if in.DiskCache != "" {
-		for _, kind := range []string{"ac", "cas"} {
-			src := filepath.Join(in.DiskCache, kind)
-			if _, err := os.Stat(src); errors.Is(err, fs.ErrNotExist) {
-				continue
-			}
-			// The cache artifact lists no member: its entries are read by their names.
-			if _, err := copyTree(src, filepath.Join(in.Cache, "bazel-new", kind), "", false); err != nil {
-				return nil, err
-			}
+		if err := copyExecuted(in.DiskCache, filepath.Join(in.Cache, "bazel-new"), log); err != nil {
+			return nil, err
 		}
 	}
 	return m, nil
+}
+
+// copyExecuted copies into dst, laid out as the disk cache lays it out (ac/<xx>/<hash> and
+// cas/<xx>/<hash>), the disk cache's entry of each spawn the compact log shows executed and each
+// blob that entry names: its output files, its standard output and error, and each output
+// directory's Tree, root Directory and every file of the Tree. That is what the upload reads of an
+// invocation's cache directory. A job's disk cache also holds the entries earlier runs saved and
+// the ones this invocation only read, which are no part of this invocation's execution. An executed
+// spawn whose entry the disk cache does not hold (a result that may not be cached, or that failed)
+// gives nothing, a blob the disk cache does not hold is left out, and an entry that is no
+// ActionResult is copied with no blob: the upload refuses such an entry by its own reading.
+func copyExecuted(diskCache, dst string, log *execlog.Log) error {
+	copied := map[string]bool{}
+	// take copies the object of kind and hash where the disk cache holds it as a regular file, and
+	// answers its path in the disk cache, or "" where it holds none. A hash that is no lower-case
+	// hex SHA-256 names no object, so no name an entry gives reaches outside the disk cache.
+	take := func(kind, hash string) (string, error) {
+		if !execlog.IsSHA256Hex(hash) {
+			return "", nil
+		}
+		rel := filepath.Join(kind, hash[:2], hash)
+		src := filepath.Join(diskCache, rel)
+		st, err := os.Lstat(src)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return "", nil
+		case err != nil:
+			return "", err
+		case !st.Mode().IsRegular():
+			return "", nil
+		}
+		if !copied[rel] {
+			if _, err := copyFile(src, filepath.Join(dst, rel), nil); err != nil {
+				return "", err
+			}
+			copied[rel] = true
+		}
+		return src, nil
+	}
+	for i := range log.Spawns {
+		s := &log.Spawns[i]
+		if s.CacheHit || s.Digest == nil {
+			continue
+		}
+		entry, err := take("ac", s.Digest.Hash)
+		if err != nil {
+			return err
+		}
+		if entry == "" {
+			continue
+		}
+		data, err := os.ReadFile(entry)
+		if err != nil {
+			return err
+		}
+		a, err := bucket.ParseActionResult(data)
+		if err != nil {
+			continue
+		}
+		var blobs []bucket.Digest
+		for _, f := range a.Files {
+			if !f.Inline {
+				blobs = append(blobs, f.Digest)
+			}
+		}
+		for _, d := range []*bucket.Digest{a.StdoutDigest, a.StderrDigest} {
+			if d != nil {
+				blobs = append(blobs, *d)
+			}
+		}
+		for _, d := range a.Directories {
+			if d.RootDigest != nil {
+				blobs = append(blobs, *d.RootDigest)
+			}
+			tree, err := take("cas", d.TreeDigest.Hash)
+			if err != nil {
+				return err
+			}
+			if tree == "" {
+				continue
+			}
+			data, err := os.ReadFile(tree)
+			if err != nil {
+				return err
+			}
+			if files, err := bucket.TreeFiles(data); err == nil {
+				blobs = append(blobs, files...)
+			}
+		}
+		for _, d := range blobs {
+			if _, err := take("cas", d.Hash); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func referenceText(f File) string {
@@ -263,7 +356,7 @@ func plan(stream *Stream) ([]*reference, []plannedDir, error) {
 
 // copyWhole copies the directory's source tree into dst and records its members.
 func (d *plannedDir) copyWhole(dst, rel string) error {
-	members, err := copyTree(d.source, dst, rel, true)
+	members, err := copyTree(d.source, dst, rel)
 	d.members = append(d.members, members...)
 	return err
 }
@@ -288,7 +381,7 @@ func (r *reference) collect(results string, dirs []plannedDir) (Report, error) {
 		d.members = append(d.members, Member{Path: rel, SymlinkTarget: r.file.SymlinkTargetPath})
 	case FileURI:
 		if !d.whole && !slices.ContainsFunc(d.members, func(m Member) bool { return m.Path == rel }) {
-			members, err := copyTree(r.source, dst, rel, true)
+			members, err := copyTree(r.source, dst, rel)
 			if err != nil {
 				return rep, err
 			}
@@ -316,10 +409,10 @@ func (r *reference) collect(results string, dirs []plannedDir) (Report, error) {
 	return rep, nil
 }
 
-// copyTree copies the file, symlink or directory tree at src to dst, a symlink as a symlink. With
-// record, it returns a member for each file and symlink, its path rel joined with the path within
-// src, and each file's SHA-256 taken from the bytes as they are copied; without, it returns none.
-func copyTree(src, dst, rel string, record bool) ([]Member, error) {
+// copyTree copies the file, symlink or directory tree at src to dst, a symlink as a symlink, and
+// returns a member for each file and symlink: its path rel joined with the path within src, and
+// each file's SHA-256 taken from the bytes as they are copied.
+func copyTree(src, dst, rel string) ([]Member, error) {
 	var members []Member
 	err := filepath.WalkDir(src, func(p string, e fs.DirEntry, err error) error {
 		if err != nil {
@@ -340,17 +433,11 @@ func copyTree(src, dst, rel string, record bool) ([]Member, error) {
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return err
 			}
-			if record {
-				members = append(members, Member{Path: memberPath, SymlinkTarget: link})
-			}
+			members = append(members, Member{Path: memberPath, SymlinkTarget: link})
 			return os.Symlink(link, target)
 		case e.IsDir():
 			return os.MkdirAll(target, 0o755)
 		case e.Type().IsRegular():
-			if !record {
-				_, err := copyFile(p, target, nil)
-				return err
-			}
 			h := sha256.New()
 			size, err := copyFile(p, target, h)
 			if err != nil {

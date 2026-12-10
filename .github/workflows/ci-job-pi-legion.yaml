@@ -28,6 +28,14 @@ name: CI job pi-legion
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
+    # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
+    secrets:
+      LEGION_CACHE_BUCKET:
+        required: false
+      LEGION_CACHE_REGION:
+        required: false
+      LEGION_CACHE_READER_ROLE:
+        required: false
     inputs:
       job:
         description: >-
@@ -148,9 +156,14 @@ jobs:
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
       - name: Set up Bazel
+        id: bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: pi-legion
+          check-run-id: ${{ job.check_run_id }}
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
           # The suite's `go run` is the host go outside the sandbox: it reads the caches restored above.
           export-go-env: 'true'
       # The contracts build and the plugin's test suite, on Bazel's own Bun and install: the two
@@ -164,6 +177,18 @@ jobs:
           job: pi-legion
           changes: ${{ inputs.ci-ok-changes }}
           unit: pi-legion
+      # why: .github/ci-notes/ci-caches.md#the-daily-audit-run
+      - &daily_comparison
+        name: Compare the daily test results with the cache
+        if: always()
+        uses: ./.github/actions/bazel-test/daily
+        with:
+          audit: ${{ steps.bazel.outputs.audit }}
+          bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          region: ${{ secrets.LEGION_CACHE_REGION }}
+          aws-access-key-id: ${{ steps.bazel.outputs.aws-access-key-id }}
+          aws-secret-access-key: ${{ steps.bazel.outputs.aws-secret-access-key }}
+          aws-session-token: ${{ steps.bazel.outputs.aws-session-token }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -201,9 +226,14 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Bazel
+        id: bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: pi-legion-build
+          check-run-id: ${{ job.check_run_id }}
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
       # The contracts build, the typecheck, the skills' guard (every skill within its budget, every
       # link resolving, and the Legion guides' sentences on what counts a review round; a text
       # check a pull request runs here rather than leave it to pi-legion's suite in the merge
@@ -227,6 +257,7 @@ jobs:
           name: pi-legion-pr
           path: ${{ runner.temp }}/bazel-test/pi-legion-build-pi-legion-build-1/testlogs/packages/pi-legion/pack/test.outputs/*.tgz
           if-no-files-found: ignore
+      - *daily_comparison
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

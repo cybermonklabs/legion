@@ -16,6 +16,14 @@ name: CI job envoy-go-claim-model
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
+    # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
+    secrets:
+      LEGION_CACHE_BUCKET:
+        required: false
+      LEGION_CACHE_REGION:
+        required: false
+      LEGION_CACHE_READER_ROLE:
+        required: false
     inputs:
       ci-ok-changes:
         description: >-
@@ -89,9 +97,14 @@ jobs:
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Set up Bazel
+        id: bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-go-claim-model
+          check-run-id: ${{ job.check_run_id }}
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
       # The mention sender's claim model (TestTheMentionSenderClaimModel) and the test that holds
       # the four claim rules to the SQL they restate (TestTheClaimModelsRulesAreTheSQLsRules), both
       # `//go:build !race`, in //packages/envoy/internal/dispatch/api:api_claim_model_test.
@@ -103,6 +116,17 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-go-claim-model
           flags: --test_timeout=2400
+      # why: .github/ci-notes/ci-caches.md#the-daily-audit-run
+      - name: Compare the daily test results with the cache
+        if: always()
+        uses: ./.github/actions/bazel-test/daily
+        with:
+          audit: ${{ steps.bazel.outputs.audit }}
+          bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          region: ${{ secrets.LEGION_CACHE_REGION }}
+          aws-access-key-id: ${{ steps.bazel.outputs.aws-access-key-id }}
+          aws-secret-access-key: ${{ steps.bazel.outputs.aws-secret-access-key }}
+          aws-session-token: ${{ steps.bazel.outputs.aws-session-token }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

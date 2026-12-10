@@ -72,8 +72,14 @@
 #     of the held-back outputs of `.github/workflows/ci.yaml#changes`. A narrowed output runs the job on fewer changes than its
 #     answer selects, so it is admitted only for a job whose every `docker/build-push-action`
 #     step publishes nothing (step_publishes): there a change the answer selects publishes no
-#     image either way, so no pin can name the commit it skipped. Other selector-output shapes
-#     are refused.
+#     image either way, so no pin can name the commit it skipped. For a calling job, publishing
+#     is checked separately with that caller's inputs. A push expression made only of &&-joined
+#     event comparisons and CALL_MODE terms is false when a declared string input compared to ''
+#     is explicitly passed a nonempty string or `toJSON(needs.<job>)`. Missing, defaulted,
+#     non-string and unknown values prove nothing; neither does a workflow input inside a
+#     composite action, whose inputs belong to the action instead. Exporters must still publish
+#     nothing, and the image target must still cover every build input. Other selector-output
+#     shapes are refused.
 #     GitHub compares case-insensitively, so this check does too.
 #     That answer reaches the job exactly when a change reaches one of the job's Bazel targets,
 #     so a build under such a gate is covered by its IMAGE TARGET: the test target whose `args`
@@ -113,12 +119,13 @@
 #     is refused rather than reasoned about, whether or not it would hold while the input is
 #     left out: `== ''` on a non-empty default, on a boolean or number input, or on one
 #     `workflow_dispatch` declares with a non-empty default or another type; any `!=`; and
-#     `== '<non-empty>'`. The one gap: this check does not read a caller's `with:`, so a
-#     caller passing a path-derived value (an output of the changes job's answer, say) into such an input
-#     would narrow by path unseen. No caller does that today, and review holds it. Everywhere
-#     else an `inputs.` term is refused: in a step's `if:`, in a workflow without
-#     `workflow_call` or whose `workflow_call` does not declare that input as such a string,
-#     and in any shape but `== ''`.
+#     `== '<non-empty>'`. The one gap for these job-level gates: their CALL_MODE admission does
+#     not bind a caller's `with:`, so a caller passing a path-derived value (an output of the
+#     changes job's answer, say) into such an input would narrow by path unseen. No caller does
+#     that today, and review holds it. Binding inputs to prove a push false does not change that
+#     gate admission. In other `if:` terms an `inputs.` term is refused: in a step's `if:`, in a
+#     workflow without `workflow_call` or whose `workflow_call` does not declare that input as
+#     such a string, and in any shape but `== ''`.
 #     One gate of one job is admitted as DATA rather than as a shape, the way
 #     NOT_A_BUILD_STEPS admits one run step: PINNED_IMAGE_GATES below lists a gate by
 #     (workflow, job, the term's exact text) with the argument that makes it sound, and a
@@ -897,15 +904,13 @@ BUILD_ACTION_INPUTS = {
 LOCAL_EXPORTERS = {"cacheonly", "docker", "local", "oci", "tar"}
 
 
-def step_publishes(options: dict) -> bool:
+def step_publishes(options: dict, push_disabled: bool = False) -> bool:
     """True unless a `docker/build-push-action` step provably publishes nothing, read from the
     two of its inputs that say where the result goes: `push`, false or unset, and `outputs`,
-    whose every exporter must write somewhere other than a registry. Anything this check cannot
-    read — an expression in `push`, an exporter it does not name — counts as publishing, the
-    safe side: a narrowed gate (output_filter) is admitted only on a job whose builds publish
-    nothing, so reading one wrongly would hide a published image behind a gate narrower than
-    its filter."""
-    if str(options.get("push", "false")).strip().lower() != "false":
+    whose every exporter must write somewhere other than a registry. `push_disabled` is the
+    caller-specific proof from call_disables_push; without it an expression counts as publishing.
+    An unknown exporter still counts as publishing even where the push input is false."""
+    if not push_disabled and str(options.get("push", "false")).strip().lower() != "false":
         return True
     for exporter in str(options.get("outputs", "")).splitlines():
         fields = {}
@@ -1449,6 +1454,65 @@ def calling_jobs(workflow: Path):
                 yield caller, caller_document, job_name
 
 
+JSON_NEED = re.compile(r"\$\{\{\s*toJSON\(\s*needs\.([\w-]+)\s*\)\s*\}\}", re.I)
+
+
+def call_disables_push(workflow: Path, options: dict, caller_document: dict, job_name: str) -> bool:
+    """Prove this caller makes one CALL_MODE conjunct of the whole push expression false.
+
+    Read only event comparisons and call modes joined by &&, using the same typed, empty-default
+    declarations as job gates. An explicit nonempty string or the JSON serialization of a needed
+    job is nonempty regardless of its contents. No caller's value is credited to another caller."""
+    push = options.get("push")
+    if not isinstance(push, str) or not (push.strip().startswith("${{") and push.strip().endswith("}}")):
+        return False
+    expression = unwrap(push)
+    if "${{" in expression or "}}" in expression or len(split_top(expression, "||")) != 1:
+        return False
+    terms = [unwrap(term).strip() for term in split_top(expression, "&&")]
+    if not all(EVENT_TERM.fullmatch(term) or CALL_MODE.fullmatch(term) for term in terms):
+        return False
+    modes = call_inputs(documents[workflow])
+    caller_job = caller_document["jobs"][job_name]
+    passed = caller_job.get("with")
+    if not isinstance(passed, dict):
+        return False
+    needs = caller_job.get("needs") or []
+    needs = [needs] if isinstance(needs, str) else needs
+    for term in terms:
+        mode = CALL_MODE.fullmatch(term)
+        if not mode:
+            continue
+        name = mode.group(1).lower()
+        if name not in modes or modes[name] is not None:
+            continue
+        values = [value for key, value in passed.items() if str(key).lower() == name]
+        if len(values) != 1 or not isinstance(values[0], str):
+            continue
+        value = values[0]
+        if value and "${{" not in value:
+            return True
+        serialized = JSON_NEED.fullmatch(value.strip())
+        if serialized and serialized.group(1) in needs and serialized.group(1) in caller_document["jobs"]:
+            return True
+    return False
+
+
+def publishing_contexts(workflow: Path, depth: int, options: dict) -> set[tuple[Path, str] | None]:
+    """The calls on which this step may publish; None keeps direct or unknown inputs conservative.
+
+    Composite inputs are not workflow inputs, so only a job-level build can use a caller's proof.
+    The exporter checks in step_publishes apply in every context."""
+    if not step_publishes(options):
+        return set()
+    found: set[tuple[Path, str] | None] = {None}
+    for caller, document, job_name in calling_jobs(workflow):
+        disabled = depth == 0 and call_disables_push(workflow, options, document, job_name)
+        if step_publishes(options, disabled):
+            found.add((caller, job_name))
+    return found
+
+
 def unready_triggers(workflow: Path) -> list[tuple[Path, str]]:
     """(workflow, event) for each `pull_request` or `pull_request_target` trigger that runs a
     holder in `workflow`, its own or a `workflow_call` caller's, whose `types` leave out
@@ -1540,12 +1604,12 @@ def apply_gates(triggers: list, gates: list, workflow: Path) -> list:
     return triggers
 
 
-def triggers_for(workflow: Path, selected_call=None) -> tuple[list[tuple[str, str, list, Path, tuple]], list[str]]:
+def triggers_for(workflow: Path, selected_call=None) -> tuple[list[tuple[str, str, list, Path, tuple]], list[tuple[tuple[Path, str], str]]]:
     """(label, event, filters that must all cover an input, the workflow whose trigger it is,
     the changes job's answers that select it) for every trigger that runs `workflow`, and the
-    refusals the callers' gates earn for a published build. A called workflow's
-    `github.event_name` is its caller's event, so a caller's trigger carries the caller's
-    event."""
+    refusals the callers' gates earn, keyed by the call whose publishing context decides them.
+    A called workflow's `github.event_name` is its caller's event, so a caller's trigger carries
+    the caller's event."""
     document = documents[workflow]
     found = [
         (f"{workflow} {label}", event, [f], workflow, ())
@@ -1558,7 +1622,7 @@ def triggers_for(workflow: Path, selected_call=None) -> tuple[list[tuple[str, st
         # The calling job is gated by its own `if:` and by every job it transitively needs,
         # exactly as a building job is.
         gates = inherited_gates(caller, job_name)
-        refusals += narrowed_refusals(gates)
+        refusals += [((caller, job_name), refusal) for refusal in narrowed_refusals(gates)]
         base = [
             (f"{caller} {label}", event, [caller_filter], caller, ())
             for event, label, caller_filter in event_filters(caller, caller_document)
@@ -1693,7 +1757,7 @@ def scan_step(workflow, job_name, step: dict, gate_step: dict, origin: str, dept
             for context, dockerfile, selected_call in build_actions_paths(workflow, depth, options):
                 builds.append((
                     workflow, job_name, gate_step, context, dockerfile,
-                    step_publishes(options), selected_call,
+                    publishing_contexts(workflow, depth, options), selected_call,
                 ))
         except Unreadable as error:
             problems.append(f"::error file={workflow}::{place} {error}")
@@ -1877,16 +1941,15 @@ if not builds:
 # targets' data hold, and the directories a COPY of those builds reads: the reverse check below
 # reads them.
 PULL_REQUEST_EVENTS = ("pull_request", "pull_request_target")
-# One gate decides every build of its job, so the allowance for a narrowed output is the job's:
-# it holds only while EVERY docker/build-push-action step of the job publishes nothing.
-publishing_jobs = {
-    (workflow, job_name)
-    for workflow, job_name, _, _, _, published, _ in builds
-    if published
-}
+# One gate decides every build of its job, so a narrowed output is allowed on a call only while
+# EVERY docker/build-push-action step of the job publishes nothing on that same call. None is
+# the direct/unknown-input context, which never receives a caller's proof.
+publishing_jobs: dict[tuple[Path, str], set] = {}
+for workflow, job_name, _, _, _, published, _ in builds:
+    publishing_jobs.setdefault((workflow, job_name), set()).update(published)
 started: dict[str, tuple[list, Path, tuple, set[str], set[str], set[str]]] = {}
 for workflow, job_name, step, context, dockerfile, _, selected_call in builds:
-    publishes = (workflow, job_name) in publishing_jobs
+    publishes = publishing_jobs[(workflow, job_name)]
     if not Path(dockerfile).is_file():
         problems.append(f"::error file={workflow}::{workflow} builds {dockerfile}, which is missing; add the "
         f"Dockerfile, or correct the step's file:")
@@ -1946,8 +2009,9 @@ for workflow, job_name, step, context, dockerfile, _, selected_call in builds:
     reached, caller_refusals = triggers_for(workflow, selected_call)
     # Whether a narrowed gate is a fault is this loop's to say: the narrowing costs a published
     # image for a change its answer selects, and nothing at all where the job publishes none.
-    if publishes:
-        problems += caller_refusals + narrowed_refusals(gates)
+    problems += [refusal for call, refusal in caller_refusals if call in publishes]
+    if None in publishes:
+        problems += narrowed_refusals(gates)
     triggers = apply_gates(reached, gates, workflow)
     read = {path for _, files in inputs for path in files}
     # A build the changes job's Bazel answer gates is held to its image target (the header's

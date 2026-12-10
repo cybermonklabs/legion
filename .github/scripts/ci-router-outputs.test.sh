@@ -65,11 +65,11 @@
 # ci-ok.sh's verdict over that run as the ci-ok job reaches it: the EVENT ci.yaml's verdict step
 # hands it, the classes ci-ok-classes.sh reads off ci.yaml, under the names the verdict step hands
 # them by, changes' outputs as computed, worker-image's result as its if: gave it, and success for
-# every other job ci-ok needs, so the verdict turns on worker-image alone. A merge group whose
-# change reaches the image's target runs the job, and ci-ok fails a skip or a failure of it there;
-# every other run, a dispatch that selects as a pull request among them, skips it, and ci-ok
-# passes. One case holds that the job's if: skips it on that merge group's second attempt, and one
-# reads ci.yaml for the job's needs: changes alone, and no job but ci-ok needing it.
+# every other job ci-ok needs, so the verdict turns on worker-image alone. Its dedicated rows
+# cover the original reached merge-group build, every selected schedule/full-manual build, their
+# skip/failure verdicts, and ordinary PR/dispatch exclusion. Another case holds the job's skip on
+# a merge group's second attempt, and one reads changes alone as its needs, with only ci-ok
+# depending on it.
 #
 # The browser and pgvector-textsearch image jobs are native whole-job checks instead: their
 # policy-only outputs admit both on a merge group even when no target was reached or the
@@ -557,10 +557,11 @@ check "names envoy_smoke and the read" \
   "$(contains "$err" 'output envoy_smoke: context github.event.pull_request is outside the modelled contexts')"
 
 ci="$repo/.github/workflows/ci.yaml"
-# selecting <outputs>: the outputs that select a job or gate a step, as `name=value`, one per line:
-# every output but bazel_units and selector_failed, the select step's own machinery, ref_is_main,
-# and pull_request and base, which say how the run selects and against what.
-selecting() { grep -E '^[a-z0-9_]+=' <<<"$1" | grep -Ev '^(bazel_units|selector_failed|ref_is_main|pull_request|base)=' || true; }
+# selecting <outputs>: ordinary graph/lane policy outputs, as `name=value`, one per line.
+# The worker-image event/full-run output is checked separately by image_rows below: it deliberately
+# differs between a merge group and an ordinary branch dispatch or approval. The other excluded
+# outputs are selection metadata rather than jobs or step gates.
+selecting() { grep -E '^[a-z0-9_]+=' <<<"$1" | grep -Ev '^(bazel_units|selector_failed|ref_is_main|pull_request|base|worker_image)=' || true; }
 # on_of / off_of <outputs>: the selecting outputs that are 'true' / not 'true', space-separated.
 on_of() { selecting "$1" | sed -n 's/=true$//p' | tr '\n' ' '; }
 off_of() { selecting "$1" | grep -v '=true$' | cut -d= -f1 | tr '\n' ' ' || true; }
@@ -1367,7 +1368,7 @@ for job in bazel-disk-superseded changelog-fragments dispatch-browser-pr; do
   check "$job starts on the dispatch naming []" "$(is "$(value "$jobs" "$job")" true)"
   check "  and not on the same dispatch without it" "$(is "$(value "$(outputs "${plain_args[@]}" --ci-jobs)" "$job")" false)"
 done
-check "worker-image, which a merge group alone runs, starts on neither the dispatch nor the pull request" \
+check "worker-image starts on neither an ordinary dispatch nor a pull request" \
   "$(is "$(value "$jobs" worker-image)/$(value "$(outputs --event pull_request --ci-jobs)" worker-image)" false/false)"
 refs=$(steps_of "$ci" dispatch-browser-pr "${args[@]}" --verdict "$units")
 check "dispatch-browser-pr's legs run the reference rows the answer lists" \
@@ -1536,20 +1537,22 @@ print(" ".join(needs("worker-image")) + "|" + " ".join(sorted(job for job in job
 check "worker-image needs changes alone" "$(is "${needs_facts%%|*}" changes)"
 check "no job but ci-ok needs worker-image" "$(is "${needs_facts#*|}" ci-ok)"
 
-echo "case: the worker-image job runs on a merge group whose change reaches its target, and ci-ok holds it there alone"
+echo "case: worker-image policy selects merge groups and full audit or coverage runs, and ci-ok requires every selected build"
 # <event>|<ref, or - for the event's own>|<an input, or ->|<the tool's answer for worker_image, or -
 # where every job is selected>|<worker_image's output>|<whether the job's if: runs it>|<the results
 # of worker-image ci-ok must fail, beside the one the if: gives>
 image_rows=(
   "merge_group|-|-|true|true|true|skipped failure"
   "merge_group|-|-|false|false|false|"
-  "pull_request|-|-|true|true|false|"
+  "pull_request|-|-|true|false|false|"
   "pull_request|-|-|false|false|false|"
-  "pull_request_review|-|-|true|true|false|"
-  "schedule|-|-|-|true|false|"
-  "workflow_dispatch|refs/heads/main|-|-|true|false|"
-  "workflow_dispatch|refs/heads/feature|-|true|true|false|"
-  "workflow_dispatch|refs/heads/feature|as-pull-request-labels=[]|true|true|false|"
+  "pull_request_review|-|-|true|false|false|"
+  "schedule|-|-|-|true|true|skipped failure"
+  "workflow_dispatch|refs/heads/main|-|-|false|false|"
+  "workflow_dispatch|refs/heads/feature|-|true|false|false|"
+  "workflow_dispatch|refs/heads/scratch/coverage|every-job=true|-|true|true|skipped failure"
+  "workflow_dispatch|refs/heads/scratch/audit|audit=true|-|true|true|skipped failure"
+  "workflow_dispatch|refs/heads/feature|as-pull-request-labels=[]|true|false|false|"
 )
 # The EVENT of the row that names as-pull-request-labels, which the check after the rows reads.
 as_pr_event=
@@ -1578,7 +1581,7 @@ for row in "${image_rows[@]}"; do
   check "$label: the job's if: $([ "$want_runs" = true ] && echo runs it || echo skips it)" \
     "$(is "$image_runs" "$want_runs")"
   row_event=$(verdict_event "$event" "$got_json")
-  [ "$input" = - ] || as_pr_event=$row_event
+  [[ $input != as-pull-request-labels=* ]] || as_pr_event=$row_event
   image_result=skipped
   [ "$image_runs" != true ] || image_result=success
   image_verdict "$row_event" "$got_json" "$image_result"

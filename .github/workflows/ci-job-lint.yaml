@@ -45,6 +45,14 @@ name: CI job lint
 # `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
+    # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
+    secrets:
+      LEGION_CACHE_BUCKET:
+        required: false
+      LEGION_CACHE_REGION:
+        required: false
+      LEGION_CACHE_READER_ROLE:
+        required: false
     inputs:
       ci-ok-changes:
         description: >-
@@ -584,9 +592,14 @@ jobs:
       # from here to the waits runs bazel, which one Bazel server runs one command at a time, so
       # they run one after another while the pools work.
       - name: Set up Bazel
+        id: bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: lint
+          check-run-id: ${{ job.check_run_id }}
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
 
       - name: Check image triggers cover every image input
         run: .github/scripts/check-image-trigger-paths.sh
@@ -616,8 +629,15 @@ jobs:
       - name: Check every Go package's BUILD.bazel is the one Gazelle writes
         timeout-minutes: 4
         run: |
-          bazel run --config=ci //:gazelle -- -mode=diff ||
+          .github/actions/bazel-test/invocation/run.sh "$RUNNER_TEMP/bazel-invocation/gazelle" run --config=ci //:gazelle -- -mode=diff ||
             { echo "::error::a BUILD.bazel is not the one Gazelle writes; run bazel run //:gazelle from the repository root and commit what it changes" >&2; exit 1; }
+      # why: .github/ci-notes/ci-caches.md#the-invocation-artifacts
+      - name: Collect the Gazelle diff's run for the cache upload
+        if: always()
+        uses: ./.github/actions/bazel-test/invocation
+        with:
+          dir: ${{ runner.temp }}/bazel-invocation/gazelle
+          command: run
 
       - name: Check every test file is in a Bazel test target
         timeout-minutes: 2
@@ -721,6 +741,18 @@ jobs:
         uses: ./.github/actions/harness-times-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+
+      # why: .github/ci-notes/ci-caches.md#the-daily-audit-run
+      - name: Compare the daily test results with the cache
+        if: always()
+        uses: ./.github/actions/bazel-test/daily
+        with:
+          audit: ${{ steps.bazel.outputs.audit }}
+          bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          region: ${{ secrets.LEGION_CACHE_REGION }}
+          aws-access-key-id: ${{ steps.bazel.outputs.aws-access-key-id }}
+          aws-secret-access-key: ${{ steps.bazel.outputs.aws-secret-access-key }}
+          aws-session-token: ${{ steps.bazel.outputs.aws-session-token }}
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

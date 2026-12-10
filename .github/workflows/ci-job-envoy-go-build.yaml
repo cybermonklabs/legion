@@ -40,6 +40,14 @@ name: CI job envoy-go-build
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
+    # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
+    secrets:
+      LEGION_CACHE_BUCKET:
+        required: false
+      LEGION_CACHE_REGION:
+        required: false
+      LEGION_CACHE_READER_ROLE:
+        required: false
     inputs:
       ci-ok-changes:
         description: >-
@@ -274,9 +282,14 @@ jobs:
         run: ../../../../../.github/scripts/harness-pool.sh start --minutes 3 pmdoc-differential bash gen/differential.sh --base "$BASE" --out "$RUNNER_TEMP/pmdoc-differential" --rendering-reported
         working-directory: packages/envoy/internal/dispatch/pmdoc
       - name: Set up Bazel
+        id: bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-go-build
+          check-run-id: ${{ job.check_run_id }}
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
           export-go-env: 'true'
       # Runs the reached no-database envoy Go tests, pmdoc web-fixture & noinline table tests,
       # contracts Go generation check, pmdoc fixture check and the typecheck of pmdoc's generator
@@ -290,13 +303,28 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-go-build
           flags: --test_timeout=600
+      # The build runs through run.sh, so the step after collects it for the cache upload; the
+      # query and the binary read no build event.
+      # why: .github/ci-notes/ci-caches.md#the-invocation-artifacts
       - name: Check the OpenAPI document is generated from the route table
         run: |
-          bazel build --config=ci //packages/envoy/cmd/dispatch:dispatch
+          .github/actions/bazel-test/invocation/run.sh "$RUNNER_TEMP/bazel-invocation/openapi" build --config=ci //packages/envoy/cmd/dispatch:dispatch
           bin="$(bazel info execution_root)/$(bazel cquery --config=ci --output=files //packages/envoy/cmd/dispatch:dispatch)"
           "$bin" openapi --check
+      - name: Collect the OpenAPI check's build for the cache upload
+        if: always()
+        uses: ./.github/actions/bazel-test/invocation
+        with:
+          dir: ${{ runner.temp }}/bazel-invocation/openapi
+          command: build
       - name: Check that no CI file of this repository compares the spec files
-        run: bazel run --config=ci //packages/envoy/cmd/spec-check:spec-check -- guard --root "$GITHUB_WORKSPACE"
+        run: .github/actions/bazel-test/invocation/run.sh "$RUNNER_TEMP/bazel-invocation/spec-check" run --config=ci //packages/envoy/cmd/spec-check:spec-check -- guard --root "$GITHUB_WORKSPACE"
+      - name: Collect the spec-check guard's run for the cache upload
+        if: always()
+        uses: ./.github/actions/bazel-test/invocation
+        with:
+          dir: ${{ runner.temp }}/bazel-invocation/spec-check
+          command: run
       - name: Build envoy services
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-build']['services'] != null
         uses: ./.github/actions/bazel-test
@@ -312,9 +340,15 @@ jobs:
         env:
           BASE: ${{ steps.migration-base.outputs.base }}
         run: |
-          bazel build --config=ci //packages/envoy/internal/pgmigrate/cmd/edited-migrations:edited-migrations
+          .github/actions/bazel-test/invocation/run.sh "$RUNNER_TEMP/bazel-invocation/edited-migrations" build --config=ci //packages/envoy/internal/pgmigrate/cmd/edited-migrations:edited-migrations
           bin="$(bazel info execution_root)/$(bazel cquery --config=ci --output=files //packages/envoy/internal/pgmigrate/cmd/edited-migrations:edited-migrations)"
           "$bin" --base "$BASE"
+      - name: Collect the edited-migrations check's build for the cache upload
+        if: always()
+        uses: ./.github/actions/bazel-test/invocation
+        with:
+          dir: ${{ runner.temp }}/bazel-invocation/edited-migrations
+          command: build
       - name: Vet envoy for darwin, its tagged tests included
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-build']['vet-darwin'] != null
         env:
@@ -370,6 +404,18 @@ jobs:
         uses: ./.github/actions/harness-times-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+
+      # why: .github/ci-notes/ci-caches.md#the-daily-audit-run
+      - name: Compare the daily test results with the cache
+        if: always()
+        uses: ./.github/actions/bazel-test/daily
+        with:
+          audit: ${{ steps.bazel.outputs.audit }}
+          bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          region: ${{ secrets.LEGION_CACHE_REGION }}
+          aws-access-key-id: ${{ steps.bazel.outputs.aws-access-key-id }}
+          aws-secret-access-key: ${{ steps.bazel.outputs.aws-secret-access-key }}
+          aws-session-token: ${{ steps.bazel.outputs.aws-session-token }}
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

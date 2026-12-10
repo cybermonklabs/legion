@@ -23,7 +23,10 @@ No ruleset requires the upload, so no merge waits on it.
 ## What the upload writes, in which order
 
 The program reads the run, the attempt and the artifacts from GitHub's API, takes only runs of `.github/workflows/ci.yaml`, writes nothing for a fork's run, and refuses, failing and writing nothing, a dispatched upload of a missing run or attempt, of an attempt that has not ended, of another workflow's run or of a fork's run; the sweep never dispatches one, since both programs hold a source to one rule (`github.Client.Source`).
-Each job of an attempt publishes two artifacts, `bazel-results-<job>-<attempt>` and `bazel-cache-<job>-<attempt>`, each with one directory for each invocation of the job, named by the invocation's token; the results root also holds the job's request record, `s3-requests.jsonl`, which the program does not read.
+Each producer collection publishes two artifacts, `bazel-results-<job>-<attempt>` and `bazel-cache-<job>-<attempt>`, whose job token includes the CI job, the runner's check-run ID and the invocation ordinal.
+Each holds an invocation directory with the same name in both artifacts; the first pair also holds the collector's own build.
+The results root may additionally hold `s3-requests.jsonl`, which the program does not read.
+.github/ci-notes/ci-caches.md#the-invocation-artifacts describes the producer and its bounded selection from the restored disk cache.
 It pairs each `bazel-results-*` artifact with its `bazel-cache-*` partner of the same attempt, by their complete name suffix and by the time GitHub made them, and then each invocation directory of the results with the cache directory of the same name.
 It downloads and extracts each artifact once, whatever the number of invocations it holds.
 Each invocation directory of the results must validate through the build-event reader, and its manifest must name the run, the attempt and the repository that GitHub gives, the job that the artifact's name gives, and the invocation that the directory's name gives; its cache directory must hold that invocation's Bazel UUID in `invocation-id.txt`.

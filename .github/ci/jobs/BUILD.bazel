@@ -224,11 +224,14 @@ filegroup(
     ],
 )
 
+# setup-bazel builds the invocation collector with .github/actions/bazel-test/invocation's
+# collector.sh, so a job that sets Bazel up reads that package too.
 filegroup(
     name = "action_setup_bazel",
     srcs = [
         ":ci_tools",
         "//:bazel_pins",
+        "//.github/actions/bazel-test:all_files",
         "//.github/actions/setup-bazel:all_files",
     ],
 )
