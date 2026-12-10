@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import { maxBlockNesting } from "@legion/proof-editor/block-nesting";
 
 import { gfmItems } from "../../__tests__/markdown-list-items";
-import { listTabEdit, textareaListKey, textareaListNewline } from "./textarea-list-tab";
 import {
   applyEdit,
   applyListKey,
@@ -11,7 +10,9 @@ import {
   itemRuns,
   markedBox,
   standInExecCommand,
-} from "./textarea-list-tab-fixture";
+} from "./textarea-list-fixture";
+import { textareaListKey, textareaListNewline } from "./textarea-list-keys";
+import { listTabEdit } from "./textarea-list-tab";
 
 for (const [before, after, outdent] of [
   ["- Parent\n  - Child\n- Target", "- Parent\n  - Child\n  - Target", false],

@@ -4,8 +4,11 @@ import type { Node } from "@milkdown/kit/prose/model";
  *  the words of the item it is nested under (null at the first level). */
 export type ListItem = [words: string, checked: boolean | null, parent: string | null];
 
+/** A list item's words, and the words of the item it is nested under (null at the first level). */
+export type Item = [words: string, parent: string | null];
+
 /** The list items of `doc`, in document order (`ListItem`). */
-export function itemsOf(doc: Node): ListItem[] {
+export function listItemsOf(doc: Node): ListItem[] {
   const items: ListItem[] = [];
   const walk = (node: Node, parent: string | null): void => {
     node.forEach((child) => {
@@ -20,4 +23,9 @@ export function itemsOf(doc: Node): ListItem[] {
   };
   walk(doc, null);
   return items;
+}
+
+/** The list items of `doc`, in document order, without their boxes (`Item`). */
+export function itemsOf(doc: Node): Item[] {
+  return listItemsOf(doc).map(([words, , parent]) => [words, parent]);
 }

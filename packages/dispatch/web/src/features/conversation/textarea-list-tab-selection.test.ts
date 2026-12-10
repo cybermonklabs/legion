@@ -12,13 +12,10 @@ import {
   markdownItems,
   paragraphWords,
 } from "../../__tests__/markdown-list-items";
-import {
-  listSelectionTabEdit,
-  listTabEdit,
-  listTypingEdit,
-  textareaListKey,
-} from "./textarea-list-tab";
-import { applyEdit, itemDepth } from "./textarea-list-tab-fixture";
+import { applyEdit, itemDepth } from "./textarea-list-fixture";
+import { textareaListKey } from "./textarea-list-keys";
+import { listSelectionTabEdit, listTabEdit } from "./textarea-list-tab";
+import { listTypingEdit } from "./textarea-list-typing";
 
 // Native insertText can cut a replacement at maxLength, so the moves of a selection that would
 // pass it are refused whole: the key is taken and the text stays, though moving the first item

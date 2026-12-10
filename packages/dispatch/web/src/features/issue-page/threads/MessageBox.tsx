@@ -12,7 +12,7 @@ import { pageInkText, pageMutedText } from "../../../theme/shell-classes";
 import { composerNameOf } from "../../conversation/composer-names";
 import { deliveryModesOf } from "../../conversation/delivery";
 import { deliveryPlan } from "../../conversation/send-request";
-import { textareaListKey, textareaListNewline } from "../../conversation/textarea-list-tab";
+import { textareaListKey, textareaListNewline } from "../../conversation/textarea-list-keys";
 import { useUnsentDrafts } from "../../conversation/unsent-drafts";
 import { useAgents } from "../../conversation/useAgents";
 import { useTextareaListInput } from "../../conversation/useTextareaListInput";

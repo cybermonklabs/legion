@@ -41,7 +41,7 @@ import {
   type NewlineKey,
   textareaListKey,
   textareaListNewline,
-} from "./textarea-list-tab";
+} from "./textarea-list-keys";
 
 /** Default colours on the issue page inside `NoTooltips`. The picker keeps its own colours. */
 const ON_PAGE = {

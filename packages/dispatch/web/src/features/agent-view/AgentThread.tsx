@@ -72,7 +72,7 @@ import {
 } from "../artifacts/ArtifactUpload";
 import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
 import { PendingSendLabel, PendingSendStatus } from "../conversation/PendingSendTurn";
-import { textareaListKey, textareaListNewline } from "../conversation/textarea-list-tab";
+import { textareaListKey, textareaListNewline } from "../conversation/textarea-list-keys";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { useTextareaListInput } from "../conversation/useTextareaListInput";
 import { placeInView } from "../doc/readers-place";

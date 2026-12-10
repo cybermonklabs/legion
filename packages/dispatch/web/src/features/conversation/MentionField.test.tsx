@@ -21,7 +21,7 @@ import * as readersPlace from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { type BlockSpans, mapSpans } from "./block-spans";
 import { MentionField, type MentionFieldChange, type MentionFieldHandle } from "./MentionField";
-import { standInExecCommand } from "./textarea-list-tab-fixture";
+import { standInExecCommand } from "./textarea-list-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.

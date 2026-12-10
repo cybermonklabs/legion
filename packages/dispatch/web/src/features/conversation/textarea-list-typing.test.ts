@@ -8,13 +8,10 @@ import {
 } from "@legion/proof-editor/testing";
 
 import { gfmItems } from "../../__tests__/markdown-list-items";
-import { listenListTyping, listTabEdit, listTypingEdit } from "./textarea-list-tab";
-import {
-  applyEdit,
-  expectMarked,
-  markedBox,
-  standInExecCommand,
-} from "./textarea-list-tab-fixture";
+import { applyEdit, expectMarked, markedBox, standInExecCommand } from "./textarea-list-fixture";
+import { listenListTyping } from "./textarea-list-keys";
+import { listTabEdit } from "./textarea-list-tab";
+import { listTypingEdit } from "./textarea-list-typing";
 
 const engine = createHeadlessProof();
 

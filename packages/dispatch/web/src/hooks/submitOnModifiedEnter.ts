@@ -15,7 +15,7 @@ import { inputMethodKey } from "./inputMethodKey";
  * The box's newline key - Enter, or Shift+Enter in those two boxes - on a list item's line splits
  * the item at the caret, the next item taking the rest of the line, and on an empty item lifts it
  * out of its sublist, leaves a paragraph line of the parent item, or ends the list
- * (`textareaListNewline` in `features/conversation/textarea-list-tab.ts`), once the box's send
+ * (`textareaListNewline` in `features/conversation/textarea-list-keys.ts`), once the box's send
  * keys have passed the press. Shift+Enter in any other box stays a plain new line.
  *
  * A field whose draft is still taking a picture passes `disabled` while the upload is out, and

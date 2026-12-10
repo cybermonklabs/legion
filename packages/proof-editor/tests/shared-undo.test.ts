@@ -11,7 +11,8 @@ import { endOfTask } from "../src/progressive-build";
 import { EditorUndoManager, sharedUndoBatchPlugin } from "../src/shared-undo";
 import { runTableAction } from "../src/table-commands";
 import { serverBlockSchema as blockSchema } from "./block-schema-fixture";
-import { checkListKeyCarets, type Item, itemsOf, LIST_KEYS, LIST_KINDS } from "./list-key-carets";
+import { type Item, itemsOf } from "./list-items";
+import { checkListKeyCarets, LIST_KEYS, LIST_KINDS } from "./list-key-carets";
 import { keyEvent, pressKey, typeText, withMarksEditor } from "./marks-editor";
 import { BLOCKS, everyBlockText, paragraph, paragraphs } from "./progressive-build-fixture";
 import {

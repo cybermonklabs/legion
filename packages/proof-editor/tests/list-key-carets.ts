@@ -9,6 +9,7 @@ import type { Node } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { BLOCK_ID_ATTR } from "../src/lib-headless.js";
+import { type Item, itemsOf } from "./list-items";
 import type { keyEvent } from "./marks-editor";
 
 type Chord = Parameters<typeof keyEvent>[0];
@@ -16,9 +17,6 @@ type Chord = Parameters<typeof keyEvent>[0];
 export const LIST_KINDS = ["bullet", "numbered", "task"] as const;
 
 type Lists = Record<(typeof LIST_KINDS)[number], string>;
-
-/** A list item's words, and the words of the item it is nested under (null at the first level). */
-export type Item = [words: string, parent: string | null];
 
 /** The words of the paragraph that holds the caret, and the caret's offset in them. */
 type Caret = [words: string, offset: number];
@@ -140,23 +138,6 @@ export const LIST_KEYS: readonly ListKeyCase[] = [
     to: ["", 0],
   },
 ];
-
-export function itemsOf(doc: Node): Item[] {
-  const items: Item[] = [];
-  const walk = (node: Node, parent: string | null): void => {
-    node.forEach((child) => {
-      if (child.type.name === "list_item") {
-        const words = child.firstChild?.textContent ?? "";
-        items.push([words, parent]);
-        walk(child, words);
-      } else {
-        walk(child, parent);
-      }
-    });
-  };
-  walk(doc, null);
-  return items;
-}
 
 /** The document without its block ids: a local Redo stamps a block it makes again with a new id. */
 function withoutBlockIds(doc: Node): unknown {

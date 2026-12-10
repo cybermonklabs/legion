@@ -11,8 +11,10 @@ import {
   type MarkdownNode,
   markdownItems,
 } from "../../__tests__/markdown-list-items";
-import { listNewlineEdit, listTypingEdit, textareaListNewline } from "./textarea-list-tab";
-import { applyListKey, itemDepth, itemRuns, standInExecCommand } from "./textarea-list-tab-fixture";
+import { applyListKey, itemDepth, itemRuns, standInExecCommand } from "./textarea-list-fixture";
+import { textareaListNewline } from "./textarea-list-keys";
+import { listNewlineEdit } from "./textarea-list-newline";
+import { listTypingEdit } from "./textarea-list-typing";
 
 /** The text and caret after the newline key with the caret at `caret`, or undefined where the
  *  key is the browser's own newline. */

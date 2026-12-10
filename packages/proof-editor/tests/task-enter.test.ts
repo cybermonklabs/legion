@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { EditorView } from "@milkdown/kit/prose/view";
 
-import { itemsOf } from "./list-items";
+import { listItemsOf } from "./list-items";
 import { type MarksEditor, pressKey, typeText, withMarksEditor } from "./marks-editor";
 import { placeCaret } from "./paste";
 
@@ -49,7 +49,7 @@ for (const [way, enter] of Object.entries(ENTERS)) {
         placeIn(view, "One", "One".length);
         enter(editor);
         typeText(view, "Zed");
-        expect(itemsOf(view.state.doc)).toEqual([
+        expect(listItemsOf(view.state.doc)).toEqual([
           ["One", true, null],
           ["Zed", false, null],
           ["Two", false, null],
@@ -68,7 +68,7 @@ test("Enter at the end of an unchecked task's words starts an unchecked task", a
       placeIn(view, "One", "One".length);
       pressKey(view, "Enter");
       typeText(view, "Zed");
-      expect(itemsOf(view.state.doc)).toEqual([
+      expect(listItemsOf(view.state.doc)).toEqual([
         ["One", false, null],
         ["Zed", false, null],
         ["Two", false, null],
@@ -85,7 +85,7 @@ test("Enter inside a checked task's words gives the words after the caret an unc
     ({ handle, view }) => {
       placeIn(view, "OneTwo", "One".length);
       pressKey(view, "Enter");
-      expect(itemsOf(view.state.doc)).toEqual([
+      expect(listItemsOf(view.state.doc)).toEqual([
         ["One", true, null],
         ["Two", false, null],
       ]);
@@ -104,7 +104,7 @@ test("Enter at the start of a checked task's words leaves the box with them and 
     ({ view }) => {
       placeIn(view, "One", 0);
       pressKey(view, "Enter");
-      expect(itemsOf(view.state.doc)).toEqual([
+      expect(listItemsOf(view.state.doc)).toEqual([
         ["", false, null],
         ["One", true, null],
       ]);
@@ -121,7 +121,7 @@ test("Enter on a checked task's empty first line above its sublist leaves the bo
     ({ view }) => {
       emptyAndPlaceIn(view, "Words");
       pressKey(view, "Enter");
-      expect(itemsOf(view.state.doc)).toEqual([
+      expect(listItemsOf(view.state.doc)).toEqual([
         ["", false, null],
         ["", true, null],
         ["Child", null, ""],
@@ -141,7 +141,7 @@ test("Enter at the end of a nested checked task's words starts an unchecked task
       placeIn(view, "Child", "Child".length);
       pressKey(view, "Enter");
       typeText(view, "Zed");
-      expect(itemsOf(view.state.doc)).toEqual([
+      expect(listItemsOf(view.state.doc)).toEqual([
         ["Parent", null, null],
         ["Child", true, "Parent"],
         ["Zed", false, "Parent"],
@@ -159,7 +159,7 @@ test("Enter at the end of a plain item's words starts a plain item", async () =>
       placeIn(view, "One", "One".length);
       pressKey(view, "Enter");
       typeText(view, "Zed");
-      expect(itemsOf(view.state.doc)).toEqual([
+      expect(listItemsOf(view.state.doc)).toEqual([
         ["One", null, null],
         ["Zed", null, null],
         ["Two", null, null],
@@ -184,7 +184,7 @@ for (const [box, task] of [
         emptyAndPlaceIn(view, "Tail");
         pressKey(view, "Enter");
         typeText(view, "Zed");
-        expect(itemsOf(view.state.doc)).toEqual([
+        expect(listItemsOf(view.state.doc)).toEqual([
           ["Parent", false, null],
           ["Before", false, "Parent"],
           ["Zed", false, null],
@@ -203,7 +203,7 @@ test("Enter in an empty task that ends a third-level sublist lifts it to the sec
       emptyAndPlaceIn(view, "Tail");
       pressKey(view, "Enter");
       typeText(view, "Zed");
-      expect(itemsOf(view.state.doc)).toEqual([
+      expect(listItemsOf(view.state.doc)).toEqual([
         ["A", false, null],
         ["B", false, "A"],
         ["C", false, "B"],
@@ -222,7 +222,7 @@ test("Enter in an empty plain item that ends a sublist lifts it out as a plain i
       emptyAndPlaceIn(view, "Tail");
       pressKey(view, "Enter");
       typeText(view, "Zed");
-      expect(itemsOf(view.state.doc)).toEqual([
+      expect(listItemsOf(view.state.doc)).toEqual([
         ["Parent", null, null],
         ["Before", null, "Parent"],
         ["Zed", null, null],
@@ -245,7 +245,7 @@ for (const undo of ["local", "shared"] as const) {
         const before = view.state.doc.toJSON();
         const depth = depths()[MANAGER[undo]];
         pressKey(view, "Enter");
-        expect(itemsOf(view.state.doc)).toEqual([
+        expect(listItemsOf(view.state.doc)).toEqual([
           ["One", true, null],
           ["", false, null],
           ["Two", false, null],
@@ -269,7 +269,7 @@ for (const undo of ["local", "shared"] as const) {
         const before = view.state.doc.toJSON();
         const depth = depths()[MANAGER[undo]];
         pressKey(view, "Enter");
-        expect(itemsOf(view.state.doc)).toEqual([
+        expect(listItemsOf(view.state.doc)).toEqual([
           ["Parent", false, null],
           ["Before", false, "Parent"],
           ["", false, null],

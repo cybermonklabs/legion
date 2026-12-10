@@ -1,0 +1,575 @@
+import { boundBlockNesting, maxBlockNesting } from "@legion/proof-editor/block-nesting";
+import { fromMarkdown, type Options, type Transform } from "mdast-util-from-markdown";
+import { gfmAutolinkLiteralFromMarkdown } from "mdast-util-gfm-autolink-literal";
+import { gfmStrikethroughFromMarkdown } from "mdast-util-gfm-strikethrough";
+import { gfmAutolinkLiteral } from "micromark-extension-gfm-autolink-literal";
+import { gfmStrikethrough } from "micromark-extension-gfm-strikethrough";
+
+/**
+ * How the list keys read a list's Markdown source: the tree they read (`ITEM_WORDS`), the item a
+ * line or a caret stands in (`locateLine`, `caretLineItem`), a marker and its columns
+ * (`markerLine`, `marker`, `selectionMarker`), the probes that show a bare marker's list context
+ * (`withProbes`), and the paragraph an item's line opens right after or continues
+ * (`lineParagraph`, `lineContinuesParagraph`). It plans no edit: the item moves both keys plan
+ * with are in `textarea-list-move.ts`, the places in an item's words in
+ * `textarea-list-inline.ts`, and each key's plan in `textarea-list-tab.ts`,
+ * `textarea-list-newline.ts` and `textarea-list-typing.ts`.
+ */
+
+boundBlockNesting();
+
+export type Block = Parameters<Transform>[0]["children"][number];
+export type Item = Extract<Block, { type: "listItem" }>;
+
+export type List = Extract<Block, { type: "list" }>;
+
+/** A node of a paragraph's words: text, or a mark, picture, tag or line break around or among
+ *  them. */
+export type Inline = Extract<Block, { type: "paragraph" }>["children"][number];
+
+/** CommonMark with GFM's strikethrough and bare web addresses, so that the list keys read the
+ *  marks and the units of an item's words as the Proof editor holds them (`splitMarks`,
+ *  `unitAround`). A task's box stays words, as the list keys read it, and no other GFM construct
+ *  changes which lines are list items. The bare addresses' transform, which finds a few more of
+ *  them in the text after the parse, is left out: it leaves the links it makes, and the text
+ *  around them, with no place in the source. */
+export const ITEM_WORDS: Options = {
+  extensions: [gfmStrikethrough(), gfmAutolinkLiteral()],
+  mdastExtensions: [
+    gfmStrikethroughFromMarkdown(),
+    { ...gfmAutolinkLiteralFromMarkdown(), transforms: [] },
+  ],
+};
+
+export interface Located {
+  readonly item: Item;
+  readonly previous: Item | undefined;
+  readonly parent: Item | undefined;
+  readonly list: List;
+  /** The block right before `list` in the blocks that hold it. */
+  readonly before: Block | undefined;
+  readonly quotes: number;
+  readonly depth: number;
+  /** The item whose marker opens `item`'s line, where `item`'s marker follows others on it
+   *  (`caretItem`). */
+  readonly lineFirst?: Located;
+}
+
+/** Uses CommonMark's containers, so code, thematic breaks and separate lists are not siblings. */
+function locate(
+  nodes: readonly Block[],
+  line: number,
+  parent?: Item,
+  quotes = 0,
+  depth = 0
+): Located | undefined {
+  for (const node of nodes) {
+    if (node.type === "blockquote") {
+      const nested = locate(node.children, line, undefined, quotes + 1, depth + 1);
+      if (nested !== undefined) return nested;
+    }
+    if (node.type !== "list") continue;
+    for (let index = 0; index < node.children.length; index++) {
+      const item = node.children[index];
+      if (item.position?.start.line === line) {
+        return {
+          before: nodes[nodes.indexOf(node) - 1],
+          depth: depth + 2,
+          item,
+          list: node,
+          parent,
+          previous: node.children[index - 1],
+          quotes,
+        };
+      }
+      const nested = locate(item.children, line, item, quotes, depth + 2);
+      if (nested !== undefined) return nested;
+    }
+  }
+  return undefined;
+}
+
+function columns(text: string, column = 0): number {
+  for (const character of text) column += character === "\t" ? 4 - (column % 4) : 1;
+  return column;
+}
+
+export function quotePrefixLength(line: string, count: number): number {
+  let end = 0;
+  for (let quote = 0; quote < count; quote++) {
+    let at = end;
+    while (line[at] === " " || line[at] === "\t") at++;
+    if (line[at] !== ">") break;
+    at++;
+    if (line[at] === " " || line[at] === "\t") at++;
+    end = at;
+  }
+  return end;
+}
+
+export function indentation(line: string, quotes: number) {
+  const prefixEnd = quotePrefixLength(line, quotes);
+  let indentEnd = prefixEnd;
+  while (line[indentEnd] === " " || line[indentEnd] === "\t") indentEnd++;
+  const baseColumn = columns(line.slice(0, prefixEnd));
+  return {
+    baseColumn,
+    indent: columns(line.slice(prefixEnd, indentEnd), baseColumn) - baseColumn,
+    indentEnd,
+    needsQuoteSpace: prefixEnd > 0 && line[prefixEnd - 1] === ">",
+    prefixEnd,
+  };
+}
+
+export function markerWidth(token: string, padding: string, column: number): number {
+  const after = column + token.length;
+  const width = columns(padding, after) - after;
+  // CommonMark treats more than four padding columns as one, followed by code indentation.
+  return token.length + (width >= 1 && width <= 4 ? width : 1);
+}
+
+export interface ListMarker {
+  readonly at: number;
+  readonly baseColumn: number;
+  readonly empty: boolean;
+  readonly end: number;
+  readonly indent: number;
+  readonly indentEnd: number;
+  readonly needsQuoteSpace: boolean;
+  readonly padding: string;
+  readonly prefixEnd: number;
+  readonly split?: { readonly start: number; readonly prefix: string };
+  readonly token: string;
+  readonly width: number;
+}
+
+export function markerLine(
+  text: string,
+  start: number,
+  quotes = Number.POSITIVE_INFINITY
+): ListMarker | undefined {
+  const newline = text.indexOf("\n", start);
+  let end = newline === -1 ? text.length : newline;
+  if (text[end - 1] === "\r") end--;
+  const line = text.slice(start, end);
+  const indent = indentation(line, quotes);
+  const match = /^([-+*]|\d{1,9}[.)])([ \t]*)(.*)$/.exec(line.slice(indent.indentEnd));
+  if (match === null || (match[2] === "" && match[3] !== "")) return undefined;
+  return {
+    ...indent,
+    at: start + indent.indentEnd,
+    empty: /^(?:\[[ xX]\][ \t]*)?$/.test(match[3]),
+    end,
+    padding: match[2],
+    token: match[1],
+    width: markerWidth(match[1], match[2], indent.baseColumn + indent.indent),
+  };
+}
+
+/** Where the line that holds `offset` starts. Offset 0 takes a case of its own: `lastIndexOf`
+ *  reads a negative start as 0, so it would find a line break that opens `text`. */
+export function lineStart(text: string, offset: number): number {
+  return offset === 0 ? 0 : text.lastIndexOf("\n", offset - 1) + 1;
+}
+
+/** Reads an offset of the source as the same offset of `text`, when the two are one string. */
+export const sameOffset = (offset: number) => offset;
+
+/** `original` reads an offset of the source `locate` parsed as an offset of `text`. */
+export function marker(text: string, item: Item, quotes: number, original = sameOffset) {
+  const point = item.position?.start;
+  if (point?.offset === undefined) return undefined;
+  const offset = original(point.offset);
+  const start = lineStart(text, offset);
+  const result = markerLine(text, start, quotes);
+  return result?.at === offset ? result : undefined;
+}
+
+/** Reads this node's marker even when outer list markers precede it on the same line.
+ *  Those markers become continuation spaces, leaving the quotes and their content indentation.
+ *  A lift separates the line at `split`; its other lines still move by their content columns. */
+export function selectionMarker(
+  text: string,
+  item: Item,
+  quotes: number,
+  original = sameOffset
+): ListMarker | undefined {
+  const ownLine = marker(text, item, quotes, original);
+  if (ownLine !== undefined) return ownLine;
+  const point = item.position?.start.offset;
+  if (point === undefined) return undefined;
+  const offset = original(point);
+  const head = markerLine(text, offset, 0);
+  if (head === undefined || head.at !== offset) return undefined;
+  const start = lineStart(text, offset);
+  const line = text.slice(start, offset);
+  const containers = line.replace(/[^ \t>]/g, " ");
+  let prefixEnd = quotePrefixLength(containers, quotes);
+  // A normalized marker is not the quote's optional following space.
+  if (containers[prefixEnd - 1] !== line[prefixEnd - 1]) prefixEnd--;
+  const baseColumn = columns(containers.slice(0, prefixEnd));
+  const column = columns(line);
+  let split = offset;
+  while (split > start && (text[split - 1] === " " || text[split - 1] === "\t")) split--;
+  return {
+    ...head,
+    baseColumn,
+    indent: column - baseColumn,
+    indentEnd: offset - start,
+    needsQuoteSpace: false,
+    prefixEnd,
+    split: { prefix: containers.slice(0, prefixEnd), start: split },
+    width: markerWidth(head.token, head.padding, column),
+  };
+}
+
+export interface SourceEdit {
+  readonly start: number;
+  readonly end: number;
+  readonly text: string;
+}
+
+/** Content put after a bare marker, at `at`, so that CommonMark shows the marker's list context. */
+export interface Probe {
+  readonly at: number;
+  readonly text: string;
+}
+
+/** `text` with each probe, in order of `at`, put in, and how an offset of that source maps back
+ *  onto `text`: an offset inside a probe reads as the place the probe was put. */
+export function withProbes(text: string, probes: readonly Probe[]) {
+  const pieces: string[] = [];
+  const starts: number[] = [];
+  const shifts: number[] = [];
+  let copied = 0;
+  let added = 0;
+  for (const probe of probes) {
+    pieces.push(text.slice(copied, probe.at), probe.text);
+    starts.push(probe.at + added);
+    added += probe.text.length;
+    shifts.push(added);
+    copied = probe.at;
+  }
+  pieces.push(text.slice(copied));
+  const original = (offset: number) => {
+    let low = 0;
+    let high = starts.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (starts[mid] < offset) low = mid + 1;
+      else high = mid;
+    }
+    if (low === 0) return offset;
+    const index = low - 1;
+    return Math.max(probes[index].at, offset - shifts[index]);
+  };
+  return { original, source: pieces.join("") };
+}
+
+/** The content a probe puts after the bare marker `candidate` reads: a space first where the marker
+ *  has none after it, since CommonMark reads no marker in `-x`. */
+export function probeAfter(candidate: ListMarker): Probe {
+  return { at: candidate.end, text: candidate.padding === "" ? " x" : "x" };
+}
+
+/** A bare nested marker can be a lazy paragraph continuation, and one with no space after it a
+ *  setext underline. With content after it, the marker `candidate` reads on `line` is the item
+ *  it is being typed as, kept only where that item is nested in another item. */
+function probeLine(text: string, line: number, candidate: ListMarker) {
+  const { original, source } = withProbes(text, [probeAfter(candidate)]);
+  const found = locate(fromMarkdown(source).children, line);
+  return found?.parent === undefined ? undefined : { found, original };
+}
+
+/** A list item a key finds on its own line, and how an offset of the source it was read from
+ *  maps onto the box's text. */
+export interface LineItem {
+  readonly found: Located;
+  readonly original: (offset: number) => number;
+}
+
+/** The list item whose own line starts at `start`, where `candidate` reads that line's marker.
+ *  `tree` is `text`'s own, read with `ITEM_WORDS`, where the caller has already parsed it. */
+function locateLine(
+  text: string,
+  start: number,
+  candidate: ListMarker,
+  tree: readonly Block[] = fromMarkdown(text, ITEM_WORDS).children
+): LineItem | undefined {
+  const line = text.slice(0, start).split("\n").length;
+  const found = locate(tree, line);
+  if (found !== undefined) return { found, original: sameOffset };
+  // Probe a bare marker's list context with content, but build the edit only from the original,
+  // still-empty source.
+  return candidate.empty ? probeLine(text, line, candidate) : undefined;
+}
+
+/** Where the paragraph `item` ends with ends in `text`; undefined where the item ends with another
+ *  block, or with a paragraph that holds no more than a probe. */
+export function endingParagraph(
+  item: Item,
+  original: (offset: number) => number
+): number | undefined {
+  const last = item.children.at(-1);
+  const start = last?.type === "paragraph" ? last.position?.start.offset : undefined;
+  const end = last?.position?.end.offset;
+  if (start === undefined || end === undefined) return undefined;
+  return original(start) < original(end) ? original(end) : undefined;
+}
+
+/** Where, in `text`, the paragraph ends that the list of an item opens right after: where the item
+ *  is its list's first, with no item `previous` to it, and `before`, the block before its list, is
+ *  a paragraph; undefined anywhere else. `original` maps an offset of the source the blocks were
+ *  parsed from onto `text`. */
+export function paragraphBeforeList(
+  previous: Item | undefined,
+  before: Block | undefined,
+  original: (offset: number) => number
+): number | undefined {
+  const end =
+    previous === undefined && before?.type === "paragraph"
+      ? before.position?.end.offset
+      : undefined;
+  return end === undefined ? undefined : original(end);
+}
+
+/** Where, in `text`, the paragraph ends that the line of the item `found` opens right after: the
+ *  one the list of the line's first item opens right after (`paragraphBeforeList`). That item is
+ *  `found` itself or, where `found`'s marker follows others on the line (`caretItem`), the item
+ *  whose marker opens the line: each item whose marker follows on the line is its list's first,
+ *  and that list its parent's first block, so no paragraph comes between them. */
+export function lineParagraph(
+  found: Located,
+  original: (offset: number) => number
+): number | undefined {
+  const first = found.lineFirst ?? found;
+  return paragraphBeforeList(first.previous, first.before, original);
+}
+
+/** Whether the line of the marker `head` opens right after a paragraph that ends at
+ *  `paragraphEnd`. */
+export function followsParagraph(text: string, head: ListMarker, paragraphEnd: number | undefined) {
+  return (
+    paragraphEnd !== undefined && text.indexOf("\n", paragraphEnd) + 1 === head.at - head.indentEnd
+  );
+}
+
+/** Whether the item whose marker is `head` has nothing after its marker and stands on the line
+ *  right after a paragraph that ends at `paragraphEnd` (`followsParagraph`). Such an item cannot
+ *  interrupt the paragraph: CommonMark reads it as more of the paragraph's words, or under `-` as
+ *  a setext underline. A task's box alone is words to CommonMark, so its item can interrupt it. */
+export function continuesParagraph(
+  text: string,
+  head: ListMarker,
+  paragraphEnd: number | undefined
+): boolean {
+  return (
+    followsParagraph(text, head, paragraphEnd) &&
+    head.at + head.token.length + head.padding.length === head.end
+  );
+}
+
+/** Whether the line of the item whose marker is `head`, right after a paragraph that ends at
+ *  `paragraphEnd`, holds a marker that cannot interrupt that paragraph: `head` with nothing after
+ *  it (`continuesParagraph`), or a marker after it on the line, after any that can, that cannot
+ *  (`interruptsParagraph`), with words after it or none. CommonMark reads each marker before it as
+ *  an item, each in the one before, and it, with what follows it, as the words of the last of
+ *  them: `Para\n- - ` as a list whose item holds `-`, and `Para\n- 2. x` as one whose item holds
+ *  `2. x`. */
+export function lineContinuesParagraph(
+  text: string,
+  head: ListMarker,
+  paragraphEnd: number | undefined
+): boolean {
+  if (!followsParagraph(text, head, paragraphEnd)) return false;
+  let words = head.at + head.token.length + head.padding.length;
+  if (words === head.end) return true;
+  for (;;) {
+    const inner = markerLine(text, words, 0);
+    if (inner?.at !== words) return false;
+    if (!interruptsParagraph(inner)) return true;
+    words = inner.at + inner.token.length + inner.padding.length;
+  }
+}
+
+/** The marker of the item after one marked `token` in its list: the same bullet, or the next
+ *  number with the same delimiter; undefined after 999999999, the largest number CommonMark
+ *  reads, where a ten-digit number would be no marker. */
+export function nextMarker(token: string): string | undefined {
+  if (!/^\d/.test(token)) return token;
+  const next = Number(token.slice(0, -1)) + 1;
+  return next > 999_999_999 ? undefined : `${next}${token.at(-1)}`;
+}
+
+/** Whether an item marked `token` goes on the list of an item marked `other` where it follows it:
+ *  the same bullet, or a number with the same delimiter. */
+export function sameList(other: string, token: string): boolean {
+  return /^\d/.test(token) ? /^\d/.test(other) && other.at(-1) === token.at(-1) : other === token;
+}
+
+/** CommonMark without GFM reads a task's box as words. GFM's words start after the box and its
+ *  following space or tab, or on the next line when the box ends its own line. */
+export function afterTaskBox(text: string, words: number): number {
+  const box = /\[[ xX]\](?:[ \t]*\r?\n[ \t>]*|[ \t])/y;
+  box.lastIndex = words;
+  return box.test(text) ? box.lastIndex : words;
+}
+
+/** Where `offset`, on the marker line whose marker `head` reads, stands in the Proof editor: an
+ *  offset before the item's words stands at their start, since the editor has no place in the
+ *  indent, quote prefix, marker, padding or task box before them. An empty item has one place,
+ *  after its marker and box. An offset in or after the words stays where it is. */
+export function itemPlace(text: string, head: ListMarker, offset: number): number {
+  let item = head;
+  let words = item.at + item.token.length + item.padding.length;
+  // An offset past an item's place, inside the marker of an item on the same line, stands at that
+  // inner item's words.
+  while (!item.empty && offset > words) {
+    const inner = markerLine(text, words, 0);
+    if (inner?.at !== words) break;
+    item = inner;
+    words = item.at + item.token.length + item.padding.length;
+  }
+  if (item.empty) return Math.max(offset, item.end);
+  return Math.max(offset, afterTaskBox(text, words));
+}
+
+/** For each line an item starts on, whether the first item there in document order, the one
+ *  `locate` finds, stands in another item. */
+export function itemLines(
+  nodes: readonly Block[],
+  lines = new Map<number, boolean>(),
+  inItem = false
+): Map<number, boolean> {
+  for (const node of nodes) {
+    if (node.type === "blockquote") itemLines(node.children, lines, false);
+    if (node.type !== "list") continue;
+    for (const item of node.children) {
+      const line = item.position?.start.line;
+      if (line !== undefined && !lines.has(line)) lines.set(line, inItem);
+      itemLines(item.children, lines, true);
+    }
+  }
+  return lines;
+}
+
+/** Whether `node` and every block in it stay within `maxBlockNesting` with `node` `depth` blocks
+ *  deep, where a quote, a list and a list item each count one, as the Proof editor's
+ *  `subtreeFits` counts them. */
+export function fits(node: Block, depth: number): boolean {
+  if (node.type !== "blockquote" && node.type !== "list" && node.type !== "listItem") return true;
+  if (depth > maxBlockNesting) return false;
+  for (const child of node.children) if (!fits(child, depth + 1)) return false;
+  return true;
+}
+
+/** The column, after its quotes, where the content of the item whose marker `head` reads starts:
+ *  CommonMark puts it one column past a marker that ends its line. */
+export function contentIndent(head: ListMarker): number {
+  const blankStart = head.at + head.token.length + head.padding.length === head.end;
+  return head.indent + (blankStart ? head.token.length + 1 : head.width);
+}
+
+/** Whether the line that starts at `at` holds anything after its first `quotes` quotes. */
+export function holdsWords(text: string, at: number, quotes: number): boolean {
+  const newline = text.indexOf("\n", at);
+  const line = text.slice(at, newline === -1 ? text.length : newline);
+  return !/^[ \t]*\r?$/.test(line.slice(indentation(line, quotes).indentEnd));
+}
+
+/** The marker at `at` of an item that stands in the item whose marker opens the line that starts
+ *  at `start`, inside `quotes` quotes, as `markerLine` reads a marker that opens its line: the
+ *  markers before it count as the spaces of its indent. */
+export function innerMarker(
+  text: string,
+  start: number,
+  at: number,
+  quotes: number
+): ListMarker | undefined {
+  const own = markerLine(text, at, 0);
+  if (own?.at !== at) return undefined;
+  const { baseColumn, needsQuoteSpace, prefixEnd } = indentation(text.slice(start, at), quotes);
+  const indent = columns(text.slice(start + prefixEnd, at), baseColumn) - baseColumn;
+  return {
+    ...own,
+    baseColumn,
+    indent,
+    indentEnd: at - start,
+    needsQuoteSpace,
+    prefixEnd,
+    width: markerWidth(own.token, own.padding, baseColumn + indent),
+  };
+}
+
+/** The item whose words the caret at `caret` stands in, on the line that starts at `start`,
+ *  where the item `found` starts and `head` reads its marker; that item's marker, and what goes
+ *  before a new marker of its list (`lead`). Where `found` opens with a list whose first item's
+ *  marker follows `head` on the line, a caret past the place after `head`'s marker and padding
+ *  stands in the inner item, as `itemPlace` reads it, and so on inward, as the Proof editor's
+ *  caret stands in the inner item there; the markers before an inner item go before a new
+ *  marker of its list as spaces. */
+function caretItem(text: string, start: number, caret: number, found: Located, head: ListMarker) {
+  let item = found;
+  let itemHead = head;
+  for (;;) {
+    const words = itemHead.at + itemHead.token.length + itemHead.padding.length;
+    const list = item.item.children[0];
+    if (itemHead.empty || caret <= words || list?.type !== "list") break;
+    const inner = list.children[0];
+    if (inner?.position?.start.offset !== words) break;
+    const innerHead = innerMarker(text, start, words, found.quotes);
+    if (innerHead === undefined) break;
+    item = {
+      before: undefined,
+      depth: item.depth + 2,
+      item: inner,
+      lineFirst: found,
+      list,
+      parent: item.item,
+      previous: undefined,
+      quotes: item.quotes,
+    };
+    itemHead = innerHead;
+  }
+  const lead = item === found ? text.slice(start, head.at) : innerLead(text, start, itemHead);
+  return { found: item, head: itemHead, lead };
+}
+
+/** The item whose words the caret at `caret` stands in (`caretItem`), on the line that starts at
+ *  `start`, whose marker `candidate` reads (`locateLine`, in `tree` where given): that item, as
+ *  `LineItem`, with its marker `head`, what goes before a new marker of its list (`lead`), and the
+ *  words of its first paragraph (`nodes`), none where it opens with another block. */
+export function caretLineItem(
+  text: string,
+  start: number,
+  caret: number,
+  candidate: ListMarker,
+  tree?: readonly Block[]
+) {
+  const located = locateLine(text, start, candidate, tree);
+  if (located === undefined) return undefined;
+  // The item starts before the probe `locateLine` may add, where both sources are one.
+  const lineHead = marker(text, located.found.item, located.found.quotes);
+  if (lineHead === undefined) return undefined;
+  const { found, head, lead } = caretItem(text, start, caret, located.found, lineHead);
+  const first = found.item.children[0];
+  const nodes = first?.type === "paragraph" ? first.children : [];
+  return { found, head, lead, nodes, original: located.original };
+}
+
+/** What goes before a marker of the list of the item whose marker `head` reads, where that marker
+ *  follows other markers on the line that starts at `start` (`innerMarker`): the line's quotes,
+ *  and the markers before it as spaces, so a marker after them stands at its column. */
+export function innerLead(text: string, start: number, head: ListMarker): string {
+  const quoteSpace = head.needsQuoteSpace && head.indent > 0 ? 1 : 0;
+  return `${text.slice(start, start + head.prefixEnd)}${" ".repeat(head.indent + quoteSpace)}`;
+}
+
+/** Whether CommonMark lets the item whose marker `head` reads start on the line right after a
+ *  paragraph's, rather than read it as more of the paragraph's words or, for a bare `-`, as a
+ *  setext underline: an item with something after its marker, a task's box alone included, and
+ *  in a numbered list only an item numbered 1, written with one digit. */
+export function interruptsParagraph(head: ListMarker): boolean {
+  const blankStart = head.at + head.token.length + head.padding.length === head.end;
+  return !blankStart && (/^[-+*]$/.test(head.token) || /^1[.)]$/.test(head.token));
+}
