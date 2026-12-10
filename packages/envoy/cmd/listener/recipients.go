@@ -47,18 +47,19 @@ const recipientLaneReadTimeout = 500 * time.Millisecond
 // is why the rows are in the union too.
 //
 // A session is counted only through a topic the consumer filter built from its stored row holds,
-// by the one judgment every such filter is built with (storedTopicFiltered, which storedRowFilter
-// applies, and the row's merges of the fifth kind, carriedFor): either store can name a topic that
-// filter drops, and its consumer delivers nothing on it. A row an earlier build stored can name
-// another session's inbox, a failed-delivery lane, a wildcard reaching one, a topic the filter
-// cannot take (filterTakes, bus.CanFilterOn: one outside bus.NotificationTopicPrefix, a role lane,
-// or one the server refuses as a filter subject), or a wildcard that feeds a merge reaching
-// another session's subjects, and a row or a record can name the notice lane of a controller role
-// the session no longer holds: a record keeps the lane of a role taken from its session for the
-// record's 30 days when that session had stopped, since nothing rewrites a stopped session's
-// record. A session the judgment leaves with no topic matching the message is no recipient of it,
-// and a publish no session follows that way answers recipients 0, as any stored topic no session
-// follows does.
+// judged by the questions that build asks of a stored topic (sessionDelivery.storedRowFilter asks
+// store.LaneHolders.Keeps, then sessionFilter): the row's rule keeps the topic and the filter
+// takes it (recipientJudgment.filtered, filterTakes), and no merge of the fifth kind leaves it out
+// (carriedFor). Either store can name a topic that filter drops, and its consumer delivers nothing
+// on it. A row an earlier build stored can name another session's inbox, a failed-delivery lane, a
+// wildcard reaching one, a topic the filter cannot take (filterTakes, bus.CanFilterOn: one outside
+// bus.NotificationTopicPrefix, a role lane, or one the server refuses as a filter subject), or a
+// wildcard that feeds a merge reaching another session's subjects, and a row or a record can name
+// the notice lane of a controller role the session no longer holds: a record keeps the lane of a
+// role taken from its session for the record's 30 days when that session had stopped, since
+// nothing rewrites a stopped session's record. A session the judgment leaves with no topic
+// matching the message is no recipient of it, and a publish no session follows that way answers
+// recipients 0, as any stored topic no session follows does.
 //
 // That judgment holds a topic no stream subject captures yet as it holds any other (filterTakes),
 // so it cannot say whether the stream stores the message at all, and the count asks that first,
@@ -177,8 +178,8 @@ type recipientJudgment struct {
 	holders store.LaneHolders
 	subject string
 	// literal says subject reaches no private stream subject, so every row keeps it, and a
-	// consumer filter takes it: storedTopicFiltered holds subject for every session, and no merge
-	// of the fifth kind leaves out a literal topic.
+	// consumer filter takes it: filtered holds subject for every session, and no merge of the
+	// fifth kind leaves out a literal topic.
 	literal bool
 	// facts holds what is true of each topic the judgment read for every session that follows it
 	// (topicFact): the followers of a broad topic share most of their topics, so one count reads
@@ -228,10 +229,13 @@ func (j recipientJudgment) fact(topic string) topicFact {
 	return fact
 }
 
-// filtered is storedTopicFiltered of sessionID's topic, with the half that holds for every session
-// read once for the judgment: a topic that overlaps no private stream subject is one every
-// session's row keeps (bus.OverlapsPrivateStreamSubject, the first question store.LaneHolders.Keeps
-// asks), so only a topic that overlaps one is asked of the session itself.
+// filtered reports whether the consumer filter built from sessionID's stored row can hold topic,
+// by the two questions that build asks of a stored topic (sessionDelivery.storedRowFilter asks
+// store.LaneHolders.Keeps, then sessionFilter, which leaves out every topic filterTakes refuses):
+// the filter takes it (filterTakes), and the row's rule keeps it (store.LaneHolders.Keeps). What
+// holds for every session is read once for the judgment: a topic that overlaps no private stream
+// subject is one every session's row keeps (bus.OverlapsPrivateStreamSubject, the first question
+// store.LaneHolders.Keeps asks), so only a topic that overlaps one is asked of the session itself.
 func (j recipientJudgment) filtered(sessionID, topic string) bool {
 	fact := j.fact(topic)
 	if !fact.weighed {
@@ -243,16 +247,16 @@ func (j recipientJudgment) filtered(sessionID, topic string) bool {
 
 // keeps reports whether the filter built from the session's stored row would deliver a message
 // on subject, judged on topics, a session's stored row or known-session record that a store's
-// matcher visited for subject: the topics storedTopicFiltered holds (filtered), of which some
-// matches subject in one of its forms (contracts.TopicForms), as the stores' matchers read a
-// topic, and one that matches is not left out by a merge of the fifth kind (carriedFor). A set
-// naming subject itself is answered first, with no topic split, where storedTopicFiltered holds
-// subject for every session (literal): that is the set a team topic's publish matches.
+// matcher visited for subject: the topics filtered holds, of which some matches subject in one of
+// its forms (contracts.TopicForms), as the stores' matchers read a topic, and one that matches is
+// not left out by a merge of the fifth kind (carriedFor). A set naming subject itself is answered
+// first, with no topic split, where filtered holds subject for every session (literal): that is
+// the set a team topic's publish matches.
 //
-// The topics storedTopicFiltered holds all begin with bus.NotificationTopicPrefix (filterTakes),
-// so a merge of the fifth kind can leave one of them out only where they hold two wildcard topics
-// (mayLeaveOut). A set with fewer than two among all its topics is therefore carried, and keeps
-// builds the held topics for carriedFor only for a set with two or more.
+// The topics filtered holds all begin with bus.NotificationTopicPrefix (filterTakes), so a merge of
+// the fifth kind can leave one of them out only where they hold two wildcard topics (mayLeaveOut).
+// A set with fewer than two among all its topics is therefore carried, and keeps builds the held
+// topics for carriedFor only for a set with two or more.
 func (j recipientJudgment) keeps(sessionID string, topics []string) bool {
 	if j.literal && slices.Contains(topics, j.subject) {
 		return true
@@ -279,8 +283,8 @@ func (j recipientJudgment) keeps(sessionID string, topics []string) bool {
 // build keeps such a topic out of the row and the record it writes (planWithoutLeftOut), but a row
 // or a record an earlier build stored can hold one until the session's next registration, and its
 // consumer delivers nothing on it. recipientJudgment.keeps asks it of the topics
-// storedTopicFiltered holds, which hold no topic of the fourth kind, so the fifth is what it
-// judges there.
+// recipientJudgment.filtered holds, which hold no topic of the fourth kind (filterTakes), so the
+// fifth is what it judges there.
 //
 // A set that can hold no such topic is judged without building the filter (mayLeaveOut), so a
 // publish pays for the reduction only for a session whose topics could have fed one.

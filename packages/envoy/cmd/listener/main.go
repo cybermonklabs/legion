@@ -2319,20 +2319,20 @@ func main() {
 	// reaper's first pass past the gone horizon, or at the bucket's maximum age, whichever comes
 	// first. Each interval of this loop deletes by name the consumer of every session whose name
 	// was kept for it (retryFailedDeletes), on every listener: one whose delete failed, and, on a
-	// listener that runs the passes, one whose record's delete its session copy observed and it
-	// did not make (keepObserved), since the listener that made it may have deleted no consumer.
-	// Then, on every listener but an edge one, it runs a pass of the sweep. In the fixed naming
-	// mode a pass lists the stream's consumers only for a cause: a record that lapsed with no
-	// delete (session.SessionRegistry.OnLapse), or a pass that left the consumer of a gone session
-	// standing. In the fresh naming mode every trusted pass lists, as that list also ends the
-	// selection bucket's replay mode and deletes retired consumer names. Its first pass after this
-	// task gained the binding reads the list the relays made then, which is also what retires the
-	// consumers a hub already holds from before the sweep existed. So a consumer goes within one
-	// interval of its record leaving the bucket, since a pass deletes only on a bucket that answers
-	// for the session no longer. A pass that found a cold or stale copy of the session bucket would
-	// read the whole fleet as gone, so it runs only on the task holding this machine's durable
-	// binding and only over a copy that is ready, servable and needs no read
-	// (startSessionConsumerSweep, session_consumer_sweep.go).
+	// listener that runs the passes and has held the session consumers' grant, one whose record's
+	// delete its session copy observed and it did not make (keepObserved), since the listener that
+	// made it may have deleted no consumer. Then, on every listener but an edge one, it runs a pass
+	// of the sweep. In the fixed naming mode a pass lists the stream's consumers only for a cause: a
+	// record that lapsed with no delete (session.SessionRegistry.OnLapse), or a pass that left the
+	// consumer of a gone session standing; its first pass after this task gained the binding reads
+	// the list the relays made then, which is also what retires the consumers a hub already holds
+	// from before the sweep existed. In the fresh naming mode every trusted pass lists, with a cause
+	// or none, as that list also ends the selection bucket's replay mode and deletes retired consumer
+	// names. So a consumer goes within one interval of its record leaving the bucket, since a pass
+	// deletes only on a bucket that answers for the session no longer. A pass that found a cold or
+	// stale copy of the session bucket would read the whole fleet as gone, so it runs only on the
+	// task holding this machine's durable binding and only over a copy that is ready, servable and
+	// needs no read (startSessionConsumerSweep, session_consumer_sweep.go).
 	kvLoopsDone = append(kvLoopsDone, startSessionConsumerSweep(kvLoopsCtx, clock.Real(), delivery, ready, consumerSweep, sessions,
 		sessionConsumerSweepInterval, sweepPhase(sweepPhaseSeed("session consumer sweep"), sessionConsumerSweepInterval)))
 

@@ -27,12 +27,13 @@ body: |-
   stream's consumers only for a cause: a session record that lapsed with no delete, or a pass that
   could not finish. Its first pass after a listener gains its machine's durable binding reads the
   list that gain made, so a fleet whose sessions all live costs no list after the start while no
-  cause is armed. In the fresh naming mode every trusted pass lists, since that list also ends the
-  selection bucket's replay mode and deletes retired consumer names. A failed consumer delete is
-  retried by the consumer's name at the next interval, with no list, on every listener. So is, on
-  each listener that runs the sweep's passes, the consumer of a session whose record another
-  listener deleted, which that listener may have left standing because its NATS user may not
-  delete session consumers. An edge listener runs the retry and no sweep pass.
+  cause is armed. In the fresh naming mode every trusted pass lists, with a cause or none, since
+  that list also ends the selection bucket's replay mode and deletes retired consumer names. A
+  failed consumer delete is retried by the consumer's name at the next interval, with no list, on
+  every listener. So is, on each listener that runs the sweep's passes and has held the session
+  consumers' grant, the consumer of a session whose record another listener deleted, which that
+  listener may have left standing because its NATS user may not delete session consumers. An edge
+  listener runs the retry and no sweep pass.
 time: 2026-12-10T00:06:04Z
 custom:
     Issue: INFRA-8474

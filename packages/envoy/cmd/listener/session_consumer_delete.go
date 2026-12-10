@@ -63,20 +63,21 @@ const (
 // by consumer name (bus.SessionConsumerName). It keeps two kinds. One is a consumer whose delete
 // failed: a delete by the reaper, a clean stop, a sweep pass or the retry itself, on any listener,
 // whose read of the session's record did not answer or whose delete call failed (tryDelete). The
-// other, on a listener that runs the sweep's passes, is the consumer of a session whose record's
-// delete or purge this listener's session copy observed and did not make (keepObserved): the
-// listener that made it may have deleted no consumer, as one whose user may not manage session
-// consumers does not, and the record's end arms no list. Each interval of the sweep's loop deletes
-// those names (retryFailedDeletes), with no list of the stream's consumers, on every listener, the
-// edge included, which runs no sweep pass and keeps names of the first kind alone: a consumer no
-// delete reached would otherwise wait for the server's inactive threshold, which records no resume
-// floor. A delete the server refused for want of a grant keeps no name. An observed delete keeps
-// one only on a listener that has shown it holds the grant, by a session consumer call that
-// succeeded (consumerGrantHeld), and not while a refusal episode stands (grantRefused). A listener
-// whose user may not manage session consumers, Dispatch's or a host's, observes every record
-// delete of the fleet, and its retry drops at most one name each episode, since the server
-// refuses the first try and the episode that refusal starts stops the rest: the names it kept
-// would grow for the life of the process. The listeners that hold the grant try those consumers.
+// other, on a listener that runs the sweep's passes and has held the session consumers' grant, is
+// the consumer of a session whose record's delete or purge this listener's session copy observed
+// and did not make (keepObserved): the listener that made it may have deleted no consumer, as one
+// whose user may not manage session consumers does not, and the record's end arms no list. Each
+// interval of the sweep's loop deletes those names (retryFailedDeletes), with no list of the
+// stream's consumers, on every listener, the edge included, which runs no sweep pass and keeps
+// names of the first kind alone: a consumer no delete reached would otherwise wait for the
+// server's inactive threshold, which records no resume floor. A delete the server refused for
+// want of a grant keeps no name. An observed delete keeps one only on a listener that has shown it
+// holds the grant, by a session consumer call that succeeded (consumerGrantHeld), and not while a
+// refusal episode stands (grantRefused). A listener whose user may not manage session consumers,
+// Dispatch's or a host's, observes every record delete of the fleet, and its retry drops at most
+// one name each episode, since the server refuses the first try and the episode that refusal
+// starts stops the rest: the names it kept would grow for the life of the process. The listeners
+// that hold the grant try those consumers.
 type failedDeletes struct {
 	mu  sync.Mutex
 	ids map[string]struct{}

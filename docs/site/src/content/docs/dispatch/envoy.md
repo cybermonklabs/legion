@@ -540,9 +540,16 @@ row it found no evidence of, even if the disconnect and refill fell entirely bet
 intervals. Every such read removal reports a lapse regardless of its local deadline: server and
 local clocks have no declared skew bound. Delivered delete or purge markers and malformed values
 report no lapse, and an unchanged refill arms no list.
-The sweep lists only for such a lapse or after a pass that could not finish.
+In the fixed consumer naming mode (`ENVOY_CONSUMER_NAMES` unset or `fixed`), the mode every
+listener runs today, the sweep lists only for such a lapse or after a pass that could not finish.
 Its first pass after each gain of the machine's durable binding uses the session relays' list
 from that gain, so a start adds no second list and later trusted intervals with no cause list nothing.
+In the fresh mode every trusted pass lists, with a cause or none, since that list also ends the
+selection bucket's replay mode and deletes each session's retired consumer names.
+A listener that runs the sweep's passes and has held the session consumers' grant also tries, by
+name at the next interval and with no list, the consumer of each session whose record it saw
+another listener delete: that listener may have deleted no consumer, since one whose NATS user may
+not manage session consumers has its delete refused.
 An edge listener runs the retry by name but no sweep pass.
 A consumer that no delete of the listener's reaches goes at the server's inactive threshold, which
 records no resume point: only the listener's own delete records one.

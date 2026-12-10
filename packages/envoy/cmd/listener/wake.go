@@ -284,9 +284,9 @@ func newWakesWithoutProjectCounter(met *metrics.Registry) *metrics.Counter {
 // project copy, or, where the listener knows no project for the report, cause, the reason it knows
 // none (wakeCauseNotALegionRole, wakeCauseNoEntry, wakeCauseUnread), under which the report is
 // counted (count). The zero wakeProject is listener_ready's, which names no project: stored on
-// the shared subject alone and counted under no cause. At this base no project has a private form
-// of its subjects, so a private project's copy goes on notifications.legion.<token>.wake as any
-// project's does.
+// the shared subject alone and counted under no cause. contracts has no private form of a wake
+// subject (contracts.LegionWakeSubject is its one form), so a private project's copy goes on
+// notifications.legion.<token>.wake as any project's does.
 type wakeProject struct {
 	token string
 	cause string
@@ -534,8 +534,10 @@ func publishWithinBudget(budget context.Context, clk clock.Clock, client *bus.Cl
 // logStoredWake logs a report the stream took at attempt under key, naming each subject that
 // stores it (wakeProject.subjects): as published where this attempt stored its last copy
 // (storeWakeCopies), and as already stored where the stream held that copy under its key, an
-// earlier attempt's or another report's of the same key. So a count of published lines is a count
-// of stored reports.
+// earlier attempt's or another report's of the same key. So a report can be stored with no
+// published line: an attempt that stores its last copy and loses that copy's acknowledgement
+// fails, the next attempt meets the copy as a duplicate (held) and logs the report as already
+// stored, and where no attempt follows, this function never logs the report.
 func logStoredWake(logger *logging.Logger, report wakeReport, key string, project wakeProject, attempt int, held bool) {
 	msg := "legion wake report published"
 	if held {
@@ -581,13 +583,13 @@ func sweptRoleWakeID(role string, now time.Time) string {
 // (sweptRoleWakeID), and an event id made from that key (keyedEventID), so the stream stores one
 // report for a role in each interval on each subject across every listener. A role of no project
 // is counted on withoutProject. A listener whose report the stream already held logs it as already
-// stored and not as published, so a count of published lines is a count of stored reports. A
-// report the stream did not store both copies of is logged and not retried: the next sweep raises
-// it again while no live session holds the role and its kept lane still holds a copy that wakes it
-// (raiseKeptRoleWake, keptLaneWakesItsRole), and meets its shared copy, if that was stored, as a
-// duplicate. A report the bus refuses before it sends anything, because the deployed stream does
-// not capture a subject of it, as a read of its subjects made for the publish confirms
-// (bus.ErrSubjectNotDeployed, bus.Client.PublishStoredAck), is such a report.
+// stored and not as published (logStoredWake). A report the stream did not store both copies of is
+// logged and not retried: the next sweep raises it again while no live session holds the role and
+// its kept lane still holds a copy that wakes it (raiseKeptRoleWake, keptLaneWakesItsRole), and
+// meets its shared copy, if that was stored, as a duplicate. A report the bus refuses before it
+// sends anything, because the deployed stream does not capture a subject of it, as a read of its
+// subjects made for the publish confirms (bus.ErrSubjectNotDeployed, bus.Client.PublishStoredAck),
+// is such a report.
 func publishSweptRoleWake(lifetime context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, withoutProject *metrics.Counter, role string, now time.Time) {
 	if client == nil {
 		return
