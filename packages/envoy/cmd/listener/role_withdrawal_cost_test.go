@@ -16,12 +16,13 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// Measured at f6e969538d9747d457ad3cf40e39593b7e7e07c6, for both paths at lengths
-// 0/60/600 and ages 0/59/61 minutes, through the same client-wire observer
+// Measured at ecd205863fe5f5778b4f87bb82027163b295f310, the reader pull request's merge base, for
+// both paths at lengths 0/60/600 and ages 0/59/61 minutes, through the same client-wire observer
 // (role_withdrawal_observer_test.go over internal/testnats/proxy.go, both overlaid byte for byte
 // on that checkout, with no product file replaced). KeptAt has the same vector. The legacy-late
-// vector adds one exact kept-copy GET and one kept publication, on both paths. These constants
-// are merge-base measurements, not a first head sample or a disabled head implementation.
+// vector adds one read of the kept prefix from the copy's sequence (readKeptRoleAt, under
+// notifications.envoy.kept.>) and one kept publication, on both paths. These constants are
+// merge-base measurements, not a first head sample or a disabled head implementation.
 func indexCostBaseRequests(role string) map[string]int {
 	return map[string]int{
 		"$JS.API.DIRECT.GET.KV_envoy_interests.$KV.envoy_interests.ses_crash_sender":           1,
@@ -174,7 +175,7 @@ func runIndexCost(t *testing.T, entry, state string, length int, age time.Durati
 		replacementSubject, _ := withdrawalIndexSubject(role, last.Sequence)
 		wantRequests[info+replacementSubject] = 1
 	case "legacy late":
-		wantRequests[get+bus.KeptRoleSubject(role)] = 1
+		wantRequests[get+bus.KeptTopicPrefix+">"] = 1
 		wantData[bus.KeptRoleSubject(role)] = 1
 	}
 	if !reflect.DeepEqual(requests, wantRequests) || !reflect.DeepEqual(data, wantData) {
