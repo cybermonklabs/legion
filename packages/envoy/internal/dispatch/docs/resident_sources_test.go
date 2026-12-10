@@ -138,6 +138,82 @@ func TestAPlainReadReusesASpliceAndASourcesReadRendersItOnce(t *testing.T) {
 	}
 }
 
+// A read that serves sources joins no build of a plain read, which records none: it leads a build
+// of its own and answers while the plain build is still held, so it waits out one build however
+// many plain builds keystrokes start. Its entry is the room's; the held plain build's is not.
+func TestASourcesReadLeadsItsOwnBuildBesideAPlainOne(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "a plain build held")
+	service := newTestServiceOnTo(t, database, nil)
+	service.settle = time.Hour
+	holdRoomsResident(t, service)
+	state, _ := markedReadState(t, 2)
+	appendUpdates(t, NewPgVersioned(database), artifactID, state)
+	peer := newRoomPeer(t, service, artifactID, 1, reuseBob, nil)
+	text := peer.text("Before")
+	peer.send(func(txn *crdt.Transaction) { text.Insert(txn, 0, "Now ", nil) })
+	const first = "Now Before marked words after."
+
+	buildsBefore := service.ResidentReadBuildsForTest()
+	joinsBefore := service.ResidentReadJoinsForTest()
+	held, proceed := make(chan struct{}), make(chan struct{})
+	unhold := sync.OnceFunc(func() { close(proceed) })
+	testcleanup.Add(t, unhold)
+	var holding atomic.Bool
+	holding.Store(true)
+	service.OnResidentBuildForTest(func(string) {
+		if holding.CompareAndSwap(true, false) {
+			close(held)
+			<-proceed
+		}
+	})
+	type plainAnswer struct {
+		blocks []model.ArtifactBlock
+		err    error
+	}
+	plain := make(chan plainAnswer, 1)
+	go func() {
+		blocks, err := service.Blocks(t.Context(), artifactID)
+		plain <- plainAnswer{blocks, err}
+	}()
+	testwait.Receive(t, "the plain read's build to reach the build hook", held)
+
+	type sourcesAnswer struct {
+		text AskedText
+		err  error
+	}
+	sources := make(chan sourcesAnswer, 1)
+	go func() {
+		text, err := service.TextWithAsks(WithTextSources(t.Context()), artifactID, true)
+		sources <- sourcesAnswer{text, err}
+	}()
+	got := testwait.Receive(t, "the read that serves sources to answer while the plain build is held", sources)
+	if got.err != nil || len(got.text.Sources.TopLevel) != 2 || len(got.text.Sources.Anchors) != 2 {
+		t.Fatalf("the read that serves sources = %d top-level ranges and %d anchor segments, error %v; want 2 of each", len(got.text.Sources.TopLevel), len(got.text.Sources.Anchors), got.err)
+	}
+	if from := got.text.Sources.Anchors[0].Range.From; from != len("Now Before ") {
+		t.Errorf("the first anchor starts at byte %d, want %d: the sources are the keystroke's version", from, len("Now Before "))
+	}
+	if builds, joins := service.ResidentReadBuildsForTest()-buildsBefore, service.ResidentReadJoinsForTest()-joinsBefore; builds != 2 || joins != 0 {
+		t.Errorf("with the plain build held, the reads built %d entries and joined %d builds, want 2 and 0: the read that serves sources leads its own", builds, joins)
+	}
+
+	unhold()
+	answer := testwait.Receive(t, "the held plain read to answer", plain)
+	if answer.err != nil || len(answer.blocks) != 2 || answer.blocks[1].From != len(first)+2 {
+		t.Fatalf("the held plain read = %+v, error %v; want two blocks, the second at byte %d", answer.blocks, answer.err, len(first)+2)
+	}
+	buildsBefore = service.ResidentReadBuildsForTest()
+	again, err := service.TextWithAsks(WithTextSources(t.Context()), artifactID, true)
+	if err != nil || len(again.Sources.Anchors) != 2 {
+		t.Fatalf("the read after both builds = %d anchor segments, error %v; want 2", len(again.Sources.Anchors), err)
+	}
+	if builds := service.ResidentReadBuildsForTest() - buildsBefore; builds != 0 {
+		t.Errorf("the read after both builds built %d entries, want 0: the room keeps the entry with sources, not the held plain build's", builds)
+	}
+}
+
 // A margin commit overtakes an in-flight build's times without changing its fragment. The first
 // reader keeps its snapshot, but a reader starting after the commit must take the new time.
 func TestAResidentReadAfterAMarginCommitDoesNotJoinAnEarlierBuild(t *testing.T) {

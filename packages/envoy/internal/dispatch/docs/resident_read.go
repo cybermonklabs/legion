@@ -34,6 +34,7 @@ type residentRendering struct {
 // flight without waiting for the old one, whose readers still get the version they asked for.
 // tree is kept only on the flight (never on the resident entry) so concurrent ask-text readers
 // joining the flight receive the snapshot of that build and drop it once the flight ends.
+// sources says its leader records the text's sources, so its entry serves every read.
 type residentReadFlight struct {
 	done       chan struct{}
 	read       *documentRead
@@ -41,6 +42,7 @@ type residentReadFlight struct {
 	times      anchorTimes
 	err        error
 	panicValue any
+	sources    bool
 }
 
 // residentRead returns the current room entry or shares one build of a miss. When wantAskTree is
@@ -54,21 +56,11 @@ type residentReadFlight struct {
 // rendering. Where the read builds or joins a build, times receives that build's anchor times.
 //
 // times is not nil exactly for a read that serves sources (askedText under WithTextSources). Such
-// a read takes no entry built from a splice's rendering, which recorded none (withoutSources): it
-// leads a build that records them, which replaces that entry. One that joined a build that made
-// such an entry reads again, and then leads that build itself.
-func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAskTree bool, times *anchorTimes) (*documentRead, *pmdoc.Node, error) {
-	for {
-		read, tree, again, err := r.residentReadOnce(ctx, live, wantAskTree, times)
-		if !again {
-			return read, tree, err
-		}
-	}
-}
-
-// residentReadOnce is one pass of residentRead. again says the read, which serves sources, joined
-// a build whose entry has none and must read once more.
-func (r *roomRendering) residentReadOnce(ctx context.Context, live *crdt.Doc, wantAskTree bool, times *anchorTimes) (read *documentRead, tree *pmdoc.Node, again bool, err error) {
+// a read takes no entry built from a splice's rendering, which recorded none (withoutSources), and
+// joins no flight whose leader records none (residentReadFlight.sources): it leads a build that
+// records them in its place, which replaces that entry, and becomes the room's flight, so the
+// earlier flight answers only its own readers. So a read waits out at most one build.
+func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAskTree bool, times *anchorTimes) (read *documentRead, tree *pmdoc.Node, err error) {
 	wantSources := times != nil
 	usable := func(read *documentRead) bool {
 		return read != nil && (!wantSources || !read.withoutSources)
@@ -81,7 +73,7 @@ func (r *roomRendering) residentReadOnce(ctx context.Context, live *crdt.Doc, wa
 	}
 	cache.mu.Unlock()
 	if usable(read) && (!wantAskTree || !read.holdsAsk) {
-		return read, nil, false, nil
+		return read, nil, nil
 	}
 
 	var flight *residentReadFlight
@@ -132,11 +124,11 @@ func (r *roomRendering) residentReadOnce(ctx context.Context, live *crdt.Doc, wa
 			}
 			return
 		}
-		if flight != nil {
+		if flight != nil && (!wantSources || flight.sources) {
 			cache.mu.Unlock()
 			return
 		}
-		flight = &residentReadFlight{done: make(chan struct{})}
+		flight = &residentReadFlight{done: make(chan struct{}), sources: wantSources}
 		cache.flight, lead = flight, true
 		rendered = cache.rendering
 		cache.mu.Unlock()
@@ -148,33 +140,30 @@ func (r *roomRendering) residentReadOnce(ctx context.Context, live *crdt.Doc, wa
 	})
 	if read != nil {
 		if !wantAskTree || !read.holdsAsk {
-			return read, nil, false, nil
+			return read, nil, nil
 		}
 		valid, validErr := validOwnedTree(snapshot, err)
 		if validErr != nil {
-			return nil, nil, false, validErr
+			return nil, nil, validErr
 		}
-		return read, valid.Node(), false, nil
+		return read, valid.Node(), nil
 	}
 	if !lead {
 		r.paths.residentReadJoins.Add(1)
 		select {
 		case <-ctx.Done():
-			return nil, nil, false, ctx.Err()
+			return nil, nil, ctx.Err()
 		case <-flight.done:
 			if flight.panicValue != nil {
 				panic(flight.panicValue)
-			}
-			if flight.read != nil && !usable(flight.read) {
-				return nil, nil, true, nil
 			}
 			if times != nil {
 				*times = flight.times
 			}
 			if flight.read != nil && !wantAskTree {
-				return flight.read, nil, false, flight.err
+				return flight.read, nil, flight.err
 			}
-			return flight.read, flight.tree, false, flight.err
+			return flight.read, flight.tree, flight.err
 		}
 	}
 	if times != nil {
@@ -187,12 +176,12 @@ func (r *roomRendering) residentReadOnce(ctx context.Context, live *crdt.Doc, wa
 	}
 	valid, validErr := validOwnedTree(snapshot, err)
 	if validErr != nil {
-		return nil, nil, false, validErr
+		return nil, nil, validErr
 	}
 	read, err = assembleDocumentRead(valid, rendered, wantSources)
 	if err != nil {
 		flightTree = valid.Node()
-		return nil, flightTree, false, nil
+		return nil, flightTree, nil
 	}
 	if rendered != nil && rendered.sources != nil {
 		// The room's rendering is never written: the entry takes the anchor times into its own
@@ -206,7 +195,7 @@ func (r *roomRendering) residentReadOnce(ctx context.Context, live *crdt.Doc, wa
 			tree = flightTree
 		}
 	}
-	return read, tree, false, nil
+	return read, tree, nil
 }
 
 // anchorTimesInView is readAnchorTimes of tree, read through view, which holds the live
