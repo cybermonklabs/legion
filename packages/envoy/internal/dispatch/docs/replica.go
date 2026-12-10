@@ -961,6 +961,23 @@ func (r *roomRendering) observe() drainedOutcome {
 	return got
 }
 
+// allClassified reports whether every commit the room has taken is classified: deliver is free and
+// the log holds no commit. ygo logs each commit under the document's lock, before any read of the
+// room can see it, and every drain holds deliver from the log it empties until it has handed each
+// entry it took to the room's classifier (drain, takeEntries), which queues its class
+// (classifyDrained, queueUpdateClass). So a free deliver over an empty log says no commit is
+// between the room and its class. A deliver another holds says nothing of the log - a drain holds
+// it, or the load as it drops the log's base (dropLogBase) - so it answers false. It only tries
+// deliver: it waits for no drain.
+func (r *roomRendering) allClassified() bool {
+	if !r.deliver.TryLock() {
+		return false
+	}
+	unclassified := r.log.Pending()
+	r.deliver.Unlock()
+	return unclassified == 0
+}
+
 // position is the room's commit position (seq), read inside one read of live.
 func (r *roomRendering) position(live *crdt.Doc) uint64 {
 	var seq uint64
