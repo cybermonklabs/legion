@@ -78,7 +78,9 @@ filegroup(
     name = "action_ci_unit_result",
     srcs = [
         "//.github/actions/ci-unit-result:all_files",
+        "//.github/scripts:bazel-go-test-events.py",
         "//.github/scripts:ci_unit_results.py",
+        "//.github/scripts:go-cpu-exec.py",
         "//bazel:bazel_patterns.py",
     ],
 )
