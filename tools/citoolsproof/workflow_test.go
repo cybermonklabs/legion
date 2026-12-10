@@ -67,8 +67,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -720,13 +718,6 @@ func wfMemberWithDigest(archive, digest, member string) (name string, resultErr 
 	defer file.Close()
 	var magic [6]byte
 	n, _ := file.ReadAt(magic[:], 0)
-	hashOf := func(r io.Reader) (string, error) {
-		hash := sha256.New()
-		if _, err := io.Copy(hash, r); err != nil {
-			return "", err
-		}
-		return hex.EncodeToString(hash.Sum(nil)), nil
-	}
 	if n >= 4 && bytes.Equal(magic[:4], []byte{'P', 'K', 3, 4}) {
 		info, err := file.Stat()
 		if err != nil {
@@ -744,7 +735,7 @@ func wfMemberWithDigest(archive, digest, member string) (name string, resultErr 
 			if err != nil {
 				return "", err
 			}
-			got, err := hashOf(body)
+			got, _, err := regSHAReader(body)
 			body.Close()
 			if err != nil {
 				return "", err
@@ -805,7 +796,7 @@ func wfMemberWithDigest(archive, digest, member string) (name string, resultErr 
 		if header.Typeflag != tar.TypeReg || member != "" && header.Name != member {
 			continue
 		}
-		got, err := hashOf(reader)
+		got, _, err := regSHAReader(reader)
 		if err != nil {
 			return "", err
 		}

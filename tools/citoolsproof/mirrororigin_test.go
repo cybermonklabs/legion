@@ -23,10 +23,10 @@ type mirrorTestFixture struct {
 	mirrorServer    *httptest.Server
 }
 
-func mirrorTestSetup(t *testing.T, backend string) mirrorTestFixture {
+func mirrorTestSetup(t *testing.T) mirrorTestFixture {
 	t.Helper()
 	dir := t.TempDir()
-	server := httptest.NewServer(NewMirrorOrigin(dir, backend, mirrorTestPull, mirrorTestPush, mirrorTestBasic))
+	server := httptest.NewServer(NewMirrorOrigin(dir, "", mirrorTestPull, mirrorTestPush, mirrorTestBasic))
 	t.Cleanup(server.Close)
 	return mirrorTestFixture{mirrorDirectory: dir, mirrorServer: server}
 }
@@ -41,7 +41,7 @@ func mirrorTestRead(t *testing.T, fixture mirrorTestFixture, name string) string
 }
 
 func TestMirrorOriginRequestLogCanaries(t *testing.T) {
-	fixture := mirrorTestSetup(t, "")
+	fixture := mirrorTestSetup(t)
 	for _, credential := range []string{"none", "Bearer " + mirrorTestPull, "Bearer " + mirrorTestPush, "Basic " + mirrorTestBasic, "Basic other-canary"} {
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, fixture.mirrorServer.URL+"/not-found?secret=query-canary", nil)

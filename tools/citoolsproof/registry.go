@@ -174,7 +174,7 @@ func regRegistryPrerequisites(ctx context.Context, root string, args []string, g
 	if err != nil {
 		return options, err
 	}
-	if options.regDistribution, err = regReadDistribution(filepath.Join(root, ".github/ci-tools.yaml"), pin); err != nil {
+	if options.regDistribution, err = regReadDistribution(filepath.Join(root, pins.CIToolsPath), pin); err != nil {
 		return options, err
 	}
 	if err := regCheckArchive(getenv("CI_TOOLS_PROOF_REGISTRY_ARCHIVE"), options.regDistribution.ArchiveSHA256); err != nil {
