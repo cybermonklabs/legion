@@ -565,9 +565,6 @@ func TestAKubernetesDaemonWithNoPluginSourceRelaunchesNothing(t *testing.T) {
 // its boot-only line for each stale claim an install would move: here a stale prober that the
 // plan of its issue defines, so it runs on Oh My Pi, though the deployment's prober runs on Claude
 // Code. The boot's budget is spent where the replay ends (settle), as a long replay spends it.
-//
-// The control is the pass on the boot's own context, run by hand: each read of the plan then fails
-// on the spent budget, the pass decides nothing for the claim, and no line names it.
 func TestTheBootsStalePluginPassReadsThePlanOnceTheBootsBudgetIsSpent(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
