@@ -1922,7 +1922,10 @@ describe("the live view's stop", () => {
       idle: () => false,
       accept: () => ({ accepted: true, writeReceipt: "pending" }),
       replyRefusal: () =>
-        Response.json({ code: "INVALID_REPLY", error: "the reply was not stored" }, { status: 400 }),
+        Response.json(
+          { code: "INVALID_REPLY", error: "the reply was not stored" },
+          { status: 400 }
+        ),
     });
     await watch();
     await first.emit("agent_start");

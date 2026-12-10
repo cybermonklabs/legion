@@ -105,8 +105,7 @@ async function bridgeStandIn(transcript: string, guarded: boolean) {
   }
   const bridge = {
     lines,
-    answer: (_line: BridgeLine): "write" | "refuse" | "withhold" | "queue" | "supersede" =>
-      "write",
+    answer: (_line: BridgeLine): "write" | "refuse" | "withhold" | "queue" | "supersede" => "write",
     notifier: (inboxRows: InboxRows) =>
       createInboxNotifier(socketPath, inboxRows === "attempt" ? socketPath : undefined),
     /** Writes each queued line, oldest first, and answers it taken where its socket is open. */
@@ -561,9 +560,7 @@ test("an earlier release's row beside a lone reserved Send and a retired retry c
     await router.recover()
     expect(pane.lines).toEqual([])
     expect(fake.writes()).toEqual([])
-    expect(fake.replies).toEqual([
-      { key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false },
-    ])
+    expect(fake.replies).toEqual([{ key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false }])
     expect(state.receiptConfirmed(Z1)).toBe(true)
   } finally {
     gate.resolve()
@@ -695,9 +692,7 @@ test("an unavailable thread read leaves a lone attempt under an earlier release'
     expect(fake.requests).toContain(`thread ${Z}`)
     expect(pane.lines).toEqual([])
     expect(fake.writes()).toEqual([])
-    expect(fake.replies).toEqual([
-      { key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false },
-    ])
+    expect(fake.replies).toEqual([{ key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false }])
   } finally {
     gate.resolve()
     await pane.close()
@@ -780,9 +775,7 @@ test("an earlier release's row of a message whose thread holds only another atte
     expect(state.nativeWritten(Z2)).toBe(false)
     expect(pane.bridge?.lines).toEqual([])
     expect(fake.writes()).toEqual([])
-    expect(fake.replies).toEqual([
-      { key: Z2, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false },
-    ])
+    expect(fake.replies).toEqual([{ key: Z2, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false }])
   } finally {
     gate.resolve()
     await pane.close()
@@ -848,9 +841,7 @@ test("an earlier release's row appended after the restore's read holds the resto
     await router.recover()
     expect(pane.lines).toEqual([])
     expect(fake.writes()).toEqual([])
-    expect(fake.replies).toEqual([
-      { key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false },
-    ])
+    expect(fake.replies).toEqual([{ key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false }])
   } finally {
     await pane.close()
   }
@@ -1045,9 +1036,7 @@ test("on a bridge without the guard a Send's taken answer, which another attempt
     expect(await pane.channel.markWaitingPersonMessages().finish([])).toEqual([])
     expect(state.withdrawal(Z2)).toBeUndefined()
     await router.recover()
-    expect(fake.replies).toEqual([
-      { key: Z2, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false },
-    ])
+    expect(fake.replies).toEqual([{ key: Z2, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false }])
     expect(fake.writes()).toEqual([])
   } finally {
     await pane.close()
@@ -1099,9 +1088,7 @@ test("a superseded answer to a Send's line holds the Send unknown on a bridge wi
     await expect(pane.channel.enqueue(personSend(Z, 1), openDelivery)).rejects.toThrow()
     expect(bridge.lines).toHaveLength(1)
     await router.recover()
-    expect(fake.replies).toEqual([
-      { key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false },
-    ])
+    expect(fake.replies).toEqual([{ key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false }])
     expect(fake.writes()).toEqual([])
   } finally {
     await pane.close()
@@ -1218,13 +1205,21 @@ test("the live view maps a restored exact row and a late exact append with no aw
   const z2 = "77777777-7777-4777-8777-777777777775"
   const y1 = "88888888-8888-4888-8888-888888888889"
   const unrelated = "99999999-9999-4999-8999-999999999998"
-  const fake = dispatchFake({ accepted: [[Z, 1], [Y, 1]] })
+  const fake = dispatchFake({
+    accepted: [
+      [Z, 1],
+      [Y, 1],
+    ],
+  })
   const gate = Promise.withResolvers<void>()
   fake.gate = gate.promise
   const pane = await restoredPane({
     restored: {
       handled: [Z1, Y1],
-      receipt_states: [[Z1, "reserved"], [Y1, "reserved"]],
+      receipt_states: [
+        [Z1, "reserved"],
+        [Y1, "reserved"],
+      ],
     },
     rows: [y1],
     fake,

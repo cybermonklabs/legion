@@ -4223,9 +4223,7 @@ for (const later of ["shows no record", "shows the Stop's answer recorded"] as c
     expect(rig.stopRepliesOn(MESSAGE)).toBe(0)
     expect(rig.session.state.withdrawal(key)).toBe("")
     expect(rig.session.state.receiptConfirmed(key)).toBe(false)
-    expect(stopAnswerOwed(rig.session.state.stopAnswerDue(key), rig.session.state.now())).toBe(
-      true,
-    )
+    expect(stopAnswerOwed(rig.session.state.stopAnswerDue(key), rig.session.state.now())).toBe(true)
     expect(rig.session.warnings).toContainEqual(
       expect.stringContaining(`could not recover Claude message ${key}`),
     )
