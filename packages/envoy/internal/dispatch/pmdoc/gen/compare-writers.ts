@@ -10,8 +10,9 @@
 // `comparisonFixtures` of the head's testdata/span-escape.json: text under each mark the Proof
 // editor writes as a span, holding each character its writer escapes; a link, a code span and a
 // strong under each such mark, in forms the base writes otherwise inside a span than outside it;
-// and three controls: marked text that holds no such character, a code span under each mark, and
-// an ask inside a comment.
+// three controls: marked text that holds no such character, a code span under each mark, and an
+// ask inside a comment; and marked text after text that ends in a character escaped only by the
+// character after it (`AT&` before `T*`, `see p:` before `/Zed*`, `a <` before `b*`).
 // --fixtures names one file to compare in their place: a list in fixtures.json's shape, or an
 // object whose `comparisonFixtures` is one. Only each entry's name and pm_json are read. Each
 // top-level block of each entry's pm_json is put in a document of its own, and each of those
@@ -29,27 +30,36 @@
 // no other edit. The span marks are the six marks the Proof editor writes as a `<span>` around
 // their words (SPAN_MARKS: Proof's authorship, flag, approval, comment and suggestion, and
 // Dispatch's ask). The head writes those words, their text and each mark in them, in the bytes it
-// writes them in without the mark, with one exception: a backslash that ends them, and so would
-// escape the closing tag's `<`, is written as two (writeSpanMark,
-// packages/proof-editor/src/proof-mark-writer.ts). A block whose writing differs between base and
-// head is, for each writer:
-//   span-content  when the block holds a span mark, on any node inside it, and four things hold
-//                 of it. First, the head's writing of it with each span's opening and closing tags
-//                 taken out is the head's writing of a copy of the block with the span marks taken
-//                 off (neutralized), but that it may hold one more backslash right before the
-//                 place of a closing tag taken out, at most one at each place (writtenAsNeutral).
-//                 Second, no closing tag of the head's writing stands right after an odd run of
-//                 backslashes, which escapes it (escapesAClosingTag); with the first, this puts
-//                 the one more backslash exactly where the neutralized writing's words end in an
-//                 odd run of backslashes before a closing tag and nowhere else, since one more
-//                 where that run is even makes it odd. Third, base and head write the same span
-//                 tags in the same order. Fourth, base and head write the neutralized copy alike,
-//                 so that the head changed nothing but the words inside the spans;
+// writes them in at the same place without the mark, with one exception: a backslash that ends
+// them, and so would escape the closing tag's `<`, is written as two (writeSpanMark,
+// packages/proof-editor/src/proof-mark-writer.ts). Every byte outside the spans keeps the base's
+// writing, the text right before a span included: that text sees the span's opening tag after it,
+// not the span's words, so an escape that rests on the next character, as of `&` before `T`, may
+// differ from the block's writing without the marks. A block whose writing differs between base
+// and head is, for each writer:
+//   span-content  when the block holds a span mark, on any node inside it, and these hold of the
+//                 two writings cut at their span tags (cutAtSpanTags). Base and head write the
+//                 same span tags in the same order, and the same bytes outside every span. Read
+//                 beside the head's writing of a copy of the block with the span marks taken off
+//                 (neutralized), each stretch inside a span is that copy's bytes at the same place,
+//                 but that one right before a closing tag may end in one more backslash, and each
+//                 stretch outside the spans stands for the same characters as that copy's bytes
+//                 there, each unit read as the character it stands for (insideAsNeutral). The
+//                 head's own reader reads each span of the head's writing over the characters the
+//                 block's span mark covers, so no span, an inner one included, moved over other
+//                 words, whatever bytes the words beside it take at the base (spansKept). No
+//                 closing tag of the head's writing stands right after an odd run of backslashes,
+//                 which escapes it (escapesAClosingTag); with insideAsNeutral, this puts the one
+//                 more backslash exactly where the neutralized writing's words end in an odd run
+//                 of backslashes before a closing tag and nowhere else, since one more where that
+//                 run is even makes it odd. And base and head write the neutralized copy alike, so
+//                 that the head changed nothing but the words inside the spans;
 //   other         for anything else, which is what the comparison is there to catch: a change to
-//                 a block that holds no span mark, a span tag added, dropped or changed (an ask
-//                 inside a comment is written without a span of its own, at base and head alike),
-//                 a closing tag escaped by a backslash, a mark inside a span written in other
-//                 bytes than outside one, an error at one side only.
+//                 a block that holds no span mark, a span tag added, dropped, changed or moved
+//                 over other words (an ask inside a comment is written without a span of its own,
+//                 at base and head alike), a byte outside the spans changed, a closing tag escaped
+//                 by a backslash, a mark inside a span written in other bytes than outside one, an
+//                 error at one side only.
 // A block written alone does not show a writer's choice that rests on the block before it (the
 // marker of a list after a list, the lines between two blocks), so each entry's whole document is
 // compared too, by the same rules, through a neutralized copy of the whole document when it holds
@@ -98,7 +108,7 @@ const classes: Class[] = ["span-content", "other"];
  *  run's closing lines name them. */
 const spanMarked = "a mark written as a span (Proof's five marks and Dispatch's ask)";
 const spanContentEdit =
-  "a rewrite of the words inside spans to the bytes the head writes for them without the span marks, but for one more backslash before each closing tag that an odd run of backslashes would otherwise escape, the span tags as at the base";
+  "a rewrite of the words inside spans to the bytes the head writes for them in place without the span marks, but for one more backslash before each closing tag that an odd run of backslashes would otherwise escape, every byte outside the spans and every span tag as at the base";
 
 const pmdocPath = (checkout: string, ...path: string[]) =>
   join(checkout, "packages", "envoy", "internal", "dispatch", "pmdoc", ...path);
@@ -245,6 +255,10 @@ async function proofWriters(checkout: string, window: Window) {
           root.remove();
         }
       }),
+    // Each textblock of a fixture's document, and of a writing as this checkout's own reader reads
+    // it, as characters with the marks over each (characters).
+    charactersOf: (doc: DocumentJSON) => characters(documentFromJSON(engine.schema, doc)),
+    charactersRead: (markdown: string) => characters(engine.parseMarkdown(markdown)),
   };
 }
 
@@ -282,55 +296,210 @@ function neutralized(node: DocumentJSON): DocumentJSON {
   };
 }
 
-// A tag the writers write around a span mark's words: a Proof mark's or an ask's opening tag, or
-// `</span>`.
-const spanTag = /<span data-(?:proof|dispatch)="[^"]*"(?: [a-z-]+="[^"]*")*>|<\/span>/g;
+/** A character of a textblock: the span marks over it, each its type and attributes, and every
+ *  mark over it as one key. An inline node other than text is one character. */
+type Character = { char: string; spans: string[]; marks: string };
 
-/**
- * `markdown` with each span tag taken out: the bytes left (`words`), the tags taken out in order,
- * and each place in `words` where a closing tag stood, ascending, two closing tags at one place
- * giving it once.
- */
-function withoutSpanTags(markdown: string): { words: string; tags: string[]; closes: number[] } {
-  let words = "";
-  const tags: string[] = [];
-  const closes: number[] = [];
-  let from = 0;
-  for (const tag of markdown.matchAll(spanTag)) {
-    words += markdown.slice(from, tag.index);
-    tags.push(tag[0]);
-    if (tag[0] === "</span>" && closes.at(-1) !== words.length) closes.push(words.length);
-    from = tag.index + tag[0].length;
+/** Each textblock of `doc`, in order, as its characters. */
+function characters(doc: Live.ProseMirrorNode): Character[][] {
+  const blocks: Character[][] = [];
+  doc.descendants((node) => {
+    if (!node.isTextblock) return true;
+    const block: Character[] = [];
+    node.forEach((inline) => {
+      const keys = inline.marks.map((mark) => `${mark.type.name} ${JSON.stringify(mark.attrs)}`);
+      const spans = keys.filter((_, index) => SPAN_MARKS.has(inline.marks[index].type.name));
+      for (const char of inline.isText ? (inline.text ?? "") : "\ufffc") {
+        block.push({ char, spans, marks: keys.join("\n") });
+      }
+    });
+    blocks.push(block);
+    return false;
+  });
+  return blocks;
+}
+
+/** The characters of `source` and `read` that their longest common subsequence pairs, as pairs of
+ *  indices; the characters before the first difference and after the last are paired as they
+ *  stand. */
+function paired(source: Character[], read: Character[]): [number, number][] {
+  let start = 0;
+  while (start < source.length && start < read.length && source[start].char === read[start].char)
+    start++;
+  let end = 0;
+  while (
+    end < source.length - start &&
+    end < read.length - start &&
+    source[source.length - 1 - end].char === read[read.length - 1 - end].char
+  )
+    end++;
+  const pairs: [number, number][] = [];
+  for (let at = 0; at < start; at++) pairs.push([at, at]);
+  // longest[i * width + j]: the longest common subsequence of the differing middles from i and j.
+  const rows = source.length - start - end;
+  const width = read.length - start - end + 1;
+  const longest = new Int32Array((rows + 1) * width);
+  const same = (i: number, j: number) => source[start + i].char === read[start + j].char;
+  for (let i = rows - 1; i >= 0; i--) {
+    for (let j = width - 2; j >= 0; j--) {
+      longest[i * width + j] = same(i, j)
+        ? longest[(i + 1) * width + j + 1] + 1
+        : Math.max(longest[(i + 1) * width + j], longest[i * width + j + 1]);
+    }
   }
-  return { words: words + markdown.slice(from), tags, closes };
+  for (let i = 0, j = 0; i < rows && j < width - 1; ) {
+    if (same(i, j)) pairs.push([start + i++, start + j++]);
+    else if (longest[(i + 1) * width + j] >= longest[i * width + j + 1]) i++;
+    else j++;
+  }
+  for (let back = end; back > 0; back--) pairs.push([source.length - back, read.length - back]);
+  return pairs;
 }
 
 /**
- * Whether `words`, the head's writing of a block with its span tags taken out, is `neutral`, the
- * head's writing of the block's neutralized copy, but that right before each place in `closes`,
- * where a closing tag stood, `words` may hold one backslash more than `neutral`. That backslash is
- * the one writeSpanMark adds to a backslash that ends a span's words, so that it does not escape
- * the closing tag; nested spans that close at one place end in a closing tag but the innermost, so
- * a place holds at most one. Each place is followed both ways where both fit (a run of
- * backslashes), the count of backslashes left out so far setting where `words` stands in
- * `neutral`.
+ * Whether `read`, the textblocks of the head's writing of a block as the head's reader reads it,
+ * holds each span mark over the characters over which `source`, the block's own textblocks, holds
+ * it, so that no span was added, dropped or moved over other words, whatever bytes the words
+ * around and inside the spans take. Each textblock's characters are paired by `paired`: one that a
+ * lossy writing outside this comparison drops or adds pairs with none and is not compared. A
+ * paired character carries no span mark that the source does not, and carries each one the source
+ * does but in two writings of the same source that move no span over words: whitespace that
+ * Milkdown's serializer moves out of a mark where the marks over the text change, which is
+ * whitespace whose run holds or touches such a change or the textblock's edge; and an ask inside
+ * a Proof mark, written as its words alone (proofMarkHandler,
+ * packages/proof-editor/src/proof-mark-writer.ts), whose characters keep the Proof mark.
  */
-function writtenAsNeutral(words: string, closes: number[], neutral: string): boolean {
-  let reached = new Set([0]);
-  let from = 0;
-  for (const place of closes) {
-    const next = new Set<number>();
-    for (const extra of reached) {
-      const at = from - extra;
-      if (neutral.startsWith(words.slice(from, place), at)) next.add(extra);
-      if (words[place - 1] === "\\" && neutral.startsWith(words.slice(from, place - 1), at))
-        next.add(extra + 1);
+function spansKept(source: Character[][], read: Character[][]): boolean {
+  if (source.length !== read.length) return false;
+  return source.every((block, index) => {
+    const movable = block.map(() => false);
+    for (let from = 0; from < block.length; ) {
+      let to = from;
+      while (to < block.length && /\s/u.test(block[to].char)) to++;
+      const edge = (at: number) =>
+        at === 0 || at === block.length || block[at - 1].marks !== block[at].marks;
+      let touches = false;
+      for (let at = from; at <= to && !touches; at++) touches = edge(at);
+      if (to > from && touches) movable.fill(true, from, to);
+      from = Math.max(to, from + 1);
     }
-    if (next.size === 0) return false;
-    reached = next;
-    from = place;
+    return paired(block, read[index]).every(([from, to]) => {
+      const had = block[from].spans;
+      const has = read[index][to].spans;
+      if (has.some((span) => !had.includes(span))) return false;
+      const inProof = has.some((span) => span.startsWith("proof"));
+      return had.every(
+        (span) =>
+          has.includes(span) || movable[from] || (inProof && span.startsWith("dispatchAsk "))
+      );
+    });
+  });
+}
+
+// A tag the writers write around a span mark's words: a Proof mark's or an ask's opening tag, or
+// `</span>`.
+const spanTag = /<span data-(?:proof|dispatch)="[^"]*"(?: [a-z-]+="[^"]*")*>|<\/span>/g;
+const closingTag = "</span>";
+
+/** A writing cut at its span tags: the tags in order, the stretches of bytes around them (one more
+ *  than the tags), and how many spans are open over each stretch, 0 outside every span. */
+type Cut = { stretches: string[]; tags: string[]; depths: number[] };
+
+/** `markdown` cut at its span tags, or undefined where a closing tag closes no span or a span is
+ *  left open. */
+function cutAtSpanTags(markdown: string): Cut | undefined {
+  const cut: Cut = { stretches: [], tags: [], depths: [] };
+  let from = 0;
+  let depth = 0;
+  for (const tag of markdown.matchAll(spanTag)) {
+    cut.stretches.push(markdown.slice(from, tag.index));
+    cut.depths.push(depth);
+    cut.tags.push(tag[0]);
+    depth += tag[0] === closingTag ? -1 : 1;
+    if (depth < 0) return undefined;
+    from = tag.index + tag[0].length;
   }
-  return [...reached].some((extra) => neutral.slice(from - extra) === words.slice(from));
+  cut.stretches.push(markdown.slice(from));
+  cut.depths.push(depth);
+  return depth === 0 ? cut : undefined;
+}
+
+const reference = /&#(?:[xX]([0-9a-fA-F]{1,6})|([0-9]{1,7}));/y;
+
+/** The unit of Markdown at `at` and the character it stands for: a backslash escape of ASCII
+ *  punctuation, a numeric character reference, or one character as it is. */
+function unitAt(markdown: string, at: number): { char: string; length: number } {
+  if (markdown[at] === "\\" && /[!-/:-@[-`{-~]/.test(markdown[at + 1] ?? "")) {
+    return { char: markdown[at + 1], length: 2 };
+  }
+  reference.lastIndex = at;
+  const found = reference.exec(markdown);
+  const code = found && (found[1] ? Number.parseInt(found[1], 16) : Number(found[2]));
+  if (found && code !== null && code <= 0x10ffff) {
+    return { char: String.fromCodePoint(code), length: found[0].length };
+  }
+  return { char: markdown[at], length: 1 };
+}
+
+/** The characters `markdown`'s units stand for: the same text whichever escapes it takes. */
+function textOf(markdown: string): string {
+  let text = "";
+  for (let at = 0; at < markdown.length; ) {
+    const unit = unitAt(markdown, at);
+    text += unit.char;
+    at += unit.length;
+  }
+  return text;
+}
+
+/** Where the units of `neutral` from `at` that stand for `text` end, or undefined where they stand
+ *  for other characters. */
+function pastText(neutral: string, at: number, text: string): number | undefined {
+  let end = at;
+  for (let read = 0; read < text.length; ) {
+    if (end >= neutral.length) return undefined;
+    const unit = unitAt(neutral, end);
+    if (!text.startsWith(unit.char, read)) return undefined;
+    read += unit.char.length;
+    end += unit.length;
+  }
+  return end;
+}
+
+/**
+ * Whether `head`, the head's writing of a block cut at its span tags, writes each span's words in
+ * the bytes that `neutral`, the head's writing of the block's neutralized copy, writes for them at
+ * the same place. Both are read from their starts, stretch by stretch. A stretch inside a span must
+ * be `neutral`'s next bytes, but that one right before a closing tag may end in one backslash more:
+ * the one writeSpanMark adds to a backslash that ends a span's words, so that it does not escape
+ * the closing tag. A stretch outside every span holds the base's bytes, which saw a span tag next
+ * to them where `neutral` has the span's words, so an escape that rests on the next character may
+ * differ: it must stand for the same characters as `neutral`'s next bytes. Where both readings of a
+ * stretch fit (a run of backslashes), both are followed, and one must read all of `neutral`.
+ */
+function insideAsNeutral(head: Cut, neutral: string): boolean {
+  let reached = new Set([0]);
+  head.stretches.forEach((stretch, index) => {
+    const next = new Set<number>();
+    for (const at of reached) {
+      if (head.depths[index] === 0) {
+        const end = pastText(neutral, at, textOf(stretch));
+        if (end !== undefined) next.add(end);
+        continue;
+      }
+      if (neutral.startsWith(stretch, at)) next.add(at + stretch.length);
+      const shorter = stretch.slice(0, -1);
+      if (
+        head.tags[index] === closingTag &&
+        stretch.endsWith("\\") &&
+        neutral.startsWith(shorter, at)
+      ) {
+        next.add(at + shorter.length);
+      }
+    }
+    reached = next;
+  });
+  return reached.has(neutral.length);
 }
 
 /**
@@ -340,7 +509,7 @@ function writtenAsNeutral(words: string, closes: number[], neutral: string): boo
  */
 function escapesAClosingTag(markdown: string): boolean {
   for (const tag of markdown.matchAll(spanTag)) {
-    if (tag[0] !== "</span>") continue;
+    if (tag[0] !== closingTag) continue;
     let start = tag.index;
     while (start > 0 && markdown[start - 1] === "\\") start--;
     if ((tag.index - start) % 2 === 1) return true;
@@ -355,23 +524,32 @@ const show = (rendering: Rendering) =>
 
 /**
  * The class of a writing that differs between base and head, given the writings of its
- * neutralized copy where it holds a span mark. writtenAsNeutral allows one more backslash before
- * each closing tag and escapesAClosingTag refuses an odd run there, so that backslash must stand
- * exactly where the neutralized writing's words end in an odd run before a closing tag.
+ * neutralized copy where it holds a span mark, and `spansIn`, which answers whether the head's
+ * reader reads each span of the block over the words it covers in the block (spansKept).
+ * insideAsNeutral allows one more backslash before each closing tag and escapesAClosingTag refuses
+ * an odd run there, so that backslash must stand exactly where the neutralized writing's words end
+ * in an odd run before a closing tag.
  */
 function classify(
   base: Rendering,
   head: Rendering,
-  neutral: { base: Rendering; head: Rendering } | undefined
+  neutral: { base: Rendering; head: Rendering } | undefined,
+  spansIn: (markdown: string) => boolean
 ): Class {
   if (neutral === undefined || show(neutral.base) !== show(neutral.head)) return "other";
   const unmarked = neutral.head;
   if (!("markdown" in base && "markdown" in head && "markdown" in unmarked)) return "other";
   if (escapesAClosingTag(head.markdown)) return "other";
-  const written = withoutSpanTags(head.markdown);
-  const sameTags =
-    JSON.stringify(withoutSpanTags(base.markdown).tags) === JSON.stringify(written.tags);
-  return sameTags && writtenAsNeutral(written.words, written.closes, unmarked.markdown)
+  const before = cutAtSpanTags(base.markdown);
+  const after = cutAtSpanTags(head.markdown);
+  if (before === undefined || after === undefined) return "other";
+  if (JSON.stringify(before.tags) !== JSON.stringify(after.tags)) return "other";
+  // Outside every span: the base's bytes, the text right before a span included.
+  const outsideChanged = after.stretches.some(
+    (stretch, index) => after.depths[index] === 0 && stretch !== before.stretches[index]
+  );
+  if (outsideChanged) return "other";
+  return insideAsNeutral(after, unmarked.markdown) && spansIn(head.markdown)
     ? "span-content"
     : "other";
 }
@@ -465,7 +643,14 @@ for (const writer of writers) {
     const kind = classify(
       base[index],
       head[index],
-      neutral === undefined ? undefined : { base: base[neutral], head: head[neutral] }
+      neutral === undefined ? undefined : { base: base[neutral], head: head[neutral] },
+      (markdown) => {
+        try {
+          return spansKept(proof.head.charactersOf(unit.doc), proof.head.charactersRead(markdown));
+        } catch {
+          return false; // the head's reader refuses the head's writing
+        }
+      }
     );
     // A whole document is listed only when it fails: each of its blocks that changed is listed.
     if (unit.block === "whole" && kind !== "other") continue;
