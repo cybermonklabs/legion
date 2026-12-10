@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -428,6 +429,108 @@ func TestTheCompactionSweepHandsABusyDocumentToTheQueue(t *testing.T) {
 	})
 	if got := storedRows(t, database, busy); len(got) != 1 || got[0].version != busyRows[len(busyRows)-1].version {
 		t.Fatalf("the busy document holds rows %v, want the head %d alone", rowVersions(got), busyRows[len(busyRows)-1].version)
+	}
+}
+
+// The sweep's test pause (PauseCompactionSweepBeforeCheck) parks a pass at the document it is
+// armed for, before the pass checks that document, and at no other. While the pass is parked the
+// armed document's rows are as stored, the pass holds no connection of the compaction pool, and the
+// database holds no transaction open. Once released, the pass checks and compacts both documents it
+// listed and ends, and the service's log holds one park and one release, both of the armed
+// document.
+func TestTheCompactionSweepParksAtTheArmedDocumentHoldingNoConnection(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	logs, logger := testLogger(slog.LevelInfo)
+	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, TestHooks: true, Logger: logger})
+	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	armed := storeAgedRows(t, database, 3, 20*time.Minute)
+	other := storeAgedRows(t, database, 3, 20*time.Minute)
+	armedRows, otherRows := storedRows(t, database, armed), storedRows(t, database, other)
+	requireOwed(t, database, "both documents", armed, other)
+	pool, err := database.Pool.Compaction()
+	if err != nil {
+		t.Fatalf("open the compaction pool: %v", err)
+	}
+	if err := service.ArmLiveWritePause(armed, PauseCompactionSweepBeforeCheck); err != nil {
+		t.Fatalf("arm the sweep's pause at the document: %v", err)
+	}
+	// A wait below that fails leaves the pass parked; the release lets it end before the service
+	// shuts down.
+	testcleanup.Add(t, func() { _, _ = service.ReleaseLiveWritePause(armed, PauseCompactionSweepBeforeCheck) })
+	passed := make(chan struct{})
+	go func() {
+		defer close(passed)
+		service.compactionSweepPass(context.Background())
+	}()
+	if err := service.AwaitLiveWriteParked(testwait.Context(t), armed, PauseCompactionSweepBeforeCheck); err != nil {
+		t.Fatalf("the pass never parked at the armed document: %v", err)
+	}
+
+	if held := pool.Stat().AcquiredConns(); held != 0 {
+		t.Errorf("the parked pass holds %d connections of the compaction pool, want none", held)
+	}
+	if open := openTransactions(t, database); open != 0 {
+		t.Errorf("%d transactions are open while the pass is parked, want none", open)
+	}
+	requireRowsAsStored(t, database, armed, armedRows)
+	select {
+	case <-passed:
+		t.Fatal("the pass ended while it was parked")
+	default:
+	}
+
+	if parked, err := service.ReleaseLiveWritePause(armed, PauseCompactionSweepBeforeCheck); err != nil || !parked {
+		t.Fatalf("release the parked pass = %t, %v; want a pass parked there", parked, err)
+	}
+	testwait.Receive(t, "the pass to end once released", passed)
+	for _, document := range []struct {
+		name string
+		id   string
+		rows []updateRow
+	}{{"armed", armed, armedRows}, {"other", other, otherRows}} {
+		head := document.rows[len(document.rows)-1].version
+		if got := storedRows(t, database, document.id); len(got) != 1 || got[0].version != head {
+			t.Errorf("the %s document holds rows %v after the pass, want the head %d alone", document.name, rowVersions(got), head)
+		}
+	}
+	for _, line := range []string{"dispatch: test hook parked the compaction sweep", "dispatch: test hook released the compaction sweep"} {
+		if got := logs.Lines(line); strings.Count(got, "\n") != 1 || !strings.Contains(got, "room="+armed) {
+			t.Errorf("the log holds %q for\n%s\nwant one line, of the armed document %s", line, got, armed)
+		}
+	}
+}
+
+// A pass parked at the sweep's test pause ends once its context ends, as a pass a shutdown cuts
+// short at any other document does: it neither waits for the release nor checks the document it
+// was parked at, whose rows stay as stored.
+func TestACompactionSweepPassParkedByItsTestPauseEndsWithItsContext(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, TestHooks: true})
+	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	armed := storeAgedRows(t, database, 3, 20*time.Minute)
+	armedRows := storedRows(t, database, armed)
+	if err := service.ArmLiveWritePause(armed, PauseCompactionSweepBeforeCheck); err != nil {
+		t.Fatalf("arm the sweep's pause at the document: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	passed := make(chan struct{})
+	go func() {
+		defer close(passed)
+		service.compactionSweepPass(ctx)
+	}()
+	if err := service.AwaitLiveWriteParked(testwait.Context(t), armed, PauseCompactionSweepBeforeCheck); err != nil {
+		t.Fatalf("the pass never parked at the armed document: %v", err)
+	}
+
+	cancel()
+
+	testwait.Receive(t, "the parked pass to end with its context", passed)
+	requireRowsAsStored(t, database, armed, armedRows)
+	if parked, err := service.ReleaseLiveWritePause(armed, PauseCompactionSweepBeforeCheck); err != nil || !parked {
+		t.Fatalf("release the pause the ended pass parked at = %t, %v; want it to report the park", parked, err)
 	}
 }
 

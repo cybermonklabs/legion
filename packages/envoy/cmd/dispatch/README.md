@@ -3247,7 +3247,7 @@ A process that finds it held tries again
   a key passes its window by the clock alone, an answer run passes its own and a search record its 90 days by the clock too, and a delivery is owed because the process holding it died, which commits nothing to announce.
   It keeps the lease name the suggestion outcome sweep carried this work under, so during a roll the earlier release's pass and this one still exclude each other on it.
 
-Outside these classes, the document compaction sweep (lease `document-compaction`) runs every hour from a tick at start whether or not NATS is configured.
+Outside these classes, the document compaction sweep (lease `document-compaction`) runs every hour from a tick at start whether or not NATS is configured; `DISPATCH_TEST_COMPACTION_SWEEP_INTERVAL` replaces the hour for an end-to-end test, and a deployment never sets it.
 The display tree fill (lease `text-tree-fill`, `texttreefill.Run`) runs every hour from a tick at start and holds its lease for a whole pass, which stores a tree for every stored text that has none at this build's display-parser version.
 The outbox's publish scan is woken, never periodic (`outbox.Run`), and settlement resumption runs every minute.
 The block index reconciliation (lease `block-index`) and the reference forms drain (lease `refs-forms-store`, `docs.Service.RunRefsFormsReconciliation`) each run every 30 s, or every 2 s while one of their batches is full.
@@ -8603,19 +8603,20 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/artifacts/{id}/_test/live-write-pauses/{point}` (PUT; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
 
-  Park the document's next live write on this process at `{point}`: `after-first-append` (it holds the document's lock) or `after-commit` (before its publish).
+  Park the document's next live write on this process at `{point}`: `after-first-append` (it holds the document's lock) or `after-commit` (before its publish);
+  or, at `compaction-sweep-before-check`, park this process's next compaction sweep pass at the document, right before it checks and compacts it and after it has read its whole list of documents, holding no connection and no transaction.
   `204` once armed, `409 PAUSE_ARMED` when a pause is armed already, `400 PAUSE_POINT_INPUT` for another point.
   Not mounted otherwise.
 
 - `/api/v1/artifacts/{id}/_test/live-write-pauses/{point}` (GET; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
 
-  Wait up to `?wait` (a Go duration, 10 s when absent) for a write to park at the armed pause: `{"parked": true}`, or `{"parked": false}` when none did.
+  Wait up to `?wait` (a Go duration, 10 s when absent) for a write, or the compaction sweep's pass, to park at the armed pause: `{"parked": true}`, or `{"parked": false}` when none did.
   `404 PAUSE_NOT_ARMED` when no pause is armed.
   Not mounted otherwise.
 
 - `/api/v1/artifacts/{id}/_test/live-write-pauses/{point}` (DELETE; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
 
-  Disarm the pause and let the write parked there continue: `{"parked": bool}`, whether a write had parked.
+  Disarm the pause and let the write, or the compaction sweep's pass, parked there continue: `{"parked": bool}`, whether one had parked.
   `404 PAUSE_NOT_ARMED` when no pause is armed.
   Not mounted otherwise.
 

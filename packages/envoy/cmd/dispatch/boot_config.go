@@ -149,6 +149,11 @@ type bootConfig struct {
 	// DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL, under the test hooks, sets it, since no
 	// process-level test can wait a minute for a pass.
 	MaintenanceSweepInterval time.Duration
+	// CompactionSweepInterval is how often the document compaction sweep runs, zero for the
+	// document service's hour (docs.Service.RunCompactionSweep); only
+	// DISPATCH_TEST_COMPACTION_SWEEP_INTERVAL, under the test hooks, sets it, since no
+	// process-level test can wait an hour for a pass.
+	CompactionSweepInterval time.Duration
 	// ProcessHeartbeat is how often this process stamps its row in the registry of live server
 	// processes, zero for processes.HeartbeatInterval's five seconds; only
 	// DISPATCH_TEST_PROCESS_HEARTBEAT, under the test hooks, sets it, and processes.LiveWindow

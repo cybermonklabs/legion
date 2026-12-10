@@ -134,8 +134,12 @@ func (startup *startupState) startStoreLoops() {
 	go documentService.RunReferenceExcerptReconciliation(ctx, referenceExcerptLeases, excerptsWake)
 	// Documents the compaction queues let go - every room a restart, a Shutdown or a Quiesce
 	// dropped from one - fold within an hour of coming due, whether or not NATS is configured
-	// (INFRA-593).
-	go documentService.RunCompactionSweep(ctx, documentCompactionLeases)
+	// (INFRA-593). A test process's DISPATCH_TEST_COMPACTION_SWEEP_INTERVAL replaces the hour.
+	if boot.CompactionSweepInterval > 0 {
+		go documentService.RunCompactionSweepEvery(ctx, boot.CompactionSweepInterval, documentCompactionLeases)
+	} else {
+		go documentService.RunCompactionSweep(ctx, documentCompactionLeases)
+	}
 	// Every stored text written before INFRA-635 stored display trees, and every stored text at
 	// all after a deploy raises pmdoc.DisplayTreeVersion, gets its tree without waiting for a
 	// reader to open it; the same pass drops the trees of every version before the two newest,

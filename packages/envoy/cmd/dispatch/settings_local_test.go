@@ -447,6 +447,24 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": "1s"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
+	"DISPATCH_TEST_COMPACTION_SWEEP_INTERVAL": func(t *testing.T) {
+		if boot := resolveWith(t, map[string]string{}); boot.CompactionSweepInterval != 0 {
+			t.Errorf("DISPATCH_TEST_COMPACTION_SWEEP_INTERVAL unset: CompactionSweepInterval = %v, want 0 (the document service's hour)", boot.CompactionSweepInterval)
+		}
+		const quick = 2 * time.Second
+		boot := resolveWith(t, map[string]string{
+			"DISPATCH_TEST_HOOKS":                     "1",
+			"DISPATCH_TEST_COMPACTION_SWEEP_INTERVAL": quick.String(),
+		})
+		if boot.CompactionSweepInterval != quick {
+			t.Errorf("DISPATCH_TEST_COMPACTION_SWEEP_INTERVAL: CompactionSweepInterval = %v, want %v", boot.CompactionSweepInterval, quick)
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_COMPACTION_SWEEP_INTERVAL": invalid},
+				fmt.Sprintf("DISPATCH_TEST_COMPACTION_SWEEP_INTERVAL=%q (expected a positive Go duration)", invalid))
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_COMPACTION_SWEEP_INTERVAL": "1s"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
 	"DISPATCH_TEST_PROCESS_HEARTBEAT": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{}); boot.ProcessHeartbeat != 0 {
 			t.Errorf("DISPATCH_TEST_PROCESS_HEARTBEAT unset: ProcessHeartbeat = %v, want 0 (processes.HeartbeatInterval's five seconds)", boot.ProcessHeartbeat)
