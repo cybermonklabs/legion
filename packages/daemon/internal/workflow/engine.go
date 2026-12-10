@@ -1627,8 +1627,16 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		// The merger's completion of the merged generation, taken in verifying (leftItsPhase),
 		// is the moment a next change waits for (mergerCompleted). It is read on the copy of the
 		// task the completion is of, the task that merges, whose copy stands in verifying while its
-		// issue does (scopeStanding).
+		// issue does (scopeStanding). Its receipt is kept in this transaction
+		// (record.MarkMergerCompletion), so it commits with the completion and rolls back with
+		// it. Only this completion keeps one: a merger's completion taken in merging keeps none.
+		// The completion route reads the receipt to answer the same completion sent again from a
+		// claim that serves no run, after the claim's task was dropped or the next change cleared
+		// the row (api's recordedMergerCompletion).
 		if fact.Role == claim.RoleMerger && issue.Phase == phase.Verifying && issue.MergerCompletionOwed {
+			if err := record.MarkMergerCompletion(ctx, e.store, tx, issue.Key, row.Claim, row.HandoffCommit, issue.Generation, row.Entry); err != nil {
+				return intake.Result{}, err
+			}
 			return intake.Result{}, e.mergerCompleted(ctx, tx, issue.Key)
 		}
 		return intake.Result{}, nil
