@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // hiddenRowsEmbedder returns deterministic unit vectors for TestRowsAReaderMayNotReadChangeNoneOfItsResults:
@@ -751,6 +752,101 @@ func (w *hiddenStepsWorld) requireAnswers(t *testing.T, want map[string]string, 
 	}
 }
 
+// unorderedAnswer is an answer as its set of hits compares it: each list of labels in brackets
+// sorted, the counts and every other field kept. A keyword index's word statistics may still count
+// a row that left the reader's access until the index's scheduled rebuild (R2's exception), which
+// may move the order of the readable keyword hits but never which they are or what is counted.
+func unorderedAnswer(answer string) string {
+	var out strings.Builder
+	for {
+		open := strings.IndexByte(answer, '[')
+		if open < 0 {
+			out.WriteString(answer)
+			return out.String()
+		}
+		closing := strings.IndexByte(answer[open:], ']')
+		if closing < 0 {
+			out.WriteString(answer)
+			return out.String()
+		}
+		labels := strings.Split(answer[open+1:open+closing], ", ")
+		slices.Sort(labels)
+		out.WriteString(answer[:open+1] + strings.Join(labels, ", ") + "]")
+		answer = answer[open+closing+1:]
+	}
+}
+
+// requireAnswersUnordered holds the reader's answer to each request to want's in its set of hits,
+// its total and its reachable (unorderedAnswer), which of names.
+func (w *hiddenStepsWorld) requireAnswersUnordered(t *testing.T, want map[string]string, of string) {
+	t.Helper()
+	for _, request := range hiddenStepsRequests() {
+		t.Run(request.name, func(t *testing.T) {
+			got := request.answer(t, w)
+			if unorderedAnswer(got) != unorderedAnswer(want[request.name]) {
+				t.Errorf("%s answered, in its set of hits and its counts,\n  %s\nwant %s\n  %s", request.name, got, of, want[request.name])
+			}
+			if request.broadened {
+				requireVisibleBroadenedHit(t, got)
+			}
+		})
+	}
+}
+
+// requireScheduledKeywordRebuild runs the head's own scheduled rebuild of the keyword indexes
+// (RunSearchKeywordRebuild) on database, with its interval shortened to a second, until it has
+// rebuilt every keyword index of project's partition after after, and answers its record of them,
+// the evidence the rebuilds completed. The test calls no rebuild itself. A rebuild that does not
+// complete within testwait.Eventually's minute, as at a head whose keyword table holds no bm25
+// index of the project, fails the test.
+func requireScheduledKeywordRebuild(t *testing.T, database *store.Store, project string, after time.Time) []store.KeywordRebuild {
+	t.Helper()
+	var partition string
+	if err := database.Pool.QueryRow(t.Context(), `select coalesce((select format('%I.%I', n.nspname, c.relname)
+  from pg_class c join pg_namespace n on n.oid = c.relnamespace
+ where c.oid = to_regclass('public.search_items_bm25_' || md5($1))), '')`, project).Scan(&partition); err != nil {
+		t.Fatalf("read the keyword partition of %s: %v", project, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	serving := make(chan struct{})
+	close(serving)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		if err := RunSearchKeywordRebuild(ctx, SearchKeywordRebuildConfig{Store: database, Serving: serving, Interval: time.Second}); err != nil {
+			t.Errorf("start the scheduled rebuild: %v", err)
+		}
+	}()
+	defer func() {
+		cancel()
+		<-stopped
+	}()
+	var evidence []store.KeywordRebuild
+	testwait.Eventually(t, fmt.Sprintf("the head's scheduled rebuild of every keyword index of %s's partition %q, after %s",
+		project, partition, after.UTC().Format(time.RFC3339Nano)), func() bool {
+		rebuilds, err := store.KeywordRebuilds(t.Context(), database.Pool)
+		if err != nil || partition == "" {
+			return false
+		}
+		evidence = evidence[:0]
+		for _, rebuild := range rebuilds {
+			if rebuild.Table != partition {
+				continue
+			}
+			if rebuild.Outcome != store.KeywordRebuildDone || rebuild.FinishedAt == nil || !rebuild.FinishedAt.After(after) {
+				return false
+			}
+			evidence = append(evidence, rebuild)
+		}
+		return len(evidence) > 0
+	})
+	for _, rebuild := range evidence {
+		t.Logf("the scheduled rebuild of %s completed: started %s, finished %s", rebuild.Index,
+			rebuild.StartedAt.UTC().Format(time.RFC3339Nano), rebuild.FinishedAt.UTC().Format(time.RFC3339Nano))
+	}
+	return evidence
+}
+
 // searchAtCut is the reader's search for the two-term query at a cut taken now, once the
 // keyword table of a search at a past time has been filled past it (fillTextVersionsPast).
 func (w *hiddenStepsWorld) searchAtCut(t *testing.T) string {
@@ -971,9 +1067,13 @@ func hiddenRowsProjectAccessRule(t *testing.T, database *store.Store) (string, b
 //
 // Last it sends the keyed create (author-only class), takes the revoked item's access away by a
 // change of visibility alone, and reads every request before the keyword index takes the change
-// and again after; each answer must equal the twin's to the same request. Then the keyed create's
-// replay must offer what its first answer offered less the revoked item (D6). The controls of the
-// related-item check's author-only class (D5) and of the gate end the author-only class.
+// and again after; each answer must equal the twin's to the same request in its set of hits, its
+// total and its reachable, since until the keyword index's scheduled rebuild its word statistics
+// may still count the item and move the readable hits' order (R2's exception). Then the head's
+// own scheduler rebuilds the item's project's keyword index (requireScheduledKeywordRebuild), and
+// each answer must equal the twin's in order too. Then the keyed create's replay must offer what
+// its first answer offered less the revoked item (D6). The controls of the related-item check's
+// author-only class (D5) and of the gate end the author-only class.
 func runHiddenRowSteps(t *testing.T, class hiddenStepsClass) {
 	world := newHiddenStepsWorld(t, class, true)
 	twin := newHiddenStepsWorld(t, class, false)
@@ -1064,10 +1164,19 @@ func runHiddenRowSteps(t *testing.T, class hiddenStepsClass) {
 		})
 	}
 	t.Run("access taken away, "+revocation+", before the keyword index takes the change", func(t *testing.T) {
-		world.requireAnswers(t, never, "the answer on a fixture that never held the item")
+		world.requireAnswersUnordered(t, never, "the answer on a fixture that never held the item")
 	})
 	world.index(t)
 	t.Run("access taken away, "+revocation+", after the keyword index takes the change", func(t *testing.T) {
+		world.requireAnswersUnordered(t, never, "the answer on a fixture that never held the item")
+	})
+	revokedProject := hiddenStepsProject
+	if !class.authorOnly {
+		revokedProject = hiddenStepsRevokedProject
+	}
+	taken := time.Now()
+	t.Run("access taken away, "+revocation+", after the head's scheduler rebuilt the project's keyword index", func(t *testing.T) {
+		requireScheduledKeywordRebuild(t, world.database, revokedProject, taken)
 		world.requireAnswers(t, never, "the answer on a fixture that never held the item")
 	})
 	if !class.authorOnly {

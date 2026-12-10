@@ -134,12 +134,17 @@ func (w *oneWordWorld) twoTermAnswers(t *testing.T) map[string]string {
 }
 
 // requireTwoTermAnswers holds the reader's answer to each request of oneWordRequests to want's,
-// which of names.
-func (w *oneWordWorld) requireTwoTermAnswers(t *testing.T, want map[string]string, of string) {
+// which of names; where unordered, only in its set of hits, its total and its reachable
+// (unorderedAnswer).
+func (w *oneWordWorld) requireTwoTermAnswers(t *testing.T, want map[string]string, of string, unordered bool) {
 	t.Helper()
 	for _, request := range oneWordRequests() {
 		t.Run(request.name, func(t *testing.T) {
-			if got := request.answer(t, w.hiddenStepsWorld); got != want[request.name] {
+			got := request.answer(t, w.hiddenStepsWorld)
+			if unordered && unorderedAnswer(got) != unorderedAnswer(want[request.name]) {
+				t.Errorf("%s answered, in its set of hits and its counts,\n  %s\nwant %s\n  %s", request.name, got, of, want[request.name])
+			}
+			if !unordered && got != want[request.name] {
 				t.Errorf("%s answered\n  %s\nwant %s\n  %s", request.name, got, of, want[request.name])
 			}
 		})
@@ -259,9 +264,12 @@ func (w *oneWordWorld) requireThirdReadBy(t *testing.T, readerReads bool) {
 // posting it moves none of the readable comments' metadata. The fixture then seeds author-only
 // visibility through graphseedtest.SeedAuthorOnly and writes an explicit keyword mark in the
 // same transaction. This setup does not claim automatic production marking. The reader's
-// two-term search on each route then equals the twin's, in labels, order, total and reachable,
-// before the keyword worker takes that mark and again after. At both moments the author's
-// search for the one word answers the third comment and the reader's does not.
+// two-term search on each route then equals the twin's in its set of hits, total and reachable
+// before the keyword worker takes that mark and again after, since the keyword index's word
+// statistics may still count the third comment until its scheduled rebuild (R2's exception);
+// once the head's own scheduler has rebuilt the project's keyword index
+// (requireScheduledKeywordRebuild), it equals the twin's in order too. At each moment the
+// author's search for the one word answers the third comment and the reader's does not.
 func runOneWordRevocation(t *testing.T, word string) {
 	world := newOneWordWorld(t, word)
 	twin := newOneWordWorld(t, word)
@@ -278,7 +286,7 @@ func runOneWordRevocation(t *testing.T, word string) {
 		}
 	})
 	t.Run("before the third comment is posted, the world answers as the twin", func(t *testing.T) {
-		world.requireTwoTermAnswers(t, never, "the twin's answer")
+		world.requireTwoTermAnswers(t, never, "the twin's answer", false)
 	})
 
 	metadata := world.readableMetadata(t)
@@ -310,7 +318,7 @@ func runOneWordRevocation(t *testing.T, word string) {
 		}
 	})
 	t.Run("access taken away, before the keyword worker takes the mark", func(t *testing.T) {
-		world.requireTwoTermAnswers(t, never, "the answer on a fixture that never held the third comment")
+		world.requireTwoTermAnswers(t, never, "the answer on a fixture that never held the third comment", true)
 		world.requireThirdReadBy(t, false)
 	})
 
@@ -321,7 +329,13 @@ func runOneWordRevocation(t *testing.T, word string) {
 		}
 	})
 	t.Run("access taken away, after the keyword worker takes the mark", func(t *testing.T) {
-		world.requireTwoTermAnswers(t, never, "the answer on a fixture that never held the third comment")
+		world.requireTwoTermAnswers(t, never, "the answer on a fixture that never held the third comment", true)
+		world.requireThirdReadBy(t, false)
+	})
+	taken := time.Now()
+	t.Run("access taken away, after the head's scheduler rebuilt the project's keyword index", func(t *testing.T) {
+		requireScheduledKeywordRebuild(t, world.database, oneWordProject, taken)
+		world.requireTwoTermAnswers(t, never, "the answer on a fixture that never held the third comment", false)
 		world.requireThirdReadBy(t, false)
 	})
 	t.Run("taking the third comment's access away moves none of the readable comments' metadata", func(t *testing.T) {
@@ -334,8 +348,9 @@ func runOneWordRevocation(t *testing.T, word string) {
 // TestAOneWordCommentMadeAuthorOnlyChangesNoneOfTheReadersResults checks keyword-read isolation
 // after a visibility-only revocation. Two readable comments have equal lengths and opposite
 // counts of the query's two words. A third comment is indexed while readable, then made
-// author-only. Both v1 routes must preserve the twin's readable ids, order and counts before
-// the worker takes the visibility mark and after it.
+// author-only. Both v1 routes must keep the twin's readable ids and counts before the worker
+// takes the visibility mark and after it, and the twin's order too once the head's own scheduler
+// has rebuilt the project's keyword index.
 //
 // Revoking a row that holds both words can move their document frequencies together without
 // reversing result order. This fixture revokes a one-word row instead. Both words run because
