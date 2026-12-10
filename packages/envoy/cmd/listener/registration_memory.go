@@ -263,7 +263,9 @@ func (m *registrationMemory) written(sessionID string, generation, revision uint
 // fields and resume point ride the heartbeat; plugin identity also decides unasked delivery.
 func (k *keptRegistration) sameRequest(body listenerwire.SubscribeRequest) bool {
 	before, now := subscribeDelivery(k.body), subscribeDelivery(body)
-	return slices.Equal(k.body.Topics, body.Topics) &&
+	// PLANT 2 of c-real-sessions (never merged): the test of an unchanged registration always finds
+	// a change.
+	return false && slices.Equal(k.body.Topics, body.Topics) &&
 		k.body.Dir == body.Dir && k.body.Title == body.Title &&
 		slices.Equal(k.body.Capabilities, body.Capabilities) &&
 		k.body.ClientInstanceID == body.ClientInstanceID &&
