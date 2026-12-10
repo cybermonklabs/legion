@@ -57,7 +57,7 @@ The same list keys work in a priority description, an issue's Conversation row, 
 In a textarea, put the caret on a bullet, numbered or task item's marker line to move that item.
 On a line of two markers, such as `- - Bravo`, a caret past the start of the second marker moves the inner item, as in a document.
 Words typed, pasted, dropped or written with an input method at the start of the first item's words there, right before the second marker, go on the first item's own line, and the second marker moves to a line of its own under them, after a blank line where Markdown would otherwise not read it as an item, as in a document.
-Words that start with spaces go in as the same keys typed one by one do: the spaces widen the space before or after the first marker, and the words go on the first item's line in the same way; empty lines before pasted or dropped words are left out, as a document leaves them out.
+Spaces at the start of words put in there, or typed alone there, add nothing, as in a document, so the items under the line stay where they are; empty lines before pasted or dropped words are left out, as a document leaves them out.
 With the caret before an item's words on its marker line, such as at the line's start or in the indent, quote prefix, marker or task box, each key moves that item and leaves the caret at the start of those words, also when it moves nothing, so the words you type next go into the item.
 Where those words start with bold, italic, strikethrough, a link written `[words](address)` or a reference link written `[words][label]`, that caret goes inside that formatting, so the words you type take it, as in a document; before inline code, an autolink, a bare web address, or a reference link written `[words][]` or `[words]` it stays outside.
 An end of a selection before an item's words on its marker line moves to the start of those words in the same way, so typing over the selection keeps the marker.
@@ -72,6 +72,7 @@ An item with no words counts when the selection reaches the place after its mark
 An item and its descendants move together.
 `Shift+Tab` also changes the indentation and numbers of later siblings to keep them as its children, and the indentation of the parent item's later blocks, such as another sublist or a paragraph, to keep them in the moved item.
 When the first of those children has nothing after its marker and its line comes straight after the moved item's last paragraph, Dispatch writes a blank line before it so the Markdown keeps that item.
+When the moved item's marker shared its line with its parent's, as Bravo's in `- - Bravo`, and that line, left with the parent's marker alone, comes straight after a paragraph, Dispatch writes a blank line before it too, so the Markdown keeps both the paragraph and the emptied parent item.
 Other lines stay unchanged.
 Dispatch uses the parent item's marker and following whitespace to set the Markdown indentation.
 A standard `- ` marker adds two spaces.

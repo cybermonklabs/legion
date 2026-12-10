@@ -46,6 +46,8 @@ interface Located {
   readonly before: Block | undefined;
   readonly quotes: number;
   readonly depth: number;
+  /** `parent` as located, where `item`'s marker follows `parent`'s on their line (`caretItem`). */
+  readonly outer?: Located;
 }
 
 /** Uses CommonMark's containers, so code, thematic breaks and separate lists are not siblings. */
@@ -406,20 +408,59 @@ function endingParagraph(item: Item, original: (offset: number) => number): numb
   return original(start) < original(end) ? original(end) : undefined;
 }
 
-/** Whether the item whose marker is `head` has nothing after its marker and stands on the line
- *  right after a paragraph that ends at `paragraphEnd`. Such an item cannot interrupt the
- *  paragraph: CommonMark reads it as more of the paragraph's words, or under `-` as a setext
- *  underline. A task's box alone is words to CommonMark, so its item can interrupt it. */
+/** Where, in `text`, the paragraph ends that the list of an item opens right after: where the item
+ *  is its list's first, with no item `previous` to it, and `before`, the block before its list, is
+ *  a paragraph; undefined anywhere else. `original` maps an offset of the source the blocks were
+ *  parsed from onto `text`. */
+function paragraphBeforeList(
+  previous: Item | undefined,
+  before: Block | undefined,
+  original: (offset: number) => number
+): number | undefined {
+  const end =
+    previous === undefined && before?.type === "paragraph"
+      ? before.position?.end.offset
+      : undefined;
+  return end === undefined ? undefined : original(end);
+}
+
+/** Where, in `text`, the paragraph ends that the line of the item `found` opens right after: the
+ *  one the list of the line's first item opens right after (`paragraphBeforeList`). That item is
+ *  `found` itself or, where `found`'s marker follows others on the line (`caretItem`), the item
+ *  whose marker opens the line: each item whose marker follows on the line is its list's first,
+ *  and that list its parent's first block, so no paragraph comes between them. */
+function lineParagraph(found: Located, original: (offset: number) => number): number | undefined {
+  let first = found;
+  while (first.outer !== undefined) first = first.outer;
+  return paragraphBeforeList(first.previous, first.before, original);
+}
+
+/** Whether the item whose marker is `head` has nothing after its marker up to `lineEnd`, where its
+ *  line ends once the key has acted, but the markers of items in it, as where markers share the
+ *  line (`itemPlace`), the last of them with nothing after it either, and stands on the line right
+ *  after a paragraph that ends at `paragraphEnd`. Such an item cannot interrupt the paragraph:
+ *  CommonMark reads it as more of the paragraph's words, or under `-` as a setext underline, and
+ *  reads a line of such markers as words too. A task's box alone is words to CommonMark, so its
+ *  item can interrupt it. */
 function continuesParagraph(
   text: string,
   head: ListMarker,
-  paragraphEnd: number | undefined
+  paragraphEnd: number | undefined,
+  lineEnd = head.end
 ): boolean {
-  return (
-    paragraphEnd !== undefined &&
-    head.at + head.token.length + head.padding.length === head.end &&
-    text.indexOf("\n", paragraphEnd) + 1 === head.at - head.indentEnd
-  );
+  if (
+    paragraphEnd === undefined ||
+    text.indexOf("\n", paragraphEnd) + 1 !== head.at - head.indentEnd
+  ) {
+    return false;
+  }
+  let words = head.at + head.token.length + head.padding.length;
+  while (words < lineEnd) {
+    const inner = markerLine(text, words, 0);
+    if (inner?.at !== words) return false;
+    words = inner.at + inner.token.length + inner.padding.length;
+  }
+  return true;
 }
 
 /** A blank line inside the quotes of the line that starts at `start`, whose marker `head` reads:
@@ -431,17 +472,22 @@ function quotedBlankLine(text: string, start: number, head: ListMarker): string 
 /** Shift+Tab on the items of `list` at the indexes `lifted`, in order: each moves out to the
  *  marker column of `parent`, the item the list stands in, and the items after it, up to the
  *  next one lifted, move with their subtrees to its content column, so they stay at their level
- *  as its children. Where the first of those items has nothing after its marker and its line
- *  follows the paragraph the lifted item ends with, a blank line goes before it, so CommonMark
- *  keeps it as an item. The blocks `after`, which follow the list in `parent`'s item, move by as
- *  far as the last lifted item's content column stands from `parent`'s (`contentIndent`), so
- *  they stay in the lifted item, where the Proof editor puts them. Adds the changes to `edits`
- *  and returns where the last line it moves ends. */
+ *  as its children. Where the first of those items has nothing after its marker, or only the
+ *  markers of empty items in it (`continuesParagraph`), and its line follows the paragraph the
+ *  lifted item ends with, a blank line goes before it, so CommonMark keeps it as an item. Where
+ *  the first lifted item's marker follows `parent`'s on their line, as Bravo's in `- - Bravo`, the
+ *  lift leaves that line with `parent`'s marker last, after the markers before it, if any; where
+ *  that line opens right after a paragraph, which ends at `parentParagraph` (`lineParagraph`), a
+ *  blank line goes before it too. The blocks `after`, which follow the list in `parent`'s item,
+ *  move by as far as the last lifted item's content column stands from `parent`'s
+ *  (`contentIndent`), so they stay in the lifted item, where the Proof editor puts them. Adds the
+ *  changes to `edits` and returns where the last line it moves ends. */
 function liftItems(
   text: string,
   list: List,
   lifted: readonly number[],
   parent: ListMarker,
+  parentParagraph: number | undefined,
   after: readonly Block[],
   quotes: number,
   original: (offset: number) => number,
@@ -463,14 +509,19 @@ function liftItems(
     const indent = lifts
       ? parent.indent
       : column - head.baseColumn - (head.needsQuoteSpace ? 1 : 0);
-    // The first adopted item that could not interrupt the lifted item's last paragraph gets a
-    // blank line before it, as the document editor writes it; an existing blank line or another
-    // last block already keeps them apart.
-    if (
-      !lifts &&
-      index === last + 1 &&
-      continuesParagraph(text, head, endingParagraph(list.children[last], original))
-    ) {
+    // An item the lift leaves with nothing after its marker but the markers of empty items in it,
+    // on the line right after a paragraph it could not interrupt, gets a blank line before that
+    // line, as the document editor writes it: the first adopted item, after the lifted item's last
+    // paragraph, and `parent`, whose line the split from the lifted item's marker
+    // (`selectionMarker`) cuts back to its own marker, after the paragraph that line opens right
+    // after. An existing blank line or another last block already keeps them apart.
+    const emptied = lifts
+      ? head.split !== undefined &&
+        continuesParagraph(text, parent, parentParagraph, head.split.start)
+      : index === last + 1 &&
+        continuesParagraph(text, head, endingParagraph(list.children[last], original));
+    if (emptied) {
+      // A lifted item that shares `parent`'s line starts on that line too.
       const markerLineStart = head.at - head.indentEnd;
       edits.push({
         end: markerLineStart,
@@ -562,7 +613,8 @@ export function listTabEdit(
 
 /** The edit Tab, or Shift+Tab where `outdent`, makes for the item `found` whose own line starts at
  *  `start`. The item, and the item it moves by, can be one whose marker follows another's on its
- *  line (`selectionMarker`). */
+ *  line (`selectionMarker`); Shift+Tab on such an item reads the paragraph, if any, that its
+ *  parent's line opens right after (`liftItems`) from `found.outer` (`lineParagraph`). */
 function itemTabEdit(
   text: string,
   start: number,
@@ -590,6 +642,7 @@ function itemTabEdit(
       found.list,
       [index],
       other,
+      found.outer && lineParagraph(found.outer, original),
       after,
       quotes,
       original,
@@ -860,10 +913,12 @@ function selectionTabEdit(
   if (from === to) return placed(listTabEdit(text, from, outdent, plain));
   const edits: SourceEdit[] = [];
   let touched = false;
-  /** Visits only unmoved original branches; their source spans remain disjoint. */
+  /** Visits only unmoved original branches; their source spans remain disjoint. `parentParagraph`
+   *  is where the paragraph ends that `parent`'s line opens right after, if any (`liftItems`). */
   const visit = (
     nodes: readonly Block[],
     parent: ListMarker | undefined,
+    parentParagraph: number | undefined,
     quotes: number,
     depth: number
   ): void => {
@@ -883,6 +938,7 @@ function selectionTabEdit(
         list,
         lifted,
         parent,
+        parentParagraph,
         after,
         quotes,
         original,
@@ -895,7 +951,9 @@ function selectionTabEdit(
       const node = nodes[at];
       const start = node.position?.start;
       if (start?.offset !== undefined && original(start.offset - start.column + 1) > to) break;
-      if (node.type === "blockquote") visit(node.children, undefined, quotes + 1, depth + 1);
+      if (node.type === "blockquote") {
+        visit(node.children, undefined, undefined, quotes + 1, depth + 1);
+      }
       if (node.type !== "list") continue;
       const lifted: number[] = [];
       // What a touched item joins on Tab (`sinkItem`): no item before the list's first stays.
@@ -937,8 +995,17 @@ function selectionTabEdit(
           target.joins = undefined;
           target.paragraphEnd = undefined;
         }
-        if (isBare) visit(item.children, parent, quotes, depth);
-        else visit(item.children, head, quotes, depth + 2);
+        if (isBare) {
+          visit(item.children, parent, parentParagraph, quotes, depth);
+        } else {
+          // An item whose marker follows `parent`'s on their line shares the line's paragraph
+          // (`lineParagraph`).
+          const opening =
+            head?.split === undefined
+              ? paragraphBeforeList(node.children[index - 1], nodes[at - 1], original)
+              : parentParagraph;
+          visit(item.children, head, opening, quotes, depth + 2);
+        }
       }
       if (parent !== undefined && lifted.length > 0) {
         // By then this list stands in the pending list's last lifted item, and the Proof editor
@@ -950,7 +1017,7 @@ function selectionTabEdit(
     }
     liftPending(nodes.length);
   };
-  visit(tree, undefined, 0, 0);
+  visit(tree, undefined, undefined, 0, 0);
   if (!touched) return undefined;
   if (edits.length === 0) {
     return placed({ end: from, map: (position) => position, replacement: "", start: from });
@@ -1026,31 +1093,38 @@ function shiftLaterLines(
 }
 
 /** Where the newline key's new marker line goes in the item whose marker `head` reads, whose
- *  marker line ends at `head.end`, and which ends at `end` inside `quotes` quotes: right there, or,
- *  where blank lines follow that line and the item goes on after them, at the end of the last
- *  blank line. A marker that ends its line before a blank line starts an empty item, which would
- *  hold none of what follows. Where what follows them is a sublist whose first item cannot
- *  interrupt a paragraph (`interruptsParagraph`), such as an empty item, the new marker line goes
- *  right after the item's line and the blank lines stay after it, as the Proof editor's Enter
- *  writes them: the words typed on a marker line right before that sublist would read its first
- *  item as more of their paragraph. */
-function newItemPlace(text: string, head: ListMarker, end: number, quotes: number): number {
+ *  marker line ends at `head.end`, and which ends at `end` inside `quotes` quotes (`place`): right
+ *  there, or, where blank lines follow that line and the item goes on after them, at the end of
+ *  the last blank line. A marker that ends its line before a blank line starts an empty item,
+ *  which would hold none of what follows. Where what follows them is a sublist whose first item
+ *  cannot interrupt a paragraph (`interruptsParagraph`), such as an empty item, the words typed on
+ *  a marker line right before that sublist would read its first item as more of their paragraph:
+ *  there `place` is right after the item's line, and `sublist` reads that first item's marker,
+ *  which the new marker line takes in place of the blank lines, but for a task's new item, which
+ *  goes before them with its box (`listNewlineEdit`). */
+function newItemPlace(
+  text: string,
+  head: ListMarker,
+  end: number,
+  quotes: number
+): { readonly place: number; readonly sublist?: ListMarker } {
   let place = head.end;
   let at = text.indexOf("\n", head.end) + 1;
   while (at > 0 && at < end) {
     if (holdsWords(text, at, quotes)) {
-      // A marker indented less than code past the item's content column opens a sublist.
-      const next = markerLine(text, at, quotes);
+      // After a blank line, a marker indented less than code past the item's content column
+      // opens a sublist.
+      const next = place === head.end ? undefined : markerLine(text, at, quotes);
       return next !== undefined &&
         next.indent < contentIndent(head) + 4 &&
         !interruptsParagraph(next)
-        ? head.end
-        : place;
+        ? { place: head.end, sublist: next }
+        : { place };
     }
     place = text.indexOf("\n", at);
     at = place + 1;
   }
-  return head.end;
+  return { place: head.end };
 }
 
 /** Whether the line that starts at `at` holds anything after its first `quotes` quotes. */
@@ -1174,6 +1248,7 @@ function caretItem(text: string, start: number, caret: number, found: Located, h
       depth: item.depth + 2,
       item: inner,
       list,
+      outer: item,
       parent: item.item,
       previous: undefined,
       quotes: item.quotes,
@@ -1464,35 +1539,46 @@ function otherBullet(text: string, start: number, head: ListMarker): string | un
  *  (`unitEdge`). The item is the one whose words the caret stands in, an inner item where markers
  *  share the line (`caretItem`). It splits the item: the next item of that list, with the item's
  *  indent and kind of marker, takes what follows the caret and every later line the item held. A
- *  numbered item counts on. After a task's words, or inside them,
- *  the new item gets an empty box. Inside marked words, each mark the caret stands in closes
- *  before the new line and opens again after the new marker (`splitMarks`); outside a code span,
- *  which keeps its blanks, the marks close before the blanks at the split and open again after
- *  the blanks after the caret. Those blanks, as between plain words, start the new item's words,
- *  after a task's new box, and the caret ends before them; after the marker they widen its
- *  padding, and where padding and blanks reach five columns, which CommonMark reads as one, they
- *  go. Where no blank comes first, the caret ends past the opening delimiters of the marks the
- *  new item's words open with (`afterOpeners`), so the words typed there take those marks, as in
- *  the editor, but before a code span's, which the editor does not extend to words typed before
- *  it. At the start of the words, the new item takes all of them, a task's box with them, and
- *  the item left before the caret gets the empty box; where that item opens its list right after
- *  a paragraph, which an item with nothing after its marker cannot interrupt, a blank line goes
- *  before it; where the line it leaves ends with three or more markers of one bullet, which
- *  CommonMark reads as a thematic break, the list takes the other bullet on that line, on the new
- *  marker and on each later item (`otherBullet`), so GFM reads the editor's items. The caret ends
- *  at the start of the words the new item takes, past their marks' opening delimiters. At the
- *  end of the words the new item's marker line holds none, and the caret ends at its end; a mark
- *  that goes on past the line closes at the end of its words there and opens again where the new
- *  item's words start, on the next line. On a blank marker line, nothing after the marker but
- *  maybe a task's box, of an item that holds more, the line keeps
- *  an empty item and the new item takes the box as it is. The lines the item reads lazily right
+ *  numbered item counts on. After a task's words, or inside them, the new item gets an empty
+ *  box. Inside marked words, each mark the caret stands in closes before the new line and opens
+ *  again after the new marker (`splitMarks`); outside a code span, which keeps its blanks, the
+ *  marks close before the blanks at the split and open again after the blanks after the caret.
+ *  Those blanks, as between plain words, start the new item's words, after a task's new box, and
+ *  the caret ends before them; after the marker they widen its padding, and where padding and
+ *  blanks reach five columns, which CommonMark reads as one, they go. Where no blank comes first,
+ *  the caret ends past the opening delimiters of the marks the new item's words open with
+ *  (`afterOpeners`), so the words typed there take those marks, as in the editor, but before a
+ *  code span's, which the editor does not extend to words typed before it. At the start of the
+ *  words, the new item takes all of them, a task's box with them, and the item left before the
+ *  caret gets the empty box; where the line that item leaves opens right after a paragraph
+ *  (`lineParagraph`), which an item with nothing after its marker cannot interrupt, nor a line of
+ *  markers that ends with one, as where markers share the line, a blank line goes before it
+ *  (`continuesParagraph`); where the line it leaves ends with three or more markers of one
+ *  bullet, which CommonMark reads as a thematic break, the list takes the other bullet on that
+ *  line, on the new marker and on each later item (`otherBullet`), so GFM reads the editor's
+ *  items. The caret ends at the start of the words the new item takes, past their marks' opening
+ *  delimiters. At the end of the words the new item's marker line holds none, and the caret ends
+ *  at its end; a mark that goes on past the line closes at the end of its words there and opens
+ *  again where the new item's words start, on the next line. On a blank marker line, nothing
+ *  after the marker but maybe a task's box, of an item that holds more, the line keeps an empty
+ *  item and the new item takes the box as it is. The lines the item reads lazily right
  *  after its marker line, which can fall out of the list after a new marker line with no words,
  *  move to the item's content column inside its quotes (`shiftLaterLines`). Where the next
  *  number is wider, or blanks widen the padding, they and the item's later lines at or past its
  *  content column move right by as much, so all of them stay in the new item. Where blank lines
  *  follow the item's marker line and the item goes on after them, a new marker line with no
- *  words goes after them, right before that content, but before them where that content is a
- *  sublist whose first item cannot interrupt a paragraph, as the editor writes it (`newItemPlace`).
+ *  words goes after them, right before that content. Where that content is a sublist whose first
+ *  item cannot interrupt a paragraph (`newItemPlace`), an empty item or one numbered other than
+ *  1, the new marker line instead takes that item's marker, in place of the blank lines, at its
+ *  column, moved only as the later lines move for a wider number, as in `- - `, which is how the
+ *  editor writes an item that opens with a sublist, and the caret ends before that marker, where
+ *  words typed go on the new item's line and that marker moves under them (`listTypingEdit`).
+ *  After a task, whose new item gets an empty box, that box would make the marker after it words,
+ *  so there the new marker line, with its box, goes right after the item's line and the blank
+ *  lines stay after it: the box gives the new item content, so the item goes on past the blank
+ *  lines and holds the sublist, and the words typed after the box are the task's, as in the
+ *  editor. So does it where the blanks between the two markers would reach five columns, which
+ *  CommonMark reads as code.
  *  An empty item, one that holds nothing beyond its marker line, is `emptyItemEdit`'s. Undefined
  *  after item 999999999, the largest number CommonMark reads, and where a split of a mark would
  *  leave it nothing but blanks on one side: there the newline is the browser's own. */
@@ -1557,20 +1643,37 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
       closed = closers.length;
     }
     // A blank marker line's own box, if any, goes on to the new item's line, after its marker.
-    const split = head.empty ? words : newItemPlace(text, head, end, found.quotes);
-    const line = `${newMarker}${emptyBox}`;
-    edits.push({ end: split, start: split, text: line });
-    // The caret ends at the end of the new marker line, after the box a blank marker line passes on.
-    lineCaret = (head.empty ? head.end : split) + closed + line.length;
+    const { place: split, sublist } = head.empty
+      ? { place: words, sublist: undefined }
+      : newItemPlace(text, head, end, found.quotes);
+    // Before a sublist whose first item cannot interrupt a paragraph (`newItemPlace`), the new
+    // marker takes that item's marker on its line, in place of the line break, the blank lines and
+    // that line's quotes and indent, as the editor writes an item that opens with a sublist. The
+    // blanks between the two markers keep the inner one at its column, which the later lines'
+    // move for a wider number (`shiftLaterLines`) moves as far, putting its blanks before it too;
+    // more than four columns of them would read as code. A task's new box would make the inner
+    // marker words, so after a task the new marker line, box and all, goes right after the item's
+    // line, before the blank lines, and the box keeps the item open past them.
+    const blanks = sublist === undefined ? 0 : sublist.indent - head.indent - token.length;
+    const wider = Math.max(0, markerWidth(token, padding, column) - head.width);
+    if (sublist !== undefined && box === null && blanks + wider <= 4) {
+      const line = `\n${lead}${token}${" ".repeat(blanks)}`;
+      edits.push({ end: sublist.at, start: split, text: line });
+      // The caret ends right before the inner marker, at the start of the new item's words.
+      lineCaret = split + closed + line.length + wider;
+    } else {
+      const line = `${newMarker}${emptyBox}`;
+      edits.push({ end: split, start: split, text: line });
+      // The caret ends at the end of the new marker line, after the box a blank marker line
+      // passes on.
+      lineCaret = (head.empty ? head.end : split) + closed + line.length;
+    }
   } else if (place <= boxEnd) {
-    // The emptied item cannot interrupt the paragraph its list opens right after.
-    const paragraph = found.previous === undefined ? found.before : undefined;
-    const paragraphEnd =
-      paragraph?.type === "paragraph" ? paragraph.position?.end.offset : undefined;
+    // The emptied item, its line cut at `words`, cannot interrupt the paragraph that line opens
+    // right after, unless it keeps a box: nor can the line of markers it ends.
+    const opening = lineParagraph(found, original);
     const blank =
-      box === null &&
-      paragraphEnd !== undefined &&
-      text.indexOf("\n", original(paragraphEnd)) + 1 === start
+      box === null && continuesParagraph(text, head, opening, words)
         ? quotedBlankLine(text, start, head)
         : "";
     if (blank !== "") edits.push({ end: start, start, text: blank });
@@ -1660,64 +1763,11 @@ function opensSublist({ found, head }: { found: Located; head: ListMarker }, pla
   );
 }
 
-/** What typing `data` at `caret` writes where the caret stands at the start of the words of an
- *  item whose content opens, on its own marker line, with the marker of the first item of its
- *  sublist, as after the first `- ` of `- - Bravo`. A caret before those words on their line, at
- *  its start or in its indent, quote prefix, marker or padding, stands at their start too, as the
- *  list keys read it (`itemPlace`): the Proof editor has no place before them. The Proof editor's
- *  item holds an empty paragraph before that sublist, and the words typed there go into it. So
- *  the box writes `data` at the start of the item's words, keeping what stands before them on the
- *  line, and moves the inner marker to a line of its own, inside the line's quotes and at the
- *  column it stood at, the item's content column, so the sublist stays where it was
- *  (`innerLead`). Where the inner item cannot start right after the typed words' line
- *  (`interruptsParagraph`), a blank line, inside the quotes, goes between them, as the editor
- *  writes one, so it stays an item. Each line of `data` after its first goes in at the inner
- *  marker's column too, inside the line's quotes, and an empty one as the quotes alone, so every
- *  line of the words stays in the outer item and the inner item stays under it. For words that
- *  start with a non-blank the edit replaces nothing, so its undo gives back the text as it was.
- *  The caret ends after the words.
- *
- *  An empty inner item, its marker and a blank with nothing after them, cannot interrupt a
- *  paragraph, and CommonMark reads it as the outer item's words where the outer item's line
- *  continues a paragraph, as in `- Alpha\n  - - ` that Tab leaves of `- Alpha\n- - `, where the
- *  editor's item still holds the empty paragraph and the sublist. Where the outer item's first
- *  paragraph starts with that marker, the line is read again with words put after the marker
- *  (`probeAfter`), as the list keys read a bare marker, and the sublist kept only where the
- *  outer item stands in another item. A line CommonMark reads as no item, such as a rule, stays
- *  as it is, and a dash with no blank after it stays words: it is also how a dash typed as a
- *  word reads.
- *
- *  Words that start with blanks give the text that the same keys typed one by one give: the
- *  blanks go in at `caret` as the browser types them, before the marker widening its indent and
- *  after it its padding, which keeps the sublist the item's first block, and the words go in by
- *  this rule at the place the blanks leave. One edit writes both: it replaces the text from
- *  `caret` through that place with the blanks, that same text and the words, the inner marker's
- *  new line included, so one undo also gives back the text as it was. None is made where the
- *  words there would be the browser's own. Empty lines at the start of `data`, the blanks on them
- *  and the blanks that start its first line of words go: an item's words cannot start with an
- *  empty line in Markdown, and the Proof editor reads a paste as Markdown, which drops them, so
- *  the words start on the marker line.
- *
- *  Undefined anywhere else, where the typing is the browser's own, and for `data` of blanks and
- *  line breaks alone, which are no words. */
-export function listTypingEdit(text: string, caret: number, data: string): NewlineEdit | undefined {
-  const wordsStart = data.search(/[^ \t\r\n]/);
-  if (wordsStart === -1) return undefined;
-  const space = data.slice(0, wordsStart);
-  if (/[\r\n]/.test(space)) return listTypingEdit(text, caret, data.slice(wordsStart));
-  if (space !== "") {
-    const typed = text.slice(0, caret) + space + text.slice(caret);
-    const edit = listTypingEdit(typed, caret + wordsStart, data.slice(wordsStart));
-    if (edit === undefined) return undefined;
-    // The rule's place is past the blanks, so its edit of `typed` starts there, and the text
-    // from `caret` up to it is the blanks and what stood between `caret` and the place.
-    return {
-      caret: edit.caret,
-      end: edit.end - wordsStart,
-      start: caret,
-      text: typed.slice(caret, edit.start) + edit.text,
-    };
-  }
+/** Where typing at `caret` writes the words of an item whose content opens, on its own marker
+ *  line, with the marker of the first item of its sublist, as after the first `- ` of `- - Bravo`
+ *  (`listTypingEdit`): the start of the caret's line, `start`, the start of those words, `place`,
+ *  and the inner marker that stands there, `inner`. Undefined anywhere else. */
+function sublistOpening(text: string, caret: number) {
   const start = lineStart(text, caret);
   const candidate = markerLine(text, start);
   if (candidate === undefined) return undefined;
@@ -1753,12 +1803,56 @@ export function listTypingEdit(text: string, caret: number, data: string): Newli
       return undefined;
     }
   }
-  const { found } = located;
-  const inner = innerMarker(text, start, place, found.quotes);
-  if (inner === undefined) return undefined;
+  const inner = innerMarker(text, start, place, located.found.quotes);
+  return inner === undefined ? undefined : { inner, place, start };
+}
+
+/** What typing `data` at `caret` writes where the caret stands at the start of the words of an
+ *  item whose content opens, on its own marker line, with the marker of the first item of its
+ *  sublist, as after the first `- ` of `- - Bravo`. A caret before those words on their line, at
+ *  its start or in its indent, quote prefix, marker or padding, stands at their start too, as the
+ *  list keys read it (`itemPlace`): the Proof editor has no place before them. The Proof editor's
+ *  item holds an empty paragraph before that sublist, and the words typed there go into it. So
+ *  the box writes the words of `data` at the start of the item's words, keeping what stands
+ *  before them on the line, and moves the inner marker to a line of its own, inside the line's
+ *  quotes and at the column it stood at, the item's content column, so the sublist stays where it
+ *  was (`innerLead`). Where the inner item cannot start right after the typed words' line
+ *  (`interruptsParagraph`), a blank line, inside the quotes, goes between them, as the editor
+ *  writes one, so it stays an item. Each line of the words after their first goes in at the inner
+ *  marker's column too, inside the line's quotes, and an empty one as the quotes alone, so every
+ *  line of the words stays in the outer item and the inner item stays under it. The edit replaces
+ *  nothing, so its undo gives back the text as it was. The caret ends after the words.
+ *
+ *  An empty inner item, its marker and a blank with nothing after them, cannot interrupt a
+ *  paragraph, and CommonMark reads it as the outer item's words where the outer item's line
+ *  continues a paragraph, as in `- Alpha\n  - - ` that Tab leaves of `- Alpha\n- - `, where the
+ *  editor's item still holds the empty paragraph and the sublist. Where the outer item's first
+ *  paragraph starts with that marker, the line is read again with words put after the marker
+ *  (`probeAfter`), as the list keys read a bare marker, and the sublist kept only where the
+ *  outer item stands in another item. A line CommonMark reads as no item, such as a rule, stays
+ *  as it is, and a dash with no blank after it stays words: it is also how a dash typed as a
+ *  word reads (`sublistOpening`).
+ *
+ *  Markdown holds no blanks at the start of an item's words: blanks after its marker widen the
+ *  marker's padding, and five of them make the words code, and blanks before the marker move it;
+ *  either way the item's columns change, and with them the items the line and the lines under it
+ *  stand in. Nor can an item's words start with an empty line. The Proof editor reads a paste as
+ *  Markdown, which drops both. So the empty lines that start `data`, the blanks on them and the
+ *  blanks that start its words go, and the words start on the marker line. Blanks alone, typed
+ *  or put in there, add nothing: their edit puts nothing in and leaves the caret where it was.
+ *
+ *  Undefined anywhere else, where the typing is the browser's own, and for `data` of line breaks
+ *  with no words, or of nothing. */
+export function listTypingEdit(text: string, caret: number, data: string): NewlineEdit | undefined {
+  const wordsStart = data.search(/[^ \t\r\n]/);
+  if (wordsStart === -1 && !/^[ \t]+$/.test(data)) return undefined;
+  const opening = sublistOpening(text, caret);
+  if (opening === undefined) return undefined;
+  if (wordsStart === -1) return { caret, end: caret, start: caret, text: "" };
+  const { inner, place, start } = opening;
   const lead = innerLead(text, start, inner);
   const blankLine = quotedBlankLine(text, start, inner);
-  const [first, ...later] = data.split(/\r\n?|\n/);
+  const [first, ...later] = data.slice(wordsStart).split(/\r\n?|\n/);
   const words = later.reduce(
     (lines, line) => `${lines}\n${line === "" ? blankLine.trimEnd() : lead + line}`,
     first
@@ -1958,11 +2052,12 @@ function inputWords(event: InputEvent): string | undefined {
 }
 
 /** Words a cancelable input puts in at the caret (`WORDS_INPUTS`): where `listTypingEdit` has an
- *  edit for them there, the box makes it (`makeListEdit`) in place of the browser's own input.
- *  Any other input is the browser's: an input of another kind, of a composition or over a
- *  selection, the input of a list edit's own command (`listCommand`), any input in a box that
- *  takes no typing now, and one past the box's `maxLength`, which the browser's own input cuts to
- *  what fits. */
+ *  edit for them there, the box makes it (`makeListEdit`) in place of the browser's own input. An
+ *  edit that adds nothing, as for blanks alone, makes no command, so it adds no undo step, and
+ *  the input is cancelled with the text and the caret as they were. Any other input is the
+ *  browser's: an input of another kind, of a composition or over a selection, the input of a list
+ *  edit's own command (`listCommand`), any input in a box that takes no typing now, and one past
+ *  the box's `maxLength`, which the browser's own input cuts to what fits. */
 function typeWords(event: InputEvent, field: HTMLTextAreaElement): void {
   if (listCommandRuns || !WORDS_INPUTS.has(event.inputType)) return;
   const { selectionStart, selectionEnd } = field;
@@ -1970,8 +2065,9 @@ function typeWords(event: InputEvent, field: HTMLTextAreaElement): void {
   const data = inputWords(event);
   if (data === undefined) return;
   const edit = listTypingEdit(field.value, selectionStart, data);
-  if (edit === undefined || exceedsMaxLength(field, edit)) return;
-  if (!makeListEdit(field, edit)) return;
+  if (edit === undefined) return;
+  const changes = edit.start !== edit.end || edit.text !== "";
+  if (changes && (exceedsMaxLength(field, edit) || !makeListEdit(field, edit))) return;
   event.preventDefault();
   event.stopPropagation();
 }
@@ -2014,8 +2110,9 @@ function droppedAt(field: HTMLTextAreaElement, before: string, data: string): nu
 /** The words `data` the browser has already written into the box at `at` of `before`, the box's
  *  text before them, as a composition's end and a drop find them. Where the box holds `before`
  *  with `data` at `at`, and `listTypingEdit` has an edit for `data` there, the box changes what
- *  differs between its text and that edit's text (`makeListEdit`), and the caret goes after the
- *  words. The browser has already made its own undo step for the words, so this is a second one,
+ *  differs between its text and that edit's text (`makeListEdit`), and the caret goes where the
+ *  edit puts it: after the words, or back at `at` for blanks alone, which the change takes out
+ *  again. The browser has already made its own undo step for the words, so this is a second one,
  *  after it. Anything else stays as the browser wrote it: words with no edit, empty ones among
  *  them, a box that takes no typing now, a text in another shape, and an edit past the box's
  *  `maxLength`. */

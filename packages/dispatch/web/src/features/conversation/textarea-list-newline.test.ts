@@ -9,7 +9,7 @@ import {
   gfmItems,
   markdownItems,
 } from "../../__tests__/markdown-list-items";
-import { listNewlineEdit, textareaListNewline } from "./textarea-list-tab";
+import { listNewlineEdit, listTypingEdit, textareaListNewline } from "./textarea-list-tab";
 import { applyListKey, itemDepth, itemRuns, standInExecCommand } from "./textarea-list-tab-fixture";
 
 /** The text and caret after the newline key with the caret at `caret`, or undefined where the
@@ -29,6 +29,15 @@ function applyNewline(text: string, caret = text.length): string | undefined {
 /** `text` with `Zed` typed at `caret`, where the newline key left the caret. */
 function typeZed(text: string, caret: number): string {
   return `${text.slice(0, caret)}Zed${text.slice(caret)}`;
+}
+
+/** `text` with `More` typed at `caret`, where the newline key left the caret: the edit of the
+ *  two-marker typing rule where it takes the words (`listTypingEdit`), the browser's own typing
+ *  anywhere else. */
+function typeMore(text: string, caret: number): string {
+  const typing = listTypingEdit(text, caret, "More");
+  if (typing === undefined) return `${text.slice(0, caret)}More${text.slice(caret)}`;
+  return text.slice(0, typing.start) + typing.text + text.slice(typing.end);
 }
 
 /** The blocks GFM reads in the first list item of `markdown`, in order: each paragraph as its
@@ -384,6 +393,241 @@ for (const [before, at, after, caret, items, typed] of [
     expect(pressNewline(before, at)).toEqual({ caret, text: after });
     expect(gfmItems(after)).toEqual(items);
     expect(gfmItems(typeZed(after, caret))).toEqual(typed);
+  });
+}
+
+// A line of list markers whose last item is empty, as the newline key at the start of an inner
+// item's words leaves the markers before them, cannot interrupt a paragraph either: right after
+// a paragraph's line, which the line's first item's list opens after, GFM reads the markers as
+// more of the paragraph's words. So a blank line, inside the line's quotes, goes before it there
+// too, as before a single emptied marker. The caret ends at the start of the words the new item
+// takes, Bravo's, or, for a middle item of three markers, before the inner marker, where `More`
+// typed goes into the new item, which holds the sublist (`listTypingEdit`). After an item's line
+// at the first level the line can start, and where the emptied item keeps a box the box is words
+// that can interrupt the paragraph: neither gets a blank line. GFM reads the editor's items after
+// the key (`items`), and after `More` typed at the caret (`typed`).
+for (const [before, at, after, caret, items, typed] of [
+  [
+    "- Alpha\n  - - Bravo\n  - Charlie\n- Delta",
+    14,
+    "- Alpha\n\n  - - \n    - Bravo\n  - Charlie\n- Delta",
+    22,
+    [
+      ["Alpha", null, 1, null],
+      ["", "Alpha", 2, null],
+      ["", "", 3, null],
+      ["Bravo", "", 3, null],
+      ["Charlie", "Alpha", 2, null],
+      ["Delta", null, 1, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["", "Alpha", 2, null],
+      ["", "", 3, null],
+      ["MoreBravo", "", 3, null],
+      ["Charlie", "Alpha", 2, null],
+      ["Delta", null, 1, null],
+    ],
+  ],
+  [
+    "- Alpha\n  - - Bravo\n  - Charlie\n- Delta",
+    13,
+    "- Alpha\n\n  - - \n    - Bravo\n  - Charlie\n- Delta",
+    22,
+    [
+      ["Alpha", null, 1, null],
+      ["", "Alpha", 2, null],
+      ["", "", 3, null],
+      ["Bravo", "", 3, null],
+      ["Charlie", "Alpha", 2, null],
+      ["Delta", null, 1, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["", "Alpha", 2, null],
+      ["", "", 3, null],
+      ["MoreBravo", "", 3, null],
+      ["Charlie", "Alpha", 2, null],
+      ["Delta", null, 1, null],
+    ],
+  ],
+  [
+    "> - Alpha\n>   - - Bravo\n>   - Charlie\n> - Delta",
+    18,
+    "> - Alpha\n>\n>   - - \n>     - Bravo\n>   - Charlie\n> - Delta",
+    29,
+    [
+      ["Alpha", null, 1, null],
+      ["", "Alpha", 2, null],
+      ["", "", 3, null],
+      ["Bravo", "", 3, null],
+      ["Charlie", "Alpha", 2, null],
+      ["Delta", null, 1, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["", "Alpha", 2, null],
+      ["", "", 3, null],
+      ["MoreBravo", "", 3, null],
+      ["Charlie", "Alpha", 2, null],
+      ["Delta", null, 1, null],
+    ],
+  ],
+  [
+    "1. Alpha\n   1. 1. Bravo\n   2. Charlie",
+    18,
+    "1. Alpha\n\n   1. 1. \n      2. Bravo\n   2. Charlie",
+    29,
+    [
+      ["Alpha", null, 1, null],
+      ["", "Alpha", 2, null],
+      ["", "", 3, null],
+      ["Bravo", "", 3, null],
+      ["Charlie", "Alpha", 2, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["", "Alpha", 2, null],
+      ["", "", 3, null],
+      ["MoreBravo", "", 3, null],
+      ["Charlie", "Alpha", 2, null],
+    ],
+  ],
+  [
+    "- [ ] Alpha\n  - - Bravo\n  - [ ] Charlie\n- [ ] Delta",
+    18,
+    "- [ ] Alpha\n\n  - - \n    - Bravo\n  - [ ] Charlie\n- [ ] Delta",
+    26,
+    [
+      ["Alpha", null, 1, false],
+      ["", "Alpha", 2, null],
+      ["", "", 3, null],
+      ["Bravo", "", 3, null],
+      ["Charlie", "Alpha", 2, false],
+      ["Delta", null, 1, false],
+    ],
+    [
+      ["Alpha", null, 1, false],
+      ["", "Alpha", 2, null],
+      ["", "", 3, null],
+      ["MoreBravo", "", 3, null],
+      ["Charlie", "Alpha", 2, false],
+      ["Delta", null, 1, false],
+    ],
+  ],
+  [
+    "Para\n- - Bravo",
+    9,
+    "Para\n\n- - \n  - Bravo",
+    15,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["Bravo", "", 2, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["MoreBravo", "", 2, null],
+    ],
+  ],
+  [
+    "> Para\n> - - Bravo",
+    13,
+    "> Para\n>\n> - - \n>   - Bravo",
+    22,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["Bravo", "", 2, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["MoreBravo", "", 2, null],
+    ],
+  ],
+  [
+    "- Alpha\n  - - - Bravo",
+    16,
+    "- Alpha\n\n  - - * \n      * Bravo",
+    26,
+    [
+      ["Alpha", null, 1, null],
+      ["", "Alpha", 2, null],
+      ["", "", 3, null],
+      ["", "", 4, null],
+      ["Bravo", "", 4, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["", "Alpha", 2, null],
+      ["", "", 3, null],
+      ["", "", 4, null],
+      ["MoreBravo", "", 4, null],
+    ],
+  ],
+  [
+    "- Alpha\n  - - - Bravo",
+    13,
+    "- Alpha\n\n  - - \n    - - Bravo",
+    22,
+    [
+      ["Alpha", null, 1, null],
+      ["", "Alpha", 2, null],
+      ["", "", 3, null],
+      ["", "", 3, null],
+      ["Bravo", "", 4, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["", "Alpha", 2, null],
+      ["", "", 3, null],
+      ["More", "", 3, null],
+      ["Bravo", "More", 4, null],
+    ],
+  ],
+  [
+    "- Alpha\n- - Bravo",
+    12,
+    "- Alpha\n- - \n  - Bravo",
+    17,
+    [
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["Bravo", "", 2, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["MoreBravo", "", 2, null],
+    ],
+  ],
+  [
+    "- Alpha\n  - - [ ] Bravo",
+    14,
+    "- Alpha\n  - - [ ] \n    - [ ] Bravo",
+    29,
+    [
+      ["Alpha", null, 1, null],
+      ["", "Alpha", 2, null],
+      ["[ ]", "", 3, null],
+      ["Bravo", "", 3, false],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["", "Alpha", 2, null],
+      ["[ ]", "", 3, null],
+      ["MoreBravo", "", 3, false],
+    ],
+  ],
+] as const) {
+  test(`the newline key keeps a line of markers it leaves after a paragraph apart from it: ${JSON.stringify(before)} at ${at}`, () => {
+    expect(pressNewline(before, at)).toEqual({ caret, text: after });
+    expect(gfmItems(after)).toEqual(items);
+    expect(gfmItems(typeMore(after, caret))).toEqual(typed);
   });
 }
 
@@ -2498,49 +2742,268 @@ for (const [before, after, caret, items] of [
 }
 
 // Where the content an item goes on with after blank lines is a sublist whose first item cannot
-// interrupt a paragraph, an empty item or one numbered other than 1, the words typed on a new
-// marker line right before that sublist would read its first item as more of their paragraph. So
-// the newline key at the end of the item's words puts the new marker line right after the item's
-// line and the blank lines stay between it and the sublist, as the editor's Enter writes them, and
-// once `More` is typed on that line GFM reads the items of the Markdown the editor writes after
-// its Enter and the same typing: the new item holds the sublist. `editor` is that Markdown.
-for (const [before, after, caret, editor] of [
+// interrupt a paragraph, an empty item or one numbered other than 1, a new marker line with no
+// words before the blank lines ends at them, as an empty item that a blank line follows does, and
+// one after them would read that first item as more of the words typed on it. So the newline key
+// at the end of the item's words puts the new marker on the item's next line with that first
+// item's marker after it, in place of the blank lines and at its column, moved only as a wider
+// number moves the later lines, as the document service writes the editor's new item, an empty
+// paragraph and the sublist, with the sublist on the marker's line. Right after the key GFM reads
+// that item holding the sublist (`items`). The caret ends before the inner marker, at the start of
+// the new item's words, and once `More` is typed there (`listTypingEdit`) More holds the sublist
+// (`typed`). A task's new item is the next table's.
+for (const [before, after, caret, items, typed] of [
+  [
+    "- Alpha\n- Zed\n\n  - \n- Charlie",
+    "- Alpha\n- Zed\n- - \n- Charlie",
+    16,
+    [
+      ["Alpha", null, 1, null],
+      ["Zed", null, 1, null],
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["Zed", null, 1, null],
+      ["More", null, 1, null],
+      ["", "More", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "- Alpha\n- Zed\n\n  2. Kid\n- Charlie",
+    "- Alpha\n- Zed\n- 2. Kid\n- Charlie",
+    16,
+    [
+      ["Alpha", null, 1, null],
+      ["Zed", null, 1, null],
+      ["", null, 1, null],
+      ["Kid", "", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["Zed", null, 1, null],
+      ["More", null, 1, null],
+      ["Kid", "More", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "> - Zed\n>\n>   - \n> - Charlie",
+    "> - Zed\n> - - \n> - Charlie",
+    12,
+    [
+      ["Zed", null, 1, null],
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+    [
+      ["Zed", null, 1, null],
+      ["More", null, 1, null],
+      ["", "More", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "9. Zed\n\n   2. Kid\n10. Charlie",
+    "9. Zed\n10. 2. Kid\n10. Charlie",
+    11,
+    [
+      ["Zed", null, 1, null],
+      ["", null, 1, null],
+      ["Kid", "", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+    [
+      ["Zed", null, 1, null],
+      ["More", null, 1, null],
+      ["Kid", "More", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
   [
     "- Alpha\n- \n- Zed\n\n  - \n- Charlie",
-    "- Alpha\n- \n- Zed\n- \n\n  - \n- Charlie",
+    "- Alpha\n- \n- Zed\n- - \n- Charlie",
     19,
-    "* Alpha\n*\n* Zed\n* More\n\n  *\n* Charlie\n",
+    [
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
+      ["Zed", null, 1, null],
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
+      ["Zed", null, 1, null],
+      ["More", null, 1, null],
+      ["", "More", 2, null],
+      ["Charlie", null, 1, null],
+    ],
   ],
   [
     "1. Alpha\n2. \n3. Zed\n\n   1. \n4. Charlie",
-    "1. Alpha\n2. \n3. Zed\n4. \n\n   1. \n4. Charlie",
+    "1. Alpha\n2. \n3. Zed\n4. 1. \n4. Charlie",
     23,
-    "1. Alpha\n2.\n3. Zed\n4. More\n\n   1.\n5. Charlie\n",
+    [
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
+      ["Zed", null, 1, null],
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
+      ["Zed", null, 1, null],
+      ["More", null, 1, null],
+      ["", "More", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "> - Alpha\n> - \n> - Zed\n>\n>   - \n> - Charlie",
+    "> - Alpha\n> - \n> - Zed\n> - - \n> - Charlie",
+    27,
+    [
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
+      ["Zed", null, 1, null],
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
+      ["Zed", null, 1, null],
+      ["More", null, 1, null],
+      ["", "More", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+] as const) {
+  test(`the newline key puts the first marker of a sublist after blank lines on the new item's line, when that item cannot interrupt a paragraph: ${JSON.stringify(before)}`, () => {
+    expect(pressNewline(before, before.indexOf("Zed") + 3)).toEqual({ caret, text: after });
+    expect(gfmItems(after)).toEqual(items);
+    const typing = listTypingEdit(after, caret, "More");
+    if (typing === undefined) throw new Error("The typing rule did not take the words");
+    const written = after.slice(0, typing.start) + typing.text + after.slice(typing.end);
+    expect(gfmItems(written)).toEqual(typed);
+  });
+}
+
+// After a task, the new item gets an empty box, which would make a sublist's marker after it on
+// its line words. So there the newline key at the end of the item's words puts the new marker
+// line, with its empty box, right after the item's line, and the blank lines stay after it. The
+// box gives the new item content, so it goes on past the blank lines and holds the sublist: GFM
+// reads a box alone as the item's words, `[ ]`, the empty task the editor holds (`items`). The
+// caret ends after the box, where `More` typed is the browser's own typing, and More is a task
+// that holds the sublist (`typed`), as the editor's More typed there is.
+for (const [before, after, caret, items, typed] of [
+  [
+    "- [x] Zed\n\n  2. Kid\n- [ ] Charlie",
+    "- [x] Zed\n- [ ] \n\n  2. Kid\n- [ ] Charlie",
+    16,
+    [
+      ["Zed", null, 1, true],
+      ["[ ]", null, 1, null],
+      ["Kid", "[ ]", 2, null],
+      ["Charlie", null, 1, false],
+    ],
+    [
+      ["Zed", null, 1, true],
+      ["More", null, 1, false],
+      ["Kid", "More", 2, null],
+      ["Charlie", null, 1, false],
+    ],
   ],
   [
     "- [ ] Alpha\n- [ ] \n- [ ] Zed\n\n  - \n- [ ] Charlie",
     "- [ ] Alpha\n- [ ] \n- [ ] Zed\n- [ ] \n\n  - \n- [ ] Charlie",
     35,
-    "* [ ] Alpha\n* \\[ ]\n* [ ] Zed\n* [ ] More\n\n  *\n* [ ] Charlie\n",
+    [
+      ["Alpha", null, 1, false],
+      ["[ ]", null, 1, null],
+      ["Zed", null, 1, false],
+      ["[ ]", null, 1, null],
+      ["", "[ ]", 2, null],
+      ["Charlie", null, 1, false],
+    ],
+    [
+      ["Alpha", null, 1, false],
+      ["[ ]", null, 1, null],
+      ["Zed", null, 1, false],
+      ["More", null, 1, false],
+      ["", "More", 2, null],
+      ["Charlie", null, 1, false],
+    ],
   ],
   [
-    "> - Alpha\n> - \n> - Zed\n>\n>   - \n> - Charlie",
-    "> - Alpha\n> - \n> - Zed\n> - \n>\n>   - \n> - Charlie",
-    27,
-    "> * Alpha\n> *\n> * Zed\n> * More\n>\n>   *\n> * Charlie\n",
+    "> - [ ] Zed\n>\n>   - \n> - [ ] Charlie",
+    "> - [ ] Zed\n> - [ ] \n>\n>   - \n> - [ ] Charlie",
+    20,
+    [
+      ["Zed", null, 1, false],
+      ["[ ]", null, 1, null],
+      ["", "[ ]", 2, null],
+      ["Charlie", null, 1, false],
+    ],
+    [
+      ["Zed", null, 1, false],
+      ["More", null, 1, false],
+      ["", "More", 2, null],
+      ["Charlie", null, 1, false],
+    ],
   ],
   [
-    "- Alpha\n- Zed\n\n  2. Kid\n- Charlie",
-    "- Alpha\n- Zed\n- \n\n  2. Kid\n- Charlie",
-    16,
-    "* Alpha\n* Zed\n* More\n\n  2. Kid\n* Charlie\n",
+    "9. [x] Zed\n\n   - \n10. [ ] Charlie",
+    "9. [x] Zed\n10. [ ] \n\n    - \n10. [ ] Charlie",
+    19,
+    [
+      ["Zed", null, 1, true],
+      ["[ ]", null, 1, null],
+      ["", "[ ]", 2, null],
+      ["Charlie", null, 1, false],
+    ],
+    [
+      ["Zed", null, 1, true],
+      ["More", null, 1, false],
+      ["", "More", 2, null],
+      ["Charlie", null, 1, false],
+    ],
+  ],
+  [
+    "- Alpha\n  - [x] Zed\n\n    1) \n- Charlie",
+    "- Alpha\n  - [x] Zed\n  - [ ] \n\n    1) \n- Charlie",
+    28,
+    [
+      ["Alpha", null, 1, null],
+      ["Zed", "Alpha", 2, true],
+      ["[ ]", "Alpha", 2, null],
+      ["", "[ ]", 3, null],
+      ["Charlie", null, 1, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["Zed", "Alpha", 2, true],
+      ["More", "Alpha", 2, false],
+      ["", "More", 3, null],
+      ["Charlie", null, 1, null],
+    ],
   ],
 ] as const) {
-  test(`the newline key keeps the blank lines before a sublist whose first item cannot interrupt a paragraph: ${JSON.stringify(before)}`, () => {
+  test(`the newline key after a task keeps the new item's box before the blank lines and a sublist that cannot interrupt a paragraph: ${JSON.stringify(before)}`, () => {
     expect(pressNewline(before, before.indexOf("Zed") + 3)).toEqual({ caret, text: after });
-    const typed = `${after.slice(0, caret)}More${after.slice(caret)}`;
-    expect(gfmItems(typed)).toEqual(gfmItems(editor));
-    expect(gfmItems(typed).some(([, parent]) => parent === "More")).toBe(true);
+    expect(gfmItems(after)).toEqual(items);
+    expect(listTypingEdit(after, caret, "More")).toBeUndefined();
+    expect(gfmItems(typeMore(after, caret))).toEqual(typed);
   });
 }
 
@@ -2995,12 +3458,20 @@ test("the newline key's one insertText leaves the caret after the new item's mar
 });
 
 // Each other edit of the key is one native command too, insertText, or delete where the edit only
-// takes text away, so one undo takes it back. The caret then goes where the edit puts it, which
-// the command does not leave it at: at the start of the words a split moves, at the end of a
-// moved marker line, and on the line an empty item leaves.
+// takes text away, so one undo takes it back, the blank line it puts before a line of markers it
+// leaves after a paragraph included. The caret then goes where the edit puts it, which the
+// command does not leave it at: at the start of the words a split moves, at the end of a moved
+// marker line, and on the line an empty item leaves.
 for (const [value, at, command, after, caret] of [
   ["- Alpha\n- Bravo", 12, ["insertText", "\n- "], "- Alpha\n- Br\n- avo", 15],
   ["- Bravo", 0, ["insertText", "\n- "], "- \n- Bravo", 5],
+  [
+    "- Alpha\n  - - Bravo",
+    14,
+    ["insertText", "\n  - - \n    - "],
+    "- Alpha\n\n  - - \n    - Bravo",
+    22,
+  ],
   ["- Parent\n  - ", 13, ["insertText", "- "], "- Parent\n- ", 11],
   ["- Alpha\n- \n- Bravo", 10, ["insertText", "\n\n\n"], "- Alpha\n\n\n\n- Bravo", 9],
   ["- ", 2, ["delete", undefined], "", 0],
