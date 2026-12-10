@@ -13,12 +13,17 @@ import { precedes } from "../../__tests__/document-order";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { textBoxes } from "../../__tests__/list-picks";
-import { expectSameElements } from "../../__tests__/same-elements";
 import { architectureTree, issueCollaborators, plannerAgent } from "../../__tests__/search-fixture";
-import { answerThreadReads } from "../../__tests__/send-answers";
+import {
+  answerAskAnswers,
+  answerAskHandOns,
+  answerIssueComments,
+  answerThreadReads,
+} from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { askThreadQuery, myRepliesOwnerQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
+import { refreshQueries } from "../../api/query-refresh";
 import type {
   AnswerAskInput,
   ArtifactVersionContent,
@@ -70,16 +75,12 @@ test("the answerer can change an answer and sees both answers immediately", asyn
     threadReads += 1;
     return refreshed.promise;
   };
+  answerAskAnswers().mockImplementation(async (_id, input) => {
+    sent.push(input);
+    return after;
+  });
   const { view } = renderCard(
-    <AskCard
-      answerAsk={async (_id, input) => {
-        sent.push(input);
-        return after;
-      }}
-      ask={before}
-      getAskThread={getAskThread}
-      initialThread={thread(before)}
-    />
+    <AskCard ask={before} getAskThread={getAskThread} initialThread={thread(before)} />
   );
 
   try {
@@ -139,13 +140,9 @@ test("a read of the thread asked before a changed answer landed does not put bac
     reads.push(read);
     return read.promise;
   };
+  answerAskAnswers().mockResolvedValue(after);
   const { queryClient, view } = renderCard(
-    <AskCard
-      answerAsk={async () => after}
-      ask={before}
-      getAskThread={getAskThread}
-      initialThread={thread(before)}
-    />,
+    <AskCard ask={before} getAskThread={getAskThread} initialThread={thread(before)} />,
     new DispatchQueryClient({
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     })
@@ -282,6 +279,93 @@ test("a read of the thread asked before the card's seed does not put back the as
   }
 });
 
+/** A card seeded with `ask`'s thread, and how many reads of that thread it has sent. */
+function renderCountingReads(ask: Ask) {
+  let reads = 0;
+  const drawn = renderCard(
+    <AskCard
+      ask={ask}
+      getAskThread={async () => {
+        reads += 1;
+        return thread(ask);
+      }}
+      initialThread={thread(ask)}
+    />
+  );
+  return { ...drawn, reads: () => reads };
+}
+
+// A card reads its thread only while it stands on screen or near it, so the refresh of every query
+// after a replay that missed events asks nothing for the cards a long Conversation holds out of
+// sight. Such a card keeps the thread it holds, which the refresh marks stale, and reads it once
+// it comes near. An open card is watched by its own element, a settled one by its record and its
+// thread.
+for (const state of ["open", "answered"] as const) {
+  test(`an ${state} card off screen reads its thread on a refresh only once it is on screen`, async () => {
+    const screen = installIntersectionObserver();
+    const drawn = renderCountingReads(
+      state === "open" ? answeredAsk({ answer: null, state }) : answeredAsk()
+    );
+    try {
+      const card = drawn.view.getByTestId("ask-ask-1");
+      act(() => screen.hide(card));
+      await act(async () => refreshQueries(drawn.queryClient));
+      expect(drawn.reads()).toBe(0);
+
+      act(() => screen.show(card));
+      await waitFor(() => expect(drawn.reads()).toBe(1));
+    } finally {
+      drawn.view.unmount();
+      screen.restore();
+    }
+  });
+}
+
+// A settled card draws no element of its own, and its thread can run long under its record, so the
+// reader can see its replies while the record stands far above the screen: the card reads its
+// thread on a refresh while either part stands near, and reads nothing while both stand farther
+// off, until either comes near again.
+for (const comesBack of ["record", "thread"] as const) {
+  test(`a settled card reads its thread on a refresh while its thread is on screen and its record is not, and once both are off, only when its ${comesBack} comes back`, async () => {
+    const screen = installIntersectionObserver();
+    const drawn = renderCountingReads(answeredAsk());
+    try {
+      const record = drawn.view.getByTestId("ask-ask-1");
+      const replies = drawn.view.getByTestId("thread-ask-1");
+      act(() => screen.hide(record));
+      act(() => screen.show(replies));
+      await act(async () => refreshQueries(drawn.queryClient));
+      await waitFor(() => expect(drawn.reads()).toBe(1));
+
+      act(() => screen.hide(replies));
+      await act(async () => refreshQueries(drawn.queryClient));
+      expect(drawn.reads()).toBe(1);
+
+      act(() => screen.show(comesBack === "record" ? record : replies));
+      await waitFor(() => expect(drawn.reads()).toBe(2));
+    } finally {
+      drawn.view.unmount();
+      screen.restore();
+    }
+  });
+}
+
+test("with no IntersectionObserver, a card counts as on screen and reads its thread on a refresh", async () => {
+  const original = globalThis.IntersectionObserver;
+  globalThis.IntersectionObserver = undefined as unknown as typeof IntersectionObserver;
+  try {
+    const drawn = renderCountingReads(answeredAsk());
+    try {
+      await act(async () => refreshQueries(drawn.queryClient));
+      await waitFor(() => expect(drawn.reads()).toBe(1));
+    } finally {
+      drawn.view.unmount();
+    }
+  } finally {
+    globalThis.IntersectionObserver = original;
+  }
+});
+
 test("Change answer is offered only to the person who gave a non-approval answer", async () => {
   const bob = renderCard(
     <AskCard
@@ -315,15 +399,10 @@ test("a stale change says the answer changed", async () => {
   // The refusal sends the card back to the server for the answer of record, which is the one it
   // was already showing.
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(before));
-  const { view } = renderCard(
-    <AskCard
-      answerAsk={async () => {
-        throw new ApiError(409, { code: "ASK_ANSWER_CHANGED", error: "answer changed" });
-      }}
-      ask={before}
-      initialThread={thread(before)}
-    />
+  answerAskAnswers().mockRejectedValue(
+    new ApiError(409, { code: "ASK_ANSWER_CHANGED", error: "answer changed" })
   );
+  const { view } = renderCard(<AskCard ask={before} initialThread={thread(before)} />);
 
   try {
     await user.click(await view.findByRole("button", { name: "Change answer" }));
@@ -349,15 +428,8 @@ for (const [code, message] of [
     const before = answeredAsk();
     // The refusal sends the card back to the server for the answer of record.
     const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(before));
-    const { view } = renderCard(
-      <AskCard
-        answerAsk={async () => {
-          throw new ApiError(409, { code, error: "refused" });
-        }}
-        ask={before}
-        initialThread={thread(before)}
-      />
-    );
+    answerAskAnswers().mockRejectedValue(new ApiError(409, { code, error: "refused" }));
+    const { view } = renderCard(<AskCard ask={before} initialThread={thread(before)} />);
     try {
       await user.click(await view.findByRole("button", { name: "Change answer" }));
       // "Hold" is a Markdown label (`MarkdownBody`), unnamed until the lazy Markdown engine loads.
@@ -516,12 +588,14 @@ async function renderUnreadAsk(props: {
 }
 
 for (const shape of ["inline", "collapsed"] as const) {
-  test(`with markRead, the ${shape} thread is marked read once its newest reply is on screen`, async () => {
+  test(`with markRead, the ${shape} thread is marked read once its newest reply is on screen, and not while only an older reply is`, async () => {
     const card = await renderUnreadAsk({ markRead: true, thread: shape });
     try {
+      const older = (await card.view.findByText("Reply reply-1")).closest("li");
       const newest = (await card.view.findByText("Reply reply-2")).closest("li");
-      if (newest === null) throw new Error("expected the newest reply's item");
-      expectSameElements(card.screen.observed(), [newest]);
+      if (older === null || newest === null) throw new Error("expected the replies' items");
+      await dwellOn(card.screen, older);
+      expect(card.mark).not.toHaveBeenCalled();
       await dwellOn(card.screen, newest);
       expect(card.mark.mock.calls).toEqual([
         ["ask-1", { read_through: "2026-10-08T04:00:00.5Z" }, keyedAttempt],
@@ -531,11 +605,12 @@ for (const shape of ["inline", "collapsed"] as const) {
     }
   });
 
-  test(`without markRead, the ${shape} thread watches nothing`, async () => {
+  test(`without markRead, the ${shape} thread is not marked read once its newest reply has been on screen`, async () => {
     const card = await renderUnreadAsk({ markRead: false, thread: shape });
     try {
-      await card.view.findByText("Reply reply-2");
-      expect(card.screen.observed().length).toBe(0);
+      const newest = (await card.view.findByText("Reply reply-2")).closest("li");
+      if (newest === null) throw new Error("expected the newest reply's item");
+      await dwellOn(card.screen, newest);
       expect(card.mark).not.toHaveBeenCalled();
     } finally {
       card.cleanup();
@@ -544,8 +619,9 @@ for (const shape of ["inline", "collapsed"] as const) {
 }
 
 // An answer is a write like a reply: when someone answers after every reply, the answered record is
-// the newest write the card shows, so the mark watches the record and reads through the answer.
-test("an answer given after every reply is what the mark watches and reads through", async () => {
+// the newest write the card shows, so the thread is marked read through the answer once the record
+// is on screen, and not while only the replies before it are.
+test("an answer given after every reply marks the thread read through the answer once its record is on screen, and not while only the newest reply is", async () => {
   const answer: AskAnswer = {
     at: "2026-10-08T05:00:00.123456789Z",
     selected: ["Hold"],
@@ -555,8 +631,10 @@ test("an answer given after every reply is what the mark watches and reads throu
   const card = await renderUnreadAsk({ answer, markRead: true, thread: "collapsed" });
   try {
     const record = await card.view.findByTestId("ask-ask-1");
-    await card.view.findByText("Reply reply-2");
-    expectSameElements(card.screen.observed(), [record]);
+    const reply = (await card.view.findByText("Reply reply-2")).closest("li");
+    if (reply === null) throw new Error("expected the newest reply's item");
+    await dwellOn(card.screen, reply);
+    expect(card.mark).not.toHaveBeenCalled();
     await dwellOn(card.screen, record);
     expect(card.mark.mock.calls).toEqual([["ask-1", { read_through: answer.at }, keyedAttempt]]);
   } finally {
@@ -836,12 +914,13 @@ function resolvedAsk(kind: string, overrides: Partial<Ask> = {}): Ask {
   });
 }
 
-/** A `createReply` that records what it was asked to post, and answers the comment posted. */
-function recordingReply(sent: [string, CreateCommentInput][]) {
-  return async (issueKey: string, input: CreateCommentInput): Promise<Comment> => {
+/** Answers each reply the page posts on an issue (`answerIssueComments`), recording what it was
+ *  asked to post, with the comment posted. */
+function recordReplies(sent: [string, CreateCommentInput][]): void {
+  answerIssueComments().mockImplementation(async (issueKey, input): Promise<Comment> => {
     sent.push([issueKey, input]);
     return { ...askReply(`reply-${sent.length}`, "2026-10-08T04:00:00Z"), body: input.body ?? "" };
-  };
+  });
 }
 
 // The collapsed thread the Conversation and a decision block draw (`AskThreadDisclosure`) keeps
@@ -852,10 +931,10 @@ test("a collapsed thread under a resolved ask offers Write a reply, and its repl
   for (const kind of ["resolved", "retracted", "declined", "withdrawn"]) {
     const resolved = resolvedAsk(kind);
     const sent: [string, CreateCommentInput][] = [];
+    recordReplies(sent);
     const { view } = renderCard(
       <AskCard
         ask={resolved}
-        createReply={recordingReply(sent)}
         getAskThread={async () => thread(resolved)}
         initialThread={thread(resolved)}
         thread="collapsed"
@@ -885,9 +964,8 @@ test("a reply draft outlives its ask resolving and its card remounting, and goes
   const retracted = resolvedAsk("retracted", { answer: firstAnswer });
   const typed = "One more thing before this closes.";
   const sent: [string, CreateCommentInput][] = [];
-  const first = renderCard(
-    <AskCard ask={answered} createReply={recordingReply(sent)} initialThread={thread(answered)} />
-  );
+  recordReplies(sent);
+  const first = renderCard(<AskCard ask={answered} initialThread={thread(answered)} />);
   try {
     const card = within(first.view.container);
     await user.click(await card.findByRole("textbox", { name: "Reply" }));
@@ -909,7 +987,6 @@ test("a reply draft outlives its ask resolving and its card remounting, and goes
   const again = renderCard(
     <AskCard
       ask={retracted}
-      createReply={recordingReply(sent)}
       getAskThread={async () => thread(retracted)}
       initialThread={thread(retracted)}
     />
@@ -1246,7 +1323,7 @@ test("a hand-on reads the ask's thread again, so a card reading that thread foll
     threadReads += 1;
     return thread(handed ? handedOn : open, []);
   });
-  const handAskTo = spyOn(api, "handAskTo").mockImplementation(async () => {
+  const handAskTo = answerAskHandOns().mockImplementation(async () => {
     handed = true;
     return handedOn;
   });
@@ -1304,7 +1381,7 @@ test("the hand-on list holds a text box that narrows its people, and a pick hand
     { login: "bob" },
     { login: "carol" },
   ]);
-  const handAskTo = spyOn(api, "handAskTo").mockResolvedValue({
+  const handAskTo = answerAskHandOns().mockResolvedValue({
     ...open,
     asked_of: "carol",
     waiting_on_person: "carol",
@@ -1340,7 +1417,9 @@ test("the hand-on list holds a text box that narrows its people, and a pick hand
       `"car" leaves alice in the hand-on list`
     ).toHaveLength(0);
     await user.click(within(picker).getByRole("button", { name: /^carol/ }));
-    await waitFor(() => expect(handAskTo).toHaveBeenCalledWith("ask-1", "carol", keyedAttempt));
+    await waitFor(() =>
+      expect(handAskTo).toHaveBeenCalledWith("ask-1", { asked_of: "carol" }, keyedAttempt)
+    );
     expect(page.queryByRole("dialog", { name: "Hand this question to" })).not.toBeInTheDocument();
     expect(more).toHaveFocus();
   } finally {
@@ -1604,16 +1683,11 @@ test("the answer box lists the session a pick names, and Answer sends the refere
   );
   const open = answeredAsk({ answer: null, options: [], state: "open" });
   const sent: AnswerAskInput[] = [];
-  const { view } = renderCard(
-    <AskCard
-      answerAsk={async (_id, input) => {
-        sent.push(input);
-        return open;
-      }}
-      ask={open}
-      initialThread={thread(open, [])}
-    />
-  );
+  answerAskAnswers().mockImplementation(async (_id, input) => {
+    sent.push(input);
+    return open;
+  });
+  const { view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />);
 
   try {
     const field = (await view.findByLabelText("Your answer")) as HTMLTextAreaElement;
@@ -1638,10 +1712,10 @@ test("an answer to an ask block outside an Inbox hands the focus to the form's n
   const user = userEvent.setup();
   const out = Promise.withResolvers<Ask>();
   const open = answeredAsk({ answer: null, state: "open" });
+  answerAskAnswers().mockReturnValue(out.promise);
   const { view } = renderCard(
     <div data-testid="document-ask-block" tabIndex={-1}>
       <AskCard
-        answerAsk={() => out.promise}
         ask={open}
         frame="block"
         getAskThread={async () => thread(open)}

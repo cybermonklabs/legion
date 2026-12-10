@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"time"
-	"weak"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
@@ -76,19 +75,16 @@ type liveWrite struct {
 	// gates each append of the write (heldThrough), and seq, the room's updates the fork holds,
 	// which the write stores ahead of its own (Ledger.flushThrough). The fork never takes in what the
 	// room commits after that read (forkLive). A cold fork has the zero point: no room behind it,
-	// no update to store, and no cursor to gate its appends (coldFork, appendingCursor).
-	// forkedFrom is the room document that read found, held weakly: a write open across a room's
-	// eviction must not be what keeps its document resident past it. forkSeq
+	// no update to store, and no cursor to gate its appends (coldFork, appendingCursor). forkSeq
 	// is the room's credit sequence just before the read: each in-flight credit observed by then
 	// is for a change the fork holds. forkHold is which durable updates that room instance held
 	// (roomHold). A version of the write takes out the credits through forkSeq (captureAuthors),
 	// an upload's both (uploadCapture). cold says fork was built from the stored document
 	// (coldFork).
-	point      roomPoint
-	forkedFrom weak.Pointer[crdt.Doc]
-	forkSeq    uint64
-	forkHold   *roomHold
-	cold       bool
+	point    roomPoint
+	forkSeq  uint64
+	forkHold *roomHold
+	cold     bool
 	// rebuilt says the transaction replaced the document's stored history (rebuildUpload,
 	// reseatRebuilt), whose fresh history is updates from rebuiltAt on: the store this
 	// transaction reads still holds the replaced history until it commits, so a fork built again
@@ -96,19 +92,12 @@ type liveWrite struct {
 	rebuilt   bool
 	rebuiltAt int
 	updates   [][]byte
-	// renderings are, one for each of updates and index for index, what the room's update
-	// observer may take in place of rendering the room after that update (publishedRendering):
-	// the operation's own rendering of the fork it left, for an operation whose fork was read warm,
-	// and the zero value, which vouches for nothing, for one read cold. They go with updates
-	// (finishLiveWrite).
+	// renderings are, one for each of updates and index for index, what the room's commit note
+	// may take in place of rendering the room after that update (publishedRendering): the
+	// operation's own rendering of the fork it left, for an operation whose fork was read warm,
+	// and the zero value, which vouches for nothing, for one read cold and for a margin write.
+	// They go with updates (finishLiveWrite).
 	renderings []publishedRendering
-	// marginRooms names, for each of updates, the room document a margin write's fork was
-	// warm-built from (applyMargin), held weakly as forkedFrom is: its publish tags the update
-	// margin-only when it reaches that same room instance (liveWriteOrigin.marginOnly). It is the
-	// zero pointer for every other update, and for a margin write made on a cold fork, which no
-	// room was behind. recordLiveOperation appends it beside the update, so the two never fall
-	// out of step.
-	marginRooms []weak.Pointer[crdt.Doc]
 	// versions are the doc_updates versions updates were appended at, one each. flushed is the
 	// room updates the write's transaction stored ahead of its own appends (Ledger.flushThrough),
 	// nil while it has stored none: the room holds them already, so they are never published, but
@@ -131,15 +120,15 @@ type liveWrite struct {
 	markdown string
 	offsets  []pmdoc.BlockOffset
 	// forkMarkdown is the fork's rendering as the transaction's read of the document left it,
-	// known without rendering it: the room replica's rendering of the very state that read copied
+	// known without rendering it: the room's rendering of the very state that read copied
 	// (warmFork says when that is exact), nil when nothing vouches for it - a cold fork's, and a
 	// fork rebuilt with the transaction's own writes (rebuildFork). releaseFork clears it with the
 	// rest of the rendering, and applyLive takes it, once, before its operation moves the fork. It
-	// shares the replica's string, so it holds no copy of the document of its own.
+	// shares the room's string, so it holds no copy of the document of its own.
 	forkMarkdown *string
-	// forkRead is the room replica's epoch and foreign count at the position the transaction's
-	// read of the document holds (warmFork), zero for a fork no replica stood behind: a cold fork,
-	// which no room's state went into. It stays as that read left it, since the fork is never read
+	// forkRead is what the transaction's read of the document found of the room at the position
+	// it copied (warmFork, forkReadMark), zero for a fork no room stood behind: a cold fork, which
+	// no room's state went into. It stays as that read left it, since the fork is never read
 	// again (forkLive).
 	forkRead forkReadMark
 	// anchorsTree is the tree the transaction's anchors were last refreshed against, so the
@@ -149,7 +138,9 @@ type liveWrite struct {
 	// operation started from (applyLiveOperation), nil until one ran: the tree a version of the
 	// write compares with the block index for the room's removals no settlement holds
 	// (roomReadTree, holdRoomRemovals), since what the transaction's own operations took out is
-	// theirs to hold or refuse (answerDroppedAnsweredAsks).
+	// theirs to hold or refuse (answerDroppedAnsweredAsks). It outlives a fork an operation
+	// abandons (releaseFork), since the transaction's later versions still compare against it, and
+	// goes when the write ends (finishLiveWrite).
 	readTree *pmdoc.Node
 	// credits are the authors of the transaction's content changes no version the transaction
 	// wrote lists (Ledger.recordVersion takes out each author a version lists), and creditedBy the
@@ -203,15 +194,19 @@ type liveWrite struct {
 	finished    bool
 }
 
-// forkReadMark is what a warm fork read found of the room replica (renderedReplica) just before it
-// copied the room's state: the replica's epoch and foreign count, read without its lock
-// (renderedReplica.mark). warm says a replica stood behind the read at all; a mark that is not
-// warm vouches for nothing. A replica that later holds every logged commit at the same epoch and
-// foreign count (renderedReplica.standsAt) consumed nothing since but published live writes'
-// commits (renderedReplica.foreign says why).
+// forkReadMark is what a warm fork read found of the room it copied (forkPoint): the room instance
+// (its roomCursor), the commit position the copy holds, and whether the room held no pending
+// delete range there, read on the copy itself, which carries the room's pending queue. The zero
+// mark, a cold fork's, vouches for nothing. The room's commit note takes a write's rendering only
+// against a mark of its own instance (roomRendering.publishedOn).
 type forkReadMark struct {
-	epoch, foreign uint64
-	warm           bool
+	roomPoint
+	noPendingDeletes bool
+}
+
+// warm says the mark is a warm fork read's: a room instance stood behind the read.
+func (m forkReadMark) warm() bool {
+	return m.cursor != nil
 }
 
 // liveWriteOrigin tags the room transaction that applies a committed live write, so the room's
@@ -221,51 +216,30 @@ type forkReadMark struct {
 // persistence-suppression slot, which that observer finishes (onLoadDocument). It must remain
 // non-zero sized because ygo compares origins by interface equality.
 //
-// It also carries what lets the observer classify the update without rendering the room
-// (renderedReplica.changedBy): rendering, the operation's own rendering of the state the update
-// leaves, which the observer takes out once it has consumed the update (renderedReplica.consumed),
-// so no markdown outlives that.
+// It also carries what lets the room's commit note classify the commit without rendering the
+// room (roomRendering.publishedOn): rendering, the operation's own rendering of the state the
+// update leaves, which the note takes out of the origin whether or not it takes it, so no
+// markdown outlives the commit.
 type liveWriteOrigin struct {
 	slot      *suppressSlot
 	rendering publishedRendering
-	// marginOnly says the update is a margin write (applyMargin) whose fork was warm-built from
-	// the very room document it is applied to, so it cannot change the document's XML fragment
-	// and the room's update observer keeps the rendering it has rather than rendering the
-	// replica again (renderedReplica.observe). The fork was room instance R's whole state plus
-	// the transaction's earlier updates, which publishLiveWrite publishes into R before this one,
-	// in order, stopping at the first that fails. ygo encodes a transaction's update with that
-	// transaction's own deletes alone (reearth/ygo#350), so the margin update deletes only the
-	// marks map value it replaced, and every struct it adds is an item of the marks map whose
-	// neighbours R holds. The replica is R as of the commit before this one (the update log's
-	// order), so neither the fragment nor its rendering can move. That proof needs the fork to
-	// have been R: a margin write made on a cold fork, forked from a store that holds what R
-	// lacks, or published into a room replaced or reloaded since its fork, is never tagged, and
-	// its publish is rendered as any other update is. It is set inside the publish's Apply,
-	// against the document the update reaches (publishLiveUpdate).
-	marginOnly bool
 	// shadow is the write's shadow on the publish of its last update, nil on the others
 	// (reachShadow).
 	shadow *roomShadow
 }
 
-// publishedRendering is one operation's rendering of the fork it left, kept for the room's update
-// observer (renderedReplica.changedBy): rendered, the markdown, block offsets and layout of the
-// same render (replicaRendering), nil for a cold operation and for a margin write (applyMargin).
-// askBlocks lists the ask block ids in the operation's tree and is computed only when the operation
-// changed the rendered markdown, since only then does the observer record them. askBlocks is
-// never nil for an operation that changed the content (askBlockIDs), so a nil askBlocks is what
-// tells changedBy the operation saw no content change: the observer measures the update itself
-// (renderedReplica.updateChangesMarkdown) unless the replica's markdown already equals the
-// rendered one. In that case it takes the rendering without crediting a content change.
-// The embedded forkReadMark is the room replica's epoch and foreign count as the operation's own
-// fork read found them; the rendering is the replica's after the update only while the replica
-// still stands at both (renderedReplica says why). Its warm says the operation forked warm: the
-// zero value, a cold operation's, vouches for nothing, since a cold fork was read from the store
-// and no replica's state went into it.
+// publishedRendering is one operation's rendering of the fork it left, kept for the room's commit
+// note (roomRendering.publishedOn): rendered, the markdown, block offsets and layout of the same
+// render (layoutRendering), nil for a cold operation and for a margin write (applyMargin); the
+// embedded forkReadMark, what the operation's own fork read found of the room; and forkVector, the
+// fork's state vector once the operation ran on it. The note takes the rendering only where the
+// room's state after the commit is the fork's, which the mark and the vector prove. The zero value,
+// a cold operation's, vouches for nothing, since a cold fork was read from the store and no room's
+// state went into it.
 type publishedRendering struct {
 	forkReadMark
-	rendered  *replicaRendering
-	askBlocks map[string]struct{}
+	rendered   *layoutRendering
+	forkVector crdt.StateVector
 }
 
 // joinedLiveWrite is the calling transaction's open write to artifactID, if it has one.
@@ -466,9 +440,9 @@ var errForkReleased = fmt.Errorf("%w: the transaction can no longer write this d
 // cloning the room it found elsewhere.
 //
 // The read point's own mark stays as the fork read left it (warmFork): the room has committed
-// nothing since that read, so a replica standing at the mark has consumed only this write's
-// published updates, which the rebuilt fork holds too. The replica's rendering does not survive,
-// since the fork holds those updates and the replica does not yet.
+// nothing since that read, so the rebuilt fork is the room at that position with this write's
+// updates, as the fork it replaces was. The room's rendering does not survive, since the fork
+// holds those updates and the room does not yet.
 func (s *Service) rebuildFork(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
 	var fork *crdt.Doc
 	updates := write.updates
@@ -606,24 +580,19 @@ func (s *Service) roomBehindHead(ctx context.Context, room string, live *crdt.Do
 
 // warmFork is readFork's fork of live, the room resident for write's document: the room as of an
 // exact commit position (forkPoint), every update through which the write stores ahead of its
-// own. The fork is the room's replica cloned under the replica's lock, where the replica holds
-// state, and otherwise the copy that read took from the room itself, decoded holding no lock;
-// either way it is the document that copy's decode builds (forkOptions).
+// own. The fork is cloned from live inside one live-document read (ApplyView.Clone), built with
+// the same options a decode builds (forkOptions).
 //
-// It records on write what that read found of the room replica (replicaRead): the replica's epoch
-// and foreign count at the position it copied (forkRead), and the replica's rendering of that very
-// state as the fork's (forkMarkdown), nil when the replica rendered none - it is outside the
-// schema, or the copy taken from the room itself could not start it. Both are read under the
-// replica's lock, with the copy and after the drain that brought the replica to the position, so
-// the rendering is the fork's: the fork is that copy, the read is the transaction's first
-// (forkLive), and no write of the transaction has moved it. A replica that still stands at the
-// epoch and the foreign count has consumed, since the read, only published live writes'
-// commits (renderedReplica.standsAt), which under the writer slot are this write's own published
-// updates, so the room's update observer may take this write's operations' renderings in place of
-// rendering the room after them (publishedRendering, renderedReplica.changedBy). A foreign commit
-// the replica consumes moves the count, the safe way; recover draws a fresh epoch, and epochs are
-// unique in the process, so a replica of another room instance never matches. No pointer to the
-// replica outlives the read.
+// It records on write what that read found of the room (pointRead): the room instance, the
+// position it copied and whether the room held a pending delete range there (forkRead), and the
+// room's rendering of that very state as the fork's (forkMarkdown), nil where nothing vouches for
+// one - the room holds no rendering. Both are read inside the same live-document read as the
+// clone, so the rendering is the fork's:
+// the fork is that copy, the read is the transaction's first (forkLive), and no write of the
+// transaction has moved it. The room's commit note may take this write's operations' renderings
+// in place of rendering the room after them where the room's state is the fork's
+// (publishedRendering, roomRendering.publishedOn), which the mark leads its proof with. No
+// pointer to the room's rendering state outlives the read.
 func (s *Service) warmFork(write *liveWrite, live *crdt.Doc) (*crdt.Doc, error) {
 	seq := write.state.creditSeq.Load()
 	fork, point, read, err := s.forkPoint(write.artifactID, live, write.clientID, nil)
@@ -647,7 +616,7 @@ func (s *Service) warmFork(write *liveWrite, live *crdt.Doc) (*crdt.Doc, error) 
 		hold, point.cursor = &instance.hold, &instance.cursor
 	}
 	write.fork, write.point, write.forkSeq, write.forkHold, write.cold = fork, point, seq, hold, false
-	write.forkedFrom, write.forkRead, write.forkMarkdown = weak.Make(live), read.mark, read.markdown
+	write.forkRead, write.forkMarkdown = read.mark, read.markdown
 	return fork, nil
 }
 
@@ -708,9 +677,9 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, head int64) (*
 	// agent's edit would answer 503 for a conflict Yjs resolves.
 	write.fork, write.point, write.forkSeq, write.cold = fork, roomPoint{}, 0, true
 	// A cold fork was read from the store, with no room behind it, so nothing vouches for its
-	// rendering and no replica's state went into it: a margin write on it names no room
-	// (applyMargin) and its operations' renderings are never published (publishedRendering).
-	write.forkedFrom, write.forkRead, write.forkMarkdown = weak.Pointer[crdt.Doc]{}, forkReadMark{}, nil
+	// rendering and no room's state went into it: its operations' renderings are never taken
+	// (publishedRendering).
+	write.forkRead, write.forkMarkdown = forkReadMark{}, nil
 	write.forkHold = &roomHold{loaded: int64(loaded.Version)}
 	return fork, nil
 }
@@ -719,7 +688,7 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, head int64) (*
 // its fork was read from (rebuildUpload, RebuildTx): seed, that history's one update, decoded under
 // a client of its own, since every client of the replaced history is retired. It sets every fork
 // field coldFork sets, as a cold fork of the seed would: no room behind it, so no read point, no
-// replica's mark or rendering, and no in-flight credit. The fork hold stays what the transaction's
+// mark or rendering, and no in-flight credit. The fork hold stays what the transaction's
 // read held, the replaced history through its head, which is what the write's version takes out
 // of the pending authors (uploadCapture, captureAuthors). The seed is the next of write's updates
 // once the operation records it, so rebuiltAt is that index, from which a fork built again starts
@@ -731,7 +700,7 @@ func (w *liveWrite) reseatRebuilt(seed []byte) (*crdt.Doc, error) {
 	}
 	w.clientID = fork.ClientID()
 	w.fork, w.point, w.forkSeq, w.cold = fork, roomPoint{}, 0, true
-	w.forkedFrom, w.forkRead, w.forkMarkdown = weak.Pointer[crdt.Doc]{}, forkReadMark{}, nil
+	w.forkRead, w.forkMarkdown = forkReadMark{}, nil
 	w.rebuilt, w.rebuiltAt = true, len(w.updates)
 	return fork, nil
 }
@@ -739,17 +708,16 @@ func (w *liveWrite) reseatRebuilt(seed []byte) (*crdt.Doc, error) {
 // forkOptions is what a write's fork of a document is built with: client, whose items the
 // fork's own writes are, and the options every copy of a room's document takes
 // (newDocumentCopy). The two ways a fork is built take this one list, so they cannot drift: the
-// decode of a read point's state (buildFork) and the clone of the room's replica a warm fork
+// decode of a stored state (buildFork) and the clone of the live room inside a View a warm fork
 // takes instead (Service.forkPoint), which must be the document that decode builds.
 func forkOptions(client crdt.ClientID) []crdt.DocOption {
 	return documentCopyOptions(maxUpdateItems, crdt.WithClientID(client))
 }
 
 // buildFork is a write's fork of state, an encoded document state, whose items client authors:
-// the stored history a cold write read (coldFork, rebuildFork) or the state of the room a warm
-// one encodes where no replica holds that state (warmFork, which clones the replica itself
-// where one does, Service.forkPoint). It decodes through decodeStoredState, so a refusal of a
-// stored history reads as a room's load of the same history would log it.
+// the stored history a cold write read (coldFork, rebuildFork) or the seed a rebuild wrote
+// (reseatRebuilt). It decodes through decodeStoredState, so a refusal of a stored history reads
+// as a room's load of the same history would log it.
 func buildFork(client crdt.ClientID, state []byte) (*crdt.Doc, error) {
 	fork := crdt.New(forkOptions(client)...)
 	if len(state) == 0 {
@@ -867,7 +835,7 @@ func (s *Service) docTree(ctx context.Context, artifactID string) (*pmdoc.Node, 
 			unstored, treeErr = s.unstoredShare(artifactID, doc)
 			return
 		}
-		tree, treeErr = s.liveTree(artifactID, doc)
+		tree, treeErr = s.liveTree(doc)
 	})
 	if treeErr != nil {
 		return nil, treeErr
@@ -993,7 +961,7 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 		if index == len(write.updates)-1 {
 			shadow = write.shadow
 		}
-		err := s.publishLiveUpdate(write.artifactID, update, write.versions[index], write.renderings[index], write.marginRooms[index], shadow)
+		err := s.publishLiveUpdate(write.artifactID, update, write.versions[index], write.renderings[index], shadow)
 		if err == nil {
 			continue
 		}
@@ -1022,21 +990,16 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 // worker under this Apply: ygo refuses a close while a caller is inside the room (roomServer).
 //
 // The origin carries rendering, the operation's own rendering of what the update leaves, which the
-// room's update observer takes when it can (renderedReplica.changedBy). An update the room already
-// held is no commit: ygo calls no update observer for it, so there is nothing for the observer to
-// classify. marginRoom is the room document a margin write's fork was warm-built from, or the zero
-// pointer (liveWrite.marginRooms): the update is tagged margin-only when the document it reaches is
-// that one (liveWriteOrigin.marginOnly). shadow, on the write's last update, is the shadow whose
-// window the update's drain closes.
-func (s *Service) publishLiveUpdate(room string, update []byte, version persistence.Version, rendering publishedRendering, marginRoom weak.Pointer[crdt.Doc], shadow *roomShadow) error {
+// room's commit note takes where the room's state is the fork's (roomRendering.publishedOn). An
+// update the room already held is no commit: ygo notes and logs nothing for it, so there is
+// nothing to classify. shadow, on the write's last update, is the shadow whose window the
+// update's drain closes.
+func (s *Service) publishLiveUpdate(room string, update []byte, version persistence.Version, rendering publishedRendering, shadow *roomShadow) error {
 	ctx := withOwnerVerified(context.Background())
 	slot := s.prepareSuppressedPersistence(room)
 	origin := &liveWriteOrigin{slot: slot, rendering: rendering, shadow: shadow}
 	recorded, err := s.applyCaptured(ctx, room, origin, func(doc *crdt.Doc) error {
 		instance := s.instanceOf(doc)
-		// Tagged against the document Apply hands here, not the one the room held when the
-		// publish began (liveWriteOrigin.marginOnly).
-		origin.marginOnly = marginRoom.Value() == doc
 		if instance != nil {
 			instance.hold.add(int64(version))
 			// The room takes the update this version is stored at, here, where it reaches the
@@ -1076,15 +1039,21 @@ func (s *Service) publishLiveUpdate(room string, update []byte, version persiste
 // finishLiveWrite releases write's room: its writer slot, and the settlement it suppressed, which
 // is armed again when opening the write took one over (takeOverSettlementLocked) or a settlement
 // was asked for while it was open. It drops what the write held for its transaction's operations,
-// its fork, their updates and the renderings beside them, keeping the verdict LostOps reads.
+// its fork, their updates and the renderings beside them, and the tree the transaction's read of
+// the document found (readTree), keeping the verdict LostOps reads. A finished write serves no
+// further operation (forkLive) and no version (roomReadTree reads no tree of a write with no
+// updates), while the ledger holding it outlives the request in the context a pooled connection
+// keeps (releaseFork says why): kept, that tree would hold a whole copy of the document the
+// write started from beside its room (TestTheDocumentAnUploadReplacedGoesWhenItsRequestEnds).
 func (s *Service) finishLiveWrite(write *liveWrite) {
 	if write.finished {
 		return
 	}
 	write.finished = true
 	write.releaseFork()
-	write.updates, write.renderings, write.marginRooms = nil, nil, nil
+	write.updates, write.renderings = nil, nil
 	write.shadow = nil
+	write.readTree = nil
 	state := write.state
 	state.mu.Lock()
 	state.liveWriter = nil

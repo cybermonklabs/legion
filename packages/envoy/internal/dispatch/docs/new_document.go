@@ -145,7 +145,7 @@ func QueueNewArtifact(ctx context.Context, ledger *Ledger, row NewArtifact) (mod
 	if graphstore.AddressFits(artifact.RefKey) {
 		// The document is the node this create makes (graphstore.Created).
 		node := graphstore.Created(graphstore.ArtifactNode(artifact.RefKey, artifact.Project, stringOf(row.Session), row.CreatedBy, artifact.CreatedAt))
-		held, found, err := graphstore.ReadNode(ctx, ledger.tx, graphstore.KindArtifact, artifact.RefKey)
+		held, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, ledger.tx, graphstore.KindArtifact, artifact.RefKey)
 		if err != nil {
 			return model.Artifact{}, graphstore.Uncaused{}, err
 		}

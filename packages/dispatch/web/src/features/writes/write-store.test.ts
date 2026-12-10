@@ -9,6 +9,7 @@ import {
   keyMinted,
   type MemoryFiles,
   memoryFiles,
+  pressedLongAgo,
   UnloadTarget,
 } from "../../__tests__/kept-sends-harness";
 import { answerSends, type SendAnswers } from "../../__tests__/send-answers";
@@ -452,8 +453,9 @@ test("Stop trying ends a late write, and Retry keeps its key until Dispatch has 
 
 // A write is kept from its press, so a reload takes it up again under its key - which Dispatch
 // answers with what the first did - and makes it once. One pressed longer ago than five minutes is
-// not made again on its own: it comes back refused, for Retry under its key or Discard. A PUT and a
-// DELETE are kept and resumed like any write (W29).
+// not made again on its own: it comes back refused, for Retry under its key or Discard - as one the
+// reader stopped where its request went out, since it may have landed. A PUT and a DELETE are kept
+// and resumed like any write (W29).
 test("a write survives a reload and resumes once, PUT included, and an old one comes back refused", async () => {
   await onFakeClock(async () => {
     const tab = keptTab();
@@ -503,22 +505,131 @@ test("a write survives a reload and resumes once, PUT included, and an old one c
       void statusWrite(old, hang).catch(() => {});
       await settle();
       const oldKey = row(old)?.key ?? "";
-      const entry = tab.kept(oldKey) as { pressedAt: number };
-      tab.storage.setItem(
-        `dispatch.write:${oldKey}`,
-        JSON.stringify({ ...entry, pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1 })
-      );
+      pressedLongAgo(tab, oldKey);
       const later = new Writes(signedIn(), tab.page(), memoryFiles());
       later.resume("alice");
       await settle();
       expect(send).toHaveBeenCalledTimes(2);
       const resumed = row(later);
       expect(resumed).toMatchObject({ label: "CORE-1 set to done", status: "refused" });
-      expect(resumed?.status === "refused" ? resumed.refusal : undefined).toBeInstanceOf(
-        SendInterruptedError
-      );
+      const refusal = resumed?.status === "refused" ? resumed.refusal : undefined;
+      expect(refusal).toBeInstanceOf(SendStoppedError);
+      expect(refusal).not.toBeInstanceOf(SendInterruptedError);
     } finally {
       send.mockRestore();
+      tab.close();
+    }
+  });
+});
+
+/** A reply to an ask, as the reply composer posts it: a `POST`, which goes under its key. */
+const reply: WriteRequest = {
+  body: { body: "Ship it on Friday" },
+  method: "POST",
+  path: "/api/v1/asks/ask-1/comments",
+};
+
+/** Presses `reply` in `writes`, labelled `label`, which does `made` once it lands: its request
+ *  goes out under its key and is never answered, as the page a reload ends leaves it. Answers its
+ *  key. */
+async function sentUnanswered(writes: Writes, label: string, made: string): Promise<string> {
+  void writes
+    .run({
+      detail: null,
+      kind: plainWrite,
+      label,
+      made,
+      method: "POST",
+      presentation: "indicator",
+      write: attemptOf(reply, () => Promise.withResolvers<never>().promise),
+    })
+    .catch(() => {});
+  await settle();
+  return row(writes)?.key ?? "";
+}
+
+/** Records the `Idempotency-Key` of each request the page sends, as Dispatch receives it, and
+ *  answers each with `answer`. */
+function recordedKeys(answer: () => Promise<Response>): {
+  readonly keys: (string | null)[];
+  readonly restore: () => void;
+} {
+  const keys: (string | null)[] = [];
+  const fetched = spyOn(globalThis, "fetch").mockImplementation((async (
+    _input: RequestInfo | URL,
+    init?: RequestInit
+  ) => {
+    keys.push(new Headers(init?.headers).get("Idempotency-Key"));
+    return answer();
+  }) as typeof fetch);
+  return { keys, restore: () => fetched.mockRestore() };
+}
+
+/** Dispatch's answer to a reply it made. */
+const posted = () =>
+  Promise.resolve(
+    new Response("{}", { headers: { "Content-Type": "application/json" }, status: 201 })
+  );
+
+// A write a reload interrupted after its request went out may have landed. Pressed longer ago than
+// a page makes one again on its own, it comes back as one the reader stopped - never as one that
+// was not sent - with its own word for what it may have been, and its Retry asks Dispatch again
+// under its own key, which Dispatch answers with what the first request did.
+test("unknown outcome: a write a reload interrupted after its request went out, pressed long ago, retries under its own key", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const sent = recordedKeys(posted);
+    try {
+      const before = new Writes(signedIn(), tab.page(), memoryFiles());
+      const key = await sentUnanswered(before, "Reply on “Ship it?”", "posted");
+      expect(tab.kept(key)).toMatchObject({ carried: "POST", made: "posted" });
+      pressedLongAgo(tab, key);
+
+      const after = new Writes(signedIn(), tab.page(), memoryFiles());
+      after.resume("alice");
+      await settle();
+      const resumed = row(after);
+      expect(resumed).toMatchObject({ key, made: "posted", status: "refused" });
+      const refusal = resumed?.status === "refused" ? resumed.refusal : undefined;
+      expect(refusal).toBeInstanceOf(SendStoppedError);
+      expect(refusal).not.toBeInstanceOf(SendInterruptedError);
+      expect(sent.keys).toEqual([]);
+
+      after.retry(resumed?.id ?? 0);
+      await settle();
+      expect(sent.keys).toEqual([key]);
+      expect(after.rows()).toEqual([]);
+    } finally {
+      sent.restore();
+      tab.close();
+    }
+  });
+});
+
+// The same write, pressed less than five minutes before the reload, is shown as no refusal at all:
+// the page makes it again on its own under its key, as the write it was, its own word for what it
+// may have been included, and Dispatch answers it with what the first request did.
+test("unknown outcome: a write a reload interrupted after its request went out, pressed lately, is sent again on its own under its key", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const answer = Promise.withResolvers<Response>();
+    const sent = recordedKeys(() => answer.promise);
+    try {
+      const before = new Writes(signedIn(), tab.page(), memoryFiles());
+      const key = await sentUnanswered(before, "Approval of spec.md", "recorded");
+
+      const after = new Writes(signedIn(), tab.page(), memoryFiles());
+      after.resume("alice");
+      await settle();
+      expect(sent.keys).toEqual([key]);
+      expect(row(after)).toMatchObject({ key, made: "recorded", status: "sending" });
+
+      answer.resolve(await posted());
+      await settle();
+      expect(after.rows()).toEqual([]);
+      expect(tab.kept(key)).toBeUndefined();
+    } finally {
+      sent.restore();
       tab.close();
     }
   });
@@ -2925,6 +3036,216 @@ test("a resumed status-change write answered with unwritten is sent once more un
     } finally {
       send.mockRestore();
       tab.close();
+    }
+  });
+});
+
+// A write with a subject keeps it across a reload, and no surface claims a refused write that
+// ended without Dispatch's verdict (stopped or interrupted): claim takes only a conflict, so the
+// shell's line shows a stopped write while the surface drawn for its subject shows it too.
+test("a write with a subject keeps it across a reload, and claim refuses a stopped write", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const before = new Writes(signedIn(), tab.page(), memoryFiles());
+    const answerRequest: WriteRequest = {
+      body: { expected_edited_at: null, selected: ["Ship"] },
+      method: "POST",
+      path: "/api/v1/asks/ask-1/answer",
+    };
+    try {
+      const hang = Promise.withResolvers<never>();
+      sends.answer(answerRequest, () => hang.promise);
+      void before
+        .run({
+          detail: null,
+          kind: plainWrite,
+          label: "Answer to “Ship?”",
+          made: "saved",
+          presentation: "indicator",
+          request: answerRequest,
+          subject: "answer:ask-1",
+        })
+        .catch(() => {});
+      await settle();
+      const key = before.rows()[0]?.key ?? "";
+      expect(before.rows()[0]?.subject).toBe("answer:ask-1");
+      expect(tab.kept(key)).toMatchObject({ subject: "answer:ask-1" });
+      pressedLongAgo(tab, key);
+
+      const after = new Writes(signedIn(), tab.page(), memoryFiles());
+      after.resume("alice");
+      const resumed = after.rows()[0];
+      expect(resumed).toMatchObject({
+        claimed: false,
+        status: "refused",
+        subject: "answer:ask-1",
+      });
+      expect(resumed?.status === "refused" && resumed.refusal).toBeInstanceOf(SendStoppedError);
+
+      const id = resumed?.id ?? 0;
+      expect(after.claim(id)).toBe(false);
+      expect(after.rows()[0]).toMatchObject({ claimed: false, status: "refused" });
+
+      // Nor is a refusal of Dispatch's that is no conflict.
+      const badRequest: WriteRequest = {
+        body: { status: "done" },
+        method: "PATCH",
+        path: "/api/v1/issues/CORE-2",
+      };
+      sends.answer(badRequest, () => Promise.reject(new ApiError(400, { error: "bad status" })));
+      await after
+        .run({
+          detail: null,
+          kind: plainWrite,
+          label: "CORE-2 set to done",
+          presentation: "indicator",
+          request: badRequest,
+        })
+        .catch(() => {});
+      const verdictRow = after.rows().find((each) => each.label === "CORE-2 set to done");
+      expect(after.claim(verdictRow?.id ?? 0)).toBe(false);
+    } finally {
+      tab.close();
+    }
+  });
+});
+
+/** A write a composer shows, kept as one Pending changes shows where its record says the build
+ *  before this one takes it up in no composer of its own (`keptInIndicator`), and whose kept
+ *  refusal `400 NO_HEADER` its kind reads, for such a record, as one that answered only a request
+ *  that build made of it (`refusalOfAnotherBuild`). */
+const olderBuildWrite = defineWriteKind<{ readonly olderBuildShowsIt: boolean }>({
+  kept: (value): value is { readonly olderBuildShowsIt: boolean } =>
+    typeof value === "object" &&
+    value !== null &&
+    "olderBuildShowsIt" in value &&
+    typeof value.olderBuildShowsIt === "boolean",
+  keptInIndicator: ({ olderBuildShowsIt }) => olderBuildShowsIt,
+  name: "test-older-build",
+  refusalOfAnotherBuild: ({ olderBuildShowsIt }, refusal) =>
+    olderBuildShowsIt && refusal.kind === "api" && refusal.code === "NO_HEADER",
+});
+
+// A composer's write whose record its kind keeps for the Pending changes of a build before this
+// one (`keptInIndicator`) is kept as a write Pending changes shows, while here it shows in its
+// composer, at its press and once a take-up has given it back to its composer by the same test of
+// its record. A write its kind does not keep so is kept where it shows, and a record kept as one
+// Pending changes shows that its kind does not keep so is taken up where it was kept.
+test("a composer's write its kind keeps for an older build's Pending changes is kept so, and a take-up gives it back to its composer", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const send = spyOn(api, "send").mockReturnValue(Promise.withResolvers<never>().promise);
+    try {
+      const before = new Writes(signedIn(), tab.page(), memoryFiles());
+      for (const olderBuildShowsIt of [true, false]) {
+        void before
+          .run({
+            detail: { olderBuildShowsIt },
+            kind: olderBuildWrite,
+            label: olderBuildShowsIt ? "kept for the older build" : "kept where it shows",
+            presentation: "composer",
+            request: put,
+          })
+          .catch(() => {});
+      }
+      await settle();
+      const pressed = before.rows();
+      const kept = pressed.map((write) => tab.kept(write.key));
+      keptEntry(tab, "kept-in-the-indicator", { status: "sending" }, put, {
+        detail: { olderBuildShowsIt: false },
+        kind: olderBuildWrite.name,
+      });
+      const after = new Writes(signedIn(), tab.page(), memoryFiles());
+      after.resume("alice");
+      await settle();
+      expect({
+        kept,
+        pressed: pressed.map((write) => write.presentation),
+        takenUp: Object.fromEntries(after.rows().map((write) => [write.label, write.presentation])),
+      }).toEqual({
+        kept: [
+          expect.objectContaining({ presentation: "indicator" }),
+          expect.objectContaining({ presentation: "composer" }),
+        ],
+        pressed: ["composer", "composer"],
+        takenUp: {
+          // `keptEntry` labels its write so.
+          "CORE-1 set to done": "indicator",
+          "kept for the older build": "composer",
+          "kept where it shows": "composer",
+        },
+      });
+    } finally {
+      send.mockRestore();
+      tab.close();
+    }
+  });
+});
+
+// A kept refusal its kind reads as one that answered only a request a build before this one made
+// of the write (`refusalOfAnotherBuild`) is no verdict on it: a take-up makes the write again on
+// its own while its last press is within `KEPT_SEND_RESUME_MS`, as it makes one still out, and
+// past that brings it back as any write a reload interrupted after its request went out - not
+// confirmed, for a Retry that makes it again - never as that refusal. The same refusal kept for a
+// record its kind does not read so stands as it was kept.
+test("a kept refusal its kind reads as one only of an older build's request is taken up as still out, and as interrupted past the window", async () => {
+  await onFakeClock(async () => {
+    const send = spyOn(api, "send").mockReturnValue(Promise.withResolvers<never>().promise);
+    const refused: KeptState = {
+      refusal: { code: "NO_HEADER", kind: "api", message: "a header is required", status: 400 },
+      status: "refused",
+    };
+    const tabs: KeptTab[] = [];
+    try {
+      const taken: Record<string, unknown> = {};
+      for (const [key, olderBuildShowsIt, longAgo] of [
+        ["within-the-window", true, false],
+        ["past-the-window", true, true],
+        ["not-read-so", false, false],
+      ] as const) {
+        const tab = keptTab();
+        tabs.push(tab);
+        keptEntry(tab, key, refused, put, {
+          detail: { olderBuildShowsIt },
+          kind: olderBuildWrite.name,
+        });
+        if (longAgo) pressedLongAgo(tab, key);
+        const atTakeUp = send.mock.calls.length;
+        const writes = new Writes(signedIn(), tab.page(), memoryFiles());
+        writes.resume("alice");
+        await settle();
+        const write = row(writes);
+        const refusal = write?.status === "refused" ? write.refusal : undefined;
+        const sent = send.mock.calls.slice(atTakeUp).map(([made]) => made);
+        if (refusal !== undefined && write !== undefined) {
+          writes.retry(write.id);
+          await settle();
+        }
+        taken[key] = {
+          refusal:
+            refusal instanceof ApiError
+              ? refusal.code
+              : refusal instanceof SendStoppedError
+                ? "not confirmed"
+                : refusal,
+          retried: send.mock.calls.slice(atTakeUp + sent.length).map(([made]) => made),
+          sent,
+          status: write?.status,
+        };
+      }
+      expect(taken).toEqual({
+        "not-read-so": { refusal: "NO_HEADER", retried: [put], sent: [], status: "refused" },
+        "past-the-window": {
+          refusal: "not confirmed",
+          retried: [put],
+          sent: [],
+          status: "refused",
+        },
+        "within-the-window": { refusal: undefined, retried: [], sent: [put], status: "sending" },
+      });
+    } finally {
+      send.mockRestore();
+      for (const tab of tabs) tab.close();
     }
   });
 });

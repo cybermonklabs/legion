@@ -63,7 +63,7 @@ func (s *server) settleIssueBeforeClose(ctx context.Context, issueKey string) {
 		return
 	}
 	if err := s.deps.Docs.SettleIssueDocuments(ctx, issueKey); err != nil {
-		slog.Warn("dispatch: close an issue whose documents did not all settle first", "issue", issueKey, "error", err)
+		slog.Warn("dispatch: close an issue whose documents did not all settle first", "issue", issueKey, "error", docs.LoggedError(err))
 	}
 }
 
@@ -454,7 +454,7 @@ func (s *server) sweepClosedIssueAsks(ctx context.Context, issueKey string, with
 		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 			err = fmt.Errorf("a write bound ended the sweep's transaction, which rolled back; the ask repair sweeps the issue while one of its documents owes a settlement: %w", err)
 		}
-		slog.Error("dispatch: sweep the ask blocks of a closed issue", "issue", issueKey, "error", err)
+		slog.Error("dispatch: sweep the ask blocks of a closed issue", "issue", issueKey, "error", docs.LoggedError(err))
 	}
 }
 

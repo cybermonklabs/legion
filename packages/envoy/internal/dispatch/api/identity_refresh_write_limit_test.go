@@ -39,7 +39,7 @@ func TestACallerWhoseIdentityRefreshesWhileEveryWriteSlotIsHeldIsAnswered401(t *
 	database := storetest.Open(t)
 	people := store.NewPgPeopleStore(database.Pool, testSigningKey, nil)
 	sessions := store.NewPgSessionStore(database.Pool)
-	if err := rule.WriteSignIn(ctx, people, email, subject, "refresh-token"); err != nil {
+	if err := rule.WriteSignIn(ctx, people, email, subject, "refresh-token", ""); err != nil {
 		t.Fatalf("record the sign-in: %v", err)
 	}
 	generation, err := sessions.EnsureSession(ctx, email)

@@ -11,7 +11,7 @@ import {
   statusChangeHasUnwritten,
   unwrittenPartsText,
 } from "./dispatch-api-limits";
-import { mayHaveReachedServer, outage, retryAfterMs } from "./http-status";
+import { isAttachment, mayHaveReachedServer, outage, retryAfterMs } from "./http-status";
 
 /** Every status from 100 to 599. */
 const STATUSES = Array.from({ length: 500 }, (_, index) => 100 + index);
@@ -113,4 +113,20 @@ test("unwrittenPartsText names each unwritten finish part in plain words", () =>
   expect(unwrittenPartsText("CORE-2", ["comment", "recovery_mark"])).toBe(
     "post its comment on CORE-2 that lists the issues the change moved or record that the change finished"
   );
+});
+
+// The disposition type is the value's first token (RFC 6266 section 4.2), read in any case and
+// with any parameters after it; `inline`, a type with `attachment` only in a parameter, and no
+// header are each no attachment.
+test("an attachment is the disposition type attachment, in any case and with any parameters", () => {
+  const disposed = (value?: string) =>
+    isAttachment(new Headers(value === undefined ? {} : { "content-disposition": value }));
+  expect(disposed('attachment; filename="plan.json"')).toBe(true);
+  expect(disposed("ATTACHMENT;filename=plan.png")).toBe(true);
+  expect(disposed(" Attachment ")).toBe(true);
+  expect(disposed("attachment")).toBe(true);
+  expect(disposed('inline; filename="attachment"')).toBe(false);
+  expect(disposed("attachments")).toBe(false);
+  expect(disposed("")).toBe(false);
+  expect(disposed()).toBe(false);
 });

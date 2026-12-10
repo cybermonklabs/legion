@@ -97,6 +97,24 @@ export const IDEMPOTENCY_KEY_INVALID = "KEY_INVALID";
 export const DISPATCH_ASKS_HEADER = "Dispatch-Asks";
 
 /**
+ * The response header on Dispatch's read of one document whose retirement record holds it at the
+ * read's cut: `GET /api/v1/artifacts/{id}`, `GET /api/v1/issues/{key}/artifacts/{slug}` and
+ * `GET /api/v1/projects/{key}/artifacts/{slug}`. Its value is `DISPATCH_DOCUMENT_RETIRED_VALUE`,
+ * a structured-field boolean, as `IDEMPOTENCY_REPLAYED_HEADER`'s is. A retired document is in no
+ * list of its owner's documents and takes no new text, and each version it saved stays readable.
+ * The header, not a member of the answer's body, carries the fact, so a client of a release before
+ * it, which reads that body strictly, reads the same answer. An answer of a document that is not
+ * retired, an answer of a Dispatch older than the header, and every refusal carry none, so a
+ * reader says a document is retired only where the header says so. Generated into Go as
+ * `contracts.DispatchDocumentRetiredHeader`.
+ */
+export const DISPATCH_DOCUMENT_RETIRED_HEADER = "Dispatch-Document-Retired";
+
+/** The value `DISPATCH_DOCUMENT_RETIRED_HEADER` carries: a structured-field `true`. Generated into
+ *  Go as `contracts.DispatchDocumentRetiredValue`. */
+export const DISPATCH_DOCUMENT_RETIRED_VALUE = "?1";
+
+/**
  * The code of the `403` for a write by an access token the secrets broker issued that names a
  * session and a service but no person under the project scope `person`: a machine's token, and
  * the machine holding it has signed nobody in, so Dispatch has nobody to record the write under.
@@ -142,6 +160,15 @@ export const SPEC_CHECK_OBSERVED_END =
  * dispatch-commands/job-result.ts). Generated into Go as `contracts.SpecCheckResultBound`.
  */
 export const SPEC_CHECK_RESULT_BOUND_MS = 60_000;
+
+/**
+ * The most writes a write's `WriteAdvice.session_writes_since_human` counts. Dispatch's read of
+ * the count stops at this number and sends it for any count at or above it, so this number means
+ * this many writes or more, and the `dispatch` command's cadence line says "or more" at it
+ * (packages/envoy-client's dispatch-commands/advice.ts). Generated into Go as
+ * `contracts.SessionWritesSinceHumanMax`.
+ */
+export const SESSION_WRITES_SINCE_HUMAN_MAX = 100;
 
 /** The codes of a repeat Dispatch gives no copy of its first answer for: `409 KEY_COMMITTED`, a
  *  write that landed, or a replayed 2xx reading `ANSWER_NOT_KEPT`. A client treats a write's as
@@ -209,6 +236,19 @@ export function unwrittenPartsText(
  *  from the record on the five routes that keep one (`IDEMPOTENCY_KEY_HEADER`), and otherwise
  *  takes the key over and runs the request again. 60 seconds. */
 export const IDEMPOTENCY_LEASE_MS = 60 * 1000;
+
+/**
+ * How long Dispatch runs a keyed handler after taking off its client's cancellation.
+ * Past this limit its context ends, its work rolls back, and the key is released as after a 5xx.
+ * Ten minutes is far past what any route takes (an architecture refresh's imports each end at two
+ * minutes), so the limit only stops a run that would otherwise hold its key, its connections and
+ * the server's shutdown wait for ever.
+ * Lease renewal stops at this limit even if the handler ignores its context, so a run holds its
+ * key for at most this limit and one `IDEMPOTENCY_LEASE_MS` after it began.
+ * Clients waiting for a still-running write use the same limit to collect its stored answer.
+ * Generated into Go as `contracts.IdempotencyRunLimit`.
+ */
+export const IDEMPOTENCY_RUN_LIMIT_MS = 10 * 60 * 1000;
 
 /**
  * The words that open the Envoy listener's refusal of a session it will not answer for, one it
