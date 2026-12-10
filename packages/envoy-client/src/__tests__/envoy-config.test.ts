@@ -17,6 +17,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -43,6 +44,10 @@ import {
 import { type EnabledEnvoySettings, envoySettings as resolveEnvoy } from "../envoy-settings";
 import { hasErrnoCode } from "../errors";
 import { killGroup } from "../process-group";
+
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
 
 // The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
 // is a hang guard, not a verdict, for every row of this file that states none of its own.
@@ -95,10 +100,6 @@ const LISTENER_TOKEN = fixtureSecret("listener");
 const REPO_TOKEN = fixtureSecret("repo");
 /** The Dispatch bearer a daemon's DISPATCH_TOKEN_FILE holds. */
 const DAEMON_TOKEN = fixtureSecret("daemon");
-/** `value` as one single-quoted shell word, each `'` in it closed, escaped and reopened. */
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
 
 function writeFile(file: string, contents: unknown): string {
   mkdirSync(path.dirname(file), { recursive: true });
@@ -1002,7 +1003,7 @@ describe("a ! command in envoy.json", () => {
     const env = commandEnvironment(home);
     const signals = tempDir();
     const waiting = (name: string, value: string) =>
-      `!touch ${signals}/started-${name}; while [ ! -e ${signals}/go-${name} ]; do sleep 0.02; done; echo ${value} # ${home}`;
+      `!touch ${shellQuote(`${signals}/started-${name}`)}; while [ ! -e ${shellQuote(`${signals}/go-${name}`)} ]; do sleep 0.02; done; echo ${value} # ${home}`;
     const stop = answerWaitingCommands(signals);
     try {
       // The control: the same command waited for synchronously holds the loop, so no tick answers
@@ -1061,7 +1062,7 @@ describe("a ! command in envoy.json", () => {
       // A path used as a bearer would redact later tests' paths through the held-secret registry.
       envoy: {
         ...envoyOn,
-        token: `!test "$PWD" = ${JSON.stringify(realpathSync(directory))} && echo ${directorySecret}`,
+        token: `!test "$PWD" = ${shellQuote(realpathSync(directory))} && echo ${directorySecret}`,
       },
     });
     const original = process.cwd();
@@ -1239,7 +1240,7 @@ describe("a ! command in envoy.json", () => {
     const env = commandEnvironment(home);
     const runs = path.join(home, "runs");
     const sharedToken = fixtureSecret("dsp");
-    const command = `!echo run >> ${runs}; echo ${sharedToken}`;
+    const command = `!echo run >> ${shellQuote(runs)}; echo ${sharedToken}`;
     const file = writeFile(path.join(home, "envoy.json"), { dispatch: { token: command } });
     // Two fresh copies of the module, as the host's loader makes them (see the test above).
     const source = "../envoy-config.ts";
@@ -1266,7 +1267,7 @@ describe("a ! command in envoy.json", () => {
     const runs = path.join(home, "runs");
     const secret = fixtureSecret("dsp");
     const file = writeFile(path.join(home, "envoy.json"), {
-      dispatch: { ...dispatchOn, token: `!echo run >> ${runs}; echo ${secret}` },
+      dispatch: { ...dispatchOn, token: `!echo run >> ${shellQuote(runs)}; echo ${secret}` },
     });
     const config = await readEnvoyConfig(file, env, { cwd: tempDir() });
     const restore = captureEnvironment(["TMPDIR"]);
@@ -1424,6 +1425,7 @@ describe("a ! command in envoy.json", () => {
   }
 
   test("that exits 0 is its value at once, and a process it left running is killed", async () => {
+    useRowGuard(20_000);
     const home = tempDir();
     const env = commandEnvironment(home);
     const pidFile = path.join(home, "child.pid");
@@ -1447,12 +1449,14 @@ describe("a ! command in envoy.json", () => {
     });
     const child = Number(readFileSync(pidFile, "utf-8").trim());
     expect(child).toBeGreaterThan(0);
-    // Killed as the command exits, so its end is the event: the per-test timeout is the only bound.
+    // Killed as the command exits, so its end is the event: the wait for it ends before the row's
+    // guard, the one `useRowGuard` declares above.
     await processEnded(child);
     expect(left).toEqual([]);
   }, 20_000);
 
   test("still running after 10 s is an error naming the field and the file, and every process it started is killed", async () => {
+    useRowGuard(60_000);
     const home = tempDir();
     const env = commandEnvironment(home);
     const pidFile = path.join(home, "child.pid");
@@ -1490,8 +1494,8 @@ describe("a ! command in envoy.json", () => {
       notice: null,
       error: `${file}: dispatch.token's command did not finish within 10 s, and does not run again in this process`,
     });
-    // Killed with the command's group at the limit: its end is the event, and the per-test timeout
-    // is the only bound.
+    // Killed with the command's group at the limit: its end is the event, and the wait for it ends
+    // before the row's guard, the one `useRowGuard` declares above.
     await processEnded(childPid());
     expect(left).toEqual([]);
   }, 60_000);
@@ -1603,6 +1607,7 @@ describe("a ! command in envoy.json", () => {
   ] as const;
   for (const { how, end, exit, code } of endings) {
     test(`a process ended by ${how} while its command runs takes the command's group with it, and its output is in no file`, async () => {
+      useRowGuard(60_000);
       const home = tempDir();
       const scratch = tempDir();
       const pidFile = path.join(home, "child.pid");
@@ -1623,7 +1628,7 @@ ${end === "release" ? exit : ""}
           PATH: process.env.PATH ?? "",
           TMPDIR: scratch,
           // The child sleeps far past the test's timeout, so only the group's end ends it in time.
-          COMMAND: `!echo ${secret}; sleep 600 & echo $! > ${pidFile}; wait`,
+          COMMAND: `!echo ${secret}; sleep 600 & echo $! > ${shellQuote(pidFile)}; wait`,
           FILE: file,
           RELEASE: release,
         },
@@ -1649,7 +1654,7 @@ ${end === "release" ? exit : ""}
         else expect(child.exitCode).toBe(code);
         // The watch ends the group once the kernel has closed the pipe the process held; it is a
         // process of its own, so that takes as long as the machine takes to schedule it, and the
-        // per-test timeout is the only bound.
+        // wait for it ends before the row's guard, the one `useRowGuard` declares above.
         await processEnded(pid);
         expect(readdirSync(scratch)).toEqual([]);
       } finally {

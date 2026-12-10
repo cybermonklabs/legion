@@ -55,7 +55,8 @@ that took it would publish test notifications where real sessions receive them.
 
 `DATABASE_URL` is a one-stack run's input unless it names a Postgres of its own
 (stacks, below), and must name an isolated
-loopback database: `e2e/seed.ts` empties it before every row and never selects a shared
+loopback database: `e2e/seed.ts` empties it before every row by default (the paragraph of the
+reset, below, names the one file that empties it once for its rows) and never selects a shared
 default, and the dev sign-in flag refuses a non-loopback host. psql runs without
 `PGHOSTADDR` (`e2e/psql.ts`), which would otherwise send it somewhere the server
 never checked. The harness ports `DISPATCH_E2E_PORT`, `FAKE_ENVOY_PORT`,
@@ -87,6 +88,16 @@ switch).
 It starts `e2e/fake-model.ts`, the stand-in model, which the server's model groups call through `DISPATCH_TEST_MODEL_URL`, and tests script its answers and read the requests it got with `setModelRules` and `modelRequests` from `e2e/fake-model-helpers.ts`.
 The server sets one group, Rewrite and Define's (deployment `stand-in-rewrite-define`), so a person's Rewrite and Define answer; a caller that sets its own `DISPATCH_REWRITE_DEFINE_MODEL_KIND` gives the server its own `DISPATCH_REWRITE_DEFINE_MODEL_*` group in place of the stand-in's, which works for an `anthropic` group: an `azure` group also needs the keyless Azure sign-in, which `e2e/run-server.sh` removes, so the server refuses it.
 It also starts `e2e/plain-http-proxy.ts` for the plain-HTTP project.
+Beside the fake broker, a one-process run that can reach `e2e/broker-approval.e2e.ts` also
+starts the real secrets broker and its dev OIDC issuer (`e2e/run-broker.sh`), which builds
+them unless `DISPATCH_E2E_BROKER_BIN_DIR` names the directory of their prebuilt binaries. A
+Playwright run whose file filters all miss that spec, or whose every `--project` is a wall-clock,
+bus or stub project, starts neither, so a run of `e2e/rich-list-tab.e2e.ts` alone builds no
+broker. The runner decides once, from its own command line, and hands the answer to its workers
+and listeners as `DISPATCH_E2E_REAL_BROKER` (`e2e/harness-real-broker.ts`). A start with no
+`playwright test` command line, such as `e2e/harness-up.ts` or `bun run dispatch:local`, starts
+both unless `DISPATCH_E2E_REAL_BROKER` is `0`. `e2e/visual-run.sh` starts its harness with it at
+`0`, since the `visual` and `visual-phone` projects it runs select `e2e/visual.e2e.ts` alone.
 
 `DISPATCH_E2E_EMBEDDER=fake` starts one listener more, `e2e/fake-embedder.ts`, and points the
 server's meaning search at it: the server calls it as it calls Bedrock, and it counts the calls
@@ -109,6 +120,12 @@ scenario's rows from; the rows it writes back; and the tables it keeps, each wit
 beside its name (`kept`). A migration that adds a table puts it in one of them: the row of
 `e2e/reset.e2e.ts` reads the schema the server migrated and fails naming each table in none, an
 empty table included.
+
+The reset runs before every row by default, as the automatic fixture `freshDatabase`
+(`e2e/test.ts`). One file runs it once instead: `e2e/conversation-large.e2e.ts`, whose three
+rows read one issue whose seed takes about a minute. Its rows are one serial group that
+overrides `freshDatabase` with no reset, and the group's `beforeAll` resets the database once
+and then seeds, before the first row; each row opens a browser context of its own.
 
 Run the local harness with its isolated database available:
 
@@ -195,7 +212,7 @@ default is 1. `e2e/global-setup.ts` starts one stack
 per worker before the first row. A stack is a whole harness of its own — a
 Dispatch server, the three fakes, the plain-HTTP proxy, a file-store bucket and
 ports the OS chose — and a Postgres of its own, because `e2e/seed.ts` empties
-its stack's database before every row. A worker finds its stack by
+its stack's database before every row by default. A worker finds its stack by
 `TEST_PARALLEL_INDEX`, which Playwright gives it and a restarted worker keeps;
 `e2e/harness-ports.ts` resolves it against the `DISPATCH_E2E_STACKS` manifest
 the hook wrote, for the ports and for psql's database alike.
@@ -343,6 +360,14 @@ git fetch origin '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/legion-
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous"
 ```
 
+`e2e/live-socket.e2e.ts` also exercises a real historical web bundle that predates build attribution.
+The pinned commit, `03f954138111f057bddf7dec881eeadbc4a57966`, opens `/ws/live` without `web_build`.
+Set `DISPATCH_E2E_LEGACY_WEB_DIST=<dir>/web` (with sibling `COMMIT` holding that commit SHA) to reuse a prebuilt web dist built with `packages/envoy/scripts/build-dispatch-build.sh --web-only --commit 03f954138111f057bddf7dec881eeadbc4a57966 --out <dir>`.
+For a manual prebuild on a shallow checkout, first fetch that SHA into a scratch bare repository with `git -C <git-dir> fetch --depth=1 --no-tags https://github.com/cybermonklabs/legion.git 03f954138111f057bddf7dec881eeadbc4a57966`, then add `--repo <git-dir>` to the build command.
+`--repo` requires `--web-only` and bypasses the ancestor-of-`HEAD` check.
+`COMMIT` marks a complete build in the requested mode; a full build can supply web-only output, but a full request refuses a web-only directory.
+When unset, `e2e/legacy-web-dist.ts` reuses or builds it under `$TMPDIR` with `--web-only` (fetching that commit from the public repository into a private scratch repository under `$TMPDIR` on a shallow checkout).
+
 To run one build's page against another build's server, give B the whole build, as CI's `dispatch-two-builds` job does:
 
 ```bash
@@ -397,6 +422,11 @@ reaches through it; any value other than `oidc` or unset is refused.
 the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the one `chromium-bus`
 takes (below) and the stubbed layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer"), which the
 last two projects of the list run.
+
+`e2e/conversation-refresh-retention.e2e.ts` holds comment responses to check that older ask and handoff controls keep their original elements and local state when a refresh adds another page.
+It also moves a thread above an already-read cursor and checks its original Reply field through the complete walk that omits it and the owed refetch.
+The two rows in `e2e/conversation-page-boundary.e2e.ts` cover an arriving root during the first read and an open Reply displaced to the next page.
+
 `iphone` runs, from those same specs, only the tests tagged `@phone` (written at the end of the
 test's or its `test.describe`'s title). A phone width is one under 768 px. A test takes the tag
 only where the phone can change what it asserts: its layout, touch (`e2e/touch.ts`), a surface
@@ -463,6 +493,9 @@ thread under 150 ms, the first load inside both of those bounds of up to twenty 
 subscription budget and times a sleeping conversation's wake.
 `e2e/inbox-dismissed-timing.e2e.ts` measures the median time to the first drawn row with 5,000 dismissed
 threads: at most 1.25 times the median with 250, from eleven loads of each.
+`chromium-alone` also runs `e2e/conversation-large.e2e.ts`, which holds the Conversation of an
+issue larger than the largest in production to every card drawn within 10 s of the press, with no
+long task over 500 ms, at 1440 px and at 390 px, and to a failed comments read that the tab says.
 `firefox-alone` and `webkit-alone` run `e2e/heavy-bodies.e2e.ts` in the other two engines.
 Each sets `default: false`, so a run that names no project runs none of their rows. Each caps
 its own workers at one.
@@ -714,9 +747,10 @@ delivery the outbox makes over a bus is in a file of its own that this project's
 WebKit runs the rows a WebKit decision can change, and nothing else: it selects by the
 `@webkit` tag, so each row it runs carries that tag and a comment naming the clause below it
 exercises. Every clause here names one engine behaviour and the rows that exercise it.
-Intrinsic widths of capped paragraphs in auto table layout: `markdown-table-width`'s wide row.
+Auto table layout over each column's narrowest and one-line widths, and a reference's cap in a
+cell: `markdown-table-width`'s wide-places rows.
 Collapsed borders and cell alignment: `markdown-table-width`'s looks row.
-Scroll containment in each host: `markdown-table-width`'s each-place rows.
+Column widths and scroll containment in each host: `markdown-table-width`'s each-place rows.
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
 Where a caret lands beside a collaborator's own caret: `collab-cursor`'s three rows.
 A closed select's `change` dispatched inside the key's own task, which the live header
@@ -902,9 +936,10 @@ fragment is written, and the paragraph of `webkitPhoneDeliveryRow` says why the 
 Firefox runs the rows a Firefox decision can change, and nothing else: it selects by the
 `@firefox` tag, so each row it runs carries that tag and a comment naming the clause below it
 exercises. Every clause here names one engine behaviour and the rows that exercise it.
-Intrinsic widths of capped paragraphs in auto table layout: `markdown-table-width`'s wide row.
+Auto table layout over each column's narrowest and one-line widths, and a reference's cap in a
+cell: `markdown-table-width`'s wide-places rows.
 Collapsed borders and cell alignment: `markdown-table-width`'s looks row.
-Scroll containment in each host: `markdown-table-width`'s each-place rows.
+Column widths and scroll containment in each host: `markdown-table-width`'s each-place rows.
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
 Native editing over what follows a block's last line break, which this engine mishandles:
 `code-line-replace`'s two rows.

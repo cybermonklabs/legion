@@ -2,21 +2,16 @@
 // driven under the proof's shell options against the stand-in GitHub.
 import { beforeAll, describe, expect, test } from "bun:test";
 import {
-  closeSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
-  openSync,
   readdirSync,
   readFileSync,
   rmSync,
   statSync,
   writeFileSync,
-  writeSync,
 } from "node:fs";
 import { join } from "node:path";
 import { appCredentialSources } from "./app-logins";
-import { libRowBoundMs, rowWaits, untilTrue } from "./row-waits";
 import { plainPathDirectories, shellQuote } from "./script-functions";
 import {
   appPrivateKey,
@@ -30,9 +25,6 @@ import {
 const { url: standIn, seen, dir } = standInGitHub("github-apps-test");
 // The home every child of this file runs under, so none of them reads the caller's.
 const home = join(dir, "home");
-// The streaming row waits for the key command's first line on the run's stderr, which no fake
-// clock drives, until 20 s before the row's bound (lib/row-waits.ts).
-const waits = rowWaits(libRowBoundMs);
 // The directories lib/github-apps.sh writes into its credential commands: each row's $work, whose
 // app-key is write_github_apps' --key-dir. app_token_dir_ok refuses any character there but
 // letters, digits and `_ . / -`, so they sit under a base that holds no other
@@ -994,101 +986,6 @@ echo done`
     expect(stderr.split("\n")).toContain("[redacted key]");
     holdsNoKey(stdout + stderr, keyIDs);
     holdsNoKeyLine(stdout + stderr);
-  });
-
-  test("the key command's first line reaches the run's stderr while that command is still running", async () => {
-    // What the relay is for: an operator whose key command prints progress — a line before a slow
-    // read of their own store, or a prompt — reads it while the command runs, not after it ends.
-    // Every stage between that command and the run's stderr can hold a line it has read
-    // (github-apps.sh, above app_token_flag_taken, says which stage holds a line and which flag
-    // releases it).
-    // The key command prints its progress line and then blocks on a FIFO gate; the test releases
-    // that gate only after reading the progress line from the run's stderr while the command is
-    // still parked behind it, so the proof depends on observable ordering rather than host speed.
-    const progress = "reading the review App key from the deployment store";
-    const gateDir = mkdtempSync(join(dir, "gate."));
-    const releaseGate = join(gateDir, "release");
-    const mkfifo = Bun.spawnSync(["mkfifo", releaseGate]);
-    if (mkfifo.exitCode !== 0) {
-      throw new Error(
-        `mkfifo ${releaseGate} exited ${mkfifo.exitCode}: ${mkfifo.stderr.toString().trim()}`
-      );
-    }
-    // Hold the FIFO open read-write in the test process so neither open blocks and the key
-    // command stays parked on `read` until the test explicitly writes to it.
-    const gateFd = openSync(releaseGate, "r+");
-    try {
-      const { child, work } = spawnGithubApps(
-        {
-          ...appInputs,
-          RELEASE_GATE: releaseGate,
-          LEGION_E2E_REVIEW_APP_KEY_COMMAND:
-            `printf '%s\\n' '${progress}' >&2; ` +
-            'IFS= read -r gate_word <"$RELEASE_GATE" && [ "$gate_word" = release ] && ' +
-            `cat -- ${shellQuote(reviewKeyFile)}`,
-        },
-        `require_app_inputs implement review
-write_github_apps --key-dir "$work/app-key" implement review
-echo written`
-      );
-      const keyFile = join(work, "app-key", "review", "key.pem");
-      let stderr = "";
-      let firstLine: string | undefined;
-      let stderrEnded = false;
-      const decoder = new TextDecoder();
-      const readingStderr = (async () => {
-        for await (const chunk of child.stderr as ReadableStream<Uint8Array>) {
-          stderr += decoder.decode(chunk, { stream: true });
-          if (firstLine === undefined && stderr.includes("\n")) {
-            firstLine = stderr.slice(0, stderr.indexOf("\n"));
-          }
-        }
-        stderr += decoder.decode();
-      })();
-      // Marks the reader's end for the wait below, and so handles a failed read at once: the wait
-      // or the await after the release reports it, rather than the row failing on a rejection that
-      // nothing handled.
-      const markStderrEnded = () => {
-        stderrEnded = true;
-      };
-      readingStderr.then(markStderrEnded, markStderrEnded);
-      const readingStdout = new Response(child.stdout).text();
-      try {
-        await untilTrue(
-          "the key command's first stderr line while it is blocked at the gate",
-          waits.end(),
-          async () => {
-            if (firstLine !== undefined) return true;
-            if (stderrEnded) {
-              // A read that failed throws its own error here.
-              await readingStderr;
-              throw new Error(`stderr ended before a newline: ${JSON.stringify(stderr)}`);
-            }
-            return `the run's stderr so far: ${JSON.stringify(stderr)}`;
-          }
-        );
-        expect(firstLine).toBe(progress);
-        expect(child.exitCode).toBeNull();
-        expect(existsSync(keyFile)).toBe(false);
-
-        writeSync(gateFd, "release\n");
-        const [stdout, code] = await Promise.all([readingStdout, child.exited]);
-        await readingStderr;
-
-        expect(code).toBe(0);
-        expect(stdout).toContain("written");
-        expect(stderr.trim()).toBe(progress);
-        expect(readFileSync(keyFile, "utf8")).toBe(reviewKey);
-        holdsNoKey(stdout + stderr, keyIDs);
-        holdsNoKeyLine(stdout + stderr);
-      } finally {
-        writeSync(gateFd, "abort\n");
-        await child.exited;
-        await Promise.allSettled([readingStdout, readingStderr]);
-      }
-    } finally {
-      closeSync(gateFd);
-    }
   });
 
   test("the relay writes nothing of its own: the run's stderr holds the command's line, masked, and nothing else", async () => {

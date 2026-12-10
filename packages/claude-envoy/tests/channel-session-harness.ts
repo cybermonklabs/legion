@@ -577,10 +577,10 @@ function isInside(root: string, path: string): boolean {
 /**
  * A fresh directory, `prefix` and six random characters, for files Bun loads as modules: a built
  * bundle, a `--preload` file, a plugin's dist/. Bun loads no module from a path that holds a '?',
- * in any form: it answers "Module not found". So the directory is made under the first base that
- * holds no '?' and takes a directory, os.tmpdir() and then this package's `.cache/test-bun`, and
- * with neither it throws, naming what each base answered. The caller removes it when its test
- * ends.
+ * in any form: it answers "Module not found"; it reads a '\' as a separator. So the directory is
+ * made under the first base that holds neither and takes a directory, os.tmpdir() and then this
+ * package's `.cache/test-bun`, and with neither it throws, naming what each base answered. The
+ * caller removes it when its test ends.
  *
  * `outsideRepository` is for a check that a module runs with no node_modules to resolve from,
  * which any directory inside the repository has above it, so the check could not fail there: the
@@ -594,8 +594,8 @@ export async function bunModuleDirectory(
   const outside = options.outsideRepository === true
   const answers: string[] = []
   for (const base of outside ? [tmpdir(), "/tmp"] : [tmpdir(), bunModuleCache]) {
-    if (base.includes("?")) {
-      answers.push(`${base} holds a '?'`)
+    if (/[?\\]/.test(base)) {
+      answers.push(`${base} holds a '?' or a '\\'`)
       continue
     }
     try {

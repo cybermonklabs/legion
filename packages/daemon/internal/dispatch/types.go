@@ -402,8 +402,12 @@ type Issue struct {
 	// Links is the issue's external links as the issue's row read lists them (IssueRow, its
 	// external_links), in Dispatch's order. The merge read takes a link to a pull request as a
 	// candidate of the issue's merge. It is empty for an issue with none, and for an Issue made from
-	// a listing (IssueSummary.Issue), which carries none.
-	Links []IssueLink
+	// a listing (IssueSummary.Issue), which carries none. LinksKnown says the read named the links
+	// at all: an answer with no external_links (a Dispatch release that serves none), or a null, and
+	// an Issue made from a listing say nothing of them, which is never no links
+	// (intake.DetailLinks).
+	Links      []IssueLink
+	LinksKnown bool
 }
 
 // IssueChild is one direct child of an issue as Dispatch's read of its children lists it (its
@@ -448,7 +452,7 @@ func (c *Claim) Holder() string {
 // as GET /api/v1/issues/{key}/results answers it (its issueCheckResults): the issue, the
 // document's id, empty where the issue has none, and each check in document order. An issue with
 // no Verification document answers no check. The JSON names are Dispatch's own (its
-// model.CheckBlock, model.CheckBasis, model.CheckPassStands and model.PassStandsSubject), and the
+// displaymodel.CheckBlock, model.CheckBasis, displaymodel.CheckPassStands and model.PassStandsSubject), and the
 // close's stored read (record.CheckRead.Answer) keeps the answer in them, so a stored read decodes
 // as the read did. No mechanism shares a value between this module and Dispatch's, so the
 // spellings change together. A field of Dispatch's answer that these types do not name is not
@@ -516,7 +520,7 @@ type PassStands struct {
 }
 
 // CheckDeploy is the current deploy of the program a live check reads, as Dispatch names it beside
-// the check's branch bases (its model.CheckDeploy): the program, the commit it runs, and when that
+// the check's branch bases (its displaymodel.CheckDeploy): the program, the commit it runs, and when that
 // build was deployed. A result of the check counts only at that commit, recorded at or after
 // DeployedAt.
 type CheckDeploy struct {

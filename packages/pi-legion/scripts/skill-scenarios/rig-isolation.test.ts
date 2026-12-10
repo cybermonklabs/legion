@@ -53,7 +53,7 @@ const root = path.resolve(import.meta.dir, "../../../..");
 // checkout's seed.ts), which takes none with a '?'. Not under TMPDIR's own name, which may hold
 // any character, and not this package's .cache: rig.sh refuses a work directory with a `.omp` in
 // it or above it (omp_ancestor), and a checkout in the operator's HOME has HOME's own .omp above
-// it. `need` is rig.test.ts's.
+// it.
 const memory = memoryRoot({ need: 32 * 1024 * 1024 });
 const scratchRoot = /^[A-Za-z0-9/._-]+$/.test(realpathSync(memory)) ? memory : "/tmp";
 const scratch = temporaryDirectory("skill-scenarios-isolation", { root: scratchRoot, real: true });
