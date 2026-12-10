@@ -2004,6 +2004,7 @@ docs/testing/a-test-in-dispatchs-smaller-packages-runs-beside-the-others.md	no
 docs/testing/a-test-in-internaldispatchapi-internaldispatchdocs-or-the-daemons-internalintake-runs-beside-the-others.md	no
 docs/testing/a-test-in-packagesdaemoninternalruntimesandbox-runs-beside-the-others.md	no
 docs/testing/a-test-in-packagesdaemoninternalworkspace-keeps-its-runners-state-local.md	no
+docs/testing/a-test-in-packagesenvoyinternalstore-runs-beside-the-others.md	no
 docs/testing/a-test-in-the-brokers-oauth-package-runs-beside-the-others.md	no
 docs/testing/a-test-in-the-brokers-requests-api-or-cmdcipherd-package-runs-beside-the-others.md	no
 docs/testing/a-test-reads-a-lock-wait-from-pg_locks.md	no
