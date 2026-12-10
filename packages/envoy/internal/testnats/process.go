@@ -20,7 +20,6 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -70,13 +69,13 @@ type Process struct {
 }
 
 // processOutput captures every byte a helper process writes, a last line with no trailing newline
-// included, in its logtest.Buffer, which String reads while the helper still writes, and signals
-// the first ProcessReady line on ready.
+// included, in its logCapture, which String reads while the helper still writes, and signals the
+// first ProcessReady line on ready.
 // Its one writer is StartProcess's output reader, so partial and readySent are that writer's
-// alone; the buffer's own mutex guards the bytes, and nothing holds it while waiting for process
+// alone; the capture's own mutex guards the bytes, and nothing holds it while waiting for process
 // exit.
 type processOutput struct {
-	logtest.Buffer
+	logCapture
 	// partial is the line read for ProcessReady since the last newline; nil once ready is sent.
 	partial   []byte
 	ready     chan string
@@ -90,7 +89,7 @@ func newProcessOutput() *processOutput {
 // Write appends all bytes of p to the captured output, then checks each line they complete for
 // ProcessReady, so a caller woken by ready can read that line through String.
 func (o *processOutput) Write(p []byte) (int, error) {
-	n, err := o.Buffer.Write(p)
+	n, err := o.logCapture.Write(p)
 	if !o.readySent {
 		rest := p[:n]
 		for {
