@@ -676,15 +676,12 @@ func waitBackgroundOf(t testing.TB, served *server) {
 }
 
 // registerJoined registers a server on mux with deps for the rest of the test, as Register does on
-// the test's context, and waits out its background work at the test's end (waitBackgroundOf). The
-// cleanup marks itself a helper too, so a give-up names the line that called registerJoined.
+// the test's context, and waits out its background work at the test's end (waitBackgroundOf),
+// through testcleanup.Add like every cleanup of the package's tests.
 func registerJoined(t testing.TB, mux RouteMux, deps Deps) {
 	t.Helper()
 	served := register(mux, t.Context(), deps)
-	t.Cleanup(func() {
-		t.Helper()
-		waitBackgroundOf(t, served)
-	})
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 }
 
 // directServer is a server a test calls a handler or a delivery step on directly, without the
