@@ -667,7 +667,6 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-      # why: .github/ci-notes/ci-job-lint.md#the-quality-report-in-the-lint-job
       # The report's conclusion is beside check-summary.md: success, neutral (a PARTIAL row and no
       # FAILED one) or failure (a FAILED row, or a path with no class or an unknown one). A report
       # its 15-minute bound ended wrote none, and is posted as failure. After the quality report's

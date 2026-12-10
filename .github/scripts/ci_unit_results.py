@@ -5,9 +5,7 @@ No selector, pass cache or check-run API lives here. plan and evaluate judge one
 planned legs, and the component-inputs proof judges its required cases after that unit's
 evaluation; .github/actions/ci-unit-result runs both as steps of a workflow job. record-openapi
 runs the OpenAPI command and writes its receipt, and openapi judges the receipts. plan exits
-non-zero only for a refused plan, and evaluate and openapi exit 0 only for proven. For each
-result's meaning, see .github/ci-notes/ci-job-envoy-go-build.md, "The stable proof names and what
-each one covers".
+non-zero only for a refused plan, and evaluate and openapi exit 0 only for proven.
 """
 
 import argparse

@@ -9,12 +9,7 @@ name: CI (closed pull request)
 # the cancel. A verdict that had not finished by then ends `cancelled`, whether it was queued or
 # running, and a cancelled check run is no pass. A verdict that completed before the cancel keeps
 # its conclusion. GitHub may also create terminal records for jobs after the cancel, and such a
-# record is not an execution: it can be `cancelled` or `skipped` with no runner and no executed
-# step, and a verdict that was queued before the cancel can end with zero or empty runner fields in
-# place of null ones. So a record's existence, its runner fields and its timestamps are read as
-# separate facts, and a missing or ambiguous one proves nothing. A record named exactly `ci-ok`
-# that is `success` or `skipped` counts as a pass of the required check, so an unfinished verdict
-# must leave none. A job an `if:` holds back on a run that is not cancelled is
+# record is not an execution. A job an `if:` holds back on a run that is not cancelled is
 # `skipped`, and a skipped check run is a pass.
 # No `paths:` trigger, because ci.yaml has none.
 #

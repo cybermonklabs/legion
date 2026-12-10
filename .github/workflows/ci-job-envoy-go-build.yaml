@@ -297,7 +297,6 @@ jobs:
       # ci_unit_results.py runs the command and writes its real exit status to a receipt, which
       # the `unit envoy-go-build/openapi` job below reads. A step that did not run, or a command
       # that did not finish, leaves no receipt that proves it.
-      # why: .github/ci-notes/ci-job-envoy-go-build.md#the-stable-proof-names-and-what-each-one-covers
       - name: Check the OpenAPI document is generated from the route table
         run: |
           bazel build --config=ci //packages/envoy/cmd/dispatch:dispatch

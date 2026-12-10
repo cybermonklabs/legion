@@ -227,7 +227,6 @@ jobs:
           check-run-id: ${{ job.check_run_id }}
       # Read the selector's plan to identify selected legs and coverage of both component-input targets.
       # An unreadable or invalid plan returns refused and fails this producer job.
-      # why: .github/ci-notes/ci-job-envoy-go-build.md#the-stable-proof-names-and-what-each-one-covers
       - id: component-plan
         name: Read whether this run selected the complete component-input tests
         if: ${{ !cancelled() }}
