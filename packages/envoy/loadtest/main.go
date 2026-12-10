@@ -97,6 +97,11 @@ commands:
                    with each private host, bucket, domain and identity the rules file declares
                    replaced by one placeholder everywhere and every credential removed; refuses,
                    writing nothing, a file it cannot clean (envoyload/capture_scrub.go)
+  envoy-broker-standin
+                   -config <identities.json> -bearer-file <file> [-addr 127.0.0.1:0]: answer the
+                   listener's POST /v1/oauth/introspect, and an edge's GET /v1/project-repositories,
+                   for each identity of a run as the secrets broker answers it; prints the address
+                   it serves on (envoyload/brokerstandin.go)
   envoy-job        render -run <run file> -results-folder <folder> -bucket <bucket> -label-domain <domain>
                    -harness-commit <commit> ... -out <file>: fill the harness Job of a run file, refusing
                    an unset private input; prints the run id (envoyload/job.go)
@@ -199,6 +204,8 @@ func main() {
 		err = runReplayPlan(os.Args[2:])
 	case "envoy-capture":
 		err = envoyload.Capture(os.Args[2:], os.Stdout)
+	case "envoy-broker-standin":
+		err = envoyload.RunBrokerStandInCommand(os.Args[2:])
 	case "envoy-job":
 		err = envoyload.RunJobCommand(os.Args[2:])
 	case "envoy-node":
