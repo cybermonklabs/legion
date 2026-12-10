@@ -1330,7 +1330,7 @@ describe("the measured row and its concrete report finalizer", () => {
     expect(verdict.breaches).toHaveLength(TAB_WORK_PAGE_NAMES.length * classes.length);
     expect(exitOf(verdict)).toBe(1);
     /** The settle the fixture runs in `classType`'s window, with any wall time. */
-    const settleOf = (classType: EventType) => ({
+    const settleOf = (classType: EventType): SettleTime => ({
       ended: "returned",
       waitedMs: expect.any(Number),
       what: `context.clock.runFor for ${classType}'s settle`,
