@@ -619,6 +619,7 @@ filegroup(
         "//.github/actions/bazel-test:all_files",
         "//.github/actions/bun-test-reports-upload:all_files",
         "//.github/actions/ci-ok-report:all_files",
+        "//.github/actions/ci-unit-result:all_files",
         "//.github/actions/dispatch-results:all_files",
         "//.github/actions/go-cpu-report:all_files",
         "//.github/actions/go-cpu-start:all_files",
