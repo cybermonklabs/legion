@@ -509,7 +509,12 @@ async function costOfSubjectChange(count: number): Promise<ChangeCost> {
       subject: subjectOf(index),
       write: () => answer.promise,
     });
-    ended.push(press.then(() => undefined, (refusal: unknown) => refusal));
+    ended.push(
+      press.then(
+        () => undefined,
+        (refusal: unknown) => refusal
+      )
+    );
   }
   const readings: boolean[] = [];
   const holders = render(createElement(SubjectHolders, { count, readings }), {

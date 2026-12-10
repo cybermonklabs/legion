@@ -3240,12 +3240,9 @@ test("a reader of one subject is told of the changes of its subject's writes alo
   };
   let toldOfA = 0;
   let toldOfEvery = 0;
-  const stopA = writes.subscribe(
-    () => {
-      toldOfA += 1;
-    },
-    [{ subject: "a" }]
-  );
+  const stopA = writes.subscribe(() => {
+    toldOfA += 1;
+  }, [{ subject: "a" }]);
   const stopEvery = writes.subscribe(() => {
     toldOfEvery += 1;
   });
@@ -3314,18 +3311,12 @@ test("a reader of a name's prefix reads each write named under it, and hears of 
     y: labels({ under: ["y"] }),
   }).toEqual({ any: ["x/1", "x/2", "y"], named: ["x/1"], x: ["x/1", "x/2"], y: ["y"] });
   const told = { x: 0, y: 0 };
-  const stopX = writes.subscribe(
-    () => {
-      told.x += 1;
-    },
-    [{ under: ["x"] }]
-  );
-  const stopY = writes.subscribe(
-    () => {
-      told.y += 1;
-    },
-    [{ under: ["y"] }]
-  );
+  const stopX = writes.subscribe(() => {
+    told.x += 1;
+  }, [{ under: ["x"] }]);
+  const stopY = writes.subscribe(() => {
+    told.y += 1;
+  }, [{ under: ["y"] }]);
   try {
     const [moved] = writes.picked({ named: ["x", "1"] });
     writes.amend(moved?.id ?? 0, namedWrite, () => ({ name: ["y", "1"] }));
