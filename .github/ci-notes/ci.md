@@ -2622,11 +2622,11 @@ the merge queue's full lane holds these rows already, and a pull request that se
 (.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane), whose `chromium` project
 holds every one of them.
 
-Budget. The shard job's 61 minutes hold both lanes: the full lane's browser step carries 38, and
+Budget. Both lanes share the shard job's 56-minute ceiling: the full lane's browser step carries 34, and
 the pull-request lane's carries 14 in its own step, since the lane's own rows took 155 s at most
 over the 18 legs named above, with 3 more for the reference rows' step, the 92 s step's hang guard
 (.github/ci-notes/dispatch-browser.md#bazel-budgets has the sum).
-The full lane's documented sum is 60 minutes 9 seconds, under those 61; the pull-request lane's sum is 39 minutes 26 seconds.
+The full lane's documented sum is 56 minutes 9 seconds, 9 seconds above that ceiling; the pull-request lane's sum is 39 minutes 26 seconds.
 `merge-references` carries `timeout-minutes: 5`.
 
 Permissions. dispatch-browser-pr's own block holds them: `contents: read` is every job's checkout,

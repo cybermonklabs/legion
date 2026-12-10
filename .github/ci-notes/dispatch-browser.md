@@ -25,9 +25,9 @@ job combines the reports from the shard and alone legs and publishes the run's f
 Two lanes, one input.
 `pull-request` runs the projects a pull request is held to (.github/ci-notes/ci.md#what-the-lane-input-reads) over the rows tagged `@pr` and no others, with the fake-embedder job, which holds a check of the pull request it is on, and the ask-card job, which runs the ask card's rows the full real-stack share of the `@pr` rows cannot hold ([its section](#ask-card)); `full` runs every parallel project, the three `-alone` ones, `chromium-bus`, the two-process job, the visual review and that same embedder job, over every row, the ask card's among them.
 The `@pr` rows include `layout-rule.stub.e2e.ts`'s required layout readings from 360 to 3840 px,
-including the Details states. The shard targets keep the existing project selection and anchored
-`@pr` grep. These rows remain in the required lane's blob reports and verdict, not in the reference
-step that carries `continue-on-error`.
+including the property sidebar's states. The shard targets keep the existing project selection
+and anchored `@pr` grep. These rows remain in the required lane's blob reports and verdict, not in
+the reference step that carries `continue-on-error`.
 If a pull-request run selects `full`, the router does not also select `pull-request`: its rows and embedder already run in `full` on that same head.
 A pull request without that full selection still runs its ordinary `pull-request` lane.
 The merge queue, a labelled pull request, a workflow_dispatch and the nightly run pay for the rest,
@@ -71,8 +71,9 @@ the same minute. Its budget is that factor times the p90 of the measured legs of
 leg count, times the worst drift a row-time table up to a week old was measured to give, and
 [the step's section](#shard-browser-budget)
 holds the derivation.
-The full lane keeps that measured guard under Bazel; its job also allows for the added Bazel
-steps, as [the section on the Bazel steps](#bazel-budgets) derives.
+Under Bazel a browser step's bound is held to what its job's ceiling leaves it; this one keeps its
+hang guard, 9 s past what its ceiling leaves:
+[the section on the Bazel steps](#bazel-budgets) says why.
 
 No permissions: block, and that is not what decides this workflow's scopes. A called workflow
 runs under the calling job's `permissions:`, and a caller that declares none hands it the
@@ -90,62 +91,38 @@ The modelled jobs run rows as Bazel targets; ask-card retains its complete nativ
 For modelled jobs, two steps come before the browser step, "Set up Bazel" (.github/actions/setup-bazel) and "Build the legs' data with Bazel" (`bazel build //packages/dispatch:e2e_data`), and the browser step is a .github/actions/bazel-test step that runs the leg's target.
 "Set up Bazel" restores the shared repository cache and the job's disk cache at `/tmp/legion-bazel`, one path outside the runner's work directory.
 The shard and alone jobs run in a `container:`, whose steps the runner gives `runner.temp` as a path under `/__w`; a restore under it hashes another path than the bare fill's save and finds no entry ([Why the caches are at /tmp/legion-bazel](ci-caches.md#why-the-caches-are-at-tmplegion-bazel) cites the runner's and the toolkit's lines).
-Each job's `timeout-minutes` is the backstop the rule above gives, with the two Bazel steps in its sum.
+Each job's `timeout-minutes` is a ceiling that no change raises.
+So the rule above stays true through the browser step's bound and not the job's, where the browser step's own longest run allows it.
 The two Bazel steps carry no budget of their own, and the job counts each at its maximum over a run that restored no Bazel cache, so it built cold.
 A budget on each would cost the rule's two-minute floor twice, where the steps took 2 to 5 s and 43 to 62 s.
-The shard job keeps the layout rows' measured 38-minute browser guard. Its former sum was 3,546 s,
-rounded up to 60 minutes; adding the 4 s setup and 59 s data build gives 3,609 s, or 60 min 9 s,
-rounded up to 61 minutes.
-The alone and visual jobs keep the browser-step bounds their own sections derive, 4 minutes on
-chromium-alone and 3 on the other alone legs, and 4 minutes, and their job budgets are their sums
-with the Bazel steps, rounded up: 20 and 16 minutes.
-The multiprocess and embedder jobs keep their job budgets of 33 and 19 minutes, and their browser
-steps' bounds are what those leave, in whole minutes, but never less than the step's own longest
-run plus 15 per cent, which would cancel a run that passes, and never more than the bound the
-step's own section derives:
+The browser step's bound is then what the job's ceiling leaves, in whole minutes, but never less than the step's own longest run plus 15 per cent, which would cancel a run that passes, and never more than the bound the step's own section derives:
 
-  job           set-up  data build  browser step, longest  x 1.15 ->  bound  job sum                 job budget
-  shard            4 s        59 s  1,350 s                26 min     38   3,609 s, 60 min 9 s         61
-  alone            5 s        62 s    176 s                4 min      4   1,195 s, 19 min 55 s        20
+  job           set-up  data build  browser step, longest  x 1.15 ->  bound  job sum                 ceiling
+  shard            4 s        59 s  1,350 s                26 min     34   3,369 s, 56 min 9 s         56, 9 s short
+  alone            5 s        62 s    176 s                4 min      4   1,195 s, 19 min 55 s        18, 115 s short
   multiprocess     2 s        43 s    431 s                9 min     10   1,945 s, 32 min 25 s        33
   embedder         3 s        47 s     94 s                2 min      3   1,086 s, 18 min 6 s         19
-  visual           2 s        45 s    183 s                4 min      4     944 s, 15 min 44 s        16
+  visual           2 s        45 s    183 s                4 min      4     944 s, 15 min 44 s        15, 44 s short
 
-The set-up and data-build maxima are over that job's own legs in the cold Bazel run (six shard legs, four alone legs, one of each other job), read from the jobs API; the browser step's longest is the most over that run, an earlier run of the same jobs, 40 green merge-group runs of main (72 alone legs at most 64 s, 18 embedder runs at most 94 s, 18 visual runs at most 130 s) and the runs its own section reads, including the layout rows' 1,350 s shard step.
+The set-up and data-build maxima are over that job's own legs in that run (six shard legs, four alone legs, one of each other job), read from the jobs API; the browser step's longest is the most over that run, an earlier run of the same jobs, 40 green merge-group runs of main (72 alone legs at most 64 s, 18 embedder runs at most 94 s, 18 visual runs at most 130 s) and the runs its own section reads, including the layout rows' 1,350 s shard step of #6684's full-lane run 47590437822.
 Each job sum is the sum its own section writes, with the browser step's bound replaced by the one above and the two Bazel steps added at their maxima; each job's head comment writes it out.
 The alone row is chromium-alone's, whose browser step also runs `conversation-large.e2e.ts`: its 176 s on run 47943619221 ([the alone job's budget](#alone-budget)); the other legs' bound stays 3 minutes, from 141 s.
 The multiprocess job's browser step runs the two-builds rows, the dashboard rows and the sign-in row in one target (//packages/dispatch:e2e_multiprocess), so its longest is the sum of the three steps' longest in the sections below: 216 s (the two-builds rows' pod figure with the retention rolls), 202 s and 13 s, 431 s.
 The two-builds rows run first (`bun run e2e:multiprocess:run -- two-builds.multiprocess`), with DISPATCH_E2E_WEB_DIST_B the `web/` of the previous build the job built under `$RUNNER_TEMP/dispatch-previous` and the retention step's build on DISPATCH_E2E_RETENTION_BUILD, which the step passes through `--test_env`; then `bun run e2e:multiprocess:run`, then the sign-in (`DISPATCH_E2E_SIGNIN=oidc bunx playwright test`).
 The multiprocess and embedder steps pass HOME too: the Chromium their jobs' install steps put there is under the runner's HOME.
-Its bound is 10 minutes, which its job budget of 33 leaves, under the 11 those sections derive; the job sum counts the fetch, the two downloads, the retention, the install and the connections steps at their budgets (2 + 2 + 2 + 3 + 4 + 2 min) and the steps without a budget at 280 s, as its section counts them.
-The shard job's 61 minutes hold its 38-minute browser step, four download attempts at 120 s
-each, 486 s for steps without their own budget, the Bazel steps' 4 and 59 s, and the file store's
-180 s readiness wait and 120 s final check. The CI full-lane, CI pull-request and target-by-name
-browser steps are alternatives, so the sum counts only the one that runs.
-The alone job's 20 minutes hold its longest leg's browser step, chromium-alone's 4 minutes, four
-download attempts at 120 s each, 408 s for steps without their own budget and the Bazel steps' 5
-and 62 s: 1,195 s, or 19 min 55 s.
-The visual job's 16 minutes hold its 4-minute browser step, two dashboard download attempts at
-120 s each, the stack's Postgres pull counted at 120 s, 297 s for steps without their own budget
-and the Bazel steps' 2 and 45 s: 944 s, or 15 min 44 s.
-Every other bound in the alone and visual jobs is a download attempt at the rule's two-minute
-floor (their first attempts took 7 s and 3 s at most in main's runs above, the second never ran),
-and the rest of each sum is what its own section counts.
+Its bound is 10 minutes, which its ceiling of 33 leaves, under the 11 those sections derive; the job sum counts the fetch, the two downloads, the retention, the install and the connections steps at their budgets (2 + 2 + 2 + 3 + 4 + 2 min) and the steps without a budget at 280 s, as its section counts them.
+The shard, alone and visual jobs do not fit.
+The shard job's browser step has 34 minutes, not the 33 the ceiling leaves: 33 minutes, 1,980 s, are under the 2,000 s that main's legs alone give its guard (a p90 leg on the slowest runner seen, under a table up to a week old), so they would cut such a leg.
+It stays under the 38 minutes its own section derives with #6684's layout rows, since no change raises a ceiling, and 26 minutes (the longest plus 15 per cent) is under it.
+Every other bound in the alone and visual jobs is a download attempt at the rule's two-minute floor (their first attempts took 7 s and 3 s at most in main's runs above, the second never ran), and the rest of each sum is the measured maxima its section counts.
+So their ceilings stay 56, 18 and 15 minutes, 9 s, 115 s and 44 s below their sums, since no change raises a ceiling.
 The shard legs pass `LC_ALL` and `LANG` through `--test_env`: they are the image's C.UTF-8, which Bazel's test environment drops, and Chromium on Linux turns a download's name into a file name in the locale's own encoding, so in the C locale a name outside ASCII cannot be one and the file saves as `download` (net/base/filename_util_internal.cc, FilePathToString16, through base's SysNativeMBToWide).
 The suite script reads the placed binaries under GITHUB_WORKSPACE, writes its reports under RUNNER_TEMP, where the steps after the browser step read them, and runs the image's browsers from its PLAYWRIGHT_BROWSERS_PATH, so the legs pass those too.
-The shard job's full-lane step has a 38-minute hang guard. Before the layout expansion, the
-Bazel legs ran 670 to 1,048 s, and main's 72 legs of the browser-budget census 627 to 1,068 s;
-[the browser-budget section](#shard-browser-budget) records the expanded layout run.
-The pull-request lane keeps its existing 14-minute browser bound and then runs the reference
-rows in a separate three-minute step ([the third lane's section](#the-third-lane-references)).
-Before the layout expansion, its own rows took 155 s at most over 18 legs
-(155 x 1.15 = 178 s, 3 min), and the reference rows' step 92 s
-(92 x 1.15 = 106 s, 2 min; the hang guard from the runners' spread,
-1.75 x the p90 of 90 s x 1.115, is 176 s, 3 min).
-Those two bounds and the 17 s of steps that upload the second run's output give the pull-request
-lane the sum 840 + 180 + 480 + 503 + 4 + 59 + 180 + 120 = 2,366 s, 39 min 26 s,
-under the same job budget of 61; the full lane's sum is 3,609 s.
-A step cut at its bound fails by its name, which is this file's signal to derive it again.
+The shard job's step has a 34-minute hang guard; under it the legs ran 670 to 1,048 s in the runs above, and main's 72 legs of its section's census 627 to 1,068 s, and #6684's layout rows ran it 793 to 1,350 s (run 47590437822).
+The shard job's pull-request lane runs a second browser step after its own, the reference rows' ([the third lane's section](#the-third-lane-references)), and carries 14 minutes for its own, less than the 30 the job's 56 leave beside that step's 3, so that a hung leg ends sooner: 14 minutes hold the lane's own rows more than four times over (below), and only the full lane's longer rows need more.
+The lane's own rows took 155 s at most over 18 legs (155 x 1.15 = 178 s, 3 min), and the reference rows' step 92 s (92 x 1.15 = 106 s, 2 min; the hang guard from the runners' spread, 1.75 x the p90 of 90 s x 1.115, is 176 s, 3 min).
+Those two steps and the 17 s of steps that upload the second run's output give the lane the sum 840 + 180 + 480 + 503 + 4 + 59 + 180 + 120 = 2,366 s, 39 min 26 s, under the same ceiling of 56; the full lane's sum is 3,369 s.
+A step cut at its bound fails by its name, which is this file's signal to derive it again; since no ceiling rises, a sum that then passes its ceiling is closed by making a step faster.
 
 The slowest measured alone leg took 3.88 minutes.
 The embedder job took 4.00 minutes and the visual job took 4.52 minutes.
@@ -483,7 +460,7 @@ which passed. The browser step over them, in seconds:
 
 The browser step's budget was its `timeout-minutes: 11`, that maximum by the rule in this file's
 head: 531 s, shard (2) of run 44917245139 (job 136888588252), and 531 x 1.15 = 611 s -> 11 min.
-It is a hang guard now, 38 minutes, read from the measured legs of the lane at its leg count
+It is a hang guard now, 34 minutes, read from the measured legs of the lane at its leg count
 rather than from this census's maximum, for the reason
 [the step's section](#shard-browser-budget)
 gives with its derivation. The step grows with the suite, not with its rows getting slower: run
@@ -574,18 +551,16 @@ that hung, not by the step's end. Including dashboard placement, the steps witho
 to 565 - 35 - 45 + 1 = 486 s. The browser step (1,080 s), four artifact attempts (120 s each),
 and the two file-store steps (180 and 120 s) give 2,346 s, or 39 min 6 s. The job allowed 40 minutes.
 
-THE BROWSER STEP'S 38 MINUTES, AFTER THAT READING. The browser step's guard was read again on
+THE BROWSER STEP'S 34 MINUTES, AFTER THAT READING. The browser step's guard was read again on
 2026-12-05 from main's own legs, as
 [the step's section](#shard-browser-budget)
-records, and grown with the layout rows. Over the 72 legs of that
-2026-12-05 census, the steps without a budget of their own sum to 424 s with the pull counted at
-355 s (the image pull itself took at most 52 s, run 47489224136, job 145585320707), under the
-486 s the job counts. With the expanded browser guard, the pre-Bazel sum was
-2,280 + 120 + 120 + 120 + 120 + 486 + 180 + 120 = 3,546 s, or 59 min 6 s,
-rounded up to 60 minutes. The Bazel setup and data-build maxima add 4 + 59 s,
-giving 3,609 s, or 60 min 9 s, and the job allows 61 minutes.
-Those 72 legs' shard jobs ran 705 to 1,161 s, and one first download of the binaries reached its
-two-minute limit (run 47495844252, job 145600978524) and its second attempt took 24 s.
+records. Over the 72 legs of that 2026-12-05 census, the steps without a budget of their own
+sum to 424 s with the pull counted at 355 s (the image pull itself took at most 52 s, run
+47489224136, job 145585320707), under the 486 s the job counts. So the job keeps 486 s and
+changes by the browser step alone: 2,040 + 120 + 120 + 120 + 120 + 486 + 180 + 120 = 3,306 s,
+or 55 min 6 s, and the job allows 56 minutes. Those 72 legs' shard jobs ran 705 to 1,161 s, and
+one first download of the binaries reached its two-minute limit (run 47495844252, job
+145600978524) and its second attempt took 24 s.
 
 The rows behind those seconds were the suite of the head those runs measured.
 The earlier census counted 1,427 rows in 194 files. A default listing counted 1,373 rows in
@@ -814,7 +789,7 @@ This wakes a SeaweedFS 3.97 metadata reader that missed the first notification.
 Every request to the store has a bound, and every wait ends by its seconds. Each request goes
 through the script's s3, under curl's --max-time, and one the store took and did not answer
 within it fails the step at once, by name, rather than holding it to the step's 3 minutes or
-the job's 61: a
+the job's 56: a
 store that is still starting refuses the connection at once instead, which the waits try again
 a second later. The store's answers come well inside 10 s. By the server's log of each of CI
 run 44425048628's four shard legs, the S3 port's first answer and prepare's first request to
@@ -840,7 +815,7 @@ port opened. 66.2 s plus 15 per cent is 76.1 s, rounded up to the next whole min
 minutes, which is also the rule's floor. The readiness object's wait keeps its 60 s: it starts
 once prepare has seen the volume server registered. With prepare's own bounds
 (one-collection.sh's head says how) the script could run 11 minutes on a store that answers
-some requests and not others; the step's 3 minutes end it first, well before the job's 61.
+some requests and not others; the step's 3 minutes end it first, well before the job's 56.
 The wait script is POSIX sh.
 
 ## Shard browser budget
@@ -873,13 +848,11 @@ $RUNNER_TEMP beside the stacks' own run directory: a file this step wrote into t
 checkout would leave it dirty afterwards. The blob report goes beside the list
 reporter's output, so a green run reports what it ran too.
 
-The full-lane step's budget, `timeout-minutes: 38`, is a hang guard.
-[The Bazel steps' section](#bazel-budgets) accounts for it beside the added setup and data build.
-The 38 minutes are not the maximum plus 15 per
+The step's budget is `timeout-minutes: 34`, a hang guard: [the Bazel steps' section](#bazel-budgets) says why it is 34 beside the Bazel steps. The 34 are not the maximum plus 15 per
 cent of this file's head, because on this step that rule made the limit a verdict on the
 runner: the 11 minutes it gave cut shard (4) of run 44985914477 (job 137096923636) with 401 rows
 passed and none failed, on a machine that ran them slower than another of the same minute.
-How the 38 minutes are read (main's newest full-lane six-leg runs, read on 2026-12-05, and
+How the guard is read (main's newest full-lane six-leg runs, read on 2026-12-05, and
 #6684's layout rows):
 
 - The legs: the census rule of
@@ -965,7 +938,9 @@ How the 38 minutes are read (main's newest full-lane six-leg runs, read on 2026-
   such rows spread over the legs in about equal counts, so the error a table's age brings is
   shared rather than landing on one leg. 1.115 is the worse of the two maxima.
 - The result: 1,166 s x 1.75 x 1.115 = 2,275 s, rounded up to 38 minutes, 2,280 s. Main's legs
-  alone gave 1,025 s x 1.75 x 1.115 = 2,000 s, 34 minutes, 2,040 s.
+  alone gave 1,025 s x 1.75 x 1.115 = 2,000 s, 34 minutes, 2,040 s. The step itself keeps 34
+  minutes beside its job's ceiling of 56 ([the Bazel steps' section](#bazel-budgets) says why),
+  since no change raises a ceiling.
 - The reading before this one, as history: 18 minutes, from the 72 legs of the 12 dispatched
   full-lane runs of the six-leg measurement arm of 2026-11-27. Runs 45958185479, 45958195928,
   45960398549, 45960386754, 45962639657, 45962651147, 45965076698 and 45965064293 of
@@ -988,10 +963,10 @@ How the 38 minutes are read (main's newest full-lane six-leg runs, read on 2026-
 
 What a hang looks like to it. A row cannot hang it: each row ends at its own budget, the 60 s of
 `packages/dispatch/e2e/playwright.config.ts#testTimeout` or the longer one a row sets, and the leg goes on. What
-reaches 38 minutes, besides a slow leg on a slow runner (below), is a leg that has stopped
+reaches 34 minutes, besides a slow leg on a slow runner (below), is a leg that has stopped
 running rows - a stack that never comes up in `globalSetup`, a teardown or a blob write that
 never returns, a worker that stops reporting - whose log has stopped gaining rows. The runner
-cancels the step and names it (`The action '<step name>' has timed out after 38 minutes.`). The
+cancels the step and names it (`The action '<step name>' has timed out after 34 minutes.`). The
 leg's blob report is never written, since Playwright writes it when the
 run ends: the always-run upload finds no file (run 44985914477's cut shard 4 logged `No files
 were found with the provided path: /__w/_temp/leg-report`), and the merge job says so by name -
@@ -999,9 +974,10 @@ reading one's `no blob report arrived from: shard-4` and reading three's `... up
 report, so the merged report holds none of its rows` - and fails on the leg's result.
 
 What the guard does not establish. 1,166 s is a p90, not a bound on a healthy leg: the same
-factors on the census's maximum, 1,068 s, grown by 1.14 to 1,215 s, give 2,371 s, past the
-2,280 s cap. So a leg cut at 38 minutes is not by itself evidence of a hang; it is a slow leg on
-a slow runner or a leg that stopped running rows, and its log says which.
+factors on the census's maximum, 1,068 s, grown by 1.14 to 1,215 s, give 2,371 s, past both the
+2,280 s this section derives and the step's 2,040 s. So a leg cut at 34 minutes is not by itself
+evidence of a hang; it is a slow leg on a slow runner or a leg that stopped running rows, and its
+log says which.
 
 The suite grows, and the guard with it: the full lane's row time went from 6,792 s on 2026-11-22
 to a median 9,086 s on 2026-11-26, and its shard projects' row time to a median 10,623 s over
@@ -1124,7 +1100,7 @@ job and rides in it, which is what keeps one job list and not two
 (dispatch://INFRA-1443). The shard job's head says what each option is for and why the
 digest is a literal.
 
-The browser step's budget of the legs other than chromium-alone, its `timeout-minutes: 3`, is measured on the full lane; [the Bazel steps' section](#bazel-budgets) adds the Bazel steps to the job's sum.
+The browser step's budget of the legs other than chromium-alone, its `timeout-minutes: 3`, which the job's ceiling leaves it beside the Bazel steps ([the Bazel steps' section](#bazel-budgets)), is measured on the full lane.
 The pull-request lane runs no leg of this job, so there is one run and three legs behind each
 figure, in seconds:
 
@@ -1205,8 +1181,8 @@ and a leg that outruns its budget fails the browser step by name.
 The job's sum counts the longest leg's browser step, chromium-alone's 240 s, four bounded
 artifact attempts (120 s each), the 408 s above for the steps without a budget and the two
 Bazel steps at their maxima, 5 s and 62 s ([the Bazel steps' section](#bazel-budgets)):
-1,195 s, or 19 min 55 s, and the job allows 20 minutes. Each leg's browser step still fires
-first.
+1,195 s, 19 min 55 s. The job's ceiling stays 18 minutes, since no change raises a ceiling,
+so the sum is 115 s over it. Each leg's browser step still fires first.
 
 ## Bus leg
 
@@ -1881,10 +1857,8 @@ six columns above, the sixth being run 42614920253 (job 129152410516). So the su
 240 + 333 + 120 = 693 s, 11 min 33 s, and the budget stays 12 minutes. The dashboard build of
 that table, 37 s at its maximum, now runs in the producer. The steps without a budget total
 333 - 37 + 1 = 297 s with dashboard placement. The browser step, those steps, the container pull
-and both downloads sum to 240 + 297 + 120 + 240 = 897 s, or 14 min 57 s, rounded up to 15 minutes.
-The Bazel setup and data build add their cold maxima, 2 s and 45 s: 944 s, or 15 min 44 s, and the
-job allows 16 minutes ([the section on the Bazel steps](#bazel-budgets)). The browser step's bound
-stays 4 minutes, and it still fires first.
+and both downloads sum to 240 + 297 + 120 + 240 = 897 s, or 14 min 57 s. The job allows 15 minutes.
+The browser step's bound is 4 minutes, and with the two Bazel steps the job's sum is 44 s above its ceiling of 15: [the section on the Bazel steps](#bazel-budgets).
 
 ## Visual cache
 

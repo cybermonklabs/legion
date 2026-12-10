@@ -123,7 +123,7 @@ jobs:
   # this line. The Chromium install keeps the 4 minutes the multiprocess job's own gives it.
   # 22 + 4 = 26, and 200 s of unbudgeted steps round it to 30. dispatch://INFRA-6938 reads every
   # layout row at seven widths rather than five and the new issue page's at thirteen, and adds
-  # routes, states and a comparison run per pair beside open Details: the step measured 974 s on
+  # routes, states and a comparison run per pair at equal body frames: the step measured 974 s on
   # main's nightly 46573883205, and 2706 s and 3088 s in that branch's runs 46658322905 and
   # 46683225588, the two at its code, so 3088 x 1.15 = 3552 s -> 60 min, and 60 + 4 = 64 with
   # the 200 s of unbudgeted steps rounds the job to 68.
