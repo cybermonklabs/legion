@@ -3675,7 +3675,7 @@ So a statement sent past the settings, on a bare connection of the request pool,
 The two builds of a release share these names ("Two builds at once", above).
 
 **The role, `dispatch_app`.**
-Migration `20261209203104_dispatch_app_role` makes it `NOLOGIN NOBYPASSRLS NOINHERIT`, where no database of the cluster has made it yet, and grants it to the migrating login `with set true, inherit false`.
+Migration `20261210105148_dispatch_app_role` makes it `NOLOGIN NOBYPASSRLS NOINHERIT`, where no database of the cluster has made it yet, and grants it to the migrating login `with set true, inherit false`.
 So the login may `set role dispatch_app`, and never holds the role's privileges as its own.
 The role reads and writes every table and uses every sequence of schema `public`, and default privileges give it the same on each table and sequence a later migration makes.
 It holds no privilege on `search_coverage_counts`, `search_coverage_deltas` and `search_coverage_filled`, nor on the deltas' sequence — they count every project, and only the release before this one uses them (`20261128230939`, below) — nor on `search_items`, which holds searchable text of every project, is written only on the system pool, and is read by nothing in this release (`20261201082431`), nor on `pull_request_closes` or its identity sequence, which hold the close pass's attempts on the pull requests of every project's issues and are read and written only on the system pool, by the closer (`prclose`) and the boot's repository rename pass (`20261202061244`).
@@ -3943,7 +3943,7 @@ each census answers `0` but the two of `issues_repo_lower`, which count the issu
   It returns a read failure explicitly, so the claim can commit while its sender sends nothing and takes the existing frame-read retry.
   The function writes no table, answers only facts the read login may read itself, and joins both function-security censuses with no new `PUBLIC` exception.
   Its exception block needs `parallel unsafe`; `stable` keeps its reads in the caller's statement snapshot and forbids writes.
-  The migration writes only the catalog, so its census answers `0`; it expands the schema and sorts before `20261209203104_dispatch_app_role`, which remains last.
+  The migration writes only the catalog, so its census answers `0`; it expands the schema and sorts before `20261210105148_dispatch_app_role`, which remains last.
 
 - `20261206095646_row_security_priority_field_writers` makes the five `priority_members` writers run as the owner with `search_path` pinned.
   It preserves the membership, seven issue fields and the rank and creation time when a request's viewer cannot read the stored rows.
@@ -4012,8 +4012,8 @@ each census answers `0` but the two of `issues_repo_lower`, which count the issu
   Ownerless message events still form no outbox chain and publish no issue or project card.
   This function-only migration changes no stored row and takes no counted strong relation lock.
 
-- `20261209203104_dispatch_app_role`, the role above, last: it sorts after `main`'s `20261207134734_event_write_ids` and `20261209083726_primary_version_issue_lock_order`, the owner lookups, every policy, the source metadata and the restatements above, so its grants and revokes see every table and function the set makes.
-  It grants `dispatch_app` `EXECUTE` on `question_owner_bump`, which `messages_search_items_queue` calls as its invoker under the request role since `main`'s `20261203165018` gave it the bumps of a message's owner, and `main`'s `refs_store_forms_owed` (class N) takes the grant on every table.
+- `20261210105148_dispatch_app_role`, the role above, last: it sorts after `main`'s `20261207134734_event_write_ids`, `20261209083726_primary_version_issue_lock_order`, `20261210003351_events_issue_person_events` and `20261210003352_events_issue_session_writes`, the owner lookups, every policy, the source metadata and the restatements above, so its grants and revokes see every table and function the set makes.
+  It grants `dispatch_app` `EXECUTE` on `question_owner_bump`, which `messages_search_items_queue` calls as its invoker under the request role since `main`'s `20261203165018` gave it the bumps of a message's owner, and on `dispatch_session_writes_since_person`, which the advice's count calls, and `main`'s `refs_store_forms_owed` (class N) takes the grant on every table.
 
 A migration added from now on is named `<UTC timestamp>_<name>.up.sql`, the timestamp the moment its author created it, `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`), with its census as `<same timestamp>_<name>.census.sql`.
 The numbered versions are the sequence the set grew up with;
@@ -4747,6 +4747,18 @@ a change to `model.IssueStatusesParked` needs a new index whose predicate holds 
 Through the index the lateral reads the issue's moves backwards from the newest and stops at the first, where before it read every event of each issue in backlog or icebox and sorted them.
 It is built `concurrently` too, after `20261125125703`, and a start applies it before it serves, so its build adds to the time the server is down at the deploy that carries it.
 Its census answers `0`.
+
+Migration `20261210003351_events_issue_person_events` creates `events_issue_person_events` on `events (issue_key, id)`, partial on a person's events on an issue (`actor->>'kind' = 'user' and issue_key is not null`), and `20261210003352_events_issue_session_writes` creates `events_issue_session_writes` on `events (issue_key, (actor->>'id'), id)`, partial on a session's messages, comments and asks on an issue (`actor->>'kind' = 'session'`, `type in ('message.created', 'comment.created', 'ask.opened')` and `issue_key is not null`).
+A session's write on an issue answers `session_writes_since_human`, the session's writes since the issue's newest event by a person (`sessionWritesSinceHumanQuery` in `internal/dispatch/api/write_advice.go`), and the count reads through the two: the first finds that event with one walk back from the issue's newest entry, and the second walks the session's writes after it back from the newest and stops after 100 live writes, the count's cap (`SESSION_WRITES_SINCE_HUMAN_MAX` in `packages/contracts`).
+So the rows the count answers do not grow with the events the issue holds, and the count keeps the 500 ms `statement_timeout` of the advice's savepoint, past which the write commits without its advice.
+The walk can still pass index entries and row versions that are dead or that its snapshot does not see, such as the version an event's publish update leaves until vacuum removes it, so the cap is no bound on the entries it reads.
+Without the indexes the person's newest event was read by walking `events_pkey` back from the newest event of the table, which on an issue no person had written on read every event of the table, and the count read every event of the issue.
+The count writes its type list, `sessionWriteTypes`, into its text, so the planner proves each predicate under the generic plan too; a change to that list needs a new index whose predicate holds the new list.
+On a local Postgres 18 with 1,523,420 events, the concurrent builds took 3.6 s and 1.9 s and the indexes hold 12 MB and 28 MB; 10,000 single-row inserts of a mix of session comments, person messages and session document versions took 0.218 ms each with them and 0.204 ms without (the medians of five rounds, with `synchronous_commit` off).
+Production's `events` held 2,870,703 live rows in a 2,773 MB heap (6,314 MB with its indexes) when read on 2026-12-10 at 01:49Z, so each build reads about twice the local table, twice over.
+Both are built `concurrently`, outside the runner's transaction, and a start applies them before it serves.
+A `dispatch` command released before this change prints a capped count as it is, "You've sent 100 messages", where the session may have sent more; its thresholds at 3 and 6 do not change, and the command released with this change says "100 or more".
+Each census answers `0`.
 
 Migration `20261125143901_issues_last_event_at` adds two nullable columns to `issues`, `last_event_at` (`timestamptz`) and `last_event_at_seq` (`bigint`), with no default and no check: the time and the seq of the issue's newest event.
 An event append writes both in the `update issues` that advances `last_seq` (`QueueAppendWithLogins` in `internal/dispatch/events/broker.go`), and `GET /api/v1/priorities` takes each member issue's newest event from them where `last_event_at_seq` equals `last_seq` (`priorityReadQuery` in `internal/dispatch/api/priority_queries.go`), reading no event.

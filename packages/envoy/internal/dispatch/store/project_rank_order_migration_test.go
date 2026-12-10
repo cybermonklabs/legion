@@ -19,7 +19,7 @@ const (
 	rankOrderCarryVersion  = 20261206233626
 	rankOrderLookupVersion = 20261207104630
 	rankOrderPolicyVersion = 20261207104633
-	rankOrderRoleVersion   = 20261209203104
+	rankOrderRoleVersion   = 20261210105148
 )
 
 // rankOrderFiles and rankOrderCarryFiles are the files of each of the two, as the embedded set
@@ -45,8 +45,8 @@ var (
 		"migrations/20261207104630_owner_lookup_project_rank_order.census.sql",
 	}
 	rankOrderRoleFiles = []string{
-		"migrations/20261209203104_dispatch_app_role.up.sql",
-		"migrations/20261209203104_dispatch_app_role.census.sql",
+		"migrations/20261210105148_dispatch_app_role.up.sql",
+		"migrations/20261210105148_dispatch_app_role.census.sql",
 	}
 )
 

@@ -92,10 +92,11 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	// wantAboveAccessRead is the exact locks above ACCESS SHARE, on relations that existed before
 	// this change, of main's migrations that it names, of this branch's row-security migrations of
 	// one table each and of the five migrations of one table that lock issues or projects, keyed by
-	// migration stem, with each relation's lock modes in ascending alphabetical order. Three of
-	// main's hold issues to SHARE UPDATE EXCLUSIVE, which no read or write of an issue waits on:
-	// the fillfactor change, the concurrent build of issues_in_flight_projects, and the concurrent
-	// drop of issues_in_flight.
+	// migration stem, with each relation's lock modes in ascending alphabetical order. Two of
+	// main's, the concurrent builds of the write advice's indexes, hold events to SHARE UPDATE
+	// EXCLUSIVE, which no read or write of an event waits on. Three of main's hold issues to SHARE
+	// UPDATE EXCLUSIVE, which no read or write of an issue waits on: the fillfactor change, the
+	// concurrent build of issues_in_flight_projects, and the concurrent drop of issues_in_flight.
 	wantAboveAccessRead := map[string]map[string][]string{
 		"20261116081010_block_pointer_targets_present": {},
 		"20261116172615_graph_nodes_proposed_index": {
@@ -289,6 +290,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261206140100_refs_forms_store_relay_trigger": {
 			"refs_forms_owed": {"ShareRowExclusiveLock"},
 		},
+		"20261210003351_events_issue_person_events": {
+			"events": {"ShareUpdateExclusiveLock"},
+		},
+		"20261210003352_events_issue_session_writes": {
+			"events": {"ShareUpdateExclusiveLock"},
+		},
 		"20261205093459_issues_fillfactor": {
 			"issues": {"ShareUpdateExclusiveLock"},
 		},
@@ -323,6 +330,11 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261208164633_message_source_project":           {"messages": {"AccessExclusiveLock"}},
 		"20261208173638_message_source_rules":             {},
 		"20261209083726_primary_version_issue_lock_order": {},
+		// The owner lookup of a session write's advice count makes one function and changes only
+		// the catalog: the analysis of its body opens events under ACCESS SHARE alone, so it takes
+		// no lock above ACCESS SHARE on a table that existed before, and the inventory counts no
+		// lock of SHARE or stronger.
+		"20261210105051_owner_lookup_session_writes_since_person": {},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

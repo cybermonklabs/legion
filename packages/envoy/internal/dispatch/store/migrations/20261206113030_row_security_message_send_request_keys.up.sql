@@ -36,7 +36,7 @@
 --
 -- It sorts after 20261206082611, which makes the table on a database that ran the first text of
 -- 20261204090404, and after main's newest migration, 20261206113015; it names no role, so it comes
--- before 20261209203104_dispatch_app_role.
+-- before 20261210105148_dispatch_app_role.
 
 alter table public.message_send_request_keys enable row level security;
 create policy viewer on public.message_send_request_keys for all to public

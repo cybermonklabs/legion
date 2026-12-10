@@ -1,4 +1,4 @@
--- 20261209203104_dispatch_app_role.up.sql — the request role, dispatch_app, and its grants.
+-- 20261210105148_dispatch_app_role.up.sql — the request role, dispatch_app, and its grants.
 --
 -- The request pool runs every statement as dispatch_app (set role), which meets the policies the
 -- row-security migrations before this one made. The role is NOLOGIN (only the migrating login
@@ -43,10 +43,12 @@
 -- Nor on writing_check_events, word_records_cursor or the cancellation worker's
 -- merge_group_cancel_events and merge_group_cancel_calls: only owner work touches them.
 -- Their identity sequences are revoked too. This final role migration sorts after main's
--- 20261207134734_event_write_ids and 20261209083726_primary_version_issue_lock_order, after
+-- 20261207134734_event_write_ids, 20261209083726_primary_version_issue_lock_order,
+-- 20261210003351_events_issue_person_events and 20261210003352_events_issue_session_writes, after
 -- 20261206095646_row_security_priority_field_writers, which restates main's
--- 20261206095642 recompute as security definer, and after every policy and source-metadata
--- migration.
+-- 20261206095642 recompute as security definer, after
+-- 20261210105051_owner_lookup_session_writes_since_person, and after every policy and
+-- source-metadata migration.
 --
 -- Postgres gives PUBLIC EXECUTE on each function it makes, so every role may call one. Ten
 -- functions run as their owner (security definer) and write a table: user_threads_record,
@@ -74,8 +76,12 @@
 --
 -- dispatch_project_rank_order (20261207104630) is a read-only owner lookup. PUBLIC loses its
 -- EXECUTE here, after every catalog-only migration. The past-time rank shadow calls it directly
--- as dispatch_app, so the role gets that one grant after its creation; no other function
--- privilege changes.
+-- as dispatch_app, so the role gets that one grant after its creation.
+--
+-- dispatch_session_writes_since_person (20261210105051) is the read-only owner lookup a session
+-- write's advice counts its writes through (api's sessionWritesSinceHumanQuery), which the request
+-- role calls directly. It keeps PUBLIC's EXECUTE, as the other owner lookups do, and dispatch_app
+-- is granted EXECUTE on it here. No other function privilege changes.
 --
 -- The question map's four revision tables (20261203165018) take the grant on every table, as every
 -- other table does: a request reads them under their policies (20261206023400 to 20261206023403),
@@ -142,3 +148,5 @@ grant execute on function
 
 revoke execute on function public.dispatch_project_rank_order(text) from public;
 grant execute on function public.dispatch_project_rank_order(text) to dispatch_app;
+
+grant execute on function public.dispatch_session_writes_since_person(text, text) to dispatch_app;

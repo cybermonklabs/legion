@@ -12,7 +12,7 @@
 -- system pool and the release before this one, which run as the owner, read and write every row as
 -- before, and every other role (the read login) passes the first arm. The first two arms each read
 -- only the settings and are read once per statement. A policy names no role, so it is made before
--- dispatch_app exists (20261209203104_dispatch_app_role, the last migration of this release, makes
+-- dispatch_app exists (20261210105148_dispatch_app_role, the last migration of this release, makes
 -- it). store.RowSecurityClasses names the table's class and reason, and
 -- store.TestEveryTableIsClassedForRowSecurity holds it to the catalog.
 --

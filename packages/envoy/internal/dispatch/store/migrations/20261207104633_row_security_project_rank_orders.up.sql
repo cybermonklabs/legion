@@ -14,7 +14,7 @@
 -- The table gets row security, not forced, and one viewer policy, for all commands and to public.
 -- USING and WITH CHECK have the same arms: not the request role, the all-public open-viewer fast
 -- path, or the project rule. The owner bypasses row security and other roles pass the first arm.
--- The policy names no role and sorts before 20261209203104_dispatch_app_role, which stays last.
+-- The policy names no role and sorts before 20261210105148_dispatch_app_role, which stays last.
 --
 -- This migration locks only this table at SHARE or stronger.
 -- The table is new in this deploy on the production database, so no reader of the release before

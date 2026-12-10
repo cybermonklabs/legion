@@ -555,6 +555,41 @@ func groupDMyAnswers(filters historyFilters, candidates string) *indexExplain {
 	return groupDOwnWords(statement, arguments, candidates, groupDPerson)
 }
 
+// The count of a session's writes on an issue since its newest event by a person
+// (sessionWritesSinceHumanQuery, computeWriteAdvice), through its lookup (F2): groupCFixture's
+// project and issues, a person's comment first on each issue and, after it, six writes on it of
+// each of three sessions, the session of the issue's own number and the next two, of the three
+// types the count names. So groupDSession's writes on groupCTextEnd are six entries of
+// events_issue_session_writes among groupCRows times eighteen, and the person's comment on it one
+// entry of events_issue_person_events among groupCRows.
+var (
+	groupDSessionWritesFixture = append(slices.Clone(groupCFixture[:2]),
+		fmt.Sprintf(`insert into events (issue_key, seq, type, actor, payload, notify)
+			select '%[1]s-' || n, 1, 'comment.created', '{"kind":"user","id":"alice"}', '{}', false
+			from generate_series(1, %[2]d) n`, groupCProject, groupCRows),
+		fmt.Sprintf(`insert into events (issue_key, seq, type, actor, payload, notify)
+			select '%[1]s-' || n, 1 + w, (array['message.created', 'comment.created', 'ask.opened'])[1 + (w / 3) %% 3],
+			       jsonb_build_object('kind', 'session', 'id', 'agent-' || (1 + (n + w %% 3 - 1) %% %[2]d)), '{}', false
+			from generate_series(1, %[2]d) n cross join generate_series(1, 18) w`, groupCProject, groupCRows),
+		`analyze projects, issues, events`)
+	// groupDSessionWrites is the EXPLAIN of the count of groupDSession's writes on groupCTextEnd,
+	// over groupDSessionWritesFixture, whose lookup the count binds to the same two.
+	groupDSessionWrites = withLookup(&indexExplain{fixture: groupDSessionWritesFixture, viewer: groupCViewer,
+		statement: sessionWritesSinceHumanQuery, arguments: []any{groupCTextEnd, groupDSession}},
+		sessionWritesSinceHumanLookup, groupCTextEnd, groupDSession)
+	// groupDSessionWritesRead is the count as a reader of both indexes its lookup walks.
+	groupDSessionWritesRead = indexReader{at: "api/write_advice.go var sessionWritesSinceHumanQuery (computeWriteAdvice), through dispatch_session_writes_since_person",
+		form: indexFormOwnerLookup, explain: groupDSessionWrites}
+)
+
+// sessionWritesKeyedBy are the two indexes the count's lookup walks, each with the key columns its
+// Index Cond must name: events_issue_person_events by the issue, and events_issue_session_writes
+// by the issue and the session, whose key is the actor's id (actor->>'id').
+var sessionWritesKeyedBy = map[string][]string{
+	"events_issue_person_events":  {"issue_key"},
+	"events_issue_session_writes": {"issue_key", "actor"},
+}
+
 // indexDisposition is the reviewed map of every index the catalog of a freshly migrated database
 // holds on a table of the classes P to R-repo (store.RowSecurityClasses) whose key expressions,
 // predicate or operator-class operators call a function with proleakproof false, read from the
@@ -896,6 +931,14 @@ var indexDisposition = map[string]indexUse{
 	// candidate function reads through either index of a person's words under the read's keys
 	// (groupAFewWordsRead, personWordsKeyedBy).
 	"events_person_words_with_declines": {group: "D", readers: []indexReader{groupAFewWordsRead}},
+	// main's two partial indexes of a session write's advice count (20261210003351,
+	// 20261210003352): their predicates' ->> and the session's key, actor->>'id', are not
+	// leakproof, so the count reads both through an owner lookup given the issue the write read under
+	// row security and the caller's own session (F2, 20261210105051), and counts each event it
+	// answers by its id under row security. The walk without the lookup fails the check of its keys
+	// under row security (requireSessionWritesControlsFail).
+	"events_issue_person_events":  {group: "D", readers: []indexReader{groupDSessionWritesRead}},
+	"events_issue_session_writes": {group: "D", readers: []indexReader{groupDSessionWritesRead}},
 
 	// E: author and anchor expressions on content tables. The anchored_to arms of graph_edges and
 	// of the count read the asks and comments anchored to a document through an owner lookup keyed
@@ -1089,7 +1132,7 @@ var indexDisposition = map[string]indexUse{
 	"pull_request_texts_messages_not_read": {group: "H", systemOnly: "no statement of this release reads or writes pull_request_texts"},
 	// The writing check's partial index of the outcomes it does not count (migration
 	// 20261119050001): its predicate calls cardinality, which is not leakproof.
-	"writing_check_events_uncounted_idx": {group: "H", systemOnly: "no request read keys it: writing_check_events is of class X (store.RowSecurityClasses), on which the role migration 20261209203104_dispatch_app_role revokes every privilege of dispatch_app, and no statement of this release reads it; its one writer, store.InsertWritingCheckEvent (api's recordWritingCheck, for a Rewrite request's rewrite_requested row), inserts in a transaction of its own under the server's lifetime context, which the request store runs on the system pool (store.WithSystemWork)"},
+	"writing_check_events_uncounted_idx": {group: "H", systemOnly: "no request read keys it: writing_check_events is of class X (store.RowSecurityClasses), on which the role migration 20261210105148_dispatch_app_role revokes every privilege of dispatch_app, and no statement of this release reads it; its one writer, store.InsertWritingCheckEvent (api's recordWritingCheck, for a Rewrite request's rewrite_requested row), inserts in a transaction of its own under the server's lifetime context, which the request store runs on the system pool (store.WithSystemWork)"},
 }
 
 // The fixture of group G: groupCRows stored pull request heads, each of a repository of its own
@@ -1573,6 +1616,46 @@ func requirePersonWordsControlsFail(t *testing.T, database *store.Store) {
 	refused("the read of a person's words with both its indexes dropped", plan, planJSON)
 }
 
+// requireSessionWritesControlsFail holds requireReadKeyedBy, over groupDSessionWritesFixture, to
+// passing the walk of the count's lookup as the lookup runs it, as its owner, keyed by the issue
+// and the session, and to refusing the planted control: the same walk run by the count's statement
+// itself, without the lookup, under events' row security. There actor->>'id', the session's key of
+// events_issue_session_writes, is not leakproof, so the planner reads that index by the issue alone
+// and leaves the session to a Filter, or reads events another way, and the walk reads every
+// session's writes on the issue after the person's event, past the cap. Both are explained in one
+// transaction of the request store under the fixture's viewer, which is rolled back.
+func requireSessionWritesControlsFail(t *testing.T, database *store.Store) {
+	t.Helper()
+	explain := groupDSessionWrites
+	ctx := context.Background()
+	tx, err := storetest.Request(t, database).Pool.Begin(store.WithViewer(ctx, explain.viewer))
+	if err != nil {
+		t.Fatalf("begin the controls' transaction under their viewer: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	setLocalRole(t, tx, "none")
+	for _, statement := range append(slices.Clone(explain.fixture), "analyze events") {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			t.Fatalf("write the controls' fixture (%s): %v", statement, err)
+		}
+	}
+	var body string
+	if err := tx.QueryRow(ctx, `select p.prosrc from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = $1`,
+		explain.candidates).Scan(&body); err != nil {
+		t.Fatalf("read the body of %s: %v", explain.candidates, err)
+	}
+	walk, walkJSON := decodedIndexPlan(t, lookupBodyExplained(t, tx, explain.candidates, explain.candidateArguments))
+	subject := "the walk of " + explain.candidates + " as its owner runs it"
+	if keyed := requireReadKeyedBy(t, walk, sessionWritesKeyedBy, subject, walkJSON); keyed != nil {
+		t.Logf("%s keeps its keys: %s", subject, keyed)
+	}
+	setLocalRole(t, tx, store.RequestRole)
+	control := "the walk of " + explain.candidates + " run by the count's statement itself, without the lookup, under row security"
+	plan, planJSON := explainedPlan(t, tx, "select count(*) from ("+body+") writes", explain.candidateArguments, "")
+	explaintest.RequireControlFails(t, control, "the control", "a walk keyed by the issue and the session from one that leaves the session to a Filter under row security",
+		json.RawMessage(planJSON), func(tb testing.TB) { requireReadKeyedBy(tb, plan, sessionWritesKeyedBy, control, planJSON) })
+}
+
 // plainIndexCondition is what plainIndexConditions holds of one statement of group I: its form,
 // and the EXPLAIN that shows it keeps the plain index under the request role.
 type plainIndexCondition struct {
@@ -1852,9 +1935,11 @@ type sensitiveIndex struct {
 // holds group I (plainIndexConditions) to a search of the request
 // packages' SQL, one holds the owner lookup of a keyword version's later version at a cut to
 // search_text_versions_item_start (groupALaterVersionAtACut), a plain index that the table's
-// policy takes from the request role, since it holds no project_key, and one holds the check of a
+// policy takes from the request role, since it holds no project_key, one holds the check of a
 // read of a person's words under its keys to refusing two plans that read them without their keys
-// (requirePersonWordsControlsFail).
+// (requirePersonWordsControlsFail), and one holds the check of the walk of a session write's
+// advice count under its keys to refusing that walk run without its lookup under row security
+// (requireSessionWritesControlsFail).
 func TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1957,6 +2042,9 @@ func TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 	})
 	t.Run("a_read_of_a_persons_words_with_a_key_as_a_filter_or_its_indexes_dropped_fails_its_check", func(t *testing.T) {
 		requirePersonWordsControlsFail(t, database)
+	})
+	t.Run("a_count_of_a_sessions_writes_walked_without_its_lookup_fails_its_check", func(t *testing.T) {
+		requireSessionWritesControlsFail(t, database)
 	})
 }
 

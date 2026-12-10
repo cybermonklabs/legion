@@ -324,6 +324,9 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_person_ask_replies":     definer("a person's answers (api's readMyAnswers): it reads comments_ask_replies_by_user as the owner by the canonical login, and answers the replies that comments' own rule function passes (F3)"),
 	"dispatch_person_direct_roots":    definer("a person's Agent replies (api's unreadDirectRepliesCTE, myAgentRootFilter's reads): it reads messages_direct_roots as the owner by the lower-cased login, of one session or of every one, and answers the roots that messages' own rule function passes (F3)"),
 
+	// The owner lookup of a session write's advice count (form F2, 20261210105051).
+	"dispatch_session_writes_since_person": definer("a session write's advice count (api's sessionWritesSinceHumanQuery): the session's id keys main's events_issue_session_writes as actor->>'id', which is not leakproof, so only the owner walks it and events_issue_person_events; it is given the key of the issue the write read under row security and the caller's own session, applies no rule, and answers at most 100 ids of that issue's events, which the statement counts by key under row security"),
+
 	// The results path's lookups (20261129182417). Each reads its index by a
 	// comparison without case (lower, not leakproof) as the owner, applies the table's own policy
 	// to every row, and answers keys alone, which the statement reads again under row security; a
@@ -558,7 +561,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"issues_search_items_queue":   invoker,
 	// main's 20261203165018 gives this function the owner bump of a message as well: it calls
 	// question_owner_bump with its own row's issue keys alone, which dispatch_app may call
-	// (20261209203104_dispatch_app_role) and which runs as its owner.
+	// (20261210105148_dispatch_app_role) and which runs as its owner.
 	"messages_search_items_queue": invoker,
 	"search_items_queue_by_id":    invoker,
 
@@ -759,7 +762,7 @@ func readsOnly(answers string) string {
 //
 // The rules that the policies call are here, since the read login runs every policy, and so are
 // the owner's lookups that dispatch_app calls. A function that runs as its owner and writes a
-// table loses PUBLIC's EXECUTE in 20261209203104_dispatch_app_role instead (ownerRunWriters in
+// table loses PUBLIC's EXECUTE in 20261210105148_dispatch_app_role instead (ownerRunWriters in
 // request_pool_test.go calls each), and dispatch_app is granted EXECUTE on it only where a
 // function that runs as its invoker calls it under the request role.
 var reviewedPublicCalls = map[string]string{
@@ -844,6 +847,9 @@ var reviewedPublicCalls = map[string]string{
 	"dispatch_person_answer_events":   readsOnly("the ids of a person's ask.answered events that events' policy passes"),
 	"dispatch_person_ask_replies":     readsOnly("the ids of a person's replies to asks that comments' policy passes"),
 	"dispatch_person_direct_roots":    readsOnly("the ids of the roots of a person's direct conversations that messages' policy passes"),
+
+	// The owner lookup of a session write's advice count.
+	"dispatch_session_writes_since_person": readsOnly("the ids of up to 100 of a session's messages, comments and asks on an issue since the issue's newest event by a person"),
 
 	// The results path's lookups.
 	"dispatch_pull_request_heads_at_commit":   readsOnly("the repository and number of each stored head at a commit that pull_request_heads' policy passes"),
