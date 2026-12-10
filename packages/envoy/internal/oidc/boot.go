@@ -9,23 +9,36 @@ import (
 	"github.com/sjawhar/envoy/natsurl"
 )
 
-// DiscoveryTimeout bounds one discovery read of an issuer, for a binary that reads its issuer
-// before it serves (the broker's issuerKeys). The broker takes its reads of the K8s and Google
-// issuers before it binds its port, and its read of the GitHub exchange issuer after the bind but
-// before it serves, so an issuer that accepts the connection and never answers has to refuse the
-// broker's boot rather than hang it: a hung boot serves no health endpoint and reports nothing.
-// Dispatch and the Envoy listener read nothing at boot and discover in the background instead
+// DiscoveryTimeout bounds an issuer's discovery read at boot, for a binary that reads its issuer
+// before it serves (the broker's issuerKeys: Google's issuer before it binds its port, GitHub's
+// after the bind and before it serves): an issuer that accepts the connection and never answers
+// has to refuse the boot rather than hang it, since a hung boot serves no health endpoint and
+// reports nothing. Dispatch and the Envoy listener read nothing at boot, and the broker's cluster
+// issuers refuse no boot (IssuerSet.Boot): each is discovered in the background instead
 // (LazyVerifier, discovery.go).
 const DiscoveryTimeout = 30 * time.Second
 
 // ConfigFromEnv reads the both-or-neither issuer/audience pair named by
-// issuerVar and audienceVar. Half a pair is a refusal naming the variable that
-// is missing; neither set returns two empty strings and no error, which is
-// "run no verifier". An issuer IssuerRefusal refuses is refused too. It reads
-// getenv and returns errors and nothing else, so a binary can call it from
-// wherever it validates the rest of its configuration — the discovery read is
-// the verifier's own job, never this one's.
+// issuerVar and audienceVar (PairFromEnv). Half a pair is a refusal naming the
+// variable that is missing; neither set returns two empty strings and no
+// error, which is "run no verifier". An issuer IssuerRefusal refuses is refused
+// too. It reads getenv and returns errors and nothing else, so a binary can
+// call it from wherever it validates the rest of its configuration — the
+// discovery read is the verifier's own job, never this one's.
 func ConfigFromEnv(getenv func(string) string, issuerVar, audienceVar string) (issuer, audience string, err error) {
+	if issuer, audience, err = PairFromEnv(getenv, issuerVar, audienceVar); err != nil {
+		return "", "", err
+	}
+	if err := IssuerRefusal(issuerVar, issuer); err != nil {
+		return "", "", err
+	}
+	return issuer, audience, nil
+}
+
+// PairFromEnv is ConfigFromEnv but for IssuerRefusal, which it leaves to its caller: the reader
+// of a setting that holds a list of issuers, as the broker's BROKER_K8S_OIDC_ISSUER does, refuses
+// each issuer of it by its place in the list, which a refusal of the whole value cannot name.
+func PairFromEnv(getenv func(string) string, issuerVar, audienceVar string) (issuer, audience string, err error) {
 	issuer = strings.TrimSpace(getenv(issuerVar))
 	audience = strings.TrimSpace(getenv(audienceVar))
 	switch {
@@ -35,9 +48,6 @@ func ConfigFromEnv(getenv func(string) string, issuerVar, audienceVar string) (i
 		return "", "", fmt.Errorf("%s is required when %s is set", issuerVar, audienceVar)
 	case audience == "":
 		return "", "", fmt.Errorf("%s is required when %s is set", audienceVar, issuerVar)
-	}
-	if err := IssuerRefusal(issuerVar, issuer); err != nil {
-		return "", "", err
 	}
 	return issuer, audience, nil
 }
