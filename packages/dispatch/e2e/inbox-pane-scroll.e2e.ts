@@ -354,6 +354,25 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
       await expect(head.getByRole("button", { name: /^Dismiss: / })).toBeVisible();
       await expect(firstUnread).toBeVisible();
       await expect(firstUnread).toContainText(THREAD_REPLY);
+      // The seed's premise (`LATE_REPLY`): the late reply's own body is taller than the column,
+      // so the first unread message above it has room to stand at the column's top. The poll
+      // below reads only what follows from it, through a scroll the thread makes once as it is
+      // drawn, so a reply too short for the column failed it only when nothing else the card
+      // drew under that message happened to fill the room. The premise is read here as it stands.
+      const premise = await card
+        .locator("[data-inbox-thread-turn]", { hasText: LATE_REPLY_FIRST_LINE })
+        .locator(".dispatch-markdown")
+        .evaluate((reply) => {
+          const column = document.querySelector<HTMLElement>('[data-testid="inbox-pane-scroller"]');
+          if (column === null) {
+            throw new Error("the reading column has no scroller");
+          }
+          return { column: column.clientHeight, reply: reply.getBoundingClientRect().height };
+        });
+      expect(
+        premise.reply,
+        `the seed's premise: the late reply's body is taller than the column, ${premise.column} px`
+      ).toBeGreaterThan(premise.column);
       await expect
         .poll(() => offsetInColumn(page, "[data-inbox-thread-first-unread]"))
         .toBeLessThanOrEqual(8);

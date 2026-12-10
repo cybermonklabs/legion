@@ -863,7 +863,11 @@ test("removing the agent while Type is open keeps the Filter usable and every ro
     const type = panel.getByRole("button", { exact: true, name: "Filter by type" });
     await type.click();
     const choices = page.getByRole("listbox", { name: "Type options" });
-    await choices.getByRole("option", { name: /^Question,/ }).click();
+    const question = choices.getByRole("option", { name: /^Question,/ });
+    // Type's choices are read as Type opens, before any press on them: a page that fails to
+    // draw them fails this read, rather than a press that waits for an option to come.
+    await expect(question, `${width}px: Type options, shown once Type is pressed`).toBeVisible();
+    await question.click();
     await expect(type).toContainText("Any");
     await expect(choices).toBeVisible();
     await panel.getByRole("button", { exact: true, name: "Remove agent filter" }).click();
