@@ -374,12 +374,16 @@ judged_test=TestEveryAnswerOfThePublishRouteHasACapturedFixture
 # judge <id> is whether the fixture of id holds the answer id names, as the test judges it: the
 # notify test binary runs judged_test's subtest of id over judged/<id>, a directory that holds
 # that fixture and its gzipped body alone, which LEGION_TEST_PUBLISH_FIXTURES names, so a fixture
-# of an id the test's list does not hold is refused too, and so is an id with no fixture. The
-# fixture passes only where the binary exits 0 and its -test.v output holds the PASS line of
-# judged_test and of its subtest id: the binary also exits 0 where -test.run matches no test, as
-# after judged_test is renamed, printing neither line, and where it matches judged_test but none
-# of its subtests, as after the subtests are named otherwise, printing judged_test's line alone.
-# The test's output goes to logs/<id>.judged.log.
+# of an id the test's list does not hold is refused too, and so is an id with no fixture. Beside
+# it, LEGION_TEST_PUBLISH_LISTENER_REVISION names listener_commit, the full commit this run built
+# its listener at: the test holds the fixture's listener, and the commit its command names, to
+# that commit rather than to the one its list pins for the committed fixture of id, holds it to
+# every other rule of the answer as it holds the committed fixtures, and refuses the directory
+# without the commit. The fixture passes only where the binary exits 0 and its -test.v output
+# holds the PASS line of judged_test and of its subtest id: the binary also exits 0 where
+# -test.run matches no test, as after judged_test is renamed, printing neither line, and where it
+# matches judged_test but none of its subtests, as after the subtests are named otherwise, printing
+# judged_test's line alone. The test's output goes to logs/<id>.judged.log.
 judge() {
 	local id=$1 dir=$work/judged/$1 log=$logs/$1.judged.log
 	rm -rf "$dir"
@@ -390,8 +394,8 @@ judge() {
 	if [ -f "$out/$id.request.json.gz" ]; then
 		cp "$out/$id.request.json.gz" "$dir/"
 	fi
-	LEGION_TEST_PUBLISH_FIXTURES=$dir "$bin/notify.test" -test.v \
-		-test.run "^$judged_test\$/^$id\$" >"$log" 2>&1 &&
+	LEGION_TEST_PUBLISH_FIXTURES=$dir LEGION_TEST_PUBLISH_LISTENER_REVISION=$listener_commit \
+		"$bin/notify.test" -test.v -test.run "^$judged_test\$/^$id\$" >"$log" 2>&1 &&
 		grep -qE "^--- PASS: $judged_test \(" "$log" &&
 		grep -qE "^ +--- PASS: $judged_test/$id \(" "$log"
 }

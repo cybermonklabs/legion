@@ -189,3 +189,13 @@ after it has written every fixture it could (a listener that answers `400-forwar
 answer the list does not hold, is one); 2 when it refuses to start: no listener commit, no
 `CAPTURE_RUN`, or a change under `packages/daemon` or `packages/envoy`; and, when a step of the run
 fails, 1 where the script stops the run itself, else the status of the command that failed.
+
+Beside `LEGION_TEST_PUBLISH_FIXTURES` the script sets `LEGION_TEST_PUBLISH_LISTENER_REVISION` to
+the listener commit it was given, in full. The test holds the fixture in that directory to that
+commit, as its `listener` and in its `command`, rather than to the commit the list pins for its
+answer, and to every other rule of the answer as it holds the fixtures here: a capture is judged
+against the listener it was asked to capture from. The test takes the two variables together or
+not at all. It refuses a directory without a revision, a revision that is not a full lowercase
+commit, and a revision without a directory, so no revision changes the listener a fixture here is
+held to: run without either, the test holds each fixture here to the commit the list pins for its
+answer (`capturedListener`, or `capturedReceiptListener` for `504-receipt-timeout`).
