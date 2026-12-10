@@ -49,7 +49,7 @@ type serverWriteState struct {
 	claimWalkBound time.Duration
 	// requestKeyLease, requestKeyRenewal and requestKeyRunLimit replace a keyed request's lease
 	// (IdempotencyLease, a minute), how often a running handler renews it (keyedLeaseRenewal) and
-	// how long a handler runs (keyedHandlerLimit); zero, which every server the deployment builds
+	// how long a handler runs (IdempotencyRunLimit); zero, which every server the deployment builds
 	// leaves them, keeps those. The renewal and the run bound run on the server's clock
 	// (Deps.Clock), so a test that needs a renewal or the bound moves that clock. Only a test sets
 	// these: one that ages a lease in the database itself sets the renewal past the run, so no

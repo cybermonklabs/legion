@@ -982,6 +982,9 @@ func TestRenderKeepsStoredMarkdownThatReadsBack(t *testing.T) {
 		":::callout{#c1 kind=\"note\" title=\"T\"}\n- :::\n:::\n",
 		":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich?\n\n- first\n- :::\n:::\n",
 		":::callout{#c1 kind=\"note\" title=\"T\"}\n1. :::\n:::\n",
+		// A no-break space before `:::` is no closing fence for either parser, which take only
+		// spaces and tabs as a fence's indentation.
+		":::callout{#c kind=\"note\" title=\"T\"}\n\u00a0:::\n:::\n",
 		// A task item's checkbox is already on the line, so its text opens no block.
 		"- [ ] ::1 answers on port 80\n",
 		"- [x] ---\n",
