@@ -27,14 +27,25 @@ const RollupGraphQLTimePerMinute = 10 * time.Second
 // RollupShare is the share of the pass's period (Reconciler.PassTimeout, else Interval) a process's
 // first read of the CI rollups (readRollups) has, one part in RollupShare from the read's beginning
 // on the pass's clock: a minute of a 5-minute pass, so the heads keep the rest of their share of the
-// bound (CIResultsShare). At or past the end of its share the read begins no token lookup and no
-// query, and it sleeps no wait between two queries that would end past it; the first query that
-// fails ends the read as well (queryRollups). The one call to GitHub in flight as the share ends is
-// not cut: a query, which GitHub's own 10-second limit on a GraphQL query and the client's deadline
-// of a request (githubapp.RequestTimeout) end, or a token lookup, which the client's deadlines of
-// its own requests end -- in a cold first pass the installation lookup, the grant read and the
-// mint. So the read ends within its share and that one call. Every head the read did not class
-// stays unread, and where nothing failed before, the read's failure names its share.
+// bound (CIResultsShare). The read ends at the first of these:
+//
+//   - its share: at or past the share's end it begins no token lookup and no query, and it sleeps
+//     no wait between two queries that would end past it;
+//   - the first query that fails: a transport error or a request that timed out, a status GitHub
+//     answers when it fails or refuses the query, an answer that does not decode, null data, or an
+//     errors entry that names no head of the query (queryRollups);
+//   - a rate limit at a token lookup or a query, GitHub's or the shared ledger's
+//     (githubapp/ratelimit);
+//   - the pass's own end (cutShort).
+//
+// It cuts no call to GitHub in flight: a query, which GitHub's own 10-second limit on a GraphQL
+// query and the client's deadline of a request (githubapp.RequestTimeout) end, or a token lookup,
+// which the client's deadlines of its own requests end -- in a cold first pass the installation
+// lookup, the grant read and the mint. Between the check of its share before a wait and the check
+// before the query it reads the shared limits once and leaves one pause (RequestPace), so the read
+// ends within its share, one read of the shared limits, one pause and that one call. Every head the
+// read did not class stays unread, and where nothing failed before, the read's failure names its
+// share.
 const RollupShare = 5
 
 // rollupsPerQuery is the most heads one query of the CI rollups asks about (rollupQuery): a
@@ -264,15 +275,14 @@ func (read *rollupRead) fail(err error) {
 // and asks about each group's heads in queries of at most rollupsPerQuery (queryRollups). Before
 // each query after the first it waits the share of GitHub's GraphQL time the query before it
 // leaves (githubapp.GraphQLWait, RollupGraphQLTimePerMinute) on the pass's clock, as the merge
-// window's reconcile waits between its own; no wait follows the last query. Then it stops where the
-// pass's end has come or a shared limit is in force on the token's scopes, as a head's read stops
-// (takeUpHead), and leaves the pause a REST request leaves (pace): the queries are within the
-// pass's bound, and the pass's first request waits nothing. RollupShare states the read's own
-// share of the pass and when the read ends (askRollups).
+// window's reconcile waits between its own; no wait follows the last query. Then it reads the
+// shared limits on the token's scopes, as a head's read does (takeUpHead), and leaves the pause a
+// REST request leaves (pace): the queries are within the pass's bound, and the pass's first request
+// waits nothing. RollupShare states the read's share of the pass and every way the read ends
+// (askRollups).
 //
-// A rate limit at a token, or the pass's end there, ends the read as well; any other token that
-// fails leaves its repository's heads unread, and the read goes on. queryRollups says what fails a
-// query and what of an answer leaves one head unread.
+// A token that fails other than as RollupShare says leaves its repository's heads unread, and the
+// read goes on. queryRollups says what of an answer leaves one head unread.
 //
 // It logs one INFO line, `ci reconcile start: rollups read`: heads, the heads it asked about;
 // queries, the queries it sent, a failed one among them and none a limit refused; concluded,
@@ -318,8 +328,7 @@ func (r *Reconciler) readRollups(ctx context.Context, heads []unreadHead, record
 // askRollups takes the tokens of asked and sends the queries of readRollups, writing in read each
 // head's class and the read's first failure, within the read's share of the pass's period by the
 // rules RollupShare states, which it measures on the pass's clock from its own beginning rather
-// than arming a bound of its own. It returns where its share, a failed query, a rate limit or the
-// pass's end ends the read.
+// than arming a bound of its own. It returns where the read ends (RollupShare).
 func (r *Reconciler) askRollups(ctx context.Context, asked []rollupHead, c *counts, read *rollupRead) {
 	clock := r.deadlineClock()
 	share := r.period() / RollupShare
@@ -422,15 +431,14 @@ const rollupsRead = "read of the CI rollups"
 // queryRollups sends one query of the CI rollups of batch, heads of one installation, with token
 // (rollupQuery), and writes in read the class GitHub answered for each head and the first
 // failure. It answers how long the query took on the pass's clock, which sets the wait before the
-// next query (askRollups), and false where the query failed, which ends the read (RollupShare) and
-// leaves every head of batch unread: a rate limit, GitHub's or the shared ledger's, the pass's end,
-// a transport error or a request that timed out, an answer GitHub fails or refuses, one that does
-// not decode or holds no data, and an errors entry whose path is empty or does not begin with the
-// field h<i> of a head of batch. An errors entry whose path begins with the field of a head leaves
-// that head unread, whatever data GitHub answers there, and the read goes on; so does a field
-// GitHub answers null or with no commit. The failure it keeps, where none came before, is the
-// query's own: the limit's, the error's, or an errors entry's type and message, the entry that
-// failed the query where one did, and else the first.
+// next query (askRollups), and false where the query failed or met a rate limit or the pass's end
+// (RollupShare lists them), which ends the read and leaves every head of batch unread. An errors
+// entry names no head of batch where its path is empty or does not begin with the field h<i> of
+// one. An errors entry whose path begins with the field of a head leaves that head unread,
+// whatever data GitHub answers there, and the read goes on; so does a field GitHub answers null or
+// with no commit. The failure it keeps, where none came before, is the query's own: the limit's,
+// the error's, or an errors entry's type and message, the entry that failed the query where one
+// did, and else the first.
 func (r *Reconciler) queryRollups(ctx context.Context, token, scope string, batch []rollupHead, c *counts, read *rollupRead) (took time.Duration, goOn bool) {
 	query, variables := rollupQuery(batch)
 	clock := r.deadlineClock()

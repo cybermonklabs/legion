@@ -557,15 +557,17 @@ func TestAProcessWhoseOnlyUnreadHeadIsCarriedAndWaitsOnAnEndReadsItInItsFirstPas
 // Interval and a pace of five seconds, one Interval after the restart, and the CI-results runs it
 // reads in its share of the bound include run 8001, created 59 minutes before the restart, with no
 // read recorded. GitHub takes five seconds of the pass's clock over each query and answers it 502;
-// or takes fifteen seconds and answers it; or answers each at once with no field and an errors
-// entry that names none, which fails the whole query. A query that fails ends the read, and a
-// query whose wait after the query before it would pass the read's share is not sent: either way
-// the pass sends GitHub one query, its rollups line counts unread every head that query did not
-// class and names the failure that ended the read, the share where the share did, and the pass
-// reads at least 20 heads, the newest head the read left unread first, and records run 8001. The
-// controls are a read that goes on past a failed query, which sends a second query after a 502 at
-// five seconds, its wait of 25 seconds inside the share, and four more after the answer that names
-// no field; and a read with no share of its own, whose five queries at fifteen seconds, each after
+// or takes fifteen seconds, or nine and a half, and answers it; or answers each at once with no
+// field and an errors entry that names none, which fails the whole query. A query that fails ends
+// the read, and a query whose wait after the query before it would pass the read's share, or whose
+// pause after that wait ends past it, is not sent: either way the pass sends GitHub one
+// query, its rollups line counts unread every head that query did not class and names the failure
+// that ended the read, the share where the share did, and the pass reads at least 20 heads, the
+// newest head the read left unread first, and records run 8001. The controls are a read that goes
+// on past a failed query, which sends a second query after a 502 at five seconds, its wait of 25
+// seconds inside the share, and four more after the answer that names no field; a read that sends
+// a query once its pause is over, which sends a second at nine and a half seconds, 62 seconds into
+// the read; and a read with no share of its own, whose five queries at fifteen seconds, each after
 // the first waiting five times the query before it, go past the whole bound and end the pass
 // inside the read.
 func TestARollupReadGitHubIsSlowToAnswerEndsWithinItsShareOfTheFirstPass(t *testing.T) {
@@ -590,6 +592,13 @@ func TestARollupReadGitHubIsSlowToAnswerEndsWithinItsShareOfTheFirstPass(t *test
 	}, {
 		name:    "GitHub answers each query after fifteen seconds",
 		took:    15 * time.Second,
+		classed: rollupsPerQuery,
+		share:   true,
+	}, {
+		// The wait before the second query, 47.5 s, ends 57 s into the read, inside its share,
+		// and the pause before that query, five seconds, at 62 s, past it.
+		name:    "GitHub answers each query after nine and a half seconds",
+		took:    9500 * time.Millisecond,
 		classed: rollupsPerQuery,
 		share:   true,
 	}, {
@@ -648,8 +657,9 @@ func TestARollupReadGitHubIsSlowToAnswerEndsWithinItsShareOfTheFirstPass(t *test
 				t.Errorf("the new process's first pass left CI-results run 8001 with outcome %q, found %t; want %q", stored.Outcome, found, specresults.ReadRecorded)
 			}
 			// The heads' share of the bound is four fifths of Interval, 240 s (CIResultsShare). The
-			// read spends row.took of it, and a head with no CI two requests five seconds apart, 10
-			// s, so some 22 heads fit in the 225 s to 240 s left.
+			// read spends row.took of it, or 62 s at nine and a half seconds a query with its wait
+			// and pause, and a head with no CI two requests five seconds apart, 10 s, so some 18 to
+			// 24 heads fit in the 178 s to 240 s left, and more after the CI-results runs.
 			if read := number(t, h.passLine(), "heads"); read < 20 {
 				t.Errorf("the new process's first pass read %d heads, want at least 20 in what the read of the rollups left of the heads' share", read)
 			}
