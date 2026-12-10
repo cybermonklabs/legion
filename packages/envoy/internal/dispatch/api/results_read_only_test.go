@@ -95,7 +95,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 					storeParityHold(t, s.rig.database, parityRepo, integrationCommit, baseMergeCommit)
 				})
 			}},
-		{name: "7 a stored branch refusal answers another commit", verification: parityAfterMergeCheck, check: "m1", commits: []string{strayCommit, integrationCommit},
+		{name: "7 a stored branch refusal leaves each commit on that branch unknown and owes nothing", verification: parityAfterMergeCheck, check: "m1", commits: []string{strayCommit, integrationCommit},
 			before: []string{unknown, unknown},
 			seed: func(t *testing.T, p *parityPair, issue string) {
 				merge(t, p, issue, "integration/x")
