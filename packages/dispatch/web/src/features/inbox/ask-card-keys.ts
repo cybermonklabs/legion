@@ -133,7 +133,8 @@ export function useAskCardKeys(
       when: () => actions()?.rewrite !== undefined,
     },
     {
-      effect: "moves the reader",
+      // A write that sends the box as a question back: it moves neither the focus nor the place.
+      effect: "moves nothing",
       id: "ask-back",
       keys: "b",
       label: "Ask back",

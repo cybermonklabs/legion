@@ -2701,8 +2701,6 @@ function InboxBody({
       //
       // Below 1280 px a row's reading view hides the list, so there is no row to come back to:
       // `leave-reading` below is that width's Escape, and this one stands down there.
-      // A card asking back takes Escape first, out of Ask back and into answering, and the
-      // reader stays in it.
       when: backApplies,
     },
     {
@@ -2713,8 +2711,8 @@ function InboxBody({
       // head - Snooze, Priority - holds no text of the reader's, so Escape there is the way back to
       // the row, as it was from the card's own Snooze. Inside the question's card - an option, a
       // button - one level out is the view itself, its scroller, where the next Escape is the
-      // list: the options the reader picked are the card's own state, and closing the view would
-      // drop them. Registered ahead of `clear-selection`, so the marks the bulk bar holds outlast it.
+      // list: one press never leaves the card and the view at once. Registered ahead of
+      // `clear-selection`, so the marks the bulk bar holds outlast it.
       // Not a palette row, for the reason `clear-selection` gives.
       effect: "moves the reader",
       id: "leave-reading",
