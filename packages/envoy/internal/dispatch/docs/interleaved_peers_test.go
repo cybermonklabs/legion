@@ -152,8 +152,8 @@ func TestARoomWhosePeersUpdatesReachItsPersistenceOutOfOrderSettlesBoth(t *testi
 // them as Parked. The peer hook stores either kind before answering, with guarded markers for
 // the former, so a restart before the predecessor loses neither. The predecessor then releases
 // the waiting edit, through a judged landing for guarded content and an ordinary drain otherwise.
-// The stored history and rendered replica must hold both edits without leaving a pending append
-// or settlement for the original parked-only commit.
+// A reload of the stored history must hold what the live room holds, without leaving a pending
+// append or settlement for the original parked-only commit.
 func TestARoomsParkedOnlyCommitIsStoredAndReplaysFromItsLog(t *testing.T) {
 	t.Parallel()
 	t.Run("valid", func(t *testing.T) { parkedOnlyCommitSurvivesReload(t, false) })
@@ -228,9 +228,9 @@ func parkedOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 	if owed := copyOwed(t, service, artifactID); owed != 0 {
 		t.Fatal("storing the parked bytes marked the document owing a settlement")
 	}
-	replica := service.replicaOf(room)
-	if replica == nil {
-		t.Fatal("the room has no rendered replica")
+	rendering := service.renderingOf(room)
+	if rendering == nil {
+		t.Fatal("the room has no rendering state")
 	}
 	var applyErr error
 	loaded, err := loadRoomHistory(context.Background(), service.persistence, artifactID)
@@ -289,32 +289,35 @@ func parkedOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 		t.Fatalf("stored-order report once the predecessor is stored = %+v, want nothing awaiting", report)
 	}
 
-	replayed := replica.hold()
-	if replayed == nil {
-		t.Fatal("the rendered replica did not drain the room's log")
+	rendering.observe()
+	if pending := rendering.log.Pending(); pending != 0 {
+		t.Fatalf("the room's rendering state left %d updates in the log", pending)
 	}
-	defer replica.mu.Unlock()
-	live, err := snapshotDocument(room)
+	state, _, _, err := service.readPoint(artifactID, room)
 	if err != nil {
-		t.Fatalf("copy the live room: %v", err)
+		t.Fatalf("readPoint of the live room: %v", err)
+	}
+	live := newDocumentCopy()
+	if err := crdt.ApplyUpdateV1(live, state, nil); err != nil {
+		t.Fatalf("open the live room's state: %v", err)
 	}
 	// A landing can split a text struct where an ordinary drain merges it. Compare the
 	// clocks, deletions and both roots this fixture writes, not that encoding choice.
-	if got, want := replayed.StateVector(), live.StateVector(); !maps.Equal(got, want) {
-		t.Fatalf("the replayed clocks are %v, want %v", got, want)
+	if got, want := reloaded.StateVector(), live.StateVector(); !maps.Equal(got, want) {
+		t.Fatalf("the stored history's clocks are %v, want the live room's %v", got, want)
 	}
-	if !sameDeletes(crdt.DeleteSetFromDoc(replayed), crdt.DeleteSetFromDoc(live)) {
-		t.Fatal("the replica and live room have different deletions")
+	if !sameDeletes(crdt.DeleteSetFromDoc(reloaded), crdt.DeleteSetFromDoc(live)) {
+		t.Fatal("the stored history and the live room have different deletions")
 	}
-	if replayed.GetXmlFragment(fragmentName).ToXML() != live.GetXmlFragment(fragmentName).ToXML() {
-		t.Fatal("the replica and live room have different document trees")
+	if reloaded.GetXmlFragment(fragmentName).ToXML() != live.GetXmlFragment(fragmentName).ToXML() {
+		t.Fatal("the stored history and the live room have different document trees")
 	}
-	if got, want := replayed.GetText("t").ToString(), live.GetText("t").ToString(); got != want {
-		t.Fatalf("the replayed text is %q, want %q", got, want)
+	if got, want := reloaded.GetText("t").ToString(), live.GetText("t").ToString(); got != want {
+		t.Fatalf("the stored history's text is %q, want the live room's %q", got, want)
 	}
-	for _, doc := range []*crdt.Doc{replayed, live} {
+	for _, doc := range []*crdt.Doc{reloaded, live} {
 		if pending := doc.PendingStats(); pending.Items+pending.Guarded+pending.DeleteRanges != 0 {
-			t.Fatalf("the replayed or live document still parks content: %+v", pending)
+			t.Fatalf("the stored history or the live room still parks content: %+v", pending)
 		}
 	}
 }

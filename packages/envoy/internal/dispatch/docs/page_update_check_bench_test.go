@@ -10,7 +10,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-	"weak"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
@@ -400,7 +399,7 @@ func (f *durableFixture) liveWrite(b *testing.B) {
 			b.Fatalf("store the live write: %v", err)
 		}
 		b.StartTimer()
-		if err := f.service.publishLiveUpdate(f.artifactID, update, version, publishedRendering{}, weak.Pointer[crdt.Doc]{}, nil); err != nil {
+		if err := f.service.publishLiveUpdate(f.artifactID, update, version, publishedRendering{}, nil); err != nil {
 			b.Fatalf("publish the live write: %v", err)
 		}
 	}
