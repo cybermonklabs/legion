@@ -1574,27 +1574,19 @@ const PullRequestHeadBatch = 200
 // write left it: a merge delivered by a `pull_request` envelope naming no head repository, or
 // carrying a body the listener cut from a pull request whose head is this repository's, is one
 // such row (recordPullRequestHead attributes nothing from either), and so is every pull request
-// merged under an older attribution rule — a title naming another repository's issue first was
-// the whole of INFRA-1240. Such a row credited to nobody leaves every `before_merge` result at its
-// head standing at no basis for ever, and one that kept the issue an earlier read credited keeps
-// it for ever, though the pull request was edited to name another before it merged.
+// merged under an older attribution rule. Such a row credited to nobody leaves every
+// `before_merge` result at its head standing at no basis for ever, and one that kept the issue
+// an earlier read credited keeps it for ever, though the pull request was edited to name another
+// before it merged.
 //
-// The unread term takes a row whatever its issue for that second kind. An incomplete write keeps
-// the row's issue and leaves the row unread (UpsertPullRequestHead), so `checked_at is null` is
-// exactly a row whose issue no read has decided since it last changed. Holding the merged term to
-// the rows credited to nobody, as it was before rule 10, left a merge whose cut or head-less
-// envelope kept an earlier read's issue out of every pass.
+// The unread term takes a row whatever its issue: an incomplete write may keep the attribution
+// an earlier read chose. Restricting this term to uncredited rows could leave that attribution
+// in place without a later full read.
 //
-// The rule half of the arm takes a row an older rule credited too, which is R8 of INFRA-1522:
-// rule 2 ranks the head branch and the two links above the title and the body, so a child's
-// pull request that rule 1 credited to the parent its title names belongs to the child, and
-// only a read that judges the row again moves it. Under rule 1 that half was held to the rows
-// credited to nobody, since nothing but the repository test could then pass a candidate over
-// and a credited row would have kept its issue; a change of the ranking is exactly the change
-// that can move one, so the rows already credited are read again with the rest. It takes an open
-// row as well as a merged one, since no timer reads an open row a read has stamped. It leaves out
-// a row the unread term takes: that term answered every unread row whenever it left room under
-// limit, so the row would be read twice in one pass.
+// A change of attribution ranking can move a credited row, so rows already credited are read
+// again with the rest. This includes open rows: no timer reads an open row a read has stamped.
+// The rule term excludes rows offered by the unread term, which already offers them whenever
+// there is room under the limit, so a row is not read twice in one pass.
 //
 // The bound is one offer per write that left the row unread and one per rule version, and the
 // read ends the offer whatever it concluded, but for a read that itself leaves the row unread
@@ -2583,16 +2575,10 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 		return nil, err
 	}
 	// An envelope carries at most 2048 runes of the body and says so in body_truncated: a trailer
-	// or a key past the cut is not in it, and a mention before the cut would decide the issue, the
-	// row stamped read at this build's rule. So a cut body attributes nothing here: the write is
-	// incomplete, which adds no issue to a new row, takes none from a stored one and leaves the row
-	// unread whatever read stamped it before (UpsertPullRequestHead), and the reconcile's read of the
-	// whole pull request decides at its next pass, an open row and a merged one alike
-	// (ListStalePullRequestHeads, dispatch://INFRA-2181). The cost is that a pull request with a
-	// long body is credited at that pass rather than at its event, and that the pass reads each
-	// pull request a cut envelope reached since the pass before, one read however many envelopes
-	// there were. Reading the pull request here instead would spend a GitHub call on every such
-	// envelope, and a refused or rate-limited read would leave this same incomplete write.
+	// past the cut may override an issue mentioned before it. A truncated body therefore cannot
+	// decide attribution for a head in this repository. Reading the whole pull request here would
+	// spend a GitHub call on every such envelope; a refused or rate-limited read would still leave
+	// the attribution incomplete.
 	//
 	// A head outside this repository is the exception (headInOwnRepository). It attributes nobody
 	// whatever its title, body or branch say (headAttribution), so the cut hides no source from it,
