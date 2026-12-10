@@ -918,10 +918,6 @@ func TestEveryEventOfTheCatalogueHasAMakerAndARecord(t *testing.T) {
 		if row.record != section+"."+row.name {
 			t.Errorf("%s: %s's record is %q, want %s.%s", row.file, row.name, row.record, section, row.name)
 		}
-		if row.kind == "drive" {
-			// The drives' makers are drives.go's, whose rows t-drives adds.
-			continue
-		}
 		judged[row.kind]++
 		if _, ok := schemaAt(t, schema, "$defs", section, "properties")[row.name]; !ok {
 			t.Errorf("%s: %s has no record field %s in results-v1.schema.json", row.file, row.name, row.record)
@@ -935,11 +931,11 @@ func TestEveryEventOfTheCatalogueHasAMakerAndARecord(t *testing.T) {
 			t.Errorf("%s: %s's maker is registered as a %s, the catalogue says %s", row.file, row.name, kind, row.kind)
 		}
 	}
-	if judged["event"] < 13 || judged["fault"] < 6 {
-		t.Errorf("the catalogues name %d events and %d faults, want side A's 13 and 6 at least", judged["event"], judged["fault"])
+	if judged["event"] < 13 || judged["fault"] < 6 || judged["drive"] < 10 {
+		t.Errorf("the catalogues name %d events, %d faults and %d drives, want side A's 13, 6 and 10 at least", judged["event"], judged["fault"], judged["drive"])
 	}
 	for name, kind := range makers {
-		if kind != "event" && kind != "fault" {
+		if _, ok := sections[kind]; !ok {
 			continue
 		}
 		if !slices.ContainsFunc(rows, func(r catalogueRow) bool { return r.name == name && r.kind == kind }) {
