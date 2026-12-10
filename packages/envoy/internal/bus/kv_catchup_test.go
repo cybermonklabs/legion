@@ -263,17 +263,24 @@ func checkRefusedCreateFailsAtOnce(t *testing.T, cluster *testnats.Cluster) {
 // the test's give-up.
 // After the relay drops the create, the fake-clock row moves the start's clock to the earliest
 // pending deadline, the create's own RequestTimeout. If the create waits on the JetStream context
-// instead, the earliest deadline is the start's hang guard. Then the row waits for the stream to
-// serve. It advances fake once before the guard to retry any pending reads the group may have left
-// unanswered during its election (retryReadsOnceServing). No verdict reads how long anything took.
+// instead, the earliest deadline is the start's hang guard. The row moves its fake only after the
+// relay has seen the dropped create, so it takes the real-clock bound off the create's sends
+// (withoutRealClockBound): a stall of the wall clock past the create's wait cannot end the dropped
+// try before the row moves its fake. Then the row waits for the stream to serve. It advances fake
+// once before the guard to retry any pending reads the group may have left unanswered during its
+// election (retryReadsOnceServing). No verdict reads how long anything took.
 // The move fires every wait pending before the guard, including the second create's wait if
 // it is still pending when the stream first serves. Firing it makes a third create, which is
 // allowed by the verdict below. If a later change of leader loses a read, the start does not
 // resend it and the row fails at the test's give-up.
 //
-// The held-clock row leaves its clock still and sets WithResentWriteWait to 100 ms, so the
-// real-clock bound triggers a resend. If the test gives up, movedAtTheGiveUp fails the row before
-// moving the held clock.
+// The held-clock row sets WithResentWriteWait to 100 ms and keeps the real-clock bound, so that
+// bound alone sends the dropped create again while the clock is held. The stream exists only
+// after that resend, and the row moves its clock only once the stream serves. The start's read
+// limits run on the held clock too, so the row then advances it once before the guard to retry
+// any pending reads the group may have left unanswered during its election
+// (retryReadsOnceServing). If the test gives up, movedAtTheGiveUp fails the row before moving
+// the held clock.
 //
 // The relay must see the dropped create and at least one more. It cannot tell which sends got an
 // answer.
@@ -292,7 +299,7 @@ func checkDroppedCreateIsSentAgain(t *testing.T, cluster *testnats.Cluster) {
 			Replicas: 3,
 		}
 		ensured := runCall(func() (KeyValue, error) {
-			return EnsureKeyValue(t.Context(), client.Conn, client.JS(), cfg)
+			return EnsureKeyValue(withoutRealClockBound(t.Context()), client.Conn, client.JS(), cfg)
 		})
 		awaitSent(t, relay, 1, "the start's first create, which the relay drops")
 		moveToEarliest(t, fake, "the start's fake clock has no pending deadline after the relay dropped the first create")
@@ -328,7 +335,12 @@ func checkDroppedCreateIsSentAgain(t *testing.T, cluster *testnats.Cluster) {
 			Storage:  nats.FileStorage,
 			Replicas: 3,
 		}
-		kv, err := EnsureKeyValue(ctx, client.Conn, client.JS(), cfg)
+		ensured := runCall(func() (KeyValue, error) {
+			return EnsureKeyValue(ctx, client.Conn, client.JS(), cfg)
+		})
+		retryReadsOnceServing(t, held, held.Now().Add(startHangGuard), ensured.ended, cluster, "KV_"+bucket, cfg.Replicas)
+
+		kv, err := ensured.await(t, "the start to return after the dropped create")
 		if err != nil {
 			t.Fatalf("the start whose first create was dropped could not create the bucket: %v", err)
 		}
@@ -581,11 +593,15 @@ func checkRaiseWhoseCopiesNeverCatchUpFailsTheStart(t *testing.T, cluster *testn
 // A raise whose copies never report current fails at the start's hang guard when the caller's
 // context does not end. The error names the bucket's stream and the guard. The start's guard runs
 // on the clock its context carries (withWaitClock), the row's fake, which the row moves to the
-// guard's deadline only after the start reads a copy as behind. The fake is held until the test's
-// give-up (movedAtTheGiveUp): a start that never reads a copy as behind runs on
-// context.Background, and at the give-up movedAtTheGiveUp fails the test and moves the fake past
-// the start's hang guard, which ends the start with the guard's error, unless the row's cleanup
-// stops the move first.
+// guard's deadline only after the start reads a copy as behind. The limits of the start's reads
+// run on the same fake, so a read the raised stream's group leaves unanswered during its election
+// is never sent again while the fake stays held, and the fake stays held until the start takes
+// that read. So the row first waits for the stream to serve and advances fake once before the
+// guard, which sends any such read again (retryReadsOnceServing). Beyond the row's own moves, the
+// fake is held until the test's give-up (movedAtTheGiveUp): a start that never reads a copy as
+// behind runs on context.Background, and at the give-up movedAtTheGiveUp fails the test and moves
+// the fake past the start's hang guard, which ends the start with the guard's error, unless the
+// row's cleanup stops the move first.
 func checkRaiseThatNeverSettlesEndsAtHangGuard(t *testing.T, cluster *testnats.Cluster) {
 	const bucket = catchupBucket + "_guard"
 	setUp, setUpJS := memberJetStream(t, cluster, 0)
@@ -602,6 +618,7 @@ func checkRaiseThatNeverSettlesEndsAtHangGuard(t *testing.T, cluster *testnats.C
 	ended := runCall(func() (KeyValue, error) {
 		return ensureKeyValue(withWaitClock(context.Background(), fake), slog.Default(), guard, conn, watcher, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
 	})
+	retryReadsOnceServing(t, fake, start.Add(guard), ended.ended, cluster, "KV_"+bucket, 3)
 	testwait.Receive(t, "the start to read a copy as behind", lagged)
 	moveTo(t, fake, start.Add(guard), "the start's hang guard")
 	_, err := ended.await(t, "the raise to end at the hang guard")
