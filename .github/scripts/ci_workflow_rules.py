@@ -1245,10 +1245,12 @@ def check_pr_disk_cache_saves(disk_paths: set, problems: list) -> None:
     (null head repo), non-PR events and unmodelled contexts are refused. Each save is read as
     written, an action's if: under its inputs' defaults, and each job's call of a local action
     under the inputs it gives, following that action's own calls of other local actions
-    (local_action_steps, rule 19's walk). Three limits: a save whose key and path are both other
+    (local_action_steps, rule 19's walk). Four limits: a save whose key and path are both other
     expressions, such as formal-models' fuzz-corpus save under
     `${{ steps.fuzz-cache.outputs.path }}`, is not recognised; a job's own with: values are read
-    as written, so a value from a workflow_call input or a matrix is not resolved; and a local
+    as written, so an expression there, such as a workflow_call input or a matrix value, is not
+    evaluated; the reader takes failure() and cancelled() as false, as on a run where every step
+    before succeeded, so a save under either is judged never to run and passes; and a local
     action whose directory holds no action file, or whose file loads as nothing (empty, or
     comments alone), is not followed, where rule 19 names it as an action that may save; one
     whose file fails to read or parse fails the check. A save whose key save_key cannot resolve
