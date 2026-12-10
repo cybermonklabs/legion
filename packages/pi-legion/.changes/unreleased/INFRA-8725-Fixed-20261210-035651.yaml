@@ -4,8 +4,7 @@ body: |-
   each Oh My Pi function from the module that defines it (`task/discovery`, `web/search/index`,
   `mcp/loader`, `extensibility/skills`) rather than the coding-agent package index, the bundle no
   longer carries zod's unused modules and locales or the Dispatch CLI's command table, and the
-  daemon API schemas no start reads, an architect's issue record among them, are built on their
-  first use.
+  daemon API schemas no start reads are built on their first use.
 time: 2026-12-10T03:56:51Z
 custom:
     Issue: INFRA-8725

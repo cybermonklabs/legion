@@ -27,12 +27,11 @@ import {
   slackMentionTopic,
 } from "@legion/contracts";
 import { daemonContract } from "@legion/contracts/daemon-contract";
-import { lazySchemasBuilt } from "@legion/contracts/lazy-schema";
+import { watchLazySchemaUses } from "@legion/contracts/lazy-schema";
 import {
   LegionCapabilityReport,
   type LegionCapabilityReportBody,
   type LegionControllerRegistration,
-  LegionIssueRecordResponse,
 } from "@legion/contracts/legion-api";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
@@ -94,7 +93,7 @@ import { logger } from "@oh-my-pi/pi-utils";
 import type { ConnectionOptions, NatsConnection } from "nats";
 import type envoyEntryDefault from "../../pi-envoy/extensions/envoy";
 import type { resetNatsConnectForTests as ResetNatsConnectForTests } from "../../pi-envoy/extensions/envoy";
-import { builtByImporting, usedBy } from "../../pi-envoy/test/lazy-schema-checks";
+import { builtByImporting } from "../../pi-envoy/test/lazy-schema-checks";
 import pkg from "../package.json";
 import {
   type CapabilityHost,
@@ -10265,14 +10264,12 @@ describe("the Legion plugin's inventory", () => {
  * pod, so it costs the build and the Proxy both, and it belongs among the eager ones. The rows
  * below are that check. One imports the entry in a process of its own and reads what the import
  * built; the others boot a claim pane, with the Envoy entry beside it as a Legion pane runs it,
- * through its capability report and its first turn, and read every lazy schema the start used,
- * built or not, since the rows above have built schemas in this process (`watchLazySchemaUses`).
- * A row that fails names each lazy schema the start reached: make it eager, at its definition, or
- * take the start path off it. A path only some starts reach (a delivered message, a send, a tool
- * call, an error answer) is not driven here, and its schemas stay lazy. So is an architect's read
- * of its issue's record at the end of its turn, which no phase worker's or controller's start
- * reaches: the record's schema (`LegionIssueRecordResponse`) is built there, at its first use,
- * and the last row holds that the read still gives the answer it gave when the schema was eager.
+ * through its capability report and its first turn to that turn's end, and read every lazy schema
+ * the start used, built or not, since the rows above have built schemas in this process
+ * (`watchLazySchemaUses`). A row that fails names each lazy schema the start reached: make it
+ * eager, at its definition, or take the start path off it. A path only some starts reach (a
+ * delivered message, a send, a tool call, an error answer) is not driven here, and its schemas
+ * stay lazy.
  */
 describe("the lazy schemas a Legion pane's start uses", () => {
   test("importing the entry builds no lazy schema", async () => {
@@ -10280,170 +10277,124 @@ describe("the lazy schemas a Legion pane's start uses", () => {
     expect(built).toEqual([]);
   });
 
-  /** The daemon's record of `issue` standing at `phase`: the record the rows of "a phase worker
-   *  left idle with its phase open" answer. */
-  const issueRecord = (issue: IssueKey, phase: string) => ({
-    key: issue,
-    generation: 2,
-    phase,
-    status: "in_progress",
-    repo: "acme/widgets",
-    defaultBranch: "main",
-    workers: {},
-  });
-
-  const prompt = (issue: IssueKey) => ({
-    role: "user",
-    content: [{ type: "text", text: `Work ${issue}.` }],
-  });
-
   /**
-   * A claim pane for `role` on `issue`, booted, its claim's registration, its `legion` tool and
-   * the capability report its interval measures included, and its first turn run up to the
-   * turn's end: the daemon's prompt, the run, and a reply saying "Worked.". The stand-in daemon
-   * answers each route that start reaches as the daemon does, so no error answer is read, and
-   * `issue`'s record with `record`.
+   * Every lazy schema used from the boot of a claim pane for `role` on `issue`, the claim's
+   * registration, its `legion` tool and the capability report its interval measures included,
+   * to the end of its first turn: the daemon's prompt, the run, its stop pass (a worker's owed
+   * read, an architect's read of its issue's record) and its end (the turn's outcome). The stand-in
+   * daemon answers each route that start reaches as the daemon does, so no error answer is read.
    */
-  const startedPane = async (
-    role: LegionRole,
-    issue: IssueKey,
-    record: object
-  ): Promise<ClaimPane> => {
-    const pane = await claimPane({
-      role,
-      issue,
-      sessionId: `ses_lazy_start_${role}`,
-      agentsExposed: true,
-      extraRoutes: (url) => {
-        if (url.pathname === "/legion/v1/claims/activity") {
-          return new Response(null, { status: 204 });
-        }
-        if (url.pathname === "/legion/v1/claims/owed") {
-          return Response.json({ owes: true, work: `the implement phase of ${issue}` });
-        }
-        if (url.pathname === `/legion/v1/issues/${issue}/record`) return Response.json(record);
-        return undefined;
-      },
-    });
-    // Every row of the capability report reads `ok` with these tools active.
-    pane.activeTools.push("web_search", ...ENVOY_TOOL_NAMES);
-    await pane.start();
-    expect(pane.tools.map((tool) => tool.name)).toContain("legion");
+  const usedByStart = async (role: LegionRole, issue: IssueKey): Promise<readonly string[]> => {
+    const sessionId = `ses_lazy_start_${role}`;
+    const record = {
+      key: issue,
+      generation: 2,
+      phase: "implement",
+      status: "in_progress",
+      repo: "acme/widgets",
+      defaultBranch: "main",
+      workers: {},
+    };
+    const stop = watchLazySchemaUses();
+    let used: readonly string[] = [];
+    try {
+      const pane = await claimPane({
+        role,
+        issue,
+        sessionId,
+        agentsExposed: true,
+        extraRoutes: (url) => {
+          if (url.pathname === "/legion/v1/claims/activity") {
+            return new Response(null, { status: 204 });
+          }
+          if (url.pathname === "/legion/v1/claims/owed") {
+            return Response.json({ owes: true, work: `the implement phase of ${issue}` });
+          }
+          if (url.pathname === `/legion/v1/issues/${issue}/record`) return Response.json(record);
+          return undefined;
+        },
+      });
+      // Every row of the capability report reads `ok` with these tools active.
+      pane.activeTools.push("web_search", ...ENVOY_TOOL_NAMES);
+      await pane.start();
+      expect(pane.tools.map((tool) => tool.name)).toContain("legion");
 
-    // The interval the pane armed, read as the host reads it, up to the tick this role first
-    // measures at (`src/capability-schedule.ts`).
-    for (let tick = 0; tick <= CAPABILITY_FIRST_DUE_TICK + LEGION_ROLES.indexOf(role); tick += 1) {
-      for (const callback of pane.intervals) await callback();
-    }
-    const reported = () =>
-      pane.requests.some(
-        (request) =>
-          request.path === "/legion/v1/claims/ready" &&
-          typeof request.body === "object" &&
-          request.body !== null &&
-          "capabilities" in request.body
+      // The interval the pane armed, read as the host reads it, up to the tick this role first
+      // measures at (`src/capability-schedule.ts`).
+      for (
+        let tick = 0;
+        tick <= CAPABILITY_FIRST_DUE_TICK + LEGION_ROLES.indexOf(role);
+        tick += 1
+      ) {
+        for (const callback of pane.intervals) await callback();
+      }
+      const reported = () =>
+        pane.requests.some(
+          (request) =>
+            request.path === "/legion/v1/claims/ready" &&
+            typeof request.body === "object" &&
+            request.body !== null &&
+            "capabilities" in request.body
+        );
+      await until("the claim's capability report", reported);
+
+      const prompt = { role: "user", content: [{ type: "text", text: `Work ${issue}.` }] };
+      const reply = {
+        role: "assistant",
+        content: [{ type: "text", text: "Worked." }],
+        stopReason: "stop",
+      };
+      await hook(pane.handlers, "input")({ text: `Work ${issue}.`, source: "rpc" }, pane.context);
+      await hook(pane.handlers, "before_agent_start")({ prompt: `Work ${issue}.` }, pane.context);
+      await hook(pane.handlers, "agent_start")({}, pane.context);
+      await until("the session's first turn to claim its Envoy role", () =>
+        pane.requests.some(
+          (request) =>
+            request.path === "/v1/roles/set" &&
+            typeof request.body === "object" &&
+            request.body !== null &&
+            "role" in request.body &&
+            request.body.role === pane.claimToken
+        )
       );
-    await until("the claim's capability report", reported);
+      await hook(pane.handlers, "message_start")({ message: prompt }, pane.context);
+      await hook(pane.handlers, "message_end")({ message: prompt }, pane.context);
+      await hook(pane.handlers, "context")({ messages: [prompt] }, pane.context);
+      await hook(pane.handlers, "before_provider_request")({ payload: {} }, pane.context);
+      await hook(pane.handlers, "message_start")({ message: reply }, pane.context);
+      await hook(pane.handlers, "assistant_message")({ message: reply }, pane.context);
+      await hook(pane.handlers, "message_end")({ message: reply }, pane.context);
+      await hook(pane.handlers, "turn_end")({ message: reply, toolResults: [] }, pane.context);
+      await hook(pane.handlers, "session_stop")(
+        {
+          messages: [prompt, reply],
+          turn_id: 0,
+          last_assistant_message: reply,
+          session_id: sessionId,
+          stop_hook_active: false,
+          signal: new AbortController().signal,
+        },
+        pane.context
+      );
+      await hook(pane.handlers, "agent_end")({ messages: [prompt, reply] }, pane.context);
 
-    const asked = prompt(issue);
-    const reply = saying("Worked.");
-    await hook(pane.handlers, "input")({ text: `Work ${issue}.`, source: "rpc" }, pane.context);
-    await hook(pane.handlers, "before_agent_start")({ prompt: `Work ${issue}.` }, pane.context);
-    await hook(pane.handlers, "agent_start")({}, pane.context);
-    await until("the session's first turn to claim its Envoy role", () =>
-      pane.requests.some(
-        (request) =>
-          request.path === "/v1/roles/set" &&
-          typeof request.body === "object" &&
-          request.body !== null &&
-          "role" in request.body &&
-          request.body.role === pane.claimToken
-      )
-    );
-    await hook(pane.handlers, "message_start")({ message: asked }, pane.context);
-    await hook(pane.handlers, "message_end")({ message: asked }, pane.context);
-    await hook(pane.handlers, "context")({ messages: [asked] }, pane.context);
-    await hook(pane.handlers, "before_provider_request")({ payload: {} }, pane.context);
-    await hook(pane.handlers, "message_start")({ message: reply }, pane.context);
-    await hook(pane.handlers, "assistant_message")({ message: reply }, pane.context);
-    await hook(pane.handlers, "message_end")({ message: reply }, pane.context);
-    await hook(pane.handlers, "turn_end")({ message: reply, toolResults: [] }, pane.context);
-    return pane;
-  };
-
-  /**
-   * The end of the pane's first turn, settling on a reply saying `text`: its stop pass, where a
-   * worker reads what its claim owes and an architect its issue's record, and the run's end,
-   * which reports the turn's outcome.
-   */
-  const endsTurn = async (pane: ClaimPane, issue: IssueKey, text: string): Promise<void> => {
-    const reply = saying(text);
-    await hook(pane.handlers, "session_stop")(
-      {
-        messages: [prompt(issue), reply],
-        turn_id: 0,
-        last_assistant_message: reply,
-        session_id: pane.context.sessionManager.getSessionId(),
-        stop_hook_active: false,
-        signal: new AbortController().signal,
-      },
-      pane.context
-    );
-    await hook(pane.handlers, "agent_end")({ messages: [prompt(issue), reply] }, pane.context);
-    const paths = daemonRequests(pane.requests).map((request) => request.path);
-    expect(paths).toContain("/legion/v1/claims/register");
-    expect(paths).toContain("/legion/v1/claims/turn-outcome");
+      const paths = daemonRequests(pane.requests).map((request) => request.path);
+      expect(paths).toContain("/legion/v1/claims/register");
+      expect(paths).toContain("/legion/v1/claims/turn-outcome");
+      expect(paths).toContain(
+        role === "architect" ? `/legion/v1/issues/${issue}/record` : "/legion/v1/claims/owed"
+      );
+    } finally {
+      used = stop();
+    }
+    return used;
   };
 
   test("a phase worker's claim boot and its first turn, to the turn's end, use no lazy schema", async () => {
-    const { value: pane, used } = await usedBy(async () => {
-      const started = await startedPane(
-        "implementer",
-        "REPO-43",
-        issueRecord("REPO-43", "implement")
-      );
-      await endsTurn(started, "REPO-43", "Worked.");
-      return started;
-    });
-    expect(daemonRequests(pane.requests).map((request) => request.path)).toContain(
-      "/legion/v1/claims/owed"
-    );
-    expect(used).toEqual([]);
+    expect(await usedByStart("implementer", "REPO-43")).toEqual([]);
   });
 
-  test("an architect's claim boot and its first turn, up to the turn's end, use no lazy schema", async () => {
-    const { used } = await usedBy(() =>
-      startedPane("architect", "REPO-42", issueRecord("REPO-42", "implement"))
-    );
-    expect(used).toEqual([]);
-  });
-
-  // R3: the work moved off the start path still runs, at its first use, with the same result. An
-  // architect whose own issue stands in accepting reports the time of its next reminder after a
-  // WAITING answer (the row "an architect whose own issue stands in accepting …" above): its turn
-  // end reads the record, and that read is where the record's schema is built.
-  test("an architect's turn end reads its issue's record through the record's lazy schema, built there, and reads it as before", async () => {
-    const record = issueRecord("REPO-42", "accepting");
-    const pane = await startedPane("architect", "REPO-42", record);
-    const reads = () =>
-      daemonRequests(pane.requests).filter(
-        (request) => request.path === "/legion/v1/issues/REPO-42/record"
-      );
-    expect(reads()).toEqual([]);
-
-    const { used } = await usedBy(() =>
-      endsTurn(pane, "REPO-42", "WAITING: the children of REPO-42 merge")
-    );
-
-    expect(reads()).toHaveLength(1);
-    expect(used).toContain("legionIssue");
-    expect(lazySchemasBuilt()).toContain("legionIssue");
-    expect(LegionIssueRecordResponse.parse(record)).toMatchObject(record);
-    const activity = pane.requests
-      .filter((request) => request.path === "/legion/v1/claims/activity")
-      .map((request) => request.body);
-    expect(activity.at(-1)).toMatchObject({
-      activity: { phase: { nextReminderAt: expect.any(String) } },
-    });
+  test("an architect's claim boot and its first turn, to the turn's end, use no lazy schema", async () => {
+    expect(await usedByStart("architect", "REPO-42")).toEqual([]);
   });
 });

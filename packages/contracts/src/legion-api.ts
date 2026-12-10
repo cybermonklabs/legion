@@ -46,16 +46,12 @@ export {
 } from "./legion-claim-recovery";
 
 const nonEmptyString = z.string().min(1);
-const issueKey = /* @__PURE__ */ lazySchema("issueKey", () =>
-  z.string().regex(DISPATCH_KEY_PATTERN)
-);
+const issueKey = z.string().regex(DISPATCH_KEY_PATTERN);
 /** Go emits RFC 3339 through `time.Time`; a daemon on a non-UTC clock emits an offset. */
-const timestamp = /* @__PURE__ */ lazySchema("timestamp", () => z.iso.datetime({ offset: true }));
+const timestamp = z.iso.datetime({ offset: true });
 /** A Dispatch priority as the daemon serves it: 0 for P0 to 3 for P3, or null for none (contract
  * 250), absent where the daemon serves the caller no such key. */
-const dispatchPriority = /* @__PURE__ */ lazySchema("dispatchPriority", () =>
-  z.number().int().min(0).max(3).nullable().optional()
-);
+const dispatchPriority = z.number().int().min(0).max(3).nullable().optional();
 
 /** The RFC 3339 instant a session sends: seconds required, the fraction optional, `Z` or an
  * offset required, as Go's `time.Time` decode requires them. It is the stricter of the two: it
@@ -154,35 +150,33 @@ export type LegionClaimState = (typeof LEGION_CLAIM_STATES)[number];
  * pod: the Sandbox's name, the pod's uid, the container (`roles` for an issue pod) and the process generation; the
  * incarnation is `<pod uid>/<generation>`).
  */
-const legionLocator = /* @__PURE__ */ lazySchema("legionLocator", () =>
-  z.discriminatedUnion("runtime", [
-    z.object({
-      // The union's discriminator. A body without it matches no member, so `.optional()` here
-      // would state what the parse does not do, and no plugin code reads it, so
-      // `LEGION_ANSWER_READS` names it nowhere.
-      runtime: z.literal("tmux"),
-      claim: nonEmptyString.optional(),
-      incarnation: nonEmptyString.optional(),
-      tmux: z
-        .object({ window: nonEmptyString.optional(), pane: nonEmptyString.optional() })
-        .optional(),
-    }),
-    z.object({
-      runtime: z.literal("sandbox"),
-      claim: nonEmptyString.optional(),
-      incarnation: nonEmptyString.optional(),
-      sandbox: z
-        .object({
-          namespace: nonEmptyString.optional(),
-          name: nonEmptyString.optional(),
-          podUid: nonEmptyString.optional(),
-          container: nonEmptyString.optional(),
-          generation: z.number().int().positive().optional(),
-        })
-        .optional(),
-    }),
-  ])
-);
+const legionLocator = z.discriminatedUnion("runtime", [
+  z.object({
+    // The union's discriminator. A body without it matches no member, so `.optional()` here
+    // would state what the parse does not do, and no plugin code reads it, so
+    // `LEGION_ANSWER_READS` names it nowhere.
+    runtime: z.literal("tmux"),
+    claim: nonEmptyString.optional(),
+    incarnation: nonEmptyString.optional(),
+    tmux: z
+      .object({ window: nonEmptyString.optional(), pane: nonEmptyString.optional() })
+      .optional(),
+  }),
+  z.object({
+    runtime: z.literal("sandbox"),
+    claim: nonEmptyString.optional(),
+    incarnation: nonEmptyString.optional(),
+    sandbox: z
+      .object({
+        namespace: nonEmptyString.optional(),
+        name: nonEmptyString.optional(),
+        podUid: nonEmptyString.optional(),
+        container: nonEmptyString.optional(),
+        generation: z.number().int().positive().optional(),
+      })
+      .optional(),
+  }),
+]);
 
 /** `api.CapabilityReportView` — one session's capability report as the state shows it: when the
  * session measured, the live rows its checks proved (`ok`) and the rows they did not, each with
@@ -193,16 +187,14 @@ const legionLocator = /* @__PURE__ */ lazySchema("legionLocator", () =>
  * process (`runtime.Locator{Claim}`), which no reader compares with a locator. `ok` and `open`
  * are never null; the daemon floors an open row's detail (`capabilities.Normalize`), and the
  * schema stays the guard. */
-const legionCapabilityReportView = /* @__PURE__ */ lazySchema("legionCapabilityReportView", () =>
-  z.object({
-    measuredAt: timestamp.optional(),
-    incarnation: z.string().optional(),
-    ok: z.array(nonEmptyString).optional(),
-    open: z
-      .array(z.object({ name: nonEmptyString.optional(), detail: nonEmptyString.optional() }))
-      .optional(),
-  })
-);
+const legionCapabilityReportView = z.object({
+  measuredAt: timestamp.optional(),
+  incarnation: z.string().optional(),
+  ok: z.array(nonEmptyString).optional(),
+  open: z
+    .array(z.object({ name: nonEmptyString.optional(), detail: nonEmptyString.optional() }))
+    .optional(),
+});
 
 /** `api.StepView` — what the daemon last saw a claim's agent do, built from the tool frames of
  * its worker stream (contract 57): `at`, when the daemon received that step; `turnStartedAt`,
@@ -216,18 +208,16 @@ const legionCapabilityReportView = /* @__PURE__ */ lazySchema("legionCapabilityR
  * record holds nothing for it — a claim whose turn has begun and whose agent has called nothing
  * carries `turnStartedAt` alone, and a call still open carries `startedAt` and no `endedAt`,
  * which is the shape a stalled turn leaves behind. */
-const legionStepView = /* @__PURE__ */ lazySchema("legionStepView", () =>
-  z.object({
-    at: timestamp.optional(),
-    turnStartedAt: timestamp.optional(),
-    tool: nonEmptyString.optional(),
-    callId: nonEmptyString.optional(),
-    argsBytes: z.number().int().positive().optional(),
-    argsHash: nonEmptyString.optional(),
-    startedAt: timestamp.optional(),
-    endedAt: timestamp.optional(),
-  })
-);
+const legionStepView = z.object({
+  at: timestamp.optional(),
+  turnStartedAt: timestamp.optional(),
+  tool: nonEmptyString.optional(),
+  callId: nonEmptyString.optional(),
+  argsBytes: z.number().int().positive().optional(),
+  argsHash: nonEmptyString.optional(),
+  startedAt: timestamp.optional(),
+  endedAt: timestamp.optional(),
+});
 
 /** The two fields a wake the daemon's pacing holds carries: what kind of wake it is, and
  * `dueAt`, the pacing's estimate at the read of the moment it lets the wake out, as its queues
@@ -266,9 +256,7 @@ export const LEGION_FAILURE_CAUSES = [
 /** The one word the site that failed a claim chose (`supervise.FailureCause`). A claim view
  * carries it twice over: in `failure.cause`, why the claim failed, and in `pendingCause`, what
  * failed the process whose relaunch is in flight. */
-const legionFailureCause = /* @__PURE__ */ lazySchema("legionFailureCause", () =>
-  z.enum(LEGION_FAILURE_CAUSES)
-);
+const legionFailureCause = z.enum(LEGION_FAILURE_CAUSES);
 
 /** `api.ClaimFailureView` — why a claim failed: `cause`, the one word the site that failed it
  * chose (`supervise.FailureCause`), `detail`, the sentence that site wrote beside it, `at`, the
@@ -282,21 +270,19 @@ const legionFailureCause = /* @__PURE__ */ lazySchema("legionFailureCause", () =
  * because that run is what clears it, with the counts the record names: a claim an operator
  * retired after it failed carries it still, which is what lets an agent reading a retired claim
  * say why it is there. */
-const legionClaimFailureView = /* @__PURE__ */ lazySchema("legionClaimFailureView", () =>
-  z.object({
-    cause: legionFailureCause.optional(),
-    detail: z.string().optional(),
-    at: timestamp.optional(),
-    attempts: z
-      .object({
-        launchFailures: z.number().int().nonnegative().optional(),
-        deaths: z.number().int().nonnegative().optional(),
-        promptFailures: z.number().int().nonnegative().optional(),
-        promptRetires: z.number().int().nonnegative().optional(),
-      })
-      .optional(),
-  })
-);
+const legionClaimFailureView = z.object({
+  cause: legionFailureCause.optional(),
+  detail: z.string().optional(),
+  at: timestamp.optional(),
+  attempts: z
+    .object({
+      launchFailures: z.number().int().nonnegative().optional(),
+      deaths: z.number().int().nonnegative().optional(),
+      promptFailures: z.number().int().nonnegative().optional(),
+      promptRetires: z.number().int().nonnegative().optional(),
+    })
+    .optional(),
+});
 
 /** `api.PendingTaskView` — the task a claim holds, as an agent surface shows it: the key's own
  * presence says one is held, `phase` is the issue phase it was queued for (absent for a task of
@@ -307,121 +293,117 @@ const legionClaimFailureView = /* @__PURE__ */ lazySchema("legionClaimFailureVie
  * The task's own text is never here, and this is the difference from `legionDeliveryView`, which
  * the operator routes answer with: what a reader of the state decides on is that a worker holds
  * a task and since when, not the prose another seat was sent. */
-const legionPendingTaskView = /* @__PURE__ */ lazySchema("legionPendingTaskView", () =>
-  z.object({
-    phase: z.enum(LEGION_WORKFLOW_PHASES).optional(),
-    queuedAt: timestamp.optional(),
-    sendFailures: z.number().int().positive().optional(),
-    lastSendError: nonEmptyString.optional(),
-  })
-);
+const legionPendingTaskView = z.object({
+  phase: z.enum(LEGION_WORKFLOW_PHASES).optional(),
+  queuedAt: timestamp.optional(),
+  sendFailures: z.number().int().positive().optional(),
+  lastSendError: nonEmptyString.optional(),
+});
 
 /** `api.ClaimView` — `session` is empty until the claim's agent registers one, `locator` is
  * absent while no process runs (queued, suspended, failed, retired), `capabilities` is absent
  * until a session of the claim reports on `claims/ready` (the controller's never does), and
  * `failure` is absent for a claim the daemon holds no cause and sentence for. */
-const legionClaimView = /* @__PURE__ */ lazySchema("legionClaimView", () =>
-  z.object({
-    session: z.string().optional(),
-    state: z.enum(LEGION_CLAIM_STATES),
-    locator: legionLocator.optional(),
-    capabilities: legionCapabilityReportView.optional(),
-    /** The run of the last confirmed delivery this claim retired — the run it goes on working
-     * until a delivery of another run replaces it — and absent for a claim that has retired no
-     * confirmed task of a run. Read against the issue's own `generation` it says whether the work
-     * the claim serves is of this generation. */
-    servingGeneration: z.number().int().positive().optional(),
-    /** 0 = no contract recorded. */
-    pluginContract: z.number().int().nonnegative().optional(),
-    /** The update round the claim is in, absent while none is open: `pod:<pod uid>`, the drift
-     * round every claim of that pod shares, or `plugin:<daemon contract>`, this claim's own. Once
-     * the worker has answered `ready_for_update`, the daemon holds the claim's next task until the
-     * round ends and the process is replaced (contract 46). */
-    updateRound: nonEmptyString.optional(),
-    /** The commit the worker reported as its issue branch's head at origin when it answered the
-     * round; absent until it answers, and for a worker that reported none. It is the worker's
-     * word, which nothing verifies. */
-    updateHead: nonEmptyString.optional(),
-    /** Why the daemon must replace this pod, as it found the drift, and absent while no round is
-     * open: the worker answering a round is told to act on it. */
-    updateReasons: nonEmptyString.optional(),
-    /** Where the claim's update round stands, read from the claim's own columns (contract 193):
-     * `none` when no round is open, `open` when a round is open and its ask has reached no session
-     * of the worker's role yet (the reading is the mark alone: whether and when the daemon asks the
-     * claim again is the daemon's to decide, and a claim it does not ask keeps reading `open`),
-     * `asked` once the round's ask reached a session of the worker's role, and `answered` once the
-     * worker answered. A reader takes this rather than spelling the same reading out of
-     * `updateRound` and `updateHead`, which cannot tell a worker that answered with no head from
-     * one nobody asked. A caller in a pod whose plugin declares a contract below 193 is served the
-     * state with no such key at all (the daemon's `withoutClaimRoundReport`), so every reader
-     * takes it as optional. */
-    updateState: z.enum(["none", "open", "asked", "answered"]).optional(),
-    /** How many turns of this claim ended in a provider error in a row, absent for a claim whose
-     * last turn ended with none. It bounds nothing — a limit here would fail every claim of a
-     * project at once in a provider outage. At a run of six the daemon sends the `provider-errors`
-     * notice once (`providerErrorRunReached` in `packages/daemon/internal/daemon/workflow.go` says to
-     * whom), so this key is the only surface that shows the count before or after that notice. */
-    providerErrorRun: z.number().int().positive().optional(),
-    pendingTask: legionPendingTaskView.optional(),
-    /** When the claim's agent last began a turn and last ended one, each absent until that happens
-     * and both absent for a claim whose last turn ran before the daemon recorded them. A working
-     * claim whose `lastTurnStart` is hours old is wedged; an idle claim's `lastTurnEnd` is when it
-     * last did anything. */
-    lastTurnStart: timestamp.optional(),
-    lastTurnEnd: timestamp.optional(),
-    /** Why the claim's process was last found gone, and why its last start did not produce a
-     * running agent — a launcher that refused the start, a failed init container, a pod that never
-     * became ready. Each is absent until it happens, and the two are separate because they answer
-     * separate questions: a claim that cannot start and a claim that keeps dying are different
-     * faults. `lastReady` is when the claim's agent last said it could be prompted. `lastDeathAt`
-     * and `lastStartFailureAt` (contract 256) are when the daemon recorded the cause beside each:
-     * absent when that cause is, and beside a cause a daemon before 256 recorded, which wrote no
-     * time, except after a rollback (the daemon's migration 20261124073512's header); a cause
-     * recorded again with the same text carries its new time. `lastDeathAt` dates the
-     * death: one before `lastReady` is a death the agent running now has survived. The daemon drops
-     * the start failure, with its time, when the agent says it is ready, so one it records is from
-     * after `lastReady`; a claim an older daemon left waiting can still carry one from before, with
-     * no time. A caller in a pod whose plugin declares a contract below 256 is served neither time
-     * (the daemon's `withoutCauseTimes`). */
-    lastDeathCause: nonEmptyString.optional(),
-    lastDeathAt: timestamp.optional(),
-    lastStartFailure: nonEmptyString.optional(),
-    lastStartFailureAt: timestamp.optional(),
-    lastReady: timestamp.optional(),
-    /** What the daemon last saw this claim's agent do; absent for a claim whose agent has neither
-     * begun a turn nor made a call the daemon saw. A caller in a pod whose plugin declares a
-     * contract below 57 is served the state with no such key at all (the daemon's
-     * `withoutStallRecord`), so every reader takes it as optional. */
-    step: legionStepView.optional(),
-    /** The wake the daemon's pacing holds for this claim, the same wake `wakesWaiting` names beside
-     * this claim (contract 193), in one of the daemon's three paced lanes as `legionWakeWaiting`
-     * below names them; or `launch-held`, a launch the daemon holds out of the pacing because the
-     * claim's launches failed `launch_failure_limit` times within the hour, whose `dueAt` is the
-     * moment that hold ends and which no entry of `wakesWaiting` names (entry 20261206051627).
-     * Absent where neither waits. A caller below 193 is served no such key
-     * (`withoutClaimRoundReport`). */
-    wake: z.object(legionPacedWake).optional(),
-    /** Why the claim failed, and absent for a claim the daemon holds no cause and sentence for: one
-     * that never failed, and one whose launch cleared the record. A caller in a pod whose plugin
-     * declares a contract below 75 is served the state with no such key at all (the daemon's
-     * `withoutRecordFields`), so every reader takes it as optional. */
-    failure: legionClaimFailureView.optional(),
-    /** What failed the process whose relaunch is in flight, and absent for a claim relaunching
-     * after no failure: a claim that died and whose relaunch the runtime then refused reads
-     * `died` here, which is what an architect deciding a retry or an escalation acts on while
-     * `failure` is still empty. It is stripped with `failure` below the same contract. */
-    pendingCause: legionFailureCause.optional(),
-    /** The sentence the claim's latest launch try was refused with because the shared public leak
-     * check could not be installed in the role's pod, beginning `the shared public leak check could
-     * not be installed: `; absent once a try starts its process or fails for another reason. It
-     * stands beside `failure` rather than in it: a claim that runs out of launches on it fails with
-     * the cause and the sentence it would have failed with anyway, and this key says which check
-     * refused it. A caller in a pod whose plugin declares a contract below 87 is served the state
-     * with no such key at all (the daemon's `withoutLeakCheckCause`), so every reader takes it as
-     * optional. */
-    leakCheckCause: nonEmptyString.optional(),
-  })
-);
+const legionClaimView = z.object({
+  session: z.string().optional(),
+  state: z.enum(LEGION_CLAIM_STATES),
+  locator: legionLocator.optional(),
+  capabilities: legionCapabilityReportView.optional(),
+  /** The run of the last confirmed delivery this claim retired — the run it goes on working
+   * until a delivery of another run replaces it — and absent for a claim that has retired no
+   * confirmed task of a run. Read against the issue's own `generation` it says whether the work
+   * the claim serves is of this generation. */
+  servingGeneration: z.number().int().positive().optional(),
+  /** 0 = no contract recorded. */
+  pluginContract: z.number().int().nonnegative().optional(),
+  /** The update round the claim is in, absent while none is open: `pod:<pod uid>`, the drift
+   * round every claim of that pod shares, or `plugin:<daemon contract>`, this claim's own. Once
+   * the worker has answered `ready_for_update`, the daemon holds the claim's next task until the
+   * round ends and the process is replaced (contract 46). */
+  updateRound: nonEmptyString.optional(),
+  /** The commit the worker reported as its issue branch's head at origin when it answered the
+   * round; absent until it answers, and for a worker that reported none. It is the worker's
+   * word, which nothing verifies. */
+  updateHead: nonEmptyString.optional(),
+  /** Why the daemon must replace this pod, as it found the drift, and absent while no round is
+   * open: the worker answering a round is told to act on it. */
+  updateReasons: nonEmptyString.optional(),
+  /** Where the claim's update round stands, read from the claim's own columns (contract 193):
+   * `none` when no round is open, `open` when a round is open and its ask has reached no session
+   * of the worker's role yet (the reading is the mark alone: whether and when the daemon asks the
+   * claim again is the daemon's to decide, and a claim it does not ask keeps reading `open`),
+   * `asked` once the round's ask reached a session of the worker's role, and `answered` once the
+   * worker answered. A reader takes this rather than spelling the same reading out of
+   * `updateRound` and `updateHead`, which cannot tell a worker that answered with no head from
+   * one nobody asked. A caller in a pod whose plugin declares a contract below 193 is served the
+   * state with no such key at all (the daemon's `withoutClaimRoundReport`), so every reader
+   * takes it as optional. */
+  updateState: z.enum(["none", "open", "asked", "answered"]).optional(),
+  /** How many turns of this claim ended in a provider error in a row, absent for a claim whose
+   * last turn ended with none. It bounds nothing — a limit here would fail every claim of a
+   * project at once in a provider outage. At a run of six the daemon sends the `provider-errors`
+   * notice once (`providerErrorRunReached` in `packages/daemon/internal/daemon/workflow.go` says to
+   * whom), so this key is the only surface that shows the count before or after that notice. */
+  providerErrorRun: z.number().int().positive().optional(),
+  pendingTask: legionPendingTaskView.optional(),
+  /** When the claim's agent last began a turn and last ended one, each absent until that happens
+   * and both absent for a claim whose last turn ran before the daemon recorded them. A working
+   * claim whose `lastTurnStart` is hours old is wedged; an idle claim's `lastTurnEnd` is when it
+   * last did anything. */
+  lastTurnStart: timestamp.optional(),
+  lastTurnEnd: timestamp.optional(),
+  /** Why the claim's process was last found gone, and why its last start did not produce a
+   * running agent — a launcher that refused the start, a failed init container, a pod that never
+   * became ready. Each is absent until it happens, and the two are separate because they answer
+   * separate questions: a claim that cannot start and a claim that keeps dying are different
+   * faults. `lastReady` is when the claim's agent last said it could be prompted. `lastDeathAt`
+   * and `lastStartFailureAt` (contract 256) are when the daemon recorded the cause beside each:
+   * absent when that cause is, and beside a cause a daemon before 256 recorded, which wrote no
+   * time, except after a rollback (the daemon's migration 20261124073512's header); a cause
+   * recorded again with the same text carries its new time. `lastDeathAt` dates the
+   * death: one before `lastReady` is a death the agent running now has survived. The daemon drops
+   * the start failure, with its time, when the agent says it is ready, so one it records is from
+   * after `lastReady`; a claim an older daemon left waiting can still carry one from before, with
+   * no time. A caller in a pod whose plugin declares a contract below 256 is served neither time
+   * (the daemon's `withoutCauseTimes`). */
+  lastDeathCause: nonEmptyString.optional(),
+  lastDeathAt: timestamp.optional(),
+  lastStartFailure: nonEmptyString.optional(),
+  lastStartFailureAt: timestamp.optional(),
+  lastReady: timestamp.optional(),
+  /** What the daemon last saw this claim's agent do; absent for a claim whose agent has neither
+   * begun a turn nor made a call the daemon saw. A caller in a pod whose plugin declares a
+   * contract below 57 is served the state with no such key at all (the daemon's
+   * `withoutStallRecord`), so every reader takes it as optional. */
+  step: legionStepView.optional(),
+  /** The wake the daemon's pacing holds for this claim, the same wake `wakesWaiting` names beside
+   * this claim (contract 193), in one of the daemon's three paced lanes as `legionWakeWaiting`
+   * below names them; or `launch-held`, a launch the daemon holds out of the pacing because the
+   * claim's launches failed `launch_failure_limit` times within the hour, whose `dueAt` is the
+   * moment that hold ends and which no entry of `wakesWaiting` names (entry 20261206051627).
+   * Absent where neither waits. A caller below 193 is served no such key
+   * (`withoutClaimRoundReport`). */
+  wake: z.object(legionPacedWake).optional(),
+  /** Why the claim failed, and absent for a claim the daemon holds no cause and sentence for: one
+   * that never failed, and one whose launch cleared the record. A caller in a pod whose plugin
+   * declares a contract below 75 is served the state with no such key at all (the daemon's
+   * `withoutRecordFields`), so every reader takes it as optional. */
+  failure: legionClaimFailureView.optional(),
+  /** What failed the process whose relaunch is in flight, and absent for a claim relaunching
+   * after no failure: a claim that died and whose relaunch the runtime then refused reads
+   * `died` here, which is what an architect deciding a retry or an escalation acts on while
+   * `failure` is still empty. It is stripped with `failure` below the same contract. */
+  pendingCause: legionFailureCause.optional(),
+  /** The sentence the claim's latest launch try was refused with because the shared public leak
+   * check could not be installed in the role's pod, beginning `the shared public leak check could
+   * not be installed: `; absent once a try starts its process or fails for another reason. It
+   * stands beside `failure` rather than in it: a claim that runs out of launches on it fails with
+   * the cause and the sentence it would have failed with anyway, and this key says which check
+   * refused it. A caller in a pod whose plugin declares a contract below 87 is served the state
+   * with no such key at all (the daemon's `withoutLeakCheckCause`), so every reader takes it as
+   * optional. */
+  leakCheckCause: nonEmptyString.optional(),
+});
 
 /** `api.HandoffRecordView` — the Dispatch handoff record a worker's completion of its current
  * file-backed phase named: its id, and its version among its phase's records. */
@@ -461,9 +443,16 @@ const legionPhaseView = /* @__PURE__ */ lazySchema("legionPhaseView", () =>
  * lowercase spelling, the eight words GitHub answers in `mergeable_state`: the daemon records
  * what it read and spells none of its own. The unread state is no word at all, so every field
  * that carries one is absent rather than empty while the record holds no state. */
-const legionMergeState = /* @__PURE__ */ lazySchema("legionMergeState", () =>
-  z.enum(["clean", "unstable", "has_hooks", "blocked", "dirty", "behind", "draft", "unknown"])
-);
+const legionMergeState = z.enum([
+  "clean",
+  "unstable",
+  "has_hooks",
+  "blocked",
+  "dirty",
+  "behind",
+  "draft",
+  "unknown",
+]);
 
 /** `api.PullRequestView` — the pull request as the daemon observes it from GitHub.
  * `reviewDecision` is the latest review round's decision, the one the workflow ends the round on
@@ -475,32 +464,30 @@ const legionMergeState = /* @__PURE__ */ lazySchema("legionMergeState", () =>
  * keeps neither (dispatch://INFRA-714/spec R1), and `mergeState` is what says whether a check the
  * repository requires holds the head. `fixAttempts` counted the heads pushed onto a red verdict
  * until contract 59 removed the count. */
-const legionPullRequestView = /* @__PURE__ */ lazySchema("legionPullRequestView", () =>
-  z.object({
-    /** The repository (`owner/name`) the pull request is in (contract 31), which is the issue's own
-     * until a correction of the issue's repository leaves it behind: the correction moves the
-     * issue's record alone, so this keeps the repository the pull request was opened on. Where this
-     * and the issue's `repo` name two repositories, the issue has work on a repository it has left,
-     * and the daemon applies no GitHub event of that pull request to the issue any more. */
-    repo: nonEmptyString.optional(),
-    number: z.number().int().positive().optional(),
-    /** The pane's `handoff_complete` reads it (`packages/pi-shared/src/handoff-record.ts`) to let an
-     * implementer's completion in implementing through at the merged head once GitHub deleted the
-     * branch. */
-    head: nonEmptyString.optional(),
-    /** `open`, `merged` or `closed` (contract 36), `record.PullRequestState`'s values. The pane's
-     * `handoff_complete` reads it (`packages/pi-shared/src/handoff-record.ts`) to let an
-     * implementer's completion in implementing through at the merged head once GitHub deleted the
-     * branch. */
-    state: z.enum(["open", "merged", "closed"]).optional(),
-    /** GitHub's own merge state for the head, in GitHub's lowercase spelling, as the daemon's last
-     * read of the pull request found it (`record.MergeState`); absent until that read has run. It
-     * says whether GitHub would merge the head now (`clean`) or holds it on a check or a review the
-     * repository requires (`blocked`). */
-    mergeState: legionMergeState.optional(),
-    reviewDecision: nonEmptyString.optional(),
-  })
-);
+const legionPullRequestView = z.object({
+  /** The repository (`owner/name`) the pull request is in (contract 31), which is the issue's own
+   * until a correction of the issue's repository leaves it behind: the correction moves the
+   * issue's record alone, so this keeps the repository the pull request was opened on. Where this
+   * and the issue's `repo` name two repositories, the issue has work on a repository it has left,
+   * and the daemon applies no GitHub event of that pull request to the issue any more. */
+  repo: nonEmptyString.optional(),
+  number: z.number().int().positive().optional(),
+  /** The pane's `handoff_complete` reads it (`packages/pi-shared/src/handoff-record.ts`) to let an
+   * implementer's completion in implementing through at the merged head once GitHub deleted the
+   * branch. */
+  head: nonEmptyString.optional(),
+  /** `open`, `merged` or `closed` (contract 36), `record.PullRequestState`'s values. The pane's
+   * `handoff_complete` reads it (`packages/pi-shared/src/handoff-record.ts`) to let an
+   * implementer's completion in implementing through at the merged head once GitHub deleted the
+   * branch. */
+  state: z.enum(["open", "merged", "closed"]).optional(),
+  /** GitHub's own merge state for the head, in GitHub's lowercase spelling, as the daemon's last
+   * read of the pull request found it (`record.MergeState`); absent until that read has run. It
+   * says whether GitHub would merge the head now (`clean`) or holds it on a check or a review the
+   * repository requires (`blocked`). */
+  mergeState: legionMergeState.optional(),
+  reviewDecision: nonEmptyString.optional(),
+});
 
 /** `api.MergeWaitView` — what an issue's review round waits on from GitHub (contract 133). It is
  * present only while the round waits on GitHub's merge state for the pull request's head
@@ -510,42 +497,40 @@ const legionPullRequestView = /* @__PURE__ */ lazySchema("legionPullRequestView"
  * GitHub's next answer about the same head — and `toldHead` with `toldState` say what the architect
  * and the reviewer were last told of for it. The merge state alone rides on `pullRequest`, but
  * neither when it was read nor what the round's own wait is, which is what this carries. */
-const legionMergeWaitView = /* @__PURE__ */ lazySchema("legionMergeWaitView", () =>
-  z.object({
-    /** The head the round waits on, the pull request's current head: the head the approval stands
-     * on, and the head GitHub's answer is about. The daemon always writes it; the reader takes it as
-     * optional, since no plugin code reads it (LEGION_ANSWER_READS). */
-    waitsOn: nonEmptyString.optional(),
-    /** The merge state the record holds for that head (`record.PullRequest.MergeState`), the same
-     * word `pullRequest.mergeState` carries. Absent while the record holds no state for this head:
-     * beside no `stateReadAt` the record holds no read of this head, and beside a `stateReadAt` it
-     * holds a read whose answer carried no state. */
-    mergeState: legionMergeState.optional(),
-    /** `record.PullRequest.StateReadAt`, the moment GitHub's last answer about this head was in
-     * hand, a confirming answer included. Absent when the record holds none; absent beside a
-     * recorded `mergeState`, the record holds a state with no read time. */
-    stateReadAt: timestamp.optional(),
-    /** The newest `updated_at` GitHub gave among the pull request's lifecycle observations: a
-     * reopen at the same head moves it, and a push whose event carried no clock does not raise it.
-     * Absent while the record holds none. */
-    headUpdatedAt: timestamp.optional(),
-    /** How many of the fence's check runs are stamped with the current head
-     * (`record.PullRequest.CheckRuns`): the runs a CI settlement has applied for this head. The
-     * listener settles a head only once every check it has seen there is terminal, so 0 is no
-     * evidence of what GitHub holds: CI still running, no check at all, and runs that concluded with
-     * their settlement not yet arrived all read 0, so read the head's runs and their status on
-     * GitHub before acting. Written whatever its value, so 0 is that reading and not a gap. The
-     * reader takes it as optional, since no plugin code reads it (LEGION_ANSWER_READS). */
-    checkRuns: z.number().int().nonnegative().optional(),
-    /** The head and the merge state the architect and the reviewer were told of
-     * (`record.ReviewDecision.ToldStuckHead` and `ToldStuckState`, the marks workflow's
-     * `tellStuckMergeState` leaves). They name what the reviewer's decision last records as told,
-     * whatever the merge state and the read time say now, and a later answer may have moved past
-     * them; absent when that decision records none. */
-    toldHead: nonEmptyString.optional(),
-    toldState: legionMergeState.optional(),
-  })
-);
+const legionMergeWaitView = z.object({
+  /** The head the round waits on, the pull request's current head: the head the approval stands
+   * on, and the head GitHub's answer is about. The daemon always writes it; the reader takes it as
+   * optional, since no plugin code reads it (LEGION_ANSWER_READS). */
+  waitsOn: nonEmptyString.optional(),
+  /** The merge state the record holds for that head (`record.PullRequest.MergeState`), the same
+   * word `pullRequest.mergeState` carries. Absent while the record holds no state for this head:
+   * beside no `stateReadAt` the record holds no read of this head, and beside a `stateReadAt` it
+   * holds a read whose answer carried no state. */
+  mergeState: legionMergeState.optional(),
+  /** `record.PullRequest.StateReadAt`, the moment GitHub's last answer about this head was in
+   * hand, a confirming answer included. Absent when the record holds none; absent beside a
+   * recorded `mergeState`, the record holds a state with no read time. */
+  stateReadAt: timestamp.optional(),
+  /** The newest `updated_at` GitHub gave among the pull request's lifecycle observations: a
+   * reopen at the same head moves it, and a push whose event carried no clock does not raise it.
+   * Absent while the record holds none. */
+  headUpdatedAt: timestamp.optional(),
+  /** How many of the fence's check runs are stamped with the current head
+   * (`record.PullRequest.CheckRuns`): the runs a CI settlement has applied for this head. The
+   * listener settles a head only once every check it has seen there is terminal, so 0 is no
+   * evidence of what GitHub holds: CI still running, no check at all, and runs that concluded with
+   * their settlement not yet arrived all read 0, so read the head's runs and their status on
+   * GitHub before acting. Written whatever its value, so 0 is that reading and not a gap. The
+   * reader takes it as optional, since no plugin code reads it (LEGION_ANSWER_READS). */
+  checkRuns: z.number().int().nonnegative().optional(),
+  /** The head and the merge state the architect and the reviewer were told of
+   * (`record.ReviewDecision.ToldStuckHead` and `ToldStuckState`, the marks workflow's
+   * `tellStuckMergeState` leaves). They name what the reviewer's decision last records as told,
+   * whatever the merge state and the read time say now, and a later answer may have moved past
+   * them; absent when that decision records none. */
+  toldHead: nonEmptyString.optional(),
+  toldState: legionMergeState.optional(),
+});
 
 /** `api.GateView` — the design gate; `approvedVersion` is null until a human approves one. With a
  * Dispatch that sends no digest verdict the gate is open exactly when it equals `currentVersion`;
@@ -556,13 +541,11 @@ const legionMergeWaitView = /* @__PURE__ */ lazySchema("legionMergeWaitView", ()
  * ancestor's approval (entry 20261125161152 (gate-basis)) holds the version its root registered there, which no person
  * approved: the step's entry in `gatedSteps` reads `open_on_basis` and names that approval, so a
  * reader that names a person's approval reads `gatedSteps`, not this. */
-const legionGateView = /* @__PURE__ */ lazySchema("legionGateView", () =>
-  z.object({
-    artifactId: nonEmptyString.optional(),
-    currentVersion: z.number().int().positive().optional(),
-    approvedVersion: z.number().int().positive().nullable().optional(),
-  })
-);
+const legionGateView = z.object({
+  artifactId: nonEmptyString.optional(),
+  currentVersion: z.number().int().positive().optional(),
+  approvedVersion: z.number().int().positive().nullable().optional(),
+});
 
 /** `record.DesignStep` — one step of a deployment's design gate, each naming one document of the
  * root issue: `criteria` its Verification document, `spec` its primary document. The `decisions`
@@ -642,14 +625,12 @@ const legionGatedStepView = /* @__PURE__ */ lazySchema("legionGatedStepView", ()
  * later daemon adds is read rather than refused), and `since`, when it entered that state, absent
  * where the daemon's record holds no such time. A caller below the slots-reading entry is served neither
  * (`withoutRanksAndSlotStates`), so both are optional. */
-const legionSlotView = /* @__PURE__ */ lazySchema("legionSlotView", () =>
-  z.object({
-    index: z.number().int().nonnegative().optional(),
-    admittedAt: timestamp.optional(),
-    state: nonEmptyString.optional(),
-    since: timestamp.optional(),
-  })
-);
+const legionSlotView = z.object({
+  index: z.number().int().nonnegative().optional(),
+  admittedAt: timestamp.optional(),
+  state: nonEmptyString.optional(),
+  since: timestamp.optional(),
+});
 
 /** `api.WaitingLineView` — where the issue stands in `admission.waiting`: `place`, 1 being first
  * in the line, and `length`, how long that list was at this read, beside the line's own fields
@@ -679,25 +660,23 @@ const legionSlotView = /* @__PURE__ */ lazySchema("legionSlotView", () =>
  * them. `waiting_on_issue`, a started issue that gave its admission slot back to wait on another
  * issue, is the fifth, added at contract 132; a caller below 132 is served such a member without
  * its `kind`. */
-const legionWaitingLineView = /* @__PURE__ */ lazySchema("legionWaitingLineView", () =>
-  z.object({
-    place: z.number().int().positive().optional(),
-    length: z.number().int().positive().optional(),
-    part: z.enum(["returned", "starting"]).optional(),
-    kind: z
-      .enum(["returning", "answered", "queued_root", "first_phase", "waiting_on_issue"])
-      .optional(),
-    partPlace: z.number().int().positive().optional(),
-    partLength: z.number().int().positive().optional(),
-    holdsSlot: z.boolean().optional(),
-    since: timestamp.optional(),
-    rootRank: nonEmptyString.optional(),
-    ownRank: nonEmptyString.optional(),
-    rootKey: issueKey.optional(),
-    priority: dispatchPriority,
-    reason: nonEmptyString.optional(),
-  })
-);
+const legionWaitingLineView = z.object({
+  place: z.number().int().positive().optional(),
+  length: z.number().int().positive().optional(),
+  part: z.enum(["returned", "starting"]).optional(),
+  kind: z
+    .enum(["returning", "answered", "queued_root", "first_phase", "waiting_on_issue"])
+    .optional(),
+  partPlace: z.number().int().positive().optional(),
+  partLength: z.number().int().positive().optional(),
+  holdsSlot: z.boolean().optional(),
+  since: timestamp.optional(),
+  rootRank: nonEmptyString.optional(),
+  ownRank: nonEmptyString.optional(),
+  rootKey: issueKey.optional(),
+  priority: dispatchPriority,
+  reason: nonEmptyString.optional(),
+});
 
 /** `api.WhyView` — the one rendered answer an issue that is not working now carries: `state`,
  * which of the four facts holds it — its claim has stopped (`claim_stopped`); it waits
@@ -709,12 +688,10 @@ const legionWaitingLineView = /* @__PURE__ */ lazySchema("legionWaitingLineView"
  * sentence of whichever holds the issue, so an issue carries one answer and never two. `state` is a
  * `z.enum` for the reason `part` and `kind` above are, and it arrives with the line's own
  * `partPlace` and the rest of its fields at contract 85. */
-const legionWhyView = /* @__PURE__ */ lazySchema("legionWhyView", () =>
-  z.object({
-    state: z.enum(["claim_stopped", "waiting", "blocked", "unlisted"]).optional(),
-    reason: nonEmptyString.optional(),
-  })
-);
+const legionWhyView = z.object({
+  state: z.enum(["claim_stopped", "waiting", "blocked", "unlisted"]).optional(),
+  reason: nonEmptyString.optional(),
+});
 
 /** `api.CheckWakeView` — what woke a production check's latest look: `kind` names the cause
  * (`merge` for the look the close opens, `check wake` for one the checking agent's own `wake_at`
@@ -722,13 +699,11 @@ const legionWhyView = /* @__PURE__ */ lazySchema("legionWhyView", () =>
  * look was woken before the daemon stopped reading production can hold one of the causes that
  * are gone), `detail` the cause's own detail — for `check wake`, the summary the agent's report
  * gave or the retry's own words — `at` when. */
-const legionCheckWakeView = /* @__PURE__ */ lazySchema("legionCheckWakeView", () =>
-  z.object({
-    kind: nonEmptyString.optional(),
-    detail: z.string().optional(),
-    at: timestamp.optional(),
-  })
-);
+const legionCheckWakeView = z.object({
+  kind: nonEmptyString.optional(),
+  detail: z.string().optional(),
+  at: timestamp.optional(),
+});
 
 /** `api.CheckView` — an issue's open production check, the work the project's `production_check`
  * role takes after the merge closed the issue (contract 33, contract 54): the repository, pull
@@ -744,20 +719,18 @@ const legionCheckWakeView = /* @__PURE__ */ lazySchema("legionCheckWakeView", ()
  * settings. These members are optional: the tool reads no check state to choose a call or
  * validate a look. The daemon validates the named check; read_record passes this record on.
  */
-const legionCheckView = /* @__PURE__ */ lazySchema("legionCheckView", () =>
-  z.object({
-    repo: nonEmptyString.optional(),
-    pullRequest: z.number().int().positive().optional(),
-    mergeCommit: z.string().optional(),
-    openedAt: timestamp.optional(),
-    role: nonEmptyString.optional(),
-    looks: z.number().int().nonnegative().optional(),
-    lookOpen: z.boolean().optional(),
-    lastWake: legionCheckWakeView.optional(),
-    nextWakeAt: timestamp.optional(),
-    last: z.boolean().optional(),
-  })
-);
+const legionCheckView = z.object({
+  repo: nonEmptyString.optional(),
+  pullRequest: z.number().int().positive().optional(),
+  mergeCommit: z.string().optional(),
+  openedAt: timestamp.optional(),
+  role: nonEmptyString.optional(),
+  looks: z.number().int().nonnegative().optional(),
+  lookOpen: z.boolean().optional(),
+  lastWake: legionCheckWakeView.optional(),
+  nextWakeAt: timestamp.optional(),
+  last: z.boolean().optional(),
+});
 
 /** `record.Answer` — the act that ended a root's wait on a person: a person's answer on the awaited
  * ask (`ask`), its retraction by Dispatch's settlement (`retracted`) or its close by someone who is
@@ -782,30 +755,28 @@ export const LEGION_WAIT_ANSWERS = [
  * (`answeredBy` names how, not always by a person), when the answered root stands in admission's
  * waiting line, within its band of Dispatch's delivery rank, among the issues whose work came
  * back, oldest first, until the pass that resumes it. */
-const legionWaitTimes = /* @__PURE__ */ lazySchema("legionWaitTimes", () => ({
+const legionWaitTimes = {
   since: timestamp.optional(),
   answeredAt: timestamp.optional(),
   answeredBy: z.enum(LEGION_WAIT_ANSWERS).optional(),
-}));
+};
 
 /** `api.WaitingOnView` — what an `awaiting_person` root waits on from a person: `ask`, the oldest
  * question of its tree still with the person, or `gate`, a spec version (`gateVersion` of document
  * `artifactId`) a person has not reviewed. Contract 40 carries both shapes, and a daemon writes either. */
-const legionWaitingOn = /* @__PURE__ */ lazySchema("legionWaitingOn", () =>
-  z
-    .discriminatedUnion("kind", [
-      z.object({ kind: z.literal("ask"), ask: nonEmptyString.optional(), ...legionWaitTimes }),
-      z.object({
-        kind: z.literal("gate"),
-        gateVersion: z.number().int().positive().optional(),
-        artifactId: nonEmptyString.optional(),
-        ...legionWaitTimes,
-      }),
-    ])
-    .refine((wait) => (wait.answeredAt === undefined) === (wait.answeredBy === undefined), {
-      message: "answeredAt and answeredBy appear together",
-    })
-);
+const legionWaitingOn = z
+  .discriminatedUnion("kind", [
+    z.object({ kind: z.literal("ask"), ask: nonEmptyString.optional(), ...legionWaitTimes }),
+    z.object({
+      kind: z.literal("gate"),
+      gateVersion: z.number().int().positive().optional(),
+      artifactId: nonEmptyString.optional(),
+      ...legionWaitTimes,
+    }),
+  ])
+  .refine((wait) => (wait.answeredAt === undefined) === (wait.answeredBy === undefined), {
+    message: "answeredAt and answeredBy appear together",
+  });
 
 /** `api.PendingStatusWrite` — one `dispatch_status` effect the outbox has not finished, due now or
  * backing off after a failed attempt: `nextAt` is the earliest it can run, and `attempts` and
@@ -926,14 +897,12 @@ const legionAssignment = /* @__PURE__ */ lazySchema("legionAssignment", () =>
  * to its first 200 characters and absent where the record holds none. The daemon always writes
  * `reason`, `firstAt` and `at`; the reader takes every member as optional, since no plugin code
  * reads them (LEGION_ANSWER_READS). */
-const legionPodHold = /* @__PURE__ */ lazySchema("legionPodHold", () =>
-  z.object({
-    reason: nonEmptyString.optional(),
-    firstAt: timestamp.optional(),
-    at: timestamp.optional(),
-    detail: nonEmptyString.optional(),
-  })
-);
+const legionPodHold = z.object({
+  reason: nonEmptyString.optional(),
+  firstAt: timestamp.optional(),
+  at: timestamp.optional(),
+  detail: nonEmptyString.optional(),
+});
 
 /** One issue a close waits for (`closeWait.beneath` and `closeWait.openChildren`): its key, its
  * status and since when it holds the close. */
@@ -945,16 +914,14 @@ const legionCloseWaitIssue = /* @__PURE__ */ lazySchema("legionCloseWaitIssue", 
   })
 );
 
-const legionCloseWaitProduction = /* @__PURE__ */ lazySchema("legionCloseWaitProduction", () =>
-  z.object({
-    state: z.string().optional(),
-    generation: z.number().int().nonnegative().optional(),
-    merge: z.string().optional(),
-    outcome: z.string().optional(),
-    nextLookAt: timestamp.optional(),
-    since: timestamp.optional(),
-  })
-);
+const legionCloseWaitProduction = z.object({
+  state: z.string().optional(),
+  generation: z.number().int().nonnegative().optional(),
+  merge: z.string().optional(),
+  outcome: z.string().optional(),
+  nextLookAt: timestamp.optional(),
+  since: timestamp.optional(),
+});
 
 /** `api.CloseWaitView` — what the close of an issue waits for (the verifying entry), each item
  * with its start time. An issue in `verifying` carries every item: since when the close
@@ -971,61 +938,57 @@ const legionCloseWaitProduction = /* @__PURE__ */ lazySchema("legionCloseWaitPro
  * string, an empty one included, and not an enum, so a state, an answer, a cause or a kind a later
  * daemon adds, or an empty one the daemon writes as it is, is read rather than refused, and the
  * reader takes every member as optional, since no plugin code reads them (LEGION_ANSWER_READS). */
-const legionCloseWait = /* @__PURE__ */ lazySchema("legionCloseWait", () =>
-  z.object({
-    since: timestamp.optional(),
-    beneath: z.array(legionCloseWaitIssue).optional(),
-    openChildren: z.array(legionCloseWaitIssue).optional(),
-    checks: z
-      .array(
-        z.object({
-          id: z.string().optional(),
-          when: z.string().optional(),
-          answer: z.string().optional(),
-          reason: z.string().optional(),
-          since: timestamp.optional(),
-        })
-      )
-      .optional(),
-    production: legionCloseWaitProduction.optional(),
-    productionChecks: z
-      .array(legionCloseWaitProduction.extend({ openedAt: timestamp.optional() }))
-      .optional(),
-    defects: z
-      .array(
-        z.object({
-          id: z.string().optional(),
-          kind: z.string().optional(),
-          role: z.string().optional(),
-          text: z.string().optional(),
-          head: z.string().optional(),
-          check: z.string().optional(),
-          since: timestamp.optional(),
-        })
-      )
-      .optional(),
-    nextChanges: z.number().int().nonnegative().optional(),
-    unapproved: z
-      .object({ checks: z.array(z.string()).optional(), since: timestamp.optional() })
-      .optional(),
-    unread: z.object({ cause: z.string().optional(), since: timestamp.optional() }).optional(),
-  })
-);
+const legionCloseWait = z.object({
+  since: timestamp.optional(),
+  beneath: z.array(legionCloseWaitIssue).optional(),
+  openChildren: z.array(legionCloseWaitIssue).optional(),
+  checks: z
+    .array(
+      z.object({
+        id: z.string().optional(),
+        when: z.string().optional(),
+        answer: z.string().optional(),
+        reason: z.string().optional(),
+        since: timestamp.optional(),
+      })
+    )
+    .optional(),
+  production: legionCloseWaitProduction.optional(),
+  productionChecks: z
+    .array(legionCloseWaitProduction.extend({ openedAt: timestamp.optional() }))
+    .optional(),
+  defects: z
+    .array(
+      z.object({
+        id: z.string().optional(),
+        kind: z.string().optional(),
+        role: z.string().optional(),
+        text: z.string().optional(),
+        head: z.string().optional(),
+        check: z.string().optional(),
+        since: timestamp.optional(),
+      })
+    )
+    .optional(),
+  nextChanges: z.number().int().nonnegative().optional(),
+  unapproved: z
+    .object({ checks: z.array(z.string()).optional(), since: timestamp.optional() })
+    .optional(),
+  unread: z.object({ cause: z.string().optional(), since: timestamp.optional() }).optional(),
+});
 
 /** `api.BranchRefusedView` — the refusal for good of an issue's branch row (the branch-refused
  * entry): the outbox row, what it wrote (`create` or `move`), the refusal's kind, the row's error
  * and when it was refused. Each word is a string and not an enum, so a kind a later daemon adds is
  * read rather than refused, and the reader takes every member as optional, since no plugin code
  * reads them (LEGION_ANSWER_READS). */
-const legionBranchRefused = /* @__PURE__ */ lazySchema("legionBranchRefused", () =>
-  z.object({
-    row: z.number().int().nonnegative().optional(),
-    write: z.string().optional(),
-    kind: z.string().optional(),
-    reason: z.string().optional(),
-    at: timestamp.optional(),
-  })
-);
+const legionBranchRefused = z.object({
+  row: z.number().int().nonnegative().optional(),
+  write: z.string().optional(),
+  kind: z.string().optional(),
+  reason: z.string().optional(),
+  at: timestamp.optional(),
+});
 
 /** `api.ClaimLeftView` — why the newest claim release that judged the issue's Dispatch holder left
  * that holder's claim (daemon API entry 20261127202231 (claim-left), dispatch://INFRA-3144). A
@@ -1044,314 +1007,307 @@ const legionBranchRefused = /* @__PURE__ */ lazySchema("legionBranchRefused", ()
  * `refused`, Dispatch refused the read or the release with an answer no retry repairs. `at` is
  * when the release left the claim. The daemon always writes `reason` and `at`; the reader takes
  * every member as optional, since no plugin code reads them (LEGION_ANSWER_READS). */
-const legionClaimLeft = /* @__PURE__ */ lazySchema("legionClaimLeft", () =>
-  z.object({
-    holder: nonEmptyString.optional(),
-    reason: z
-      .enum([
-        "unread",
-        "person",
-        "daemon",
-        "controller",
-        "other-tree",
-        "unattributed",
-        "operator-tree",
-        "issue-runs",
-        "works-now",
-        "held-an-hour",
-        "refused",
-      ])
-      .optional(),
-    at: timestamp.optional(),
-  })
-);
+const legionClaimLeft = z.object({
+  holder: nonEmptyString.optional(),
+  reason: z
+    .enum([
+      "unread",
+      "person",
+      "daemon",
+      "controller",
+      "other-tree",
+      "unattributed",
+      "operator-tree",
+      "issue-runs",
+      "works-now",
+      "held-an-hour",
+      "refused",
+    ])
+    .optional(),
+  at: timestamp.optional(),
+});
 
 /** `api.Issue` — `workers` is keyed by a plain string, not by the role names this build knows, so
  * a role a later daemon adds is read rather than refused; the key list is held by the golden test
  * in `legion-api.test.ts`, not by this schema. A phase that has not run has no entry, so the value
  * is optional. `waitingOn` is present only in `awaiting_person`; `check` is the issue's open
  * production check, present only on a `done` issue while the check is open. */
-const legionIssue = /* @__PURE__ */ lazySchema("legionIssue", () =>
-  z.object({
-    key: nonEmptyString.optional(),
-    generation: z.number().int().nonnegative().optional(),
-    phase: z.enum(LEGION_PHASES),
-    /** The role of the deployment that works the issue's running step, where the issue stands at
-     * `step` or its hold took it out of `step` (the deployment roles' contract entry): no phase
-     * names such a role, so the phase alone does not say who works the issue. Absent at every other
-     * phase, whose role the phase names, and from every issue of the body the route serves a caller
-     * below that entry, which is served an issue at `step` as `implementing`. */
-    stepRole: stepRole.optional(),
-    status: nonEmptyString.optional(),
-    /** The key of the root of the issue's tree, equal to `key` on a root (contract 51). A child
-     * holds an admission slot of its own, so neither `admission.active` nor `admission.waiting`
-     * says which tree an issue belongs to; a reader tells a child from a root here, and finds the
-     * members of a tree that lingers. Absent on an issue the workflow does not record (phase
-     * `unrecorded`, an operator's claim), which stands in no tree, and absent from every issue of
-     * the body the route serves a caller before 51 (`api.stateFor`, `withoutTrees`). */
-    tree: issueKey.optional(),
-    /** The issue's own Dispatch rank and its tree root's, the two keys the waiting
-     * line orders its starting part by and `admission.slots` places a holder against the first issue
-     * that waits for a slot by. Carried by the issues of the daemon's own project alone, and by no
-     * issue of the body served a caller below the slots-reading entry (`withoutRanksAndSlotStates`). */
-    rank: nonEmptyString.optional(),
-    rootRank: nonEmptyString.optional(),
-    /** Whether the tree this root roots runs under the workflow, as the daemon's own rule answers it
-     * (`record.TreeRuns`, entry 20261125161152 (gate-basis)): its lifecycle stands open under the workflow, the root does
-     * not linger, and the root does not wait in the line for that tree to be opened. On every root
-     * the daemon records and on no other issue, since no other field decides it in every case: a
-     * root a re-admission left at `todo` waiting for a slot runs nothing whatever its architect's
-     * claim reads, and a root a person answered runs while it waits in the line for its resume.
-     * Absent from every issue of the body the route serves a caller before entry 20261125161152 (gate-basis)
-     * (`api.stateFor`, `withoutGateBasis`), which is why a reader takes it as optional. */
-    treeRuns: z.boolean().optional(),
-    /** The repository (`owner/name`) the issue targets and that repository's default branch, taken
-     * when the daemon first recorded the issue and kept after, except that a correction of the
-     * issue's repository moves both (`repoBefore` below); absent on an issue the workflow does not
-     * record (phase `unrecorded`, an operator's claim) (contract 31). */
-    repo: nonEmptyString.optional(),
-    defaultBranch: nonEmptyString.optional(),
-    /** The repository the record held before the newest correction of the issue's repository, and
-     * the instant the daemon applied that correction. The daemon writes the two together, and
-     * writes neither for an issue no correction has reached, but the schema takes each as optional
-     * and does not check the pair. The issue's branch and its pull request are on `repoBefore`, and
-     * `repo` above is the repository the issue works now. */
-    repoBefore: nonEmptyString.optional(),
-    repoCorrectedAt: timestamp.optional(),
-    /** A repository Dispatch has named for the issue that the daemon has not applied to its record,
-     * and why it has not. The daemon writes the two together, and writes neither while nothing
-     * waits, but the schema takes each as optional and does not check the pair. While they are
-     * there, `repo` above still names the repository the issue works: a reader of a record that
-     * names the old repository reads here why it does. */
-    repoChangePending: nonEmptyString.optional(),
-    repoChangeReason: nonEmptyString.optional(),
-    /** Why a held issue is held, when its hold has one: `escalated` once its architect sent it to
-     * the controller; and from contract 219 `task-stopped` once its owner stopped its task with
-     * stop_task, and `children` while a parent whose task's last step is not the owner's acceptance
-     * waits, before its retro, for the issues beneath it, the roots that rest on its approval or its
-     * open Dispatch children. A caller whose contract (the one it states, else its pod's
-     * lowest) is below 219 is served an issue held for either of those two with no `holdReason`
-     * (the daemon's value strip `withoutUnadmittedHoldReason`). `heldFrom` beside it is the phase
-     * the hold took the issue out of, and is absent for an issue that is not held. The linger
-     * suppression is `holdReason`'s alone:
-     * the reason is absent while the issue's tree lingers or is closed, until it is re-admitted,
-     * since it is a decision someone must act on and a lingering tree has none; the phase is a fact
-     * of the record that costs one word, so every issue at `phase: held` names the phase that
-     * stopped, whatever its tree is doing. A caller in a pod whose plugin declares a contract
-     * below 75 is served every issue without `heldFrom` (the daemon's `withoutRecordFields`), so
-     * every reader takes it as optional. */
-    holdReason: z.enum(["escalated", "task-stopped", "children"]).optional(),
-    heldFrom: z.enum(LEGION_WORKFLOW_PHASES).optional(),
-    /** When this root's linger runs out, absent for every issue that is not a lingering root:
-     * only a root carries a linger, and re-admission clears it. It is what keeps `holdReason`'s
-     * own suppression readable — a held issue of a lingering tree is served no reason, so without
-     * this an absent reason means either no reason or a tree that lingers, and a reader cannot
-     * tell which. */
-    lingerUntil: timestamp.optional(),
-    /** The keys of a labelled root's Dispatch parent chain, from its parent upward, absent for
-     * every issue the record holds none for: a root that ran as a tree of its own, and every
-     * member of a tree. A root under an unreleased child of a live tree waits for no slot while
-     * any live root stands on its chain, and this is the only surface that chain reaches. */
-    ancestry: z.array(issueKey).optional(),
-    architect: legionClaimView.optional(),
-    /** The issue's own Dispatch priority, 0 for P0 to 3 for P3, or null for an issue with none
-     * (contract 250): the priority Dispatch sends on the issue itself. Admission reads
-     * `resolvedPriority` where Dispatch sends one; the line's own `priority` says which band placed
-     * a waiting issue. Present on every issue the workflow records; absent on an issue it does not
-     * record (phase `unrecorded`, an operator's claim), and from every issue of the body the route
-     * serves a caller below 250. */
-    priority: dispatchPriority,
-    /** The priority Dispatch resolves the issue to, 0 for P0 to 3 for P3, or null for none (the P0
-     * start's contract entry, dispatch://INFRA-5636): its own priority, else the nearest issue's above
-     * it on its Dispatch parent chain that has one. It is the priority admission reads, and `priority`
-     * keeps its meaning. Absent where Dispatch sent no resolved priority, as a Dispatch release before
-     * dispatch://INFRA-5793 sends none, and from every issue of the body the route serves a caller
-     * below the entry. */
-    resolvedPriority: dispatchPriority,
-    /** The key of the issue `resolvedPriority` comes from (Dispatch's `priority_from`), absent where it
-     * is the issue's own or none. */
-    priorityFrom: issueKey.optional(),
-    workers: z.partialRecord(z.string(), legionPhaseView).optional(),
-    pullRequest: legionPullRequestView.optional(),
-    designGate: legionGateView.optional(),
-    /** The design gate as this issue stands in it, one entry for each step that holds its tree: the
-     * steps the deployment gates, in the order it gates them (contract 55), then `criteria` where
-     * the deployment's list names `spec` and not `criteria` and the root registered its
-     * Verification document. This daemon always writes it, and it is empty for an issue that is not
-     * its tree's root, for a deployment that gates no step and for an issue the workflow does not
-     * record; a daemon before contract 55 writes none, which is why a reader takes it as absent
-     * rather than as an empty list.
-     * `designGate` above is unchanged beside it, the `spec` step's row, which a reader that asks one
-     * question of one gate takes. A caller from before the two basis words of `legionGatedStepView`
-     * is served no `gatedSteps` on an issue any step of which reads one of them. */
-    gatedSteps: z.array(legionGatedStepView).optional(),
-    slot: legionSlotView.optional(),
-    /** Where the issue stands in `admission.waiting` (contract 58): present only for an issue that
-     * list names, so every issue the line does not carry has none, and a daemon before contract 58
-     * writes none at all, which is why a reader takes it as optional. */
-    waitingLine: legionWaitingLineView.optional(),
-    /** The one rendered answer an issue that is not working now carries: which fact holds it, and
-     * the sentence that says so. It sits here beside the line and never inside it, because an issue
-     * whose claim has stopped may stand in that line or outside it — such a member carries this key
-     * and its `waitingLine` both, and reads `claim_stopped`, the state that wins where both hold —
-     * and the answer is the same answer for every issue that carries one. Present only for an issue
-     * the record holds in the workflow whose sentence renders something, so an issue at work
-     * carries none; a caller served the line's own `partPlace` and the fields that arrived with it
-     * is served this key too, and one below contract 85 is served neither (`api.shapeIssue`,
-     * `withoutWhyAndLineFields`). */
-    why: legionWhyView.optional(),
-    waitingOn: legionWaitingOn.optional(),
-    check: legionCheckView.optional(),
-    /** Open production checks, oldest first. The newest still appears as `check`. */
-    productionChecks: z.array(legionCheckView).optional(),
-    /** `mergeWait` is what this issue's review round waits on from GitHub (contract 133): present
-     * only while the round waits on GitHub's merge state for the pull request's head, so every
-     * issue whose round waits on nothing from GitHub has none, and a daemon before `mergeWait`'s
-     * contract 133 writes none at all (`api.shapeIssue`, `withoutMergeWait`), which is why a reader
-     * takes it as optional. */
-    mergeWait: legionMergeWaitView.optional(),
-    /** The memory group of the issue's tree: `memory` for a tree whose roles run with the project's
-     * memory overlays and instructions, `none` for one that runs without them, with the mode in
-     * force when the group was drawn and the instant of that draw. The three are the answer of the
-     * experiment named `memory` in `assignments` below, read only where that row records a draw
-     * and spelled out as this key has read it since contract 49: the arm `memory` is the group
-     * `memory` and every other arm — the control `none` and the empty arm an experiment at mode
-     * off draws — is `none`. They are absent together while no `memory` answer applies to the
-     * issue — a tree first opened before the setting existed — and while its only `memory` answer
-     * records no draw, which is a hand-over settling the tree at no arm and which answered none
-     * of the three before contract 141 as well. Every issue of a tree carries its tree's, since
-     * the draw is made once, for the unit (contract 49). */
-    memoryGroup: z.enum(["memory", "none"]).optional(),
-    memoryDrawMode: z.enum(["off", "on", "random"]).optional(),
-    memoryDrawnAt: timestamp.optional(),
-    /** The entry the role of the issue's current phase stands on, and the entry that role was last
-     * given a task of (contract 94). The daemon sends the entry's own work to a role whose given
-     * number is below the entry its row names, on every admission pass and on a sweep of its own
-     * each minute, so the two are equal for a role holding its work and differ for one the daemon
-     * has still to reach. A root carries them as a child does, since the architect is the role
-     * that works `admitted` (contract 146); both are absent together for a phase no role works —
-     * `awaiting_person`, `awaiting_children`, `done` and `held` — and each is absent where it is 0,
-     * which is a role no entry has been raised for and one the daemon holds no claim row of; a
-     * daemon before contract 94 writes neither, and a caller in a pod whose plugin declares a
-     * contract below 94 is served the state with neither (the daemon's `withoutPhaseEntries`),
-     * which is why a reader takes both as optional. */
-    phaseEntry: z.number().int().nonnegative().optional(),
-    givenEntry: z.number().int().nonnegative().optional(),
-    /** The two times of a claim's handshake of the last entry it was queued a task of (contract
-     * 146): when a task of that entry was first queued to the claim, and when a turn of that
-     * claim's worker first confirmed one. The claim keeps both in a record of its own, so they
-     * outlast the task, which the end of the confirming turn retires. A tree's own root carries its
-     * architect's handshake whatever phase it stands in — through `awaiting_person` and the phases
-     * a phase role works, where `phaseEntry` and `givenEntry` are that role's — and any other issue
-     * the handshake of the role of its current phase. Both are absent where no entry was queued to
-     * that claim in the issue's current generation — a role the daemon holds no claim row of, a
-     * re-admitted root whose new architect entry is not queued yet, and a root of the release
-     * before contract 146, which carries the two numbers and no handshake — and `entryConfirmedAt`
-     * alone is absent while no turn has confirmed a task of the entry. A daemon before contract
-     * 146 writes neither, and a caller in a pod whose plugin declares a contract below 146 is
-     * served the state with neither (the daemon's `withoutEntryTimes`), which is why a reader takes
-     * both as optional. */
-    entryQueuedAt: timestamp.optional(),
-    entryConfirmedAt: timestamp.optional(),
-    /** For a tree's own root, every arm of the daemon's architect-stalled reading that holds for its
-     * architect at this read, in the order the controller is told them (contract 146):
-     * `took-nothing`, the task of the entry its `phases` row names was first queued to its claim more
-     * than ten minutes ago and no turn confirmed it, counted from that first queueing however many
-     * times the daemon sent that entry's task again, where a task whose turn ended with the claim's
-     * process (a death, or a replacement the daemon made) counts only while the claim is ready,
-     * working or idle, and from the relaunched agent's ready where that is later, and where a task
-     * the root's own record has superseded — one that carries an entry, of a run before its
-     * generation or of an entry the row has moved past — raises the arm not at all, nor does a task
-     * of no entry, such as a wake's; `claim-unreachable`, the claim is failed or
-     * retired and no start of the root's run is the daemon's next move for it (a start the outbox is
-     * running is, and so is a start queued in the last ten minutes unless it has already run against
-     * the claim and left it failed or retired, after which the outbox only runs it again on its
-     * backoff), or no architect claim stands, no start of one was queued in the last ten minutes,
-     * and the work of its entry has waited the same ten minutes, which holds of a root waiting on a
-     * person as of any root, since the daemon queues the next start of such a root's architect only
-     * when that wait is answered; `slow-before-gate`, it stands at `admitted` with no design-gate
-     * step registered 90 minutes after the later of its admission and its architect's last raised
-     * entry. The daemon reads the arms by the predicates its own `architect-stalled` wake uses and
-     * serves them whether or not the controller was told, and `legion state`'s plain line prints
-     * them and names a root for nothing else. Absent for a root no arm holds for and for every issue
-     * that is not a tree's root; a daemon before contract 146 writes none, and a caller in a pod
-     * whose plugin declares a contract below 146 is served the state without it (the daemon's
-     * `withoutEntryTimes`), which is why a reader takes it as optional. */
-    architectStalls: z
-      .array(z.enum(["took-nothing", "claim-unreachable", "slow-before-gate"]))
-      .optional(),
-    /** When the daemon last saw anything of this issue's tree move, and how long that tree has
-     * been still at this read, in hours (contract 111). The pair is the tree's and not the issue's,
-     * so every issue of one tree carries the same two values — an issue in `accepting`, `retro` or
-     * `merging`, which holds no admission slot, and a done child recorded under a live tree among them. Both are
-     * absent together for an issue whose tree is not live and for an issue the workflow does not
-     * record, and a daemon before contract 111 writes neither at all, which is why a reader takes
-     * them as optional. A tree the record shows no movement for is measured from the zero time,
-     * where the daemon's duration saturates, so `quietHours` reads 2562047.788 — 292 years, the
-     * largest span it holds. That is "this tree has never moved", not a fault to refuse the body
-     * over, which is why the bound here is `nonnegative` and no ceiling. */
-    treeMovedAt: timestamp.optional(),
-    quietHours: z.number().nonnegative().optional(),
-    /** Every experiment answer that applies to the issue (contract 141): its tree's, for an
-     * experiment whose unit is the tree, and its own, for one whose unit is the issue, in the
-     * order the project's file declares the experiments. That is the `memory` block's experiment
-     * first (`settings.projects.<KEY>.memory`, which every project declares, at mode `off` where its
-     * file writes no block), unless `settings.projects.<KEY>.experiments` names `memory` itself;
-     * then the experiments `settings.projects.<KEY>.experiments` names, in its order; then any
-     * experiment the file no longer names, in the order of their names. `variant` and `mode` ride
-     * whatever they hold, the empty string included, and `drawnAt` is absent where the row holds
-     * no instant: that row — no arm, no mode, no instant — is a hand-over settling a unit at no arm
-     * for an experiment the tree it left held no row for, which is how a reader tells a unit
-     * settled at no arm from a unit never drawn, which carries no row at all. The key is absent
-     * from an issue no experiment holds an answer for, and from every issue of the body the route
-     * serves a caller before 141, so a reader takes it as optional. */
-    assignments: z.array(legionAssignment).optional(),
-    /** The standing hold of the issue's pod (contract 246, `legionPodHold`): present only while a
-     * hold of the idle rule stands on that pod, and absent for a pod the rule has not held, one it
-     * released and one whose streak a later pass ended. A daemon before contract 246 writes none,
-     * and a caller whose plugin declares a contract below 246 is served every issue without it
-     * (the daemon's `withoutPodHold`), which is why a reader takes it as optional. */
-    podHold: legionPodHold.optional(),
-    /** What the close of an issue waits for (the verifying entry, `legionCloseWait`): present on
-     * an issue in `verifying`, and on one in `retro` or `merging`, or held from either, that holds a
-     * reported defect, where it carries those defects, `nextChanges` and `since` where set; absent from every other issue and from
-     * every issue of the body the route serves a caller below the entry, which is why a reader takes
-     * it as optional. */
-    closeWait: legionCloseWait.optional(),
-    /** The refusal for good of the issue's branch row at its generation (the branch-refused entry,
-     * `legionBranchRefused`): present only while one stands, and absent from every issue of the body
-     * the route serves a caller below the entry, which is why a reader takes it as optional. */
-    branchRefused: legionBranchRefused.optional(),
-    /** Why the newest claim release that judged the issue's Dispatch holder left that holder's claim
-     * (`legionClaimLeft`): absent where no release left one, or where the newest that judged the
-     * holder took the claim or found none. A daemon before entry 20261127202231 (claim-left) writes
-     * none, and a caller whose contract is below that entry is served every issue without it (the
-     * daemon's `withoutClaimLeft`), which is why a reader takes it as optional. */
-    claimLeft: legionClaimLeft.optional(),
-    /** `api.Issue.StartWaitsForPod`: each start that waits for the issue's pod, built before the
-     * deployment defined the role of its step or without the slot of its claim, or, for a start on a
-     * task's own branch, by a daemon whose shim cannot adopt that branch, which runs no process of
-     * the start's claim yet, by the role of its step and the token of the claim it acts on, one for
-     * each role and claim (the start-wait token's contract entry). The role alone does not name a start,
-     * since a second agent of the role, such as `implementer-2`, names its own claim, as a claim view's
-     * `token` names them apart. Absent for an issue no start waits on. A daemon before entry
-     * 20261201150105 (start-waits-for-pod) writes none, and a caller below that entry is served every
-     * issue without it (`withoutStartWaitsForPod`), so a reader takes it as optional. No plugin code
-     * reads an entry (`LEGION_ANSWER_READS`), so both keys are optional. An entry is also taken as the
-     * bare role of its start: a daemon below the start-wait token's entry, such as the release before it
-     * after a rollback, serves each start as its role alone, each role once (the daemon's
-     * `withoutStartWaitTokens`), and an entry read only as an object would refuse that daemon's whole
-     * state. */
-    startWaitsForPod: z
-      .array(
-        z.union([
-          stepRole,
-          z.object({ role: stepRole.optional(), token: nonEmptyString.optional() }),
-        ])
-      )
-      .optional(),
-  })
-);
+const legionIssue = z.object({
+  key: nonEmptyString.optional(),
+  generation: z.number().int().nonnegative().optional(),
+  phase: z.enum(LEGION_PHASES),
+  /** The role of the deployment that works the issue's running step, where the issue stands at
+   * `step` or its hold took it out of `step` (the deployment roles' contract entry): no phase
+   * names such a role, so the phase alone does not say who works the issue. Absent at every other
+   * phase, whose role the phase names, and from every issue of the body the route serves a caller
+   * below that entry, which is served an issue at `step` as `implementing`. */
+  stepRole: stepRole.optional(),
+  status: nonEmptyString.optional(),
+  /** The key of the root of the issue's tree, equal to `key` on a root (contract 51). A child
+   * holds an admission slot of its own, so neither `admission.active` nor `admission.waiting`
+   * says which tree an issue belongs to; a reader tells a child from a root here, and finds the
+   * members of a tree that lingers. Absent on an issue the workflow does not record (phase
+   * `unrecorded`, an operator's claim), which stands in no tree, and absent from every issue of
+   * the body the route serves a caller before 51 (`api.stateFor`, `withoutTrees`). */
+  tree: issueKey.optional(),
+  /** The issue's own Dispatch rank and its tree root's, the two keys the waiting
+   * line orders its starting part by and `admission.slots` places a holder against the first issue
+   * that waits for a slot by. Carried by the issues of the daemon's own project alone, and by no
+   * issue of the body served a caller below the slots-reading entry (`withoutRanksAndSlotStates`). */
+  rank: nonEmptyString.optional(),
+  rootRank: nonEmptyString.optional(),
+  /** Whether the tree this root roots runs under the workflow, as the daemon's own rule answers it
+   * (`record.TreeRuns`, entry 20261125161152 (gate-basis)): its lifecycle stands open under the workflow, the root does
+   * not linger, and the root does not wait in the line for that tree to be opened. On every root
+   * the daemon records and on no other issue, since no other field decides it in every case: a
+   * root a re-admission left at `todo` waiting for a slot runs nothing whatever its architect's
+   * claim reads, and a root a person answered runs while it waits in the line for its resume.
+   * Absent from every issue of the body the route serves a caller before entry 20261125161152 (gate-basis)
+   * (`api.stateFor`, `withoutGateBasis`), which is why a reader takes it as optional. */
+  treeRuns: z.boolean().optional(),
+  /** The repository (`owner/name`) the issue targets and that repository's default branch, taken
+   * when the daemon first recorded the issue and kept after, except that a correction of the
+   * issue's repository moves both (`repoBefore` below); absent on an issue the workflow does not
+   * record (phase `unrecorded`, an operator's claim) (contract 31). */
+  repo: nonEmptyString.optional(),
+  defaultBranch: nonEmptyString.optional(),
+  /** The repository the record held before the newest correction of the issue's repository, and
+   * the instant the daemon applied that correction. The daemon writes the two together, and
+   * writes neither for an issue no correction has reached, but the schema takes each as optional
+   * and does not check the pair. The issue's branch and its pull request are on `repoBefore`, and
+   * `repo` above is the repository the issue works now. */
+  repoBefore: nonEmptyString.optional(),
+  repoCorrectedAt: timestamp.optional(),
+  /** A repository Dispatch has named for the issue that the daemon has not applied to its record,
+   * and why it has not. The daemon writes the two together, and writes neither while nothing
+   * waits, but the schema takes each as optional and does not check the pair. While they are
+   * there, `repo` above still names the repository the issue works: a reader of a record that
+   * names the old repository reads here why it does. */
+  repoChangePending: nonEmptyString.optional(),
+  repoChangeReason: nonEmptyString.optional(),
+  /** Why a held issue is held, when its hold has one: `escalated` once its architect sent it to
+   * the controller; and from contract 219 `task-stopped` once its owner stopped its task with
+   * stop_task, and `children` while a parent whose task's last step is not the owner's acceptance
+   * waits, before its retro, for the issues beneath it, the roots that rest on its approval or its
+   * open Dispatch children. A caller whose contract (the one it states, else its pod's
+   * lowest) is below 219 is served an issue held for either of those two with no `holdReason`
+   * (the daemon's value strip `withoutUnadmittedHoldReason`). `heldFrom` beside it is the phase
+   * the hold took the issue out of, and is absent for an issue that is not held. The linger
+   * suppression is `holdReason`'s alone:
+   * the reason is absent while the issue's tree lingers or is closed, until it is re-admitted,
+   * since it is a decision someone must act on and a lingering tree has none; the phase is a fact
+   * of the record that costs one word, so every issue at `phase: held` names the phase that
+   * stopped, whatever its tree is doing. A caller in a pod whose plugin declares a contract
+   * below 75 is served every issue without `heldFrom` (the daemon's `withoutRecordFields`), so
+   * every reader takes it as optional. */
+  holdReason: z.enum(["escalated", "task-stopped", "children"]).optional(),
+  heldFrom: z.enum(LEGION_WORKFLOW_PHASES).optional(),
+  /** When this root's linger runs out, absent for every issue that is not a lingering root:
+   * only a root carries a linger, and re-admission clears it. It is what keeps `holdReason`'s
+   * own suppression readable — a held issue of a lingering tree is served no reason, so without
+   * this an absent reason means either no reason or a tree that lingers, and a reader cannot
+   * tell which. */
+  lingerUntil: timestamp.optional(),
+  /** The keys of a labelled root's Dispatch parent chain, from its parent upward, absent for
+   * every issue the record holds none for: a root that ran as a tree of its own, and every
+   * member of a tree. A root under an unreleased child of a live tree waits for no slot while
+   * any live root stands on its chain, and this is the only surface that chain reaches. */
+  ancestry: z.array(issueKey).optional(),
+  architect: legionClaimView.optional(),
+  /** The issue's own Dispatch priority, 0 for P0 to 3 for P3, or null for an issue with none
+   * (contract 250): the priority Dispatch sends on the issue itself. Admission reads
+   * `resolvedPriority` where Dispatch sends one; the line's own `priority` says which band placed
+   * a waiting issue. Present on every issue the workflow records; absent on an issue it does not
+   * record (phase `unrecorded`, an operator's claim), and from every issue of the body the route
+   * serves a caller below 250. */
+  priority: dispatchPriority,
+  /** The priority Dispatch resolves the issue to, 0 for P0 to 3 for P3, or null for none (the P0
+   * start's contract entry, dispatch://INFRA-5636): its own priority, else the nearest issue's above
+   * it on its Dispatch parent chain that has one. It is the priority admission reads, and `priority`
+   * keeps its meaning. Absent where Dispatch sent no resolved priority, as a Dispatch release before
+   * dispatch://INFRA-5793 sends none, and from every issue of the body the route serves a caller
+   * below the entry. */
+  resolvedPriority: dispatchPriority,
+  /** The key of the issue `resolvedPriority` comes from (Dispatch's `priority_from`), absent where it
+   * is the issue's own or none. */
+  priorityFrom: issueKey.optional(),
+  workers: z.partialRecord(z.string(), legionPhaseView).optional(),
+  pullRequest: legionPullRequestView.optional(),
+  designGate: legionGateView.optional(),
+  /** The design gate as this issue stands in it, one entry for each step that holds its tree: the
+   * steps the deployment gates, in the order it gates them (contract 55), then `criteria` where
+   * the deployment's list names `spec` and not `criteria` and the root registered its
+   * Verification document. This daemon always writes it, and it is empty for an issue that is not
+   * its tree's root, for a deployment that gates no step and for an issue the workflow does not
+   * record; a daemon before contract 55 writes none, which is why a reader takes it as absent
+   * rather than as an empty list.
+   * `designGate` above is unchanged beside it, the `spec` step's row, which a reader that asks one
+   * question of one gate takes. A caller from before the two basis words of `legionGatedStepView`
+   * is served no `gatedSteps` on an issue any step of which reads one of them. */
+  gatedSteps: z.array(legionGatedStepView).optional(),
+  slot: legionSlotView.optional(),
+  /** Where the issue stands in `admission.waiting` (contract 58): present only for an issue that
+   * list names, so every issue the line does not carry has none, and a daemon before contract 58
+   * writes none at all, which is why a reader takes it as optional. */
+  waitingLine: legionWaitingLineView.optional(),
+  /** The one rendered answer an issue that is not working now carries: which fact holds it, and
+   * the sentence that says so. It sits here beside the line and never inside it, because an issue
+   * whose claim has stopped may stand in that line or outside it — such a member carries this key
+   * and its `waitingLine` both, and reads `claim_stopped`, the state that wins where both hold —
+   * and the answer is the same answer for every issue that carries one. Present only for an issue
+   * the record holds in the workflow whose sentence renders something, so an issue at work
+   * carries none; a caller served the line's own `partPlace` and the fields that arrived with it
+   * is served this key too, and one below contract 85 is served neither (`api.shapeIssue`,
+   * `withoutWhyAndLineFields`). */
+  why: legionWhyView.optional(),
+  waitingOn: legionWaitingOn.optional(),
+  check: legionCheckView.optional(),
+  /** Open production checks, oldest first. The newest still appears as `check`. */
+  productionChecks: z.array(legionCheckView).optional(),
+  /** `mergeWait` is what this issue's review round waits on from GitHub (contract 133): present
+   * only while the round waits on GitHub's merge state for the pull request's head, so every
+   * issue whose round waits on nothing from GitHub has none, and a daemon before `mergeWait`'s
+   * contract 133 writes none at all (`api.shapeIssue`, `withoutMergeWait`), which is why a reader
+   * takes it as optional. */
+  mergeWait: legionMergeWaitView.optional(),
+  /** The memory group of the issue's tree: `memory` for a tree whose roles run with the project's
+   * memory overlays and instructions, `none` for one that runs without them, with the mode in
+   * force when the group was drawn and the instant of that draw. The three are the answer of the
+   * experiment named `memory` in `assignments` below, read only where that row records a draw
+   * and spelled out as this key has read it since contract 49: the arm `memory` is the group
+   * `memory` and every other arm — the control `none` and the empty arm an experiment at mode
+   * off draws — is `none`. They are absent together while no `memory` answer applies to the
+   * issue — a tree first opened before the setting existed — and while its only `memory` answer
+   * records no draw, which is a hand-over settling the tree at no arm and which answered none
+   * of the three before contract 141 as well. Every issue of a tree carries its tree's, since
+   * the draw is made once, for the unit (contract 49). */
+  memoryGroup: z.enum(["memory", "none"]).optional(),
+  memoryDrawMode: z.enum(["off", "on", "random"]).optional(),
+  memoryDrawnAt: timestamp.optional(),
+  /** The entry the role of the issue's current phase stands on, and the entry that role was last
+   * given a task of (contract 94). The daemon sends the entry's own work to a role whose given
+   * number is below the entry its row names, on every admission pass and on a sweep of its own
+   * each minute, so the two are equal for a role holding its work and differ for one the daemon
+   * has still to reach. A root carries them as a child does, since the architect is the role
+   * that works `admitted` (contract 146); both are absent together for a phase no role works —
+   * `awaiting_person`, `awaiting_children`, `done` and `held` — and each is absent where it is 0,
+   * which is a role no entry has been raised for and one the daemon holds no claim row of; a
+   * daemon before contract 94 writes neither, and a caller in a pod whose plugin declares a
+   * contract below 94 is served the state with neither (the daemon's `withoutPhaseEntries`),
+   * which is why a reader takes both as optional. */
+  phaseEntry: z.number().int().nonnegative().optional(),
+  givenEntry: z.number().int().nonnegative().optional(),
+  /** The two times of a claim's handshake of the last entry it was queued a task of (contract
+   * 146): when a task of that entry was first queued to the claim, and when a turn of that
+   * claim's worker first confirmed one. The claim keeps both in a record of its own, so they
+   * outlast the task, which the end of the confirming turn retires. A tree's own root carries its
+   * architect's handshake whatever phase it stands in — through `awaiting_person` and the phases
+   * a phase role works, where `phaseEntry` and `givenEntry` are that role's — and any other issue
+   * the handshake of the role of its current phase. Both are absent where no entry was queued to
+   * that claim in the issue's current generation — a role the daemon holds no claim row of, a
+   * re-admitted root whose new architect entry is not queued yet, and a root of the release
+   * before contract 146, which carries the two numbers and no handshake — and `entryConfirmedAt`
+   * alone is absent while no turn has confirmed a task of the entry. A daemon before contract
+   * 146 writes neither, and a caller in a pod whose plugin declares a contract below 146 is
+   * served the state with neither (the daemon's `withoutEntryTimes`), which is why a reader takes
+   * both as optional. */
+  entryQueuedAt: timestamp.optional(),
+  entryConfirmedAt: timestamp.optional(),
+  /** For a tree's own root, every arm of the daemon's architect-stalled reading that holds for its
+   * architect at this read, in the order the controller is told them (contract 146):
+   * `took-nothing`, the task of the entry its `phases` row names was first queued to its claim more
+   * than ten minutes ago and no turn confirmed it, counted from that first queueing however many
+   * times the daemon sent that entry's task again, where a task whose turn ended with the claim's
+   * process (a death, or a replacement the daemon made) counts only while the claim is ready,
+   * working or idle, and from the relaunched agent's ready where that is later, and where a task
+   * the root's own record has superseded — one that carries an entry, of a run before its
+   * generation or of an entry the row has moved past — raises the arm not at all, nor does a task
+   * of no entry, such as a wake's; `claim-unreachable`, the claim is failed or
+   * retired and no start of the root's run is the daemon's next move for it (a start the outbox is
+   * running is, and so is a start queued in the last ten minutes unless it has already run against
+   * the claim and left it failed or retired, after which the outbox only runs it again on its
+   * backoff), or no architect claim stands, no start of one was queued in the last ten minutes,
+   * and the work of its entry has waited the same ten minutes, which holds of a root waiting on a
+   * person as of any root, since the daemon queues the next start of such a root's architect only
+   * when that wait is answered; `slow-before-gate`, it stands at `admitted` with no design-gate
+   * step registered 90 minutes after the later of its admission and its architect's last raised
+   * entry. The daemon reads the arms by the predicates its own `architect-stalled` wake uses and
+   * serves them whether or not the controller was told, and `legion state`'s plain line prints
+   * them and names a root for nothing else. Absent for a root no arm holds for and for every issue
+   * that is not a tree's root; a daemon before contract 146 writes none, and a caller in a pod
+   * whose plugin declares a contract below 146 is served the state without it (the daemon's
+   * `withoutEntryTimes`), which is why a reader takes it as optional. */
+  architectStalls: z
+    .array(z.enum(["took-nothing", "claim-unreachable", "slow-before-gate"]))
+    .optional(),
+  /** When the daemon last saw anything of this issue's tree move, and how long that tree has
+   * been still at this read, in hours (contract 111). The pair is the tree's and not the issue's,
+   * so every issue of one tree carries the same two values — an issue in `accepting`, `retro` or
+   * `merging`, which holds no admission slot, and a done child recorded under a live tree among them. Both are
+   * absent together for an issue whose tree is not live and for an issue the workflow does not
+   * record, and a daemon before contract 111 writes neither at all, which is why a reader takes
+   * them as optional. A tree the record shows no movement for is measured from the zero time,
+   * where the daemon's duration saturates, so `quietHours` reads 2562047.788 — 292 years, the
+   * largest span it holds. That is "this tree has never moved", not a fault to refuse the body
+   * over, which is why the bound here is `nonnegative` and no ceiling. */
+  treeMovedAt: timestamp.optional(),
+  quietHours: z.number().nonnegative().optional(),
+  /** Every experiment answer that applies to the issue (contract 141): its tree's, for an
+   * experiment whose unit is the tree, and its own, for one whose unit is the issue, in the
+   * order the project's file declares the experiments. That is the `memory` block's experiment
+   * first (`settings.projects.<KEY>.memory`, which every project declares, at mode `off` where its
+   * file writes no block), unless `settings.projects.<KEY>.experiments` names `memory` itself;
+   * then the experiments `settings.projects.<KEY>.experiments` names, in its order; then any
+   * experiment the file no longer names, in the order of their names. `variant` and `mode` ride
+   * whatever they hold, the empty string included, and `drawnAt` is absent where the row holds
+   * no instant: that row — no arm, no mode, no instant — is a hand-over settling a unit at no arm
+   * for an experiment the tree it left held no row for, which is how a reader tells a unit
+   * settled at no arm from a unit never drawn, which carries no row at all. The key is absent
+   * from an issue no experiment holds an answer for, and from every issue of the body the route
+   * serves a caller before 141, so a reader takes it as optional. */
+  assignments: z.array(legionAssignment).optional(),
+  /** The standing hold of the issue's pod (contract 246, `legionPodHold`): present only while a
+   * hold of the idle rule stands on that pod, and absent for a pod the rule has not held, one it
+   * released and one whose streak a later pass ended. A daemon before contract 246 writes none,
+   * and a caller whose plugin declares a contract below 246 is served every issue without it
+   * (the daemon's `withoutPodHold`), which is why a reader takes it as optional. */
+  podHold: legionPodHold.optional(),
+  /** What the close of an issue waits for (the verifying entry, `legionCloseWait`): present on
+   * an issue in `verifying`, and on one in `retro` or `merging`, or held from either, that holds a
+   * reported defect, where it carries those defects, `nextChanges` and `since` where set; absent from every other issue and from
+   * every issue of the body the route serves a caller below the entry, which is why a reader takes
+   * it as optional. */
+  closeWait: legionCloseWait.optional(),
+  /** The refusal for good of the issue's branch row at its generation (the branch-refused entry,
+   * `legionBranchRefused`): present only while one stands, and absent from every issue of the body
+   * the route serves a caller below the entry, which is why a reader takes it as optional. */
+  branchRefused: legionBranchRefused.optional(),
+  /** Why the newest claim release that judged the issue's Dispatch holder left that holder's claim
+   * (`legionClaimLeft`): absent where no release left one, or where the newest that judged the
+   * holder took the claim or found none. A daemon before entry 20261127202231 (claim-left) writes
+   * none, and a caller whose contract is below that entry is served every issue without it (the
+   * daemon's `withoutClaimLeft`), which is why a reader takes it as optional. */
+  claimLeft: legionClaimLeft.optional(),
+  /** `api.Issue.StartWaitsForPod`: each start that waits for the issue's pod, built before the
+   * deployment defined the role of its step or without the slot of its claim, or, for a start on a
+   * task's own branch, by a daemon whose shim cannot adopt that branch, which runs no process of
+   * the start's claim yet, by the role of its step and the token of the claim it acts on, one for
+   * each role and claim (the start-wait token's contract entry). The role alone does not name a start,
+   * since a second agent of the role, such as `implementer-2`, names its own claim, as a claim view's
+   * `token` names them apart. Absent for an issue no start waits on. A daemon before entry
+   * 20261201150105 (start-waits-for-pod) writes none, and a caller below that entry is served every
+   * issue without it (`withoutStartWaitsForPod`), so a reader takes it as optional. No plugin code
+   * reads an entry (`LEGION_ANSWER_READS`), so both keys are optional. An entry is also taken as the
+   * bare role of its start: a daemon below the start-wait token's entry, such as the release before it
+   * after a rollback, serves each start as its role alone, each role once (the daemon's
+   * `withoutStartWaitTokens`), and an entry read only as an object would refuse that daemon's whole
+   * state. */
+  startWaitsForPod: z
+    .array(
+      z.union([stepRole, z.object({ role: stepRole.optional(), token: nonEmptyString.optional() })])
+    )
+    .optional(),
+});
 
 /** `api.DaemonInfo` — the running daemon: its project, its store's schema, its boot history, and
  * `stateSeq`, the sequence of the last state event the body's snapshot holds
