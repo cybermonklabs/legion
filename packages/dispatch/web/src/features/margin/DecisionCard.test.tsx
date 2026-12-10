@@ -1,4 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render as renderPlain, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -213,6 +214,56 @@ test("a converted decision is named by its first paragraph, which its body does 
     const card = screen.getByRole("article", { name: "Decision: Files stay out of the corpus" });
     expect(await within(card).findByText("We write no file beside the database.")).toBeDefined();
     expect(within(card).getAllByText("Files stay out of the corpus")).toHaveLength(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+// The list's read of the statements' names hands each card a new lookup each time its answer
+// changes - a statement of another decision named, a set of statements that grew - though the
+// words it gives this card are the same (`useStatementExcerpts`). The passage is drawn from the
+// decision's own words and their reading, so such a lookup keeps the nodes the passage was
+// painted into, and new words of the decision draw it anew.
+test("a new answer of the statements' names in the same words keeps the passage's nodes, and new decision words draw it anew", async () => {
+  const onSelect = (): void => {};
+  // Each draw hands the card a lookup of its own, as each answer of the names read does, and each
+  // gives the same words: none, for a decision that shaped no statement.
+  const draw = (marginItem: DecisionMarginItem) => (
+    <MemoryRouter>
+      <DecisionCard
+        isClosed={false}
+        issueKey="CORE-1"
+        item={marginItem}
+        onSelect={onSelect}
+        selected={false}
+        statementExcerpt={(): StatementWords => ({})}
+      />
+    </MemoryRouter>
+  );
+  const decided = item({});
+  const view = render(draw(decided));
+  try {
+    const card = screen.getByRole("article", { name: "Decision: Store notices in a table." });
+    const held = await within(card).findByText("A table keeps them through a restart.");
+
+    // The names read answers again: the same decision, and a new lookup in the same words.
+    view.rerender(draw(decided));
+    expect(
+      within(card).getByText("A table keeps them through a restart."),
+      "the passage's nodes were replaced when only the statements' lookup changed"
+    ).toBe(held);
+    expect(
+      held.isConnected,
+      "the passage's nodes left the page when only the statements' lookup changed"
+    ).toBe(true);
+
+    // New words of the decision draw the passage anew.
+    const rewritten = item({
+      text: ":::decision{#d-1}\nStore notices in a table.\n\nA queue keeps them through a restart.\n:::\n",
+    });
+    view.rerender(draw(rewritten));
+    expect(await within(card).findByText("A queue keeps them through a restart.")).toBeDefined();
+    expect(within(card).queryByText("A table keeps them through a restart.")).toBeNull();
   } finally {
     view.unmount();
   }
@@ -664,6 +715,42 @@ test("a decision card follows its block's first element when the element is repl
     oldEditor.remove();
     newEditor.remove();
     outside.remove();
+  }
+});
+
+test("a decision whose block a fold hides stands at the hidden block without reading its own box", () => {
+  const hidden = document.createElement("div");
+  hidden.setAttribute(OUTLINE_HIDDEN_ATTR, "");
+  hidden.setAttribute("hidden", "until-found");
+  const block = hidden.appendChild(document.createElement("p"));
+  block.setAttribute("data-block-id", "p-plan");
+  document.body.append(hidden);
+  const hiddenBox = spyOn(hidden, "getBoundingClientRect").mockReturnValue({ top: 260 } as DOMRect);
+  const blockBox = spyOn(block, "getBoundingClientRect").mockReturnValue({ top: 710 } as DOMRect);
+  const view = render(
+    <MemoryRouter>
+      <DecisionList
+        blockPlacements={new Map([["p-plan", { pos: 5, top: 120 }]])}
+        decisions={[item({})]}
+        hoveredItemId={undefined}
+        isClosed={false}
+        issueKey="CORE-1"
+        onSelect={() => {}}
+        selectedItemId={undefined}
+      />
+    </MemoryRouter>
+  );
+  try {
+    const wrapper = screen.getByRole("region", { name: "Decisions" }).firstElementChild;
+    if (!(wrapper instanceof HTMLElement)) throw new Error("the card has no wrapper");
+    expect(wrapper.style.top).toBe("260px");
+    expect(hiddenBox).toHaveBeenCalled();
+    expect(blockBox).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    blockBox.mockRestore();
+    hiddenBox.mockRestore();
+    hidden.remove();
   }
 });
 

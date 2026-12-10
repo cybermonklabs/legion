@@ -655,6 +655,48 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 	t.Parallel()
 	ctx := context.Background()
 
+	t.Run("ready creation and new citation insert the cut and stamp only provenance", func(t *testing.T) {
+		handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, clock: clocktest.Held()})
+		installAPIRefsUpdateTrigger(t, database)
+		createReferenceAPIProject(t, handler, "CORE")
+		createReferenceAPIProject(t, handler, "OPS")
+		holder := createExcerptTargetIssue(t, handler, "OPS", "Ready document owner")
+		first := createExcerptTargetIssue(t, handler, "CORE", "First ready target")
+		second := createExcerptTargetIssue(t, handler, "CORE", "Added ready target")
+		owner := "/api/v1/issues/" + holder.Key
+		firstLine := "First cites dispatch://" + first.Key + "."
+		secondLine := "Independent paragraph cites dispatch://" + second.Key + "."
+		seq := latestAPIRefsUpdateSeq(t, database)
+		doc := uploadDocument(t, handler, owner, "ready.md", "# Ready\n\n"+firstLine+"\n\nUncited paragraph.\n").Artifact
+		firstEvent := latestArtifactEventID(t, database, holder.Key, "artifact.created", doc.ID, 1)
+		assertReadyArtifactMentionStamp(t, database, seq, doc.ID, first.Key, firstLine, 1, firstEvent)
+		seq = latestAPIRefsUpdateSeq(t, database)
+		uploadDocument(t, handler, owner, "ready.md", "# Ready\n\n"+firstLine+"\n\nUncited paragraph.\n\n"+secondLine+"\n")
+		secondEvent := latestArtifactEventID(t, database, holder.Key, "artifact.version", doc.ID, 2)
+		assertReadyArtifactMentionStamp(t, database, seq, doc.ID, second.Key, secondLine, 2, secondEvent)
+		kept := readArtifactRefRows(t, database, doc.ID)[refs.Target{Kind: "issue", ID: first.Key}]
+		if kept.Seq == nil || *kept.Seq != firstEvent || kept.Version == nil || *kept.Version != 1 {
+			t.Fatalf("new citation changed the surviving mention: %+v, want creation event %d and excerpt version 1", kept, firstEvent)
+		}
+		var payload model.ReferenceChangesPayload
+		var encoded []byte
+		if err := database.Pool.QueryRow(ctx, `select payload from events where id = $1`, secondEvent).Scan(&encoded); err != nil {
+			t.Fatalf("read new-citation event: %v", err)
+		}
+		if err := json.Unmarshal(encoded, &payload); err != nil {
+			t.Fatalf("decode new-citation event: %v", err)
+		}
+		var named bool
+		for _, changed := range payload.ReferencesChanged {
+			if changed.Kind == "issue" && changed.ID == second.Key {
+				named = true
+			}
+		}
+		if !named {
+			t.Fatalf("new-citation event does not name %s: %s", second.Key, encoded)
+		}
+	})
+
 	t.Run("rebuild-refs inserts with no source_seq and next version stamps source_seq alone", func(t *testing.T) {
 		handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, clock: clocktest.Held()})
 		service := deps.Docs.(*docs.Service)
@@ -827,6 +869,7 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 
 			// The drain indexes v1, records its excerpt and publishes the previously absent
 			// mention at the event the drain's own transaction appends.
+			insertSeq := latestAPIRefsUpdateSeq(t, database)
 			if drain.formsPass {
 				tick, err := service.ReconcileRefsForms(ctx, refs.RefsFormsOwed, refs.Owed{}, zeroFormsMemo(service.ReconcileRefsForms))
 				if err != nil {
@@ -845,11 +888,6 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 				}
 			}
 			requireIndexedAt(t, database, doc.ID, 1)
-			afterDrain := readArtifactRefRows(t, database, doc.ID)
-			row, ok := afterDrain[refs.Target{Kind: "issue", ID: targetKey}]
-			if !ok {
-				t.Fatalf("after drain, %s mention missing from %+v", targetKey, afterDrain)
-			}
 			var publicationID int64
 			var payload model.ReferencesPublishedEventPayload
 			if err := database.Pool.QueryRow(ctx, `
@@ -859,10 +897,18 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 			`, doc.ID).Scan(&publicationID, &payload); err != nil {
 				t.Fatalf("read drain publication: %v", err)
 			}
-			if row.Seq == nil || *row.Seq != publicationID || publicationID <= v1EventID ||
-				payload.ArtifactID != doc.ID || payload.Version != 1 ||
+			if publicationID <= v1EventID || payload.ArtifactID != doc.ID || payload.Version != 1 ||
 				payload.VersionEventID == nil || *payload.VersionEventID != v1EventID {
-				t.Fatalf("after drain source_seq = %v, publication %d payload %+v; want document v1 and event %d", row.Seq, publicationID, payload, v1EventID)
+				t.Fatalf("drain publication %d payload %+v; want document v1 and event %d", publicationID, payload, v1EventID)
+			}
+			assertReadyArtifactMentionStamp(t, database, insertSeq, doc.ID, targetKey, citedLine, 1, publicationID)
+			afterDrain := readArtifactRefRows(t, database, doc.ID)
+			row, ok := afterDrain[refs.Target{Kind: "issue", ID: targetKey}]
+			if !ok {
+				t.Fatalf("after drain, %s mention missing from %+v", targetKey, afterDrain)
+			}
+			if row.Seq == nil || *row.Seq != publicationID {
+				t.Fatalf("after drain source_seq = %v, want publication %d", row.Seq, publicationID)
 			}
 			if row.Version == nil || *row.Version != 1 || row.Text == nil || *row.Text != citedLine {
 				t.Fatalf("after drain, excerpt = (%v, %v), want (1, %q)", row.Version, row.Text, citedLine)
@@ -887,5 +933,37 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 				t.Fatalf("freshness after rendered edit = %v, want 2", fresh)
 			}
 		})
+	}
+}
+
+// assertReadyArtifactMentionStamp audits the artifact row itself, not an inbound block edge that
+// can hide it. Even an UPDATE with no changed values is extra work, not a provenance stamp.
+func assertReadyArtifactMentionStamp(t *testing.T, database *store.Store, afterSeq int64, document, target, text string, version int, event int64) {
+	t.Helper()
+	updates := apiRefsUpdatesSince(t, database, afterSeq)
+	if len(updates) != 1 {
+		t.Fatalf("ready insertion updated %d refs rows, want one source_seq stamp and zero excerpt UPDATEs: %+v", len(updates), updates)
+	}
+	u := updates[0]
+	if u.FromKind != "artifact" || u.FromID != document || u.ToKind != "issue" || u.ToID != target ||
+		!slices.Equal(u.ChangedColumns, []string{"source_seq"}) {
+		t.Fatalf("ready insertion update = %+v, want (artifact, %s, issue, %s) changing [source_seq] alone", u, document, target)
+	}
+	row, ok := readArtifactRefRows(t, database, document)[refs.Target{Kind: "issue", ID: target}]
+	if !ok || row.Version == nil || *row.Version != version || row.BlockID == nil || *row.BlockID == "" ||
+		row.Text == nil || *row.Text != text || row.Seq == nil || *row.Seq != event {
+		t.Fatalf("ready artifact mention = %+v (present=%t), want version %d, text %q and source event %d", row, ok, version, text, event)
+	}
+	var kind string
+	var created, versionAt time.Time
+	if err := database.Pool.QueryRow(context.Background(), `
+		select r.kind, r.created_at, v.created_at from refs r
+		join artifact_versions v on v.artifact_id = r.from_id::uuid and v.number = $3
+		where r.from_kind = 'artifact' and r.from_id = $1 and r.to_kind = 'issue' and r.to_id = $2
+	`, document, target, version).Scan(&kind, &created, &versionAt); err != nil {
+		t.Fatalf("read ready artifact mention identity: %v", err)
+	}
+	if kind != "mentions" || !created.Equal(versionAt) {
+		t.Fatalf("ready artifact mention kind/time = %q/%s, want mentions/%s", kind, created, versionAt)
 	}
 }
