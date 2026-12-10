@@ -3056,7 +3056,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				IfClaimRevision:   ifClaimRevision,
 				Supersedable:      supersedable,
 				BeforeTry:         tries.beforeTry,
-				Sent:              sentSeries(d.checkCounters.RecordWrites, "term", "role_claim"),
+				Sent:              sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "interests"),
 			})
 			// Neither wrote a claim, and both are the client's to make again: every try met a
 			// conflict until the deadline, or a try's takeover record did not store.
