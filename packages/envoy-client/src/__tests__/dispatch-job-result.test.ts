@@ -5,6 +5,7 @@ import { afterAll, beforeEach, describe, expect, jest, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  IDEMPOTENCY_KEY_IN_FLIGHT,
   SPEC_CHECK_OBSERVED_CUT_NOTE,
   SPEC_CHECK_OBSERVED_END,
   SPEC_CHECK_OBSERVED_MAX,
@@ -15,7 +16,7 @@ import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { Socket } from "bun";
-import { keyedLayer } from "../../test/keyed-layer";
+import { keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { SPEC_COMMIT, storedSpecResult } from "../../test/spec-check-result";
 import { type StubProxy, startStubProxy } from "../../test/stub-proxy";
@@ -1255,6 +1256,37 @@ describe("dispatch result --project, as a CI job writes it", () => {
       atTheBound: true,
     });
   }, 90_000);
+
+  test("a KEY_IN_FLIGHT for the whole bound asks nothing in the reserve and ends naming its code", async () => {
+    const bound = shortBound(10_000, 3_000);
+    const lastAsk = bound.totalMs - bound.reserveMs;
+    const askedAt: number[] = [];
+    let elapsed = (): number => Number.NaN;
+    dispatchAnswer = () => {
+      askedAt.push(elapsed());
+      return keyInFlight();
+    };
+    const ran = await onFakeClock(record, jobEnvironment(), bound, (clock) => {
+      elapsed = clock.elapsed;
+      return eachWait(clock);
+    });
+
+    expect({
+      code: ran.code,
+      stdout: ran.stdout,
+      stderr: ran.stderr,
+      askedAgain: askedAt.length > 1,
+      askedInReserve: askedAt.filter((at) => at > lastAsk),
+      endedBeforeReserve: ran.ms !== undefined && ran.ms <= lastAsk,
+    }).toEqual({
+      code: 1,
+      stdout: `${JSON.stringify({ write_outcome_unknown: IDEMPOTENCY_KEY_IN_FLIGHT })}\n`,
+      stderr: "",
+      askedAgain: true,
+      askedInReserve: [],
+      endedBeforeReserve: true,
+    });
+  });
 
   /** Dispatch's public host as the job's write names it behind the airlock. No resolver here
    *  answers it, so the write reaches nothing but the proxy. */
