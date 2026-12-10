@@ -1,0 +1,9 @@
+package main
+
+var _ = declareSettingGroup(settingGroup{
+	Order: 93,
+	Settings: []setting{
+		{Name: "DISPATCH_TEXT_TREE_FILL", Default: "`on`", Required: "no",
+			Description: "`on` starts the display tree fill (`texttreefill.Run`, lease `text-tree-fill`), which stores in `text_trees` the display tree of every stored text that has none at this build's display parser version, resting after each batch as long as the batch ran, and once that fill has finished deletes the trees of the versions below the two newest in batches at the same pace; `off` defers both: the process takes no lease of the fill's, stores no tree of the fill's, deletes none and moves no cursor, and logs `dispatch: the display tree fill is deferred; this process fills and drops no display tree` once at boot. A read of a text with no stored tree at this build's version still answers it, reading the markdown and storing the tree it read, with the fill on or off, and a later process with the setting `on` takes the fill up at the cursor it reached. Read once at boot; any other value refuses startup."},
+	},
+})

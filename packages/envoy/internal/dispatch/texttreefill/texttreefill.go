@@ -43,6 +43,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -55,7 +56,7 @@ import (
 // (duty.Exclusive): a pass reads every stored text that has no tree at this build's display
 // parser version, so two envoy-dispatch processes filling, or one filling again after a restart,
 // inside one aligned hour would be that whole reading twice. The period is also what paces the
-// retention, which runs on every tick whether or not the fill has anything left to do.
+// retention, which runs on every tick once this build's fill has finished.
 const (
 	fillLease  = "text-tree-fill"
 	fillPeriod = time.Hour
@@ -84,6 +85,46 @@ const fillChunk = 50
 //
 // It is a variable only so a test can make a pass take several batches over a handful of texts.
 var fillBatch = 1000
+
+// retainBatch is how many rows of the versions below the two newest one statement of the
+// retention deletes. A version is every stored text's tree - 1.2 million rows and tens of GB of
+// TOAST for one version on production - and one statement over all of it would hold its locks and
+// its transaction, and write its whole share of the write-ahead log, as one; a thousand rows is
+// about 40 MB of tree at production's average. It is a variable only so a test can make the
+// retention take several batches over a handful of rows.
+var retainBatch = 1000
+
+// progressEvery bounds the fill's progress line, and the retention's, to one each 30 s of the
+// pass's time, the keyword fill's bound on its own (textversions' progressEvery).
+const progressEvery = 30 * time.Second
+
+// The lines the pass logs while it works: the fill's as it begins and as it goes, and the
+// retention's as it goes. pass logs the last line of each.
+const (
+	fillBeganMessage      = "dispatch: display tree fill began"
+	fillProgressMessage   = "dispatch: display tree fill progress"
+	retainProgressMessage = "dispatch: display tree retention progress"
+)
+
+// pacer is how the fill and the retention spend the database's time: each batch is timed on now,
+// from the moment the rest before it ended, and followed by a rest as long as it ran, so each of
+// them works at most half of the time it runs for, the keyword fill's pace (textversions'
+// filler.rest). A batch of the fill holds at most fillWorkers connections at once, so the fill
+// takes at most that many backends for half of its time, which is one backend's time at two
+// workers; the retention holds one. A batch the database is slow to answer, because it is loaded
+// by anything else, is followed by a rest as long, so under load the pass does less work a second
+// rather than taking more of the database's time. Where it stands goes to logger.
+type pacer struct {
+	now    func() time.Time
+	rest   func(ctx context.Context, d time.Duration) error
+	logger *slog.Logger
+}
+
+// newPacer is the pace on c, logging to logger: batches timed on c.Now, and rests waited on
+// c.Sleep, which ends with ctx.
+func newPacer(c clock.Clock, logger *slog.Logger) pacer {
+	return pacer{now: c.Now, rest: c.Sleep, logger: logger}
+}
 
 // The kinds of row that hold a stored text, which is one per write path that stores a tree today:
 // comments and messages (api/comment_create.go, api/messages.go), broadcasts
@@ -190,10 +231,15 @@ const wholeBatch = storedTexts + ` where created_at < $1 and created_at >= $2`
 // which is what the last batch takes once every kind's head came back shorter than a batch.
 const restOfBatch = storedTexts + ` where created_at < $1`
 
+// rowsLeftQuery counts the rows that hold a stored text under the cursor: the work a pass that
+// begins there has left, which its progress lines count down. It is one more scan of those rows a
+// pass, beside the two each batch makes.
+const rowsLeftQuery = `select count(*) from (` + storedTexts + ` where created_at < $1) left_rows`
+
 // Run fills the display trees of the stored texts that have none at this build's display parser
-// version, and keeps the table to the two newest versions, once an aligned hour across every
-// process that serves the database and across restarts (duty.Exclusive, fillLease). It runs until
-// ctx ends.
+// version, and then keeps the table to the two newest versions, once an aligned hour across every
+// process that serves the database and across restarts (duty.Exclusive, fillLease), at the pace
+// newPacer gives it on the wall clock, logging to the default logger. It runs until ctx ends.
 //
 // Its ticks are duty.RunLeased's, a ticker's of fillPeriod, the first at the moment it starts: a
 // deploy that ships a parser change begins storing the new version's trees as soon as a process
@@ -201,61 +247,81 @@ const restOfBatch = storedTexts + ` where created_at < $1`
 // it. A pass that runs longer than the period - the first one over a filled database does, since
 // it ends only when every text is stored - holds the lease for its whole length, and the ticks it
 // overran are dropped. leases is required, as it is of every leased loop.
+//
+// A process that must not fill - DISPATCH_TEXT_TREE_FILL=off, which cmd/dispatch reads at boot -
+// does not call Run. A pass it would have run is left where its cursor stands, and the next
+// process that runs Run takes the batch below that cursor.
 func Run(ctx context.Context, pool *store.Pool, leases duty.Leases) {
 	ctx = store.WithTransactionTracking(ctx)
+	pace := newPacer(clock.Real(), slog.Default())
 	duty.RunLeased(ctx, leases, fillLease, fillPeriod, duty.TickAtStart, func(ctx context.Context) {
-		pass(ctx, pool)
+		pass(ctx, pool, pace)
 	})
 }
 
-// pass is one tick: the retention first, then the fill. The retention runs on every tick, the
-// ticks after the fill has finished included, because it is a deploy of another build and not
-// this pass's own work that leaves a version behind.
-func pass(ctx context.Context, pool *store.Pool) {
+// pass is one tick: the fill, and then, once the fill of this build's version has finished, the
+// retention. A pass whose fill is unfinished - stopped, failed, or cut short by ctx - leaves every
+// version where it is: the retention's deletes never run over the table beside the fill's inserts,
+// and a version is dropped only once the version this build reads has a tree of every stored text.
+// Every tick after the fill has finished runs the retention, because it is a deploy of another
+// build and not this pass's own work that leaves a version behind.
+func pass(ctx context.Context, pool *store.Pool, pace pacer) {
 	fill, err := pool.TextTrees()
 	if err != nil {
-		slog.Error("dispatch: display tree fill could not open its pool", "error", err)
+		pace.logger.Error("dispatch: display tree fill could not open its pool", "error", err)
 		return
 	}
 	version := pmdoc.DisplayTreeVersionNow()
-	// A retention that fails is logged and the fill runs anyway: the delete is one statement an
-	// hour over rows no running build reads, and holding back the fill for it would leave the
-	// readers it is for paying a markdown read apiece until the next tick.
-	trees, cursors, err := retain(ctx, fill, version)
-	switch {
-	case err != nil && ctx.Err() == nil:
-		slog.Error("dispatch: display tree retention", "error", err)
-	case trees > 0 || cursors > 0:
-		slog.Info("dispatch: display tree retention dropped the versions before the two newest",
-			"trees", trees, "cursors", cursors, "version", version)
-	}
-	started := time.Now()
-	done, err := fillVersion(ctx, fill, version)
+	started := pace.now()
+	done, err := fillVersion(ctx, fill, version, pace)
 	if err != nil {
 		if ctx.Err() == nil {
-			slog.Error("dispatch: display tree fill", "error", err, "texts", done.texts, "batches", done.batches)
+			pace.logger.Error("dispatch: display tree fill", "error", err, "version", version,
+				"rows", done.rows, "texts", done.texts, "batches", done.batches)
 		}
 		return
 	}
-	if done.texts == 0 {
+	if done.batches > 0 {
+		pace.logger.Info("dispatch: display tree fill", "version", version, "rows", done.rows, "texts", done.texts,
+			"batches", done.batches, "finished", done.finished, "seconds", pace.now().Sub(started).Seconds(),
+			"rested_seconds", done.rested.Seconds())
+	}
+	if !done.finished {
 		return
 	}
-	slog.Info("dispatch: display tree fill", "version", version, "texts", done.texts,
-		"batches", done.batches, "finished", done.finished, "seconds", time.Since(started).Seconds())
+	retained, err := retain(ctx, fill, version, pace)
+	switch {
+	case err != nil && ctx.Err() == nil:
+		pace.logger.Error("dispatch: display tree retention", "error", err, "version", version,
+			"kept_from", retained.keptFrom, "trees", retained.trees, "batches", retained.batches)
+	case retained.trees > 0 || retained.cursors > 0:
+		pace.logger.Info("dispatch: display tree retention dropped the versions before the two newest",
+			"version", version, "kept_from", retained.keptFrom, "trees", retained.trees, "cursors", retained.cursors,
+			"batches", retained.batches, "longest_batch_ms", retained.longest.Milliseconds(),
+			"rested_seconds", retained.rested.Seconds())
+	}
 }
 
-// filled is what one call of fillVersion did: the texts it read back and stored the trees of, the
-// batches it took them in, and whether it reached the end of the corpus rather than being cut
-// short by ctx. texts counts the texts the pass took, not the rows it wrote: a text whose row
-// another process wrote meanwhile is one this pass took and the insert dropped.
+// filled is what one call of fillVersion did: the rows that hold stored texts it took and the
+// texts it read back from them and stored the trees of, the batches it took them in, how long it
+// rested between them, and whether it reached the end of the corpus rather than being stopped. An
+// ask's row holds several texts, every other row one. texts counts the texts the pass took, not
+// the rows it wrote: a text whose row another process wrote meanwhile is one this pass took and
+// the insert dropped.
 type filled struct {
+	rows     int
 	texts    int
 	batches  int
+	rested   time.Duration
 	finished bool
 }
 
 // fillVersion stores the display tree of every stored text that has none at version, newest
-// first, until it runs out of texts or ctx ends.
+// first, until it runs out of texts, ctx ends, or a rest of pace's ends with an error. Each batch
+// is followed by a rest as long as it ran (pacer), the last one included, so a retention that
+// follows the fill starts a rest after the fill's last batch; the reading of the cursor and the
+// count of the rows left are the first batch's work. It logs once as it begins, with the rows left
+// under the cursor, and then at most once each progressEvery (fillProgressMessage).
 //
 // Newest first is the order a reader is most likely to ask in: the comment written an hour ago is
 // read today, and the one written two years ago is read when somebody opens that issue. It is
@@ -268,7 +334,8 @@ type filled struct {
 // write that stored it stored its tree, and a write by a process of the build before this one -
 // which a rolling deploy runs beside it - is stored by the first read of it, exactly as it was
 // before this pass existed.
-func fillVersion(ctx context.Context, fill *store.Pool, version int) (filled, error) {
+func fillVersion(ctx context.Context, fill *store.Pool, version int, pace pacer) (filled, error) {
+	began := pace.now()
 	through, finished, err := openCursor(ctx, fill, version)
 	if err != nil {
 		return filled{}, err
@@ -276,8 +343,20 @@ func fillVersion(ctx context.Context, fill *store.Pool, version int) (filled, er
 	if finished {
 		return filled{finished: true}, nil
 	}
+	progress := fillProgress{pace: pace, version: version, began: began, logged: began, left: -1}
+	if err := fill.QueryRow(ctx, rowsLeftQuery, through).Scan(&progress.left); err != nil {
+		if ctx.Err() != nil {
+			return filled{}, nil
+		}
+		// The count only says how far the pass has to go, so the pass goes on without it, and its
+		// lines leave out what the count would have told.
+		pace.logger.Warn("dispatch: display tree fill could not count the rows left", "version", version, "error", err)
+		progress.left = -1
+	}
+	pace.logger.Info(fillBeganMessage, append([]any{"version", version, "through", through}, progress.leftAttrs(0, 0)...)...)
 	table := texttrees.New(fill)
 	var done filled
+	started := began
 	for {
 		if ctx.Err() != nil {
 			return done, nil
@@ -287,16 +366,64 @@ func fillVersion(ctx context.Context, fill *store.Pool, version int) (filled, er
 		if err != nil {
 			return done, err
 		}
+		done.rows += batch.rows
 		done.batches++
-		if batch.last {
-			done.finished = true
+		done.finished = batch.last
+		ended := pace.now()
+		progress.log(ended, done)
+		took := ended.Sub(started)
+		if err := pace.rest(ctx, took); err != nil {
+			return done, nil
+		}
+		done.rested += took
+		if done.finished {
 			return done, nil
 		}
 		through = batch.through
+		started = pace.now()
 	}
 }
 
+// fillProgress is where one fillVersion stands for its lines: when it began and last logged, and
+// the rows that held a stored text under its cursor as it began, -1 where it could not count them.
+type fillProgress struct {
+	pace          pacer
+	version       int
+	began, logged time.Time
+	left          int64
+}
+
+// log writes the progress line at now once progressEvery has passed since the last line or the
+// beginning: the rows and texts done stored, the batches, the seconds since the pass began and
+// its rate over them, rests included, and the rows left with the seconds that rate leaves them.
+func (p *fillProgress) log(now time.Time, done filled) {
+	if now.Sub(p.logged) < progressEvery {
+		return
+	}
+	p.logged = now
+	seconds := now.Sub(p.began).Seconds()
+	rate := float64(done.rows) / seconds
+	p.pace.logger.Info(fillProgressMessage, append([]any{"version", p.version, "rows", done.rows, "texts", done.texts,
+		"batches", done.batches, "seconds", seconds, "rows_per_second", rate, "rested_seconds", done.rested.Seconds()},
+		p.leftAttrs(done.rows, rate)...)...)
+}
+
+// leftAttrs are the rows left after rows were taken, and the seconds rate leaves them, where the
+// pass counted the rows at its beginning and rate is above zero: none where it could not count
+// them, and the rows alone where it has no rate yet.
+func (p *fillProgress) leftAttrs(rows int, rate float64) []any {
+	if p.left < 0 {
+		return nil
+	}
+	left := max(p.left-int64(rows), 0)
+	if rate <= 0 {
+		return []any{"rows_left", left}
+	}
+	return []any{"rows_left", left, "left_seconds", float64(left) / rate}
+}
+
 type batched struct {
+	rows    int
 	texts   int
 	through time.Time
 	last    bool
@@ -307,14 +434,14 @@ type batched struct {
 // takes that same batch again rather than leaving a text behind it with no tree. Writing a row
 // twice costs the reading and nothing else: the insert keeps the row already stored.
 func fillOneBatch(ctx context.Context, fill *store.Pool, table texttrees.Table, version int, through time.Time) (batched, error) {
-	texts, cut, last, err := nextBatch(ctx, fill, through)
+	texts, rows, cut, last, err := nextBatch(ctx, fill, through)
 	if err != nil {
 		return batched{through: through}, err
 	}
 	if err := storeTexts(ctx, table, texts); err != nil {
 		return batched{through: through}, err
 	}
-	done := batched{texts: len(texts), through: cut, last: last}
+	done := batched{rows: rows, texts: len(texts), through: cut, last: last}
 	if last {
 		if _, err := fill.Exec(ctx,
 			`update text_tree_rebuild set done = true where version = $1`, version); err != nil {
@@ -351,12 +478,12 @@ func openCursor(ctx context.Context, fill *store.Pool, version int) (through tim
 }
 
 // nextBatch reads back the texts of the newest whole batch of stored texts written before
-// through, each with the mode it is stored in, the moment to move the cursor to, and whether this
-// is the last batch there is.
-func nextBatch(ctx context.Context, fill *store.Pool, through time.Time) (texts []texttrees.ModeText, cut time.Time, last bool, err error) {
+// through, each with the mode it is stored in, the rows that hold them, the moment to move the
+// cursor to, and whether this is the last batch there is.
+func nextBatch(ctx context.Context, fill *store.Pool, through time.Time) (texts []texttrees.ModeText, rows int, cut time.Time, last bool, err error) {
 	head, err := headMoments(ctx, fill, through)
 	if err != nil {
-		return nil, time.Time{}, false, err
+		return nil, 0, time.Time{}, false, err
 	}
 	if len(head) < fillBatch {
 		// Every head was shorter than a batch, so between them they hold every stored text left
@@ -364,18 +491,18 @@ func nextBatch(ctx context.Context, fill *store.Pool, through time.Time) (texts 
 		// cursor, taken with no moment to cut at (restOfBatch).
 		rest, err := readCandidates(ctx, fill, restOfBatch, through)
 		if err != nil {
-			return nil, time.Time{}, false, err
+			return nil, 0, time.Time{}, false, err
 		}
 		texts, err = textsOf(ctx, fill, rest)
-		return texts, through, true, err
+		return texts, len(rest), through, true, err
 	}
 	cut = head[fillBatch-1]
 	whole, err := readCandidates(ctx, fill, wholeBatch, through, cut)
 	if err != nil {
-		return nil, time.Time{}, false, err
+		return nil, 0, time.Time{}, false, err
 	}
 	texts, err = textsOf(ctx, fill, whole)
-	return texts, cut, false, err
+	return texts, len(whole), cut, false, err
 }
 
 // headMoments is the moment of every row of every kind's head (headOfKind) under one cursor,
@@ -595,8 +722,8 @@ func storeTexts(ctx context.Context, table texttrees.Table, texts []texttrees.Mo
 	return group.Wait()
 }
 
-// retainQuery deletes every row older than the two newest display parser versions the table
-// holds, and the cursor of each version it dropped.
+// retainBoundQuery is the oldest display parser version the retention keeps: the older of the two
+// newest versions the table holds.
 //
 // Two versions, not one, because a rolling deploy runs two builds at once and a rollback runs the
 // build before this one again. Rows of the version the other build reads are rows it would
@@ -610,24 +737,82 @@ func storeTexts(ctx context.Context, table texttrees.Table, texts []texttrees.Mo
 // The bound is never above the version this build runs at: a build two versions behind the newest
 // rows in the table would otherwise delete the rows its own pass is writing, which is the endless
 // pass again. least ignores a null, so an empty table bounds it at this build's version and
-// deletes nothing of it.
-const retainQuery = `
-	with newest as (
-		select distinct version from text_trees order by version desc limit 2
-	), oldest as (
-		select least(min(version), $1::integer) as version from newest
-	), trees as (
-		delete from text_trees where version < (select version from oldest) returning 1
-	), cursors as (
-		delete from text_tree_rebuild where version < (select version from oldest) returning 1
-	)
-	select (select count(*) from trees), (select count(*) from cursors)
-`
+// deletes nothing of it, and a table of one version bounds it at the older of that version and
+// this build's. Each max reads the version index (text_trees_version) from its top, so the bound
+// costs a few index pages however many rows the versions below it hold.
+const retainBoundQuery = `
+	select least(
+	         coalesce((select max(version) from text_trees
+	                    where version < (select max(version) from text_trees)),
+	                  (select max(version) from text_trees)),
+	         $1::integer)`
 
-// retain runs the retention and answers the trees and the cursors it deleted.
-func retain(ctx context.Context, fill *store.Pool, version int) (trees, cursors int64, err error) {
-	if err := fill.QueryRow(ctx, retainQuery, version).Scan(&trees, &cursors); err != nil {
-		return 0, 0, fmt.Errorf("drop the display trees of the versions before the two newest: %w", err)
+// retainBatchQuery deletes at most $2 rows of the versions below $1: the first rows the version
+// index holds below that bound, lowest version first, by their row addresses. The order by keeps
+// the read on that index, whose rows of one version are together; a sequential scan stopped at $2
+// rows, which the limit could make look as cheap, would read again on every batch the heap pages
+// the batches before it had emptied.
+const retainBatchQuery = `
+	delete from text_trees
+	 where ctid = any(array(select ctid from text_trees where version < $1 order by version limit $2))`
+
+// retainCursorsQuery deletes the cursor of each version below $1, once every tree of those
+// versions is gone.
+const retainCursorsQuery = `delete from text_tree_rebuild where version < $1`
+
+// retained is what one call of retain did: the oldest version it kept, the trees and cursors it
+// deleted, the batches it deleted the trees in, the longest of those batches and how long it rested
+// between them.
+type retained struct {
+	keptFrom        int
+	trees, cursors  int64
+	batches         int
+	longest, rested time.Duration
+}
+
+// retain deletes every tree of the versions below the two newest (retainBoundQuery), in batches
+// of at most retainBatch rows, one statement each, each but the last followed by a rest as long as
+// it ran (pacer), and then the cursors of those versions. It logs at most once each progressEvery
+// while it works (retainProgressMessage). Its first batch's time counts the read of the bound. A
+// stop between two batches leaves the rest for the next pass, whose bound is the same; ctx ending
+// or a rest of pace's that fails ends it with that error.
+func retain(ctx context.Context, fill *store.Pool, version int, pace pacer) (retained, error) {
+	began := pace.now()
+	var done retained
+	if err := fill.QueryRow(ctx, retainBoundQuery, version).Scan(&done.keptFrom); err != nil {
+		return done, fmt.Errorf("read the oldest display tree version to keep: %w", err)
 	}
-	return trees, cursors, nil
+	started, logged := began, began
+	for {
+		tag, err := fill.Exec(ctx, retainBatchQuery, done.keptFrom, retainBatch)
+		if err != nil {
+			return done, fmt.Errorf("drop a batch of the display trees of the versions before %d: %w", done.keptFrom, err)
+		}
+		ended := pace.now()
+		took := ended.Sub(started)
+		done.trees += tag.RowsAffected()
+		done.batches++
+		done.longest = max(done.longest, took)
+		if tag.RowsAffected() < int64(retainBatch) {
+			break
+		}
+		if ended.Sub(logged) >= progressEvery {
+			logged = ended
+			seconds := ended.Sub(began).Seconds()
+			pace.logger.Info(retainProgressMessage, "version", version, "kept_from", done.keptFrom, "trees", done.trees,
+				"batches", done.batches, "seconds", seconds, "trees_per_second", float64(done.trees)/seconds,
+				"rested_seconds", done.rested.Seconds())
+		}
+		if err := pace.rest(ctx, took); err != nil {
+			return done, err
+		}
+		done.rested += took
+		started = pace.now()
+	}
+	tag, err := fill.Exec(ctx, retainCursorsQuery, done.keptFrom)
+	if err != nil {
+		return done, fmt.Errorf("drop the cursors of the display tree versions before %d: %w", done.keptFrom, err)
+	}
+	done.cursors = tag.RowsAffected()
+	return done, nil
 }
