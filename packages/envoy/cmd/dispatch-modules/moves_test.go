@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
@@ -672,17 +673,36 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 		_, exact := checkBoth(t, root)
 		requirePasses(t, exact)
 		renameMap(t, root, apicode, "internal/dispatch/platform/apicode")
-		check, _ := checkBoth(t, root)
+		// checkBoth and prove only read the tree at the move's head: check reads it, and prove copies
+		// it into a scratch tree of its own (copyTree). So checkBoth runs beside prove, and the test
+		// holds check's result from its own goroutine: checkBoth calls t.Helper alone, and FailNow
+		// must be called from the goroutine that runs the test (Go 1.27.3's testing (*common).FailNow).
+		// The scratch directory is made first and prove's error is kept, so that nothing ends the
+		// test before it waits for check, which reads the tree.
+		scratch := t.TempDir()
+		var check checkResult
+		var checking sync.WaitGroup
+		checking.Go(func() { check, _ = checkBoth(t, root) })
+		repo, err := findRepository(filepath.Join(root, tables.EnvoyTree))
+		var p *proof
+		if err == nil {
+			p, err = makeProof(repo, scratch)
+		}
+		// check's result is read after the wait, since the goroutine writes it until then, and held
+		// before prove's error, whose t.Fatal ends the test, so that a move that breaks both prints
+		// both failures.
+		checking.Wait()
 		requirePasses(t, check)
-		p := mustProve(t, root)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if len(p.problems) > 0 {
 			t.Errorf("prove at the move's head names the problems %q; want none", p.problems)
 		}
-		for run := 1; run <= 2; run++ {
-			if problems := mustLoad(t, p, run); len(problems) > 0 {
-				t.Errorf("the load check of run %d at the move's head names %q; want none", run, problems)
-			}
-		}
+		// The load check of each run starts here and runs go list in its tree while the inventory,
+		// which changes nothing that a load check reads, holds the rows; their problems are read at
+		// the end.
+		loads := startLoads(t, p)
 		// The inventory, which reads the notes at the move's head, holds every row: identity's named
 		// rows among them, whose preferred paths no longer fill their role.
 		in := newProofInventory(t, p)
@@ -692,6 +712,11 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 		// No nest of the notes fills identity's role once apicode left api's directory, so its rows
 		// import a scratch claim of platform inside api's scratch claim, with the rows' results.
 		requireScratchNest(t, p)
+		for i, problems := range loads() {
+			if len(problems) > 0 {
+				t.Errorf("the load check of run %d at the move's head names %q; want none", i+1, problems)
+			}
+		}
 	})
 }
 

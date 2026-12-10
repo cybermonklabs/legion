@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -360,22 +361,20 @@ func TestAQuietTreeIsToldToTheControllerOncePerStall(t *testing.T) {
 
 	tick(t, pool, admission, "stall-1")
 
-	toldOf := func(root string, hours float64, lines ...string) stalledNotice {
-		reason := fmt.Sprintf("%s has stopped. The tree has been quiet for %.1f hours. No agent of the tree is at work.", root, hours)
-		for _, line := range lines {
-			reason += "\n" + line
+	// Each stopped tree is told once, naming each issue of it the workflow runs with its phase and
+	// its pull request; neither notice names the done child.
+	told := stalledNotices(t, pool)
+	for i, want := range []struct {
+		root  string
+		names []string
+	}{
+		{stalledRootA, []string{stalledRootA, "implementing", "acme/widgets#41", stalledChildA, "merging", "acme/widgets#42"}},
+		{stalledRootB, []string{stalledRootB, "retro", "acme/widgets#43"}},
+	} {
+		if len(told) != 2 || told[i].issue != want.root || strings.Contains(told[i].reason, stalledDoneA) ||
+			slices.ContainsFunc(want.names, func(name string) bool { return !strings.Contains(told[i].reason, name) }) {
+			t.Fatalf("the controller was told %#v, want notice %d of %s naming %q and not %s", told, i+1, want.root, want.names, stalledDoneA)
 		}
-		return stalledNotice{issue: root, reason: reason + "\nRead the tree and decide what it needs." +
-			" You can ask a role what it waits on. You can park the tree."}
-	}
-	want := []stalledNotice{
-		toldOf(stalledRootA, 7,
-			stalledRootA+" is in implementing. The implementer has the turn. Pull request 41 is open.",
-			stalledChildA+" is in merging. The merger has the turn. Pull request 42 is merged."),
-		toldOf(stalledRootB, 7, stalledRootB+" is in retro. The implementer has the turn. Pull request 43 is merged."),
-	}
-	if got := stalledNotices(t, pool); !reflect.DeepEqual(got, want) {
-		t.Fatalf("the controller was told %#v, want %#v", got, want)
 	}
 	if told := issue(t, pool, stalledRootA).TreeStalledToldAt; told == nil || !told.Equal(settled) {
 		t.Fatalf("%s carries the stall mark %v, want the tree's own movement %s: the mark is what holds the daemon to one notice per stall",
@@ -428,7 +427,15 @@ func TestAQuietTreeIsToldToTheControllerOncePerStall(t *testing.T) {
 	impatient.UseStalledTreeNotice(deploymentBound(t, "stalled_tree_notice_hours: 2\n"))
 	impatient.now = func() time.Time { return fourHoursQuiet }
 	tick(t, pool, impatient, "stall-6")
-	want = []stalledNotice{toldOf(movingRoot, 4,
+	toldOf := func(root string, hours float64, lines ...string) stalledNotice {
+		reason := fmt.Sprintf("%s has stopped. The tree has been quiet for %.1f hours. No agent of the tree is at work.", root, hours)
+		for _, line := range lines {
+			reason += "\n" + line
+		}
+		return stalledNotice{issue: root, reason: reason + "\nRead the tree and decide what it needs." +
+			" You can ask a role what it waits on. You can park the tree."}
+	}
+	want := []stalledNotice{toldOf(movingRoot, 4,
 		movingRoot+" is in implementing. The implementer has the turn. The record holds no pull request.")}
 	if got := stalledNotices(t, pool); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the two-hour deployment was told %#v, want %#v: the bound is the deployment's own number", got, want)

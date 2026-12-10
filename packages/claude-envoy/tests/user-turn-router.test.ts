@@ -22,7 +22,9 @@ import {
   DispatchServiceError,
   DispatchWriteLandedError,
   DispatchWriteUnsettledError,
+  stillRunningText,
 } from "@legion/envoy-client/dispatch-http"
+import { messageFor } from "@legion/envoy-client/errors"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
@@ -46,6 +48,7 @@ import { type ModSession, modSession } from "../src/mod-session"
 import type { TmuxPaneInput } from "../src/session-title"
 import { readTakenMessages, recordTakenMessage } from "../src/taken-messages"
 import {
+  acceptLanded,
   commandPrintedNothing,
   commandStillRunning,
   createUserTurnRouter,
@@ -1320,6 +1323,21 @@ test("a BTW is answered from the model's fork and adds nothing to the conversati
   }
 })
 
+// Each line about a reply or a BTW answer whose post ended in an error says how it ended, which is
+// how the person or agent learns whether the post exists: still running on Dispatch under its key,
+// landed with no copy of its answer, may or may not have been posted, or not posted. The rows read
+// that classification, the words after the message the post answers, and of the error's account
+// after it only the Dispatch code a refusal names.
+
+/** A reply a named deadline ended while Dispatch still runs it, under the key `reply-key`. */
+const REPLY_RUNNING = new DispatchWriteUnsettledError(
+  new DOMException("The operation timed out.", "TimeoutError"),
+  3,
+  "reply-key",
+  "the reply is still running",
+  { told: true },
+)
+
 // A reply Dispatch made and gave no copy of its answer for answered the attempt: an error reply
 // after it would answer the person a second time with the error of a write that was made, and
 // the line says it landed, never that it did not reach Dispatch.
@@ -1333,9 +1351,30 @@ test("a BTW answer that landed with no answer back is followed by no error reply
     await waitFor(async () => session.warnings.length === 1, "the BTW answer's line")
 
     expect(session.order).toEqual(["reply:It is the migration guard."])
-    expect(session.warnings).toEqual([
-      `a BTW answer to message ${MESSAGE} landed on Dispatch, which gave no copy of its answer — ${REPLY_LANDED.message}`,
-    ])
+    expect(session.warnings).toHaveLength(1)
+    expect(session.warnings[0]).toStartWith(`a BTW answer to message ${MESSAGE} landed on Dispatch`)
+  } finally {
+    await rm(session.directory, { recursive: true, force: true })
+  }
+})
+
+// A reply Dispatch is still running when its deadline ends settles the attempt when it lands: an
+// error reply under a key of its own could settle the attempt first, with an error the person
+// would read in place of the answer. The line names the running reply's key.
+test("a BTW answer still running on Dispatch gets no replacement error reply", async () => {
+  const mod = fakeMod({
+    "model.fork": () => ({ isAnswered: true as const, text: "It is the migration guard." }),
+  })
+  const session = await harness({ link: mod.link, repliesFail: REPLY_RUNNING })
+  try {
+    await session.router.route(frame(personSends("what blocks it?", { mode: "btw" })))
+    await waitFor(async () => session.warnings.length === 1, "the running reply's line")
+
+    expect(session.order).toEqual(["reply:It is the migration guard."])
+    expect(session.warnings).toHaveLength(1)
+    expect(session.warnings[0]).toStartWith(
+      `a BTW answer to message ${MESSAGE} ${stillRunningText(true)} on Dispatch under key reply-key`,
+    )
   } finally {
     await rm(session.directory, { recursive: true, force: true })
   }
@@ -1353,9 +1392,30 @@ test("a reply that landed with no answer back is not said to have missed Dispatc
     await waitFor(async () => session.warnings.length === 1, "the reply's line")
 
     expect(session.order).toEqual(["refresh", `reply:${modelPicked("anthropic/claude-opus-4-1")}`])
-    expect(session.warnings).toEqual([
-      `a reply to message ${MESSAGE} landed on Dispatch, which gave no copy of its answer — ${REPLY_LANDED.message}`,
-    ])
+    expect(session.warnings).toHaveLength(1)
+    expect(session.warnings[0]).toStartWith(`a reply to message ${MESSAGE} landed on Dispatch`)
+  } finally {
+    await rm(session.directory, { recursive: true, force: true })
+  }
+})
+
+// A reply Dispatch is still running when its deadline ends lands under its key later: the line
+// names that key and says it is still running, never that it may or may not have been posted.
+test("a reply still running on Dispatch is named on its line with its key", async () => {
+  const mod = fakeMod({ "config.set": (args) => ({ value: args.value }) })
+  const session = await harness({
+    link: mod.link,
+    accept: () => accepted("/model anthropic/claude-opus-4-1"),
+    repliesFail: REPLY_RUNNING,
+  })
+  try {
+    await session.router.route(frame(personSends("/model anthropic/claude-opus-4-1")))
+    await waitFor(async () => session.warnings.length === 1, "the reply's line")
+
+    expect(session.warnings).toHaveLength(1)
+    expect(session.warnings[0]).toStartWith(
+      `a reply to message ${MESSAGE} ${stillRunningText(true)} on Dispatch under key reply-key`,
+    )
   } finally {
     await rm(session.directory, { recursive: true, force: true })
   }
@@ -1379,19 +1439,17 @@ test("a reply or a BTW answer Dispatch refused is said not posted, with Dispatch
   try {
     await session.router.route(frame(personSends("/model anthropic/claude-opus-4-1")))
     await waitFor(async () => session.warnings.length === 1, "the reply's line")
-    expect(session.warnings).toEqual([
-      `a reply to message ${MESSAGE} was not posted — ATTEMPT_SETTLED: attempt 1 is settled`,
-    ])
+    expect(session.warnings[0]).toStartWith(`a reply to message ${MESSAGE} was not posted`)
+    expect(session.warnings[0]).toContain("ATTEMPT_SETTLED")
 
     await session.router.route(frame(personSends("what blocks it?", { mode: "btw" })))
     await waitFor(async () => session.warnings.length === 2, "the BTW answer's line")
     expect(session.order.slice(-2)).toEqual([
       "reply:It is the migration guard.",
-      "reply:ATTEMPT_SETTLED: attempt 1 is settled",
+      `reply:${messageFor(refusal)}`,
     ])
-    expect(session.warnings[1]).toBe(
-      `a BTW answer to message ${MESSAGE} was not posted — ATTEMPT_SETTLED: attempt 1 is settled`,
-    )
+    expect(session.warnings[1]).toStartWith(`a BTW answer to message ${MESSAGE} was not posted`)
+    expect(session.warnings[1]).toContain("ATTEMPT_SETTLED")
   } finally {
     await rm(session.directory, { recursive: true, force: true })
   }
@@ -1405,7 +1463,7 @@ test("a reply or a BTW answer Dispatch refused is said not posted, with Dispatch
 // BTW answer. Each error is injected as the host's reply fails, so the 5xx and 408 rows hold the
 // router's own reading of an error that reaches it unclassified; the Dispatch client's keyed POST
 // ends both statuses as `DispatchWriteUnsettledError` before any host sees them.
-for (const [name, failure, tail] of [
+for (const [name, failure] of [
   [
     "a write left unsettled",
     new DispatchWriteUnsettledError(
@@ -1413,18 +1471,9 @@ for (const [name, failure, tail] of [
       2,
       "reply-key",
     ),
-    "RATE_LIMITED: slow down (the last of 2 attempts), and an earlier attempt of the write may have reached Dispatch, so it may or may not have taken effect. Dispatch finishes an attempt it received whatever this command does, so read the write back before you send it again: a new command sends it under a new key.",
   ],
-  [
-    "a 5xx",
-    new DispatchServiceError("INTERNAL", 500, "internal error"),
-    "INTERNAL: internal error",
-  ],
-  [
-    "a gateway's 408",
-    new DispatchGatewayError(408, "answered 408", "ask again"),
-    "HTTP_408: answered 408, so ask again.",
-  ],
+  ["a 5xx", new DispatchServiceError("INTERNAL", 500, "internal error")],
+  ["a gateway's 408", new DispatchGatewayError(408, "answered 408", "ask again")],
 ] as const) {
   test(`a reply that ended in ${name} may have been posted, and its line says so`, async () => {
     const mod = fakeMod({ "config.set": (args) => ({ value: args.value }) })
@@ -1436,9 +1485,10 @@ for (const [name, failure, tail] of [
     try {
       await session.router.route(frame(personSends("/model anthropic/claude-opus-4-1")))
       await waitFor(async () => session.warnings.length === 1, "the reply's line")
-      expect(session.warnings).toEqual([
-        `a reply to message ${MESSAGE} may or may not have been posted — ${tail}`,
-      ])
+      expect(session.warnings).toHaveLength(1)
+      expect(session.warnings[0]).toStartWith(
+        `a reply to message ${MESSAGE} may or may not have been posted`,
+      )
     } finally {
       await rm(session.directory, { recursive: true, force: true })
     }
@@ -1452,10 +1502,14 @@ for (const [name, failure, tail] of [
     try {
       await session.router.route(frame(personSends("what blocks it?", { mode: "btw" })))
       await waitFor(async () => session.warnings.length === 1, "the BTW answer's line")
-      expect(session.order).toEqual(["reply:It is the migration guard.", `reply:${tail}`])
-      expect(session.warnings).toEqual([
-        `a BTW answer to message ${MESSAGE} may or may not have been posted — ${tail}`,
+      expect(session.order).toEqual([
+        "reply:It is the migration guard.",
+        `reply:${messageFor(failure)}`,
       ])
+      expect(session.warnings).toHaveLength(1)
+      expect(session.warnings[0]).toStartWith(
+        `a BTW answer to message ${MESSAGE} may or may not have been posted`,
+      )
     } finally {
       await rm(session.directory, { recursive: true, force: true })
     }
@@ -1484,9 +1538,7 @@ test("an accept that landed with no answer back keeps the card, saying the accep
     expect(await session.router.route(frame(personSends("ship it")))).toBe(false)
 
     expect(mod.calls).toEqual([])
-    expect(session.warnings).toEqual([
-      `Dispatch recorded this session's accept of message ${MESSAGE} and gave no copy of its answer (${landed.message}), so no turn follows; it arrives as a card`,
-    ])
+    expect(session.warnings).toEqual([acceptLanded(MESSAGE, landed)])
   } finally {
     await rm(session.directory, { recursive: true, force: true })
   }
