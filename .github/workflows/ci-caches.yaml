@@ -227,13 +227,23 @@ jobs:
       - name: Mark the restored build cache's entries unused until the go-envoy build uses them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-working-set"
 
-      # The two binaries envoy-e2e-local and envoy-session-stall build. envoy-go-build's darwin vet
-      # has a family of its own, go-envoy-darwin-vet.
+      # The two binaries envoy-e2e-local and envoy-session-stall build.
       - name: Build the listener and natsd of the envoy module
         run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd
         working-directory: packages/envoy
 
-      # No go vet in this fill, on purpose (PR #5289): it more than doubled the saved entry.
+      # x64 only: the darwin vet's tagged-test module sources; this step's GOCACHE is saved nowhere.
+      - name: Extract the module sources of every darwin tag set's tests
+        if: runner.arch == 'X64'
+        env:
+          GOCACHE: ${{ runner.temp }}/go-build-hydration
+        run: |
+          flags=$(python3 ../../.github/scripts/go_build_tags.py . darwin arm64)
+          while IFS= read -r flag; do
+            GOOS=darwin GOARCH=arm64 go list -deps -test "$flag" ./... >/dev/null
+          done <<< "$flags"
+        working-directory: packages/envoy
+
       - name: Delete the build cache's entries the go-envoy build did not use
         run: .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/go-envoy-working-set"
 

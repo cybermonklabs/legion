@@ -71,8 +71,8 @@ than compiling it.
 
 ## The base the edited-migrations check compares with
 
-envoy-go-build's step "Write the migration base the edited-migrations check and the pmdoc
-differential compare with", and the step after it, "Check that no migration a database may have
+envoy-go-build's step "Write the migration base the edited-migrations check, migration lint and
+pmdoc differential compare with", and the step "Check that no migration a database may have
 run is edited without its replaces line". A migration a database may already have run must keep
 its identity, or accept
 what such a database records of it, its first identity, the base's text and every identity and

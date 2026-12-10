@@ -48,9 +48,10 @@ on:
           On a workflow_dispatch run, the commit main pointed at before the push the run tests
           (ci.yaml's input of the same name, which main-bypass-check.yaml passes).
           envoy-go-build's migration-base step uses it as the base and hands it to the
-          edited-migrations check and the pmdoc differential. A dispatch on main must name it; a
-          dispatch on another branch that names none compares with the branch's merge base with
-          main. ci.yaml's envoy-go-build passes it, and envoy-go-checks reads it nowhere.
+          edited-migrations check, the migration lint and the pmdoc differential. A dispatch on
+          main must name it. A dispatch on another branch that names none compares with the
+          branch's merge base with main. ci.yaml's envoy-go-build passes it, and envoy-go-checks
+          reads it nowhere.
         type: string
         required: false
         default: ''
@@ -385,12 +386,12 @@ jobs:
           export -f pooled_gofmt
           .github/scripts/harness-pool.sh start gofmt bash -e -c pooled_gofmt
       # The base .github/scripts/edited-migrations-base.sh picks, fetches and prints, which the
-      # edited-migrations check and the pmdoc differential below compare with. This stays a plain
-      # step: it is the job's one command that fetches with a depth, and it writes GITHUB_OUTPUT
-      # for the two checks below, which a pooled command cannot write.
+      # edited-migrations check, migration lint and pmdoc differential below compare with. This
+      # stays a plain step: it is the job's one command that fetches with a depth, and it writes
+      # GITHUB_OUTPUT for the three checks below, which a pooled command cannot write.
       # why: .github/ci-notes/ci-job-envoy-go-checks.md#the-base-the-edited-migrations-check-compares-with
       - id: migration-base
-        name: Write the migration base the edited-migrations check and the pmdoc differential compare with
+        name: Write the migration base the edited-migrations check, migration lint and pmdoc differential compare with
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
         run: |
@@ -420,6 +421,22 @@ jobs:
           BASE: ${{ steps.migration-base.outputs.base }}
         run: ../../../../../.github/scripts/harness-pool.sh start --minutes 3 pmdoc-differential bash gen/differential.sh --base "$BASE" --out "$RUNNER_TEMP/pmdoc-differential" --rendering-reported
         working-directory: packages/envoy/internal/dispatch/pmdoc
+      # Squawk lints each migration the change adds under packages/envoy, and none the base already
+      # holds (.github/scripts/squawk-migrations.sh says which files and in which transaction mode;
+      # .squawk.toml names each rule it turns off and why). The image is .github/ci-images.yaml's
+      # squawk row by digest, assigned in the script, where .github/scripts/check-ci-images.sh reads
+      # it, with no network and the checkout mounted read-only at /data, since the lint only reads
+      # the files; a finding fails the pooled command.
+      - name: Lint the migrations this change adds with Squawk
+        env:
+          BASE: ${{ steps.migration-base.outputs.base }}
+        run: |
+          pooled_squawk_migrations() {
+            image=ghcr.io/cybermonklabs/legion/ci@sha256:5c1fddeee26b652888ab773080539962ee39376a40b427be50109d973d167261
+            SQUAWK="docker run --rm --network none -v $GITHUB_WORKSPACE:/data:ro $image" .github/scripts/squawk-migrations.sh
+          }
+          export -f pooled_squawk_migrations
+          .github/scripts/harness-pool.sh start --minutes 3 squawk-migrations bash -e -c pooled_squawk_migrations
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
@@ -480,7 +497,7 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: vet-darwin
           flags: --test_timeout=1800
-      # Judge the three native pooled commands after every Bazel step ends.
+      # Judge the four native pooled commands after every Bazel step ends.
       - id: harness-wait
         name: Wait for the script harnesses and judge them
         if: ${{ !cancelled() }}
