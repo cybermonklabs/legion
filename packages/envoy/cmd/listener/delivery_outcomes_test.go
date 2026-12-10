@@ -449,7 +449,7 @@ func TestAReceiptAtOrBelowTheHandOverSequenceCountsApart(t *testing.T) {
 	// The consumer of the second session delivers its message once, to a pull of the test's own,
 	// which never acknowledges it, before any relay starts.
 	ctx := testwait.Context(t)
-	pull, err := rig.consumers.Pull(ctx, delivered)
+	pull, err := rig.consumers.Pull(ctx, delivered, fixedConsumerName(t, delivered))
 	if err != nil {
 		t.Fatalf("pull the consumer of %s: %v", delivered, err)
 	}

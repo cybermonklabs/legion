@@ -7,8 +7,11 @@
 package bus
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -169,6 +172,33 @@ func (b *JetStreamAPIBank) operationReturned(caller JetStreamCaller, kind JetStr
 		return
 	}
 	b.OperationReturnedError(caller, kind)
+}
+
+// operationAnswered counts the outcome of an operation of caller and kind that is one request,
+// which returned reply and err: operationReturned's of err, and where the request returned no error,
+// of the error its answer's JSON error object carries (a coded error), a body that holds that key
+// and does not decode (a returned error), or none (a success).
+func (b *JetStreamAPIBank) operationAnswered(caller JetStreamCaller, kind JetStreamOperationKind, reply *nats.Msg, err error) {
+	if b == nil {
+		return
+	}
+	if err == nil && reply != nil && bytes.Contains(reply.Data, errorKey) {
+		var answer struct {
+			Error *jetstream.APIError `json:"error"`
+		}
+		if err = json.Unmarshal(reply.Data, &answer); err == nil && answer.Error != nil {
+			err = answer.Error
+		}
+	}
+	b.operationReturned(caller, kind, err)
+}
+
+// apiRequest reports whether a request on subject is a JetStream API request
+// (docs/architecture.md, "JetStream API requests"): one on jetStreamAPIPrefix. A publish to a
+// stream that answers with its acknowledgement, such as a selection record's write to its key, is
+// none.
+func apiRequest(subject string) bool {
+	return strings.HasPrefix(subject, jetStreamAPIPrefix)
 }
 
 // countedOperation is value and err, the answer of an operation of caller, kind api, with its

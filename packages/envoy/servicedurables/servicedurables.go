@@ -8,7 +8,8 @@
 // modules (the Legion daemon, packages/daemon/internal/intake) hold their names to it in their own
 // tests. Which consumer of the stream is a service durable at all, and so takes a value here, is
 // internal/bus's IsServiceDurable: a session's consumer, a passed-over counter, an operator's
-// ephemeral consumer and the census are not.
+// ephemeral consumer and the census are not. The name a value is taken of is the durable's logical
+// name (internal/bus's ServiceDurableOf), never a fresh physical name's random suffix.
 package servicedurables
 
 import "strings"

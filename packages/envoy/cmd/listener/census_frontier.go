@@ -172,6 +172,7 @@ func newCensusFrontier(cfg censusFrontierConfig) *censusFrontier {
 	}
 	e.readInfo = cfg.consumers.CensusInfo
 	e.atListRead = e.classifyAtListRead
+	e.durables.logger = cfg.logger
 	return e
 }
 
@@ -427,7 +428,7 @@ func (e *censusFrontier) info(ctx context.Context) (bus.CensusInfo, error) {
 	info, err := e.readInfo(infoCtx)
 	switch {
 	case err == nil:
-		e.series.setPending(info.NumPending)
+		e.series.setPending(info.NumPending + uint64(info.NumAckPending))
 	case errors.Is(err, bus.ErrCensusConsumerNotFound):
 		e.reopen = true
 	}
@@ -505,11 +506,13 @@ func (e *censusFrontier) listDue() bool {
 
 // listTick is one tick of the consumer list's schedule, in the batch loop's goroutine and
 // between two batches: one whole read of the stream's consumer list, counted in
-// envoy_stream_census_list_reads_total and taken as the service durables every batch is judged by
-// from here on (censusDurables.read), where a durable the read leaves out stays until its own
-// info answers that the server holds none. The read's entry of the census durable is that
-// durable's info, so it sets envoy_stream_census_pending too. A read that answered arms the next
-// one a list interval later on listClock, and runs atListRead. A read that failed leaves the
+// envoy_stream_census_list_reads_total, with the selection record of each fresh-named service
+// durable read beside it, all within one request wait (bus.SessionConsumers.ReadSelections), and
+// taken as the service durables every batch is judged by from here on (censusDurables.read), where
+// a durable the read leaves out stays until its own info answers that the server holds none. The
+// read's entry of the census durable is that durable's info, so it sets
+// envoy_stream_census_pending too. A read that answered arms the next one a list interval later on
+// listClock, and runs atListRead with the selections it read. A read that failed leaves the
 // durables as they were, counts no read, and is made again before the next fetch.
 func (e *censusFrontier) listTick(ctx context.Context) {
 	listCtx, cancel := e.within(ctx)
@@ -521,6 +524,9 @@ func (e *censusFrontier) listTick(ctx context.Context) {
 		return
 	}
 	e.series.listRead()
+	selectCtx, cancel := e.within(ctx)
+	list.Selections = e.cfg.consumers.ReadSelections(selectCtx, list, e.durables.tracked())
+	cancel()
 	e.durables.read(list, func(name string) bool {
 		goneCtx, cancel := e.within(ctx)
 		defer cancel()
@@ -528,7 +534,7 @@ func (e *censusFrontier) listTick(ctx context.Context) {
 		return err == nil && gone
 	})
 	if i := slices.IndexFunc(list.Consumers, func(info *jetstream.ConsumerInfo) bool { return info.Name == bus.CensusDurable }); i >= 0 {
-		e.series.setPending(list.Consumers[i].NumPending)
+		e.series.setPending(list.Consumers[i].NumPending + uint64(list.Consumers[i].NumAckPending))
 	}
 	if e.listTimer != nil {
 		e.listTimer.Stop()

@@ -28,8 +28,8 @@ rules:
     for: 0s
     params:
       count:
-        value: 50
-        reason: A placeholder that no reading supports, not a measured threshold, kept until a reading of the new counter sets it. The rule leaves redeliver out, since a paused relay recreates its consumer about every 5 seconds at first, which is the routine work of every stalled session.
+        value: 5
+        reason: The rule fires when the 10-minute increase that increase() estimates, with its extrapolation, is above 5. Five is more than twice the busiest window of a 7-day reading of the production listeners' own log lines for these two events in Cloud Logging, from 2026-12-03T15:00Z to 2026-12-10T15:00Z, which held 25 in all (5 lost, 20 repair), never more than 2 in one 10-minute window, and none in 986 of the 1,008 windows. The reading is a proxy of the counter's rate, not a bound on it. The lost line marks the relay finding the consumer missing, while the count comes when a later registration makes the consumer again, so losses found in separate windows can count in one window. The repair line and its count sit together. A 7-day reading of the new counter revises the value. The rule leaves redeliver out, since a paused relay recreates its consumer about every 5 seconds at first, which is the routine work of every stalled session.
 
   - name: envoy_probe_delivery_overdue
     summary: A delivery probe message had no receipt 60 seconds after its send.

@@ -327,16 +327,24 @@ type floorCounter struct {
 	// outstanding is the nonce of each commit whose answer was lost and that can still land: a
 	// later read of the checkpoint carrying one of them is that commit, landed.
 	outstanding map[string]bool
-	// positions is the acknowledgement floor of each service durable by its consumer name, as the
-	// last list read that read it gave it.
-	positions map[string]uint64
+	// positions is the acknowledgement floor of each service durable by its logical name
+	// (bus.ServiceDurableOf), with the consumer it was read from, as the last list read that gave
+	// the durable an incarnation gave it (listedDurablesOf).
+	positions map[string]durablePosition
 	// warned is each step whose failure the counter has logged since it last committed.
 	warned map[string]bool
 }
 
 // newFloorCounter is a floor counter over cfg that holds nothing.
 func newFloorCounter(cfg floorConfig) *floorCounter {
-	return &floorCounter{cfg: cfg, observe: observeFloor, outstanding: map[string]bool{}, positions: map[string]uint64{}, warned: map[string]bool{}}
+	return &floorCounter{cfg: cfg, observe: observeFloor, outstanding: map[string]bool{}, positions: map[string]durablePosition{}, warned: map[string]bool{}}
+}
+
+// durablePosition is a service durable's acknowledgement floor and the consumer, its incarnation,
+// it was read from.
+type durablePosition struct {
+	incarnation string
+	floor       uint64
 }
 
 // warn logs, once until the counter next commits, that step failed with err; the counter tries
@@ -426,7 +434,7 @@ func (f *floorCounter) count(ctx context.Context, pin string, list bus.ConsumerL
 		gone[name] = err == nil && answer
 		return gone[name]
 	}
-	f.readPositions(listed, isGone)
+	f.readPositions(list, isGone)
 
 	if pin == f.stopped {
 		return
@@ -462,23 +470,28 @@ func (f *floorCounter) count(ctx context.Context, pin string, list bus.ConsumerL
 	f.commit(ctx, next)
 }
 
-// readPositions takes each listed service durable's acknowledgement floor into the positions, keeps
-// a durable the list names missing or offline, or leaves out, at its last known floor until isGone
-// proves it gone, and serves the lowest floor of each value.
-func (f *floorCounter) readPositions(listed map[string]*jetstream.ConsumerInfo, isGone func(name string) bool) {
-	for name, info := range listed {
-		f.positions[name] = info.AckFloor.Stream
+// readPositions takes the acknowledgement floor of each service durable list gives an incarnation
+// into the positions, by the durable's logical name, keeps a durable list gives none at its last
+// known floor while listedDurables.stands says so (the list names it missing or offline, or
+// leaves it out and isGone does not prove it gone, or its selection record proves nothing at this
+// read), and serves the lowest floor of each value. A fresh-named durable's position is its
+// selected consumer's alone: a consumer its record does not select serves none, and a record that
+// moves on to another retires the last one's.
+func (f *floorCounter) readPositions(list bus.ConsumerList, isGone func(name string) bool) {
+	listed := listedDurablesOf(list)
+	for logical, info := range listed.incarnations {
+		f.positions[logical] = durablePosition{incarnation: info.Name, floor: info.AckFloor.Stream}
 	}
-	for name := range f.positions {
-		if listed[name] == nil && isGone(name) {
-			delete(f.positions, name)
+	for logical, position := range f.positions {
+		if listed.incarnations[logical] == nil && !listed.stands(logical, position.incarnation, isGone) {
+			delete(f.positions, logical)
 		}
 	}
 	positions := map[string]uint64{}
-	for name, floor := range f.positions {
-		value := servicedurables.Label(name)
-		if lowest, ok := positions[value]; !ok || floor < lowest {
-			positions[value] = floor
+	for logical, position := range f.positions {
+		value := servicedurables.Label(logical)
+		if lowest, ok := positions[value]; !ok || position.floor < lowest {
+			positions[value] = position.floor
 		}
 	}
 	f.series.setPositions(positions)
@@ -816,7 +829,8 @@ func (f *floorCounter) plan(listed map[string]*jetstream.ConsumerInfo, missing m
 	var plans []*floorPlan
 	for _, name := range slices.Sorted(maps.Keys(listed)) {
 		info := listed[name]
-		value := servicedurables.Label(name)
+		durable, _ := bus.ServiceDurableOf(info)
+		value := servicedurables.Label(durable.Logical)
 		if !floorCountedValue(value) {
 			continue
 		}

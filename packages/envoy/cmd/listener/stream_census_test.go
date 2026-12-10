@@ -15,11 +15,14 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/censusstate"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -115,7 +118,13 @@ func recordKnownSession(t *testing.T, rig *knownSessionRig, sessionID string, to
 // the subject, or that has none, the listener's own lanes included, and never a session consumer,
 // a passed-over counter, an ephemeral consumer or the census itself. A durable a later read names
 // missing or offline keeps its entry, and one a read leaves out keeps it until the server answers
-// that it holds no such consumer.
+// that it holds no such consumer. In the fresh naming mode a durable is one recipient, by its
+// logical name, with the filters of the consumer its selection record selects at the read
+// (bus.SessionConsumers.ReadSelections): no batch is judged while its record has never answered
+// (TestTheCensusWaitsForCompleteEligibilityEvidence), no candidate or predecessor the record does
+// not select is one, and its last filters count again at a read whose record proves nothing; a
+// fresh session consumer is no service durable, and its session counts as a session recipient by
+// its record, as in the fixed mode.
 func TestTheCensusCountsRecipientsByKind(t *testing.T) {
 	t.Parallel()
 	t.Run("the stored-topic judgment's rows", func(t *testing.T) {
@@ -170,7 +179,7 @@ func TestTheCensusCountsRecipientsByKind(t *testing.T) {
 			t.Fatalf("UNKNOWN: %s has a record (%t) or a row (%t)", unknown, known, row)
 		}
 		durables := &censusDurables{}
-		if list := readCensusDurables(t, rig, durables); len(*durables.listed.Load()) != 0 {
+		if list := readCensusDurables(t, rig, durables); len(durables.listed.Load().filters) != 0 {
 			t.Fatalf("UNKNOWN: the stream holds service durables before the rows make any: %d consumers listed", len(list.Consumers))
 		}
 		// A kept copy carries its role's topic in its envelope, as the listener keeps one.
@@ -313,6 +322,97 @@ func TestTheCensusCountsRecipientsByKind(t *testing.T) {
 		durables.read(bus.ConsumerList{Consumers: others}, func(string) bool { return true })
 		requireDurables(t, "a read that leaves census-filtered out, the server holding no such consumer", map[string]int{team.Subject: 2}, team)
 	})
+
+	t.Run("fresh-named durables", func(t *testing.T) {
+		rig := newKnownSessionRig(t)
+		waitForRegistry(t, rig.harness.registry)
+		ctx := testwait.Context(t)
+		conn := testnats.Connect(t, rig.url)
+		js, err := jetstream.New(conn)
+		if err != nil {
+			t.Fatalf("open JetStream: %v", err)
+		}
+		if _, err := consumernames.CreateSessionBucket(ctx, conn, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+			t.Fatalf("create the selection bucket: %v", err)
+		}
+		selection, err := js.KeyValue(ctx, consumernames.SessionBucket)
+		if err != nil {
+			t.Fatalf("open the selection bucket: %v", err)
+		}
+		const (
+			teamTopic = "notifications.team.census-fresh"
+			pushTopic = "notifications.github.census.fresh.push"
+			follower  = "ses_census_fresh"
+		)
+		listener := bus.ListenerDurable("census-fresh")
+		key := consumernames.DurableKey(listener)
+		predecessor, candidate := consumernames.FreshName(listener), consumernames.FreshName(listener)
+		freshSession := consumernames.FreshName(bus.SessionConsumerNamePrefix)
+		for _, config := range []jetstream.ConsumerConfig{
+			{Name: predecessor, Durable: predecessor, FilterSubject: "notifications.team.>", Metadata: consumernames.DurableNaming().Metadata(key)},
+			{Name: candidate, Durable: candidate, FilterSubject: "notifications.github.>", Metadata: consumernames.DurableNaming().Metadata(key)},
+			{Name: freshSession, Durable: freshSession, FilterSubject: teamTopic, Metadata: consumernames.SessionNaming().Metadata(follower)},
+		} {
+			if _, err := js.CreateConsumer(ctx, bus.Stream, config); err != nil {
+				t.Fatalf("make the consumer %s: %v", config.Name, err)
+			}
+		}
+		recordKnownSession(t, rig, follower, teamTopic)
+		selects := func(t *testing.T, record consumernames.Record) {
+			t.Helper()
+			record.Key = key
+			data, err := consumernames.EncodeRecord(record)
+			if err != nil {
+				t.Fatalf("encode the record %+v: %v", record, err)
+			}
+			if _, err := selection.Put(ctx, key, data); err != nil {
+				t.Fatalf("write the record %+v: %v", record, err)
+			}
+		}
+		durables := &censusDurables{}
+		read := func(t *testing.T) {
+			t.Helper()
+			list, err := rig.consumers.ListConsumers(ctx)
+			if err != nil {
+				t.Fatalf("read the stream's consumer list: %v", err)
+			}
+			list.Selections = rig.consumers.ReadSelections(ctx, list, nil)
+			durables.read(list, func(name string) bool {
+				t.Fatalf("the census asked whether %s is gone, which the read holds", name)
+				return false
+			})
+		}
+		team := censusMessageOn(t, teamTopic, "ses_census_elsewhere", "")
+		pushed := censusMessageOn(t, pushTopic, "ses_census_elsewhere", "")
+		requireDurables := func(t *testing.T, what string, onTeam, onPushed int) {
+			t.Helper()
+			counts := judgedCensus(t, rig.deps, durables, team, pushed)
+			if counts[0].serviceDurables != onTeam || counts[1].serviceDurables != onPushed {
+				t.Fatalf("%s: the census counts %d service durables on %s and %d on %s, want %d and %d",
+					what, counts[0].serviceDurables, team.Subject, counts[1].serviceDurables, pushed.Subject, onTeam, onPushed)
+			}
+			if counts[0].sessions != 1 {
+				t.Fatalf("%s: the census counts %d sessions on %s, want %s alone", what, counts[0].sessions, team.Subject, follower)
+			}
+		}
+
+		read(t)
+		if counts, err := judgeCensusBatch(testwait.Context(t), rig.deps, durables, []bus.CensusMessage{team, pushed}); !errors.Is(err, errCensusNotReady) || counts != nil {
+			t.Fatalf("a first read with no record of the durable: the census judged %v with %v, want no count and errCensusNotReady", counts, err)
+		}
+		selects(t, consumernames.Record{Current: predecessor, Start: 1,
+			Op: &consumernames.Op{Kind: consumernames.OpReplace, Candidate: candidate, Old: predecessor, ReservedAt: time.Now()}})
+		read(t)
+		requireDurables(t, "the record selecting the predecessor, its candidate listed", 1, 0)
+		if err := selection.Delete(ctx, key); err != nil {
+			t.Fatalf("delete the record of %s: %v", listener, err)
+		}
+		read(t)
+		requireDurables(t, "a read whose record proves nothing", 1, 0)
+		selects(t, consumernames.Record{Current: candidate, Start: 1, Retired: []string{predecessor}})
+		read(t)
+		requireDurables(t, "the record selecting the candidate, its predecessor still held", 0, 1)
+	})
 }
 
 // censusSeriesOn registers the census's series on a registry of its own over a census store on
@@ -420,8 +520,12 @@ func (kv censusLaneReads) NewestFromLeader(ctx context.Context, key string) (nat
 // counts every message of it: a batch judged before any read of the consumer list, while the
 // known-session store is not open, or while the interest copy is past its stale bound is judged
 // not ready, and so is one whose controller notice lane's holders could not be read, which leaves
-// even its team message, judged before the lane, uncounted. Each row has no count and no
-// observation, and its control, with the input back, counts and observes the batch.
+// even its team message, judged before the lane, uncounted. So is a batch judged while the list
+// holds a fresh-named durable whose selection record proves nothing and whose filters no read
+// confirmed, after earlier complete reads too: its eligibility is unknown, never no recipient. Its
+// filters once confirmed stand at a later read whose record proves nothing, and a record that
+// selects no consumer is a confirmed absence. Each row has no count and no observation, and its
+// control, with the input back, counts and observes the batch.
 //
 // The batch's distinct controller notice lanes are read under one budget of 500 ms
 // (recipientLaneReadTimeout) for the whole batch: where the first lane's read answers 400 ms in,
@@ -481,6 +585,159 @@ func TestTheCensusWaitsForCompleteEligibilityEvidence(t *testing.T) {
 		if reads.Load() == 0 {
 			t.Fatal("UNKNOWN: the census made no read of the lane's holder, so none failed")
 		}
+	})
+
+	t.Run("a fresh-named durable whose selection record proves nothing", func(t *testing.T) {
+		rig := newKnownSessionRig(t)
+		waitForRegistry(t, rig.harness.registry)
+		recordKnownSession(t, rig, follower, team)
+		met, series := censusSeriesOn(t, rig)
+		ctx := testwait.Context(t)
+		conn := testnats.Connect(t, rig.url)
+		js, err := jetstream.New(conn)
+		if err != nil {
+			t.Fatalf("open JetStream: %v", err)
+		}
+		if _, err := consumernames.CreateSessionBucket(ctx, conn, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+			t.Fatalf("create the selection bucket: %v", err)
+		}
+		selection, err := js.KeyValue(ctx, consumernames.SessionBucket)
+		if err != nil {
+			t.Fatalf("open the selection bucket: %v", err)
+		}
+		fresh := func(t *testing.T, machine string) (logical, name string) {
+			t.Helper()
+			logical = bus.ListenerDurable(machine)
+			name = consumernames.FreshName(logical)
+			if _, err := js.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{Name: name, Durable: name, FilterSubject: "notifications.team.>",
+				Metadata: consumernames.DurableNaming().Metadata(consumernames.DurableKey(logical))}); err != nil {
+				t.Fatalf("make the consumer %s: %v", name, err)
+			}
+			return logical, name
+		}
+		selects := func(t *testing.T, logical string, record consumernames.Record) {
+			t.Helper()
+			record.Key = consumernames.DurableKey(logical)
+			data, err := consumernames.EncodeRecord(record)
+			if err != nil {
+				t.Fatalf("encode the record %+v: %v", record, err)
+			}
+			if _, err := selection.Put(ctx, record.Key, data); err != nil {
+				t.Fatalf("write the record %+v: %v", record, err)
+			}
+		}
+		logs := &cmdtest.LockedBuffer{}
+		durables := &censusDurables{logger: logging.NewWithWriter("census", logs)}
+		requireLoggedOnce := func(t *testing.T, what, logical string) {
+			t.Helper()
+			if got := strings.Count(logs.String(), logical); got != 1 {
+				t.Fatalf("%s: the census logged %d lines naming %s, want one:\n%s", what, got, logical, logs.String())
+			}
+		}
+		read := func(t *testing.T) {
+			t.Helper()
+			list, err := rig.consumers.ListConsumers(ctx)
+			if err != nil {
+				t.Fatalf("read the stream's consumer list: %v", err)
+			}
+			list.Selections = rig.consumers.ReadSelections(ctx, list, durables.tracked())
+			durables.read(list, func(name string) bool {
+				t.Fatalf("the census asked whether %s is gone, which the read holds", name)
+				return false
+			})
+		}
+		message := censusMessageOn(t, team, "ses_census_elsewhere", "")
+		requireCounted := func(t *testing.T, what string, durablesWant, observed int) {
+			t.Helper()
+			counts, err := countCensusBatch(t, series, rig.deps, durables, message)
+			if err != nil || len(counts) != 1 || counts[0].sessions != 1 || counts[0].serviceDurables != durablesWant || censusObserved(t, met) != observed {
+				t.Fatalf("%s: the census judged %+v with %v, want one session, %d service durables and %d messages observed", what, counts, err, durablesWant, observed)
+			}
+		}
+
+		read(t)
+		requireCounted(t, "control: a complete read with no fresh-named durable", 0, 1)
+		first, firstName := fresh(t, "evidence-a")
+		read(t)
+		counts, err := countCensusBatch(t, series, rig.deps, durables, message)
+		requireNotReady(t, "a listed fresh-named durable whose record was never written, after a complete read", met, 1, counts, err)
+		read(t)
+		counts, err = countCensusBatch(t, series, rig.deps, durables, message)
+		requireNotReady(t, "the next read, its record still never written", met, 1, counts, err)
+		requireLoggedOnce(t, "two reads of a durable whose first record cannot be read", first)
+		selects(t, first, consumernames.Record{Current: firstName, Start: 1})
+		read(t)
+		requireCounted(t, "control: once its record selects it", 1, 2)
+		if err := selection.Delete(ctx, consumernames.DurableKey(first)); err != nil {
+			t.Fatalf("delete the record of %s: %v", first, err)
+		}
+		read(t)
+		requireCounted(t, "a read whose record proves nothing, the durable's filters confirmed before", 1, 3)
+
+		second, secondName := fresh(t, "evidence-b")
+		read(t)
+		counts, err = countCensusBatch(t, series, rig.deps, durables, message)
+		requireNotReady(t, "a newly listed fresh-named durable whose record was never written, beside one whose filters stand", met, 3, counts, err)
+		requireLoggedOnce(t, "a newly listed durable whose first record cannot be read", second)
+		requireLoggedOnce(t, "a durable whose confirmed filters stand at a read whose record proves nothing", first)
+		selects(t, second, consumernames.Record{Start: 1, Op: &consumernames.Op{Kind: consumernames.OpCreate, Candidate: secondName, ReservedAt: time.Now()}})
+		read(t)
+		requireCounted(t, "control: its record selecting no consumer yet, a confirmed absence", 1, 4)
+	})
+
+	t.Run("a held fresh batch remains visible and recovers", func(t *testing.T) {
+		rig := newFrontierRig(t)
+		conn := testnats.Connect(t, rig.url)
+		selection, err := consumernames.CreateSessionBucket(rig.ctx, conn, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1})
+		if err != nil {
+			t.Fatalf("create the selection bucket: %v", err)
+		}
+		logical := bus.ListenerDurable("evidence-held")
+		key := consumernames.DurableKey(logical)
+		name := consumernames.FreshName(logical)
+		if _, err := rig.js.CreateConsumer(rig.ctx, bus.Stream, jetstream.ConsumerConfig{Name: name, Durable: name, FilterSubject: frontierSubject,
+			Metadata: consumernames.DurableNaming().Metadata(key)}); err != nil {
+			t.Fatalf("make the fresh durable: %v", err)
+		}
+		fake := clocktest.New(time.Now())
+		a := rig.newHolder(t, "fresh-held", listingOn(fake))
+		fetch := a.hold(barrierCensusBeforeFetch)
+		a.start(t)
+		fetch.await(t)
+		message := rig.stored(t)
+		left := a.hold(barrierCensusBeforeFetch)
+		fetch.open()
+		if end := a.settled(t); end.End != censusEndLeft || end.LastSeq != message {
+			t.Fatalf("the unready batch settled as %+v, want it left through %d", end, message)
+		}
+		left.await(t)
+		if got := a.observed(t); got != 0 {
+			t.Fatalf("the unready batch observed %d messages, want none", got)
+		}
+		read := rig.frontierRecord(t)
+		if !slices.Contains(read.Record.Awaited, message) {
+			t.Fatalf("the unready message %d was committed as counted: %+v", message, read.Record)
+		}
+		if got := censusSample(t, a.met, streamCensusPendingMetric, streamCensusPendingMetric); got != 1 {
+			t.Fatalf("the unready batch's pending gauge = %v, want the 1 held message", got)
+		}
+		if got := strings.Count(a.logs.String(), `"durable":"`+logical+`"`); got != 1 {
+			t.Fatalf("the census logged the unread first selection %d times, want once:\n%s", got, a.logs.String())
+		}
+		if _, err := selection.Write(rig.ctx, key, consumernames.Record{Current: name, Start: 1}, 0); err != nil {
+			t.Fatalf("select the durable: %v", err)
+		}
+		a.listDueNow(t, fake)
+		left.open()
+		a.acknowledged(t, message)
+		if got := a.observed(t); got != 1 {
+			t.Fatalf("the recovered batch observed %d messages, want one", got)
+		}
+		recipients := fmt.Sprintf("%s_sum{family=%q,kind=%q}", streamMessageRecipientsMetric, "team", censusKindServiceDurable)
+		if got := censusSample(t, a.met, streamMessageRecipientsMetric, recipients); got != 1 {
+			t.Fatalf("the recovered batch counted %v service recipients, want the selected durable alone", got)
+		}
+		requireRecord(t, "once the selection answered", rig.frontierRecord(t), message, nil, 0)
 	})
 
 	t.Run("two lanes share one budget", func(t *testing.T) {

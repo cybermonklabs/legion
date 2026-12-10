@@ -8,6 +8,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -16,9 +17,13 @@ import (
 
 // On a stream that holds one consumer of each kind, read back through the consumer list the census
 // reads (ListConsumers): an operator's ephemeral consumer and a passed-over counter, which have no
-// durable name, a session's consumer and the census's own are no service durable, and the durables
-// beside them are, each under its value (servicedurables.Label): a listener's machine durable as
-// listener, Dispatch's delivery-events as itself, and a durable outside the list as other. The
+// durable name, a session's consumer of either naming mode and the census's own are no service
+// durable, and the durables beside them are, each under the value of its logical name
+// (ServiceDurableOf, servicedurables.Label): a listener's machine durable as listener, under its
+// fixed name and under a fresh one (<durable>~<random>, whose metadata names the durable and whose
+// record is kept under its consumernames.DurableKey), Dispatch's delivery-events as itself, and a
+// durable outside the list as other, a fresh-looking name whose metadata names no durable among
+// them. A fresh session consumer is recognized as SessionConsumerSets recognizes it. The
 // passed-over counter is made as pendingOn makes it, with Name alone; the ephemeral one with
 // neither name, as natstail's ordered consumer and the nats command's are.
 func TestAnEphemeralConsumerAndAPassedOverCounterAreNoServiceDurable(t *testing.T) {
@@ -57,8 +62,28 @@ func TestAnEphemeralConsumerAndAPassedOverCounterAreNoServiceDurable(t *testing.
 			t.Fatalf("make the durable %s: %v", name, err)
 		}
 	}
+	freshSession := consumernames.FreshName(SessionConsumerNamePrefix)
+	freshListener := consumernames.FreshName(ListenerDurable("fresh-box"))
+	unowned := consumernames.FreshName("svc-outside-the-list")
+	for name, metadata := range map[string]map[string]string{
+		freshSession:  consumernames.SessionNaming().Metadata(session),
+		freshListener: consumernames.DurableNaming().Metadata(consumernames.DurableKey(ListenerDurable("fresh-box"))),
+		unowned:       nil,
+	} {
+		if _, err := js.CreateConsumer(ctx, Stream, jetstream.ConsumerConfig{Name: name, Durable: name, AckPolicy: jetstream.AckExplicitPolicy, Metadata: metadata}); err != nil {
+			t.Fatalf("make the fresh consumer %s: %v", name, err)
+		}
+	}
+	identities := map[string]ServiceDurable{
+		freshListener: {Logical: ListenerDurable("fresh-box"), SelectionKey: consumernames.DurableKey(ListenerDurable("fresh-box"))},
+	}
+	for name := range durables {
+		identities[name] = ServiceDurable{Logical: name}
+	}
+	identities[unowned] = ServiceDurable{Logical: unowned}
+	durables[freshListener], durables[unowned] = "listener", "other"
 	sessionConsumer, _ := SessionConsumerName(session)
-	none := map[string]bool{sessionConsumer: true, CensusDurable: true, counter: true, ephemeral.CachedInfo().Name: true}
+	none := map[string]bool{sessionConsumer: true, freshSession: true, CensusDurable: true, counter: true, ephemeral.CachedInfo().Name: true}
 
 	list, err := consumers.ListConsumers(ctx)
 	if err != nil {
@@ -68,13 +93,16 @@ func TestAnEphemeralConsumerAndAPassedOverCounterAreNoServiceDurable(t *testing.
 	for _, info := range list.Consumers {
 		read[info.Name] = true
 		value, durable := durables[info.Name]
+		identity, service := ServiceDurableOf(info)
 		switch {
-		case none[info.Name] && IsServiceDurable(info):
+		case none[info.Name] && (IsServiceDurable(info) || service):
 			t.Errorf("%s (durable name %q) is a service durable, want none", info.Name, info.Config.Durable)
-		case durable && !IsServiceDurable(info):
+		case durable && (!IsServiceDurable(info) || !service):
 			t.Errorf("%s is no service durable, want one", info.Name)
-		case durable && servicedurables.Label(info.Name) != value:
-			t.Errorf("the durable %s is labelled %s, want %s", info.Name, servicedurables.Label(info.Name), value)
+		case durable && identity != identities[info.Name]:
+			t.Errorf("the durable %s is %+v, want %+v", info.Name, identity, identities[info.Name])
+		case durable && servicedurables.Label(identity.Logical) != value:
+			t.Errorf("the durable %s is labelled %s, want %s", info.Name, servicedurables.Label(identity.Logical), value)
 		case !none[info.Name] && !durable:
 			t.Errorf("the stream holds the consumer %s, which the test did not make", info.Name)
 		}

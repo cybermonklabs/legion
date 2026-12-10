@@ -144,15 +144,17 @@ tests:
       - {eval_time: 2m, alertname: envoy_session_without_consumer, exp_alerts: []}
       - {eval_time: 11m, alertname: envoy_session_without_consumer, exp_alerts: []}
 
-  # lost and repair restarts from two listeners add up to 51 over 10 minutes; the redeliver
-  # restarts of the same listeners, far more of them, are left out.
-  - name: 'envoy_session_consumer_restart: lost and repair restarts above the count of 50, redeliver left out'
+  # lost and repair restarts from two listeners add up to 6 over 10 minutes, and the alert first
+  # fires at 10m. Before 10m they are at most 4, which increase() extrapolates to at most 4.25 (at
+  # 8m30s), not above 5. The redeliver restarts of the same listeners, far more of them, are left
+  # out.
+  - name: 'envoy_session_consumer_restart: lost and repair restarts above the count of 5, redeliver left out'
     interval: 1m
     input_series:
       - series: 'envoy_session_consumer_restarts_total{reason="lost",pod="envoy-listener-a",instance="10.0.0.11:8080"}'
-        values: '0 0 3 6 9 12 15 18 21 24 30'
+        values: '0 0 0 1 1 1 2 2 2 2 3'
       - series: 'envoy_session_consumer_restarts_total{reason="repair",pod="envoy-listener-b",instance="10.0.0.12:8080"}'
-        values: '0 0 2 4 6 8 10 12 14 16 21'
+        values: '0 0 0 0 1 1 1 1 2 2 3'
       - series: 'envoy_session_consumer_restarts_total{reason="redeliver",pod="envoy-listener-a",instance="10.0.0.11:8080"}'
         values: '0 0 60 120 180 240 300 360 420 480 540'
       - series: 'envoy_session_consumer_restarts_total{reason="redeliver",pod="envoy-listener-b",instance="10.0.0.12:8080"}'
@@ -162,7 +164,7 @@ tests:
         eval_time: 10m
         exp_samples:
           - labels: '{}'
-            value: 51
+            value: 6
     alert_rule_test:
       - {eval_time: 0s, alertname: envoy_session_consumer_restart, exp_alerts: []}
       - {eval_time: 30s, alertname: envoy_session_consumer_restart, exp_alerts: []}
@@ -190,15 +192,15 @@ tests:
           - exp_annotations:
               summary: Listeners recreated more lost or repaired session consumers in 10 minutes than the threshold allows.
 
-  # lost and repair restarts add up to exactly 50 at 10m beside the same redeliver restarts, and
-  # the alert stays empty.
-  - name: 'envoy_session_consumer_restart: lost and repair restarts at the count of 50'
+  # lost and repair restarts add up to exactly 5 at 10m beside the same redeliver restarts, and
+  # the alert stays empty. A rule that read redeliver too would fire here.
+  - name: 'envoy_session_consumer_restart: lost and repair restarts at the count of 5'
     interval: 1m
     input_series:
       - series: 'envoy_session_consumer_restarts_total{reason="lost",pod="envoy-listener-a",instance="10.0.0.11:8080"}'
-        values: '0 0 3 6 9 12 15 18 21 24 30'
+        values: '0 0 0 1 1 1 2 2 2 2 3'
       - series: 'envoy_session_consumer_restarts_total{reason="repair",pod="envoy-listener-b",instance="10.0.0.12:8080"}'
-        values: '0 0 2 4 6 8 10 12 14 16 20'
+        values: '0 0 0 0 1 1 1 1 2 2 2'
       - series: 'envoy_session_consumer_restarts_total{reason="redeliver",pod="envoy-listener-a",instance="10.0.0.11:8080"}'
         values: '0 0 60 120 180 240 300 360 420 480 540'
       - series: 'envoy_session_consumer_restarts_total{reason="redeliver",pod="envoy-listener-b",instance="10.0.0.12:8080"}'
@@ -208,7 +210,7 @@ tests:
         eval_time: 10m
         exp_samples:
           - labels: '{}'
-            value: 50
+            value: 5
     alert_rule_test:
       - {eval_time: 5m, alertname: envoy_session_consumer_restart, exp_alerts: []}
       - {eval_time: 9m30s, alertname: envoy_session_consumer_restart, exp_alerts: []}

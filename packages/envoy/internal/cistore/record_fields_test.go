@@ -116,7 +116,7 @@ func TestEachPairOfReleasesSettlesAHeadOnOneAnswer(t *testing.T) {
 					s := openVerifyingStore(t, conn, fake)
 					requests := &recordFieldsRequests{KeyValue: s.watcher.KV().Legacy()}
 					useKV(t, s, requests)
-					writer := dispatchWriter(t, conn, WithWriterClock(stampsOn(fake)))
+					writer := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
 					listenerStep := func(run contracts.CIObservation) {
 						t.Helper()
 						if _, err := s.Record(t.Context(), run); err != nil {
@@ -286,7 +286,7 @@ func TestThisBuildKeepsTheFourRecordFields(t *testing.T) {
 			defer cleanup()
 			fake := verifyFake()
 			s := openVerifyingStore(t, conn, fake)
-			writer := dispatchWriter(t, conn, WithWriterClock(stampsOn(fake)))
+			writer := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
 			h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 			run := recordRunsCheck("merge-window", 2, "completed", "success", "2026-11-22T00:05:00Z")
 			run.AppID = "5341305"
@@ -387,7 +387,7 @@ func TestARunsAppAloneMovesNeitherSettlementNorQuietPeriod(t *testing.T) {
 	defer cleanup()
 	fake := verifyFake()
 	s := openVerifyingStore(t, conn, fake)
-	writer := dispatchWriter(t, conn, WithWriterClock(stampsOn(fake)))
+	writer := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
 	run := recordRunsCheck("build", 1, "completed", "success", "2026-11-22T00:05:00Z")
 	if _, err := s.Record(t.Context(), run); err != nil {
 		t.Fatalf("record the run: %v", err)
@@ -440,7 +440,7 @@ func TestOnlyRearmingChangesClearTheSettledHash(t *testing.T) {
 			defer cleanup()
 			fake := verifyFake()
 			s := openVerifyingStore(t, conn, fake)
-			writer := dispatchWriter(t, conn, WithWriterClock(stampsOn(fake)))
+			writer := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
 			h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 			run := recordRunsCheck("build", 1, "completed", "success", "2026-11-22T00:05:00Z")
 			putRecord(t, s, h, func(st *State) {

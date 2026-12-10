@@ -13,6 +13,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nuid"
+
+	"github.com/sjawhar/envoy/consumernames"
 )
 
 // The stream census reads every message the notification stream stores, once, through one durable
@@ -102,7 +104,7 @@ func (s *SessionConsumers) MakeCensusConsumer(ctx context.Context, pinnedTTL tim
 		Action string                    `json:"action"`
 	}{Stream: Stream, Config: &config, Action: "create"}
 	var response consumerResponse
-	if err := s.consumerRequest(ctx, CallerCensus, consumerAPI("CREATE", CensusDurable), request, &response); err != nil {
+	if err := s.client.consumerRequest(ctx, CallerCensus, false, consumerAPI("CREATE", CensusDurable), request, &response); err != nil {
 		return err
 	}
 	if response.Error != nil {
@@ -134,7 +136,7 @@ type CensusInfo struct {
 func (s *SessionConsumers) CensusInfo(ctx context.Context) (info CensusInfo, err error) {
 	defer func() { s.client.apiBank().operationReturned(CallerCensus, OperationAPI, err) }()
 	var response consumerResponse
-	if err := s.consumerRequest(ctx, CallerCensus, consumerAPI("INFO", CensusDurable), nil, &response); err != nil {
+	if err := s.client.consumerRequest(ctx, CallerCensus, false, consumerAPI("INFO", CensusDurable), nil, &response); err != nil {
 		return CensusInfo{}, err
 	}
 	if response.Error != nil {
@@ -410,6 +412,62 @@ type ConsumerList struct {
 	// Offline maps each consumer the server holds and does not run to the reason it gives, such as
 	// a configuration only a newer server can run; nil when there is none.
 	Offline map[string]string
+	// Selections is what the selection record of each fresh-named service durable answered beside
+	// this read (ReadSelections), by the durable's logical name (ServiceDurableOf): which of its
+	// physical consumers is the durable. Nil for a read no record was read beside, which gives no
+	// fresh-named durable an incarnation.
+	Selections map[string]DurableSelection
+}
+
+// DurableSelection is what one plain read of a fresh-named service durable's selection record
+// answered (ReadSelections).
+type DurableSelection struct {
+	// Read says the record answered: a record of the durable's own key whose names its family's
+	// fence passes (consumernames.CheckFamily). A read that failed or did not answer in time, a key
+	// that holds no record or a delete marker, and a record that names consumers of another
+	// family's, prove nothing.
+	Read bool
+	// Current is the physical consumer the record selects, the durable's one incarnation, and ""
+	// where it selects none.
+	Current string
+}
+
+// ReadSelections reads, beside list, the selection record of each fresh-named service durable
+// list holds a consumer of (ServiceDurableOf's SelectionKey), and of each logical name of tracked,
+// a listener's durable whose state its caller holds from an earlier read, once each, and answers
+// what each record answered, by the durable's logical name. Each read is one plain read of the
+// durable's key in the session consumers' selection bucket (consumernames.KVStore.Read, a stream
+// message get from the bucket's leader, which the listener's grant holds as KVRecordStore): it
+// never settles, adopts, ensures or writes a record or a consumer, so the census, which only
+// measures, changes nothing of the naming. Every read goes out within ctx, one budget for all of
+// them, and a read that does not answer within it proves nothing (DurableSelection.Read).
+func (s *SessionConsumers) ReadSelections(ctx context.Context, list ConsumerList, tracked []string) map[string]DurableSelection {
+	keys := map[string]string{}
+	for _, info := range list.Consumers {
+		if durable, ok := ServiceDurableOf(info); ok && durable.SelectionKey != "" {
+			keys[durable.Logical] = durable.SelectionKey
+		}
+	}
+	for _, logical := range tracked {
+		keys[logical] = consumernames.DurableKey(logical)
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	store := s.client.SelectionStore()
+	selections := make(map[string]DurableSelection, len(keys))
+	for logical, key := range keys {
+		record, _, err := store.Read(ctx, key)
+		if err == nil {
+			err = consumernames.CheckFamily(consumernames.SessionFamily, key, record)
+		}
+		if err != nil {
+			selections[logical] = DurableSelection{}
+			continue
+		}
+		selections[logical] = DurableSelection{Read: true, Current: record.Current}
+	}
+	return selections
 }
 
 // ListConsumers reads every consumer of the stream with the paged consumer list (listConsumers,
@@ -459,7 +517,7 @@ func (s *SessionConsumers) ConsumerGone(ctx context.Context, name string) (gone 
 		return false, fmt.Errorf("bus: %q names no consumer", name)
 	}
 	var response consumerResponse
-	if err := s.consumerRequest(ctx, CallerCensus, consumerAPI("INFO", name), nil, &response); err != nil {
+	if err := s.client.consumerRequest(ctx, CallerCensus, false, consumerAPI("INFO", name), nil, &response); err != nil {
 		return false, err
 	}
 	if response.Error == nil {
