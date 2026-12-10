@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"runtime/metrics"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,7 +14,6 @@ import (
 	"github.com/reearth/ygo/encoding"
 	ygsync "github.com/reearth/ygo/sync"
 
-	"github.com/sjawhar/envoy/internal/cputest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -48,9 +47,8 @@ const (
 // stateMessageBytes).
 const stateFrameBytes = 64 << 10
 
-// answerDeadline bounds a read of one answer. It is long because the control pin these rows were
-// written against answers a chain of clients in seconds of processor time: a row that measures
-// that cost has to see it rather than time out inside it.
+// answerDeadline bounds a read of one answer in the frame-shape rows. The counted chain row
+// instead uses the test binary's deadline less testwait's margin.
 const answerDeadline = 2 * time.Minute
 
 // roomFrame is one websocket frame a room sent, read far enough to say what it carries and
@@ -104,14 +102,21 @@ func writeHocuspocusFrame(t *testing.T, connection *gws.Conn, artifactID string,
 // readToPong sends a Ping and returns every frame the room sent before its Pong. A peer's frames
 // are written in the order they were queued (peer.writeSeries), so the Pong follows everything
 // queued before the Ping arrived: a frame missing from what comes back is missing rather than
-// late, and a row does not wait out a deadline to learn that.
-func readToPong(t *testing.T, connection *gws.Conn, artifactID string) []roomFrame {
+// late, and a row does not wait out a deadline to learn that. An optional deadline replaces the
+// per-frame answerDeadline; a zero deadline leaves the read unbounded (-timeout 0).
+func readToPong(t *testing.T, connection *gws.Conn, artifactID string, deadline ...time.Time) []roomFrame {
 	t.Helper()
 	writeHocuspocusFrame(t, connection, artifactID, hocuspocusPing, nil)
 
 	var frames []roomFrame
 	for {
-		if err := connection.SetReadDeadline(time.Now().Add(answerDeadline)); err != nil {
+		var end time.Time
+		if len(deadline) != 0 {
+			end = deadline[0]
+		} else {
+			end = time.Now().Add(answerDeadline)
+		}
+		if err := connection.SetReadDeadline(end); err != nil {
 			t.Fatalf("set the read deadline on document %s's socket: %v", artifactID, err)
 		}
 		_, message, err := connection.ReadMessage()
@@ -131,10 +136,10 @@ func readToPong(t *testing.T, connection *gws.Conn, artifactID string) []roomFra
 
 // askForTheDocument asks the room for everything it holds, as a browser's provider does as it
 // connects - a SyncStep1 naming no state - and returns the frames the room answers with.
-func askForTheDocument(t *testing.T, connection *gws.Conn, artifactID string) []roomFrame {
+func askForTheDocument(t *testing.T, connection *gws.Conn, artifactID string, deadline ...time.Time) []roomFrame {
 	t.Helper()
 	sendSyncStep1(t, connection, artifactID)
-	return readToPong(t, connection, artifactID)
+	return readToPong(t, connection, artifactID, deadline...)
 }
 
 // answerFrames is the frames of an answer that carry the room's state. The room's own SyncStep1,
@@ -344,37 +349,16 @@ const firstChainedClient = crdt.ClientID(100_000)
 // chain's cost is the clients rather than the bytes.
 const chainedParagraph = "one line appended in turn."
 
-// The chain lengths the row below compares. They are eight times apart because the bound has to
-// tell a walk linear in the clients from one quadratic in them: a quadratic walk grows sixty-four
-// times over this step, a linear one eight, and the noise of a loaded two-processor pod does not
-// cover the distance between them.
+// The chain lengths the row below compares. They are eight times apart so a readiness-attempt
+// count distinguishes a linear walk (eight times) from a quadratic walk (sixty-four times).
 const (
 	chainedClientsSmall = 1_000
 	chainedClientsLarge = 8_000
 )
 
-// chainedClientsSlack is how many times a linear growth may overrun the growth of the clients
-// themselves before this row calls it more than linear, so the bound is chainedClientsSlack times
-// eight. The cut's own work is not pure walking - it decodes the update, encodes each frame and
-// keeps a heap of the structs waiting on each client, which costs a logarithm above linear - and
-// the rung at a thousand clients is short enough that the fixed cost of an answer is a visible
-// part of it, so the ratio measured over this step is above eight without any walk being
-// quadratic. Three is the slack pmdoc's linear-time rows allow (linearSlack) and leaves the bound,
-// twenty-four, well clear on both sides of what was measured on a two-processor pod, thirty runs
-// of this row each with the collector stopped in its windows: 8.0 to 10.7 at the pin this was
-// written for, 8.7 to 10.5 under GODEBUG=checkfinalizers=1 and 7.7 to 10.8 under -race, against
-// 77.3 to 98.3 (about 55 ms and 4.8 s) at v1.55.1-sami.6, whose cut is the one whose walk grows
-// with the square of the clients.
+// chainedClientsSlack allows up to three times the growth of the clients in readiness attempts:
+// a bound of twenty-four, between linear growth of eight and quadratic growth of sixty-four.
 const chainedClientsSlack = 3
-
-// chainedClientsSamples is how many times the row below times each rung before keeping that
-// rung's fastest - the same count at both rungs, so neither side of the ratio draws from more
-// samples than the other, since a minimum over more draws is systematically lower and would
-// inflate the ratio by the sampling rather than by the walk. Three is pmdoc's count for the same
-// job (growthSamples), and each sample is a window of as many answers as the clock needs to
-// resolve (cputest.Measure): one on a Linux runner, whose clock moves in steps far under a
-// millisecond, and dozens at the small rung under gVisor's 10 ms step.
-const chainedClientsSamples = 3
 
 // Answering a browser's SyncStep1 costs no more than linearly in the clients whose structs chain,
 // which is what a room where people append in turn looks like: the item of each client names the
@@ -390,17 +374,17 @@ const chainedClientsSamples = 3
 // alone took 56.5 ms at 1,000 chained clients, 227.5 ms at 2,000 and 1.015 s at 4,000 before the
 // fix, against about 5 ms, 26 ms and, at 40,000 clients, 290 ms after it.
 //
-// What is asserted is the shape and not a millisecond count, which on a two-processor pod says
-// nothing: the answer at chainedClientsLarge may cost no more than chainedClientsSlack times the
-// growth of the clients over the answer at chainedClientsSmall. Each rung is timed in this
-// process's CPU, which the room's cut spends on the goroutine of the socket this row reads
-// (cputest.Measure), with the garbage collector stopped (cputest.TimedWithoutCollections), and
-// both rungs are timed the same number of times, in turn, keeping the fastest of each: a cold start
-// or a load spike reaches the rung it lands on rather than the ratio, and neither side of the ratio
-// draws from more samples than the other.
+// SetSplitWorkReport on the live room counts placeReady readiness attempts, including blocked
+// attempts, across the real socket answer: Service.ServeHTTP -> peer.answerSyncStep1 ->
+// sync.EncodeSyncStep2Split -> crdt.SplitStateAsUpdateV1 -> peer.sendSyncSeries -> readToPong.
+// The count catches the former full-pass quadratic walk; it does not observe holds map lookups,
+// packing or socket write loops. No clock decides the verdict. Both counted answers are kept
+// and replayed only after the readiness-count growth bound, so a quadratic walk fails that
+// assertion before any slower frame-replay assertions.
 func TestAnsweringASyncStep1CostsNoMoreThanLinearlyInTheRoomsChainedClients(t *testing.T) {
-	// Not parallel: it stops the collector for the whole process (cputest.TimedWithoutCollections)
-	// and times its answers in the process's CPU, which the tests beside it would spend.
+	t.Parallel()
+	ctx := testwait.Context(t)
+	deadline, _ := testwait.GiveUpAt(t)
 	service, small := newTestService(t)
 	service.settle = time.Hour
 	large := createDocument(t, service.store, "# A room people append to")
@@ -409,101 +393,127 @@ func TestAnsweringASyncStep1CostsNoMoreThanLinearlyInTheRoomsChainedClients(t *t
 	rungs := []struct {
 		room    string
 		clients int
-	}{{small, chainedClientsSmall}, {large, chainedClientsLarge}}
+		checks  int
+		frames  []roomFrame
+	}{{room: small, clients: chainedClientsSmall}, {room: large, clients: chainedClientsLarge}}
+	testcleanup.Add(t, func() {
+		for i := range rungs {
+			rungs[i].frames = nil
+		}
+	})
 	for _, rung := range rungs {
 		seedServiceText(t, service, rung.room, "# A room people append to\n")
 	}
-	answers := make([]func() time.Duration, len(rungs))
-	for i, rung := range rungs {
-		injector := connectPeer(t, server.URL, rung.room, "alice")
-		if err := injector.Write(ygsync.EncodeUpdate(chainedClientsUpdate(t, rung.clients))); err != nil {
-			t.Fatalf("send the room its %d chained clients: %v", rung.clients, err)
+	for i := range rungs {
+		rung := &rungs[i]
+		// The update is built before the writer dials: ygo drops a socket that sends no frame within
+		// its handshake deadline (Server.HandshakeTimeout, 30 s by default), and building the chain
+		// takes as long as the machine takes.
+		update := ygsync.EncodeUpdate(chainedClientsUpdate(t, rung.clients))
+		injector, response, err := documentDialer(t).DialContext(ctx, socketURL(server.URL, rung.room), http.Header{"X-Dispatch-User": []string{"alice"}})
+		if err != nil {
+			t.Fatalf("open a writer's socket on the room of %d chained clients: response=%v err=%v", rung.clients, response, err)
 		}
-		waitFor(t, answerDeadline, fmt.Sprintf("the room to hold %d chained clients", rung.clients), func() bool {
+		testcleanup.Add(t, func() { _ = injector.Close() })
+		writeHocuspocusFrame(t, injector, rung.room, hocuspocusSync, update)
+		// ygo's read loop handles a socket's frames in turn, so its Pong follows applySyncUpdate's
+		// relay of the update to the peers then in the room, and connection, dialed after, gets none.
+		readToPong(t, injector, rung.room, deadline)
+		testwait.Until(t, fmt.Sprintf("the room to hold %d chained clients", rung.clients), func() (int, bool) {
 			room := service.srv.GetDoc(rung.room)
-			return room != nil && len(room.StateVector()) > rung.clients
+			if room == nil {
+				return 0, false
+			}
+			clients := len(room.StateVector())
+			return clients, clients > rung.clients
 		})
-		waitFor(t, answerDeadline, "the room to have stored what the chain wrote", func() bool {
-			return !service.hasPendingUpdates(rung.room) && !service.hasDurableAppend(rung.room)
+		testwait.Until(t, "the room to have stored what the chain wrote", func() (bool, bool) {
+			pending := service.hasPendingUpdates(rung.room) || service.hasDurableAppend(rung.room)
+			return pending, !pending
 		})
-		connection, response, err := documentDialer(t).Dial(socketURL(server.URL, rung.room), http.Header{"X-Dispatch-User": []string{"alice"}})
+		connection, response, err := documentDialer(t).DialContext(ctx, socketURL(server.URL, rung.room), http.Header{"X-Dispatch-User": []string{"alice"}})
 		if err != nil {
 			t.Fatalf("open a reader's socket on the room of %d chained clients: response=%v err=%v", rung.clients, response, err)
 		}
 		testcleanup.Add(t, func() { _ = connection.Close() })
-		readToPong(t, connection, rung.room)
-		answers[i] = func() time.Duration {
-			// A collection's CPU time is the heap's and not the answer's: it marks everything the
-			// process holds, which in the package's CI jobs is every room the tests before this row
-			// left behind, and under GODEBUG=checkfinalizers=1, which envoy-go-docs-finalizers runs,
-			// each cycle adds partial stop-the-world collections on one processor. A cycle lands in
-			// the answer whose allocation trips it, and an answer at chainedClientsLarge allocates
-			// about eight times what one at chainedClientsSmall does (27 MiB against 3.2 MiB on a
-			// two-processor pod). That job's log prints a cycle every 35 to 70 ms all through this
-			// row, where an answer at the small rung took 3 to 6 ms of CPU and one at the large rung
-			// tens of milliseconds, and a Linux runner's clock moves in steps far under a millisecond
-			// (cputest's resolution), so a window there holds a single answer: the fastest of three
-			// at the small rung is one a cycle missed, while an answer at the large rung spans about
-			// a cycle's interval. Over nine CI runs that job read the large rung at 34 to 99 ms and
-			// the ratio at 8.7 to 24.5, while envoy-go-race-docs read it at 11.2 to 12.4 over the
-			// same runs; at 24.5 the row failed. So each window runs with the collector stopped,
-			// which hides nothing a quadratic walk would show: the cut walks on the goroutine that
-			// answers the socket, inside the window, and none of that walk is the collector's.
-			took, err := cputest.Measure(func(runs int) (time.Duration, error) {
-				return cputest.TimedWithoutCollections(heldMemory()+answerWindowGrowth, func() {
-					for range runs {
-						askForTheDocument(t, connection, rung.room)
-					}
-				})
-			})
-			if err != nil {
-				t.Fatalf("time the answer at %d chained clients: %v", rung.clients, err)
-			}
-			return took
+		readToPong(t, connection, rung.room, deadline)
+
+		room := service.srv.GetDoc(rung.room)
+		var report struct {
+			sync.Mutex
+			calls, checks int
 		}
+		// The callback runs under the document lock and must not call back into the document.
+		room.SetSplitWorkReport(func(checks int) {
+			report.Lock()
+			defer report.Unlock()
+			report.calls++
+			report.checks = checks
+		})
+		testcleanup.Add(t, func() { room.SetSplitWorkReport(nil) })
+		rung.frames = askForTheDocument(t, connection, rung.room, deadline)
+		room.SetSplitWorkReport(nil)
+		report.Lock()
+		calls, checks := report.calls, report.checks
+		report.Unlock()
+		if calls == 0 {
+			t.Fatalf("missing split-work report for the answer at %d chained clients: readiness work is unknown", rung.clients)
+		}
+		if calls != 1 {
+			t.Fatalf("extra split-work reports for the answer at %d chained clients: got %d, want exactly 1", rung.clients, calls)
+		}
+		if checks < rung.clients {
+			t.Fatalf("the answer at %d chained clients reported %d readiness checks, want at least %d", rung.clients, checks, rung.clients)
+		}
+		rung.checks = checks
 	}
 
-	var smallTook, largeTook time.Duration
-	for sample := range chainedClientsSamples {
-		atSmall, atLarge := answers[0](), answers[1]()
-		if sample == 0 || atSmall < smallTook {
-			smallTook = atSmall
-		}
-		if sample == 0 || atLarge < largeTook {
-			largeTook = atLarge
-		}
-	}
-	grew := float64(largeTook) / float64(smallTook)
+	grew := float64(rungs[1].checks) / float64(rungs[0].checks)
 	bound := float64(chainedClientsSlack * chainedClientsLarge / chainedClientsSmall)
-	t.Logf("answering a SyncStep1: %s at %d chained clients, %s at %d, %.1f times for %d times the clients (at most %.0f)",
-		smallTook.Round(100*time.Microsecond), chainedClientsSmall, largeTook.Round(100*time.Microsecond), chainedClientsLarge,
+	t.Logf("answering a SyncStep1: %d readiness checks at %d chained clients, %d at %d, %.1f times for %d times the clients (at most %.0f)",
+		rungs[0].checks, chainedClientsSmall, rungs[1].checks, chainedClientsLarge,
 		grew, chainedClientsLarge/chainedClientsSmall, bound)
 	if grew > bound {
-		t.Fatalf("answering a SyncStep1 took %s at %d chained clients and %s at %d, %.1f times for %d times the clients: a cut whose walk is linear in them may grow %.0f times at most (chainedClientsSlack)",
-			smallTook.Round(100*time.Microsecond), chainedClientsSmall, largeTook.Round(100*time.Microsecond), chainedClientsLarge,
-			grew, chainedClientsLarge/chainedClientsSmall, bound)
+		t.Fatalf("the readiness-check count grew %.1f times, from %d at %d chained clients to %d at %d: a linear walk may grow %.0f times at most (chainedClientsSlack)",
+			grew, rungs[0].checks, chainedClientsSmall, rungs[1].checks, chainedClientsLarge, bound)
 	}
-}
 
-// answerWindowGrowth is how much memory the row's timed windows let the runtime add to what it
-// holds as a window opens (cputest.TimedWithoutCollections's limit), unless the process already
-// runs under a lower limit. The limit is the held memory plus this rather than a number of its own
-// because the package's CI jobs run this row in one process with the package's other tests, whose
-// rooms the runtime may still hold. On a two-processor pod, whose clock moves in 10 ms steps,
-// cputest.Measure sizes a window from a first reading of one answer, or of ten after one that read
-// 0, and a reading the step rounds low makes the next window dozens or hundreds of answers long:
-// one of 313 answers at the small rung grew the memory the runtime holds by 780 MiB, and one of
-// 21 answers at the large rung by 320 MiB. At 1 GiB, two of ten runs on that pod failed with a
-// window at the large rung (3.5 and 3.8 s of answers) reaching the limit; 3 GiB is pmdoc's
-// windowMemoryLimit.
-const answerWindowGrowth = 3 << 30
-
-// heldMemory is the memory the Go runtime holds from the system, the figure its memory limit is
-// held to: everything it has mapped, less the heap it has handed back.
-func heldMemory() int64 {
-	samples := []metrics.Sample{{Name: "/memory/classes/total:bytes"}, {Name: "/memory/classes/heap/released:bytes"}}
-	metrics.Read(samples)
-	return int64(samples[0].Value.Uint64() - samples[1].Value.Uint64())
+	for _, rung := range rungs {
+		for i, frame := range rung.frames {
+			if frame.bytes > stateFrameBytes {
+				t.Errorf("frame %d at %d chained clients is %d bytes, want at most %d", i+1, rung.clients, frame.bytes, stateFrameBytes)
+			}
+		}
+		answer := answerFrames(t, rung.frames)
+		if len(answer) < 2 {
+			t.Fatalf("the answer at %d chained clients has %d frame(s), want Updates followed by one final SyncStep2", rung.clients, len(answer))
+		}
+		rebuilt := newDocumentCopy()
+		for i, frame := range answer {
+			want := ygsync.MsgUpdate
+			if i == len(answer)-1 {
+				want = ygsync.MsgSyncStep2
+			}
+			if frame.sync != want {
+				t.Fatalf("frame %d of %d at %d chained clients is sync message type %d, want %d: Updates followed by one final SyncStep2",
+					i+1, len(answer), rung.clients, frame.sync, want)
+			}
+			if _, err := ygsync.ApplySyncMessage(rebuilt, frame.message, nil); err != nil {
+				t.Fatalf("apply frame %d of %d at %d chained clients: %v", i+1, len(answer), rung.clients, err)
+			}
+			if pending := rebuilt.PendingStats(); pending.Items != 0 || pending.DeleteRanges != 0 {
+				t.Fatalf("frame %d of %d at %d chained clients left %d struct(s) and %d delete range(s) parked, want none",
+					i+1, len(answer), rung.clients, pending.Items, pending.DeleteRanges)
+			}
+		}
+		room := service.srv.GetDoc(rung.room)
+		if got, want := rebuilt.StateVector(), room.StateVector(); !maps.Equal(got, want) {
+			t.Errorf("the document rebuilt at %d chained clients holds %v, want the room's %v", rung.clients, got, want)
+		}
+		if got, want := renderedBy(t, rebuilt), renderedBy(t, room); got != want {
+			t.Errorf("the document rebuilt at %d chained clients renders %d bytes, want the room's %d", rung.clients, len(got), len(want))
+		}
+	}
 }
 
 // chainedClientsUpdate is the state of a document clients have appended a paragraph to in turn:

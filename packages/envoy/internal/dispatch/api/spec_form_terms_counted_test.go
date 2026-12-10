@@ -13,7 +13,10 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -32,6 +35,16 @@ const (
 
 // twoDocumentsWalk selects the read over the parent's two approved documents.
 const twoDocumentsWalk = "the read of the list of two documents that define the same terms"
+
+// levelTwoJudgmentWalk selects one judgment over a settled document in the parent's database.
+const levelTwoJudgmentWalk = "the judgment of a level two sized document"
+
+const (
+	countedJudgmentOriginsEnv  = "DISPATCH_COUNTED_JUDGMENT_ORIGINS"
+	countedJudgmentArtifactEnv = "DISPATCH_COUNTED_JUDGMENT_ARTIFACT"
+	countedJudgmentVersionEnv  = "DISPATCH_COUNTED_JUDGMENT_VERSION"
+	countedJudgmentNameEnv     = "DISPATCH_COUNTED_JUDGMENT_NAME"
+)
 
 // countedWalkMark begins the line a counted run writes once it has run: the walk, its n, whether
 // it walked, and what the walk found, or "built" for a run that walked nothing. A run that writes
@@ -228,8 +241,39 @@ func TestCountedWorkOfOneWalkOfTheList(t *testing.T) {
 	if err != nil || n < 1 {
 		t.Fatalf("%s = %q, want an n", countedWalkSizeEnv, os.Getenv(countedWalkSizeEnv))
 	}
-	var walk func() int
-	if name == twoDocumentsWalk {
+	var walk func() string
+	if name == levelTwoJudgmentWalk {
+		db, err := store.Open(t.Context(), os.Getenv(countedWalkDBEnv))
+		if err != nil {
+			t.Fatalf("open the parent's test database: %v", err)
+		}
+		t.Cleanup(db.Pool.Close)
+		roots, err := parseSpecRoots(os.Getenv(countedWalkRootsEnv))
+		if err != nil || len(roots) == 0 {
+			t.Fatalf("the counted judgment needs the parent's roots: %v", err)
+		}
+		origin := os.Getenv(countedJudgmentOriginsEnv)
+		origins := text.ServerOrigins(origin, nil, nil)
+		if origin == "" || origins.Canonical() != origin {
+			t.Fatalf("the counted judgment has an invalid origin %q", origin)
+		}
+		artifact := os.Getenv(countedJudgmentArtifactEnv)
+		version, err := strconv.Atoi(os.Getenv(countedJudgmentVersionEnv))
+		documentName := os.Getenv(countedJudgmentNameEnv)
+		if artifact == "" || err != nil || version < 1 || documentName != "spec.md" {
+			t.Fatal("the counted judgment needs the parent's artifact, version and spec.md name")
+		}
+		served := SpecForm{roots: roots, origins: origins}
+		documents := []model.AskApprovalDocument{{ArtifactID: artifact, Version: version, Name: documentName}}
+		walk = func() string {
+			counter := &countingQueryer{q: db.Pool}
+			result, err := served.specFormOf(context.Background(), counter, documents, specform.ActRequest)
+			if err != nil {
+				t.Fatalf("the counted judgment: %v", err)
+			}
+			return fmt.Sprintf("findings=%d statements=%d", len(result.refusing()), counter.statements)
+		}
+	} else if name == twoDocumentsWalk {
 		db, err := store.Open(t.Context(), os.Getenv(countedWalkDBEnv))
 		if err != nil {
 			t.Fatalf("open the parent's test database: %v", err)
@@ -240,19 +284,20 @@ func TestCountedWorkOfOneWalkOfTheList(t *testing.T) {
 		if root == "" || !slices.Contains(roots, root) {
 			t.Fatalf("counted root %q is missing from the test fixture", root)
 		}
-		walk = func() int { return readTwoDocumentList(t, db, roots, root) }
+		walk = func() string { return strconv.Itoa(readTwoDocumentList(t, db, roots, root)) }
 	} else {
 		walks := termListWalks()
 		index := slices.IndexFunc(walks, func(row termListWalk) bool { return row.name == name })
 		if index < 0 {
 			t.Fatalf("%s = %q names no walk of termListWalks", countedWalkEnv, name)
 		}
-		walk = walks[index].walk(t, n)
+		read := walks[index].walk(t, n)
+		walk = func() string { return strconv.Itoa(read()) }
 	}
 	judge := os.Getenv(countedWalkJudgeEnv)
 	answer := "built"
 	if judge == "1" {
-		answer = strconv.Itoa(walk())
+		answer = walk()
 	}
 	fmt.Println(countedWalkMark + countedWalkLine(name, n, judge, answer))
 }
