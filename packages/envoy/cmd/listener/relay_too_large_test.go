@@ -235,15 +235,17 @@ func TestTheSessionsLaterMessagesArriveBehindAFrameTooLargeToPublish(t *testing.
 //
 // The first row restarts the relay with a registration of a new epoch once the notice is in, then
 // requires the later message followed by a marker, with no second notice, and exactly one notice
-// line. Before the restart, awaitAcked requires the notice's answer to settle the message, with
-// only the test's shared give-up bound on that fact.
+// line. Before the restart, a fence shows the notice's answer settled the message: the session
+// answers done to a message stored after it, after its answer to the notice and on the same
+// connection, and requireSettledBefore reads the consumer once that done is processed, so a notice
+// whose answer settled nothing fails at once.
 //
 // The second row restarts the relay the same way before the session answered the notice: the
 // relay hands the message back to the server (handOver) and the next run's restart at the ack floor
 // sends it again, so the session is sent the notice again, a frame of its own under the same event
 // id and stream sequence, and the listener writes a second line for that send; the ack floor stays
 // short of the message until the session's one done, to the notice it holds now, settles it, and
-// then nothing of it comes again.
+// then nothing of it comes again. A fence after that done shows the settlement as in the first row.
 func TestAFrameTooLargeToPublishIsNoticedOnceAcrossARelayRestart(t *testing.T) {
 	t.Parallel()
 	t.Run("a restart after the session answered", func(t *testing.T) {
@@ -258,7 +260,9 @@ func TestAFrameTooLargeToPublishIsNoticedOnceAcrossARelayRestart(t *testing.T) {
 		_, bandSeq := storeSized(t, rig, agent, maxPayload)
 		notice := noticeEventOf(t, rig, bandSeq)
 		requireEventuallyDelivered(t, standIn, notice, listenerWaitBound(t))
-		awaitAcked(t, rig.consumers, sessionID, bandSeq)
+		fence, fenceSeq := rig.storeEvent(t, agent)
+		requireFrames(t, standIn.receive(t, 1), fence)
+		requireSettledBefore(t, rig.consumers, sessionID, bandSeq, fenceSeq)
 		rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
 		after, _ := rig.storeEvent(t, agent)
 
@@ -298,7 +302,12 @@ func TestAFrameTooLargeToPublishIsNoticedOnceAcrossARelayRestart(t *testing.T) {
 		}
 		standIn.reply(again, relayReplyReceived)
 		standIn.reply(again, relayReplyDone)
-		awaitAcked(t, rig.consumers, sessionID, bandSeq)
+		fence, fenceSeq := rig.storeEvent(t, agent)
+		fenceFrame := standIn.receive(t, 1)[0]
+		requireFrames(t, []relayedFrame{fenceFrame}, fence)
+		standIn.reply(fenceFrame, relayReplyReceived)
+		standIn.reply(fenceFrame, relayReplyDone)
+		requireSettledBefore(t, rig.consumers, sessionID, bandSeq, fenceSeq)
 		rig.noneThroughMarker(t, standIn, sessionID)
 		requireTooLargeLines(t, rig, sessionID, banded, bandSeq, 2)
 	})

@@ -1131,6 +1131,14 @@ TAGGED_GO_EXEMPT = {
         "live-rig.sh by name (`scripts/e2e/lib/live-rig.test.ts#harness`), none of which reads this file: only "
         "`scripts/e2e/lib/live-rig.sh#live_rig_proof` does, which no Bazel target runs. e2e.yaml runs it, "
         "through scripts/e2e/live-rig-smoke.sh, on the e2e label, nightly and on dispatch, whatever a change touches",
+    "scripts/e2e/lib/relay-capture-sizes.go":
+        "//scripts/e2e/lib:bun_test holds it (its data's glob of **) and its one reader, "
+        "scripts/e2e/relay-too-large-sessions.sh (//scripts:e2e_files), which builds it with "
+        "`go build -overlay` only in its live and --capture-fixtures modes. The target's "
+        "relay-too-large-parser.test.ts runs that driver only on command lines it refuses and with "
+        "--check-fixtures, each of which exits before that build, and no other Bazel target runs the "
+        "driver. Those two modes run by hand in a builds Job and never in CI: the script's row is in the "
+        "elsewhere list of .github/e2e-scripts.json, which e2e.yaml refuses by name",
 }
 
 
