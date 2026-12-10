@@ -36,7 +36,7 @@ func keptPodRefused(h *harness) error {
 // The refusal's sentence names the pod and the volume that are unrecorded. It is the claim's last
 // start failure from the first refused try on, and the sentence of its failure once the launches
 // run out, both of which the workflow's held and worker-died notices carry to the architect
-// (internal/daemon's workflow.go, workflow's claimFailed). It is no leak-check cause.
+// (internal/daemon's workflow_supervision.go, workflow's claimFailed). It is no leak-check cause.
 func TestALaunchRefusedForAnUnrecordedKeptPodIsChargedAndNamesThePodAndItsVolume(t *testing.T) {
 	limit := testLimits().LaunchFailures
 	h := newHarness(t)

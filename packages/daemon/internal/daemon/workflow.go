@@ -145,7 +145,7 @@ type workflowRuntime struct {
 	// hand holds none.
 	pauses *projectPause
 	// limits are where the deployment's claim budgets run out (supervise.Limits, built once at
-	// daemon.go's Deps), taken from the supervisor at attach: a failed claim's fact carries them
+	// daemon_supervision.go's Deps), taken from the supervisor at attach: a failed claim's fact carries them
 	// to the workflow engine (applyTerminal), which holds neither the claim nor the configuration
 	// and so has no other way to read them.
 	limits supervise.Limits

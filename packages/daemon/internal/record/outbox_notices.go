@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// NoticeKind identifies one persisted notice delivery.
-type NoticeKind string
-
-// WorkerBackgroundStalledNotice tells the architect about a long activity hold on its issue.
-const WorkerBackgroundStalledNotice NoticeKind = "worker-background-stalled"
-
 // Notice is a role-facing workflow observation. A phase-finished notice carries the finishing
 // worker's own summary and, beside it, the verdict it gave (the tester's pass or fail). A
 // review-stuck notice's summary names the fact that wrote it, and its topic is the reviewer's role

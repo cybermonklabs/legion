@@ -2110,7 +2110,7 @@ export const LegionObservedStateResponse = z.object({
 export type LegionObservedState = z.output<typeof LegionObservedStateResponse>;
 
 /** The fields a state event's change names (the `state_change` outbox payload of
- * `packages/daemon/internal/record/outbox.go`), each one Dispatch observes of an issue: its phase,
+ * `packages/daemon/internal/record/outbox_dispatch.go`), each one Dispatch observes of an issue: its phase,
  * its tree, its admission slot, what it waits on from a person, one role's claim, and the role of
  * its running step at `step` or held from it (`stepRole`, a role the deployment defines). */
 const LEGION_STATE_FIELDS = ["phase", "tree", "slot", "waitingOn", "claim", "stepRole"] as const;

@@ -33,7 +33,7 @@ import (
 const podUpdateLogLine = "api: the controller asked for the replacement of an issue's pod"
 
 // podUpdateRoute is the daemon's own HTTP handler serving the controller's pod update through a
-// rig's supervision, as daemon.go wires it (api.Options.RequestPodUpdate), and the controller
+// rig's supervision, as daemon_api.go wires it (api.Options.RequestPodUpdate), and the controller
 // grant the requests carry.
 type podUpdateRoute struct {
 	t       *testing.T

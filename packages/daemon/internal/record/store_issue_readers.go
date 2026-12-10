@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -247,4 +248,27 @@ func (s *Postgres) TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Is
 		return nil, fmt.Errorf("list the issues of %s: %w", tree, err)
 	}
 	return issues, nil
+}
+
+// RepoNote is what the daemon last said on a Dispatch issue about its repository: the resolved
+// repository the issue showed then ("" for none) and the note posted, so an event that resolves the
+// same way posts nothing again.
+type RepoNote struct {
+	Issue        string
+	ResolvedRepo string
+	Note         string
+	PostedAt     time.Time
+}
+
+func (s *Postgres) RepoNote(ctx context.Context, tx pgx.Tx, issue string) (*RepoNote, error) {
+	var note RepoNote
+	err := tx.QueryRow(ctx, "select issue, resolved_repo, note, posted_at from repo_notes where issue = $1", issue).
+		Scan(&note.Issue, &note.ResolvedRepo, &note.Note, &note.PostedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the repository note of %s: %w", issue, err)
+	}
+	return &note, nil
 }

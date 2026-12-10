@@ -445,7 +445,7 @@ func (r *owedWriteRig) boot() {
 		Limits: supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts: supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second,
 			Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond, ClaimWrite: r.write},
-		// The daemon's own write bound (daemon.go's Deps), so INFRA-1132's rows read the
+		// The daemon's own write bound (daemon_supervision.go's Deps), so INFRA-1132's rows read the
 		// production path: the write bound counted from the connection, the queue's apart.
 		BoundWrite:     store.BoundAfterAcquire,
 		PluginContract: api.DaemonAPIVersion(),

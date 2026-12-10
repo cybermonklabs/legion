@@ -126,11 +126,11 @@ func newMainPathRig(t *testing.T, wired bool) *mainPathRig {
 	asked := &rootHearsCalls{}
 	if wired {
 		// The daemon's own reading of whether a root architect's task may be sent
-		// (workflowRuntime.rootHears), over this rig's pool and store, exactly as daemon.go wires it.
+		// (workflowRuntime.rootHears), over this rig's pool and store, exactly as daemon_supervision.go wires it.
 		sup.deps.RootHears = asked.wrap((&workflowRuntime{pool: pool, records: records}).rootHears)
 	}
 	// The daemon's own writing of a root architect's task at its send (workflowRuntime.rootTask),
-	// wired either way, as daemon.go wires it beside every workflow: an answered root's resume is
+	// wired either way, as daemon_supervision.go wires it beside every workflow: an answered root's resume is
 	// queued with no text and written there (supervise.Delivery.Resume).
 	sup.deps.RootTask = (&workflowRuntime{pool: pool, records: records, gatedSteps: config.DesignGateRootIssues.Steps()}).rootTask
 	conn := fake.NewConn()

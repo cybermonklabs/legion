@@ -577,6 +577,21 @@ func (s *Postgres) OpenPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repo, 
 	return collectPullRequests(rows, describe, "OpenPullRequestsOnBase")
 }
 
+func (s *Postgres) StackedCheckWaits(ctx context.Context, tx pgx.Tx, project, repo, branch string) ([]StackedCheckWait, error) {
+	rows, err := tx.Query(ctx, `select pr.issue, pr.branch, pr.stacked_check_after from pull_requests pr
+		join issues i on i.key = pr.issue
+		where i.project = $1 and lower(pr.repo) = lower($2) and pr.stacked_check_base = $3 and pr.stacked_check_base <> ''
+		order by pr.issue, pr.branch`, project, repo, branch)
+	if err != nil {
+		return nil, fmt.Errorf("read stacked check waits on %s %s: %w", repo, branch, err)
+	}
+	waits, err := pgx.CollectRows(rows, pgx.RowToStructByPos[StackedCheckWait])
+	if err != nil {
+		return nil, fmt.Errorf("read stacked check waits on %s %s: %w", repo, branch, err)
+	}
+	return waits, nil
+}
+
 // collectPullRequests reads every row of a pull request listing, naming the listing in any failure
 // as describe, and marks each record with readBy, the read that made it (PullRequest.readBy).
 func collectPullRequests(rows pgx.Rows, describe, readBy string) ([]PullRequest, error) {

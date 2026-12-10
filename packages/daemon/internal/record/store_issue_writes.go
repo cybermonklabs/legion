@@ -277,19 +277,6 @@ func (s *Postgres) NoteIssueRepositoryChange(ctx context.Context, tx pgx.Tx, key
 	return nil
 }
 
-func (s *Postgres) RepoNote(ctx context.Context, tx pgx.Tx, issue string) (*RepoNote, error) {
-	var note RepoNote
-	err := tx.QueryRow(ctx, "select issue, resolved_repo, note, posted_at from repo_notes where issue = $1", issue).
-		Scan(&note.Issue, &note.ResolvedRepo, &note.Note, &note.PostedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read the repository note of %s: %w", issue, err)
-	}
-	return &note, nil
-}
-
 func (s *Postgres) PutRepoNote(ctx context.Context, tx pgx.Tx, note RepoNote) error {
 	if _, err := tx.Exec(ctx, `insert into repo_notes (issue, resolved_repo, note, posted_at) values ($1, $2, $3, $4)
 		on conflict (issue) do update set resolved_repo = excluded.resolved_repo, note = excluded.note, posted_at = excluded.posted_at`,

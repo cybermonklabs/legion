@@ -153,21 +153,6 @@ func (s *Postgres) ClearStackedCheckWaits(ctx context.Context, tx pgx.Tx, issue 
 	return nil
 }
 
-func (s *Postgres) StackedCheckWaits(ctx context.Context, tx pgx.Tx, project, repo, branch string) ([]StackedCheckWait, error) {
-	rows, err := tx.Query(ctx, `select pr.issue, pr.branch, pr.stacked_check_after from pull_requests pr
-		join issues i on i.key = pr.issue
-		where i.project = $1 and lower(pr.repo) = lower($2) and pr.stacked_check_base = $3 and pr.stacked_check_base <> ''
-		order by pr.issue, pr.branch`, project, repo, branch)
-	if err != nil {
-		return nil, fmt.Errorf("read stacked check waits on %s %s: %w", repo, branch, err)
-	}
-	waits, err := pgx.CollectRows(rows, pgx.RowToStructByPos[StackedCheckWait])
-	if err != nil {
-		return nil, fmt.Errorf("read stacked check waits on %s %s: %w", repo, branch, err)
-	}
-	return waits, nil
-}
-
 // SetPullRequestBaseMoved records that the base of the pull request number of repo moved to after,
 // repo compared without case. It names the pull request's issue among the writes of ctx only where
 // a row matched (fact_writes.go): a pull request the record holds no row of writes nothing, and

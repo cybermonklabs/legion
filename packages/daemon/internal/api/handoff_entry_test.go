@@ -814,7 +814,7 @@ func recordedCompletions(t *testing.T, h *harness, role claim.Role) int {
 	return stored
 }
 
-// holdPhases wires the supervisor to the issue record the way daemon.go wires
+// holdPhases wires the supervisor to the issue record the way daemon_supervision.go wires
 // workflowRuntime.phaseHolds in production, with the predicate that function answers with
 // (record.PhaseHolds): a task carries the phase and the run it was queued for, and one the issue
 // has left is dropped rather than sent. The harness wires none of its own, so every delivery

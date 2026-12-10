@@ -301,7 +301,7 @@ func wayBackBlockDifference(header, extract string) string {
 // The three reads copied below are commit fbe970ee's, the release that declared contract 85:
 // its claim read (internal/store/claims.go, claimSelect), which joins the pending delivery and
 // is the one read that names both dropped columns of the claim side; its phases read
-// (internal/record/store.go, Postgres.Phases); and the delivery read its retirement makes
+// (internal/record/store.go at fbe970ee; now internal/record/store_phases.go, Postgres.Phases); and the delivery read its retirement makes
 // (RetireDelivery). The release this rollback targets is a later one, contract 87 at commit
 // 0b297211, which is the release docs/kubernetes.md tells an operator to roll back to, and two
 // of these three copies are not word for word what that release reads. Its claimSelect names,

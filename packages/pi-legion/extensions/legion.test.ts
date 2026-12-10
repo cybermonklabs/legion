@@ -2909,7 +2909,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     // turn, which no prompt ran and which the daemon judges from its turn-outcome report
     // (dispatch://INFRA-4508). A refusal that can clear fails nothing, so the reminders keep their
     // pace. At six such turns in a row the daemon sends the `provider-errors` notice once
-    // (`providerErrorRunReached` in the daemon's `workflow.go` says to whom).
+    // (`providerErrorRunReached` in the daemon's `workflow_supervision.go` says to whom).
     test("a turn the provider refused earns no continuation and no record, and is woken by one timer", async () => {
       const worker = await bootStalling({});
       await worker.arrives(assignment);

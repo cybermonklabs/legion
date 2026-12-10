@@ -536,7 +536,7 @@ func (p *Pool) Close() { p.pool.Close() }
 
 // Reset closes every connection the pool holds idle and takes back every connection in use as it
 // is given back, so the work after it runs on connections opened since: the daemon's stop resets
-// the pool before it stamps the boot's end (daemon.go).
+// the pool before it stamps the boot's end (daemon_shutdown.go).
 func (p *Pool) Reset() { p.pool.Reset() }
 
 // Config returns a copy of the pool's configuration, which is how a caller reads the DSN the pool

@@ -1193,7 +1193,7 @@ func (r *keptRun) restart() {
 		RefreshGate:    supervise.NewRefreshGate(0),
 		// The supervisor runs on the run's own mark (r.ctx), and each goroutine a machine starts —
 		// a timer's firing, a prompt's send, whose outcome is a delivery write — takes a mark of its
-		// own, as the daemon gives it (daemon.go's supervise.Deps). Without it every such goroutine
+		// own, as the daemon gives it (daemon_supervision.go's supervise.Deps). Without it every such goroutine
 		// would share the run's mark (Machine.worker) and collide with the run's own reads.
 		Worker: store.ForConcurrentWorker,
 	}

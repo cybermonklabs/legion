@@ -851,7 +851,7 @@ $(cat "$prs_file")
 # daemon's actor (actor {kind:"session", id:"legion-daemon:<PROJECT>"}; the id is caller-named, see
 # the header) is the exact no-repository admission refusal, word for word, with the daemon's outbox
 # marker (RefuseRecording, in internal/workflow/repository.go; messageSeparator, messageMarkerOpen
-# and messageMarkerClose, in internal/record/outbox.go: body = note + "\n\n<!-- legion-outbox:<id> -->").
+# and messageMarkerClose, in internal/record/outbox_messages.go: body = note + "\n\n<!-- legion-outbox:<id> -->").
 negative_no_repo() {
   local key=$1 ok=1 has
   local state_file

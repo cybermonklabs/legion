@@ -5,6 +5,12 @@ import (
 	"time"
 )
 
+// NoticeKind identifies one persisted notice delivery.
+type NoticeKind string
+
+// WorkerBackgroundStalledNotice tells the architect about a long activity hold on its issue.
+const WorkerBackgroundStalledNotice NoticeKind = "worker-background-stalled"
+
 // ControllerNotice is a Notice for the project's controller alone, published to the controller's
 // role topic once the registered controller session holds that role live (the daemon's outbox,
 // controllerNotice), in an outbox row of its own, so its publish retries apart from the

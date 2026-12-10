@@ -69,10 +69,10 @@ const natsConnectionClosePoll = 50 * time.Millisecond
 // run closes the workflow's Envoy NATS connection when its stop runs out of budget, so the
 // server holds nothing of the daemon's once run has returned.
 //
-// The close cannot be left to workflowRuntime.stop (workflow.go): the serving goroutine reaches
+// The close cannot be left to workflowRuntime.stop (workflow_lifecycle.go): the serving goroutine reaches
 // that stop only after supervision.stop's wait for the work in flight, and that wait is
 // unbounded, while run returns through awaitStop's deadline arm as soon as the budget passes
-// (daemon.go). Nothing else closes the connection either, because the daemon dials under
+// (daemon.go and daemon_shutdown.go). Nothing else closes the connection either, because the daemon dials under
 // natsauth.ReconnectForever (internal/natsauth/natsauth.go), which never gives a connection up
 // by itself, so one run left open stays open for as long as the process does.
 //

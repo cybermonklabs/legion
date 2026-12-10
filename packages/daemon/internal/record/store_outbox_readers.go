@@ -17,6 +17,85 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
+// ControllerNoticePending reads the project's unpublished notices of this kind, narrowed to one
+// issue when the caller named one and to one claim of that issue when it named a role or a claim
+// as well: a claim token to the rows that name it (Notice.Claim), and a role with no token to that
+// role's rows that name no claim, which are its own claim's, a row the release before wrote among
+// them. It is the same read every way, with the issue, the role and the claim as more terms that
+// an empty string leaves out, so a project-wide wake's answer is what it always was.
+func (s *Postgres) ControllerNoticePending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind, issue string, role claim.Role, token claim.Token) (bool, error) {
+	var pending bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox
+		where kind = $1 and split_part(issue, '-', 1) = $2 and payload->>'kind' = $3
+		and ($4 = '' or issue = $4) and ($5 = '' or payload->>'role' = $5)
+		and (($5 = '' and $6 = '') or coalesce(payload->>'claim', '') = $6))`,
+		string(OutboxKindControllerNotice), project, string(kind), issue, string(role), string(token)).Scan(&pending); err != nil {
+		return false, fmt.Errorf("read whether %s has a %s controller notice pending: %w", project, kind, err)
+	}
+	return pending, nil
+}
+
+// ControllerNoticesPending reads that same row for many issues in one query: the statement above
+// with the issue term taken as a list rather than one key, and with the project and the role
+// terms exactly as they stand there, so each issue's answer is the answer the single read gives
+// it and a caller asking of a hundred roots makes one round trip instead of a hundred. It names
+// the issues a row was found for, which is the set a caller filtering its own roots asks for; an
+// issue with no unpublished notice is simply absent, and no issues at all reads nothing — the
+// query is not made.
+//
+// Distinct, because a kind that stands per claim can have a row per role of one issue
+// (NoticePerClaim) and the caller asks about issues; a project-wide ask names no issue and is
+// ControllerNoticePending's, which this does not serve.
+func (s *Postgres) ControllerNoticesPending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind, issues []string, role claim.Role) (map[string]struct{}, error) {
+	if len(issues) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, `select distinct issue from outbox
+		where kind = $1 and split_part(issue, '-', 1) = $2 and payload->>'kind' = $3
+		and issue = any($4) and ($5 = '' or payload->>'role' = $5)`,
+		string(OutboxKindControllerNotice), project, string(kind), issues, string(role))
+	if err != nil {
+		return nil, fmt.Errorf("read which of %v have a %s controller notice pending: %w", issues, kind, err)
+	}
+	defer rows.Close()
+	pending := make(map[string]struct{}, len(issues))
+	for rows.Next() {
+		var issue string
+		if err := rows.Scan(&issue); err != nil {
+			return nil, fmt.Errorf("read which of %v have a %s controller notice pending: %w", issues, kind, err)
+		}
+		pending[issue] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read which of %v have a %s controller notice pending: %w", issues, kind, err)
+	}
+	return pending, nil
+}
+
+// OwnerStepPending reads whether issue's outbox still holds an unpublished owner-step of the run
+// step names. A published row is finished and deleted, so any such row is one still to publish. An
+// owner-step of another run of the place, or of another place, is not that telling: the executor
+// finishes it undelivered when it runs (the daemon's ownerStepRuns).
+func (s *Postgres) OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (bool, error) {
+	var pending bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3
+		and payload->'ownerStep'->>'task' = $4 and payload->'ownerStep'->>'kind' = $5
+		and (payload->'ownerStep'->>'place')::int = $6 and (payload->'ownerStep'->>'starts')::bigint = $7)`,
+		string(OutboxKindNotice), issue, string(OwnerStepNotice), step.Task, step.Kind, step.Place, step.Starts).Scan(&pending); err != nil {
+		return false, fmt.Errorf("read whether %s has an owner-step of %s/%s/%d run %d pending: %w", issue, step.Task, step.Kind, step.Place, step.Starts, err)
+	}
+	return pending, nil
+}
+
+func (s *Postgres) PersonHandoverPending(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
+	var pending bool
+	if err := tx.QueryRow(ctx, "select exists (select 1 from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3)",
+		string(OutboxKindDispatchStatus), issue, string(PersonHandoverStatusRow)).Scan(&pending); err != nil {
+		return false, fmt.Errorf("read whether %s has a person's handover pending: %w", issue, err)
+	}
+	return pending, nil
+}
+
 // QueuedMergeForwardAsk is Store.QueuedMergeForwardAsk: a delivered or ended row has left the
 // outbox, so any merge-forward row of the ask's step, role and head still there is queued.
 func (s *Postgres) QueuedMergeForwardAsk(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, head string) (bool, error) {
@@ -524,6 +603,17 @@ func scanOutbox(row scanner, extra ...any) (OutboxRow, error) {
 	return out, nil
 }
 
+// StatePublication is a project's counter of its state events (state_publication, migration
+// 20261126163320_state_events): Seq, the sequence of the newest state row the project's daemon
+// committed, and StateID, the id of the store those events are counted in. The commit trigger
+// makes StateID once, at the project's first state row, and nothing changes it after; a reader
+// applies only the messages that carry its starting point's id (api.DaemonInfo.StateID). Seq is 0
+// and StateID empty while the project has no state row.
+type StatePublication struct {
+	Seq     int64
+	StateID string
+}
+
 // StatePublication reads project's counter row (state_publication), which the commit trigger of
 // migration 20261126163320_state_events makes at the project's first state row and steps once for
 // each state row the project's daemon commits: its last_seq and its store_id, which the state route
@@ -570,24 +660,4 @@ func (s *Postgres) StateRowsAfter(ctx context.Context, tx pgx.Tx, head OutboxRow
 		return nil, fmt.Errorf("read the state rows committed with row %d: %w", head.ID, err)
 	}
 	return after, nil
-}
-
-// FinishStateRows finishes head while its lease still holds it, and with it every row of head's
-// transaction whose sequence is above head's and at most through: the rows published beside head
-// in one message (StateRowsAfter). A lease no longer head's is ErrOutboxLeaseLost, as
-// FinishLeasedOutbox answers, and the caller's transaction then finishes none of them, so only the
-// runner that holds head finishes the rows of its message. Those rows hold no lease of their own
-// to fence on: while head is unfinished no lane can claim them (outboxInOrder).
-func (s *Postgres) FinishStateRows(ctx context.Context, tx pgx.Tx, head OutboxRow, through int64) error {
-	if err := s.FinishLeasedOutbox(ctx, tx, head.ID, head.LeaseToken); err != nil {
-		return err
-	}
-	if through <= head.StateSeq {
-		return nil
-	}
-	if _, err := tx.Exec(ctx, `delete from outbox where issue = $1 and state_tx = $2 and state_seq > $3 and state_seq <= $4`,
-		head.Issue, head.StateTx, head.StateSeq, through); err != nil {
-		return fmt.Errorf("finish the state rows of row %d through sequence %d: %w", head.ID, through, err)
-	}
-	return nil
 }

@@ -531,23 +531,23 @@ Moved to [`docs/kubernetes/network-shares.md`](kubernetes/network-shares.md#netw
 
 ### Cutting over an instance from tmux to pods
 
-Moved to [`docs/kubernetes/cutting-over-an-instance-from-tmux-to-pods.md`](kubernetes/cutting-over-an-instance-from-tmux-to-pods.md#cutting-over-an-instance-from-tmux-to-pods).
+Moved to [`docs/kubernetes/kubernetes-runtime-typescript-daemon.md`](kubernetes/kubernetes-runtime-typescript-daemon.md#cutting-over-an-instance-from-tmux-to-pods).
 
 ### Anatomy of a pod
 
-Moved to [`docs/kubernetes/anatomy-of-a-pod.md`](kubernetes/anatomy-of-a-pod.md#anatomy-of-a-pod).
+Moved to [`docs/kubernetes/kubernetes-runtime-typescript-daemon.md`](kubernetes/kubernetes-runtime-typescript-daemon.md#anatomy-of-a-pod).
 
 ### The providers Secret
 
-Moved to [`docs/kubernetes/the-providers-secret.md`](kubernetes/the-providers-secret.md#the-providers-secret).
+Moved to [`docs/kubernetes/kubernetes-runtime-typescript-daemon.md`](kubernetes/kubernetes-runtime-typescript-daemon.md#the-providers-secret).
 
 ### Contract discipline
 
-Moved to [`docs/kubernetes/contract-discipline-1.md`](kubernetes/contract-discipline-1.md#contract-discipline).
+Moved to [`docs/kubernetes/kubernetes-runtime-typescript-daemon.md`](kubernetes/kubernetes-runtime-typescript-daemon.md#contract-discipline).
 
 ### RBAC the daemon needs
 
-Moved to [`docs/kubernetes/rbac-the-daemon-needs.md`](kubernetes/rbac-the-daemon-needs.md#rbac-the-daemon-needs).
+Moved to [`docs/kubernetes/kubernetes-runtime-typescript-daemon.md`](kubernetes/kubernetes-runtime-typescript-daemon.md#rbac-the-daemon-needs).
 
 ## The controller
 

@@ -409,7 +409,7 @@ function handoffBody(issue: string, version: number, citesPlanVersion: number): 
 }
 
 /** The daemon's copy of the sentence its task names a predecessor's handoff record in (task,
- *  packages/daemon/internal/workflow/effects.go), with `{word}`, `{version}` and `{issue}` for the
+ *  packages/daemon/internal/workflow/effects_tasks.go), with `{word}`, `{version}` and `{issue}` for the
  *  three values it is written from. A workflow test holds that copy to the task the daemon writes
  *  (TestTheHandoffLineExtractIsTheSentenceTheTaskWrites), so this file keeps no copy of its own
  *  that could drift from the daemon's. */

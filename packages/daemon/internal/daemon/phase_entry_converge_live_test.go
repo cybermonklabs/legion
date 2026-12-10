@@ -173,7 +173,7 @@ func newPhaseEntryConvergeLive(t *testing.T) *phaseEntryConvergeLive {
 	r.seed()
 	r.cfg.WorkerWakesPerMinute, r.cfg.WorkerWakeBurst = convergeWakeRate, convergeWakeBurst
 	r.boot(func(o *overrides) {
-		// The wall clock, in place of this package's still one (daemon.go's RealClock for a nil
+		// The wall clock, in place of this package's still one (daemon_configuration.go's RealClock for a nil
 		// override): the launch the pacing holds runs when its timer fires, and a wake held on a
 		// clock whose timers never fire would never take its turn.
 		o.clock = nil
