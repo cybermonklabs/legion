@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -312,4 +313,112 @@ func (r *tasksRig) rerunsStale(task string) bool {
 		r.t.Fatalf("read the stale rerun mark of task %s of %s: %v", task, r.key, err)
 	}
 	return marked
+}
+
+// A deployment's attesters can precede its implementer, unlike builtin tester
+// and reviewer steps. This walk registers checker prober implementer, using the
+// deployment-role fixture without renaming any agent. The first failure returns
+// nothing; the existing rerun walk reads it again after implementation passes.
+// Every state change uses the real routes; SQL here only observes their result.
+//
+// Controls: disable transition's unreturned exception (no prober starts), remove
+// staleStepPass's fail branch (the next step after implementation is not checker),
+// or remove the unreturned rerun's Pass increment (the second failure counts 0).
+func TestAnOwnAttesterBeforeImplementationContinuesAndRunsAgainThroughTheDaemon(t *testing.T) {
+	t.Parallel()
+	proof := newLiveProofOn(t, workflowNATS(t))
+	proof.cfg.Roles = deploymentRoles(t)
+	r := newTasksPodRig(t, &proof, false)
+	oldHead := r.repo.Head(t, "main")
+	prepared := r.repo.Commit(t, "main", map[string]string{"prepared.txt": "the prepared branch\n"}, "prepare the branch")
+	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{}, nil)
+	r.boot()
+	r.registerArchitects()
+	architect := r.worker(claim.RoleArchitect)
+	architect.walksSteps.Store(true)
+	architect.turnsAtArrival.Store(true)
+	r.keepSessionFile(r.key, architect.session)
+	r.giveTasksPlan(tasksPlan{order: []string{"a"}, steps: map[string]string{"a": "checker prober implementer"}})
+	r.openGate(phase.Step)
+	checker, first := r.nextStep("a's initial checker")
+	if checker.role != deploymentChecker || first.place != 1 || first.phase != string(phase.Step) {
+		t.Fatalf("the first step = %s %+v: want checker's step 1", checker.role, first)
+	}
+	var joined, passed string
+	if err := r.st.Pool().QueryRow(context.Background(), `select joined_head, passed_head from plan_tasks where issue = $1 and task = 'a'
+		and generation = (select max(generation) from plan_tasks where issue = $1)`, r.key).Scan(&joined, &passed); err != nil {
+		t.Fatalf("read the branch preparation's head: %v", err)
+	}
+	if joined != prepared || passed != "" {
+		t.Fatalf("before any implementation, a reads joined %q, passed %q: want GitHub's prepared head %s and no implementation pass", joined, passed, prepared)
+	}
+	wrong := api.HandoffCompleteRequest{Summary: "a read of the head before branch preparation", Verdict: "fail", Commit: oldHead}
+	if status, body := r.complete(checker, wrong); status != http.StatusConflict || !strings.Contains(body, "ATTESTATION_OLD_HEAD") {
+		t.Fatalf("the initial checker at an old head = %d %s: want 409 ATTESTATION_OLD_HEAD", status, body)
+	}
+	const firstReport = "the initial checker finds that a has no implementation yet"
+	if status, body := r.complete(checker, api.HandoffCompleteRequest{Summary: firstReport, Verdict: "fail", Commit: prepared}); status != http.StatusOK {
+		t.Fatalf("the initial checker's failure = %d %s: want 200", status, body)
+	}
+	checker.endTurn()
+	prober, second := r.nextStep("a's prober with the checker's failed report")
+	if prober.role != deploymentProber || second.place != 2 || !strings.Contains(second.text, firstReport) {
+		t.Fatalf("after the initial own failure, the daemon gave %s %+v: want prober's step 2 with %q", prober.role, second, firstReport)
+	}
+	if count, place := r.returnsOf("a"); count != 0 || place != 2 || r.passRead("a", 1) != "" {
+		t.Fatalf("after the initial own failure, a stands at %d with %d returns and pass %q: want step 2, no return and no pass", place, count, r.passRead("a", 1))
+	}
+	if status, body := r.complete(prober, api.HandoffCompleteRequest{Summary: "the prober also finds missing work", Verdict: "fail", Commit: prepared}); status != http.StatusOK {
+		t.Fatalf("the initial prober's failure = %d %s: want 200", status, body)
+	}
+	prober.endTurn()
+	implementer, implementation := r.nextStep("a's implementer after its attesters")
+	if implementation.place != 3 || implementation.phase != string(phase.Implementing) {
+		t.Fatalf("after the attesters failed, next step = %+v: want implementation step 3", implementation)
+	}
+	r.workStep(implementer, implementation)
+	h1 := r.lasts["a"]
+	again, reread := r.nextStep("a's first failed attester again")
+	if again.token != checker.token || again.session != checker.session || reread.place != 1 ||
+		!strings.Contains(reread.text, "earlier failure returned nothing") || !strings.Contains(reread.text, h1) {
+		t.Fatalf("after implementation passed, next step = %s/%s %+v: want checker again in %s/%s at %s", again.token, again.session, reread, checker.token, checker.session, h1)
+	}
+	const secondReport = "the checker still finds work missing on its run again"
+	if status, body := r.complete(again, api.HandoffCompleteRequest{Summary: secondReport, Verdict: "fail", Commit: h1}); status != http.StatusOK {
+		t.Fatalf("the checker's failure in its run again = %d %s: want 200", status, body)
+	}
+	again.endTurn()
+	proberAgain, retry := r.nextStep("the prober after the failed run again")
+	if proberAgain.token != prober.token || proberAgain.session != prober.session || retry.place != 2 || !strings.Contains(retry.text, secondReport) {
+		t.Fatalf("after the rerun failed, next step = %s/%s %+v: want prober again with %q", proberAgain.token, proberAgain.session, retry, secondReport)
+	}
+	if count, place := r.returnsOf("a"); count != 1 || place != 2 || r.rerunsStale("a") || r.passRead("a", 1) != "" {
+		t.Fatalf("the failed run again left a at %d with %d returns, marked %t, pass %q: want step 2, one return, unmarked and no pass", place, count, r.rerunsStale("a"), r.passRead("a", 1))
+	}
+	if status, body := r.complete(proberAgain, api.HandoffCompleteRequest{Summary: "the prober passes the work", Verdict: "pass", Commit: h1}); status != http.StatusOK {
+		t.Fatalf("the prober's pass = %d %s: want 200", status, body)
+	}
+	proberAgain.endTurn()
+	implementer, implementation = r.nextStep("a's implementer for rework")
+	r.workStep(implementer, implementation)
+	h2 := r.lasts["a"]
+	for _, want := range []struct {
+		agent *stepClaimant
+		place int
+	}{{checker, 1}, {prober, 2}} {
+		agent, step := r.nextStep(fmt.Sprintf("a's step %d again at its reworked head", want.place))
+		if agent.token != want.agent.token || agent.session != want.agent.session || step.place != want.place {
+			t.Fatalf("the ordered rerun at %s gave %s/%s %+v: want step %d in %s/%s", h2, agent.token, agent.session, step, want.place, want.agent.token, want.agent.session)
+		}
+		if status, body := r.complete(agent, api.HandoffCompleteRequest{Summary: "the attester passes the reworked head", Verdict: "pass", Commit: h2}); status != http.StatusOK {
+			t.Fatalf("step %d's pass of the reworked head = %d %s: want 200", want.place, status, body)
+		}
+		agent.endTurn()
+	}
+	r.walkOn(nil)
+	if count, _ := r.returnsOf("a"); count != 1 || r.took("a", phase.Step) != 6 || r.took("a", phase.Implementing) != 2 ||
+		r.passRead("a", 1) != h2 || r.passRead("a", 2) != h2 {
+		t.Fatalf("the finished walk counts %d returns, %d deployment steps, %d implementations, passes %q/%q: want 1, 6, 2 and %s", count,
+			r.took("a", phase.Step), r.took("a", phase.Implementing), r.passRead("a", 1), r.passRead("a", 2), h2)
+	}
 }
