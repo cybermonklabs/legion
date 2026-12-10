@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -80,7 +81,7 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 // through (through_token, myAnswerTokens). Every row carries the person its ask waits on now
 // (waiting_on_person), by the rule every read of that person shares (askedOfPersonExpression).
 // History filters apply before the total and page are computed.
-func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offset int, filters historyFilters) (model.MyAnswersResponse, error) {
+func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offset int, filters historyFilters) (displaymodel.MyAnswersResponse, error) {
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset}
 	where := filters.where(&args, "coalesce(i.project_key, ar.project_key)", "coalesce(a.issue_key, ar.issue_key)", "m.act", "m.at")
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `
@@ -111,17 +112,17 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 		limit $2 offset $3
 	`, args...)
 	if err != nil {
-		return model.MyAnswersResponse{}, err
+		return displaymodel.MyAnswersResponse{}, err
 	}
 	defer rows.Close()
 
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	response := model.MyAnswersResponse{Rows: []model.MyAnswerRow{}, Limit: limit, Offset: offset}
+	response := displaymodel.MyAnswersResponse{Rows: []displaymodel.MyAnswerRow{}, Limit: limit, Offset: offset}
 	// unscoped is, by row, the personal token of each answer whose act recorded no scopes, whose
 	// scopes are then the token's own (myAnswerTokens).
 	unscoped := map[int]string{}
 	for rows.Next() {
-		var row model.MyAnswerRow
+		var row displaymodel.MyAnswerRow
 		var answer, askAnswer, nodeAnswer, act []byte
 		var askState string
 		var replyID *string
@@ -162,7 +163,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 			&issueProject,
 			&root,
 		); err != nil {
-			return model.MyAnswersResponse{}, fmt.Errorf("scan my answer: %w", err)
+			return displaymodel.MyAnswersResponse{}, fmt.Errorf("scan my answer: %w", err)
 		}
 		row.EditedAt = timestampPtr(editedAt)
 		if waitingOnPerson != nil {
@@ -181,12 +182,12 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 		}
 		if row.Kind == "answer" {
 			if err := json.Unmarshal(answer, &row.Answer); err != nil {
-				return model.MyAnswersResponse{}, fmt.Errorf("decode my answer: %w", err)
+				return displaymodel.MyAnswersResponse{}, fmt.Errorf("decode my answer: %w", err)
 			}
 			row.EventID = eventID
 			token, err := answerToken(act)
 			if err != nil {
-				return model.MyAnswersResponse{}, fmt.Errorf("decode the act of answer event %d: %w", *eventID, err)
+				return displaymodel.MyAnswersResponse{}, fmt.Errorf("decode the act of answer event %d: %w", *eventID, err)
 			}
 			row.ThroughToken = token.answer
 			if token.answer != nil && len(token.answer.Scopes) == 0 {
@@ -197,15 +198,15 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 			// caller deleted reads as deleted and not as an empty line.
 			deletedAt, deletedBy, err := model.DeletedPostMark(replyDeletedAt, replyDeletedBy)
 			if err != nil {
-				return model.MyAnswersResponse{}, err
+				return displaymodel.MyAnswersResponse{}, err
 			}
-			row.Reply = &model.MyAnswerReply{
+			row.Reply = &displaymodel.MyAnswerReply{
 				ID: *replyID, Body: *body, EditedAt: replyEditedAt, DeletedAt: deletedAt, DeletedBy: deletedBy,
 			}
 		}
 		ask, err := asks.ReadAnswer(row.AskID, askState, askAnswer, nodeAnswer)
 		if err != nil {
-			return model.MyAnswersResponse{}, err
+			return displaymodel.MyAnswersResponse{}, err
 		}
 		row.AskState = ask.State
 		row.Current = row.Answer != nil && answerIsCurrent(row.Answer.At, ask)
@@ -213,10 +214,10 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 		response.Rows = append(response.Rows, row)
 	}
 	if err := rows.Err(); err != nil {
-		return model.MyAnswersResponse{}, fmt.Errorf("list my answers: %w", err)
+		return displaymodel.MyAnswersResponse{}, fmt.Errorf("list my answers: %w", err)
 	}
 	if err := s.myAnswerTokens(r.Context(), response.Rows, unscoped); err != nil {
-		return model.MyAnswersResponse{}, err
+		return displaymodel.MyAnswersResponse{}, err
 	}
 	// Each row's texts are registered once the page is whole: the question the answer was given
 	// to, the text written with it and each label it chose, and the body of a reply, all of them
@@ -280,7 +281,7 @@ func answerToken(act []byte) (recordedToken, error) {
 // holds that token: the scopes an act records are a snapshot taken at the act (model.ActorAct),
 // and an act recorded before acts carried them has nothing else to read. A token id that is no
 // uuid names no token.
-func (s *server) myAnswerTokens(ctx context.Context, rows []model.MyAnswerRow, unscoped map[int]string) error {
+func (s *server) myAnswerTokens(ctx context.Context, rows []displaymodel.MyAnswerRow, unscoped map[int]string) error {
 	if len(unscoped) == 0 {
 		return nil
 	}
