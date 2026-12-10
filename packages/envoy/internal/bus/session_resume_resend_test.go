@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"sync/atomic"
 	"testing"
@@ -9,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // withBeforeStoredSend has the client run before in sendStored (beforeStoredSend): between its
@@ -20,19 +20,16 @@ func withBeforeStoredSend(before func(resend bool)) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.beforeStoredSend = before })
 }
 
-// storedOn is how many messages the stream holds on subject, read through js.
-func storedOn(t *testing.T, js nats.JetStreamContext, subject string) uint64 {
+// newestMsgID is the Nats-Msg-Id of the newest message the stream holds on subject, read on a
+// connection of its own.
+func newestMsgID(t *testing.T, subject string) string {
 	t.Helper()
-	info, err := js.StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: subject})
+	conn := testnats.Connect(t, testnats.URL(t))
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream()
 	if err != nil {
-		t.Fatalf("read the stream's messages on %s: %v", subject, err)
+		t.Fatalf("open JetStream on the server: %v", err)
 	}
-	return info.State.Subjects[subject]
-}
-
-// newestMsgID is the Nats-Msg-Id of the newest message the stream holds on subject, read through js.
-func newestMsgID(t *testing.T, js nats.JetStreamContext, subject string) string {
-	t.Helper()
 	msg, err := js.GetLastMsg(Stream, subject)
 	if err != nil {
 		t.Fatalf("read the newest message on %s: %v", subject, err)
@@ -40,19 +37,19 @@ func newestMsgID(t *testing.T, js nats.JetStreamContext, subject string) string 
 	return msg.Header.Get(nats.MsgIdHdr)
 }
 
-// A delete whose resume record's send goes out on the JetStream context of a connection the
-// session consumers' client has just replaced, which nats.go refuses with its close
-// (nats.ErrConnectionClosed), sends the record again on the replacement, and the stream stores it
-// once: the write carries a Nats-Msg-Id it drew once for its own sends (recordResumeFloorAt), and
-// its second send carries the same one. The delete then answers the floor it recorded and deletes
-// the consumer. The row makes that order certain rather than likely: the seam runs after the
-// client has read its JetStream context and before the first send (withBeforeStoredSend), closes
-// the connection and waits there for the client to replace it, so the first send is made on the
-// closed connection's context however loaded the box. The replacement is still up when the seam
-// runs again, before sendStored's closed-connection wait for the second send's connection
-// (ensureConnWithContext), so that wait serves it at once. A later record of the session is a
-// message of its own under a fresh id of its own, so the stream holds both and the reader takes
-// the newest (resumeFloor), each record carrying its id.
+// A delete whose resume record's first send goes out on the JetStream context of a connection the
+// session consumers' client has just replaced has that send turned down unsent, with the closed
+// connection's error (nats.ErrConnectionClosed). The delete sends the record again on the
+// replacement connection, where the stream stores it once, and the stored record carries a
+// Nats-Msg-Id. It then answers the floor it recorded and deletes the consumer. The row makes that
+// order certain rather than likely: the seam runs after the client has read its JetStream context
+// and before the first send (withBeforeStoredSend), closes the connection and waits there for the
+// client to replace it, so the first send is made on the closed connection's context however
+// loaded the box. The replacement is still up when the seam runs again, before sendStored's
+// closed-connection wait for the second send's connection (ensureConnWithContext), so that wait
+// serves it at once. A later record of the session is a message of its own under a fresh id of its
+// own, so the stream holds both and the reader takes the newest (resumeFloor), each record
+// carrying its id.
 func TestAResumeRecordWhoseConnectionClosedUnderItIsSentAgainAndStoredOnce(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -71,7 +68,8 @@ func TestAResumeRecordWhoseConnectionClosedUnderItIsSentAgainAndStoredOnce(t *te
 		t.Fatalf("connect session consumers: %v", err)
 	}
 	t.Cleanup(consumers.Close)
-	ctx := testwait.Context(t)
+	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
+	defer cancel()
 	const session = "ses_resume_closed"
 	agent := contracts.LegacyAgentSubject(session)
 	subject := SessionResumeSubject(session)
@@ -113,10 +111,10 @@ func TestAResumeRecordWhoseConnectionClosedUnderItIsSentAgainAndStoredOnce(t *te
 	if _, err := consumers.Info(ctx, session); !errors.Is(err, ErrSessionConsumerNotFound) {
 		t.Fatalf("the consumer's info after the delete = %v, want ErrSessionConsumerNotFound", err)
 	}
-	if stored := storedOn(t, owner.JS(), subject); stored != 1 {
+	if stored := storedOn(t, subject); stored != 1 {
 		t.Fatalf("the stream holds %d resume records of %s, want the one its second send stored", stored, session)
 	}
-	first := newestMsgID(t, owner.JS(), subject)
+	first := newestMsgID(t, subject)
 	if first == "" {
 		t.Fatalf("the resume record of %s carries no Nats-Msg-Id", session)
 	}
@@ -129,10 +127,10 @@ func TestAResumeRecordWhoseConnectionClosedUnderItIsSentAgainAndStoredOnce(t *te
 	if recorded, err := consumers.recordResumeFloorAt(ctx, session, later); err != nil || recorded != later {
 		t.Fatalf("a later resume record of %s = %d, %v; want the floor %d", session, recorded, err, later)
 	}
-	if stored := storedOn(t, owner.JS(), subject); stored != 2 {
+	if stored := storedOn(t, subject); stored != 2 {
 		t.Fatalf("the stream holds %d resume records of %s, want 2: the later write is a message of its own", stored, session)
 	}
-	if second := newestMsgID(t, owner.JS(), subject); second == "" || second == first {
+	if second := newestMsgID(t, subject); second == "" || second == first {
 		t.Fatalf("the later resume record carries Nats-Msg-Id %q beside the first's %q, want an id of its own", second, first)
 	}
 	if got, recorded, err := consumers.resumeFloor(ctx, session, streamID); err != nil || !recorded || got != later {
