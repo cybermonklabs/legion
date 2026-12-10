@@ -7,8 +7,8 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { runBounded as runBoundedFor } from "@legion/test-fixtures/bounded-run";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
 import { memoryRoot, temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 
@@ -43,6 +43,16 @@ import {
 // The 32 MiB need is a free-space threshold for selecting tmpfs, not a reservation.
 const scratch = temporaryDirectories("outside-agent-acceptance", {
   root: memoryRoot({ need: 32 * 2 ** 20 }),
+});
+
+// The bound's-stop row hands tmux a socket to bind, `peer-tmux.sock` in a directory of its own.
+// That directory goes under TMPDIR where the socket's path fits there and under /tmp otherwise
+// (`socketRoot`): a long TMPDIR passes the bytes a socket path holds, and tmux refuses the path.
+const peerBoundPrefix = "outside-agent-acceptance-peer-bound";
+const peerBoundDirectory = temporaryDirectories(peerBoundPrefix, {
+  root: socketRoot("outside-agent-acceptance.test.ts's peer tmux server", (root) =>
+    socketPathRefusal(join(root, `${peerBoundPrefix}-XXXXXX`, "peer-tmux.sock"))
+  ),
 });
 
 async function runLeg(
@@ -327,13 +337,13 @@ printf '%s\\n' "$peer_problem"
   }
 });
 
-/* `whole_seconds VALUE DEFAULT` of outside-agent-lib.sh reads the legs' four seconds inputs
- * (peer_prompt_draw_s, OUTSIDE_CODEX_LIST_SECONDS, OUTSIDE_CODEX_START_SECONDS and
- * OUTSIDE_GITHUB_EVENT_SECONDS): a value of digits from 1 to 999999 is whole seconds in base 10,
- * whatever leading zeros it has, and any other value is DEFAULT. The public leg has no stand-in
- * of its own, so this row is the test of OUTSIDE_GITHUB_EVENT_SECONDS's reading, with that
- * input's default of 900. A value is printed, never evaluated, so one that holds a command runs
- * nothing. */
+/* `whole_seconds VALUE DEFAULT` of outside-agent-lib.sh reads the legs' five seconds inputs
+ * (peer_prompt_draw_s, OUTSIDE_CODEX_LIST_SECONDS, OUTSIDE_CODEX_START_SECONDS,
+ * OUTSIDE_GITHUB_EVENT_SECONDS and OUTSIDE_T5_SECONDS): a value of digits from 1 to 999999 is
+ * whole seconds in base 10, whatever leading zeros it has, and any other value is DEFAULT. The
+ * public leg has no stand-in of its own, so this row is the test of the reading of its two,
+ * OUTSIDE_GITHUB_EVENT_SECONDS and OUTSIDE_T5_SECONDS, with the first one's default of 900. A
+ * value is printed, never evaluated, so one that holds a command runs nothing. */
 describe.skipIf(skipWithout("bash", "tr"))("the legs' whole-seconds reader", () => {
   test(
     "whole_seconds reads 1 to 999999 in base 10 and any other value as the default, running nothing",
@@ -397,12 +407,16 @@ while IFS= read -r value; do whole_seconds "$value" 900; done <"$values"
 /* Each `env -i` start of a kept driver passes on DISPATCH_E2E_BOUNDED_TOKENS, the token a bounded
  * run marks its children with, so a run that its bound stops leaves nothing running. peer_start
  * starts the Oh My Pi peer with `env -i` in a detached tmux session, which leaves the process tree,
- * so only that token leads the stop to the tmux server and the peer. The row stops peer_start at a
- * 5 s bound while it waits for the pane, with the host's tmux and a stand-in omp whose leaf is a
- * `sleep` of a number no other process runs. The stop does not wait for the processes it kills
- * to end, so the row then waits until neither that sleep nor a tmux server on the row's socket is
- * left: a process the stop missed keeps that wait going to its deadline, which ends before the
- * row's guard. Whatever the last look found, the row stops by its pid and by that socket. */
+ * so only that token leads the stop to the tmux server and the peer. The row stops peer_start at
+ * the `peerStartOnPurpose` bound while it waits for the pane, with the host's tmux on a socket in
+ * a directory made where its path fits (`peerBoundDirectory`), and a stand-in omp whose leaf is a
+ * `sleep` of a number no other process runs. The stop's failure names each process it found, so
+ * the row holds that it found the session: the tmux server and, below it, that leaf. A start that
+ * never ran a session, as one on a socket path tmux refuses, lists neither, and fails the row.
+ * The stop does not wait for the processes it kills to end, so the row then waits until neither
+ * that sleep nor a tmux server on the row's socket is left: a process the stop missed keeps that
+ * wait going to its deadline, which ends before the row's guard. Whatever the last look found,
+ * the row stops by its pid and by that socket. */
 describe.skipIf(skipWithout("bash", "tmux", "sleep", "pgrep"))("a leg that its bound stops", () => {
   test(
     "the stop at the bound reaches the detached tmux session that peer_start started with env -i",
@@ -414,11 +428,11 @@ describe.skipIf(skipWithout("bash", "tmux", "sleep", "pgrep"))("a leg that its b
       const tmux = hostTool("tmux") as string;
       const pgrep = hostTool("pgrep") as string;
       const bin = textToolPath(scratch);
-      const work = scratch("peer-bound");
+      const work = peerBoundDirectory();
       const socket = join(work, "peer-tmux.sock");
       script(join(bin, "tmux"), `#!/bin/sh\nexec '${tmux}' "$@"\n`);
       script(join(bin, "omp"), `#!/bin/sh\nexec '${sleep}' ${leaf}\n`);
-      const failure = await runBoundedFor({
+      const failure = await runBounded({
         argv: [
           "bash",
           "-c",
@@ -433,7 +447,7 @@ peer_watch() { :; }
 peer_start
 `,
         ],
-        bound: { name: "peerStartOnPurpose", ms: 5_000 },
+        bound: "peerStartOnPurpose",
         cwd: work,
         env: {
           ...noInput(),
@@ -476,7 +490,19 @@ peer_start
         }
       }
       if (left.server) Bun.spawnSync([tmux, "-S", socket, "kill-server"]);
+      // The positive control. The stop's failure lists each process it found as
+      // `  pid=<pid> ppid=<ppid> name="<comm>"`: the session's tmux server, `tmux: server`, and
+      // below it the stand-in omp's leaf, a `sleep`. The row's own bash pauses with `sleep` as
+      // well, so only a `sleep` whose parent is that server is the leaf.
+      const found = [...failure.matchAll(/^ {2}pid=(\d+) ppid=(\d+) name="([^"]*)"$/gm)].map(
+        (match) => ({ pid: match[1], ppid: match[2], name: match[3] })
+      );
+      const servers = found.filter(({ name }) => name === "tmux: server").map(({ pid }) => pid);
+      const leafUnderServer = found.some(
+        ({ ppid, name }) => name === "sleep" && servers.includes(ppid)
+      );
       expect(failure).toStartWith("the bounded child ");
+      expect({ leafUnderServer, failure }).toMatchObject({ leafUnderServer: true });
       expect({ ...left, waited }).toEqual({ peer: [], server: false, waited: "" });
     },
     // The row's bash child, a bounded child under its own 5 s bound, and the wait after it, which

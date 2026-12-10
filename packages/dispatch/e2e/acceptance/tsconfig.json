@@ -10,9 +10,11 @@
       "@legion/test-fixtures/bounded-run": ["../../../test-fixtures/src/bounded-run.ts"],
       "@legion/test-fixtures/host-tools": ["../../../test-fixtures/src/host-tools.ts"],
       "@legion/test-fixtures/refused-port": ["../../../test-fixtures/src/refused-port.ts"],
+      "@legion/test-fixtures/socket-root": ["../../../test-fixtures/src/socket-root.ts"],
       "@legion/test-fixtures/temporary-directories": [
         "../../../test-fixtures/src/temporary-directories.ts"
-      ]
+      ],
+      "@legion/test-fixtures/wait": ["../../../test-fixtures/src/wait.ts"]
     },
     "strict": true,
     "noEmit": true,

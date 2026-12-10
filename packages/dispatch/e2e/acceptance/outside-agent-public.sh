@@ -61,8 +61,8 @@
 # example-owner/example-repo), the project and repository P5 must be refused;
 # OUTSIDE_AGENT_PUBLIC_TSV, a file that gets a copy of the TSV; OUTSIDE_GITHUB_EVENT_SECONDS
 # (default 900; whole seconds from 1 to 999999, read in base 10, and any other value reads as 900),
-# how long P5 waits for an event; OUTSIDE_T5_SECONDS (default 1200), the longest
-# the T5 window stays open.
+# how long P5 waits for an event; OUTSIDE_T5_SECONDS (default 1200; whole seconds from 1 to 999999,
+# read in base 10, and any other value reads as 1200), the longest the T5 window stays open.
 #
 # Output: on stdout a TSV, the header `row want got verdict`, one line per row P1 to P10, the
 # Codex leg's C0 to C7, the rows revocations, T5-agent, T5-cookie and T5-passkey, and a last
@@ -949,9 +949,9 @@ fi
 # it with OUTSIDE_T5_DEADLINE (Unix s) and OUTSIDE_T5_TSV: it polls the person's cookie until it
 # gets 401 and then tries the passkey sign-in, writing rows T5-cookie and T5-passkey there, which
 # are copied into this leg's TSV. ---
-# The longest the T5 window stays open, 20 minutes when unset: a bound on an owner who never makes
-# the removal, not a measurement.
-t5_seconds=${OUTSIDE_T5_SECONDS:-1200}
+# The longest the T5 window stays open, 20 minutes unless OUTSIDE_T5_SECONDS gives other whole
+# seconds (`whole_seconds`): a bound on an owner who never makes the removal, not a measurement.
+t5_seconds=$(whole_seconds "${OUTSIDE_T5_SECONDS-}" 1200)
 # T5's pace: one trade every 10 s, before the refusal and after it, a deliberate sample of whether
 # trades are still answered, not a retry.
 readonly trade_every_s=10

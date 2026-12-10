@@ -1,8 +1,9 @@
 /** A bound stops a stuck child, measured from its start, so the runner can report which child
- *  failed before the test or job ends. Each bound is at least three times the largest reading of
- *  its kind. A run that stops at an input it refuses, before any edge probe, stays under
- *  `short`. A hung child fails at its own bound; the row's guard only fires if the
- *  row itself stalls outside its children.
+ *  failed before the test or job ends. Each bound of a stuck child is at least three times the
+ *  largest reading of its kind; `peerStartOnPurpose` is a stop on purpose, with no reading behind
+ *  it. A run that stops at an input it refuses, before any edge probe, stays under `short`. A hung
+ *  child fails at its own bound; the row's guard only fires if the row itself stalls outside its
+ *  children.
  */
 import {
   type AtOnce,
@@ -25,6 +26,10 @@ const bounds = Object.freeze({
    *  most 86.3 s; under `short`, rows of these runs were killed at 60 s in four whole-file runs.
    *  Three times 175.0 s, rounded up to the minute, is 540 s. */
   edgeRun: 540_000,
+  /** No stuck child's bound: the row "a leg that its bound stops" of
+   *  `outside-agent-acceptance.test.ts` stops `peer_start` on purpose, 5 s into its wait for the
+   *  pane, to hold that the stop reaches the detached tmux session. No reading stands behind it. */
+  peerStartOnPurpose: 5_000,
 });
 
 export type BoundName = keyof typeof bounds;
