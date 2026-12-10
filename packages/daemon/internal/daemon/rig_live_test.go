@@ -51,6 +51,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -116,6 +117,11 @@ type rigOptions struct {
 	// stand-in unless the proof points it there before it boots (cfg.DispatchURL,
 	// cfg.DispatchTokenFile).
 	dispatch bool
+	// supervising, where set, is handed the supervisor each boot builds, once that boot has built it
+	// and before it restores any claim (overrides.supervising): a proof posts an event to a claim's
+	// machine through it, as the daemon's own passes post one (supervisor.post). Unset, the boot
+	// hands its supervisor to nobody, as it does for every other proof.
+	supervising func(sup *supervisor)
 }
 
 // rig is one run of the rig.
@@ -504,8 +510,9 @@ func (r *rig) restartDaemon() (stopped, serving time.Time) {
 // overrides is the daemon the rig boots: the local runtime's own wiring (daemonOverrides) over the
 // rig's runtime, whose factory also records what the daemon handed it (built), points every shim's
 // worker-shim command at the relay (localRuntime.stream, which agentCommand reads) and hands the
-// daemon's own stream address to the relay; the API listener on the socket the rig holds; and the
-// workflow's App tokens stood in for.
+// daemon's own stream address to the relay; the API listener on the socket the rig holds; the
+// workflow's App tokens stood in for; and, where the proof asks for it (rigOptions.supervising),
+// the supervisor the boot builds handed to the proof.
 func (r *rig) overrides() overrides {
 	o := r.rt.daemonOverrides(r.rt)
 	build := o.runtime
@@ -524,6 +531,11 @@ func (r *rig) overrides() overrides {
 	}
 	o.listen = heldSocketListen(r.apiSocket, r.cfg.Port)
 	o.workflowTokens = &workflowTokenRecorder{}
+	if handTo := r.opts.supervising; handTo != nil {
+		o.supervising = func(sup *supervisor, _ func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+			handTo(sup)
+		}
+	}
 	return o
 }
 

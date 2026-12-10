@@ -522,6 +522,7 @@ go_test(
         "merger_queued_conflict_github_live_test.go",
         "merger_queued_conflict_live_test.go",
         "merger_queued_conflict_verdicts_live_test.go",
+        "message_refused_live_test.go",
         "message_wake_test.go",
         "migration_awaiting_gate_test.go",
         "migration_gate_test.go",

@@ -105,6 +105,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [live-rig-smoke.sh](docs/live-rig-smoke.md)
 
+## [message-refused-rig.sh](docs/message-refused-rig.md)
+
 ## [handoff-records.sh](docs/handoff-records.md)
 
 ## [left-session-claims.sh](docs/left-session-claims.md)
