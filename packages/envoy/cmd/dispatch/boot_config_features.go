@@ -182,7 +182,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		return boot
 	}
 	boot.Embedder = resolveEmbedder(env, problems)
-	boot.Answerer = resolveAnswerer(env, boot.Embedder.Place, problems)
+	boot.Answerer = resolveAnswerer(env, boot.Embedder.Place, boot.TestHooksEnabled, problems)
 	if problems.stop() {
 		return boot
 	}

@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -365,9 +366,10 @@ func requireReleaseCommandRefusal(t *testing.T, env map[string]string, want stri
 	}
 }
 
-// Beside refused reviewer rules a group's least charge is unknown, so its ceiling is weighed
-// only beside a refused quota list.
-func TestConfigCheckWeighsGroupCeilingsOnlyWithKnownRules(t *testing.T) {
+// A group's own ceiling is weighed beside a refused quota list, which names no quota for it, and
+// beside refused reviewer rules, against the least its calls are charged under any rule sets: a
+// ceiling of 100 is not more than that whatever either list is fixed to.
+func TestConfigCheckWeighsAGroupsCeilingBesideRefusedQuotasOrRules(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
 	peer := releaseNetworkRecorder(t, &calls, true)
@@ -376,7 +378,7 @@ func TestConfigCheckWeighsGroupCeilingsOnlyWithKnownRules(t *testing.T) {
 		name, value, want string
 	}{
 		{"DISPATCH_MODEL_DEPLOYMENT_QUOTAS", "not-a-quota", "DISPATCH_MODEL_DEPLOYMENT_QUOTAS: invalid\n" + rewriteDefineModel + "TOKENS_PER_MINUTE: invalid\n"},
-		{"DISPATCH_REVIEWER_RULES", "not-a-rule", "DISPATCH_REVIEWER_RULES: invalid\n"},
+		{"DISPATCH_REVIEWER_RULES", "not-a-rule", "DISPATCH_REVIEWER_RULES: invalid\n" + rewriteDefineModel + "TOKENS_PER_MINUTE: invalid\n"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			env := anthropicGroup(rewriteDefineModel, map[string]string{
@@ -396,9 +398,11 @@ func TestConfigCheckWeighsGroupCeilingsOnlyWithKnownRules(t *testing.T) {
 // A refused setting withholds only the checks its fix could change. The answerer's quota stands
 // in for a group only on a deployment read whole, its endpoint's host included, so it is never
 // weighed beside a refused endpoint, not even where both refused endpoints leave the two
-// deployments reading alike, nor beside a refused stand-in URL, which once fixed takes the place
-// of the group's endpoint. A setting outside the table withholds nothing of a group, and beside a
-// kind refused or missing, an endpoint every kind refuses is named.
+// deployments reading alike, nor beside a stand-in URL refused under the test hooks, which once
+// fixed may take the place of the group's endpoint. Refused for want of the hooks, the URL's one
+// fix is unset, so the group on the answerer's deployment is held to the answerer's quota. A
+// setting outside the table withholds nothing of a group, and beside a kind refused or missing, an
+// endpoint every kind refuses is named.
 func TestConfigCheckWeighsBesideARefusedSettingWhatItsFixCannotChange(t *testing.T) {
 	t.Parallel()
 	// A quota of 100 is not more than the least a call of the answerer or of the group is charged,
@@ -477,6 +481,9 @@ func TestConfigCheckWeighsBesideARefusedSettingWhatItsFixCannotChange(t *testing
 		{"a group on the answerer's deployment beside a refused stand-in URL",
 			withOverrides(onAnswerer(peer.URL+"/openai/v1"), map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_MODEL_URL": "ftp://" + host}),
 			[]string{"DISPATCH_TEST_MODEL_URL: invalid"}},
+		{"a group on the answerer's deployment beside a stand-in URL refused for want of the hooks",
+			withOverrides(onAnswerer(peer.URL+"/openai/v1"), map[string]string{"DISPATCH_TEST_MODEL_URL": "http://" + host}),
+			[]string{"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE: invalid", "DISPATCH_TEST_MODEL_URL: invalid"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			requireReleaseCommandRefusal(t, row.env, strings.Join(row.want, "\n")+"\n")
@@ -484,6 +491,198 @@ func TestConfigCheckWeighsBesideARefusedSettingWhatItsFixCannotChange(t *testing
 	}
 	if n := calls.Load(); n != 0 {
 		t.Errorf("commands with a refused setting made %d connections, want none", n)
+	}
+}
+
+// Without the test hooks no DISPATCH_TEST_MODELS is valid, so its one fix is unset, and beside its
+// refusal config check and migrate read on as if it were unset: a set setting of a kind is one no
+// listed model reads, nothing a listed kind would need is named, and no entry reads the shared
+// Azure sign-in, so a sign-in nothing else reads is named too.
+func TestConfigCheckReadsTestModelsWithoutTheHooksAsUnset(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, true)
+	database := "postgres://" + strings.TrimPrefix(peer.URL, "https://") + "/dispatch"
+	for _, row := range []struct {
+		name string
+		env  map[string]string
+		want []string // the lines config check prints, in its order
+	}{
+		{"beside a ceiling of the kind it lists", map[string]string{
+			"DATABASE_URL":         database,
+			"DISPATCH_TEST_MODELS": "planted-model=azure",
+			"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE": "60000",
+		}, []string{"DISPATCH_TEST_MODELS: invalid", "DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE: conflict"}},
+		{"beside a sign-in neither the answerer, the embedder nor a group reads", anthropicGroup(rewriteDefineModel, map[string]string{
+			"DATABASE_URL":                  database,
+			"DISPATCH_ANSWERER":             "endpoint",
+			"DISPATCH_CHAT_ENDPOINT":        peer.URL,
+			"DISPATCH_CHAT_TOKEN_FILE":      "read-on-use",
+			"DISPATCH_CHAT_MODEL":           "chat",
+			rewriteDefineModel + "ENDPOINT": peer.URL,
+			"DISPATCH_AZURE_TENANT_ID":      "tenant-id",
+			"DISPATCH_TEST_MODELS":          "planted-model=azure",
+		}), []string{"DISPATCH_AZURE_TENANT_ID: conflict", "DISPATCH_TEST_MODELS: invalid"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			requireReleaseCommandRefusal(t, row.env, strings.Join(row.want, "\n")+"\n")
+		})
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("commands with test models refused without the hooks made %d connections, want none", n)
+	}
+}
+
+// Under the test hooks a refused DISPATCH_TEST_MODELS may be fixed to any list, which may list a
+// kind or a model or leave it out. Beside it config check and migrate weigh no test model, and name
+// a kind's setting only where the kind refuses it both unlisted, where its every setting is unread,
+// and listed: an endpoint, a key file or a scope set beside the stand-in model. A listed kind's
+// malformed ceiling, unread once the list leaves the kind out, is not named, nor a quota for one
+// of its models. A fix may list an azure model, so the list counts as a reader of the shared
+// Azure sign-in.
+func TestConfigCheckNamesBesideRefusedTestModelsOnlyWhatEveryListRefuses(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, true)
+	host := strings.TrimPrefix(peer.URL, "https://")
+	hooks := map[string]string{"DATABASE_URL": "postgres://" + host + "/dispatch", "DISPATCH_TEST_HOOKS": "1"}
+	for _, row := range []struct {
+		name string
+		env  map[string]string
+		want []string // the lines config check prints, in its order
+	}{
+		{"each kind's settings beside the stand-in", withOverrides(hooks, map[string]string{
+			"DISPATCH_TEST_MODEL_URL":                          "http://" + host,
+			"DISPATCH_TEST_MODELS":                             "planted-models",
+			"DISPATCH_TEST_MODELS_AZURE_ENDPOINT":              peer.URL,
+			"DISPATCH_TEST_MODELS_AZURE_SCOPE":                 "planted-scope",
+			"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE":     "60000",
+			"DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT":          peer.URL,
+			"DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE":          "/var/run/model-gateway-key/key",
+			"DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": "40000",
+		}), []string{
+			"DISPATCH_TEST_MODELS: invalid",
+			"DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT: conflict",
+			"DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE: conflict",
+			"DISPATCH_TEST_MODELS_AZURE_ENDPOINT: conflict",
+			"DISPATCH_TEST_MODELS_AZURE_SCOPE: conflict",
+		}},
+		{"a listed kind's malformed ceiling and a quota for its model", withOverrides(azureFederated, withOverrides(hooks, map[string]string{
+			"DISPATCH_TEST_MODELS":                         "grok-4.7=azure,planted",
+			"DISPATCH_TEST_MODELS_AZURE_ENDPOINT":          peer.URL,
+			"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE": "not-a-number",
+			"DISPATCH_MODEL_DEPLOYMENT_QUOTAS":             "grok-4.7=100",
+		})), []string{"DISPATCH_TEST_MODELS: invalid"}},
+		{"the shared sign-in, which nothing else reads", withOverrides(azureFederated, withOverrides(hooks, map[string]string{
+			"DISPATCH_TEST_MODELS": "planted-models",
+		})), []string{"DISPATCH_TEST_MODELS: invalid"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			requireReleaseCommandRefusal(t, row.env, strings.Join(row.want, "\n")+"\n")
+		})
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("commands with refused test models made %d connections, want none", n)
+	}
+}
+
+// Under the test hooks a refused DISPATCH_TEST_MODEL_URL may be fixed to unset, where each group
+// needs its own endpoint, key file and sign-in, or to a stand-in, which takes their place and
+// beside which each is refused. Beside it config check and migrate name none of them as missing or
+// as set beside the stand-in, judge no endpoint's shape and read no sign-in, and still name what
+// both fixes refuse: a key file no azure group reads.
+func TestConfigCheckNamesBesideARefusedStandInURLOnlyWhatBothFixesRefuse(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, true)
+	host := strings.TrimPrefix(peer.URL, "https://")
+	standIn := func(overrides map[string]string) map[string]string {
+		return standInGroup(rewriteDefineModel, "azure", withOverrides(map[string]string{
+			"DATABASE_URL":                                     "postgres://" + host + "/dispatch",
+			"DISPATCH_TEST_MODEL_URL":                          "ftp://" + host,
+			"DISPATCH_TEST_MODELS":                             "grok-4.7=azure,claude-haiku-5-5=anthropic",
+			"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE":     "40000",
+			"DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": "40000",
+		}, overrides))
+	}
+	for _, row := range []struct {
+		name string
+		env  map[string]string
+		want []string // the lines config check prints, in its order
+	}{
+		{"groups set as beside the stand-in", standIn(nil), []string{"DISPATCH_TEST_MODEL_URL: invalid"}},
+		{"an endpoint every kind refuses and one either kind takes", standIn(map[string]string{
+			rewriteDefineModel + "ENDPOINT":       "http://outside.example",
+			"DISPATCH_TEST_MODELS_AZURE_ENDPOINT": peer.URL,
+		}), []string{"DISPATCH_TEST_MODEL_URL: invalid"}},
+		{"a key file no azure group reads", standIn(map[string]string{rewriteDefineModel + "KEY_FILE": "/var/run/model-gateway-key/key"}),
+			[]string{rewriteDefineModel + "KEY_FILE: conflict", "DISPATCH_TEST_MODEL_URL: invalid"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			requireReleaseCommandRefusal(t, row.env, strings.Join(row.want, "\n")+"\n")
+		})
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("commands with a refused stand-in URL made %d connections, want none", n)
+	}
+}
+
+// Beside refused DISPATCH_REVIEWER_RULES the least a group's call is charged is the least under
+// any rule sets, since a fix may name any of them. A quota no larger is refused whatever the rules
+// are fixed to, so it is named: a quota of 100 the list names for the group's deployment. A
+// ceiling at the least a call is charged under the default rule sets, which a shorter list of rule
+// sets makes room for, is not.
+func TestConfigCheckWeighsBesideRefusedRulesAgainstTheLeastChargeUnderAnyRuleSets(t *testing.T) {
+	t.Parallel()
+	least, _ := leastCharged(t)
+	if shorter := leastChargedUnder(t, []reviewer.RuleSet{reviewer.RulePhrases}); shorter >= least {
+		t.Fatalf("the least a call is charged under the phrases rule set alone, %d, is not less than under the default ones, %d: the row tells the two apart only if it is", shorter, least)
+	}
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, true)
+	env := anthropicGroup(rewriteDefineModel, map[string]string{
+		"DATABASE_URL":                           "postgres://" + strings.TrimPrefix(peer.URL, "https://") + "/dispatch",
+		"DISPATCH_REVIEWER_RULES":                "not-a-rule",
+		"DISPATCH_MODEL_DEPLOYMENT_QUOTAS":       "claude-haiku-4-5-20251001=100",
+		rewriteDefineModel + "ENDPOINT":          peer.URL,
+		rewriteDefineModel + "TOKENS_PER_MINUTE": strconv.Itoa(least),
+	})
+	requireReleaseCommandRefusal(t, env, "DISPATCH_MODEL_DEPLOYMENT_QUOTAS: invalid\nDISPATCH_REVIEWER_RULES: invalid\n")
+	if n := calls.Load(); n != 0 {
+		t.Errorf("commands with refused rules made %d connections, want none", n)
+	}
+}
+
+// The answerer's quota paces a caller's deployment only where DISPATCH_MODEL_DEPLOYMENT_QUOTAS
+// names none for it. A list that its weighing of one caller refuses may be fixed to name the
+// answerer's deployment too, so beside it config check and migrate hold no caller to the
+// answerer's quota, not even one weighed before that refusal: here Rewrite and Define's group on
+// the answerer's deployment, beside a list whose quota for a test model is too small.
+func TestConfigCheckHoldsNoCallerToTheAnswerersQuotaBesideAQuotaListItsWeighingRefuses(t *testing.T) {
+	t.Parallel()
+	least, _ := leastCharged(t)
+	if least <= answererLeastCharge {
+		t.Fatalf("the least a group's call is charged, %d, is not more than the least an answerer's call is, %d: the answerer's quota at it would be refused for its own calls", least, answererLeastCharge)
+	}
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, true)
+	env := azureGroup(rewriteDefineModel, map[string]string{
+		"DATABASE_URL":                                 "postgres://" + strings.TrimPrefix(peer.URL, "https://") + "/dispatch",
+		"DISPATCH_ANSWERER":                            "azure",
+		"DISPATCH_AZURE_CHAT_ENDPOINT":                 peer.URL,
+		"DISPATCH_AZURE_CHAT_DEPLOYMENT":               "chat",
+		"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE":        strconv.Itoa(least),
+		rewriteDefineModel + "ENDPOINT":                peer.URL + "/openai/v1",
+		rewriteDefineModel + "DEPLOYMENT":              "chat",
+		"DISPATCH_TEST_HOOKS":                          "1",
+		"DISPATCH_TEST_MODELS":                         "grok-4.7=azure",
+		"DISPATCH_TEST_MODELS_AZURE_ENDPOINT":          peer.URL + "/models",
+		"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE": "60000",
+		"DISPATCH_MODEL_DEPLOYMENT_QUOTAS":             "grok-4.7=100",
+	})
+	requireReleaseCommandRefusal(t, env, "DISPATCH_MODEL_DEPLOYMENT_QUOTAS: invalid\n")
+	if n := calls.Load(); n != 0 {
+		t.Errorf("commands with a refused quota list made %d connections, want none", n)
 	}
 }
 

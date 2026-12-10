@@ -50,11 +50,13 @@ type answererConfig struct {
 // the shared Azure sign-in with no reader of it; and, under each place, a setting that is missing
 // or malformed. The shared sign-in has three kinds of reader: the embedder when embedderPlace is
 // azure, the answerer when it is azure, and each model group whose kind is azure
-// (modelGroupsReadSignIn). A deployment may embed on Bedrock and answer on Azure, or run only a
-// model group on Azure, and the three are then read by whichever reads them. It calls nothing and
-// reads no file, so a model service that is down, or a token file that is not written yet, never
-// refuses boot.
-func resolveAnswerer(env settingValues, embedderPlace string, problems *settingProblems) answererConfig {
+// (modelGroupsReadSignIn, which reads the test models of DISPATCH_TEST_MODELS as the boot reads
+// them or, in config check and migrate, as whatever the list is fixed to would read them, with or
+// without the test hooks, testHooksEnabled). A deployment may embed on Bedrock and answer on
+// Azure, or run only a model group on Azure, and the three are then read by whichever reads them.
+// It calls nothing and reads no file, so a model service that is down, or a token file that is
+// not written yet, never refuses boot.
+func resolveAnswerer(env settingValues, embedderPlace string, testHooksEnabled bool, problems *settingProblems) answererConfig {
 	place := strings.TrimSpace(env.get("DISPATCH_ANSWERER"))
 	switch place {
 	case "", placeAnswererAzure, placeAnswererEndpoint:
@@ -70,7 +72,7 @@ func resolveAnswerer(env settingValues, embedderPlace string, problems *settingP
 		if set := settingsSet(env, azureChatSettingPrefix); len(set) > 0 {
 			problems.group("conflict", fmt.Errorf("%s set, but %s: the DISPATCH_AZURE_CHAT_* settings are read only with DISPATCH_ANSWERER=azure", strings.Join(set, ", "), chosen), set...)
 		}
-		if embedderPlace != "" && embedderPlace != embed.PlaceAzure && !modelGroupsReadSignIn(env) {
+		if embedderPlace != "" && embedderPlace != embed.PlaceAzure && !modelGroupsReadSignIn(env, testHooksEnabled, problems.firstOnly) {
 			if set := readAzureSignIn(env).set; len(set) > 0 {
 				problems.group("conflict", fmt.Errorf("%s set, but neither DISPATCH_EMBEDDER nor DISPATCH_ANSWERER is azure and no model group's kind is azure: the shared Azure sign-in is read by the embedder or the answerer that is azure, and by each azure model group", strings.Join(set, ", ")), set...)
 			}
