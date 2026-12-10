@@ -93,6 +93,34 @@ case "$scratch" in
 esac
 mkdir -p "$record/samples"
 
+# Temporary control, never merged: the forced test alone runs with a wrapper for each tool below
+# first on its PATH, which sleeps a fixed delay and then execs the real tool. Each wrapper names
+# the real sleep and the real tool by absolute path, resolved here before any PATH change: the
+# test puts its own stand-in sleep first on PATH. The record's forcing file says what it wraps.
+forced=TestTailnetServiceRecoversAStuckAdvertisement
+delay_seconds=0.234
+delay="$scratch/delay"
+real_sleep=$(command -v sleep) || cannot "sleep is not on PATH"
+case "$real_sleep" in
+/*) ;;
+*) cannot "sleep resolves to $real_sleep, not an absolute path" ;;
+esac
+mkdir "$delay"
+{
+	printf 'test\t%s\n' "$forced"
+	printf '# tool\treal path\tseconds %s sleeps before each start\n' "$real_sleep"
+	for tool in cat mv grep sed head awk; do
+		real=$(command -v "$tool") || cannot "$tool is not on PATH"
+		case "$real" in
+		/*) ;;
+		*) cannot "$tool resolves to $real, not an absolute path" ;;
+		esac
+		printf '#!/bin/sh\n%s %s\nexec %s "$@"\n' "$real_sleep" "$delay_seconds" "$real" >"$delay/$tool"
+		chmod 755 "$delay/$tool"
+		printf '%s\t%s\t%s\n' "$tool" "$real" "$delay_seconds"
+	done
+} >"$record/forcing"
+
 test_bin="$scratch/gcp.test"
 build_args=(-c -race -o "$test_bin" ./gcp)
 test_args=(-test.timeout=90s -test.count=1 -test.v)
@@ -139,19 +167,25 @@ fi
 # run_sample <forcing>: run each test alone, keeping its events, stderr, status and command.
 run_sample() {
 	local forcing=$1 id="$1-head"
-	local tmp test prefix status
+	local tmp test prefix status path set_path
 	tmp="$scratch/$id/$(component "$forcing")"
 	mkdir -p "$tmp" "$record/samples/$id"
 	for test in "${tests[@]}"; do
 		prefix="$record/samples/$id/$test"
+		path=$PATH
+		set_path=
+		if [ "$test" = "$forced" ]; then
+			path="$delay:$PATH"
+			set_path=$(printf 'PATH=%q ' "$path")
+		fi
 		{
-			printf 'cd %q && unset GOTMPDIR && export TMPDIR=%q && go tool test2json -p %q -t %q' \
-				"$module/gcp" "$tmp" "$package" "$test_bin"
+			printf 'cd %q && unset GOTMPDIR && export TMPDIR=%q && %sgo tool test2json -p %q -t %q' \
+				"$module/gcp" "$tmp" "$set_path" "$package" "$test_bin"
 			printf ' %q' "${test_args[@]}" "-test.run=^$test$"
 			printf '\n'
 		} >"$prefix.command"
 		status=0
-		(cd "$module/gcp" && unset GOTMPDIR && export TMPDIR="$tmp" && go tool test2json -p "$package" -t "$test_bin" "${test_args[@]}" "-test.run=^$test$") \
+		(cd "$module/gcp" && unset GOTMPDIR && export TMPDIR="$tmp" && PATH="$path" go tool test2json -p "$package" -t "$test_bin" "${test_args[@]}" "-test.run=^$test$") \
 			>"$prefix.jsonl" 2>"$prefix.stderr" || status=$?
 		printf '%s\n' "$status" >"$prefix.exit"
 		say "$id/$test: go tool test2json exited $status"
