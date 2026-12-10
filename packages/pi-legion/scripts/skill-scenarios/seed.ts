@@ -96,7 +96,8 @@
 //                                          agent of <kind> (root, child, implementer or tester)
 //                                          (separate-pod-seed.ts separatePodIssues)
 //   seed.ts separate-pod-record <file> <head> <pr>
-//                                          the implementer's record at <head> and its result, for
+//                                          the implementer's role, its record at <head> and its
+//                                          result, which Dispatch stores as the implementer's, for
 //                                          a kind after the implementer (separate-pod-seed.ts
 //                                          separatePodRecord)
 //   seed.ts controller-p0 <file> <project>  (controller-p0-seed.ts seedControllerP0)
