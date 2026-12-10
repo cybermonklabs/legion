@@ -608,19 +608,8 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 
 // A database of every migration below 20261201223437, upgraded with this release, ends at the
 // schema a fresh database of this release holds: each column, constraint, function, index and
-// version recorded. The upgrade applies the migrations it lacks, this one and the thirty-three
-// above it, in version order, as a fresh database does: merged_new_work, task_copies,
-// pull_requests_by_task, the answer records' seven (answerRecordVersions), branch_refusals,
-// merged_into_issue_base, the outbox kinds', 20261203085337_phase_step_key,
-// 20261203093000_outbox_kind_agent_message, 20261203110224_claim_session_agent,
-// 20261203131223_step_suspension_and_delivery_agent, 20261203182604_pod_resume_claim,
-// 20261203182606_release_suspends_claims, 20261204000100_task_held, 20261204000200_step_wait,
-// 20261204000201_waited_starts, 20261204000300_delivery_branch, 20261204000400_tree_run,
-// 20261204000500_stacked_merge_snapshots, 20261204085751_cap_prompt,
-// 20261205154717_claim_starting_since, the release holds' 20261205174728,
-// 20261205212853_claim_launch_failure_times, 20261205224500_pod_releases_issue_suspending,
-// 20261206053940_sign_off_wake, 20261207001429_production_check_of_each_merge and
-// 20261207052802_status_write_ids, with any later one. A database of every migration below
+// version recorded. The upgrade applies the migrations it lacks, this one and every migration
+// above it, in version order, as a fresh database does. A database of every migration below
 // 20261202072600_task_copies is compared in migration_20261202072600_test.go,
 // migration_20261202072700_test.go builds a database through the version below
 // 20261202072700_pull_requests_by_task and migrates it, a database that lacks the outbox kinds
