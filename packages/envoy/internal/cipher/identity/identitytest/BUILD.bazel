@@ -9,5 +9,6 @@ go_library(
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/oidc/idtoken",
         "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/testwait",
     ],
 )

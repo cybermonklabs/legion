@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -29,7 +30,7 @@ func TestAPIAuth(t *testing.T) {
 
 	issuer := oidctest.New(t)
 	signing := issuer.PublishKey(t, "listener-test-key")
-	verifier := idtoken.NewLazyVerifier(issuer.URL(), listenerTestAudience)
+	verifier := idtoken.NewLazyVerifier(issuer.URL(), listenerTestAudience, idtoken.WithWaitArm(testwait.BoundArm(t)))
 
 	serviceToken := issuer.Mint(t, signing, issuer.Claims(listenerTestSubject, listenerTestAudience))
 

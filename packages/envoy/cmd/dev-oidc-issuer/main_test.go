@@ -383,7 +383,7 @@ func TestTheCodeFlowRedirectsOnlyToTheRegisteredCallback(t *testing.T) {
 // issued to one client is not the other's to exchange, and neither authenticates with the
 // other's secret.
 func TestOneIssuerServesTwoClients(t *testing.T) {
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	fake := clocktest.New(testStart)
 	issuerURL := startRun(t, fake,
 		"--code-flow", testClientID+"="+secretFile(t, testClientSecret)+"="+testCallback,
@@ -401,10 +401,11 @@ func TestOneIssuerServesTwoClients(t *testing.T) {
 		if err := json.Unmarshal(body, &tokens); status != http.StatusOK || err != nil {
 			t.Fatalf("%s's token exchange: status %d, body %s, want 200 with an ID token", clientID, status, body)
 		}
-		verifier, err := idtoken.NewOn(ctx, issuerURL, clientID, fake)
+		keys, err := idtoken.NewKeys(ctx, issuerURL, idtoken.WithWaitArm(testwait.BoundArm(t)))
 		if err != nil {
 			t.Fatal(err)
 		}
+		verifier := idtoken.NewWithKeysOn(issuerURL, clientID, keys, fake)
 		verified, err := verifier.Verify(ctx, tokens.IDToken)
 		if err != nil || verified.Nonce != nonce {
 			t.Fatalf("%s's ID token verifies %v with nonce %q, want verified with nonce %q", clientID, err, verified.Nonce, nonce)
@@ -545,16 +546,17 @@ func approveDeviceCode(t *testing.T, issuerURL, userCode string) (int, string) {
 // refused, and a grant polled once its advertised life has passed on the issuer's clock, the
 // row's fake, is expired_token.
 func TestTheDeviceFlowSignsInOnceTheUserCodeIsApproved(t *testing.T) {
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	fake := clocktest.New(testStart)
 	// The trailing newline is the file's, not the secret's.
 	issuerURL := startRun(t, fake, "--device-flow", deviceClientID+"="+secretFile(t, deviceClientSecret+"\n"), "--sign-in-as", "Alice@D.example")
 	_, tokenEndpoint := discoveryEndpoints(t, issuerURL)
 	endpoint := deviceEndpoint(t, issuerURL)
-	verifier, err := idtoken.NewOn(ctx, issuerURL, deviceClientID, fake)
+	keys, err := idtoken.NewKeys(ctx, issuerURL, idtoken.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
+	verifier := idtoken.NewWithKeysOn(issuerURL, deviceClientID, keys, fake)
 
 	ask := func() deviceAuthorization {
 		t.Helper()
@@ -740,7 +742,7 @@ func askActions(t *testing.T, requestURL, audience, bearer string) (int, string,
 // bearer, or none, the answer is GitHub's 401 shape, with this issuer as its source, and holds no
 // token.
 func TestTheActionsTokenRequestAnswersInGitHubsShapes(t *testing.T) {
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	fake := clocktest.New(testStart)
 	file := filepath.Join(t.TempDir(), "actions-request-token")
 	issuerURL, stderr := startRunLogging(t, fake, "--actions-token", testRepository+"="+testWorkflow+"="+testRef+"="+file)
@@ -781,10 +783,11 @@ func TestTheActionsTokenRequestAnswersInGitHubsShapes(t *testing.T) {
 		if len(answer) != 1 || !isString || value == "" {
 			t.Fatalf("the token request for %q answered %s, want the key value alone, holding a token", audience, body)
 		}
-		verifier, err := idtoken.NewOn(ctx, issuerURL, verifiedFor, fake)
+		keys, err := idtoken.NewKeys(ctx, issuerURL, idtoken.WithWaitArm(testwait.BoundArm(t)))
 		if err != nil {
 			t.Fatal(err)
 		}
+		verifier := idtoken.NewWithKeysOn(issuerURL, verifiedFor, keys, fake)
 		if _, err := verifier.Verify(ctx, value); err != nil {
 			t.Fatalf("the token asked for %q does not verify against the issuer for %s: %v", audience, verifiedFor, err)
 		}

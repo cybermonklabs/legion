@@ -41,6 +41,7 @@ go_test(
         "iap_expired_test.go",
         "iap_test.go",
         "iap_times_test.go",
+        "issuer_bounds_test.go",
         "issuers_test.go",
         "keys_no_spacing_test.go",
         "keys_order_test.go",

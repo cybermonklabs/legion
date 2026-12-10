@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestRedTeamGoogleIdentityJSONSerialization proves that VerifyGoogleIdentity takes no claim
@@ -21,10 +22,11 @@ func TestRedTeamGoogleIdentityJSONSerialization(t *testing.T) {
 	issuer := oidctest.New(t)
 	signing := oidctest.NewKey(t, "google-signing-key")
 	issuer.Publish(signing)
-	verifier, err := New(context.Background(), issuer.URL(), googleTestAudience)
+	keys, err := NewKeys(testwait.Context(t), issuer.URL(), WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
-		t.Fatalf("New: %v", err)
+		t.Fatalf("NewKeys: %v", err)
 	}
+	verifier := NewWithKeys(issuer.URL(), googleTestAudience, keys)
 
 	// A genuine token the issuer signed for the listener's audience, naming the attacker's own account.
 	genuine := googleIdentityClaims(issuer, googleTestAudience)

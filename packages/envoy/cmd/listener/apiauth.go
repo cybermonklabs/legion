@@ -100,6 +100,7 @@ type listenerAPIAuth struct {
 	// warning window hands a clocktest.Fake here, reads the budget armed on it as the request
 	// arrives or moves the fake across the minute, rather than waiting on the machine's own
 	// clock.
+	// A verifier given WithWaitArm uses that arm for the identity budget instead.
 	clock clock.Clock
 }
 
@@ -234,8 +235,9 @@ var listenerDiscoveryOptions = []idtoken.LazyOption{
 // idtoken.ErrIssuerUnavailable. The budget never ends the context verify runs on: a verification
 // whose context ends is idtoken.ErrCancelled, which is a 401, while a key read cut short by the keys
 // deadline is idtoken.ErrIssuerUnavailable, the 503.
+// A verifier given WithWaitArm replaces identityBudget with its arm's end.
 func identityCheck(r *http.Request, clk clock.Clock, verifier *idtoken.LazyVerifier, verify func(context.Context, string) (idtoken.Claims, error), raw string) (idtoken.Claims, error) {
-	budget, release := clk.WithTimeout(r.Context(), identityBudget)
+	budget, release := verifier.WaitWithin(r.Context(), clk, identityBudget)
 	defer release()
 	if !verifier.Discovered() {
 		if err := verifier.Discover(budget); err != nil {
