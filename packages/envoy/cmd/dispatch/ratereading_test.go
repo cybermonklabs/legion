@@ -200,6 +200,18 @@ func (g *rateReadingGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		expires := time.Now().Add(cmpOr(installation.tokenLife, time.Hour)).UTC().Format(time.RFC3339)
 		_ = json.NewEncoder(w).Encode(map[string]any{"token": token, "expires_at": expires})
 		return
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/") && strings.HasSuffix(r.URL.Path, "/installation"):
+		repository := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/repos/"), "/installation")
+		for _, installation := range g.installations {
+			if installation.repository == repository {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"id": installation.id, "app_slug": "example-app", "account": map[string]any{"login": installation.owner}, "permissions": installation.granted(),
+				})
+				return
+			}
+		}
+		githubtest.Unexpected(g.t, w, r)
+		return
 	}
 	id, minted := g.tokens[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
 	installation, listed := g.listed(id)

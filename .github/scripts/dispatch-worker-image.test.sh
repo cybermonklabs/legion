@@ -138,6 +138,12 @@ refuse() {
   echo "the stand-in gh answers no such call: gh \$*" >&2
   exit 2
 }
+# Route-pairing variant: captured SDK bytes are unchanged while the consumer route is counted here.
+replay() {
+  if [ "\${GH_DEBUG:-}" = api ]; then cat "$script_dir/testdata/gh-read/api-\$1.stderr" >&2
+  else tail -n 1 "$script_dir/testdata/gh-read/api-\$1.stderr" >&2; fi
+  exit 1
+}
 case \$route in
   repos/$repo/actions/workflows/worker-image.yaml/dispatches)
     printf '%s\n' "\$*" >> "$work/dispatch-calls"
@@ -172,8 +178,7 @@ case \$route in
     refused=\$(wc -l < "$work/refused-list-calls")
     if [ "\$refused" -lt "\$(cat "$work/stage/refuse-list")" ]; then
       printf '%s\n' "\$*" >> "$work/refused-list-calls"
-      echo "gh: Server Error (HTTP 502)" >&2
-      exit 1
+      replay 502
     fi
     printf '%s\n' "\$*" >> "$work/list-calls"
     answer "$fixtures/\$(cat "$work/stage/list")"
@@ -182,8 +187,11 @@ case \$route in
     refused=\$(wc -l < "$work/refused-run-calls")
     if [ "\$refused" -lt "\$(cat "$work/stage/refuse")" ]; then
       printf '%s\n' "\$*" >> "$work/refused-run-calls"
-      echo "gh: Server Error (HTTP 502)" >&2
-      exit 1
+      replay 502
+    fi
+    if [ "\$(cat "$work/stage/permanent-run")" != 0 ] && [ ! -s "$work/refused-run-calls" ]; then
+      printf '%s\n' "\$*" >> "$work/refused-run-calls"
+      replay "\$(cat "$work/stage/permanent-run")"
     fi
     printf '%s\n' "\$*" >> "$work/run-calls"
     n=\$(wc -l < "$work/run-calls")
@@ -196,8 +204,12 @@ case \$route in
     refused=\$(wc -l < "$work/refused-jobs-calls")
     if [ "\$refused" -lt "\$(cat "$work/stage/refuse-jobs")" ]; then
       printf '%s\n' "\$*" >> "$work/refused-jobs-calls"
-      echo "gh: Server Error (HTTP 502)" >&2
-      exit 1
+      replay 502
+    fi
+    if [ "\$(cat "$work/stage/permanent-jobs")" != 0 ] &&
+      [ "\$((\$(wc -l < "$work/jobs-calls") + \$(wc -l < "$work/refused-jobs-calls") + 1))" -eq "\$(cat "$work/stage/permanent-jobs-at")" ]; then
+      printf '%s\n' "\$*" >> "$work/refused-jobs-calls"
+      replay "\$(cat "$work/stage/permanent-jobs")"
     fi
     printf '%s\n' "\$*" >> "$work/jobs-calls"
     n=\$(wc -l < "$work/jobs-calls")
@@ -216,6 +228,11 @@ case \$route in
 esac
 GH
 chmod +x "$work/bin/gh"
+cat > "$work/bin/sleep" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$work/sleeps"
+SH
+chmod +x "$work/bin/sleep"
 
 # drive <ref> <sha> <dispatch answer> <run answer>...: stages the ref, the SHA and the stand-in's
 # answers, and runs the real script with the stand-in first on PATH, in the environment e2e.yaml's
@@ -242,6 +259,10 @@ drive() {
   echo "${REFUSE_JOBS_READS:-0}" > "$work/stage/refuse-jobs"
   : > "$work/list-calls"
   : > "$work/refused-list-calls"
+  echo "${PERMANENT_RUN_STATUS:-0}" > "$work/stage/permanent-run"
+  echo "${PERMANENT_JOBS_STATUS:-0}" > "$work/stage/permanent-jobs"
+  echo "${PERMANENT_JOBS_AT:-1}" > "$work/stage/permanent-jobs-at"
+  : > "$work/sleeps"
   : > "$work/dispatch-calls"
   : > "$work/run-calls"
   : > "$work/refused-run-calls"
@@ -419,5 +440,48 @@ check "an answer without the key, whose --jq prints null, exits 1" "$(is "$statu
 check "  naming the missing workflow_run_id" "$(error_names '::error::' workflow_run_id)"
 check "  and reads no run" "$(is "$(count run-calls)" 0)"
 check "  and makes no other call" "$(is "$(cat "$work/unexpected")" "")"
+
+for code in 404 401 403 410; do
+  echo "case: a fresh dispatch first run read permanently refuses HTTP $code"
+  PERMANENT_RUN_STATUS=$code JOBS=jobs-47589722506.json \
+    drive fixture-branch "$head_sha" accepted run-success.json
+  check "fails with status 1 after one refused metadata read, no queued success answer or redispatch" \
+    "$(is "$status|$(count refused-run-calls)|$(count run-calls)|$(count dispatch-calls)|$(count jobs-calls)" '1|1|0|1|0')"
+  check "no budget probe" "$(is "$(count rate-calls)" 0)"
+done
+
+echo "case: a reused run metadata 404 is terminal"
+PERMANENT_RUN_STATUS=404 RUNS_LIST=runs-list-success.json JOBS=jobs-47589722506.json \
+  drive fixture-branch "$head_sha" accepted run-success.json
+check "one refused read and no dispatch" "$(is "$status|$(count refused-run-calls)|$(count run-calls)|$(count dispatch-calls)" '1|1|0|0')"
+
+echo "case: permanent worker-image poll read is terminal"
+PERMANENT_JOBS_STATUS=404 PERMANENT_JOBS_AT=2 \
+  JOBS="jobs-build-in-progress.hand-made.json jobs-47589722506.json" \
+  drive fixture-branch "$head_sha" accepted run-in-progress.json
+check "successful unfinished polling precedes exactly one refusal" \
+  "$(is "$status|$(count jobs-calls)|$(count refused-jobs-calls)|$(count dispatch-calls)" '1|1|1|1')"
+check "no budget probe" "$(is "$(count rate-calls)" 0)"
+
+echo "case: a jobs 404 after successful metadata is terminal"
+PERMANENT_JOBS_STATUS=404 JOBS=jobs-47589722506.json \
+  drive fixture-branch "$head_sha" accepted run-success.json
+check "one refused jobs read, no polling of the queued success answer" \
+  "$(is "$status|$(count run-calls)|$(count jobs-calls)|$(count refused-jobs-calls)|$(count dispatch-calls)" '1|1|0|1|1')"
+
+echo "case: successful empty jobs keep post-dispatch polling"
+JOBS="jobs-none.hand-made.json jobs-47589722506.json" \
+  drive fixture-branch "$head_sha" accepted run-in-progress.json
+check "success after two jobs reads and one dispatch" "$(is "$status|$(count jobs-calls)|$(count dispatch-calls)" '0|2|1')"
+
+echo "case: a transient run 502 recovers without redispatch"
+REFUSE_READS=1 JOBS=jobs-47589722506.json drive fixture-branch "$head_sha" accepted run-success.json
+check "one refused and one successful run read" "$(is "$status|$(count refused-run-calls)|$(count run-calls)|$(count dispatch-calls)" '0|1|1|1')"
+
+echo "case: transient run 502 exhaustion preserves all three attempts"
+REFUSE_READS=3 JOBS=jobs-47589722506.json drive fixture-branch "$head_sha" accepted run-success.json
+check "three refusals, failure with status 1, no jobs or redispatch" \
+  "$(is "$status|$(count refused-run-calls)|$(count jobs-calls)|$(count dispatch-calls)" '1|3|0|1')"
+check "two unchanged transient pauses" "$(is "$(tr '\n' ' ' < "$work/sleeps")" '0 0 ')"
 
 summary "dispatch-worker-image.sh"
