@@ -125,50 +125,16 @@ probe_numbers
 probe_inputs
 if ((replay)); then
   # A look that reads back an earlier probe: it sends nothing.
-  carries "$probe_commit"
-  if [[ "$carried" != "$wanted" ]]; then
-    if [[ "$carried" == yes ]]; then relation='carries'; else relation='does not carry'; fi
-    cannot_measure "probe $probe_id read $probe_commit, which $relation $merge (GitHub's compare: $compared)${BEFORE_DEPLOY:+ under BEFORE_DEPLOY=1}: it read another build"
-  fi
-  printf 'PROBE_ID given: this look sends nothing and reads back the lines of probe %s\n' "$probe_id"
+  probe_replays
 else
-  # First: the commit every live server process serves, and whether it carries the merge.
-  fetch "$work/healthz" "$base/healthz" --no-credential
-  fleet_commit "$code"
+  # First and second: the commit every live server process serves carries the merge, and the fleet
+  # has served it for three hours, which BEFORE_DEPLOY=1 skips (`fleet_serves_merge`).
+  fleet_serves_merge "$fleet_wait_s"
   readonly fleet
-  carries "$fleet"
-  if [[ "$carried" != "$wanted" ]]; then
-    if [[ "$carried" == yes ]]; then
-      printf "production's fleet serves %s, which carries %s (GitHub's compare: %s), and BEFORE_DEPLOY=1 measures a fleet that does not\n" \
-        "$fleet" "$merge" "$compared"
-    else
-      printf "production's fleet serves %s, which does not carry %s (GitHub's compare: %s)\n" \
-        "$fleet" "$merge" "$compared"
-    fi
-    exit 3
-  fi
 
-  # Second: the fleet has served that commit for three hours, which BEFORE_DEPLOY=1 skips.
-  if ((before_deploy)); then
-    printf "production's fleet serves %s, which does not carry %s (GitHub's compare: %s): BEFORE_DEPLOY=1 measures it\n" \
-      "$fleet" "$merge" "$compared"
-  else
-    now_s="$(now)"
-    fleet_since "$now_s"
-    fleet_waits "$now_s" "$fleet_wait_s"
-  fi
-
-  # Third: the priority with the most open issues, and the probe's reads of it.
-  fetch "$work/priorities" "$base/api/v1/priorities" --bearer-file "$work/auth"
-  [[ "$code" == 200 ]] ||
-    cannot_measure "GET /api/v1/priorities answered HTTP $code: $(head -c 300 "$work/priorities" 2>/dev/null)"
-  largest="$(jq -r '[.priorities[]? | {id, open: ([.work.by_status[]?] | add // 0)}]
-    | sort_by(-.open) | .[0] // empty | "\(.id) \(.open)"' "$work/priorities" 2>/dev/null)" || largest=''
-  read -r priority open_issues <<<"$largest" || true
-  [[ -n "${priority:-}" && "${open_issues:-0}" =~ ^[1-9][0-9]*$ ]] ||
-    cannot_measure "no live priority has an open issue: $(head -c 300 "$work/priorities")"
+  # Third: the priority with the most open issues (`largest_priority`), and the probe's reads of it.
+  largest_priority
   readonly priority open_issues
-  printf 'priority %s: %s open issues\n' "$priority" "$open_issues"
 
   quoted="$(q "$priority")"
   declare -rA probe_path=(

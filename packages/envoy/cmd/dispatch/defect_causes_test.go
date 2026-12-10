@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // defectsServerBinaryEnv names an envoy-dispatch binary the test boots instead of this head's
@@ -300,14 +301,17 @@ func defectsServerCommit(t *testing.T, process *dispatchProcess) string {
 }
 
 // defectsCheckoutCommit is the commit this checkout stands on, as `git rev-parse HEAD` reads it in
-// the test's directory: the commit the build DISPATCH_DEFECTS_SERVER_BINARY names must report. A
-// checkout git cannot read fails the test, which then records no pass.
+// the source checkout cmdtest builds, resolved through testcheckout.Dir: the commit the build
+// DISPATCH_DEFECTS_SERVER_BINARY names must report. A checkout git cannot read fails the test, which
+// then records no pass.
 func defectsCheckoutCommit(t *testing.T) string {
 	t.Helper()
-	out, err := exec.Command("git", "rev-parse", "--verify", "--quiet", "HEAD").Output()
+	cmd := exec.Command("git", "rev-parse", "--verify", "--quiet", "HEAD")
+	cmd.Dir = testcheckout.Dir(t)
+	out, err := cmd.Output()
 	commit := strings.TrimSpace(string(out))
 	if err != nil || commit == "" {
-		t.Fatalf("reading the commit this checkout stands on failed: git rev-parse --verify HEAD in the test's directory: %v", err)
+		t.Fatalf("reading the commit this checkout stands on failed: git rev-parse --verify HEAD in %q: %v", cmd.Dir, err)
 	}
 	return commit
 }
