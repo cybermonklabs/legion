@@ -300,6 +300,10 @@ func TestThisBuildKeepsEveryFieldOfARecordTheBuildBeforeWrote(t *testing.T) {
 	}
 
 	r := newBridgeRig(t)
+	// Restoration alone changes no old field while evidence is active. With no evidence, Option X
+	// deliberately changes the projection and re-arms, covered by the restoration test below.
+	observeEvidence(t, r.store, mainBuildRun(t, "check_run", mainBuildBuildRun))
+	observeEvidence(t, r.store, mainBuildRun(t, "check_run", mainBuildLintRun))
 	key := mainBuildHead.key()
 	putRaw(t, r.store, key, raw)
 	lint := mainBuildRun(t, "check_run", mainBuildLintRun)
@@ -394,9 +398,20 @@ func TestARunTheBuildBeforeWroteIsFoldedIntoTheHeadRecord(t *testing.T) {
 			if _, err := r.store.kv().WatchHandle().Get(t.Context(), cievidence.AskKey(head)); err != nil {
 				t.Fatalf("no read asked for main's held runs: %v", err)
 			}
-			_, wire, _ := storedRaw(t, r.store, key)
-			if want := decodeWire(t, raw)["checks"]; !reflect.DeepEqual(decodeWire(t, wire["checks"]), want) {
-				t.Fatalf("the pull request's record lost main's checks: %s, want %v", wire["checks"], want)
+			var original State
+			if err := json.Unmarshal(raw, &original); err != nil {
+				t.Fatal(err)
+			}
+			for name, check := range original.Checks {
+				check.Status, check.Conclusion = "in_progress", ""
+				original.Checks[name] = check
+				if guard := liveGuard(t, value, contracts.CIObservation{CheckRunID: uint64(check.CheckRunID)}); guard.Seq != value.Seq {
+					t.Fatalf("the legacy run is guarded at %d, want the bridge's %d", guard.Seq, value.Seq)
+				}
+			}
+			projected := getState(t, r.store, mainBuildHead.owner, mainBuildHead.repo, mainBuildHead.number, mainBuildHead.sha)
+			if !reflect.DeepEqual(projected.Checks, original.Checks) || len(markerOf(projected)) != len(tc.apps) {
+				t.Fatalf("the legacy checks were not preserved behind Option X's running projection: %+v, want %+v", projected, original.Checks)
 			}
 
 			// The read answer gives each run its App and fields, and ends the hold.
@@ -1192,33 +1207,63 @@ func TestTheSnapshotOfARecordTheBuildBeforeCanHoldIsItsSnapshot(t *testing.T) {
 	}
 }
 
-// A record main settled and marked whose groups are this build's too
-// (testdata/main-build/verified-and-marked.json: build passed, lint failed) takes Ext and schema 2
-// back at this build's next write of it, Dispatch's read of the same two runs, and nothing else
-// moves: its generation, settled_emitted, emitted_count, last_event_at and settled_hash stay as main
-// left them, and no pass settles it again, since a write that only restores what main dropped
-// re-arms nothing (D1).
+// Restoring the extension on an already-settled legacy record leaves its generation and settlement
+// unchanged while evidence is active. Without active evidence, Option X first projects every
+// legacy run in progress and re-arms once. Repeating that write neither re-arms nor commits again.
 func TestRestoringTheExtensionTheBuildBeforeDroppedRearmsNothing(t *testing.T) {
-	r := newBridgeRig(t)
-	key := mainBuildHead.key()
-	putRaw(t, r.store, key, mainBuildFile(t, "verified-and-marked.json"))
-	h := mainBuildHead
-	before := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
-	if _, err := r.writer.RecordRuns(t.Context(), []contracts.CIObservation{
-		mainBuildRun(t, "check_run", mainBuildBuildRun), mainBuildRun(t, "check_run", mainBuildLintRun),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	after := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
-	if after.Ext == nil || after.Schema != derivedSchema {
-		t.Fatalf("this build's write restored no Ext and schema 2: %+v", after)
-	}
-	if after.Generation != before.Generation || !after.SettledEmitted || after.EmittedCount != before.EmittedCount ||
-		after.LastEventAt != before.LastEventAt || after.SettledHash != before.SettledHash || after.Claim != nil {
-		t.Fatalf("restoring Ext re-armed the record main settled:\nbefore %+v\nafter  %+v", before, after)
-	}
-	if settlements := r.settleNow(t, &recPub{}, logging.New("test"), key); len(settlements) != 0 {
-		t.Fatalf("a record whose Ext alone came back settled again: %+v", settlements)
+	for _, active := range []bool{true, false} {
+		t.Run("active evidence "+strconv.FormatBool(active), func(t *testing.T) {
+			g := newGuardRig(t)
+			runs := []contracts.CIObservation{
+				mainBuildRun(t, "check_run", mainBuildBuildRun), mainBuildRun(t, "check_run", mainBuildLintRun),
+			}
+			if active {
+				for _, run := range runs {
+					observeEvidence(t, g.store, run)
+				}
+			}
+			key := mainBuildHead.key()
+			putRaw(t, g.store, key, mainBuildFile(t, "verified-and-marked.json"))
+			h := mainBuildHead
+			before := getState(t, g.store, h.owner, h.repo, h.number, h.sha)
+			if _, err := g.writer.RecordRuns(t.Context(), runs); err != nil {
+				t.Fatal(err)
+			}
+			after := getState(t, g.store, h.owner, h.repo, h.number, h.sha)
+			if after.Ext == nil || after.Schema != derivedSchema || after.EmittedCount != before.EmittedCount || after.Claim != nil {
+				t.Fatalf("restoring the extension lost legacy fields: before %+v, after %+v", before, after)
+			}
+			if active {
+				if after.Generation != before.Generation || !after.SettledEmitted ||
+					after.LastEventAt != before.LastEventAt || after.SettledHash != before.SettledHash {
+					t.Fatalf("restoring Ext with active evidence re-armed the record:\nbefore %+v\nafter %+v", before, after)
+				}
+				g.assertSeeded(t, 0, runs[0], "", "")
+			} else {
+				if after.Generation != before.Generation+1 || after.SettledEmitted || after.SettledHash != "" {
+					t.Fatalf("Option X did not re-arm the legacy record exactly once: before %+v, after %+v", before, after)
+				}
+				value := evidenceOf(t, g.store, runs[0])
+				for _, run := range runs {
+					liveGuard(t, value, run)
+					if check := after.Checks[run.CheckName]; check.Status != "in_progress" || check.Conclusion != "" {
+						t.Fatalf("a direct record reader can pass the legacy run while it waits: %+v", check)
+					}
+				}
+				assertEvidenceAsk(t, g.store, runs[0], true)
+				_, _, revision := storedRaw(t, g.store, key)
+				if _, err := g.writer.RecordRuns(t.Context(), runs); err != nil {
+					t.Fatal(err)
+				}
+				if _, _, again := storedRaw(t, g.store, key); again != revision {
+					t.Fatalf("repeating the guarded write changed the record, revision %d to %d", revision, again)
+				}
+				g.assertSeeded(t, 1, runs[0], value.Series, guardByLegacyRecord)
+			}
+			if settlements := g.settleNow(t, g.pub, g.logger, key); len(settlements) != 0 {
+				t.Fatalf("restoring the extension published an unauthorized settlement: %+v", settlements)
+			}
+		})
 	}
 }
 
@@ -1388,28 +1433,63 @@ func TestAMainSettlementWhoseGroupsDifferIsPublishedAgainAtTheNextGeneration(t *
 			}
 		}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := newBridgeRig(t)
-			runs := tc.runs(t)
-			for _, run := range runs {
-				observeEvidence(t, r.store, run)
-			}
-			o := runs[0]
-			key := Key(o.Owner, o.Repo, o.Number, o.SHA)
-			published := settleAsTheBuildBefore(t, r.store, key)
-			if _, err := r.writer.RecordRuns(t.Context(), runs); err != nil {
-				t.Fatal(err)
-			}
-			st := getState(t, r.store, o.Owner, o.Repo, o.Number, o.SHA)
-			if st.Generation != published.Generation+1 || st.SettledEmitted || st.SettledHash != "" || st.Ext == nil || st.LastEventAt != published.LastEventAt {
-				t.Fatalf("this build's write over main's settlement %+v did not re-arm it at the next generation: %+v", published, st)
-			}
-			settled := onlySettlement(t, r.settleNow(t, &recPub{}, logging.New("test"), key), "the pass after the re-arm")
-			if settled.Generation != published.Generation+1 || !reflect.DeepEqual(settledRunIDs(settled), checkRunIDs(published)) {
-				t.Fatalf("the settlement %+v is not at the generation after main's %d with main's ids %v", settled, published.Generation, checkRunIDs(published))
-			}
-			tc.check(t, settled)
-		})
+		for _, active := range []bool{true, false} {
+			t.Run(tc.name+"/active evidence "+strconv.FormatBool(active), func(t *testing.T) {
+				g := newGuardRig(t)
+				runs := tc.runs(t)
+				for _, run := range runs {
+					observeEvidence(t, g.store, run)
+				}
+				o := runs[0]
+				key := keyOf(o)
+				published := settleAsTheBuildBefore(t, g.store, key)
+				t.Logf("main settlement generation=%d ids=%v", published.Generation, checkRunIDs(published))
+				if !active {
+					g.expire(t, expiryPaths[1], o)
+				}
+				if _, err := g.writer.RecordRuns(t.Context(), runs); err != nil {
+					t.Fatal(err)
+				}
+				st := g.record(t, o)
+				t.Logf("projection generation=%d emitted=%t", st.Generation, st.SettledEmitted)
+				if st.Generation != published.Generation+1 || st.SettledEmitted || st.SettledHash != "" || st.Ext == nil ||
+					active && st.LastEventAt != published.LastEventAt {
+					t.Fatalf("this build's write over main's settlement %+v did not re-arm it at the next generation: %+v", published, st)
+				}
+				if !active {
+					g.settleNothing(t, o, "the guarded legacy record before a read")
+					value := evidenceOf(t, g.store, o)
+					if !value.hasLiveGuard() {
+						t.Fatal("the legacy record with no active evidence seeded no guard")
+					}
+					assertEvidenceAsk(t, g.store, o, true)
+					if _, err := g.writer.RecordRuns(t.Context(), runs); err != nil {
+						t.Fatal(err)
+					}
+					t.Logf("repeated guarded write generation=%d", g.record(t, o).Generation)
+					g.answer(t, evidenceHeadOf(o), value.Seq, runs...)
+					t.Logf("covered read answer: PR generation=%d evidence_seq=%d", g.record(t, o).Generation, evidenceOf(t, g.store, o).Seq)
+					if read := evidenceOf(t, g.store, o); read.hasLiveGuard() || read.LegacyGuardAt != 0 {
+						t.Fatalf("the qualifying read did not clear the guard: %+v", read.Guards)
+					}
+					if _, err := g.writer.RecordRuns(t.Context(), runs); err != nil {
+						t.Fatal(err)
+					}
+					t.Logf("explicit named write generation=%d", g.record(t, o).Generation)
+					if _, err := g.writer.RecordRuns(t.Context(), runs); err != nil {
+						t.Fatal(err)
+					}
+					t.Logf("repeated named write generation=%d", g.record(t, o).Generation)
+				}
+				settled := onlySettlement(t, g.settle(t, o), "the pass after the re-arm and any required read")
+				t.Logf("published envelope generation=%d ids=%v", settled.Generation, settledRunIDs(settled))
+				if settled.Generation != published.Generation+1 ||
+					!reflect.DeepEqual(settledRunIDs(settled), checkRunIDs(published)) {
+					t.Fatalf("the settlement %+v is not after main's generation %d with main's ids %v", settled, published.Generation, checkRunIDs(published))
+				}
+				tc.check(t, settled)
+			})
+		}
 	}
 }
 

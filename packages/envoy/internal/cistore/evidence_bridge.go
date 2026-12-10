@@ -218,19 +218,21 @@ func (s *Store) bridgeBeforePublish(st State) (bool, error) {
 }
 
 // bridgeRead writes st, a pull request's record as a leader read gave it, again from its head's
-// evidence record (writeHead) where the evidence record does not account for it whole, by the
-// listing the record keeps rather than one of now, and answers whether it did. Where the evidence
-// record accounts for it, nothing is written and the head's read request is renewed while the head
-// owes a read (renewAsk), as after any source write, so a claim or a publish after a bridge whose
-// process ended before it renewed the request renews it: it answers false all the same, and the
-// claim or the publish goes on, unless the renewal failed, whose error is then the bridge's.
+// evidence record (writeHead) where the evidence record does not account for it whole, or where the
+// publish gate holds (gatesPublish: a completed entry of st whose run the evidence record holds
+// unresolved or guarded), by the listing the record keeps rather than one of now, and answers
+// whether it did. Where the evidence record accounts for it and the gate does not hold, nothing is
+// written and the head's read request is renewed while the head owes a read (renewAsk), as after
+// any source write, so a claim or a publish after a bridge whose process ended before it renewed
+// the request renews it: it answers false all the same, and the claim or the publish goes on,
+// unless the renewal failed, whose error is then the bridge's.
 func (s *Store) bridgeRead(ctx context.Context, st State) (bool, error) {
 	head := cievidence.Head{Owner: st.Owner, Repo: st.Repo, SHA: st.SHA}
 	value, _, err := s.readEvidence(ctx, head)
 	if err != nil {
 		return false, err
 	}
-	if value.accountsFor(st) {
+	if value.accountsFor(st) && !value.gatesPublish(st) {
 		if value.AskReason != "" {
 			return false, s.renewAsk(ctx, head, value.AskReason)
 		}
@@ -245,7 +247,8 @@ func (s *Store) bridgeRead(ctx context.Context, st State) (bool, error) {
 // bridgedRecord seeds a new series and bridgeEntry takes each settlement entry. A run, a status or a
 // suite value already holds at that state changes nothing, so a record derived from value folds to
 // no change. A run or a status value takes only from such a record is held for a read
-// (askForHeldRuns): the record the build before wrote keeps none of its other fields.
+// (askForHeldRuns): the record the build before wrote keeps none of its other fields. A guard the
+// bridge seeds (bridgeRecord) asks a read too.
 func (value *evidenceValue) bridge(records []State, seq uint64) bool {
 	changed := false
 	for _, st := range records {
@@ -255,22 +258,57 @@ func (value *evidenceValue) bridge(records []State, seq uint64) bool {
 	}
 	if changed {
 		value.askForHeldRuns()
+		if value.guardSeeded != "" && value.AskReason == "" {
+			value.AskReason = askGuarded
+		}
 	}
 	return changed
 }
 
 // bridgeRecord folds one pull request's record st into value (bridge): each check entry of its
 // checks and of its Ext's OtherRuns with a check-run id, each suite, and each status of its
-// statuses and of its Ext's AllStatuses, each in the order of its key.
+// statuses and of its Ext's AllStatuses, each in the order of its key. It seeds a guard at seq of
+// each entry's run where the series holds no proof of it (seedGuard): a run st's marker names
+// (RecordExt.UnresolvedRuns), and, where the build before wrote st last (derivedExt nil) and value
+// is no active evidence (Seq 0, a series this change makes), every run of st (Option X).
 func (value *evidenceValue) bridgeRecord(st State, seq uint64) bool {
 	changed := false
-	takeCheck := func(name string, check Check) {
-		if check.CheckRunID > 0 && value.bridgeRun(bridgedRun(name, check), seq) {
+	ext := derivedExt(st.Ext)
+	legacy := ext == nil && value.Seq == 0
+	takeCheck := func(name string, check Check, primary bool) {
+		if check.CheckRunID == 0 {
+			return
+		}
+		incoming := bridgedRun(name, check)
+		if maskedProjection(ext, incoming.Name, check, primary) {
+			if i := value.runIndex(incoming.ID); i >= 0 {
+				// This entry is our lossy placeholder, not source progress. Keep the source
+				// state even after a bare answer advanced the sequence without rewriting st.
+				current := value.Record.CheckRuns[i]
+				incoming.Status, incoming.Conclusion = current.Status, current.Conclusion
+			} else {
+				// The placeholder proves no source status or time. Keep an internal held
+				// lower bound until a read supplies them; no revision exposes a held run.
+				incoming.Status, incoming.Conclusion = cievidence.RunQueued, ""
+				incoming.StartedAt, incoming.CompletedAt = time.Time{}, time.Time{}
+			}
+		}
+		if value.bridgeRun(incoming, seq) {
+			changed = true
+		}
+		reason := ""
+		switch {
+		case legacy:
+			reason = guardByLegacyRecord
+		case ext != nil && slices.Contains(ext.UnresolvedRuns, check.CheckRunID):
+			reason = guardByMarker
+		}
+		if reason != "" && value.seedGuard(int64(check.CheckRunID), seq, reason) {
 			changed = true
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(st.Checks)) {
-		takeCheck(name, st.Checks[name])
+		takeCheck(name, st.Checks[name], true)
 	}
 	for _, id := range slices.Sorted(maps.Keys(st.Suites)) {
 		if value.bridgeSuite(st.Suites[id]) {
@@ -284,7 +322,7 @@ func (value *evidenceValue) bridgeRecord(st State, seq uint64) bool {
 	}
 	if st.Ext != nil {
 		for _, run := range st.Ext.OtherRuns {
-			takeCheck(run.Name, run)
+			takeCheck(run.Name, run, false)
 		}
 		for _, name := range statusContexts(st.Ext.AllStatuses) {
 			if value.bridgeStatus(st.Ext.AllStatuses[name].Status) {
@@ -293,6 +331,26 @@ func (value *evidenceValue) bridgeRecord(st State, seq uint64) bool {
 		}
 	}
 	return changed
+}
+
+// maskedProjection identifies the running placeholder this build derives for an unresolved or
+// guarded run. A shared name's highest-id entry is also masked while another App's newest run is
+// marked. Legacy entries have no marker: their actual in-progress state must still advance queued.
+func maskedProjection(ext *RecordExt, name string, check Check, primary bool) bool {
+	if ext == nil || len(ext.UnresolvedRuns) == 0 || check.Status != "in_progress" || check.Conclusion != "" {
+		return false
+	}
+	if slices.Contains(ext.UnresolvedRuns, check.CheckRunID) {
+		return true
+	}
+	if primary {
+		for _, other := range ext.OtherRuns {
+			if other.Name == name && slices.Contains(ext.UnresolvedRuns, other.CheckRunID) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // accountsFor reports whether value holds every run, suite and status st holds at its state, so
@@ -311,6 +369,7 @@ func (value evidenceValue) clone() evidenceValue {
 	value.HeldStatuses = slices.Clone(value.HeldStatuses)
 	value.Suites = maps.Clone(value.Suites)
 	value.EqualReads = maps.Clone(value.EqualReads)
+	value.Guards = maps.Clone(value.Guards)
 	return value
 }
 
@@ -456,6 +515,11 @@ type pullFields struct {
 //     check-run id, which the evidence record cannot key and the build before keeps as it is;
 //   - Ext's OtherRuns: for a name two or more Apps' runs share, each App's newest run of it other
 //     than that one;
+//   - each run value holds unresolved or guarded (hidden), in checks and in OtherRuns, in progress
+//     with no conclusion, and a name's entry so too while any App's newest run of the name is
+//     (projectedCheck), so no settlement of either build passes the name;
+//   - Ext's UnresolvedRuns: the id of each run checks or OtherRuns projects that value holds
+//     unresolved or guarded, in order, with no conclusion of it;
 //   - suites: each suite value holds a state of, as recordSuite writes it;
 //   - statuses: each context's newest terminal status, and Ext's AllStatuses each context's newest
 //     status in any state with its creator, each keeping current's ObservedAt while it is current's
@@ -471,7 +535,20 @@ func (value evidenceValue) pullFields(current State, now int64) pullFields {
 	}
 	for name, runs := range byName {
 		newest, _ := cievidence.NewestRunOfName(runs, name)
-		check := evidenceCheck(newest)
+		byApp := map[int64]cievidence.CheckRun{}
+		for _, run := range runs {
+			if held, ok := byApp[run.AppID]; !ok || run.ID > held.ID {
+				byApp[run.AppID] = run
+			}
+		}
+		hidden := false
+		for _, run := range byApp {
+			if value.hidden(run) {
+				hidden = true
+				fields.ext.UnresolvedRuns = append(fields.ext.UnresolvedRuns, checkRunID(run.ID))
+			}
+		}
+		check := projectedCheck(newest, hidden)
 		if held, ok := current.Checks[name]; ok && held.CheckRunID == check.CheckRunID {
 			check.MergeWindow = held.MergeWindow
 		}
@@ -479,15 +556,9 @@ func (value evidenceValue) pullFields(current State, now int64) pullFields {
 			fields.checks = map[string]Check{}
 		}
 		fields.checks[name] = check
-		byApp := map[int64]cievidence.CheckRun{}
-		for _, run := range runs {
-			if held, ok := byApp[run.AppID]; !ok || run.ID > held.ID {
-				byApp[run.AppID] = run
-			}
-		}
 		for _, run := range byApp {
 			if run.ID != newest.ID {
-				fields.ext.OtherRuns = append(fields.ext.OtherRuns, evidenceCheck(run))
+				fields.ext.OtherRuns = append(fields.ext.OtherRuns, projectedCheck(run, value.hidden(run)))
 			}
 		}
 	}
@@ -500,6 +571,7 @@ func (value evidenceValue) pullFields(current State, now int64) pullFields {
 		}
 	}
 	slices.SortFunc(fields.ext.OtherRuns, compareChecks)
+	slices.Sort(fields.ext.UnresolvedRuns)
 	for id, suite := range value.Suites {
 		if suite.Status == "" {
 			continue
@@ -600,7 +672,10 @@ func heldListing(st State) *Listing {
 //     groups of it differ from the build before's (buildBeforesGroupsDiffer): then it re-arms the
 //     record and clears SettledHash, so the next claim takes the next generation and publishes this
 //     build's settlement of the same check-run ids, which every reader takes as newer (D13). The
-//     quiet period does not start again, since no evidence changed.
+//     quiet period does not start again, since no evidence changed. That holds where value was
+//     active evidence before the write; where it was none, the bridge guarded every run of the
+//     record (Option X, bridgeRecord), which projects each in progress, a change of an entry that
+//     re-arms the record once.
 //
 // The listing a write names the pull request by (listing, nil for none) replaces the record's own
 // where it comes from another source, or where the record is written anyway. No claim id, merge
@@ -751,7 +826,8 @@ func diffStatuses(current, next map[string]Status) (rearms, writes bool) {
 // diffExt is how next differs from current, a record's Ext: on a record without one (the build
 // before wrote it last) next is written back and re-arms nothing (settlementFrom); otherwise a
 // change of the snapshot's own entries (an OtherRuns entry's id, status or conclusion, a context
-// whose newest status is not terminal and its state) re-arms, and any other change is written.
+// whose newest status is not terminal and its state) re-arms, and any other change, the marker
+// (UnresolvedRuns) among them, is written.
 func diffExt(current *RecordExt, next RecordExt) (rearms, writes bool) {
 	if current == nil {
 		return false, true
@@ -762,7 +838,8 @@ func diffExt(current *RecordExt, next RecordExt) (rearms, writes bool) {
 		return true, true
 	}
 	writes = !slices.Equal(current.OtherRuns, next.OtherRuns) || !maps.Equal(current.AllStatuses, next.AllStatuses) ||
-		current.EvidenceSeq != next.EvidenceSeq || !equalListings(current.Listing, next.Listing)
+		!slices.Equal(current.UnresolvedRuns, next.UnresolvedRuns) || current.EvidenceSeq != next.EvidenceSeq ||
+		!equalListings(current.Listing, next.Listing)
 	return false, writes
 }
 

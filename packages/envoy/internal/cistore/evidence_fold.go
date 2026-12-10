@@ -23,12 +23,13 @@ func evidenceRun(o contracts.CIObservation) cievidence.CheckRun {
 }
 
 // foldRuns is the fold of check-run observations, all of one head, into its evidence record
-// (writeHead applies it after the bridge).
+// (writeHead applies it after the bridge): each by observeRun, so a completion of a guarded run
+// leaves it unresolved.
 func foldRuns(observations []contracts.CIObservation) func(*evidenceValue, uint64) bool {
 	return func(value *evidenceValue, seq uint64) bool {
 		changed := false
 		for _, o := range observations {
-			if value.takeRun(evidenceRun(o), seq) {
+			if value.observeRun(evidenceRun(o), seq) {
 				changed = true
 			}
 		}
@@ -140,6 +141,9 @@ func (value *evidenceValue) holdsForRead() bool {
 	return value.hasHeldRun() || len(value.HeldStatuses) > 0
 }
 
+// askForHeldRuns sets the read the head owes for what its record holds that only a read answer
+// settles: a held run, an unresolved run, a live guard while the head is not LegacyGuardUnreadable,
+// or a held commit status. It never clears AskReason.
 func (value *evidenceValue) askForHeldRuns() {
 	for _, run := range value.Record.CheckRuns {
 		if run.Held {
@@ -150,6 +154,10 @@ func (value *evidenceValue) askForHeldRuns() {
 			value.AskReason = "differing completed observations"
 			return
 		}
+	}
+	if !value.LegacyGuardUnreadable && value.hasLiveGuard() {
+		value.AskReason = askGuarded
+		return
 	}
 	if len(value.HeldStatuses) > 0 {
 		value.AskReason = "commit status held for a whole read"
@@ -295,7 +303,7 @@ func (value evidenceValue) settled() bool {
 	}
 	for _, run := range newest {
 		check := evidenceCheck(run)
-		if run.Held || classify(check) == catRunning || classify(check) == catQueued {
+		if run.Held || value.guarded(run.ID) || classify(check) == catRunning || classify(check) == catQueued {
 			return false
 		}
 	}

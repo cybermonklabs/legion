@@ -292,6 +292,14 @@ type RecordExt struct {
 	// its creator, keyed by context; Statuses holds each context's newest terminal one. The
 	// settlement names each as one item of its all_statuses (Summary.AllStatuses).
 	AllStatuses map[string]NewestStatus `json:"all_statuses,omitempty"`
+	// UnresolvedRuns is the marker: the sorted check-run ids of the runs Checks or OtherRuns projects
+	// that the head's evidence record holds unresolved or guarded, each projected in progress with
+	// no conclusion. It holds no conclusion, name or time of a run, so two stores given the same
+	// observations in any order write the same marker. Where this record outlives its head's
+	// evidence, the next series of the head guards each run it names until a read returns the run
+	// (evidenceValue.Guards), so a completion that arrives after the expiry passes none of them. The
+	// snapshot (Hash) leaves it out, and a change of it alone re-arms nothing (diffExt).
+	UnresolvedRuns []checkRunID `json:"unresolved_runs,omitempty"`
 	// EvidenceSeq is the sequence of the head's evidence record this record was derived from.
 	EvidenceSeq uint64 `json:"evidence_seq,omitempty"`
 	// Listing is the listing that named this pull request as one carrying its head.
@@ -362,7 +370,7 @@ func derivedExt(ext *RecordExt) *RecordExt {
 // markOnly reports whether ext holds no field but Publishing: a record this build derived holds the
 // sequence of the evidence record it was derived from, which is never zero.
 func markOnly(ext *RecordExt) bool {
-	return len(ext.OtherRuns) == 0 && len(ext.AllStatuses) == 0 && ext.EvidenceSeq == 0 && ext.Listing == nil
+	return len(ext.OtherRuns) == 0 && len(ext.AllStatuses) == 0 && len(ext.UnresolvedRuns) == 0 && ext.EvidenceSeq == 0 && ext.Listing == nil
 }
 
 // clearPublishing removes st's publishing mark, and Ext with it where the mark was all Ext held, so

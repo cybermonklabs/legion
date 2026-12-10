@@ -61,6 +61,25 @@ type evidenceValue struct {
 	// (RecordPartialAnswer). While it is set the record is not complete; a whole read answer clears
 	// it (RecordAnswer).
 	Unreadable string `json:"unreadable,omitempty"`
+	// Guards is the series' guard record of each check run a pull request's record could pass with no
+	// read settling it (runGuard): a run its record's marker names (RecordExt.UnresolvedRuns), and,
+	// where the build before wrote the record last and the head had no active evidence, every run of
+	// it (Option X). One entry per run the record holds, kept for the series' life, and gone with it:
+	// a series made again holds none, so each marker and each record of the build before seeds its
+	// runs again at that series' version. It is no field of cievidence: no revision carries it.
+	Guards map[int64]runGuard `json:"guards,omitempty"`
+	// LegacyGuardAt is when, in Unix nanoseconds on the store's clock, the head's current episode of
+	// live guards began, 0 where it holds no live guard (settleGuards).
+	LegacyGuardAt int64 `json:"legacy_guard_at,omitempty"`
+	// LegacyGuardUnreadable says a RecordUnreadable answer whose boundary covers every live guard of
+	// the head found it standing: no read of GitHub returns the run, so the head stays guarded, asks
+	// no read for its guards (askForHeldRuns) and waits for its series' expiry. RecordAnswer and
+	// RecordPartialAnswer clear it, and so does the end of the head's last live guard. Unreadable,
+	// which RecordPartialAnswer sets too, never stands for it.
+	LegacyGuardUnreadable bool `json:"legacy_guard_unreadable,omitempty"`
+	// guardSeeded is why the transition that made this value seeded a guard (seedGuard), "" where it
+	// seeded none: the reason of the line that logs a head's new episode of guards (changeSource).
+	guardSeeded string
 	// Kept is the one revision the head owes besides the current one: its range and its text,
 	// frozen when a change replaced it as the current revision (D3, healthy changes). It is kept
 	// until a change finds it acknowledged.
@@ -79,6 +98,17 @@ type evidenceValue struct {
 	// and which the kept slot takes as they are when a change replaces the revision. The value
 	// stores it beside its record, not in its JSON (frameSource).
 	SentText []byte `json:"-"`
+}
+
+// runGuard is a source series' guard record of one check run (evidenceValue.Guards): Seq, the
+// version that seeded it, and Covered, the boundary of the read answer that cleared it, 0 while the
+// guard is live. A live guard projects its run in progress with no conclusion, so no settlement
+// passes it. Only a read answer that returns the run with a boundary at or above Seq clears it
+// (clearGuard); a cleared record stays as the series' proof of the run, so no marker and no record
+// of the build before seeds it again within the series.
+type runGuard struct {
+	Seq     uint64 `json:"seq"`
+	Covered uint64 `json:"covered,omitempty"`
 }
 
 // keptRevision is a revision a source series keeps besides its current one: its inclusive range
@@ -295,7 +325,9 @@ func (w *Writer) RecordPartialAnswer(ctx context.Context, answer cievidence.Read
 // read the head owed for a cause its boundary covers, held and not-complete results included, so
 // Dispatch's delete of the request it listed leaves none; it renews the request only where the change
 // that committed holds a cause newer than its boundary (writeAnswer) and the head still owes a read
-// once the answer is folded in (renewAfterAnswer).
+// once the answer is folded in (renewAfterAnswer). It clears the guard of each run it returns whose
+// version its boundary covers (clearGuard), whole or partial, and clears LegacyGuardUnreadable.
+// Any remaining live guard keeps the head owing a read.
 func (s *Store) recordAnswer(ctx context.Context, answer cievidence.ReadAnswer, unread string) (uint64, bool, error) {
 	if answer.Read.ReadAt.IsZero() {
 		return 0, false, fmt.Errorf("cistore: a read answer of %s has no read time", answer.Head)
@@ -305,6 +337,7 @@ func (s *Store) recordAnswer(ctx context.Context, answer cievidence.ReadAnswer, 
 		for _, run := range answer.CheckRuns {
 			run.Read = &point
 			value.takeRun(run, seq)
+			value.clearGuard(run.ID, answer.Read.Boundary)
 		}
 		for _, status := range answer.Statuses {
 			value.takeStatus(status)
@@ -313,7 +346,7 @@ func (s *Store) recordAnswer(ctx context.Context, answer cievidence.ReadAnswer, 
 			point := answer.Read
 			value.Read = &point
 		}
-		value.AskReason = ""
+		value.AskReason, value.LegacyGuardUnreadable = "", false
 		value.AnswersRead = true
 		value.Unreadable = unread
 		value.askForHeldRuns()
@@ -365,7 +398,9 @@ func cutCause(cause string) string {
 // the record keeps the read the head owed, and any its own bridge took in, and the request is renewed
 // (renewAfterAnswer), so Dispatch's delete at the revision it listed leaves it. The record keeps
 // cause, cut to maxUnreadableBytes, and stays not complete until a whole read answers it
-// (RecordAnswer). It names no pull request, as RecordAnswer does, and answers the sequence of the
+// (RecordAnswer). It takes no run's state, so it clears no guard; where its boundary covers every
+// live guard of the head, it marks the head LegacyGuardUnreadable, which asks no read for those
+// guards again. It names no pull request, as RecordAnswer does, and answers the sequence of the
 // version it committed.
 func (w *Writer) RecordUnreadable(ctx context.Context, head cievidence.Head, boundary uint64, cause string) (uint64, error) {
 	if cause == "" {
@@ -375,6 +410,9 @@ func (w *Writer) RecordUnreadable(ctx context.Context, head cievidence.Head, bou
 	value, newer, err := w.store.writeAnswer(ctx, head, boundary, func(value *evidenceValue, _ uint64, newer bool) bool {
 		if !newer {
 			value.AskReason = ""
+		}
+		if value.guardsCoveredBy(boundary) {
+			value.LegacyGuardUnreadable = true
 		}
 		value.AnswersRead = true
 		value.Unreadable = cause

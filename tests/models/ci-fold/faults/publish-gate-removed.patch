@@ -1,0 +1,12 @@
+# publish-gate-removed: the summary pass settles a completed entry whose run the evidence holds unresolved or guarded, which violates neverBackward.
+--- a/tests/models/ci-fold/ci_fold.qnt
++++ b/tests/models/ci-fold/ci_fold.qnt
+@@ -768,7 +768,7 @@ module ci_fold {
+       val active = pass.evidence.present
+       val base = if (active) pass.evidence else newRecord(pass.evidence.series + 1)
+       val trial = bridgeProjection(base, o, pass.sequence + 1, active)
+-      if (trial != pass.evidence or gated(pass.evidence, o)) {
++      if (trial != pass.evidence) {
+         val r = bridgedRecord(base, pass.projections, pass.sequence + 1, active)
+         val ps = project(pass.projections, Set(p), r, shared)
+         val ss = rearmProjections(pass.settlements, pass.projections, ps, ls)

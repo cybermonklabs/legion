@@ -814,14 +814,17 @@ type sourceChange struct {
 // (sourceTransition), unless its head owes two revisions already, where it waits for a slot and at
 // ctx's end fails with ErrRevisionSlotsFull, its refusal counted and logged (refuseChange). The head
 // fence runs apply once for each attempt it decides, and what changeSource answers is the last
-// attempt's: the one that committed, where one did. It renews no read request (changeEvidence).
+// attempt's: the one that committed, where one did. A committed change that began the head's
+// episode of live guards, its LegacyGuardAt moved from 0, is logged (logGuardSeeded). It renews no
+// read request (changeEvidence).
 func (s *Store) changeSource(ctx context.Context, head cievidence.Head, apply func(value *evidenceValue, seq, before uint64) bool) (sourceChange, error) {
 	var change sourceChange
 	var before uint64
 	var stored string
+	var guardAt int64
 	attempt := func(value *evidenceValue, seq uint64) bool { return apply(value, seq, before) }
 	committed, err := s.changeHead(ctx, head, func(snap *headSnapshot, op string) (*headWrite, error) {
-		before, stored = snap.sourceSeq(), snap.source.AskReason
+		before, stored, guardAt = snap.sourceSeq(), snap.source.AskReason, snap.source.LegacyGuardAt
 		return s.sourceTransition(snap, op, attempt, &change.value)
 	})
 	if errors.Is(err, ErrRevisionSlotsFull) {
@@ -833,6 +836,9 @@ func (s *Store) changeSource(ctx context.Context, head cievidence.Head, apply fu
 	change.committed, change.owed = committed, stored
 	if committed {
 		change.owed = change.value.AskReason
+		if guardAt == 0 && change.value.LegacyGuardAt != 0 {
+			s.logGuardSeeded(head, change.value)
+		}
 	}
 	return change, nil
 }
@@ -893,6 +899,7 @@ func (s *Store) sourceTransition(snap *headSnapshot, op string, apply func(*evid
 	if slot == slotFull {
 		return nil, errSlotWait
 	}
+	value.settleGuards(s.clock.Now())
 	acked := snap.acked()
 	if value.Kept != nil && value.Kept.Seq <= acked {
 		value.Kept = nil

@@ -1851,10 +1851,11 @@ func TestEveryEvidenceValueStaysWithinItsSizedBound(t *testing.T) {
 	// bytes JSON writes in six, in a record framed and compressed as the store stores it, beside the
 	// sending state at its largest that a source series carries, compressed as it stores it.
 	ask := slices.MaxFunc([]string{askUnknownHead, "check run held for a whole read", "differing completed observations",
-		"commit status held for a whole read", askAfterExpiry}, func(a, b string) int { return len(a) - len(b) })
+		"commit status held for a whole read", askAfterExpiry, askGuarded}, func(a, b string) int { return len(a) - len(b) })
 	metadata, err := json.Marshal(evidenceValue{Kind: evidenceKind, Series: snap.source.Series, Seq: most, LowestSeq: most, Complete: true,
 		Record: cievidence.Record{Head: longest}, Read: &cievidence.ReadPoint{Boundary: most, ReadAt: time.Date(9999, 12, 31, 23, 59, 59, 999999999, time.UTC)},
 		AskReason: ask, AnswersRead: true, Unreadable: strings.Repeat("<", maxUnreadableBytes),
+		LegacyGuardAt: math.MaxInt64, LegacyGuardUnreadable: true,
 		Kept: &keptRevision{Seq: most, LowestSeq: most}, Ledger: largestLedger(snap.source.Series)})
 	if err != nil {
 		t.Fatal(err)

@@ -63,6 +63,11 @@
           "name": "lower-id-replaces-completed",
           "patch": "tests/models/ci-fold/faults/lower-id-replaces-completed.patch",
           "violates": "neverBackward"
+        },
+        {
+          "name": "publish-gate-removed",
+          "patch": "tests/models/ci-fold/faults/publish-gate-removed.patch",
+          "violates": "neverBackward"
         }
       ],
       "depths": {

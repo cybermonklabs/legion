@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -1951,12 +1952,30 @@ func TestTheSettlementStateTable(t *testing.T) {
 			if err := main.Record(t.Context(), run); err != nil {
 				t.Fatal(err)
 			}
+			_, wire, _ := storedRaw(t, r.store, Key(o.Owner, o.Repo, o.Number, o.SHA))
+			if wire["ext"] != nil || string(wire["schema"]) != "1" {
+				t.Fatalf("main's write did not store schema 1 with no ext: %v", wire)
+			}
 		}
 		key := Key(o.Owner, o.Repo, o.Number, o.SHA)
 		written := getState(t, r.store, o.Owner, o.Repo, o.Number, o.SHA)
 		pub := &recPub{}
 		if settlements := r.settleNow(t, pub, logger, key); len(settlements) != 0 {
 			t.Fatalf("this build settled main's record before it bridged it: %+v", settlements)
+		}
+		if settlements := r.settleNow(t, pub, logger, key); len(settlements) != 0 {
+			t.Fatalf("Option X's guarded rollback record settled before a read: %+v", settlements)
+		}
+		value := evidenceOf(t, r.store, o)
+		liveGuard(t, value, o)
+		liveGuard(t, value, lint)
+		assertEvidenceAsk(t, r.store, o, true)
+		if _, _, err := r.writer.RecordAnswer(t.Context(), ReadAnswerOf(evidenceHeadOf(o),
+			cievidence.ReadPoint{Boundary: value.Seq, ReadAt: evidenceReadTime()}, []contracts.CIObservation{o, lint}, nil)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.writer.RecordRuns(t.Context(), []contracts.CIObservation{o, lint}); err != nil {
+			t.Fatal(err)
 		}
 		settled := onlySettlement(t, r.settleNow(t, pub, logger, key), "the bridged record")
 		if runOf(t, settled, o.CheckName).ID != 100 || runOf(t, settled, "lint").ID != 200 || !slices.Equal(settled.Failed.Checks, []string{"lint"}) ||
