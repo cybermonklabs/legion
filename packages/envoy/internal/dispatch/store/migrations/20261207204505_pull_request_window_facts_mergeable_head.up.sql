@@ -1,7 +1,5 @@
 -- 20261207204505_pull_request_window_facts_mergeable_head.up.sql — the head and base branch at
 -- which the merge window's read of GitHub answered a pull request MERGEABLE.
--- replaces: 20261207204505_pull_request_window_facts_mergeable_head.up.sql sha256:763b1a31f7d6e2162e191830438f108a608fdd2e2cd1530bbf6d304587ddfe64
--- replaces: 20261207204505_pull_request_window_facts_mergeable_head.up.sql sha256:2853876c796ecfe39d8f0ccea7ef23982a766a19e23833ae4f699191a46e2d9f
 --
 -- 20261206113015 records the head and base branch of a CONFLICTING answer. That pair tells a
 -- conflict from everything else, which is all the window's own verdict asks: outside the queue a

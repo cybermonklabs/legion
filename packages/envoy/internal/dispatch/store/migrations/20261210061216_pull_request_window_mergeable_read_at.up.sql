@@ -1,6 +1,4 @@
 -- 20261210061216_pull_request_window_mergeable_read_at.up.sql — provenance for a mergeability read.
--- replaces: 20261210061216_pull_request_window_mergeable_read_at.up.sql sha256:522e4da9564fad206188ba6f4937c37720b4792d38f1dad608d5636e72592ce7
--- replaces: 20261210061216_pull_request_window_mergeable_read_at.up.sql sha256:be7fdf2438515c476f6224e4f2ab1c27819c9daa254b946b15e250feb55f5c4d
 --
 -- A head/base-branch pair alone is not safe across mixed binaries. An older writer does not
 -- clear the affirmative pair on UNKNOWN. Unrelated facts writes advance updated_at, so that
