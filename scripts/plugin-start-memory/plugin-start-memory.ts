@@ -10,7 +10,7 @@
 // pair       measures one pair of starts, the no-plugin arm and the plugin arm, in the given order;
 // combine    takes thirteen pairs and prints each arm's median and the difference the plugins make;
 // round      measures one four-arm round: no plugin, pi-envoy, pi-legion, both, in a fixed order;
-// attribute  takes five rounds and prints each arm's median, each plugin's part and their overlap.
+// attribute  takes thirteen rounds and prints each arm's median, each plugin's part, the overlap.
 //
 // README.md beside this file gives every option, the protocol these implement, what the output
 // means and the refusals.
@@ -106,16 +106,21 @@ const PAIR_ORDERS: readonly Order[] = Array.from({ length: 13 }, (_, i) =>
 
 /** The four arms of a round, in the order attribute prints them. */
 const ARMS = ["none", "envoy", "legion", "both"] as const satisfies readonly Arm[];
-/** The start order of each of the five rounds attribute takes, round 1 first, fixed before any set
- *  runs: rounds 1 to 4 put each arm once in each place, and round 5 runs round 1's backwards. */
-const ROUND_ORDERS: readonly (readonly Arm[])[] = [
+/** The four start orders of a round; taken in turn, each four rounds put each arm once in each
+ *  place. */
+const START_ORDERS: readonly (readonly Arm[])[] = [
   ["none", "envoy", "legion", "both"],
   ["envoy", "legion", "both", "none"],
   ["legion", "both", "none", "envoy"],
   ["both", "none", "envoy", "legion"],
-  ["both", "legion", "envoy", "none"],
 ];
-/** The values of round's --round, "1" to "5". */
+/** The start order of each of the thirteen rounds attribute takes, round 1 first, fixed before any
+ *  set runs: the four orders in turn, so rounds 5, 9 and 13 take round 1's order again. */
+const ROUND_ORDERS: readonly (readonly Arm[])[] = Array.from(
+  { length: 13 },
+  (_, i) => START_ORDERS[i % START_ORDERS.length]
+);
+/** The values of round's --round, "1" to "13". */
 const ROUNDS = ROUND_ORDERS.map((_, i) => String(i + 1));
 
 const READING_COLUMNS = [
@@ -1235,7 +1240,7 @@ function readRound(path: string, position: number): RoundResult {
   return result;
 }
 
-/** The conditions the five rounds must share, by the name a refusal gives each. */
+/** The conditions the thirteen rounds must share, by the name a refusal gives each. */
 function roundShared(result: RoundResult): Record<string, unknown> {
   const { conditions } = result;
   return {

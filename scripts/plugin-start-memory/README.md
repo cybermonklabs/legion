@@ -2,7 +2,7 @@
 
 `plugin-start-memory.ts` measures how much anonymous memory the two Oh My Pi plugins, pi-envoy and pi-legion, add to an `omp` process at start.
 It starts `omp` under fixed conditions, without the plugins and with them, reads each process's memory at the same moment after its spawn, and compares the medians of thirteen pairs of such starts.
-Five four-arm rounds, each a start with no plugin, with pi-envoy, with pi-legion and with both, split what both plugins add into each plugin's part and their overlap.
+Thirteen four-arm rounds, each a start with no plugin, with pi-envoy, with pi-legion and with both, split what both plugins add into each plugin's part and their overlap.
 The work is split into six subcommands, so that each command starts at most four `omp` processes, one after the other.
 `prime`, `pair` and `round` are short; `pack` installs and builds the commit's tree, and can take several minutes.
 
@@ -20,7 +20,7 @@ bun scripts/plugin-start-memory/plugin-start-memory.ts <pack|prime|pair|combine|
 
 - `round` measures one four-arm round: one start with no plugin, one with pi-envoy, one with pi-legion and one with both, in the order fixed for that round.
 
-- `attribute` takes five rounds and prints the readings, each arm's median, each plugin's part and their overlap.
+- `attribute` takes thirteen rounds and prints the readings, each arm's median, each plugin's part and their overlap.
 
 It needs Linux (`/proc/self/smaps`), Bun and an executable `omp`.
 `pack` also needs git, tar, bash, jq and access to the dependency registry or a populated Bun cache.
@@ -275,10 +275,12 @@ A MiB is 1024 KiB, and each MiB figure is rounded to one decimal; each differenc
 ### round
 
 ```text
-round --plugins <dir> --parse-cache <cache dir> --round 1|2|3|4|5 --out <file.json> [--omp <path>]
+round --plugins <dir> --parse-cache <cache dir> --round 1|2|…|13 --out <file.json> [--omp <path>]
 ```
 
-Runs one round of four measured starts, one after the other: one start of each arm, in the order the program fixes for round `--round`:
+Runs one round of four measured starts, one after the other: one start of each arm, in the order the program fixes for round `--round`.
+`--round` is one of the decimal numbers `1` to `13`, written without a sign or a leading zero.
+The program fixes four orders:
 
 1. `none`, `envoy`, `legion`, `both`
 
@@ -288,10 +290,10 @@ Runs one round of four measured starts, one after the other: one start of each a
 
 4. `both`, `none`, `envoy`, `legion`
 
-5. `both`, `legion`, `envoy`, `none`
-
-Rounds 1 to 4 put each arm once in each place, and round 5 runs round 1's order backwards.
+The rounds take them in turn: rounds 1, 5, 9 and 13 run the first order, rounds 2, 6 and 10 the second, rounds 3, 7 and 11 the third, and rounds 4, 8 and 12 the fourth.
+So any four rounds in a row put each arm once in each place, and round 13 runs round 1's order again.
 No option changes an order.
+A `round` command runs one round, four starts, and never a whole set.
 Each start runs as a `pair` start runs: a fresh HOME, the same command line for its arm, the same environment, the reading 25 000 ms after the spawn, and the same end.
 `<file.json>` must not exist, and its directory must.
 
@@ -336,19 +338,19 @@ It prints no summary, and `attribute` refuses that file.
 ### attribute
 
 ```text
-attribute <round1.json> <round2.json> <round3.json> <round4.json> <round5.json> --out <summary.json>
+attribute <round1.json> <round2.json> … <round13.json> --out <summary.json>
 ```
 
-Takes the files of the five rounds of one set, round 1 first, and refuses them, before it prints anything, unless:
+Takes the files of the thirteen rounds of one set, round 1 first, and refuses them, before it prints anything, unless:
 
-- there are exactly five, each holds what `round` writes, and the file in place N holds round N, so no round is missing or given twice;
+- there are exactly thirteen, each holds what `round` writes, and the file in place N holds round N, so no round is missing, given twice or out of its place;
 
 - no round failed: a file that holds a failure is refused, naming the arm and the first line of the reason;
 
 - each holds every condition `round` writes, in the form `round` writes it: the binary's path and sha256, the plugins directory, both plugins' `name@version`, a full packed commit sha or `null`, the start files with their hashes, the parse cache directory and the whole `primed.json`, a command line for each of the four arms and no other, the variable names, the reading time, the lateness limit and the time it was written.
   A condition missing from every file is refused, not taken as shared;
 
-- each ran its round's fixed order and holds exactly one reading of each arm, in that order: no arm missing, none twice, no other;
+- each ran its round's fixed order, round 1's in rounds 1, 5, 9 and 13, and holds exactly one reading of each arm, in that order: no arm missing, none twice, no other;
 
 - each reading has its `spawnedAtMs`, and its `anonKiB` is a finite number of at least 0;
 
@@ -366,8 +368,9 @@ pi-legion: @sjawhar/pi-legion@<version>
 parse cache: primed <time>
 round      none anonMiB envoy anonMiB legion anonMiB both anonMiB start order
 1                   ...           ...            ...          ... none,envoy,legion,both
+2                   ...           ...            ...          ... envoy,legion,both,none
 ...
-5                   ...           ...            ...          ... both,legion,envoy,none
+13                  ...           ...            ...          ... none,envoy,legion,both
 median anonMiB none: <n>
 median anonMiB envoy: <n>
 median anonMiB legion: <n>
@@ -380,7 +383,8 @@ sum (both - none medians): <n> MiB
 
 - One row per round: each arm's `anonKiB` in MiB, and the order the round's starts ran in.
 
-- Each arm's median: the middle one of its five readings.
+- Each arm's median: the middle one of its thirteen readings, the seventh from the smallest.
+  The four medians can come from four different rounds.
 
 - Each plugin's part, its own arm's median less the no-plugin arm's: `envoy = median(envoy) - median(none)` and `legion = median(legion) - median(none)`.
 
@@ -391,8 +395,9 @@ sum (both - none medians): <n> MiB
 - The sum, `median(both) - median(none)`, which the two parts and the overlap add up to.
 
 Each median and each difference is taken from the unrounded KiB, and only the printed figures are rounded, each on its own, so the three printed parts can add up to a figure that differs from the printed sum in the last digit.
-Every figure comes from the five rounds of the one set: `attribute` never subtracts a median of one set from a median of another.
+Every figure comes from the thirteen rounds of the one set: `attribute` never subtracts a median of one set from a median of another.
 It applies no bound and prints no pass or fail, and its exit status is 0 whatever the figures are.
+The worked example of a four-arm set says what an overlap of 20 MiB or more leads to.
 
 It writes `<summary.json>`, one object: `conditions` (`ompSha256`, `argv`, `versions`, `packedCommit`, `files`, `primed`, `env`, `readingAtMs`, `lateMs`), `rounds` (each round's number, `file`, `order`, `anonKiB` by arm, and `record`, the round file's whole content), `medians` (by arm, `anonKiB` and `anonMiB`), `attribution` (`envoyMiB`, `legionMiB`, `overlapMiB` and `bothLessNoneMiB`, unrounded) and `time`.
 
@@ -465,20 +470,33 @@ bun "$H" pack --commit <head sha> --out "$W/plugins"
 bun "$H" prime --plugins "$W/plugins" --out "$W/cache"
 bun "$H" round --plugins "$W/plugins" --parse-cache "$W/cache" --round 1 --out "$W/round1.json"
 bun "$H" round --plugins "$W/plugins" --parse-cache "$W/cache" --round 2 --out "$W/round2.json"
-# … one command for each round up to round5.json, each with its own --round
-bun "$H" round --plugins "$W/plugins" --parse-cache "$W/cache" --round 5 --out "$W/round5.json"
-bun "$H" attribute "$W"/round{1..5}.json --out "$W/attribution.json"
+# … one command for each round up to round13.json, each with its own --round
+bun "$H" round --plugins "$W/plugins" --parse-cache "$W/cache" --round 13 --out "$W/round13.json"
+bun "$H" attribute "$W"/round{1..13}.json --out "$W/attribution.json"
 ```
 
 1. `pack` and `prime` are those of the warm-cache measurement; one primed cache serves both, since a start copies the cache and never changes it.
 
-2. The five `round` commands run the five rounds, one round per command, rounds 1 to 5 in that order.
-   Each takes under two minutes: four starts of 25 s each, and the ends.
+2. The thirteen `round` commands run the thirteen rounds, one round per command, rounds 1 to 13 in that order.
+   Each runs four starts, one after the other, each read 25 000 ms after its spawn and then ended.
 
-3. `attribute` checks the five files and prints the twenty readings, the four medians and the attribution.
+3. `attribute` checks the thirteen files and prints the fifty-two readings, the four medians and the attribution.
 
 Keep every sample.
 When a start fails, `round` reports it and writes its file with the failure: run that round's command once more into a new file, such as `round3-again.json`, give that file to `attribute` in that round's place, and report the failure with the result.
 Never run a round or a set again to get a better median.
 
-Record the twenty readings (the rows `attribute` prints, or `rounds` in its summary), the full sha of the harness commit that ran, and the bundles' commit (`attribute`'s `commit:` line).
+Record the fifty-two readings (the rows `attribute` prints, or `rounds` in its summary), the full sha of the harness commit that ran, and the bundles' commit (`attribute`'s `commit:` line).
+A set recorded at another harness commit is read with that commit's `attribute`.
+
+### An overlap of 20 MiB or more
+
+The overlap meets c-parts, the parts check, only when its size, of either sign, is under 20 MiB: `abs(overlapMiB) < 20`, with `overlapMiB` from `attribution` in the summary.
+`attribute` does not apply that check, and no subcommand runs a set or runs one again.
+An overlap of 20 MiB or more in size is a part that no mechanism explains yet, and no reason to run the set again:
+
+1. Find what holds it with an arm that changes one thing, such as one plugin loaded alone against both loaded in each order, or the allocator's load peak read with one plugin and with both.
+
+2. Post that arm's readings before and after, and add the part to the table of parts under its mechanism.
+
+3. If the evidence shows that the part cannot be cut where it is made, post that evidence before any change to the bound.
