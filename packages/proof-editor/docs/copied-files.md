@@ -252,7 +252,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 75. A paragraph's lines, a task item's first paragraph, and source lines.
     `src/block-schema.ts`'s `rejectUnsupportedDirectiveSyntax` keeps an `ancestors` stack of the nodes around each paragraph.
     It builds the document's LF view once per call with `lineFeedText` from `./line-feeds`, Legion's own module.
-    For each paragraph it calls `paragraphLineRefusal` from `./paragraph-lines`, Legion's own module, once, with the view, the paragraph's start and end offsets in the tree, the ancestors, whether the paragraph opens with a checkbox, the count of directives around it and `unsupportedDirectiveReason` itself.
+    Beside it, once per call too, it makes the view's paragraph line reader with `paragraphLineReader` from `./paragraph-lines`, Legion's own module, from the view and `unsupportedDirectiveReason` itself.
+    For each paragraph it calls that reader once, with the paragraph's start and end offsets in the tree, the ancestors, whether the paragraph opens with a checkbox and the count of directives around it.
     That call judges the paragraph's lines as the document service reads them and gives the first it refuses, in document order: that line's offset in the view and its reason, or nothing.
     Where it gives a line, the copy throws an error whose message is `line <n>: ` then the reason, where n is the line that `lineNumber` from `./line-feeds` gives for that offset.
     It calls `lineNumber` only when throwing, so the reported line does not depend on the task extension's line number and costs one document-prefix scan at most.

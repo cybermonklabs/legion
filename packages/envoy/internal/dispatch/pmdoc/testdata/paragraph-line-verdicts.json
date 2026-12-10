@@ -519,6 +519,36 @@
       "case": "inside 31 nested typed blocks: a no-break space, then `:::a{x=1}`, after `a`",
       "markdown": ":::::::::::::::::::::::::::::::::callout{}\n::::::::::::::::::::::::::::::::callout{}\n:::::::::::::::::::::::::::::::callout{}\n::::::::::::::::::::::::::::::callout{}\n:::::::::::::::::::::::::::::callout{}\n::::::::::::::::::::::::::::callout{}\n:::::::::::::::::::::::::::callout{}\n::::::::::::::::::::::::::callout{}\n:::::::::::::::::::::::::callout{}\n::::::::::::::::::::::::callout{}\n:::::::::::::::::::::::callout{}\n::::::::::::::::::::::callout{}\n:::::::::::::::::::::callout{}\n::::::::::::::::::::callout{}\n:::::::::::::::::::callout{}\n::::::::::::::::::callout{}\n:::::::::::::::::callout{}\n::::::::::::::::callout{}\n:::::::::::::::callout{}\n::::::::::::::callout{}\n:::::::::::::callout{}\n::::::::::::callout{}\n:::::::::::callout{}\n::::::::::callout{}\n:::::::::callout{}\n::::::::callout{}\n:::::::callout{}\n::::::callout{}\n:::::callout{}\n::::callout{}\n:::callout{}\na\n\u00a0:::a{x=1}\n:::\n::::\n:::::\n::::::\n:::::::\n::::::::\n:::::::::\n::::::::::\n:::::::::::\n::::::::::::\n:::::::::::::\n::::::::::::::\n:::::::::::::::\n::::::::::::::::\n:::::::::::::::::\n::::::::::::::::::\n:::::::::::::::::::\n::::::::::::::::::::\n:::::::::::::::::::::\n::::::::::::::::::::::\n:::::::::::::::::::::::\n::::::::::::::::::::::::\n:::::::::::::::::::::::::\n::::::::::::::::::::::::::\n:::::::::::::::::::::::::::\n::::::::::::::::::::::::::::\n:::::::::::::::::::::::::::::\n::::::::::::::::::::::::::::::\n:::::::::::::::::::::::::::::::\n::::::::::::::::::::::::::::::::\n:::::::::::::::::::::::::::::::::\n",
       "refusedLine": null
+    },
+    {
+      "case": "a list item whose marker ends its line: `:::` then two spaces on its last line, three columns past the item's content",
+      "markdown": "-\n  a\n     :::  \n",
+      "refusedLine": 3
+    },
+    {
+      "case": "a list item whose marker ends its line: `:::` then two spaces on its last line, four columns past the item's content",
+      "markdown": "-\n  a\n      :::  \n",
+      "refusedLine": null
+    },
+    {
+      "case": "a list item whose marker a tab ends: `:::` then two spaces on its last line, four columns past the item's content",
+      "markdown": "-\t\n  a\n      :::  \n",
+      "refusedLine": null
+    },
+    {
+      "case": "an ordered item whose marker ends its line: `:::` then two spaces on its last line, three columns past the item's content",
+      "markdown": "7.\n   a\n      :::  \n",
+      "refusedLine": 3
+    },
+    {
+      "case": "an ordered item whose marker ends its line: `:::` then two spaces on its last line, four columns past the item's content",
+      "markdown": "7.\n   a\n       :::  \n",
+      "refusedLine": null
+    },
+    {
+      "case": "an ordered item whose marker ends its line: `:::` then two spaces after a tab on its last line, one column past the item's content",
+      "markdown": "7.\n   a\n   \t:::  \n",
+      "refusedLine": 3
     }
   ],
   "namedLines": [

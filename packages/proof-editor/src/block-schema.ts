@@ -28,7 +28,7 @@ import {
   parseMinutesAttribute,
   validateMinutesAttribute,
 } from "./minutes-attribute.js";
-import { paragraphLineRefusal } from "./paragraph-lines.js";
+import { paragraphLineReader } from "./paragraph-lines.js";
 import { markdownSource } from "./typed-block-drawing.js";
 
 // The shape the server declares (packages/contracts/schemas/block-schema.schema.json) is the one
@@ -582,6 +582,7 @@ export function unsupportedDirectiveReason(line: string, directives: number): st
 export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: string): void {
   const ancestors: MarkdownNode[] = [];
   const source = lineFeedText(markdown);
+  const paragraphLineRefusal = paragraphLineReader(source, unsupportedDirectiveReason);
   const { text } = source;
   const reject = (node: MarkdownNode, directives: number, opensWithCheckbox = false): void => {
     if (node.type === "paragraph") {
@@ -589,13 +590,11 @@ export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: s
       const end = node.position?.end;
       if (start?.offset !== undefined && end?.offset !== undefined) {
         const refusal = paragraphLineRefusal({
-          source,
           start: start.offset,
           end: end.offset,
           ancestors,
           opensWithCheckbox,
           directives,
-          lineReason: unsupportedDirectiveReason,
         });
         if (refusal) throw new Error(`line ${lineNumber(text, refusal.offset)}: ${refusal.reason}`);
       }

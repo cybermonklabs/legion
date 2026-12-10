@@ -1,11 +1,12 @@
 /**
  * Go's readings of a paragraph's lines. The document service reads a paragraph line up to three
  * ways, in the order below, and refuses it at the first reading that refuses it; the strict
- * reader judges a paragraph line by these readings alone. `paragraphLineRefusal` judges a
- * paragraph's lines in document order and gives the first that Go refuses. It judges a
- * paragraph's first line by `firstLineReason`, and its later lines by `laterLineJudge`: each line
- * after its first, and in a task item's first paragraph the line under a checkbox that ends its
- * line, since Go reads that paragraph's first line from the checkbox.
+ * reader judges a paragraph line by these readings alone. The reader `paragraphLineReader` makes
+ * for a document judges a paragraph's lines in document order and gives the first that Go
+ * refuses. It judges a paragraph's first line by `firstLineReason`, and its later lines by
+ * `laterLineJudge`: each line after its first, and in a task item's first paragraph the line
+ * under a checkbox that ends its line, since Go reads that paragraph's first line from the
+ * checkbox.
  *
  * Its block parser (pmdoc `unsupportedDirectiveParser`) is offered each line where a block can
  * open, a paragraph's first line included, past the prefixes of the containers that match it, in
@@ -36,12 +37,12 @@
  * readings read to that end (`paragraphLineEnd`); the block parser reads to the LF.
  *
  * The judges read the source's LF view (./line-feeds), as the server's write path reads the text,
- * so an LF alone ends a line. The tree's offsets count into the source remark parsed:
- * `paragraphLineRefusal` converts the paragraph's offsets with the view's `at`, the containers are
- * built from the ancestors' offsets converted the same way, and the line offsets the judges take,
- * and the offset `paragraphLineRefusal` gives, count into the view's text. They read the judged
- * lines and the enclosing containers' prefixes on their opening lines, not a document prefix and
- * not the rest of an opening line.
+ * so an LF alone ends a line. The tree's offsets count into the source remark parsed: the reader
+ * converts the paragraph's offsets with the view's `at`, the containers are built from the
+ * ancestors' offsets converted the same way, and the line offsets the judges take, and the offset
+ * the reader gives, count into the view's text. They read the judged lines, and the enclosing
+ * containers' prefixes on their opening lines once per document, not a document prefix and not
+ * the rest of an opening line.
  */
 
 import type { LineFeedText } from "./line-feeds.js";
@@ -49,7 +50,7 @@ import type { LineFeedText } from "./line-feeds.js";
 interface MarkdownContainer {
   readonly type: string;
   readonly children?: readonly MarkdownContainer[];
-  readonly position?: { readonly start?: { readonly offset?: number } };
+  readonly position?: { readonly start?: { readonly line?: number; readonly offset?: number } };
 }
 
 /** A position in a line of the text, with a zero-based, tab-expanded column. A partially
@@ -109,8 +110,8 @@ function atOffset(text: string, from: Cursor, target: number): Cursor {
 
 /** Strip matching containers in order from the line that starts at `line`. A missing prefix ends
  *  the stripping: the rest of a lazy continuation is offered to block parsers at that container's
- *  parent, not its innermost child. It reads only the containers' prefixes and the spaces and tabs
- *  before them, so it stops before the line's text and its LF. */
+ *  parent, not its innermost child. It reads the containers' prefixes and the spaces and tabs
+ *  around them, and stops before the line's text and its LF. */
 function pastContainers(text: string, line: number, containers: readonly Container[]): Cursor {
   let cursor: Cursor = { offset: line, column: 0 };
   for (const container of containers) {
@@ -171,8 +172,9 @@ function paragraphLineEnd(
 /** A list item's content starts after its marker and one to four columns of spacing. A marker
  *  ending its line, or followed by five or more columns, contributes only one spacing column.
  *  mdast's listItem starts at the marker, so its preceding indentation belongs to the width too.
- *  It reads the marker and the spaces and tabs after it, which an LF ends, and none of the
- *  content. */
+ *  It reads the marker and the spaces and tabs after it, up to the one that takes them past four
+ *  columns; within four columns it reads the character after them too, to tell whether the marker
+ *  ends its line. */
 function listContent(text: string, marker: Cursor): Cursor {
   let offset = marker.offset + 1;
   if (/[0-9]/.test(text[marker.offset])) {
@@ -180,77 +182,83 @@ function listContent(text: string, marker: Cursor): Cursor {
     offset++; // The ordered marker's `.` or `)`.
   }
   const afterMarker = { offset, column: marker.column + offset - marker.offset };
-  const indent = pastIndent(text, afterMarker);
-  const width = indent.column - afterMarker.column;
-  // The marker ends its line when the spaces and tabs after it reach the text's end or an LF.
-  const blank = indent.offset === text.length || text[indent.offset] === "\n";
-  if (blank || width > 4) {
+  let column = afterMarker.column;
+  while (column - afterMarker.column <= 4 && (text[offset] === " " || text[offset] === "\t")) {
+    column = nextColumn(text[offset], column);
+    offset++;
+  }
+  const blank = offset === text.length || text[offset] === "\n";
+  if (blank || column - afterMarker.column > 4) {
     return takeIndent(text, afterMarker, 1);
   }
-  return indent;
+  return { offset, column };
 }
 
-/** Whether no LF stands in `text` from `from` through `target`: whether `target` is on the line
- *  that holds `from`, before its LF. The scan reads from `from` to `target`, or to the LF where
- *  one comes first, never the rest of the line. */
-function onLine(text: string, from: number, target: number): boolean {
-  let offset = from;
-  while (offset <= target && offset < text.length && text[offset] !== "\n") offset++;
-  return offset > target;
-}
-
-/** The containers `ancestors` open around a paragraph, outermost first, each with the prefix Go's
- *  block parser strips from a line inside it. The ancestors' positions are the tree's own offsets.
- *  Each scan reads only a container's prefix on its opening line: back to the line's start, past
- *  the outer containers' prefixes and the indentation to a list item's or typed block's marker,
- *  past a list item's marker and spacing, and through a footnote definition's label and spacing.
- *  The scans stop before the opening line's text, so a long opening line costs nothing for each
- *  paragraph inside the container. */
-function containersOf(source: LineFeedText, ancestors: readonly MarkdownContainer[]): Container[] {
+/** The container `node` opens inside the containers `outer`, with the prefix Go's block parser
+ *  strips from a line inside it, or null where the node opens none. The node's positions are the
+ *  tree's own offsets. */
+function containerOf(
+  source: LineFeedText,
+  node: MarkdownContainer,
+  outer: readonly Container[]
+): Container | null {
+  const nodeStart = node.position?.start;
+  if (nodeStart?.offset === undefined) return null;
   const { text } = source;
+  const offset = source.at(nodeStart.offset);
+  switch (node.type) {
+    case "blockquote":
+      return { type: "quote" };
+    case "footnoteDefinition": {
+      // The definition's opener consumes its label and all spaces or tabs before its first
+      // child (pmdoc footnoteDefinitionParser), where that child starts on the definition's
+      // line. Continuations consume four columns instead.
+      const line = lineStart(text, offset);
+      const childStart = node.children?.[0]?.position?.start;
+      const content =
+        childStart?.offset !== undefined &&
+        childStart.line !== undefined &&
+        childStart.line === nodeStart.line
+          ? atOffset(text, { offset: line, column: 0 }, source.at(childStart.offset))
+          : undefined;
+      return { type: "indent", line, width: 4, content };
+    }
+    case "listItem":
+    case "containerDirective": {
+      const line = lineStart(text, offset);
+      const parent = pastContainers(text, line, outer);
+      const marker = atOffset(text, parent, offset);
+      if (node.type === "containerDirective") {
+        return { type: "cappedIndent", width: marker.column - parent.column };
+      }
+      const content = listContent(text, marker);
+      return { type: "indent", line, width: content.column - parent.column, content };
+    }
+    default:
+      return null;
+  }
+}
+
+/** The containers `ancestors` open around a paragraph, outermost first. `built` holds the
+ *  container of each node a paragraph met before, or null for a node that opens none. A node's
+ *  container depends only on the text and the containers outside it, so it is the same for every
+ *  paragraph under the node: a node met for the first time is built from the containers of the
+ *  nodes outside it, which `built` holds already. Each container is built once per document and
+ *  its scans stop at the container's prefix, so a long opening line costs nothing for each
+ *  paragraph inside the container. */
+function containersOf(
+  source: LineFeedText,
+  built: Map<MarkdownContainer, Container | null>,
+  ancestors: readonly MarkdownContainer[]
+): Container[] {
   const containers: Container[] = [];
   for (const node of ancestors) {
-    const nodeStart = node.position?.start?.offset;
-    if (nodeStart === undefined) continue;
-    const offset = source.at(nodeStart);
-    switch (node.type) {
-      case "blockquote":
-        containers.push({ type: "quote" });
-        break;
-      case "footnoteDefinition": {
-        // The definition's opener consumes its label and all spaces or tabs before its first
-        // child (pmdoc footnoteDefinitionParser). Continuations consume four columns instead.
-        const line = lineStart(text, offset);
-        const childStart = node.children?.[0]?.position?.start?.offset;
-        const childOffset = childStart === undefined ? undefined : source.at(childStart);
-        const content =
-          childOffset !== undefined && onLine(text, offset, childOffset)
-            ? atOffset(text, { offset: line, column: 0 }, childOffset)
-            : undefined;
-        containers.push({ type: "indent", line, width: 4, content });
-        break;
-      }
-      case "listItem":
-      case "containerDirective": {
-        const line = lineStart(text, offset);
-        const parent = pastContainers(text, line, containers);
-        const marker = atOffset(text, parent, offset);
-        if (node.type === "listItem") {
-          const content = listContent(text, marker);
-          containers.push({
-            type: "indent",
-            line,
-            width: content.column - parent.column,
-            content,
-          });
-        } else {
-          containers.push({ type: "cappedIndent", width: marker.column - parent.column });
-        }
-        break;
-      }
-      default:
-        break;
+    let container = built.get(node);
+    if (container === undefined) {
+      container = containerOf(source, node, containers);
+      built.set(node, container);
     }
+    if (container !== null) containers.push(container);
   }
   return containers;
 }
@@ -306,23 +314,21 @@ function firstLineReason(
   );
 }
 
-/** Go's judge of a paragraph's later lines inside the containers `ancestors` name, built once for
- *  the paragraph, which ends at `paragraphEnd` in `source.text`. It takes a later line's start
- *  offset in `source.text` and gives the reason Go refuses that line, or undefined where Go reads
- *  it as the paragraph's text. The three readings come in Go's order. The block parser's
+/** Go's judge of a paragraph's later lines inside `containers`, built once for the paragraph,
+ *  which ends at `paragraphEnd` in `text`, the LF view's text. It takes a later line's start
+ *  offset in `text` and gives the reason Go refuses that line, or undefined where Go reads it as
+ *  the paragraph's text. The three readings come in Go's order. The block parser's
  *  (`unsupportedDirectiveParser`, `judges.blockParser`) comes first, since a line it refuses is a
  *  block of its own in Go: the line past its containers' prefixes and its indentation, to its LF.
  *  Then the paragraph's typed opening (`paragraphDirectiveReason`), from the same start, and then
  *  the browser's (`browserLineReason`, `judges.browser`), from the line's start; both read to the
  *  line's end in the paragraph. */
 function laterLineJudge(
-  source: LineFeedText,
-  ancestors: readonly MarkdownContainer[],
+  text: string,
+  containers: readonly Container[],
   paragraphEnd: number,
   judges: LineJudges
 ): (line: number) => string | undefined {
-  const { text } = source;
-  const containers = containersOf(source, ancestors);
   return (line) => {
     const lineFeed = lineEnd(text, line);
     const cursor = pastContainers(text, line, containers);
@@ -340,10 +346,8 @@ function laterLineJudge(
   };
 }
 
-/** A paragraph of the tree, as `paragraphLineRefusal` judges it. */
+/** A paragraph of the tree, as the reader of `paragraphLineReader` judges it. */
 interface ParagraphLines {
-  /** The document's LF view. */
-  readonly source: LineFeedText;
   /** The paragraph's start offset in the tree, which counts into the source remark parsed. */
   readonly start: number;
   /** The paragraph's end offset in the tree. */
@@ -354,9 +358,6 @@ interface ParagraphLines {
   readonly opensWithCheckbox: boolean;
   /** How many typed blocks stand around the paragraph. */
   readonly directives: number;
-  /** The refusal of a line's text past the whitespace it opens with, inside `directives` typed
-   *  blocks, or undefined where the line is text (block-schema's `unsupportedDirectiveReason`). */
-  readonly lineReason: (line: string, directives: number) => string | undefined;
 }
 
 /** A paragraph line Go refuses: where it starts in the LF view's text, and Go's reason. */
@@ -365,40 +366,57 @@ interface LineRefusal {
   readonly reason: string;
 }
 
-/** The first line of `paragraph`, in document order, that Go refuses, or undefined where Go reads
- *  each of its lines as the paragraph's text. The block parser's reading asks `lineReason` at the
+/** The reader of the paragraphs of one document, whose LF view is `source`: it gives the first
+ *  line of a paragraph, in document order, that Go refuses, or undefined where Go reads each of
+ *  its lines as the paragraph's text. `lineReason` is the refusal of a line's text past the
+ *  whitespace it opens with, inside a count of typed blocks, or undefined where the line is text
+ *  (block-schema's `unsupportedDirectiveReason`). The block parser's reading asks it at the
  *  paragraph's count of typed blocks, and the browser's at none, since the browser's parser reads
- *  a typed block's opening as text at any nesting. */
-export function paragraphLineRefusal(paragraph: ParagraphLines): LineRefusal | undefined {
-  const { source, ancestors, opensWithCheckbox, directives, lineReason } = paragraph;
+ *  a typed block's opening as text at any nesting. The reader builds the container a node opens
+ *  the first time it judges a paragraph under that node, and keeps it for every later paragraph
+ *  under it, so it serves the paragraphs of the one tree remark parsed from `source`. */
+export function paragraphLineReader(
+  source: LineFeedText,
+  lineReason: (line: string, directives: number) => string | undefined
+): (paragraph: ParagraphLines) => LineRefusal | undefined {
   const { text } = source;
-  const start = source.at(paragraph.start);
-  const paragraphEnd = source.at(paragraph.end);
-  const judges: LineJudges = {
-    blockParser: (line) => lineReason(line, directives),
-    browser: (line) => lineReason(line, 0),
-  };
-  // A task item's first paragraph starts on the line under its checkbox exactly when an LF stands
-  // right before its start. The task-list extension (mdast-util-gfm-task-list-item) moves the
-  // paragraph's start past one source character of its first text, so a start just after an LF
-  // is on the next line, and the view's `at` maps an offset at a CRLF's dropped LF to the next
-  // line's start. That first line is then a later line in Go's reading. Otherwise the paragraph's
-  // first line is the checkbox's, the start resting on that line's text or, where the extension
-  // leaves it, at the checkbox itself; Go reads that line from the checkbox, so it is skipped.
-  const underCheckbox = opensWithCheckbox && text[start - 1] === "\n";
-  let laterLine: ((line: number) => string | undefined) | undefined;
-  let lineOffset = start;
-  for (const [index, line] of text.slice(start, paragraphEnd).split("\n").entries()) {
-    const offset = lineOffset;
-    lineOffset += line.length + 1;
-    let reason: string | undefined;
-    if (index > 0 || underCheckbox) {
-      laterLine ??= laterLineJudge(source, ancestors, paragraphEnd, judges);
-      reason = laterLine(offset);
-    } else if (!opensWithCheckbox) {
-      reason = firstLineReason(text, offset, paragraphEnd, judges);
+  const built = new Map<MarkdownContainer, Container | null>();
+  return (paragraph) => {
+    const { ancestors, opensWithCheckbox, directives } = paragraph;
+    const start = source.at(paragraph.start);
+    const paragraphEnd = source.at(paragraph.end);
+    const judges: LineJudges = {
+      blockParser: (line) => lineReason(line, directives),
+      browser: (line) => lineReason(line, 0),
+    };
+    // A task item's first paragraph starts on the line under its checkbox exactly when an LF
+    // stands right before its start. The task-list extension (mdast-util-gfm-task-list-item)
+    // moves the paragraph's start past one source character of its first text, so a start just
+    // after an LF is on the next line, and the view's `at` maps an offset at a CRLF's dropped LF
+    // to the next line's start. That first line is then a later line in Go's reading. Otherwise
+    // the paragraph's first line is the checkbox's, the start resting on that line's text or,
+    // where the extension leaves it, at the checkbox itself; Go reads that line from the
+    // checkbox, so it is skipped.
+    const underCheckbox = opensWithCheckbox && text[start - 1] === "\n";
+    let laterLine: ((line: number) => string | undefined) | undefined;
+    let lineOffset = start;
+    for (const [index, line] of text.slice(start, paragraphEnd).split("\n").entries()) {
+      const offset = lineOffset;
+      lineOffset += line.length + 1;
+      let reason: string | undefined;
+      if (index > 0 || underCheckbox) {
+        laterLine ??= laterLineJudge(
+          text,
+          containersOf(source, built, ancestors),
+          paragraphEnd,
+          judges
+        );
+        reason = laterLine(offset);
+      } else if (!opensWithCheckbox) {
+        reason = firstLineReason(text, offset, paragraphEnd, judges);
+      }
+      if (reason !== undefined) return { offset, reason };
     }
-    if (reason !== undefined) return { offset, reason };
-  }
-  return undefined;
+    return undefined;
+  };
 }
