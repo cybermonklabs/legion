@@ -1146,11 +1146,21 @@ type IssueSummary struct {
 
 // IssueSummaryPage is one page of GET /api/v1/issues?limit=&offset=: the issues at [offset,
 // offset+limit) of the filtered listing, in its order, and Total, how many the filters matched.
+// A page read with after= answers Offset 0, and its issues are the Limit rows after the cursor's
+// row, not the rows at [Offset, Offset+Limit).
+// A page of one priority's issues and nothing else (advances=<id>, with open, limit, offset or
+// after alone) carries NextAfter where more rows follow its last, but only once the server sends
+// that page's own statement, which it does once it has read the fills of priority_members'
+// membership, fields and order done. NextAfter is the cursor of the last row, which `after=` reads
+// the next page from. Until then such a page carries no NextAfter even where more rows follow, so
+// a caller that gets none pages on by Total, Limit and Offset. Every other page, and the last,
+// carries none.
 type IssueSummaryPage struct {
-	Issues []IssueSummary `json:"issues"`
-	Total  int            `json:"total"`
-	Limit  int            `json:"limit"`
-	Offset int            `json:"offset"`
+	Issues    []IssueSummary `json:"issues"`
+	Total     int            `json:"total"`
+	Limit     int            `json:"limit"`
+	Offset    int            `json:"offset"`
+	NextAfter string         `json:"next_after,omitempty"`
 }
 
 // SearchOwner identifies the issue or standalone project document that owns a search result.
@@ -1704,8 +1714,10 @@ type Artifact struct {
 	CreatedAt time.Time `json:"created_at"`
 	// Retired is whether the document was retired (artifact_retirements, docs.RetireDocument): it
 	// is in no list of its issue's or its project's documents, plays no role, and its approval no
-	// longer stands, while its row, its versions and its address stay readable. No response
-	// carries it.
+	// longer stands, while its row, its versions and its address stay readable. No JSON body
+	// carries it, since a client of a release before reads an artifact strictly: a read of the one
+	// document answers it in the Dispatch-Document-Retired header
+	// (contracts.DispatchDocumentRetiredHeader).
 	Retired  bool      `json:"-"`
 	Versions []Version `json:"versions"`
 	// Approval is the document's approval as of its latest version, derived from
@@ -5201,6 +5213,11 @@ type ReferenceTarget struct {
 	// issue's documents included, on a gone member and on every other kind.
 	DocumentName string      `json:"document_name,omitempty"`
 	TextTree     DisplayTree `json:"text_tree,omitempty"`
+	// NameTree is Name as the tree a reader is shown, on a member naming an interaction, a lens,
+	// a risk, a constraint or a lens kind that is not gone, whose name is the head of its stored
+	// text, and only for a caller that sent `Dispatch-Trees: 1`. A member of any other kind
+	// carries none: a block's whole text is its TextTree.
+	NameTree DisplayTree `json:"name_tree,omitempty"`
 }
 
 // ReferenceTargets is GET /api/v1/reference-targets: one member per ?ref= the request named, in
