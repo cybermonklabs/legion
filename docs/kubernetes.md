@@ -9953,8 +9953,9 @@ Before the release, the other cluster and the daemon need these:
 - **A broker that trusts the other cluster's issuer.**
   The pods of the other cluster enroll with the secrets broker by that cluster's tokens.
   The daemon still logs in to the broker with its own cluster's token.
-  At this version the broker trusts one issuer (`BROKER_K8S_OIDC_ISSUER` names one issuer).
-  So the broker's change that trusts a second cluster's issuer (`dispatch://INFRA-7751`) must run before the pods move, so the broker trusts the other cluster's issuer as well as the issuer of the daemon's cluster.
+  The broker trusts each issuer that `BROKER_K8S_OIDC_ISSUER` names: comma-separated `<name>=<issuer URL>` entries, or one bare issuer URL.
+  So before the pods move, `BROKER_K8S_OIDC_ISSUER` names the other cluster's issuer beside the issuer of the daemon's cluster, each as a named entry.
+  Where `runtime.kubernetes.agent_secrets.exchange_audience` is set, the exchange takes a pod's token only from the issuers that `BROKER_EXCHANGE_K8S_ISSUER` names, and of those only from the issuers the pods' account's own exchange entry names, or the first issuer of `BROKER_K8S_OIDC_ISSUER` alone where the entry names none; so `BROKER_EXCHANGE_K8S_ISSUER` and that entry name the other cluster's issuer too.
   Keep the account the daemon logs in as: the broker holds a pod's grants to the pair of the pod's account and the account its daemon logs in as, so a role's session enrolled in the other cluster takes what the same session held in the first only while both accounts keep their names ([Operator configuration](#operator-configuration)).
   Keep the pods' account too: the broker holds a session name for the account a pod's token proves, by the account's name alone, which names no cluster, so each role's pod in the other cluster enrolls and trades under the session name its pod held in the first, with no `BROKER_SESSION_ACCOUNT_PAIRS`.
   A move that also changes `runtime.kubernetes.pod.service_account` needs that setting first, which pairs accounts and names no cluster (the item on moving the daemon's pods to another ServiceAccount in [Operator configuration](#operator-configuration)).
