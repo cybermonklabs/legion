@@ -54,13 +54,21 @@ func newInstallRig(t *testing.T) *installRig {
 	// TMPDIR may sit behind a symlink; install writes the resolved path, so the rig's binary
 	// lives at one. The socket keeps the short unresolved path (unix socket paths are capped).
 	// install refuses a binary path, and a socket or other path the unit's Environment= lines
-	// name, that holds a character systemd would split or expand (installEscaped): a guard on the
-	// unit it writes. So the rig's directory holds none of them, wherever TMPDIR is.
-	dir := testtmp.Without(t, filepath.Join("cfg", "systemd", "user", "agent-secrets-helper.service"), installEscaped)
-	real, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// name, that holds a character systemd would split or expand (needsEscaping): a guard on the
+	// unit it writes. So neither the rig's directory nor the path it resolves to holds one of
+	// them, wherever TMPDIR is and wherever it points.
+	var real string
+	dir := testtmp.WithoutAccepting(t, filepath.Join("cfg", "systemd", "user", "agent-secrets-helper.service"), needsEscaping, func(made string) error {
+		resolved, err := filepath.EvalSymlinks(made)
+		if err != nil {
+			return err
+		}
+		if strings.ContainsAny(resolved, needsEscaping) {
+			return fmt.Errorf("it resolves to %q, which holds one of %q", resolved, needsEscaping)
+		}
+		real = resolved
+		return nil
+	})
 	bin := filepath.Join(dir, "bin")
 	if err := os.Mkdir(bin, 0o755); err != nil {
 		t.Fatal(err)
@@ -100,11 +108,6 @@ func newInstallRig(t *testing.T) *installRig {
 
 // shellQuote is s as one single-quoted shell word, each ' in it closed, escaped and reopened.
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
-
-// installEscaped is every character install refuses in a path it writes into the unit: its
-// needsEscaping (install.go), whitespace ExecStart would split on, a quote, and the `%` and `$`
-// systemd expands.
-const installEscaped = " \t\r\n\"'\\%$;"
 
 func (r *installRig) run(args ...string) error {
 	r.t.Helper()

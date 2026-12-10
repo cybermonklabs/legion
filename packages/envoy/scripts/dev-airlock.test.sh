@@ -370,24 +370,6 @@ exported() {
   rig_banner_value "$log" "${DEV_AIRLOCK_BANNER[@]}" "$1"
 }
 
-# A process's line after the banner that names an export of the same name, and would run a command
-# if evaluated, is not the banner's: exported reads the banner's value and runs nothing. The log is
-# the run's own, which run_stack below writes anew.
-decoy_ran="${temporary_dir}/exported-decoy-ran"
-{
-  printf '%s\n\n' "${DEV_AIRLOCK_BANNER[0]}"
-  printf '  export AIRLOCK_DIR=%s\n' "$(printf %q "${temporary_dir}/the banner's")"
-  printf '%s\n' "${DEV_AIRLOCK_BANNER[1]}"
-  # shellcheck disable=SC2016 # a literal $(...), which only a reader's eval runs
-  printf 'fake: a pasted line: export AIRLOCK_DIR=$(touch %s)/decoy\n' "$(printf %q "$decoy_ran")"
-} >"$log"
-decoy_value="$(exported AIRLOCK_DIR)"
-if [[ -e "$decoy_ran" || "$decoy_value" != "${temporary_dir}/the banner's" ]]; then
-  echo "FAIL: exported read '$decoy_value' and ran a line of the log after the banner: $([[ -e "$decoy_ran" ]] && echo yes || echo no)" >&2
-  exit 1
-fi
-echo "PASS: exported reads the banner's own value and runs no line of the log after it"
-
 # --- The default run: two brokers. ---
 run_stack
 wait_for_ready

@@ -109,9 +109,9 @@ echo "dev-stack: broker http://127.0.0.1:5101" >&2
 printf '  export DEV_STACK_DIR=$(: >%s)\n' "$(printf %q "$state/an export ahead of the banner ran")"
 # Each path goes out with printf %q, as the real banner prints it, so a run under a TMPDIR whose
 # name holds a space or a quote holds the driver to reading each line as a shell does. The banner
-# goes out from "dev-stack: ready." to its last line; printf writes it one line per write, and the
-# driver reads it only once its last line is written (lib/rig-banner.sh).
-banner="$(cat <<BANNER
+# goes out in sequential pieces, from "dev-stack: ready." to its last line, and the driver reads it only
+# once its last line is written (lib/rig-banner.sh).
+cat <<BANNER
 
 dev-stack: ready.
 
@@ -123,9 +123,8 @@ dev-stack: ready.
   export DEV_STACK_ISSUER_URL=http://127.0.0.1:5103
   export DEV_STACK_METADATA_SCRIPT=$(printf %q "$work/dev-metadata.py")
 BANNER
-)"
 if [ "$scenario" != empty-banner ]; then
-  banner+=$'\n'"$(cat <<BANNER
+  cat <<BANNER
   export DEV_STACK_PRIV_PROJECT=PRIV
   export DEV_STACK_PRIV_OWNER=carol@example.com
   export DEV_STACK_PRIV_SERVICE=legion-priv
@@ -140,9 +139,8 @@ if [ "$scenario" != empty-banner ]; then
   export DEV_STACK_AIRLOCK_BOUND_URL=https://priv.airlock.test
   export DEV_STACK_AIRLOCK_CA_CERT_FILE=$(printf %q "$work/ca.crt")
 BANNER
-)"
 fi
-banner+=$'\n'"$(cat <<BANNER
+cat <<BANNER
 
   export AGENT_SECRETS_MACHINE_IDENTITY=metadata
   export AGENT_SECRETS_MACHINE_AUDIENCE=dev-stack-machine
@@ -155,8 +153,6 @@ banner+=$'\n'"$(cat <<BANNER
 
   Press Ctrl-C to stop every process and drop both databases.
 BANNER
-)"
-printf '%s\n' "$banner"
 printf '  export AGENT_SECRETS_URL=$(: >%s)\n' "$(printf %q "$state/an export after the banner ran")"
 while :; do
   "$real_sleep" 1 &

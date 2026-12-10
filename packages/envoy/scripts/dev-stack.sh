@@ -1256,6 +1256,8 @@ echo "$APPROVER_LOGIN" >"$BOX2_OPERATOR_FILE"
 # Each path below is printed with printf %q, and each variable a pasted command names a path by is
 # in double quotes wherever the shell would split it (an env argument, a test, a cat), so every
 # path is one shell word for the shell that sources or runs a line, whatever TMPDIR's name holds.
+# The last line below is DEV_STACK_BANNER's terminator in lib/rig-banner.sh; readers wait for it.
+# Keep that terminator and this banner's last line in sync.
 cat <<EOF
 
 dev-stack: ready.

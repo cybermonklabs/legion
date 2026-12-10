@@ -418,11 +418,13 @@ done
 [ -e "${started}/stopped" ] || fail "the check did not stop the stack it started"
 echo "PASS: with nothing exported the check starts the stack, reads its banner's own block, each path printed through printf %q as a shell reads it, runs no export line of the log outside it, passes all six lines and stops the stack"
 
-# (m) A whole fake banner block ahead of the real one: the stand-in prints the banner's exact first
+# (m) A whole fake banner block ahead of the real one: the stand-in stages the banner's exact first
 # line, a line that looks like an export and runs a command when evaluated, and the banner's exact
-# last line, then the real banner of (l). No rig prints its banner twice, so the check refuses the
-# log by name, reads neither block, runs nothing of the fake one, exits 2 and stops the stack. A
-# reader that takes the first whole block runs the fake export.
+# last line, then the real banner of (l). It renames the staged log over the check's log, so a reader
+# sees neither block or both complete blocks, never the fake block alone before the real opening.
+# No rig prints its banner twice, so the check refuses the log by name, reads neither block, runs
+# nothing of the fake one, exits 2 and stops the stack. A reader that takes the first whole block
+# runs the fake export.
 faked="${started}/an export of a fake banner block ran"
 rm -f "${started}/stopped"
 {
@@ -432,9 +434,11 @@ rm -f "${started}/stopped"
   printf '\n%s\n' "  Press Ctrl-C to stop every process and drop both databases."
 } >"${started}/fake-block"
 {
-  printf '#!/usr/bin/env bash\n'
+  printf '#!/usr/bin/env bash\nset -e\n'
   printf 'trap %q TERM\n' ": >$(printf %q "${started}/stopped"); exit 0"
-  printf 'cat %q %q\n' "${started}/fake-block" "${started}/banner"
+  printf 'log="$(readlink "/proc/$$/fd/1")"\n'
+  printf 'cat %q %q >"$log.staged"\n' "${started}/fake-block" "${started}/banner"
+  printf 'mv "$log.staged" "$log"\n'
   printf 'while :; do sleep 0.1; done\n'
 } >"${started}/dev-stack.sh"
 prepare_case

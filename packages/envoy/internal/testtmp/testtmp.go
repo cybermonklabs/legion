@@ -4,16 +4,19 @@
 // the reason packages/envoy/internal/cmdtest gives for itself; the tests of cmd/cipher and
 // cmd/cipher-helper bind sockets too.
 //
-// The daemon module keeps the same file at packages/daemon/internal/testtmp/testtmp.go. The two
-// are copies, not one package imported twice, because Go's internal rule reads a path prefix:
-// nothing outside packages/envoy may import github.com/sjawhar/envoy/internal/..., and nothing
-// outside packages/daemon may import github.com/sjawhar/legion/daemon/internal/..., so neither
-// module can reach the other's copy. Change one and change the other, except the paragraph of
-// Dir's comment naming the sites that keep a directory of their own, which each module writes
-// for itself.
+// The daemon module keeps a copy of Dir, Socket and MaxSocketPath, and of what they are built on
+// (maxSocketPath, prefix, fallbackBase, attempt and outcome), at
+// packages/daemon/internal/testtmp/testtmp.go. The two are copies, not one package imported twice,
+// because Go's internal rule reads a path prefix: nothing outside packages/envoy may import
+// github.com/sjawhar/envoy/internal/..., and nothing outside packages/daemon may import
+// github.com/sjawhar/legion/daemon/internal/..., so neither module can reach the other's copy.
+// Change that shared implementation in both copies, except the paragraph of Dir's comment naming
+// the sites that keep a directory of their own, which each module writes for itself.
 //
-// Without is the other directory it gives: one whose path holds none of the characters a test's
-// tool cannot take in a path, for a machine whose TMPDIR holds one.
+// Without, WithoutAccepting and their character-selection helpers (cleanAncestor, without and
+// moduleScratch) exist only in this copy. They give a directory whose path omits characters a
+// test's tool cannot take, even when TMPDIR holds one. Only this module's tests call them, so the
+// daemon copy omits them.
 package testtmp
 
 import (
@@ -113,23 +116,25 @@ func Socket(t testing.TB, name string) string {
 
 // Without is Dir for a test whose tool also cannot take some characters in a path: a fresh
 // directory of the test's own, removed when the test ends, whose path holds none of chars and has
-// room for longest as Dir measures it ("" for a test that binds no socket there). Bun, which Oh My
-// Pi runs on, loads no module from a path holding a '?'; agent-secrets-helper install refuses to
-// write a unit whose ExecStart or Environment= line would need escaping, a space or a quote among
-// them; vm-sample splits its -ssh command on spaces. The directory is made under the first base
-// that holds none of chars, takes a directory and fits longest: os.TempDir(); then its closest
-// ancestor below the root that holds none of chars, which is most often on its filesystem; then
-// the module's own .cache/testtmp, which .gitignore leaves out; then /tmp. With none, the test
-// fails here, naming what each base answered; it never skips.
+// room for longest as Dir measures it ("" for a test that binds no socket there). vm-sample splits
+// its -ssh command on spaces, so loadtest's vm-sample tests put their stand-in ssh in one; the
+// agent-secrets-helper install rig of cmd/cipher-helper takes one through WithoutAccepting, since
+// install refuses to write a unit whose ExecStart or Environment= line would need escaping, a space
+// or a quote among them. The directory is made under the first base that holds none of chars,
+// takes a directory and fits longest: os.TempDir(); then its closest ancestor below the root that
+// holds none of chars, which is most often on its filesystem; then the module's own
+// .cache/testtmp, which .gitignore leaves out; then /tmp. With none, the test fails here, naming
+// what each base answered; it never skips.
 func Without(t testing.TB, longest, chars string) string {
 	t.Helper()
 	return WithoutAccepting(t, longest, chars, nil)
 }
 
 // WithoutAccepting is Without whose directory must also pass accept, which gets the directory it
-// made and answers why that directory will not do, or nil: a test whose tool must also reach the
-// directory some other way, such as a hardlink from a cache on one filesystem, says so there, and
-// a base whose directory fails it is passed over for the next like any other.
+// made and answers why that directory will not do, or nil. The install rig of cmd/cipher-helper
+// answers there that a directory whose resolved path holds one of chars will not do, since install
+// writes the resolved path into its unit; a base whose directory fails accept is passed over for
+// the next like any other.
 func WithoutAccepting(t testing.TB, longest, chars string, accept func(dir string) error) string {
 	t.Helper()
 	bases, noted := []string{os.TempDir()}, []string(nil)

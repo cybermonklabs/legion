@@ -52,22 +52,32 @@ judge() { # <0 for a pass> <property> <what was seen>
 mkdir -p "$WORK/bin"
 # The stand-in stack: its banner names a broker URL, DEV_BROKER_DIR, where the stand-in
 # agent-secrets keeps the memory secrets file and the registrar's and pod's token files lie, and
-# the service and pod uid a pod session enrolls under; then it waits to be stopped.
-# STUB_NO_EXPORTS prints the ready line alone.
+# the service and pod uid a pod session enrolls under; then it waits to be stopped. It prints the
+# banner as dev-broker.sh does, from its first line to its last (lib/rig-banner.sh's
+# DEV_BROKER_BANNER), each path with printf %q, the stack's binaries ahead of the caller's PATH;
+# DEV_BROKER_DIR's name holds a space and a quote, so the check reads each line as a shell that
+# sources it does. STUB_NO_EXPORTS prints the banner's first and last lines alone.
 cat >"$WORK/bin/dev-broker.sh" <<'EOF'
 #!/usr/bin/env bash
-dir="$(mktemp -d)"
+dir="$(mktemp -d)/the broker's dir"
+mkdir "$dir"
+ln -s "$(dirname "$0")" "$dir/bin"
 echo '{"secrets": []}' >"$dir/memory-secrets.json"
 echo registrar >"$dir/registrar-token"
 echo pod >"$dir/pod-token"
+echo
 echo "dev-broker: ready."
+echo
 if [ -z "${STUB_NO_EXPORTS:-}" ]; then
   echo "  export AGENT_SECRETS_URL=http://127.0.0.1:9"
   echo "  export AGENT_SECRETS_APPROVER=ada@example.com"
-  echo "  export DEV_BROKER_DIR=$dir"
+  printf '  export DEV_BROKER_DIR=%q\n' "$dir"
   echo "  export DEV_BROKER_SERVICE=legion-daemon"
   echo "  export DEV_BROKER_POD_UID=00000000-0000-0000-0000-000000000001"
+  printf '  export PATH=%q:$PATH\n' "$dir/bin"
 fi
+echo
+echo "  drives both through dispatch api, as its header says."
 trap 'exit 0' TERM
 while :; do sleep 0.1; done
 EOF
@@ -138,6 +148,7 @@ EOF
 chmod +x "$WORK/bin/dev-broker.sh" "$WORK/bin/dev-airlock-stands" "$WORK/bin/agent-secrets"
 
 # run NAME ENV... -- ARGS...: the check with the stand-ins, keeping its output and exit status.
+# TMPDIR keeps the check's and the stand-in stack's mktemp allocations under WORK for final cleanup.
 run() {
   local name="$1"
   shift
@@ -148,7 +159,7 @@ run() {
   done
   shift
   set +e
-  env PATH="$WORK/bin:$PATH" "${env[@]}" bash "$CHECK" "$@" >"$WORK/$name.out" 2>"$WORK/$name.err"
+  env PATH="$WORK/bin:$PATH" TMPDIR="$WORK" "${env[@]}" bash "$CHECK" "$@" >"$WORK/$name.out" 2>"$WORK/$name.err"
   echo "$?" >"$WORK/$name.exit"
   set -e
 }

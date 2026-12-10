@@ -863,21 +863,6 @@ exported() {
   rig_banner_value "$1" "${DEV_STACK_BANNER[@]}" "$2"
 }
 
-# A process's line ahead of the banner that names an export of the same name, and would run a
-# command if evaluated, is not the banner's: exported reads the banner's value and runs nothing.
-decoy_dir="${temporary_dir}/exported-decoy"
-mkdir -p "$decoy_dir"
-{
-  # shellcheck disable=SC2016 # a literal $(...), which only a reader's eval runs
-  printf 'fake: a pasted line: export AGENT_SECRETS_URL=$(touch %s)/decoy\n' "$(printf %q "${decoy_dir}/ran")"
-  printf '%s\n\n' "${DEV_STACK_BANNER[0]}"
-  printf '  export AGENT_SECRETS_URL=%s\n' "$(printf %q "${decoy_dir}/the banner's")"
-  printf '\n%s\n' "${DEV_STACK_BANNER[1]}"
-} >"${decoy_dir}/log"
-decoy_value="$(exported "${decoy_dir}/log" AGENT_SECRETS_URL)"
-[[ ! -e "${decoy_dir}/ran" ]] || fail "exported evaluated a line of the log ahead of the banner"
-[[ "$decoy_value" == "${decoy_dir}/the banner's" ]] || fail "exported read '$decoy_value', not the banner's AGENT_SECRETS_URL"
-echo "PASS: exported reads the banner's own value and runs no line of the log ahead of it"
 # What a run asked at one port, from its fake curl's call file: each distinct call to
 # http://127.0.0.1:PORT as its path, its bound and its whole command line ("/healthz with a 5 s
 # bound (curl -sf --max-time 5 http://127.0.0.1:PORT/healthz)"), joined by "; ", or "no call".

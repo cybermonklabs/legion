@@ -19,11 +19,6 @@
 # that reads between the fake block's last line and the real banner's first sees one whole block,
 # the fake one, and reads it; once the real banner is written, the log holds the first line twice
 # and is refused.
-#
-# The callers: callout-check.sh, project-secrets-check.sh and scripts/e2e/nats-callout-sessions.sh
-# read dev-stack.sh's banner; airlock-check.sh, lib/check-stack.sh (for judge-check.sh and
-# proxy-chain-check.sh) and dev-airlock-lease.test.sh read dev-broker.sh's and then dev-airlock.sh's;
-# github-profile-check.sh and dev-airlock.sh read dev-broker.sh's.
 
 # Each rig's banner: its first line and its last, each a whole line of the log.
 # shellcheck disable=SC2034 # each caller uses the one its rig prints
@@ -83,7 +78,8 @@ rig_banner_value() {
 # the value the shell that sources its line would give it, in the block's order, so a later export
 # of one NAME wins as it would there. A line that does not evaluate, such as dev-stack.sh's
 # `<this process's own session name>` placeholder, is left out. The names are set, not exported, as
-# the dev-stack readers have always set them; rig_banner_export also exports each. On a refused log
+# the dev-stack readers have always set them; rig_banner_export also exports each. With
+# RIG_BANNER_SKIP_PATH=1, PATH lines are left unevaluated and PATH is unchanged. On a refused log
 # it sets nothing and returns 3.
 rig_banner_read() {
   local exports banner_line banner_name banner_value
@@ -92,6 +88,9 @@ rig_banner_read() {
     [ -n "$banner_line" ] || continue
     banner_name="${banner_line#  export }"
     banner_name="${banner_name%%=*}"
+    if [ "$banner_name" = PATH ] && [ -n "${RIG_BANNER_SKIP_PATH:-}" ]; then
+      continue
+    fi
     banner_value="$( (eval "${banner_line#  export }" && printf '%s' "${!banner_name}") 2>/dev/null)" || continue
     printf -v "$banner_name" '%s' "$banner_value"
     [ -z "${RIG_BANNER_EXPORT:-}" ] || export "${banner_name?}"

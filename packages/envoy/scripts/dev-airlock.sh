@@ -931,6 +931,8 @@ BROKER_BANNER+=$'\n'"  session renewer:     pid $RENEW_PID, agent-secrets renew 
 
 # Each path an export below names is printed with printf %q, so it is one shell word for the shell
 # that sources the line, whatever TMPDIR's own name holds.
+# The last line below is DEV_AIRLOCK_BANNER's terminator in lib/rig-banner.sh; readers wait for it.
+# Keep that terminator and this banner's last line in sync.
 cat <<EOF
 
 dev-airlock: ready.

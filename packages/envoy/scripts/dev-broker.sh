@@ -937,6 +937,8 @@ fi
 
 # Each path an export or a command below names is printed with printf %q, so it is one shell word
 # for the shell that sources or runs the line, whatever TMPDIR's own name holds.
+# The last line below is DEV_BROKER_BANNER's terminator in lib/rig-banner.sh; readers wait for it.
+# Keep that terminator and this banner's last line in sync.
 cat <<EOF
 
 dev-broker: ready.

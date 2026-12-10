@@ -2861,24 +2861,26 @@ k47_log_since() {
 # and its whole environment, and makes the calls <mode> names, each with the placeholder as a
 # Bearer token, each line of its output file <step>=<status> <what the answer and curl said>.
 # all is the six calls of (a) to (d); get is (a)'s GET; messages is (c); gated is (a)'s GET once
-# the driver has made the go file, after the command has made the ready file.
+# the driver has made the go file, after the command has made the ready file. Each path is printed
+# with printf %q, as in check_k3's steps file; a call's body and error files add the call's step
+# name, "$1", to that quoted prefix when the call runs.
 k47_steps() { # <label> <name> <all|get|messages|gated>
 	local label="$1" name="$2" mode="$3" d="$WORK_DIR/k47"
 	{
 		cat <<EOF
 set -u
 P="\${$name:-}"
-out="$d/out-$label"
+out=$(printf %q "$d/out-$label")
 : >"\$out"
 say() { printf '%s\n' "\$1" >>"\$out"; }
 say "admin_token=\$(if [ -z "\${ANTHROPIC_ADMIN_TOKEN:-}" ]; then echo unset; elif [ "\$ANTHROPIC_ADMIN_TOKEN" = "\$P" ]; then echo placeholder; else echo other; fi)"
 say "placeholder=\$(case "\$P" in agent-secrets-placeholder-*) echo yes ;; *) echo no ;; esac)"
 say "no_proxy=\${NO_PROXY:-}"
-env >"$d/env-$label.txt"
+env >$(printf %q "$d/env-$label.txt")
 call() {
 	local code
-	code="\$(printf 'Authorization: Bearer %s' "\$P" | curl -sS --max-time 60 --resolve api.anthropic.com:443:$AIRLOCK_ANTHROPIC_ADDRESS -o "$d/body-$label-\$1" -w '%{http_code}' -X "\$2" -H @- -H 'Content-Type: application/json' \${4:+--data "\$4"} "$AIRLOCK_ANTHROPIC_URL\$3" 2>"$d/err-$label-\$1")"
-	say "\$1=\$code \$(cat "$d/body-$label-\$1" "$d/err-$label-\$1" 2>/dev/null | tr '\n' ' ' | cut -c1-240)"
+	code="\$(printf 'Authorization: Bearer %s' "\$P" | curl -sS --max-time 60 --resolve api.anthropic.com:443:$AIRLOCK_ANTHROPIC_ADDRESS -o $(printf %q "$d/body-$label-")"\$1" -w '%{http_code}' -X "\$2" -H @- -H 'Content-Type: application/json' \${4:+--data "\$4"} "$AIRLOCK_ANTHROPIC_URL\$3" 2>$(printf %q "$d/err-$label-")"\$1")"
+	say "\$1=\$code \$(cat $(printf %q "$d/body-$label-")"\$1" $(printf %q "$d/err-$label-")"\$1" 2>/dev/null | tr '\n' ' ' | cut -c1-240)"
 }
 EOF
 		case "$mode" in
@@ -2893,8 +2895,8 @@ EOF
 		get) printf '%s\n' "call get GET /v1/organizations/workspaces" ;;
 		messages) printf '%s\n' "call messages POST /v1/messages '{\"model\":\"k47\"}'" ;;
 		gated)
-			printf '%s\n' ": >\"$d/ready-$label\"" \
-				"for i in \$(seq 1 300); do [ -e \"$d/go-$label\" ] && break; sleep 1; done" \
+			printf '%s\n' ": >$(printf %q "$d/ready-$label")" \
+				"for i in \$(seq 1 300); do [ -e $(printf %q "$d/go-$label") ] && break; sleep 1; done" \
 				"call get GET /v1/organizations/workspaces"
 			;;
 		esac

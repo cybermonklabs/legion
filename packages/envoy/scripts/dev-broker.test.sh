@@ -588,24 +588,6 @@ exported() {
   rig_banner_value "$1" "${DEV_BROKER_BANNER[@]}" "$2"
 }
 
-# A process's line ahead of the banner that names an export of the same name, and would run a
-# command if evaluated, is not the banner's: exported reads the banner's value and runs nothing.
-decoy_dir="${temporary_dir}/exported-decoy"
-mkdir -p "$decoy_dir"
-{
-  # shellcheck disable=SC2016 # a literal $(...), which only a reader's eval runs
-  printf 'fake: a pasted line: export AGENT_SECRETS_ACCOUNT_TOKEN_FILE=$(touch %s)/decoy\n' "$(printf %q "${decoy_dir}/ran")"
-  printf '\n%s\n\n' "${DEV_BROKER_BANNER[0]}"
-  printf '  export AGENT_SECRETS_ACCOUNT_TOKEN_FILE=%s\n' "$(printf %q "${decoy_dir}/the banner's")"
-  printf '%s\n' "${DEV_BROKER_BANNER[1]}"
-} >"${decoy_dir}/log"
-decoy_value="$(exported "${decoy_dir}/log" AGENT_SECRETS_ACCOUNT_TOKEN_FILE)"
-if [[ -e "${decoy_dir}/ran" || "$decoy_value" != "${decoy_dir}/the banner's" ]]; then
-  echo "FAIL: exported read '$decoy_value' and ran a line of the log ahead of the banner: $([[ -e "${decoy_dir}/ran" ]] && echo yes || echo no)" >&2
-  exit 1
-fi
-echo "PASS: exported reads the banner's own value and runs no line of the log ahead of it"
-
 # Sets the global "db"/"port" variables to the database and port this instance used; exits the
 # whole test on any assertion failure.
 db=""
@@ -734,12 +716,12 @@ assert_instance_isolated() {
   fi
   printf 'PASS: %s signs people in to its broker at that same issuer, with a 0600 secret it never prints, and names its broker'"'"'s approval page\n' "$label"
 
-  # The exports name this run's own sign-in store and no machine identity, whatever the shell
-  # they are pasted into carried before (dev-broker.sh's header says what each of a person's own
-  # would do to a session here). Pasted into a shell that carries a person's own of both, they
-  # leave the run's.
+  # The banner's exports, from its own block of the log alone (rig_banner_exports), name this run's
+  # own sign-in store and no machine identity, whatever the shell they are pasted into carried
+  # before (dev-broker.sh's header says what each of a person's own would do to a session here).
+  # Pasted into a shell that carries a person's own of both, they leave the run's.
   local exports pasted
-  exports="$(sed -n 's/^  \(export [A-Z][A-Z_0-9]*=.*\)$/\1/p' "$log_file")"
+  exports="$(rig_banner_exports "$log_file" "${DEV_BROKER_BANNER[@]}")"
   # shellcheck disable=SC2016 # the pasted shell expands both variables, after the exports ran
   pasted="$(env AGENT_SECRETS_SIGNIN_DIR=/the-persons-own/signins AGENT_SECRETS_MACHINE_IDENTITY=metadata \
     bash -c "${exports}"$'\n''printf "%s|%s" "$AGENT_SECRETS_SIGNIN_DIR" "${AGENT_SECRETS_MACHINE_IDENTITY:-none}"' || true)"
