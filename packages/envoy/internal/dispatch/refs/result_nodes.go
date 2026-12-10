@@ -1,0 +1,81 @@
+package refs
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// ResultNodeKind is the node kind under which a recorded check_results row resolves in the graph.
+// check_results stays the single source of truth; no second result table or projection store is
+// written. Default graph reads leave result nodes out so deployed clients that do not expect kind
+// "result" see unchanged answers; a caller opts in explicitly through WithResultNodes.
+const ResultNodeKind = "result"
+
+type resultNodesKey struct{}
+
+// WithResultNodes opts graph reads on ctx into resolving recorded check_results rows as nodes of
+// ResultNodeKind. Without it, loadResultNodes binds its visibility predicate and returns no row so
+// default reference reads stay byte-compatible for deployed clients.
+func WithResultNodes(ctx context.Context) context.Context {
+	return context.WithValue(ctx, resultNodesKey{}, true)
+}
+
+func allowsResultNodes(ctx context.Context) bool {
+	allowed, _ := ctx.Value(resultNodesKey{}).(bool)
+	return allowed
+}
+
+// loadResultNodes resolves recorded check results from check_results by id. Each result stands
+// under its check's issue (check_issue_key) and is visible only to a reader whom the visibility
+// predicates of both result and its check's issue admit. When ctx does not carry WithResultNodes,
+// the query's opt-in guard evaluates false while still binding the registry's predicates.
+func loadResultNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+	storedJoin, storedColumns := storedNode(ResultNodeKind, "r.id::text")
+	rows, err := q.Query(ctx, `
+		select r.id::text, r.check_issue_key, coalesce(i.project_key, ''), r.verdict, r.observed, r.commit_sha,
+		       r.actor, r.created_at, `+storedColumns+`
+		from check_results r
+		join issues i on i.key = r.check_issue_key
+		`+storedJoin+`
+		where $3 and r.id::text = any($1)
+		  and `+VisibleKind(ResultNodeKind, "r.id::text", "$2")+`
+		  and `+VisibleKind("issue", "r.check_issue_key", "$2"),
+		ids, VisibilityArg(who), allowsResultNodes(ctx))
+	if err != nil {
+		return fmt.Errorf("load result nodes: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, checkIssueKey, project, verdict, observed, commitSHA string
+		var actor []byte
+		var createdAt time.Time
+		var stored StoredNode
+		if err := rows.Scan(&id, &checkIssueKey, &project, &verdict, &observed, &commitSHA, &actor, &createdAt, &stored.State, &stored.Visibility); err != nil {
+			return fmt.Errorf("scan result node: %w", err)
+		}
+		issueKey := checkIssueKey
+		node := model.GraphNode{
+			Kind: ResultNodeKind, ID: id, IssueKey: &issueKey, Project: project,
+			Ref: StoreRef(ResultNodeKind, id), Parent: issueParent(&issueKey),
+		}
+		if err := setMadeAndChanged(&node, actor, createdAt, nil, nil, storedActor); err != nil {
+			return err
+		}
+		setStored(&node, stored)
+		summary := strings.TrimSpace(observed)
+		if summary == "" {
+			short := commitSHA
+			if len(short) > 12 {
+				short = short[:12]
+			}
+			summary = strings.TrimSpace(verdict + " " + short)
+		}
+		nodes[[2]string{ResultNodeKind, id}] = resolvedNode{GraphNode: node, text: summary}
+	}
+	return rows.Err()
+}

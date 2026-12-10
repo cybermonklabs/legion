@@ -23,7 +23,7 @@ import { blockFragment, parseBlockReference } from "./block-reference";
  */
 const STORE_ADDRESS = {
   /** The kinds addressed by a uuid. */
-  uuidKinds: ["interaction", "lens", "risk", "constraint"],
+  uuidKinds: ["interaction", "lens", "risk", "constraint", "result"],
   /** The kind addressed by its slug. */
   slugKind: "lens_kind",
   /** The kind whose blocks a reference names: a finding of a lens. */

@@ -733,7 +733,7 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Ac
 	if err != nil {
 		return PremortemReport{}, nil, err
 	}
-	kind, err := lensKindNamed(ctx, tx, reader, graphstore.LensKindPreMortem)
+	kind, err := lensKindNamed(ctx, tx, reader, graphstore.LensKindPreMortem, lensCatalogueRead)
 	if err != nil {
 		return PremortemReport{}, nil, err
 	}

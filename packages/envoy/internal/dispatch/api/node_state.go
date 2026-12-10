@@ -320,6 +320,11 @@ func (s *server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		return
 	}
 	target := stateTarget{kind: found.Kind, address: cmp.Or(found.Ref, id), end: end.stored()}
+	if found.Kind == refs.ResultNodeKind {
+		writeError(w, r, apicode.NodeStateNotWritable,
+			fmt.Sprintf("the result %s is an immutable recorded result: only its retraction route changes its standing", target.address))
+		return
+	}
 	if err := askHoldsState(ctx, tx, reader, target, s.questionBlocksCache); err != nil {
 		s.writeHandlerError(w, r, err)
 		return

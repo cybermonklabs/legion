@@ -765,6 +765,7 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v2/references":        url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
 		"GET /api/v2/reference-targets": url.Values{"ref": {"dispatch://" + owned.issue}}.Encode(),
 		"GET /api/v2/block-links":       url.Values{"from": {spec}, "to": {spec}}.Encode(),
+		"GET /api/v2/lenses":            url.Values{"on": {spec}}.Encode(),
 		"GET /api/v2/nodes":             url.Values{"person": {"alice"}}.Encode(),
 		"GET /api/v2/known-sessions":    url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
 		"GET /api/v2/deploys":           url.Values{"repo": {owned.deployRepo}}.Encode(),

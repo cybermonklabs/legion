@@ -842,3 +842,15 @@ var (
 	// of another person.
 	ReaderWordsOfAnotherPerson = Condition{"reader words of another person"}
 )
+
+// Conditions specific to the lens write and its whole-chain read.
+var (
+	LensInputInvalid        = Condition{"lens input invalid"}
+	LensKindMissing         = Condition{"lens kind missing"}
+	LensPointerInvalid      = Condition{"lens pointer invalid"}
+	LensPointerAlreadyHeld  = Condition{"lens pointer already held"}
+	LensTargetGone          = Condition{"lens target gone"}
+	LensVisibilityWider     = Condition{"lens visibility wider than parent"}
+	LensVisibilityInvalid   = Condition{"lens visibility invalid"}
+	LensReadSelectorInvalid = Condition{"lens read selector invalid"}
+)

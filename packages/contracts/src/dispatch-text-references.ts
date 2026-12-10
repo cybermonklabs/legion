@@ -427,6 +427,11 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     links: [],
   },
   {
+    body: "Recorded in dispatch://result/7c1e0000-0000-4000-8000-000000000005.",
+    refs: ["dispatch://result/7c1e0000-0000-4000-8000-000000000005"],
+    links: [],
+  },
+  {
     body: "Of the kind dispatch://lens_kind/pre-mortem.",
     refs: ["dispatch://lens_kind/pre-mortem"],
     links: [],
@@ -446,7 +451,7 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
   // uuid, a lens kind written in capitals or with an underscore, a block of a risk, an issue key
   // in front of the kind, and no id at all.
   {
-    body: "Not one: dispatch://lens/7c1e0000-0000-4000-8000-000000000002#b-x@v1, dispatch://lens/7C1E0000-0000-4000-8000-000000000002, dispatch://lens/7c1e0000, dispatch://risk/7c1e0000-0000-4000-8000-000000000003/x, dispatch://lens_kind/Pre-mortem, dispatch://lens_kind/pre_mortem, dispatch://risk/7c1e0000-0000-4000-8000-000000000003#b-x, dispatch://CORE-1/lens/7c1e0000-0000-4000-8000-000000000002 and dispatch://interaction/ here.",
+    body: "Not one: dispatch://lens/7c1e0000-0000-4000-8000-000000000002#b-x@v1, dispatch://lens/7C1E0000-0000-4000-8000-000000000002, dispatch://lens/7c1e0000, dispatch://risk/7c1e0000-0000-4000-8000-000000000003/x, dispatch://lens_kind/Pre-mortem, dispatch://lens_kind/pre_mortem, dispatch://risk/7c1e0000-0000-4000-8000-000000000003#b-x, dispatch://result/7c1e0000-0000-4000-8000-000000000005#b-x, dispatch://CORE-1/lens/7c1e0000-0000-4000-8000-000000000002 and dispatch://interaction/ here.",
     refs: [],
   },
   // No block: an empty id, another fragment, a versioned document, an issue, an id that is not

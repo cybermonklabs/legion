@@ -231,7 +231,8 @@ func issueOfSQL(kindExpr, idExpr string, documentIssue func(address string) stri
 	}
 	return `(case ` + kindExpr + `
 			when '` + graphstore.KindIssue + `' then ` + idExpr + `
-			when '` + graphstore.KindArtifact + `' then ` + documentIssue(idExpr) +
+			when '` + graphstore.KindArtifact + `' then ` + documentIssue(idExpr) + `
+			when '` + ResultNodeKind + `' then (select owner_result.check_issue_key from check_results owner_result where owner_result.id::text = ` + idExpr + `)` +
 		items.String() + `
 			else case when ` + kindExpr + ` in ` + blockNodeKinds + ` then case` + blocks.String() + `
 				else ` + documentIssue(owner) + ` end end

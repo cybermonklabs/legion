@@ -219,7 +219,7 @@ func farEndOf(node model.GraphNode, address string) storedEnd {
 // - read for who through refs.Node. A kind of the catalogue stands under no issue and every
 // viewer reads it, so an id no lens_kind node holds is the caller's word to fix, 400
 // INVALID_POINTER, and tells nothing of a node the caller may not see.
-func lensKindNamed(ctx context.Context, q store.Queryer, who model.Actor, id string) (model.GraphNode, error) {
+func lensKindNamed(ctx context.Context, q store.Queryer, who model.Actor, id, catalogueRead string) (model.GraphNode, error) {
 	slug := strings.TrimPrefix(strings.TrimPrefix(id, "dispatch://"), graphstore.KindLensKind+"/")
 	node, found, err := refs.Node(ctx, q, who, graphstore.KindLensKind, slug, false)
 	if err != nil {
@@ -227,7 +227,7 @@ func lensKindNamed(ctx context.Context, q store.Queryer, who model.Actor, id str
 	}
 	if !found {
 		return model.GraphNode{}, errorf(apicode.InvalidPointer,
-			"no lens_kind node holds the id %q: a lens's kind is one of the catalogue's, and %s", id, lensCatalogueRead)
+			"no lens_kind node holds the id %q: a lens's kind is one of the catalogue's, and %s", id, catalogueRead)
 	}
 	return node, nil
 }
@@ -424,13 +424,18 @@ func (s *server) invokeLens(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	s.invokeLensFrom(w, r, input, lensCatalogueRead)
+}
+
+// invokeLensFrom is the shared write; each version supplies its own catalogue read in refusals.
+func (s *server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input lensInvocationInput, catalogueRead string) {
 	caller, ok := s.reasoningCallerOf(w, r, input.Actor)
 	if !ok {
 		return
 	}
 	if blankText(input.Kind) {
 		writeError(w, r, apicode.LensKindRequired,
-			"a lens carries exactly one kind: name the id of a lens_kind node in kind; "+lensCatalogueRead)
+			"a lens carries exactly one kind: name the id of a lens_kind node in kind; "+catalogueRead)
 		return
 	}
 	if blankText(input.On) {
@@ -465,7 +470,7 @@ func (s *server) invokeLens(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	kind, err := lensKindNamed(ctx, tx, reader, input.Kind)
+	kind, err := lensKindNamed(ctx, tx, reader, input.Kind, catalogueRead)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

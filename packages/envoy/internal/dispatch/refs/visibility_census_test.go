@@ -312,6 +312,22 @@ func storeNodeKinds(t *testing.T, ctx context.Context, database *store.Store) []
 	for _, match := range matches {
 		held[match[1]] = struct{}{}
 	}
+	edgeKinds, err := database.Pool.Query(ctx, `select distinct to_kind from graph_edges`)
+	if err != nil {
+		t.Fatalf("read the target kinds graph_edges holds: %v", err)
+	}
+	for edgeKinds.Next() {
+		var kind string
+		if err := edgeKinds.Scan(&kind); err != nil {
+			edgeKinds.Close()
+			t.Fatalf("scan a target kind graph_edges holds: %v", err)
+		}
+		held[kind] = struct{}{}
+	}
+	edgeKinds.Close()
+	if err := edgeKinds.Err(); err != nil {
+		t.Fatalf("read the target kinds graph_edges holds: %v", err)
+	}
 	kinds := make([]string, 0, len(held))
 	for kind := range held {
 		kinds = append(kinds, kind)

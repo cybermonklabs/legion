@@ -64,7 +64,7 @@ const lensChainDepth = 50
 // see, so answering one 200 would tell any caller whether that person exists, which the person
 // page keeps from them (D12b).
 var lensStandsOnKinds = append([]string{
-	graphstore.KindIssue, graphstore.KindArtifact, refs.BlockNodeKind,
+	graphstore.KindIssue, graphstore.KindArtifact, refs.BlockNodeKind, refs.ResultNodeKind,
 	string(refs.ItemAsk), refs.ItemAsk.BlockKind(), string(refs.ItemComment), refs.ItemComment.BlockKind(),
 	string(refs.ItemMessage), refs.ItemMessage.BlockKind(),
 }, refs.StandingKinds()...)
@@ -75,6 +75,13 @@ type lensesQuery struct {
 	// one (`lens/<uuid>`, a block's node id). A node the caller may not see answers 404, as one
 	// that does not exist does.
 	On string `query:"on"`
+}
+
+// lensesV2Query adds the whole-chain selector to the node read. The v1 row keeps lensesQuery.
+type lensesV2Query struct {
+	lensesQuery
+	// Chain is the address of one visible lens whose entire visible chain is read, instead of On.
+	Chain string `query:"chain"`
 }
 
 // lensReadKind is the kind a lens is of: the id of the lens_kind node its has_kind tuple names,
@@ -453,6 +460,7 @@ type lensWalk struct {
 	q      store.Queryer
 	viewer any
 	rows   map[string]*lensRow
+	whole  bool
 }
 
 // load reads the rows of the lenses of ids the walk has not asked for yet, in one statement.
@@ -548,7 +556,11 @@ func (w *lensWalk) chainFrom(seed string, visited map[string]bool) (chain walked
 			if _, asked := w.rows[id]; !asked {
 				// This lens and the ones after it at this depth, as many as the chain may still
 				// list and one more to tell whether it stops, in one statement.
-				if err := w.load(level[index:min(len(level), index+lensChainDepth-len(chain.ids)+1)]); err != nil {
+				batch := lensChainDepth - len(chain.ids) + 1
+				if w.whole {
+					batch = lensChainDepth + 1
+				}
+				if err := w.load(level[index:min(len(level), index+batch)]); err != nil {
 					return walkedChain{}, false, err
 				}
 			}
@@ -557,7 +569,7 @@ func (w *lensWalk) chainFrom(seed string, visited map[string]bool) (chain walked
 				continue
 			}
 			visited[id] = true
-			if len(chain.ids) == lensChainDepth {
+			if !w.whole && len(chain.ids) == lensChainDepth {
 				chain.stoppedAt = &row.read.Address
 				return chain, false, nil
 			}
@@ -582,6 +594,29 @@ func (w *lensWalk) chainFrom(seed string, visited map[string]bool) (chain walked
 // the reader bound at viewer may see, with the ids of the checks each risk's prevented_by tuples
 // point at, by risk address.
 func lensChildren(ctx context.Context, q store.Queryer, viewer any, ids []string) (map[string][]lensFindingRead, map[string][]riskRead, map[string][]string, error) {
+	if len(ids) <= lensChainDepth+1 {
+		return lensChildrenBatch(ctx, q, viewer, ids)
+	}
+	findings, risks, checks := map[string][]lensFindingRead{}, map[string][]riskRead{}, map[string][]string{}
+	for batch := range slices.Chunk(ids, lensChainDepth+1) {
+		f, r, c, err := lensChildrenBatch(ctx, q, viewer, batch)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		for id, rows := range f {
+			findings[id] = rows
+		}
+		for id, rows := range r {
+			risks[id] = rows
+		}
+		for id, rows := range c {
+			checks[id] = rows
+		}
+	}
+	return findings, risks, checks, nil
+}
+
+func lensChildrenBatch(ctx context.Context, q store.Queryer, viewer any, ids []string) (map[string][]lensFindingRead, map[string][]riskRead, map[string][]string, error) {
 	findings, risks, checks := map[string][]lensFindingRead{}, map[string][]riskRead{}, map[string][]string{}
 	rows, err := q.Query(ctx, lensFindingsQuery, ids, graphstore.StateGone, viewer)
 	if err != nil {
@@ -647,9 +682,16 @@ func lensChildren(ctx context.Context, q store.Queryer, viewer any, ids []string
 // registry (refs.Nodes) for the place of every lens answered that stands elsewhere than on the node
 // or on a lens the read holds, and every check a risk names.
 func readLenses(ctx context.Context, q store.Queryer, who model.Actor, address string) (nodeLenses, error) {
+	return readLensesSelected(ctx, q, who, address, false)
+}
+
+// readLensesSelected shares the node reader with the v2 whole-chain read. A whole read starts at
+// the named lens alone and loads no unrelated lenses placed on that lens.
+func readLensesSelected(ctx context.Context, q store.Queryer, who model.Actor, address string, wholeChain bool) (nodeLenses, error) {
+	ctx = refs.WithResultNodes(ctx)
 	notFound := errorf(apicode.NotFound, "no node %q", address)
 	kind, id, ok := decodeNodeAddress(address)
-	if !ok || !slices.Contains(lensStandsOnKinds, kind) {
+	if !ok || !slices.Contains(lensStandsOnKinds, kind) || (wholeChain && kind != graphstore.KindLens) {
 		return nodeLenses{}, notFound
 	}
 	node, found, err := lensReadNode(ctx, q, who, kind, id, address)
@@ -670,10 +712,13 @@ func readLenses(ctx context.Context, q store.Queryer, who model.Actor, address s
 			named = pinned.Ref
 		}
 	}
-	walk := lensWalk{ctx: ctx, q: q, viewer: refs.VisibilityArg(who), rows: map[string]*lensRow{}}
-	placed, err := scanLensRows(q.Query(ctx, lensesOnNodeQuery, on.kind, on.id, graphstore.StateGone, walk.viewer))
-	if err != nil {
-		return nodeLenses{}, err
+	walk := lensWalk{ctx: ctx, q: q, viewer: refs.VisibilityArg(who), rows: map[string]*lensRow{}, whole: wholeChain}
+	var placed []lensRow
+	if !wholeChain {
+		placed, err = scanLensRows(q.Query(ctx, lensesOnNodeQuery, on.kind, on.id, graphstore.StateGone, walk.viewer))
+		if err != nil {
+			return nodeLenses{}, err
+		}
 	}
 	var seeds []string
 	isLens := node.Kind == graphstore.KindLens
@@ -694,6 +739,9 @@ func readLenses(ctx context.Context, q store.Queryer, who model.Actor, address s
 	chains, err := walk.chains(seeds)
 	if err != nil {
 		return nodeLenses{}, err
+	}
+	if wholeChain && len(chains) == 0 {
+		return nodeLenses{}, notFound
 	}
 
 	answered := slices.Clone(seeds)
@@ -728,10 +776,14 @@ func readLenses(ctx context.Context, q store.Queryer, who model.Actor, address s
 			targets = append(targets, refs.Target{Kind: refs.BlockNodeKind, ID: check})
 		}
 	}
-	var resolved map[refs.Target]model.GraphNode
-	if len(targets) > 0 {
-		if resolved, err = refs.Nodes(ctx, q, who, targets); err != nil {
+	resolved := map[refs.Target]model.GraphNode{}
+	for batch := range slices.Chunk(targets, lensChainDepth+1) {
+		found, err := refs.Nodes(ctx, q, who, batch)
+		if err != nil {
 			return nodeLenses{}, err
+		}
+		for target, node := range found {
+			resolved[target] = node
 		}
 	}
 
@@ -804,6 +856,9 @@ var pinnedKinds = refs.PinnedKinds()
 // node there, as a version with no record of its blocks is, until an index pass records that
 // version.
 func lensReadNode(ctx context.Context, q store.Queryer, who model.Actor, kind, id, address string) (model.GraphNode, bool, error) {
+	if kind == refs.ResultNodeKind {
+		return refs.Node(refs.WithResultNodes(ctx), q, who, kind, id, true)
+	}
 	if kind == graphstore.KindArtifact {
 		return documentAtAddress(ctx, q, who, id)
 	}
@@ -876,6 +931,30 @@ func (s *server) listLenses(w http.ResponseWriter, r *http.Request) {
 	// The lenses' texts are registered once the read is whole, and their trees are filled before
 	// the answer is written; what the table did not hold is stored on a goroutine of its own,
 	// beside the rest of the request (displayTreeReader).
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	answer.shape(reader)
+	reader.resolve()
+	WriteJSON(w, http.StatusOK, answer)
+}
+
+// listLensesV2 reads only the decoded query. Without chain it answers the same node read as v1.
+func (s *server) listLensesV2(w http.ResponseWriter, r *http.Request) {
+	actor, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return
+	}
+	query := v2Query[lensesV2Query](r)
+	on, chain := strings.TrimSpace(query.On), strings.TrimSpace(query.Chain)
+	if (on == "") == (chain == "") {
+		writeError(w, r, apicode.InvalidQuery, "name exactly one of on (a node's address) and chain (a lens's address)")
+		return
+	}
+	answer, err := readLensesSelected(r.Context(), s.deps.Store.Pool, actor.Recorded(), cmp.Or(chain, on), chain != "")
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	answer.shape(reader)
 	reader.resolve()

@@ -78,7 +78,7 @@ type pointerWritten struct {
 // index is owed.
 func pointerEnd(ctx context.Context, q store.Queryer, who model.Actor, key, kind, address string) (model.GraphNode, storedEnd, error) {
 	if kind == graphstore.TupleHasKind {
-		node, err := lensKindNamed(ctx, q, who, address)
+		node, err := lensKindNamed(ctx, q, who, address, lensCatalogueRead)
 		return node, storedEnd{kind: graphstore.KindLensKind, id: node.ID}, err
 	}
 	decoded, id, ok := decodeNodeAddress(address)

@@ -50,6 +50,7 @@ import (
 // under key. A block the caller may not see, of such a document, answers that 409 as a block id the
 // document does not hold answers it, so the owed path keeps refs.Node's rule too.
 func FindNodeUnderIssue(ctx context.Context, q store.Queryer, who model.Actor, key, id string) (model.GraphNode, error) {
+	ctx = refs.WithResultNodes(ctx)
 	kind, address, ok := decodeNodeAddress(id)
 	if !ok {
 		return model.GraphNode{}, nodeNotFound(key, id)
