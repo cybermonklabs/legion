@@ -2,21 +2,42 @@
 
 package main
 
-// The running-server proof of the reader of intake's CI evidence revisions (internal/dispatch/
-// delivery's CIRevisions): the real envoy-dispatch binary of this checkout, on a Postgres database
-// of its own and a local NATS server whose users hold real per-connection grants, resolves its
-// durable's name at each bind, binds without creating, and keeps every revision pending on the
-// stream across a change of the selected durable. The test selects the durable through a file the
-// process reads at each bind (DISPATCH_TEST_CI_REVISIONS_DURABLE_FILE), the substituted lookup of
-// production's fixed name, and shortens the reader's wait after a failed bind from a minute
+// The running-server proofs of Dispatch's copy of intake's CI evidence revisions, each on the real
+// envoy-dispatch binary of this checkout, on a Postgres database of its own and a local NATS server
+// whose users hold real per-connection grants.
+//
+// TestCIRevisionsRebindOnTheServer proves the reader of the revisions (internal/dispatch/delivery's
+// CIRevisions): it resolves its durable's name at each bind, binds without creating, and keeps
+// every revision pending on the stream across a change of the selected durable. The test selects
+// the durable through a file the process reads at each bind
+// (DISPATCH_TEST_CI_REVISIONS_DURABLE_FILE), the substituted lookup of production's fixed name, and
+// shortens the reader's wait after a failed bind from a minute
 // (DISPATCH_TEST_CI_REVISIONS_REBIND_AFTER). It publishes each revision as intake does: the
 // contract's own text (cievidence.EncodeRevision) on the head's subject (cievidence.HeadSubject).
+//
+// TestCIParityOnTheServer proves the results read's comparison of its CI answer from GitHub with
+// that copy (internal/dispatch/api's results_ci_parity.go), beside the base commit's build, which
+// has no copy, on recorded revisions and GitHub's answers for the same heads. It shortens the CI
+// head backfill's period from five minutes (DISPATCH_TEST_CI_HEAD_BACKFILL_INTERVAL).
 
 import (
+	"bytes"
+	"cmp"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"net/http"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -25,12 +46,17 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // declaredCIRevisions is intake's CI evidence revisions stream (cievidence.RevisionsStream) and
@@ -113,7 +139,7 @@ func rebindRow(t *testing.T) {
 	rig := startRevisionsRig(t, replacement)
 	rig.addDurable(t, cievidence.DispatchDurable, 0)
 	watch := rig.watchInboxes(t)
-	rig.startDispatch(t, cievidence.DispatchDurable)
+	rig.startDispatch(t, cievidence.DispatchDurable, nil)
 	rig.awaitReaderLines(t, revisionsBoundLine, cievidence.DispatchDurable, 1)
 
 	head := revisionHead(1)
@@ -203,7 +229,7 @@ func rebindRow(t *testing.T) {
 // publishes a revision, which the same running process commits and acknowledges.
 func absentRow(t *testing.T) {
 	rig := startRevisionsRig(t)
-	rig.startDispatch(t, cievidence.DispatchDurable)
+	rig.startDispatch(t, cievidence.DispatchDurable, nil)
 	refusals := rig.awaitReaderLines(t, revisionsUnboundLine, cievidence.DispatchDurable, 3)
 	if refusals[0]["level"] != "ERROR" {
 		t.Errorf("the reader's line of its absent durable is %v, want it at ERROR", refusals[0])
@@ -291,21 +317,20 @@ func dispatchGrant(replacements ...string) testnats.Grant {
 
 // startDispatch writes selected into the file the reader reads at each bind, and starts
 // envoy-dispatch on the row's database and NATS server as the Dispatch user, with the test hooks,
-// that file as its lookup and revisionsRebindAfter as its wait after a failed bind; it returns once
-// the process serves. A failed row logs the process's output.
-func (rig *revisionsRig) startDispatch(t *testing.T, selected string) {
+// that file as its lookup, revisionsRebindAfter as its wait after a failed bind and settings beside
+// them; it returns once the process serves. A failed row logs the process's output.
+func (rig *revisionsRig) startDispatch(t *testing.T, selected string, settings map[string]string) {
 	t.Helper()
 	rig.lookup = writeFile(t, "ci-revisions-durable", selected+"\n")
 	seed := writeFile(t, "dispatch-seed", rig.dispatchSeed+"\n")
-	rig.process = startDispatchProcessWith(t, rig.database.Pool.Config().ConnString(), dispatchOptions{
-		NATSURL: rig.nats.URL(),
-		Env: map[string]string{
-			"NATS_NKEY_SEED_FILE":                     seed,
-			"DISPATCH_TEST_HOOKS":                     "1",
-			"DISPATCH_TEST_CI_REVISIONS_DURABLE_FILE": rig.lookup,
-			"DISPATCH_TEST_CI_REVISIONS_REBIND_AFTER": revisionsRebindAfter.String(),
-		},
-	})
+	env := map[string]string{
+		"NATS_NKEY_SEED_FILE":                     seed,
+		"DISPATCH_TEST_HOOKS":                     "1",
+		"DISPATCH_TEST_CI_REVISIONS_DURABLE_FILE": rig.lookup,
+		"DISPATCH_TEST_CI_REVISIONS_REBIND_AFTER": revisionsRebindAfter.String(),
+	}
+	maps.Copy(env, settings)
+	rig.process = startDispatchProcessWith(t, rig.database.Pool.Config().ConnString(), dispatchOptions{NATSURL: rig.nats.URL(), Env: env})
 	process := rig.process
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -645,4 +670,955 @@ func wantRevision(t *testing.T, copied delivery.CopiedHead, statuses map[string]
 			t.Errorf("the copy's status of %s holds %s %v, want revision %d's %v", status.Context, field.name, field.got, revision, field.want)
 		}
 	}
+}
+
+// ciParityBaseBinEnv names a build of the base commit's envoy-dispatch for TestCIParityOnTheServer,
+// in the form of served_addresses_e2e_test.go's e2eBaseBinEnv. Unset, the test builds the merge base
+// of HEAD with origin's main itself (ciParityBaseBuild), so a run repeated against one base names the
+// build it made once.
+const ciParityBaseBinEnv = "CI_PARITY_E2E_BASE_BIN"
+
+// The fixture TestCIParityOnTheServer reads, from this package's directory, recorded as the spec's
+// "Fixtures" section says: intake's revisions, each line one message's payload as `nats consumer
+// next --raw` prints it, and GitHub's check runs (<sha>.json) and statuses (<sha>-statuses.json) of
+// each head they carry, read when the revisions were recorded.
+const (
+	ciParityRevisionsFile = "../../internal/dispatch/delivery/testdata/ci-revisions.jsonl"
+	ciParityGitHubDir     = "../../internal/dispatch/api/testdata/ci-parity"
+)
+
+// ciParityBackfillInterval is the CI head backfill's period in this checkout's process
+// (DISPATCH_TEST_CI_HEAD_BACKFILL_INTERVAL), in place of a deployment's five minutes: a pass then
+// falls due at each tick of the registry prune it runs beside, a minute apart
+// (processes.PruneInterval).
+const ciParityBackfillInterval = time.Second
+
+// ciParityStill is the settings both servers run with so that no loop of either moves a pull
+// request head's row, whose times each answer names as the moment its head was learned at
+// (compared_with's learned_at), between the seed and the last read: the delivery reconcile's pull
+// request head pass and the CI reconcile each write the rows they read, and each process would
+// otherwise run them at a moment of its own. The delivery reconcile runs its first pass as the
+// process starts, which the test waits for before it seeds (awaitStill); its next tick comes at a
+// random moment of the day after, and one inside the lease period of the first pass, most of a
+// day, runs nothing. The CI reconcile's first tick comes a day after the start.
+var ciParityStill = map[string]string{
+	"DISPATCH_TEST_RECONCILE_AT_START":          "1",
+	"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": (24 * time.Hour).String(),
+	"DISPATCH_TEST_CI_RECONCILE_INTERVAL":       (24 * time.Hour).String(),
+}
+
+// awaitStill waits until process's delivery reconcile has run the first pass ciParityStill runs as
+// the process starts, after which neither reconcile moves a head the test seeds.
+func awaitStill(t *testing.T, process *dispatchProcess) {
+	t.Helper()
+	process.awaitLog(t, `msg="dispatch duty: leased pass ran"`, "lease=delivery-reconcile")
+}
+
+// ciParityProject is the project of the issues the test seeds on each server.
+const ciParityProject = "CIP"
+
+// ciParitySession is the agent session the dispatch command reads as (DISPATCH_SESSION_ID).
+const ciParitySession = "0195d1a0-c1a0-7000-8000-00000000e2e0"
+
+// ciParityMismatchLine is the message of the line the comparison logs for each difference that is
+// new or changed (internal/dispatch/api's ciParityMismatchLine).
+const ciParityMismatchLine = "ci_parity_mismatch"
+
+// TestCIParityOnTheServer runs the results read's comparison of its CI answer from GitHub with
+// Dispatch's copy of intake's CI evidence in the real envoy-dispatch of this checkout, on a
+// database of its own and the rig's NATS server as the Dispatch user under natsgrant.Dispatch's
+// grant, beside the base commit's envoy-dispatch on a database of its own and no NATS. Both read
+// one fake GitHub that answers each head of the fixture as GitHub answered it (ciParityGitHub). The
+// test plays intake: it publishes the fixture's revisions on the stream, but holds back those of
+// the head it seeds as merged 30 days ago (ciParityMergedHead) until the backfill asks for that
+// head. It seeds the same issues on both servers, one for each head, and reads each with `dispatch
+// results --json`, which must answer alike on both, three times: with that head absent from the
+// copy, which counts head_absent and every other comparison match; once the backfill has brought
+// it, when every comparison counts match; and once the fake has moved one run's conclusion to
+// another that proves nothing (plantCIParityRun), which counts one mismatch, logs one line
+// ci_parity_mismatch and records one row, each with both values. Last, the copy's statuses of each
+// head are the fixture's, the newest of each context.
+func TestCIParityOnTheServer(t *testing.T) {
+	t.Parallel()
+	heads := loadCIParityHeads(t)
+	merged := ciParityMergedHead(t, heads)
+	planted := plantCIParityRun(t, heads, merged)
+	for index, head := range heads {
+		t.Logf("head %d: %s, %d revisions, %d check runs of %d names, %d statuses", index, head.head, len(head.revisions), len(head.runs), len(head.names), len(head.statuses))
+	}
+	t.Logf("seeded merged 30 days ago: head %d; the planted run: %d (%q) at head %d, its check %s, %s moved to %s",
+		merged, planted.runID, planted.name, planted.head, planted.block, planted.from, planted.to)
+	base := ciParityBaseBuild(t)
+
+	// Two Dispatch processes at once: this checkout's and the base commit's.
+	dispatchSlots.reserve(t, 2)
+	rig := startRevisionsRig(t)
+	rig.addDurable(t, cievidence.DispatchDurable, 0)
+	ciStore := rig.makeCIStore(t)
+	github := newCIParityGitHub(heads)
+	_, pemText := githubapptest.Key(t)
+	app := map[string]string{
+		"DISPATCH_APP_CLIENT_ID":   "Iv1.ciparitye2e",
+		"DISPATCH_APP_PEM_B64":     pemText,
+		"DISPATCH_GITHUB_API_BASE": githubtest.Server(t, githubtest.Spec{Handle: github.handler(t)}),
+	}
+	maps.Copy(app, ciParityStill)
+	settings := maps.Clone(app)
+	settings["DISPATCH_TEST_CI_HEAD_BACKFILL_INTERVAL"] = ciParityBackfillInterval.String()
+	rig.startDispatch(t, cievidence.DispatchDurable, settings)
+	baseDatabase := storetest.Open(t)
+	baseProcess := startDispatchProcessWith(t, baseDatabase.Pool.Config().ConnString(), dispatchOptions{Binary: base, Env: app})
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the base commit's output:\n%s", baseProcess.Output.String())
+		}
+	})
+	baseProcess.waitHealthy(t)
+	awaitStill(t, rig.process)
+	awaitStill(t, baseProcess)
+
+	seededAt := time.Now().UTC().Truncate(time.Second)
+	mergedAt := seededAt.Add(-30 * 24 * time.Hour)
+	servers := ciParityServers{branch: rig.process, base: baseProcess,
+		issues: seedCIParity(t, rig.process, rig.database, heads, merged, seededAt, mergedAt)}
+	if issues := seedCIParity(t, baseProcess, baseDatabase, heads, merged, seededAt, mergedAt); !slices.Equal(issues, servers.issues) {
+		t.Fatalf("the base commit's server keyed the issues %v, this checkout's %v: want one seed on both", issues, servers.issues)
+	}
+	var checks int64
+	for _, head := range heads {
+		checks += int64(len(head.names))
+	}
+	mergedChecks := int64(len(heads[merged].names))
+
+	for index, head := range heads {
+		if index != merged {
+			for _, recorded := range head.revisions {
+				rig.publishRecorded(t, recorded)
+			}
+		}
+	}
+	for index, head := range heads {
+		if index != merged {
+			rig.awaitHeadAt(t, head.head, head.newest())
+		}
+	}
+	rig.awaitDurable(t, cievidence.DispatchDurable, "to hold every published revision acknowledged", settled)
+	wantCounted(t, "the first read, the head merged 30 days ago absent from the copy",
+		servers.readAlike(t, "the first read"), map[string]int64{"match": checks - mergedChecks, "head_absent": mergedChecks})
+
+	rig.answerAsk(t, ciStore, heads[merged])
+	rig.awaitHeadAt(t, heads[merged].head, heads[merged].newest())
+	rig.awaitDurable(t, cievidence.DispatchDurable, "to hold the answer to the backfill's read request acknowledged", settled)
+	wantCounted(t, "the second read, after the backfill brought the head merged 30 days ago",
+		servers.readAlike(t, "the second read"), map[string]int64{"match": checks})
+
+	rowsBefore := ciParityRows(t, rig.database)
+	linesBefore := len(rig.process.logLines("msg=" + ciParityMismatchLine))
+	head := heads[planted.head].head
+	github.conclude(t, head.SHA, planted.runID, planted.to)
+	wantCounted(t, fmt.Sprintf("the third read, run %d (%s) of %s concluded %s in GitHub and %s in the copy", planted.runID, planted.name, head, planted.to, planted.from),
+		servers.readAlike(t, "the third read"), map[string]int64{"match": checks - 1, "mismatch": 1})
+	want := ciParityRow{
+		issue: servers.issues[planted.head], check: planted.block, repo: strings.ToLower(head.Owner + "/" + head.Repo), head: head.SHA,
+		field: "ci.case", copyValue: planted.from, githubValue: planted.to,
+	}
+	newRows := func() []ciParityRow {
+		return slices.DeleteFunc(ciParityRows(t, rig.database), func(row ciParityRow) bool { return slices.Contains(rowsBefore, row) })
+	}
+	testwait.Until(t, "the record of the planted difference: its row of ci_parity_mismatches and its line "+ciParityMismatchLine,
+		func() (withOutput[string], bool) {
+			rows, lines := newRows(), rig.process.logLines("msg=" + ciParityMismatchLine)[linesBefore:]
+			return readWith(fmt.Sprintf("new rows %+v, new lines %q", rows, lines), rig.process.Output), len(rows) > 0 && len(lines) > 0
+		})
+	// The record commits its rows in one transaction and logs a line for each after the commit, so
+	// once one line is logged every row of the record is there to read.
+	if rows := newRows(); len(rows) != 1 || rows[0] != want {
+		t.Errorf("the planted difference recorded the rows %+v, want the one %+v", rows, want)
+	}
+	lines := rig.process.logLines("msg=" + ciParityMismatchLine)[linesBefore:]
+	if len(lines) != 1 {
+		t.Errorf("the planted difference logged %d lines %s, want one: %q", len(lines), ciParityMismatchLine, lines)
+	} else {
+		line := logAttributes(lines[0])
+		for name, value := range map[string]string{
+			"level": "INFO", "issue": want.issue, "check": want.check, "repo": want.repo, "head": want.head,
+			"field": want.field, "copy": want.copyValue, "github": want.githubValue,
+		} {
+			if line[name] != value {
+				t.Errorf("the line %s holds %s=%q, want %q: %s", ciParityMismatchLine, name, line[name], value, lines[0])
+			}
+		}
+	}
+
+	for _, head := range heads {
+		rig.wantStatuses(t, head)
+	}
+}
+
+// ciParityHead is one head of the fixture: its revisions as intake published them, in the file's
+// order, and what GitHub lists of it, its check runs and its statuses.
+type ciParityHead struct {
+	head      cievidence.Head
+	revisions []ciParityRecorded
+	runs      []githubCheckRun
+	statuses  []githubStatus
+	// rawStatuses is the statuses file whole, which the fake serves as GitHub answered it.
+	rawStatuses []byte
+	// names is each name of a run GitHub lists at the head, sorted: names[n] is the ci_check of
+	// the check c<n+1> of the head's issue (ciParityVerification).
+	names []string
+}
+
+// ciParityRecorded is one line of the revisions file: the payload intake published, and the
+// revision the contract reads it as (cievidence.DecodeRevision).
+type ciParityRecorded struct {
+	data     []byte
+	revision cievidence.Revision
+}
+
+// githubCheckRun is one check run as GitHub lists it: the object itself, which the fake serves,
+// and the fields the test chooses by, movedAt the later of its start and its completion.
+type githubCheckRun struct {
+	raw                      json.RawMessage
+	id                       int64
+	name, status, conclusion string
+	movedAt                  time.Time
+}
+
+// githubStatus is one commit status as GitHub's list of a commit's statuses writes it, the fields
+// the copy keeps of it.
+type githubStatus struct {
+	ID          int64     `json:"id"`
+	Context     string    `json:"context"`
+	State       string    `json:"state"`
+	TargetURL   string    `json:"target_url"`
+	Description string    `json:"description"`
+	CreatedAt   time.Time `json:"created_at"`
+	Creator     struct {
+		Login string `json:"login"`
+		ID    int64  `json:"id"`
+	} `json:"creator"`
+}
+
+// newest is the number of the newest revision of the head the fixture carries, the revision the
+// copy holds the head at once every one is applied.
+func (h *ciParityHead) newest() int64 {
+	var newest uint64
+	for _, recorded := range h.revisions {
+		newest = max(newest, recorded.revision.Seq)
+	}
+	return int64(newest)
+}
+
+// loadCIParityHeads reads the fixture: each head its revisions carry, in the order of the head's
+// first revision, with GitHub's check runs and statuses of it. A file that is missing fails the
+// test at once, naming it, and so does a fixture that holds no context with two statuses, the
+// newer of which the last step reads in the copy.
+func loadCIParityHeads(t *testing.T) []*ciParityHead {
+	t.Helper()
+	byHead := map[cievidence.Head]*ciParityHead{}
+	var heads []*ciParityHead
+	for number, line := range bytes.Split(bytes.TrimSpace(readCIParityFixture(t, ciParityRevisionsFile)), []byte("\n")) {
+		var named struct {
+			Record struct {
+				Head cievidence.Head `json:"head"`
+			} `json:"record"`
+		}
+		if err := json.Unmarshal(line, &named); err != nil {
+			t.Fatalf("%s:%d holds no revision: %v", ciParityRevisionsFile, number+1, err)
+		}
+		revision, err := cievidence.DecodeRevision(cievidence.HeadSubject(named.Record.Head), line)
+		if err != nil {
+			t.Fatalf("%s:%d: %v", ciParityRevisionsFile, number+1, err)
+		}
+		head := byHead[revision.Head()]
+		if head == nil {
+			head = loadCIParityGitHub(t, revision.Head())
+			byHead[revision.Head()] = head
+			heads = append(heads, head)
+		}
+		head.revisions = append(head.revisions, ciParityRecorded{data: line, revision: revision})
+	}
+	if len(heads) < 2 {
+		t.Fatalf("%s carries %d heads, want one the test seeds merged 30 days ago and one at least it seeds open (the spec's \"Fixtures\" section)",
+			ciParityRevisionsFile, len(heads))
+	}
+	if !slices.ContainsFunc(heads, func(head *ciParityHead) bool { return len(head.statuses) > len(newestStatuses(head.statuses)) }) {
+		t.Fatalf("no head of the fixture holds two statuses of one context, the newer of which the copy keeps: record the fixture again (the spec's \"Fixtures\" section)")
+	}
+	return heads
+}
+
+// loadCIParityGitHub is head as GitHub lists it: its check runs, every one of them, and its
+// statuses.
+func loadCIParityGitHub(t *testing.T, head cievidence.Head) *ciParityHead {
+	t.Helper()
+	path := filepath.Join(ciParityGitHubDir, head.SHA+".json")
+	var listed struct {
+		TotalCount int               `json:"total_count"`
+		CheckRuns  []json.RawMessage `json:"check_runs"`
+	}
+	if err := json.Unmarshal(readCIParityFixture(t, path), &listed); err != nil {
+		t.Fatalf("read GitHub's check runs %s: %v", path, err)
+	}
+	if listed.TotalCount != len(listed.CheckRuns) {
+		t.Fatalf("%s lists %d of the %d check runs GitHub holds at %s: record every page", path, len(listed.CheckRuns), listed.TotalCount, head)
+	}
+	fixture := &ciParityHead{head: head}
+	names := map[string]bool{}
+	for _, raw := range listed.CheckRuns {
+		var run struct {
+			ID          int64     `json:"id"`
+			Name        string    `json:"name"`
+			Status      string    `json:"status"`
+			Conclusion  string    `json:"conclusion"`
+			StartedAt   time.Time `json:"started_at"`
+			CompletedAt time.Time `json:"completed_at"`
+		}
+		if err := json.Unmarshal(raw, &run); err != nil {
+			t.Fatalf("read a check run of %s: %v", path, err)
+		}
+		moved := run.StartedAt
+		if run.CompletedAt.After(moved) {
+			moved = run.CompletedAt
+		}
+		fixture.runs = append(fixture.runs, githubCheckRun{raw: raw, id: run.ID, name: run.Name, status: run.Status, conclusion: run.Conclusion, movedAt: moved})
+		names[run.Name] = true
+	}
+	fixture.names = slices.Sorted(maps.Keys(names))
+	path = filepath.Join(ciParityGitHubDir, head.SHA+"-statuses.json")
+	fixture.rawStatuses = readCIParityFixture(t, path)
+	if err := json.Unmarshal(fixture.rawStatuses, &fixture.statuses); err != nil {
+		t.Fatalf("read GitHub's statuses %s: %v", path, err)
+	}
+	return fixture
+}
+
+// readCIParityFixture reads the fixture's file path, failing the test at once where it is missing.
+func readCIParityFixture(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the fixture's file %s is missing: record the fixture as the spec's \"Fixtures\" section says", path)
+	}
+	if err != nil {
+		t.Fatalf("read the fixture's file %s: %v", path, err)
+	}
+	return data
+}
+
+// ciParityMergedHead is the index of the head the test seeds as the one merged 30 days ago and
+// holds the revisions of back until the backfill asks for it: of the heads GitHub lists a run at,
+// the one whose runs last moved earliest, the head of the fixture longest settled.
+func ciParityMergedHead(t *testing.T, heads []*ciParityHead) int {
+	t.Helper()
+	merged, earliest := -1, time.Time{}
+	for index, head := range heads {
+		if len(head.runs) == 0 {
+			continue
+		}
+		var moved time.Time
+		for _, run := range head.runs {
+			if run.movedAt.After(moved) {
+				moved = run.movedAt
+			}
+		}
+		if merged < 0 || moved.Before(earliest) {
+			merged, earliest = index, moved
+		}
+	}
+	if merged < 0 {
+		t.Fatalf("GitHub lists no check run at any head of the fixture: record the fixture again (the spec's \"Fixtures\" section)")
+	}
+	return merged
+}
+
+// ciParityPlanted is the run the third read finds changed in GitHub: run runID, named name, at the
+// head of index head, whose check is block of its issue, concluded from in GitHub's fixture and in
+// the copy, which the fake moves to to.
+type ciParityPlanted struct {
+	head        int
+	runID       int64
+	name, block string
+	from, to    string
+}
+
+// plantCIParityRun chooses the run whose conclusion the fake moves: at a head the test seeds open,
+// in the order of the heads and then of the names, the run GitHub's read chooses of its name (the
+// highest id), completed with a conclusion that proves nothing (cievidence.Conclusion's class no
+// result or cancelled), moved to another that proves nothing, neutral, or skipped from neutral. So
+// the two answers differ in their case alone (ci.case), where a conclusion that decides makes the
+// state, the verdict and the observed text too, each a row of its own.
+func plantCIParityRun(t *testing.T, heads []*ciParityHead, merged int) ciParityPlanted {
+	t.Helper()
+	for index, head := range heads {
+		if index == merged {
+			continue
+		}
+		chosen := map[string]githubCheckRun{}
+		for _, run := range head.runs {
+			if held, ok := chosen[run.name]; !ok || run.id > held.id {
+				chosen[run.name] = run
+			}
+		}
+		for block, name := range head.names {
+			run := chosen[name]
+			class := cievidence.Conclusion(run.conclusion).Class()
+			if run.status != string(cievidence.RunCompleted) || (class != cievidence.ClassNoResult && class != cievidence.ClassCancelled) {
+				continue
+			}
+			to := cievidence.ConclusionNeutral
+			if run.conclusion == string(to) {
+				to = cievidence.ConclusionSkipped
+			}
+			return ciParityPlanted{head: index, runID: run.id, name: name, block: fmt.Sprintf("c%d", block+1), from: run.conclusion, to: string(to)}
+		}
+	}
+	t.Fatalf("no head of the fixture but the one seeded merged holds a completed run, chosen of its name, whose conclusion proves nothing (skipped, neutral or cancelled): record the fixture again (the spec's \"Fixtures\" section)")
+	return ciParityPlanted{}
+}
+
+// ciParityBaseBuild answers the base commit's envoy-dispatch: the build ciParityBaseBinEnv names,
+// or one built here from the tree of the merge base of HEAD with origin's main, taken out of the
+// repository with `git archive` into a directory of the test's own, so the build is that commit's
+// and not this working copy's (as cmd/dispatch's basebuild tests' baseBuildOf builds one). A build
+// that fails fails the test, naming the commit in the binary's name.
+func ciParityBaseBuild(t *testing.T) string {
+	t.Helper()
+	if binary := os.Getenv(ciParityBaseBinEnv); binary != "" {
+		t.Logf("the base commit's envoy-dispatch is %s=%s", ciParityBaseBinEnv, binary)
+		return binary
+	}
+	root := ciParityGit(t, "-C", testcheckout.Dir(t), "rev-parse", "--show-toplevel")
+	commit := ciParityGit(t, "-C", root, "merge-base", "HEAD", "refs/remotes/origin/main")
+	source := t.TempDir()
+	archive := ciParityGitCommand(t, "-C", root, "archive", commit)
+	extract := exec.Command("tar", "-x", "-C", source)
+	pipe, err := archive.StdoutPipe()
+	if err != nil {
+		t.Fatalf("read the tree of %s: %v", commit, err)
+	}
+	// The archive's stdout is the pipe tar reads, so its own failure is read from its stderr alone.
+	var problems strings.Builder
+	archive.Stderr = &problems
+	extract.Stdin = pipe
+	if err := extract.Start(); err != nil {
+		t.Fatalf("extract the tree of %s: %v", commit, err)
+	}
+	if err := archive.Run(); err != nil {
+		t.Fatalf("read the tree of %s: %v\n%s", commit, err, problems.String())
+	}
+	if err := extract.Wait(); err != nil {
+		t.Fatalf("extract the tree of %s: %v", commit, err)
+	}
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{
+		Name: "envoy-dispatch-" + commit, Dir: filepath.Join(source, "packages", "envoy"), Target: "./cmd/dispatch",
+	})
+	t.Logf("the base commit's envoy-dispatch is %s, built from %s, the merge base of HEAD with origin's main", binary, commit)
+	return binary
+}
+
+// ciParityGitCommand is git with args, standing in a directory of the test's own and with no
+// variable of git's or jj's in its environment: a pod's would name another repository or
+// configuration than the one -C names (docs/testing.md, "A test that starts jj or git").
+func ciParityGitCommand(t *testing.T, args ...string) *exec.Cmd {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = t.TempDir()
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(variable string) bool {
+		return strings.HasPrefix(variable, "GIT_") || strings.HasPrefix(variable, "JJ_")
+	})
+	return cmd
+}
+
+// ciParityGit runs git with args (ciParityGitCommand) and answers what it printed, trimmed.
+func ciParityGit(t *testing.T, args ...string) string {
+	t.Helper()
+	cmd := ciParityGitCommand(t, args...)
+	var problems strings.Builder
+	cmd.Stderr = &problems
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, problems.String())
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// ciParityGitHub stands in for GitHub to both servers: the App's installation on every repository
+// and its token, and each head's check runs, a hundred a page as GitHub pages them, and statuses,
+// as the fixture holds them. Any other request answers 404, logged.
+type ciParityGitHub struct {
+	mu       sync.Mutex
+	runs     map[string][]json.RawMessage
+	statuses map[string][]byte
+}
+
+func newCIParityGitHub(heads []*ciParityHead) *ciParityGitHub {
+	github := &ciParityGitHub{runs: map[string][]json.RawMessage{}, statuses: map[string][]byte{}}
+	for _, head := range heads {
+		for _, run := range head.runs {
+			github.runs[head.head.SHA] = append(github.runs[head.head.SHA], run.raw)
+		}
+		github.statuses[head.head.SHA] = head.rawStatuses
+	}
+	return github
+}
+
+func (g *ciParityGitHub) handler(t *testing.T) http.HandlerFunc {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"id":1,"app_slug":"ci-parity-e2e","permissions":{"checks":"read","contents":"read","pull_requests":"read"}}`)
+	})
+	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = fmt.Fprintf(w, `{"token":"ghs_ciparity","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", g.checkRuns)
+	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/statuses", g.listStatuses)
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		t.Logf("the GitHub stand-in answered 404 to %s %s", r.Method, r.URL)
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+	})
+	return mux.ServeHTTP
+}
+
+// checkRuns answers the page the request names of a head's check runs, a hundred a page.
+func (g *ciParityGitHub) checkRuns(w http.ResponseWriter, r *http.Request) {
+	g.mu.Lock()
+	runs, held := g.runs[r.PathValue("sha")]
+	runs = slices.Clone(runs)
+	g.mu.Unlock()
+	page, err := strconv.Atoi(r.URL.Query().Get("page"))
+	if err != nil {
+		page = 1
+	}
+	if !held || page < 1 {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"message":"No commit found for SHA"}`)
+		return
+	}
+	from := min((page-1)*100, len(runs))
+	body, err := json.Marshal(struct {
+		TotalCount int               `json:"total_count"`
+		CheckRuns  []json.RawMessage `json:"check_runs"`
+	}{len(runs), append([]json.RawMessage{}, runs[from:min(from+100, len(runs))]...)})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	_, _ = w.Write(body)
+}
+
+// listStatuses answers a head's statuses, the fixture's file as GitHub answered it.
+func (g *ciParityGitHub) listStatuses(w http.ResponseWriter, r *http.Request) {
+	g.mu.Lock()
+	statuses, held := g.statuses[r.PathValue("sha")]
+	g.mu.Unlock()
+	if !held {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"message":"No commit found for SHA"}`)
+		return
+	}
+	_, _ = w.Write(statuses)
+}
+
+// conclude moves the conclusion of run id at sha to conclusion in every read after it.
+func (g *ciParityGitHub) conclude(t *testing.T, sha string, id int64, conclusion string) {
+	t.Helper()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for index, raw := range g.runs[sha] {
+		var run map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &run); err != nil {
+			t.Fatalf("read a check run at %s: %v", sha, err)
+		}
+		if string(run["id"]) != strconv.FormatInt(id, 10) {
+			continue
+		}
+		run["conclusion"] = json.RawMessage(strconv.Quote(conclusion))
+		changed, err := json.Marshal(run)
+		if err != nil {
+			t.Fatalf("write run %d at %s: %v", id, sha, err)
+		}
+		g.runs[sha][index] = changed
+		return
+	}
+	t.Fatalf("GitHub's stand-in lists no run %d at %s", id, sha)
+}
+
+// makeCIStore makes intake's CI store (cievidence.BucketName) as the listener makes it
+// (internal/cistore's Open: one replica, file storage, seven days a key), where Dispatch's backfill
+// puts its read requests, and answers the admin's handle of it.
+func (rig *revisionsRig) makeCIStore(t *testing.T) natsgo.KeyValue {
+	t.Helper()
+	bucket, err := rig.admin.CreateKeyValue(&natsgo.KeyValueConfig{
+		Bucket: cievidence.BucketName, Replicas: 1, Storage: natsgo.FileStorage, TTL: 7 * 24 * time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("make the CI store %s: %v", cievidence.BucketName, err)
+	}
+	return bucket
+}
+
+// publishRecorded publishes a recorded revision as intake published it: its payload, unchanged, on
+// its head's subject.
+func (rig *revisionsRig) publishRecorded(t *testing.T, recorded ciParityRecorded) {
+	t.Helper()
+	if _, err := rig.admin.Publish(cievidence.HeadSubject(recorded.revision.Head()), recorded.data); err != nil {
+		t.Fatalf("publish revision %d of %s: %v", recorded.revision.Seq, recorded.revision.Head(), err)
+	}
+}
+
+// answerAsk plays intake for head: once the read request for the head waits at its key of the CI
+// store (cievidence.AskKey of the head as Dispatch's copy keys it, the repository lower-cased),
+// it publishes the head's recorded revisions and deletes the request, as intake does once it has
+// answered one.
+func (rig *revisionsRig) answerAsk(t *testing.T, bucket natsgo.KeyValue, head *ciParityHead) {
+	t.Helper()
+	key := cievidence.AskKey(cievidence.Head{Owner: strings.ToLower(head.head.Owner), Repo: strings.ToLower(head.head.Repo), SHA: head.head.SHA})
+	var asked natsgo.KeyValueEntry
+	testwait.Until(t, "the CI head backfill to ask intake for "+head.head.String()+" at "+key, func() (withOutput[string], bool) {
+		rig.requireRunning(t)
+		entry, err := bucket.Get(key)
+		if errors.Is(err, natsgo.ErrKeyNotFound) {
+			return readWith("no read request", rig.process.Output), false
+		}
+		if err != nil {
+			t.Fatalf("read %s: %v", key, err)
+		}
+		asked = entry
+		return readWith(string(entry.Value()), rig.process.Output), true
+	})
+	var request cievidence.ReadRequest
+	if err := json.Unmarshal(asked.Value(), &request); err != nil || request.Head.SHA != head.head.SHA || request.Reason == "" {
+		t.Fatalf("the read request at %s is %s (%v), want one asking for %s with a reason", key, asked.Value(), err, head.head)
+	}
+	for _, recorded := range head.revisions {
+		rig.publishRecorded(t, recorded)
+	}
+	if err := bucket.Delete(key, natsgo.LastRevision(asked.Revision())); err != nil {
+		t.Fatalf("delete the answered read request %s: %v", key, err)
+	}
+}
+
+// wantStatuses fails the test unless the copy's statuses of head are GitHub's, one for each
+// context, the newest of each (newestStatuses), each field the copy keeps.
+func (rig *revisionsRig) wantStatuses(t *testing.T, head *ciParityHead) {
+	t.Helper()
+	got := rig.statuses(t, delivery.CIHeadOf(head.head.Owner+"/"+head.head.Repo, head.head.SHA))
+	want := newestStatuses(head.statuses)
+	if !slices.Equal(slices.Sorted(maps.Keys(got)), slices.Sorted(maps.Keys(want))) {
+		t.Errorf("ci_head_statuses holds the contexts %v of %s, want GitHub's %v", slices.Sorted(maps.Keys(got)), head.head, slices.Sorted(maps.Keys(want)))
+		return
+	}
+	at := func(moment time.Time) string { return moment.UTC().Format(time.RFC3339Nano) }
+	for context, status := range want {
+		copied := got[context]
+		for _, field := range []struct {
+			name      string
+			got, want any
+		}{
+			{"state", copied.State, status.State},
+			{"target url", copied.TargetURL, status.TargetURL},
+			{"description", copied.Description, status.Description},
+			{"created at", at(copied.CreatedAt), at(status.CreatedAt)},
+			{"status id", copied.StatusID, status.ID},
+			{"creator login", copied.CreatorLogin, status.Creator.Login},
+			{"creator id", copied.CreatorID, status.Creator.ID},
+		} {
+			if field.got != field.want {
+				t.Errorf("ci_head_statuses holds %s %v for %s of %s, want GitHub's newest status's %v", field.name, field.got, context, head.head, field.want)
+			}
+		}
+	}
+}
+
+// newestStatuses is the newest of statuses of each context, by the contract's order of two statuses
+// of one context (cievidence.CompareStatus): the status the copy keeps of the context.
+func newestStatuses(statuses []githubStatus) map[string]githubStatus {
+	contract := func(status githubStatus) cievidence.Status {
+		return cievidence.Status{ID: status.ID, Context: status.Context, State: cievidence.StatusState(status.State), CreatedAt: status.CreatedAt}
+	}
+	newest := map[string]githubStatus{}
+	for _, status := range statuses {
+		if held, ok := newest[status.Context]; !ok || cievidence.CompareStatus(contract(held), contract(status)) == cievidence.Newer {
+			newest[status.Context] = status
+		}
+	}
+	return newest
+}
+
+// seedCIParity seeds process, on its database, with the test's issues, the same on both servers:
+// through the process's own routes the project ciParityProject, whose default repository is the
+// first head's, and for each head an issue whose Verification document holds one check CI proves
+// for each name of a run GitHub lists there (ciParityVerification); and each issue's pull request,
+// written as the results read's own tests write one (internal/dispatch/api's writeHeadOnBase): open
+// at its head, or for the head of index merged, merged at mergedAt, each learned at seededAt, so
+// both servers serve a basis of the same times. It answers the issues' keys, in the heads' order.
+func seedCIParity(t *testing.T, process *dispatchProcess, database *store.Store, heads []*ciParityHead, merged int, seededAt, mergedAt time.Time) []string {
+	t.Helper()
+	process.createProject(t, ciParityProject, "CI parity")
+	process.call(t, http.MethodPut, "/api/v1/projects/"+ciParityProject+"/default-repository",
+		fmt.Sprintf(`{"repo":%q}`, heads[0].head.Owner+"/"+heads[0].head.Repo), http.StatusOK)
+	keys := make([]string, len(heads))
+	for index, head := range heads {
+		key, _ := process.createIssueIn(t, ciParityProject, "CI parity at "+head.head.String(), "A spec\n")
+		// The document's first version, which replaces nothing and so names no precondition.
+		upload, err := json.Marshal(map[string]string{"name": "verification.md", "content": ciParityVerification(head.names)})
+		if err != nil {
+			t.Fatalf("encode the Verification document of %s: %v", key, err)
+		}
+		process.call(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(upload), http.StatusCreated)
+		state, at, rule := "open", (*time.Time)(nil), 0
+		if index == merged {
+			state, at, rule = "merged", &mergedAt, delivery.AttributionRuleVersion
+		}
+		if _, err := database.Pool.Exec(t.Context(), `
+			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at,
+				merged_at, attribution_rule)
+			values ($1, $2, $3, 'legion/work', 'main', $4, $5, $6, $6, $7, $8)`,
+			strings.ToLower(head.head.Owner+"/"+head.head.Repo), 100+index, head.head.SHA, state, key, seededAt, at, rule); err != nil {
+			t.Fatalf("store the pull request of %s at %s: %v", key, head.head, err)
+		}
+		keys[index] = key
+	}
+	return keys
+}
+
+// ciParityVerification is a Verification document holding, for each of names, a check CI proves
+// whose ci_check names it, c1 for names[0] and on, each opener's attributes written as the
+// document's own writer writes them (pmdoc.RenderTypedDirectiveAttributes), so a name holding a
+// quote or an ampersand, as a job a GitHub expression names does, reads back as GitHub names the run.
+func ciParityVerification(names []string) string {
+	var document strings.Builder
+	for index, name := range names {
+		fmt.Fprintf(&document, ":::check{%s}\nThe run of check %d passes at the head.\n:::\n\n",
+			pmdoc.RenderTypedDirectiveAttributes("check", pmdoc.BlockValues{
+				pmdoc.BlockIDAttr: fmt.Sprintf("c%d", index+1), "ci_check": name,
+				"negative_control": "A head whose run fails fails the check.",
+			}), index+1)
+	}
+	return document.String()
+}
+
+// ciParityServers is the two servers of TestCIParityOnTheServer, this checkout's, whose
+// comparisons the test counts, and the base commit's, which has no copy, and the issues both hold.
+type ciParityServers struct {
+	branch, base *dispatchProcess
+	issues       []string
+}
+
+// readAlike reads each issue's results with the dispatch command through both servers, and fails
+// the test where the two answers differ, what naming the reads. It answers what this checkout's
+// server's comparisons counted over the reads, by outcome.
+func (s ciParityServers) readAlike(t *testing.T, what string) map[string]int64 {
+	t.Helper()
+	before := ciParityCounts(t, s.branch)
+	for _, issue := range s.issues {
+		got := withMintedIDsNumbered(ciParityResults(t, s.branch, issue))
+		want := withMintedIDsNumbered(ciParityResults(t, s.base, issue))
+		if difference := ciParityDifference("", got, want); difference != "" {
+			t.Errorf("%s: dispatch results --issue %s --json answers otherwise through this checkout's server than through the base commit's at %s", what, issue, difference)
+		}
+	}
+	counted := map[string]int64{}
+	for outcome, count := range ciParityCounts(t, s.branch) {
+		if added := count - before[outcome]; added != 0 {
+			counted[outcome] = added
+		}
+	}
+	return counted
+}
+
+// wantCounted fails the test unless counted, by outcome, is want, outcomes of no count left out.
+func wantCounted(t *testing.T, what string, counted, want map[string]int64) {
+	t.Helper()
+	maps.DeleteFunc(want, func(_ string, count int64) bool { return count == 0 })
+	if !maps.Equal(counted, want) {
+		t.Fatalf("%s: envoy_dispatch_ci_parity_total counted %v over the reads, want %v", what, counted, want)
+	}
+	t.Logf("%s: envoy_dispatch_ci_parity_total counted %v over the reads", what, counted)
+}
+
+// ciParityResults runs `dispatch results --issue <issue> --json`, the dispatch command of this
+// checkout (packages/envoy-client/bin/dispatch.ts) run with bun, against process as the agent
+// session ciParitySession, and answers the JSON it printed, each number as written.
+func ciParityResults(t *testing.T, process *dispatchProcess, issue string) any {
+	t.Helper()
+	cli, err := filepath.Abs("../../../envoy-client/bin/dispatch.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bun, err := exec.LookPath("bun")
+	if err != nil {
+		t.Fatalf("bun runs the dispatch command: %v", err)
+	}
+	home := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bun, cli, "results", "--issue", issue, "--json")
+	cmd.Dir = home
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"), "HOME=" + home, "XDG_CONFIG_HOME=" + home, "TMPDIR=" + home,
+		"DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=" + ciParitySession,
+		"DISPATCH_URL=" + process.url(""), "DISPATCH_TOKEN=" + dispatchTestAgentToken,
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("dispatch results --issue %s --json: %v\n%s%s", issue, err, stdout.String(), stderr.String())
+	}
+	decoder := json.NewDecoder(&stdout)
+	decoder.UseNumber()
+	var answer any
+	if err := decoder.Decode(&answer); err != nil {
+		t.Fatalf("decode dispatch results --issue %s --json: %v\n%s", issue, err, stdout.String())
+	}
+	return answer
+}
+
+// ciParityMinted matches an id a server's own database mints, a UUID: a document's id, which an
+// answer names as the Verification document's, each check's and each derived result's.
+var ciParityMinted = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// withMintedIDsNumbered is answer with each id its server's database minted (ciParityMinted)
+// replaced by the order it first appears in, the members of each object read in sorted order: two
+// servers that made the same documents then answer the same numbers, each server's ids its own.
+func withMintedIDsNumbered(answer any) any {
+	numbers := map[string]string{}
+	var number func(value any) any
+	number = func(value any) any {
+		switch value := value.(type) {
+		case map[string]any:
+			numbered := make(map[string]any, len(value))
+			for _, key := range slices.Sorted(maps.Keys(value)) {
+				numbered[key] = number(value[key])
+			}
+			return numbered
+		case []any:
+			numbered := make([]any, len(value))
+			for index, item := range value {
+				numbered[index] = number(item)
+			}
+			return numbered
+		case string:
+			if !ciParityMinted.MatchString(value) {
+				return value
+			}
+			if _, seen := numbers[value]; !seen {
+				numbers[value] = fmt.Sprintf("<minted id %d>", len(numbers)+1)
+			}
+			return numbers[value]
+		}
+		return value
+	}
+	return number(answer)
+}
+
+// ciParityDifference is the path of the first member at or below path where got, this checkout's
+// server's answer, and want, the base commit's, differ, two decoded JSON values, with both values;
+// "" where they are one value.
+func ciParityDifference(path string, got, want any) string {
+	shown := func(value any, present bool) string {
+		if !present {
+			return "no such member"
+		}
+		text, _ := json.Marshal(value)
+		return string(text)
+	}
+	differ := func(path string, got any, inGot bool, want any, inWant bool) string {
+		return fmt.Sprintf("%s: this checkout's server answers %s, the base commit's %s", cmp.Or(path, "the answer"), shown(got, inGot), shown(want, inWant))
+	}
+	switch got := got.(type) {
+	case map[string]any:
+		want, ok := want.(map[string]any)
+		if !ok {
+			break
+		}
+		members := maps.Collect(maps.All(want))
+		maps.Copy(members, got)
+		for _, key := range slices.Sorted(maps.Keys(members)) {
+			gotValue, inGot := got[key]
+			wantValue, inWant := want[key]
+			if inGot != inWant {
+				return differ(path+"."+key, gotValue, inGot, wantValue, inWant)
+			}
+			if difference := ciParityDifference(path+"."+key, gotValue, wantValue); difference != "" {
+				return difference
+			}
+		}
+		return ""
+	case []any:
+		want, ok := want.([]any)
+		if !ok {
+			break
+		}
+		for index := range max(len(got), len(want)) {
+			at := fmt.Sprintf("%s[%d]", path, index)
+			if index >= len(got) || index >= len(want) {
+				return differ(at, nil, index < len(got), nil, index < len(want))
+			}
+			if difference := ciParityDifference(at, got[index], want[index]); difference != "" {
+				return difference
+			}
+		}
+		return ""
+	default:
+		if reflect.DeepEqual(got, want) {
+			return ""
+		}
+	}
+	return differ(path, got, true, want, true)
+}
+
+// ciParitySeries is one series of envoy_dispatch_ci_parity_total as /metrics serves it.
+var ciParitySeries = regexp.MustCompile(`(?m)^envoy_dispatch_ci_parity_total\{outcome="([a-z_]+)"\} (\d+)$`)
+
+// ciParityCounts is what process's counter of comparisons holds, by outcome (GET /metrics).
+func ciParityCounts(t *testing.T, process *dispatchProcess) map[string]int64 {
+	t.Helper()
+	answer := process.send(t, http.MethodGet, "/metrics", "", nil)
+	if answer.status != http.StatusOK {
+		t.Fatalf("GET /metrics: %s", answer)
+	}
+	counts := map[string]int64{}
+	for _, series := range ciParitySeries.FindAllStringSubmatch(string(answer.body), -1) {
+		count, err := strconv.ParseInt(series[2], 10, 64)
+		if err != nil {
+			t.Fatalf("read the count of %s: %v", series[1], err)
+		}
+		counts[series[1]] = count
+	}
+	return counts
+}
+
+// ciParityRow is one row of ci_parity_mismatches: the issue, the check and the head of a
+// difference, its field and both values.
+type ciParityRow struct {
+	issue, check, repo, head, field, copyValue, githubValue string
+}
+
+// ciParityRows is every row of ci_parity_mismatches of database.
+func ciParityRows(t *testing.T, database *store.Store) []ciParityRow {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `
+		select issue_key, check_block_id, repo, head_sha, field, copy_value, github_value
+		from ci_parity_mismatches order by issue_key, check_block_id, repo, head_sha, field`)
+	if err != nil {
+		t.Fatalf("read ci_parity_mismatches: %v", err)
+	}
+	defer rows.Close()
+	var read []ciParityRow
+	for rows.Next() {
+		var row ciParityRow
+		if err := rows.Scan(&row.issue, &row.check, &row.repo, &row.head, &row.field, &row.copyValue, &row.githubValue); err != nil {
+			t.Fatalf("read ci_parity_mismatches: %v", err)
+		}
+		read = append(read, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read ci_parity_mismatches: %v", err)
+	}
+	return read
 }

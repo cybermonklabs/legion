@@ -227,6 +227,10 @@ type bootConfig struct {
 	// zero for the reader's own minute (delivery.CIRevisions.RebindAfter); only
 	// DISPATCH_TEST_CI_REVISIONS_REBIND_AFTER, under the test hooks, sets it.
 	CIRevisionsRebindAfter time.Duration
+	// CIHeadBackfillInterval is the CI head backfill's period, zero for a deployment's five minutes
+	// (delivery.CIHeadBackfill.Every); only DISPATCH_TEST_CI_HEAD_BACKFILL_INTERVAL, under the test
+	// hooks, sets it.
+	CIHeadBackfillInterval time.Duration
 	// ListenerRosterUncached makes every read of the listener's session list ask the listener
 	// rather than share the process's five-second copy; only DISPATCH_TEST_ROSTER_UNCACHED=1, under
 	// the test hooks, sets it.

@@ -145,8 +145,10 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		// Dispatch open fails that ask, which the backfill logs and asks again at its next pass,
 		// while the server serves on. joinRegistry runs it once this process is registered, on the
 		// registry prune's goroutine and lease connection; once ctx ends it asks no more, so the
-		// reader's stop may close the connection.
-		state.ciHeadBackfill = delivery.NewCIHeadBackfill(database.Pool, attributor, delivery.NewCIHeadReads(revisionsConn).AskForBackfill, nil, nil)
+		// reader's stop may close the connection. A test process sets its own period
+		// (DISPATCH_TEST_CI_HEAD_BACKFILL_INTERVAL).
+		state.ciHeadBackfill = delivery.NewCIHeadBackfill(database.Pool, attributor, delivery.NewCIHeadReads(revisionsConn).AskForBackfill, nil, nil).
+			Every(boot.CIHeadBackfillInterval)
 		stopRevisions := sync.OnceFunc(func() {
 			<-revisionsDone
 			closeNATSOnExit("ci-revisions", revisionsConn.Close)
