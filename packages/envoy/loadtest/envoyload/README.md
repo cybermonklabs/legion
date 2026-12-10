@@ -306,7 +306,7 @@ Each entry of `builds` is one program under test.
 | Field | Default | What it sets |
 | --- | --- | --- |
 | `program` | required | The program's directory under `cmd/` (`listener`, `dispatch`, …). |
-| `commit` | one of `commit` and `digest` | A commit to build from: `bun run gen:go`, then `go build`. `baseline` is resolved by the render before submission, never by the worker: the commit `git merge-base origin/main <harness commit>` while that commit lacks `packages/envoy/cmd/listener/testdata/served-series.txt` (the delivery change adds it), else the first parent of the oldest first-parent commit of `origin/main` that holds that file. The record keeps the resolved commit. |
+| `commit` | one of `commit` and `digest` | A commit to build from: `bun run gen:go`, then `go build`. `head` is resolved by the render to `-harness-commit`. `baseline` is resolved by the render before submission, never by the worker: the commit `git merge-base origin/main <harness commit>` while that commit lacks `packages/envoy/cmd/listener/testdata/served-series.txt` (the delivery change adds it), else the first parent of the oldest first-parent commit of `origin/main` that holds that file. The record keeps the resolved commit. |
 | `digest` | one of `commit` and `digest` | An image digest, fetched with `crane export`. |
 | `settings` | `{}` | Environment settings of the program, by name. No secret goes here: the driver makes each secret a run needs and puts it only in its processes' environment. |
 | `tags` | `[]` | Go build tags (`envoyharnessfault`, `envoy_observation_test`). |

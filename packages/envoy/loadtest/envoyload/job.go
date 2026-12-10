@@ -2,6 +2,7 @@ package envoyload
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	_ "embed"
 	"encoding/base64"
@@ -12,6 +13,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -30,6 +32,17 @@ var jobTemplate string
 // DefaultLoadBuildAllowance is the time a load run's deadline keeps, before its phases, for its
 // builds, its cluster and its programs' start.
 const DefaultLoadBuildAllowance = 30 * time.Minute
+
+// The commits a build may name that the render resolves before submission (README "Builds"):
+// `head` is the render's -harness-commit, and `baseline` is ResolveBaselineCommit's commit.
+const (
+	headCommit = "head"
+	// servedSeriesPath is the file the delivery change adds: a commit that holds it holds that
+	// change.
+	servedSeriesPath = "packages/envoy/cmd/listener/testdata/served-series.txt"
+	// baselineMainRef is the branch whose first-parent history takes the delivery change's merge.
+	baselineMainRef = "origin/main"
+)
 
 // jobServers are the NATS containers of the pod, one server each.
 var jobServers = []string{"nats-0", "nats-1", "nats-2"}
@@ -58,7 +71,9 @@ var (
 // JobRenderOptions are the render's inputs. Every private value is one of them, never a default.
 // The harness source is HarnessRepo, or the git bundle BundleObject at BundleGeneration with
 // BundleSHA256 that `loadgen envoy-stage bundle` staged. Observers, where not nil, overrides the
-// run file's list.
+// run file's list. BaselineResolver resolves a build's `commit: baseline` for its program;
+// RunJobCommand sets it to ResolveBaselineCommit, and a run file that names baseline is refused
+// where it is nil.
 type JobRenderOptions struct {
 	RunID            string
 	RunFile          string
@@ -77,6 +92,7 @@ type JobRenderOptions struct {
 	Project          string
 	Image            string
 	Observers        []string
+	BaselineResolver func(program string) (string, error)
 }
 
 // planJob reads and checks the run file as the driver will apply it, with the render's
@@ -89,6 +105,137 @@ func planJob(data []byte, harnessCommit string, override []string) (*EffectiveRu
 	}
 	rf.Harness.Commit = harnessCommit
 	return ValidateRunFile(rf, override)
+}
+
+// resolveBuildCommits is the run file as the render stages it: each build's `commit: head` made
+// the harness commit, and each `commit: baseline` made the commit baseline resolves for its
+// program, marked `baseline: true`, so the worker builds no commit it would have to resolve. A
+// file that names neither, or that does not parse (planJob names why), is staged as it is.
+func resolveBuildCommits(data []byte, harnessCommit string, baseline func(program string) (string, error)) ([]byte, error) {
+	rf, err := ParseRunFile(data)
+	if err != nil || !slices.ContainsFunc(rf.Builds, func(b RunBuild) bool { return b.Commit == headCommit || b.Commit == BaselineCommit }) {
+		return data, nil
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, fmt.Errorf("run file: %w", err)
+	}
+	var builds *yaml.Node
+	if len(doc.Content) == 1 {
+		builds = mappingValue(doc.Content[0], "builds")
+	}
+	if builds == nil || builds.Kind != yaml.SequenceNode || len(builds.Content) != len(rf.Builds) {
+		return nil, errors.New("run file: builds is not one list of builds")
+	}
+	for i, b := range rf.Builds {
+		entry := builds.Content[i]
+		commit := mappingValue(entry, "commit")
+		switch b.Commit {
+		case headCommit:
+			commit.SetString(harnessCommit)
+		case BaselineCommit:
+			if baseline == nil {
+				return nil, fmt.Errorf("builds[%d] (%s): commit baseline is resolved by the render, which has no resolver", i, b.Program)
+			}
+			resolved, err := baseline(b.Program)
+			if err != nil {
+				return nil, fmt.Errorf("builds[%d] (%s): commit baseline: %w", i, b.Program, err)
+			}
+			if !commitPattern.MatchString(resolved) {
+				return nil, fmt.Errorf("builds[%d] (%s): commit baseline resolved to %q, not a full commit", i, b.Program, resolved)
+			}
+			commit.SetString(resolved)
+			marked := mappingValue(entry, "baseline")
+			if marked == nil {
+				marked = &yaml.Node{}
+				entry.Content = append(entry.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "baseline"}, marked)
+			}
+			*marked = yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "true"}
+		}
+	}
+	var out bytes.Buffer
+	enc := yaml.NewEncoder(&out)
+	enc.SetIndent(2)
+	if err := enc.Encode(&doc); err != nil {
+		return nil, fmt.Errorf("run file: %w", err)
+	}
+	if err := enc.Close(); err != nil {
+		return nil, fmt.Errorf("run file: %w", err)
+	}
+	return out.Bytes(), nil
+}
+
+// mappingValue is the value of key in the mapping m, nil where m is no mapping or lacks key.
+func mappingValue(m *yaml.Node, key string) *yaml.Node {
+	if m == nil || m.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			return m.Content[i+1]
+		}
+	}
+	return nil
+}
+
+// ResolveBaselineCommit is the commit that a build's `commit: baseline` names (README "Builds"),
+// in the git checkout repoDir ("" for the working directory): the merge-base of mainRef and
+// headRef while that commit lacks servedSeriesPath, which the delivery change adds; else the first
+// parent of the oldest first-parent commit of mainRef that holds that file, the delivery change's
+// merge. It refuses a program whose directory packages/envoy/cmd/<program> that commit lacks.
+func ResolveBaselineCommit(ctx context.Context, repoDir, mainRef, headRef, program string) (string, error) {
+	if program == "" || program == "." || program == ".." || strings.ContainsAny(program, `/\`) {
+		return "", fmt.Errorf("baseline: program %q is not a directory name under cmd/", program)
+	}
+	base, err := gitOutput(ctx, repoDir, "merge-base", mainRef, headRef)
+	if err != nil {
+		return "", fmt.Errorf("baseline: %w", err)
+	}
+	held, err := treeHolds(ctx, repoDir, base, servedSeriesPath)
+	if err != nil {
+		return "", fmt.Errorf("baseline: %w", err)
+	}
+	if held {
+		changes, err := gitOutput(ctx, repoDir, "log", "--first-parent", "--reverse", "--format=%H", mainRef, "--", ":(top)"+servedSeriesPath)
+		if err != nil {
+			return "", fmt.Errorf("baseline: %w", err)
+		}
+		merge, _, _ := strings.Cut(changes, "\n")
+		if merge == "" {
+			return "", fmt.Errorf("baseline: the merge-base %s of %s and %s holds %s, and no first-parent commit of %s does", base, mainRef, headRef, servedSeriesPath, mainRef)
+		}
+		if base, err = gitOutput(ctx, repoDir, "rev-parse", "--verify", merge+"^1"); err != nil {
+			return "", fmt.Errorf("baseline: the first parent of %s, the delivery change's merge on %s: %w", merge, mainRef, err)
+		}
+	}
+	dir := "packages/envoy/cmd/" + program
+	present, err := treeHolds(ctx, repoDir, base, dir)
+	if err != nil {
+		return "", fmt.Errorf("baseline: %w", err)
+	}
+	if !present {
+		return "", fmt.Errorf("baseline: program %s is absent at the baseline commit %s, which has no %s", program, base, dir)
+	}
+	return base, nil
+}
+
+// treeHolds is whether commit's tree holds path, a path from the repository's root.
+func treeHolds(ctx context.Context, repoDir, commit, path string) (bool, error) {
+	out, err := gitOutput(ctx, repoDir, "ls-tree", "--full-tree", "--name-only", commit, path)
+	return out != "", err
+}
+
+// gitOutput is git's standard output for args in dir, trimmed; a failure names git's own error.
+func gitOutput(ctx context.Context, dir string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Dir = dir
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, bytes.TrimSpace(stderr.Bytes()))
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
 // jobDeadlines are the pod's and the Job's activeDeadlineSeconds of a run of duration d: the pod's
@@ -179,7 +326,8 @@ type jobTemplateData struct {
 }
 
 // RenderJobManifest fills the Job of one run. It refuses an unset or malformed input, a run file
-// that breaks a rule the Job depends on, and a committed template that names a private value.
+// that breaks a rule the Job depends on, and a committed template that names a private value. The
+// Job stages the run file with each build's head and baseline commit resolved.
 func RenderJobManifest(opts JobRenderOptions) (string, error) {
 	if err := checkTemplateLiterals(jobTemplate); err != nil {
 		return "", err
@@ -187,7 +335,11 @@ func RenderJobManifest(opts JobRenderOptions) (string, error) {
 	if err := opts.validate(); err != nil {
 		return "", err
 	}
-	plan, err := planJob(opts.RunFileData, opts.HarnessCommit, opts.Observers)
+	staged, err := resolveBuildCommits(opts.RunFileData, opts.HarnessCommit, opts.BaselineResolver)
+	if err != nil {
+		return "", fmt.Errorf("envoy-job render: %s: %w", opts.RunFile, err)
+	}
+	plan, err := planJob(staged, opts.HarnessCommit, opts.Observers)
 	if err != nil {
 		return "", fmt.Errorf("envoy-job render: %s: %w", opts.RunFile, err)
 	}
@@ -216,8 +368,8 @@ func RenderJobManifest(opts JobRenderOptions) (string, error) {
 		BundleGeneration:    opts.BundleGeneration,
 		BundleSHA256:        opts.BundleSHA256,
 		RunFile:             opts.RunFile,
-		RunFileSHA256:       sha256Hex(opts.RunFileData),
-		RunFileBase64:       base64.StdEncoding.EncodeToString(opts.RunFileData),
+		RunFileSHA256:       sha256Hex(staged),
+		RunFileBase64:       base64.StdEncoding.EncodeToString(staged),
 		Executor:            plan.Executor,
 		Observers:           override,
 		PodDeadlineSeconds:  pod,
@@ -349,6 +501,9 @@ func RunJobCommand(args []string) error {
 		return fmt.Errorf("envoy-job render: %w", err)
 	}
 	opts.RunFileData = data
+	opts.BaselineResolver = func(program string) (string, error) {
+		return ResolveBaselineCommit(context.Background(), "", baselineMainRef, opts.HarnessCommit, program)
+	}
 	if opts.RunID == "" {
 		if opts.RunID, err = newRunID(opts.RunFile, time.Now()); err != nil {
 			return err

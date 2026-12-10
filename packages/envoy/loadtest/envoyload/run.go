@@ -101,6 +101,7 @@ type RunBuild struct {
 	Program         string            `yaml:"program"`
 	Commit          string            `yaml:"commit"`
 	Digest          string            `yaml:"digest"`
+	Baseline        bool              `yaml:"baseline,omitempty"`
 	Settings        map[string]string `yaml:"settings"`
 	Tags            []string          `yaml:"tags"`
 	LDFlags         []string          `yaml:"ldflags"`
@@ -117,8 +118,8 @@ func (b RunBuild) Spec() BuildSpec {
 		Program:         b.Program,
 		Commit:          b.Commit,
 		Digest:          b.Digest,
+		Baseline:        b.Baseline,
 		Tags:            slices.Clone(b.Tags),
-		LDFlags:         slices.Clone(b.LDFlags),
 		Flags:           maps.Clone(b.Flags),
 		Controls:        slices.Clone(b.Controls),
 		Settings:        maps.Clone(b.Settings),

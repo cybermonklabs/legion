@@ -152,6 +152,7 @@ type ProcessSpool struct {
 	cmd     *exec.Cmd
 	readers [2]io.ReadCloser
 	out     ProcessOutput
+	pending [2][]byte
 	done    chan struct{}
 }
 
@@ -216,10 +217,13 @@ func (s *ProcessSpool) spool(ctx context.Context, i int, r io.Reader) {
 	n, stored := 0, true
 	for {
 		m, err := r.Read(buf[n:])
+		if m > 0 {
+			s.mu.Lock()
+			s.out.Streams[i].Bytes += int64(m)
+			s.pending[i] = append(s.pending[i], buf[n:n+m]...)
+			s.mu.Unlock()
+		}
 		n += m
-		s.mu.Lock()
-		s.out.Streams[i].Bytes += int64(m)
-		s.mu.Unlock()
 		if n == len(buf) {
 			stored = stored && s.writePart(ctx, i, buf, "write")
 			n = 0
@@ -272,7 +276,45 @@ func (s *ProcessSpool) writePart(ctx context.Context, i int, data []byte, op str
 		ObjectGeneration: ref.ObjectGeneration,
 		SHA256:           ref.SHA256,
 	})
+	if len(s.pending[i]) >= len(data) {
+		s.pending[i] = append([]byte(nil), s.pending[i][len(data):]...)
+	} else {
+		s.pending[i] = nil
+	}
 	return true
+}
+
+// Snapshot returns every byte of stdout and stderr observed so far: stored parts (read through
+// reader when non-nil) followed by unflushed bytes still buffered in memory, with no overlap or
+// gap across part boundaries.
+func (s *ProcessSpool) Snapshot(ctx context.Context, reader ObjectReader) ([]byte, error) {
+	s.mu.Lock()
+	if len(s.out.Streams) < 2 {
+		s.mu.Unlock()
+		return nil, nil
+	}
+	var parts [2][]OutputPart
+	var tail [2][]byte
+	for i := range 2 {
+		parts[i] = slices.Clone(s.out.Streams[i].Parts)
+		tail[i] = slices.Clone(s.pending[i])
+	}
+	s.mu.Unlock()
+	var combined []byte
+	for i := range 2 {
+		for _, part := range parts[i] {
+			if reader == nil {
+				continue
+			}
+			data, err := reader.ReadObject(ctx, part.Object, part.ObjectGeneration)
+			if err != nil {
+				return nil, fmt.Errorf("process spool %s: reading %s: %w", s.InstanceID, part.Object, err)
+			}
+			combined = append(combined, data...)
+		}
+		combined = append(combined, tail[i]...)
+	}
+	return combined, nil
 }
 
 func (s *ProcessSpool) streamError(i int, op string, err error) {

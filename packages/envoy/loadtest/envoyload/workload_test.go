@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -463,4 +465,321 @@ func TestLoadWorkloadJobAppliesHarnessControlsBeforeBuild(t *testing.T) {
 	if check < 0 || apply <= check || build <= apply || !strings.Contains(text, "HARNESS_CONTROLS") {
 		t.Fatal("the driver does not check and apply controls before building loadgen")
 	}
+}
+
+// workloadTestRun is one load attempt on in-process stubs, as
+// TestLoadWorkloadRunsEndToEndWithInProcessStubs makes it: an in-process NATS server from the
+// rendered configuration, two stub listeners, builds of a sleeping script, and a one-second
+// transport schedule of three sessions and one role. A test changes effective and options
+// before run.
+type workloadTestRun struct {
+	store     memoryStore
+	rig       *workloadTestRig
+	effective *EffectiveRun
+	options   WorkloadRuntimeOptions
+}
+
+func newWorkloadTestRun(ctx context.Context, t *testing.T, events []ScheduledEvent) *workloadTestRun {
+	t.Helper()
+	r := &workloadTestRun{store: newMemoryStore(), rig: &workloadTestRig{registrations: map[string]listenerwire.SubscribeRequest{}, roles: map[string]string{}}}
+	first, second := r.rig.listener(t), r.rig.listener(t)
+	pf, err := CommittedProfiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	version := pf.Versions[0].Name
+	axes := map[string]float64{"live_sessions": 3.0 / 2169, "roles_held": 1.0 / 2008}
+	profile, err := ResolveProfile(pf, version, "1", axes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile.Axes.QuestionMapPerS.Value = 0
+	program := func(machine, id, address string) RunProgram {
+		return RunProgram{Program: "listener", MachineID: machine, Generations: []RunGeneration{{InstanceID: id, Address: strings.TrimPrefix(address, "http://"), InboxPrefix: "_INBOX." + id, NATSUser: "listener-" + id}}}
+	}
+	r.effective = &EffectiveRun{Executor: ExecutorLoad, Observers: []string{ObserverCore}, Settle: 2 * time.Second,
+		Builds: []BuildSpec{{Program: "listener", Commit: testHarnessCommit, BeforeCounters: true},
+			{Program: "dispatch", Digest: "example.invalid/load@sha256:" + strings.Repeat("a", 64), BeforeCounters: true}},
+		Run: RunFile{Executor: ExecutorLoad, Driver: "listener", Seed: 7, Dispatch: "off", ObserverServer: "nats-0",
+			Programs: []RunProgram{program("machine-0", "listener-0", first.URL), program("machine-1", "listener-1", second.URL)},
+			Sessions: []SessionShare{{MachineID: "machine-0", Share: 0.5}, {MachineID: "machine-1", Share: 0.5}},
+			Phases:   []RunPhase{{Name: "steady", Profile: version, Scale: "1", Axes: axes}},
+		},
+		Phases: []EffectivePhase{{Name: "steady", Profiles: []ResolvedProfile{profile}, Duration: 3 * time.Minute, Events: events}},
+	}
+	ports := workloadTestPorts(t)
+	fixtureRead := capturedStepReader(t)
+	noAudit := capturedBytes(t, "audit/subsz-ENVOY-before.json")
+	nodes := &workloadTestNodes{}
+	var server *natsserver.Server
+	r.options = WorkloadRuntimeOptions{
+		Servers: []WorkloadServer{{Name: "nats-0", ClientPort: ports[0], MonitorPort: ports[1], ProfPort: ports[2], ClusterPort: ports[3]}},
+		Fetch: func(_ context.Context, _, _, out string) error {
+			return os.WriteFile(out, []byte("unused built Dispatch"), 0o755)
+		},
+		Build: func(_ context.Context, _ BuildSpec, out string) error {
+			return os.WriteFile(out, []byte("#!/bin/sh\nprintf 'instance=%s\\n' \"$ENVOY_INSTANCE_ID\"\nexec sleep 60\n"), 0o755)
+		},
+		ReadyTimeout: 5 * time.Second, SampleInterval: 100 * time.Millisecond, NATSController: nodes,
+		ReadStep: func(ctx context.Context, node StepServer, path string) ([]byte, error) {
+			if strings.HasPrefix(path, "/subsz?") {
+				return noAudit, nil
+			}
+			return fixtureRead(ctx, node, path)
+		},
+		StartCluster: func(_ context.Context, auth AuthClusterSpec, configs []string) error {
+			rawConf, err := os.ReadFile(configs[0])
+			if err != nil {
+				return err
+			}
+			standalone := regexp.MustCompile(`(?s)"cluster":\s*\{.*?\},\s*`).ReplaceAll(rawConf, nil)
+			if err := os.WriteFile(configs[0], standalone, 0o600); err != nil {
+				return err
+			}
+			config, err := natsserver.ProcessConfigFile(configs[0])
+			if err != nil {
+				return err
+			}
+			config.NoSigs, config.NoLog = true, true
+			server, err = natsserver.NewServer(config)
+			if err != nil {
+				return err
+			}
+			go server.Start()
+			t.Cleanup(server.Shutdown)
+			if !server.ReadyForConnections(5 * time.Second) {
+				return errors.New("in-process NATS did not become ready")
+			}
+			user, _ := auth.User(HarnessAdminUser)
+			if r.rig.conn, err = nats.Connect(server.ClientURL(), nats.UserInfo(user.Name, user.Password)); err != nil {
+				return err
+			}
+			t.Cleanup(r.rig.conn.Close)
+			nodes.conn = r.rig.conn
+			if r.rig.js, err = r.rig.conn.JetStream(nats.MaxWait(500 * time.Millisecond)); err != nil {
+				return err
+			}
+			ready, stop := context.WithTimeout(ctx, 10*time.Second)
+			defer stop()
+			for {
+				var lastErr error
+				r.rig.kv, lastErr = r.rig.js.CreateKeyValue(&nats.KeyValueConfig{Bucket: "load_measurements", Storage: nats.FileStorage, Replicas: 1})
+				if lastErr == nil {
+					return nil
+				}
+				if err := workloadSleep(ready, 20*time.Millisecond); err != nil {
+					return fmt.Errorf("CreateKeyValue: %w (last=%v)", err, lastErr)
+				}
+			}
+		},
+		ReloadAuth: func(context.Context, AuthClusterSpec) error { return server.Reload() },
+		Schedule: func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
+			return Schedule{Seed: seed, Duration: time.Second,
+				Sessions: []ProfileSession{{ID: 0, Topics: 1, AnswerPolicy: "done", RegistrationInterval: time.Hour}, {ID: 1, Topics: 1, AnswerPolicy: "done", RegistrationInterval: time.Hour}, {ID: 2, Topics: 1, AnswerPolicy: "done", RegistrationInterval: time.Hour}},
+				Roles:    []ProfileRole{{ID: 0, Session: 0}},
+				Messages: []ProfileMessage{
+					{At: 20 * time.Millisecond, Family: "github", Recipients: []ProfileRecipients{{Kind: "session", IDs: []int{0}}}},
+					{At: 40 * time.Millisecond, Family: "dispatch", Recipients: []ProfileRecipients{{Kind: "role", IDs: []int{0}}}},
+				},
+			}, nil
+		},
+	}
+	return r
+}
+
+// run makes the attempt and answers its end record.
+func (r *workloadTestRun) run(ctx context.Context, t *testing.T, runID string) EndRecord {
+	t.Helper()
+	rec := testRecorder(r.store, runID, "pod-1", time.Now().UTC(), ExecutorLoad)
+	attempt := &runAttempt{eff: r.effective, rec: rec, workDir: t.TempDir(), controlsDir: t.TempDir(), bound: 3 * time.Second,
+		fetch: r.options.Fetch, build: r.options.Build, workload: buildLoadWorkload}
+	end, err := attempt.run(WithWorkloadRuntimeOptions(ctx, r.options))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if end.LoadSections == nil {
+		t.Fatalf("the attempt wrote no load sections: status %s, failures %+v", end.Status, end.Failures)
+	}
+	return end
+}
+
+// workloadAuditReads are the audit run's fake reads, which also note each program's start and,
+// at each system VARZ read, how many of the programs still run.
+type workloadAuditReads struct {
+	*auditFakeReads
+	mu   sync.Mutex
+	cmds []*exec.Cmd
+}
+
+func (r *workloadAuditReads) command(_ context.Context, name string, args ...string) *exec.Cmd {
+	cmd := exec.Command(name, args...)
+	r.mu.Lock()
+	r.cmds = append(r.cmds, cmd)
+	r.mu.Unlock()
+	r.note("program start")
+	return cmd
+}
+
+func (r *workloadAuditReads) Varz(ctx context.Context, server string) ([]byte, error) {
+	r.clock.Advance(time.Second)
+	return r.auditFakeReads.Varz(ctx, server)
+}
+
+func (r *workloadAuditReads) SystemVarz(ctx context.Context, serverID string) ([]byte, error) {
+	r.mu.Lock()
+	running := 0
+	for _, cmd := range r.cmds {
+		// A program the workload has awaited is reaped: its process id answers no signal.
+		if cmd.Process != nil && syscall.Kill(cmd.Process.Pid, 0) == nil {
+			running++
+		}
+	}
+	r.mu.Unlock()
+	r.note(fmt.Sprintf("programs running %d", running))
+	return r.auditFakeReads.SystemVarz(ctx, serverID)
+}
+
+// noteIndex is the index of the first note at or after from that is entry, or -1.
+func noteIndex(notes []string, from int, entry string) int {
+	if from < 0 {
+		return -1
+	}
+	for i := from; i < len(notes); i++ {
+		if notes[i] == entry {
+			return i
+		}
+	}
+	return -1
+}
+
+// A run with audit reads readiness and each server's quiet point before any program starts, reads
+// /varz again at the end of each step, and only after every program has ended (D1) drains, asks
+// the system account's VARZ and takes the marker; the record holds the audit and marks each step
+// as including the audit advisories.
+func TestLoadWorkloadRunsTheAuditRunAroundItsPrograms(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	run := newWorkloadTestRun(ctx, t, nil)
+	run.effective.Run.Audit = &RunAudit{PendingLimits: &AuditPendingLimits{Msgs: 4096, Bytes: 1 << 24}}
+	clock := &auditFakeClock{now: time.Now().UTC()}
+	fake := &auditFakeReads{clock: clock, servers: map[string]*auditFakeServer{"nats-0": {name: "nats-0", id: "NSERVER0", cid: 20, total: 100}}}
+	reads := &workloadAuditReads{auditFakeReads: fake}
+	var connected []AuditConnectionConfig
+	run.options.AuditReads, run.options.AuditClock, run.options.Command = reads, clock, reads.command
+	run.options.AuditConnect = func(cfg AuditConnectionConfig, sink AuditSink) (AuditConn, error) {
+		connected = append(connected, cfg)
+		s := fake.server(cfg.Server)
+		engine, ok := sink.(*AuditEngine)
+		if s == nil || !ok {
+			return nil, fmt.Errorf("no fake server %s, or a sink that is no engine", cfg.Server)
+		}
+		return &auditFakeConn{
+			state: AuditConnState{Server: cfg.Server, ServerID: s.id, ClientID: s.cid, ConnectedAt: clock.Now(), Subscriptions: []string{">"},
+				PendingMsgs: cfg.PendingMsgs, PendingBytes: cfg.PendingBytes},
+			engine: engine, reads: fake, markers: make(chan []byte, 4),
+		}, nil
+	}
+	end := run.run(ctx, t, "load-audit")
+	if end.Status != StatusComplete || !end.LoadOffered {
+		t.Fatalf("end: status=%s offered=%t failures=%+v", end.Status, end.LoadOffered, end.Failures)
+	}
+	if len(connected) != 1 || connected[0].User != HarnessAuditUser || connected[0].URL != fmt.Sprintf("nats://127.0.0.1:%d", run.options.Servers[0].ClientPort) || connected[0].PendingMsgs != 4096 || connected[0].PendingBytes != 1<<24 {
+		t.Errorf("the audit connections are %+v, want one as %s to nats-0's own client port with the run's pending limits", connected, HarnessAuditUser)
+	}
+
+	notes := reads.notes()
+	quiet := noteIndex(notes, 0, "varz nats-0")
+	start := noteIndex(notes, 0, "program start")
+	if quiet < 0 || start < quiet {
+		t.Fatalf("the quiet point's /varz read does not come before the first program starts: %v", notes)
+	}
+	last := start
+	for i := start; i >= 0; i = noteIndex(notes, i+1, "program start") {
+		last = i
+	}
+	stepRead := noteIndex(notes, last, "varz nats-0")
+	stopped := noteIndex(notes, stepRead, "programs running 0")
+	system := noteIndex(notes, stopped, "system nats-0")
+	marker := noteIndex(notes, system, "marker nats-0")
+	if stepRead < 0 || stopped < 0 || system < 0 || marker < 0 {
+		t.Fatalf("the reads are %v, want the step's /varz read, every program ended, then the system VARZ and the marker", notes)
+	}
+
+	var audit AuditRecord
+	if err := json.Unmarshal(end.LoadSections.Audit, &audit); err != nil {
+		t.Fatalf("the record's audit does not read: %v (%s)", err, end.LoadSections.Audit)
+	}
+	if len(audit.Readiness) != 3 || slices.ContainsFunc(audit.Readiness, func(r AuditReadinessRecord) bool { return !r.Listed }) {
+		t.Errorf("readiness reads %+v, want AUDIT, ENVOY and SYS each listing the audit connection", audit.Readiness)
+	}
+	if len(audit.QuietPoint) != 1 || audit.QuietPoint[0].Server != "nats-0" {
+		t.Errorf("the quiet point is %+v", audit.QuietPoint)
+	}
+	if len(audit.Steps) != 1 || audit.Steps[0].Phase != "steady" || audit.Steps[0].Index != 0 {
+		t.Errorf("the audit's steps are %+v, want steady/0", audit.Steps)
+	}
+	if len(audit.Drain) != 1 || audit.Drain[0].TimedOut || len(audit.Drain[0].EqualReads) < 2 || audit.Drain[0].SystemVarz.AnsweredAt == nil || audit.Drain[0].Marker.ReceivedAt == nil {
+		t.Errorf("the drain is %+v, want two equal reads, the system VARZ answer and the marker taken", audit.Drain)
+	}
+	if audit.Subjects.Object != auditSubjectsObject {
+		t.Errorf("the audit's subjects are %+v, want %s", audit.Subjects, auditSubjectsObject)
+	}
+	if _, err := run.store.ReadObject(ctx, auditSubjectsObject, ""); err != nil {
+		t.Errorf("the run stored no %s: %v", auditSubjectsObject, err)
+	}
+	var steps []StepRecord
+	if err := json.Unmarshal(end.Steps, &steps); err != nil || len(steps) != 1 || !steps[0].IncludingAuditAdvisories {
+		t.Errorf("the R4 steps are %+v (%v), want one marked as including the audit advisories", steps, err)
+	}
+	var events map[string][]map[string]any
+	if err := json.Unmarshal(end.Events, &events); err != nil || len(events["run_end_stop"]) != 1 {
+		t.Errorf("the events are %s (%v), want run_end_stop once", end.Events, err)
+	}
+}
+
+// A step that runs a drive event gives its makers hooks (WithDriveHooks): the runtime options'
+// hooks where a test supplies them, else hooks over the run's own programs and NATS.
+func TestLoadWorkloadGivesEachDriveItsHooks(t *testing.T) {
+	t.Parallel()
+	drive := func(t *testing.T, end EndRecord, name string) map[string]any {
+		t.Helper()
+		var drives map[string][]map[string]any
+		if err := json.Unmarshal(end.Drives, &drives); err != nil || len(drives[name]) != 1 {
+			t.Fatalf("the drives are %s (%v), want %s once", end.Drives, err, name)
+		}
+		return drives[name][0]
+	}
+	t.Run("options", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		run := newWorkloadTestRun(ctx, t, []ScheduledEvent{{Name: "two_failed_requests", Phase: "steady", At: 300 * time.Millisecond}})
+		var calls atomic.Int64
+		run.options.DriveHooks = &DriveHooks{Build: "options-build", TwoFailedRequests: func(context.Context) ([]DriveAnswer, error) {
+			calls.Add(1)
+			return []DriveAnswer{{Request: "key_read", Error: "refused"}, {Request: "consumer_create", Unanswered: true}}, nil
+		}}
+		record := drive(t, run.run(ctx, t, "load-drive-options"), "two_failed_requests")
+		if record["outcome"] != "made" || record["build"] != "options-build" || calls.Load() != 1 {
+			t.Fatalf("the drive made %v with build %v after %d calls, want the options' hooks once: %+v", record["outcome"], record["build"], calls.Load(), record)
+		}
+	})
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		run := newWorkloadTestRun(ctx, t, []ScheduledEvent{{Name: "unreadable_role_frame_kept", Phase: "steady", At: 300 * time.Millisecond}})
+		record := drive(t, run.run(ctx, t, "load-drive-live"), "unreadable_role_frame_kept")
+		if record["outcome"] != "made" || record["build"] != testHarnessCommit {
+			t.Fatalf("the drive made %v with build %v, want the listener's commit %s: %+v", record["outcome"], record["build"], testHarnessCommit, record)
+		}
+		kept, err := run.rig.js.GetLastMsg(bus.Stream, bus.KeptRoleSubject("load-role-0"))
+		if err != nil {
+			t.Fatalf("the stream holds no frame on the role's kept lane: %v", err)
+		}
+		if !strings.Contains(string(kept.Data), `"event_id":"envoyload-drive-`) {
+			t.Errorf("the kept lane's last message is not the drive's frame: %.200s", kept.Data)
+		}
+	})
 }
