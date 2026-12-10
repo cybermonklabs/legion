@@ -362,7 +362,7 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 			case program.Program == "dispatch":
 				user, err = NewDispatchGenerationUser(generation.InstanceID, machine, w.secret)
 			default:
-				user, err = NewListenerGenerationUser(generation.InstanceID, machine, w.secret)
+				user, err = NewWebhookListenerGenerationUser(generation.InstanceID, machine, w.secret)
 			}
 			if err != nil {
 				return nil, err
@@ -2115,6 +2115,12 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		var replayRatePerS any
 		if replayRate > 0 {
 			replayRatePerS = replayRate
+		}
+		sessions.mu.Lock()
+		live, held := len(sessions.specs), len(sessions.roles)
+		sessions.mu.Unlock()
+		if ended.After(rampEnd) {
+			w.tracker.RecordGaugeSample(ended.Add(-time.Nanosecond), live, held)
 		}
 		w.phases = append(w.phases, map[string]any{
 			"name": phase.Name, "profile": map[string]any{"version": profile.Version, "provisional": profile.Provisional,

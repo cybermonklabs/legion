@@ -144,6 +144,26 @@ func NewListenerGenerationUser(instanceID, machineID, password string) (AuthUser
 	}, nil
 }
 
+// NewWebhookListenerGenerationUser is the user of one generation, instanceID, of an
+// envoy-listener that receives GitHub webhooks (ENVOY_WEBHOOKS includes github):
+// natsgrant.WebhookListener of machineID, in ENVOY.
+func NewWebhookListenerGenerationUser(instanceID, machineID, password string) (AuthUserSpec, error) {
+	if err := checkGeneration(ProgramListener, instanceID, machineID); err != nil {
+		return AuthUserSpec{}, err
+	}
+	return AuthUserSpec{
+		Name:        ProgramListener + "-" + instanceID,
+		Password:    password,
+		Account:     AccountENVOY,
+		Permissions: natsgrant.WebhookListener(machineID),
+		Program:     ProgramListener,
+		InstanceID:  instanceID,
+		MachineID:   machineID,
+		InboxPrefix: defaultInboxPrefix,
+		Measured:    true,
+	}, nil
+}
+
 // NewEdgeGenerationUser is the user of one generation, instanceID, of the edge listener as machine
 // machineID serving projects: natsgrant.Edge, in ENVOY, whose connections take the machine's own
 // inbox prefix (natsgrant.EdgeInboxPrefix), the one the grant subscribes. Each edge generation
